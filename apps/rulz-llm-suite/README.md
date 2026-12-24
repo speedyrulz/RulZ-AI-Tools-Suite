@@ -129,7 +129,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   delete (with undo); per-chat adapter strengths (on/off and 0–2 in the side panel, applied per request without
   reloading; a change makes the model process the chat again from the start); a note typed while the model replies is sent now (stopping the reply, keeping its thinking) or
   after it; tok/s, time-to-first-token and token stats; context usage meter with "truncate middle" or "stop" overflow
-  policy; folders, pinning, search by title and inside every chat, and **Ctrl+F** in the open one (0.99.0); per-chat system prompt, sampling and thinking settings (on/off, reasoning effort,
+  policy; folders, pinning, search by title and inside every chat, and **Ctrl+F** in the open one (0.99.0); **project settings** on a folder (0.104.0): instructions, a preset, document folders and a preferred model that every new chat made with the folder's **+** starts with; per-chat system prompt, sampling and thinking settings (on/off, reasoning effort,
   thinking budget); presets; JSON-schema structured output. A message sent while its model is still loading waits for
   that load. Samplers for fiction: DRY (stops the model repeating earlier passages, with sequence breakers such as
   character names), XTC (now and then skips the likeliest tokens for fresher wording) and an avoid-words list (sent as

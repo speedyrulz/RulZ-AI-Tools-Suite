@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   Conversation,
   FileToolScope,
+  FolderProject,
   ReClone,
   ConversationSummary,
   Preset,
@@ -26,7 +27,7 @@ import { uid } from '../lib/format'
 import { type QueuedNote, takeQueued } from '../lib/interject'
 import { editMessages, idsToDelete, removeMessages, restoreMessages } from '../lib/messages'
 import { mergeTokenProbs, messageWithPick } from '../lib/tokenProbs'
-import { chatDefaultsFor, followChatDefaults, isFollowable, modesFor } from '../lib/modes'
+import { type ChatDefaults, chatDefaultsFor, followChatDefaults, isFollowable, isUntouched, modesFor, projectDefaults } from '../lib/modes'
 import { once } from '../lib/once'
 import { COMPARE_BUSY, compareRunning } from '../lib/compareFlag'
 import { WBENCH_BUSY, wbenchRunning } from '../lib/wbenchFlag'
@@ -131,6 +132,10 @@ interface ChatState {
   loaded: boolean
   summaries: ConversationSummary[]
   folders: string[]
+  /** The project settings of the folders that have any; a Map, so that any folder name is safe. */
+  folderProjects: ReadonlyMap<string, FolderProject>
+  /** False until the project settings were read; they are not changed before that. */
+  projectsLoaded: boolean
   presets: Preset[]
   current: Conversation | null
   /** Conversation being generated into; can differ from `current` if the user switched chats. */
@@ -150,7 +155,8 @@ interface ChatState {
   poolChats: string[]
 
   init: () => Promise<void>
-  newChat: () => Promise<Conversation>
+  /** A new chat, or the empty one on screen when it is in the same place. In a folder it starts with the folder's project settings. */
+  newChat: (folder?: string | null) => Promise<Conversation>
   open: (id: string) => Promise<void>
   mutateCurrent: (fn: (c: Conversation) => Conversation) => void
   send: (text: string, attachments: Attachment[]) => Promise<void>
@@ -179,11 +185,20 @@ interface ChatState {
   stop: () => void
   rename: (id: string, title: string) => Promise<void>
   togglePin: (id: string) => Promise<void>
+  /** Changes only the folder, except for an empty chat nobody has touched: it takes the settings of its new place. */
   moveToFolder: (id: string, folder: string | null) => Promise<void>
+  /** Gives a chat the project settings of its folder. Its messages stay as they are. */
+  applyProjectSettings: (id: string) => Promise<void>
   duplicate: (id: string) => Promise<void>
   remove: (id: string) => Promise<void>
   addFolder: (name: string) => Promise<void>
   removeFolder: (name: string) => Promise<void>
+  /** Renames a folder and takes its chats and project settings along. False when nothing was changed. */
+  renameFolder: (name: string, to: string) => Promise<boolean>
+  /** Reads the project settings if that failed before; false (after a toast) when they cannot be read. */
+  loadFolderProjects: () => Promise<boolean>
+  /** Saves a folder's project settings (null = none) for new chats, and gives them to the open chat if it is empty and untouched. */
+  saveFolderProject: (name: string, project: FolderProject | null) => Promise<boolean>
   savePreset: (name: string) => Promise<void>
   applyPreset: (id: string | null) => void
   deletePreset: (id: string) => Promise<void>
@@ -199,6 +214,13 @@ interface ChatState {
   startRe: (opts: StartReOptions) => Promise<string | null>
   setReOutcome: (id: string, outcome: ReOutcome, notes?: string) => Promise<void>
   setReCollect: (id: string, collect: boolean) => Promise<void>
+}
+
+/** Why a folder cannot be renamed to `name`, or null. */
+export function folderNameProblem(name: string, folders: string[]): string | null {
+  const n = name.trim()
+  if (!n) return 'Give the folder a name.'
+  return folders.includes(n) ? `There is already a folder named "${n}".` : null
 }
 
 /** Is the practice pool writing this chat? (A selector for the UI: `useChat((s) => isPoolChat(s, id))`.) */
@@ -555,6 +577,7 @@ export const useChat = create<ChatState>((set, get) => {
       adapters: src.adapters ?? null,
       presetId: src.presetId,
       activeTools: src.activeTools,
+      ragFolders: src.ragFolders,
       re: reCopy(src.re),
       messages: []
     }
@@ -840,7 +863,10 @@ export const useChat = create<ChatState>((set, get) => {
   /** Ensures a model is ready, then streams a reply into `conv`. */
   const startGeneration = async (conv: Conversation, mode: 'new' | 'continue'): Promise<void> => {
     const settings = useApp.getState().settings
-    const modelId = useModels.getState().activeModelId ?? conv.modelId
+    const project = projectOf(conv.folder)
+    // A project's preferred model that turned out to be missing (the chat was made before the scan ended) counts as none.
+    const own = conv.modelId && conv.modelId === project?.modelId ? preferredModel(project) : conv.modelId
+    const modelId = useModels.getState().activeModelId ?? own
     const lastId = conv.messages.at(-1)?.id
     set(showIfCurrent(conv))
     if (!modelId) {
@@ -1037,11 +1063,50 @@ export const useChat = create<ChatState>((set, get) => {
     return true
   }
 
-  /** What the empty chat on screen was last given from its model's defaults (sampling and prompt followed separately). */
+  /** The project settings a chat's folder gives; none for a folder that is no longer in the list. */
+  const projectOf = (folder: string | null): FolderProject | undefined => (folder !== null && get().folders.includes(folder) ? get().folderProjects.get(folder) : undefined)
+
+  /**
+   * What the empty chat on screen was last given from its model's defaults (sampling and prompt followed separately). Always
+   * the model's plain defaults: the project settings of the chat's folder are added when they are compared or applied.
+   */
   let followed: { id: string; sampling: SamplingParams; systemPrompt: string } | null = null
   const appChatDefaults = (): { defaultSampling: SamplingParams; defaultSystemPrompt: string } => {
     const s = useApp.getState().settings
     return { defaultSampling: s?.defaultSampling ?? DEFAULT_SAMPLING, defaultSystemPrompt: s?.defaultSystemPrompt ?? '' }
+  }
+
+  /** The plain model defaults a chat's settings came from. `before`: see followEmptyChat. */
+  const plainOf = (c: Conversation, before?: AllModeDefaults): ChatDefaults =>
+    followed?.id === c.id ? followed : chatDefaultsFor(modesFor(before ?? useModels.getState().modeDefaults, c.modelId), appChatDefaults())
+
+  /** Is this chat empty and still as its folder and model made it? */
+  const isFresh = (c: Conversation, project = projectOf(c.folder)): boolean => isUntouched(c, projectDefaults(plainOf(c), project, get().presets))
+
+  /** The project's preferred model if it can be used: not when it is missing. While the models are still scanned it counts as there. */
+  const preferredModel = (project: FolderProject | undefined): string | null => {
+    const { models, scanned } = useModels.getState()
+    const id = project?.modelId
+    return id && (!scanned || models.some((m) => m.id === id)) ? id : null
+  }
+
+  /** The preferred model for a chat to start with when none is active. Not one at OpenRouter: sending would connect it unasked, so the composer offers it. */
+  const firstModel = (project: FolderProject | undefined): string | null => {
+    const id = preferredModel(project)
+    return id && !isCloudModelId(id) ? id : null
+  }
+
+  /**
+   * The chat with a project's settings over the model's defaults (only those without a project); its messages stay. An empty
+   * chat also gets the model they are for: the active one, else the preferred one.
+   */
+  const withProject = (c: Conversation, project: FolderProject | undefined, model?: string | null): Conversation => {
+    const empty = c.messages.length === 0
+    const modelId = model ?? useModels.getState().activeModelId ?? (empty ? firstModel(project) : null) ?? c.modelId
+    const plain = chatDefaultsFor(modeDefaultsOf(modelId), appChatDefaults())
+    if (empty && (get().current?.id === c.id || followed?.id === c.id)) followed = { id: c.id, sampling: plain.sampling, systemPrompt: plain.systemPrompt }
+    const { sampling, systemPrompt, presetId, ragFolders } = projectDefaults(plain, project, get().presets)
+    return { ...c, ...(empty ? { modelId } : {}), sampling: structuredClone(sampling), systemPrompt, presetId, ...(ragFolders ? { ragFolders } : {}) }
   }
 
   /**
@@ -1055,11 +1120,11 @@ export const useChat = create<ChatState>((set, get) => {
     if (get().generation || get().handoff || get().autoLoadingModelId || get().poolChats.includes(cur.id)) return
     // With no model loaded the chat keeps its own: sending a message loads it.
     const activeId = useModels.getState().activeModelId ?? cur.modelId
-    const app = appChatDefaults()
-    const next = chatDefaultsFor(modeDefaultsOf(activeId), app)
-    const base =
-      followed?.id === cur.id ? followed : { id: cur.id, ...chatDefaultsFor(modesFor(before ?? useModels.getState().modeDefaults, cur.modelId), app) }
-    const r = followChatDefaults(cur, base, next)
+    const next = chatDefaultsFor(modeDefaultsOf(activeId), appChatDefaults())
+    const base = plainOf(cur, before)
+    // A chat that follows has no preset, so of its project only the instructions count.
+    const project = projectOf(cur.folder)
+    const r = followChatDefaults(cur, projectDefaults(base, project, []), projectDefaults(next, project, []))
     if (!r.followed.sampling && !r.followed.prompt) return
     followed = {
       id: cur.id,
@@ -1118,22 +1183,101 @@ export const useChat = create<ChatState>((set, get) => {
     }
   }
 
-  /** Loads a conversation (or reuses `current`), applies `fn`, saves it. */
-  const withConversation = async (id: string, fn: (c: Conversation) => Conversation): Promise<void> => {
-    if (poolBlocked(id)) return
-    const { current, genConversation } = get()
-    const base = current?.id === id ? current : genConversation?.id === id ? genConversation : await readConversation(id)
-    if (!base) return
+  /** Loads a conversation (or reuses `current`), applies `fn`, saves it. False when it could not be read or saved, or belongs to a batch run. */
+  const changeConversation = async (id: string, fn: (c: Conversation) => Conversation): Promise<boolean> => {
+    if (poolBlocked(id)) return false
+    const held = (): Conversation | null => {
+      const { current, genConversation } = get()
+      return current?.id === id ? current : genConversation?.id === id ? genConversation : null
+    }
+    const read = held() ?? (await readConversation(id))
+    // The chat no longer exists.
+    if (read === null) set((s) => ({ summaries: s.summaries.filter((x) => x.id !== id) }))
+    if (!read || poolBlocked(id)) return false
+    // Opened or changed while it was read: that copy is newer than the one from disk.
+    const base = held() ?? unsaved.get(id) ?? read
     const next = fn(base)
+    if (next === base) return true
     if (get().current?.id === id) set({ current: next })
     if (get().genConversation?.id === id) set({ genConversation: next })
-    await persistNow(next)
+    return persistNow(next)
+  }
+
+  const withConversation = async (id: string, fn: (c: Conversation) => Conversation): Promise<void> => {
+    await changeConversation(id, fn)
+  }
+
+  /** True while a reply or a handoff is made in this chat. While a model loads for a message, that can be any chat. */
+  const isReplying = (id: string): boolean => {
+    const { generation, autoLoadingModelId, handoff } = get()
+    return !!autoLoadingModelId || generation?.conversationId === id || (handoff?.source.id === id && handoff.status !== 'error')
+  }
+
+  // ---- Folders. Changes go one after another: each starts from the list the one before it saved. ----
+  let folderChain: Promise<unknown> = Promise.resolve()
+  const folderTurn = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = folderChain.then(fn)
+    folderChain = run.catch(() => undefined)
+    return run
+  }
+
+  /** Saves the folder list; false (after a toast, with the old list back) when it could not be saved. */
+  const saveFolders = async (folders: string[]): Promise<boolean> => {
+    const before = get().folders
+    set({ folders })
+    try {
+      await invoke('folders:save', folders)
+      return true
+    } catch (e) {
+      set({ folders: before })
+      toast.error(`Could not save folders: ${errorMessage(e)}`)
+      return false
+    }
+  }
+
+  const sortedFolders = (folders: string[]): string[] => [...folders].sort((a, b) => a.localeCompare(b))
+
+  const loadFolderProjects = async (): Promise<boolean> => {
+    if (get().projectsLoaded) return true
+    try {
+      const entries = await invoke('folders:settings')
+      set({ folderProjects: new Map(Array.isArray(entries) ? entries : []), projectsLoaded: true })
+      return true
+    } catch (e) {
+      toast.error(errorMessage(e))
+      return false
+    }
+  }
+
+  /** Saves one folder's project settings (null forgets them); false (after a toast) when they could not be saved. `onSaved` still sees the old ones. */
+  const storeProject = async (folder: string, project: FolderProject | null, onSaved?: () => void): Promise<boolean> => {
+    try {
+      await invoke('folders:saveSettings', folder, project)
+    } catch (e) {
+      toast.error(`Could not save the project settings: ${errorMessage(e)}`)
+      return false
+    }
+    onSaved?.()
+    const next = new Map(get().folderProjects)
+    if (project && Object.keys(project).length) next.set(folder, project)
+    else next.delete(folder)
+    set({ folderProjects: next })
+    return true
+  }
+
+  /** The chats in a folder, saved or still on their way to the disk. */
+  const chatsIn = (folder: string): string[] => {
+    const { summaries, current, genConversation } = get()
+    const held = [current, genConversation, ...unsaved.values()].filter((c) => c?.folder === folder)
+    return [...new Set([...summaries.filter((s) => s.folder === folder), ...held].flatMap((c) => (c && !deletedIds.has(c.id) ? [c.id] : [])))]
   }
 
   return {
     loaded: false,
     summaries: [],
     folders: [],
+    folderProjects: new Map(),
+    projectsLoaded: false,
     presets: [],
     current: null,
     genConversation: null,
@@ -1191,35 +1335,53 @@ export const useChat = create<ChatState>((set, get) => {
         invoke('conversations:list'),
         invoke('folders:list'),
         invoke('presets:list'),
-        invoke('re:poolChats').catch(() => [] as string[])
+        invoke('re:poolChats').catch(() => [] as string[]),
+        loadFolderProjects()
       ])
       set({ summaries, folders, presets, poolChats, loaded: true })
       if (summaries[0]) await get().open(summaries[0].id)
     }),
 
-    newChat: async () => {
+    newChat: async (wanted = null) => {
+      if (wanted !== null) await loadFolderProjects()
       // A chat still being opened must not replace this one when its read finishes.
       chatOpenSeq++
+      const placeOf = (f: string | null | undefined): string | null => (f && get().folders.includes(f) ? f : null)
+      const folder = placeOf(wanted)
+      const project = projectOf(folder)
+      // Never switches the active model, not even to a preferred one that is loaded: the composer offers that.
+      const startModel = useModels.getState().activeModelId ?? firstModel(project)
       const { current } = get()
-      if (current && current.messages.length === 0) {
+      if (current && current.messages.length === 0 && placeOf(current.folder) === folder && (folder === null || !current.re)) {
         followEmptyChat()
-        return get().current ?? current
+        const cur = get().current ?? current
+        // An empty chat with settings of its own does not have the project's: that one stays, and a new one is made.
+        if (!project) return cur
+        if (isFresh(cur)) {
+          if (startModel && cur.modelId !== startModel) {
+            const next = withProject(cur, project, startModel)
+            set({ current: next, tokenCount: null })
+            persistSoon(next)
+          }
+          return get().current ?? cur
+        }
       }
       const now = Date.now()
-      const modelId = useModels.getState().activeModelId
-      const defaults = chatDefaultsFor(modeDefaultsOf(modelId), appChatDefaults())
+      const defaults = chatDefaultsFor(modeDefaultsOf(startModel), appChatDefaults())
+      const start = projectDefaults(defaults, project, get().presets)
       const conv: Conversation = {
         id: uid(),
         title: NEW_CHAT_TITLE,
-        folder: null,
+        folder,
         pinned: false,
         createdAt: now,
         updatedAt: now,
-        modelId,
-        systemPrompt: defaults.systemPrompt,
-        sampling: defaults.sampling,
+        modelId: startModel,
+        systemPrompt: start.systemPrompt,
+        sampling: start.sampling,
         adapters: null,
-        presetId: null,
+        presetId: start.presetId,
+        ...(start.ragFolders ? { ragFolders: start.ragFolders } : {}),
         messages: []
       }
       followed = { id: conv.id, sampling: defaults.sampling, systemPrompt: defaults.systemPrompt }
@@ -1482,7 +1644,48 @@ export const useChat = create<ChatState>((set, get) => {
 
     rename: (id, title) => withConversation(id, (c) => ({ ...c, title: title.trim() || c.title })),
     togglePin: (id) => withConversation(id, (c) => ({ ...c, pinned: !c.pinned })),
-    moveToFolder: (id, folder) => withConversation(id, (c) => ({ ...c, folder })),
+
+    moveToFolder: (id, folder) =>
+      folderTurn(async () => {
+        if (folder !== null && !get().folders.includes(folder)) return void toast.error(`The folder "${folder}" no longer exists.`)
+        let offer = false
+        const moved = await changeConversation(id, (c) => {
+          if (c.folder === folder) return c
+          const [from, to] = [projectOf(c.folder), projectOf(folder)]
+          const next = { ...c, folder }
+          // Its document folders are the old project's, so they go too.
+          if ((from || to) && isFresh(c)) return withProject({ ...next, ragFolders: undefined }, to)
+          offer = !!to && !c.re
+          return next
+        })
+        if (get().current?.id === id) get().refreshTokenCount()
+        if (moved && offer)
+          toast(`Moved to "${folder}". The chat keeps its own settings.`, { action: { label: 'Apply project settings', onClick: () => void get().applyProjectSettings(id) } })
+      }),
+
+    applyProjectSettings: async (id) => {
+      if (isReplying(id)) return void toast('Wait for the current reply to finish first.')
+      const before: Conversation[] = []
+      const saved = await changeConversation(id, (c) => {
+        const project = projectOf(c.folder)
+        if (!project || c.re || isReplying(id)) return c
+        before.push(c)
+        return withProject(c, project)
+      })
+      const [old] = before
+      if (!saved || !old) return
+      const recount = (): void => {
+        if (get().current?.id === id) get().refreshTokenCount()
+      }
+      recount()
+      toast.success('Applied the project settings', {
+        action: {
+          label: 'Undo',
+          onClick: () =>
+            void withConversation(id, (c) => ({ ...c, systemPrompt: old.systemPrompt, sampling: old.sampling, presetId: old.presetId, ragFolders: old.ragFolders })).then(recount)
+        }
+      })
+    },
 
     duplicate: async (id) => {
       const src = get().current?.id === id ? get().current : await readConversation(id)
@@ -1528,32 +1731,100 @@ export const useChat = create<ChatState>((set, get) => {
       }
     },
 
-    addFolder: async (name) => {
-      const n = name.trim()
-      if (!n || get().folders.includes(n)) return
-      const before = get().folders
-      const folders = [...before, n].sort((a, b) => a.localeCompare(b))
-      set({ folders })
-      try {
-        await invoke('folders:save', folders)
-      } catch (e) {
-        set({ folders: before })
-        toast.error(`Could not save folders: ${errorMessage(e)}`)
-      }
-    },
+    addFolder: (name) =>
+      folderTurn(async () => {
+        const n = name.trim()
+        if (!n || get().folders.includes(n)) return
+        // Unread settings can hold an entry of this name that the new folder would take later.
+        if (!(await loadFolderProjects())) return
+        // The list first: when it is refused because it could not be read, the folder still exists and needs its settings.
+        if (!(await saveFolders(sortedFolders([...get().folders, n])))) return
+        // Settings left over from an older folder of this name are not this one's: without clearing them there is no new folder.
+        if (get().folderProjects.has(n) && !(await storeProject(n, null))) await saveFolders(get().folders.filter((f) => f !== n))
+      }),
 
-    removeFolder: async (name) => {
-      const folders = get().folders.filter((f) => f !== name)
-      // Saved first: if the list can't be saved, the chats stay in the folder too.
-      try {
-        await invoke('folders:save', folders)
-      } catch (e) {
-        toast.error(`Could not save folders: ${errorMessage(e)}`)
-        return
-      }
-      set({ folders })
-      for (const s of get().summaries.filter((x) => x.folder === name)) await get().moveToFolder(s.id, null)
-    },
+    removeFolder: (name) =>
+      folderTurn(async () => {
+        // Without its settings, neither they nor the untouched chats made with them could be cleared.
+        if (!(await loadFolderProjects())) return
+        const project = get().folderProjects.get(name)
+        // Saved first: if the list can't be saved, the chats stay in the folder too.
+        if (!(await saveFolders(get().folders.filter((f) => f !== name)))) return
+        // Only out of the folder: the chats keep the settings they have. An untouched empty one goes back to the plain
+        // defaults, as when it is moved out: New chat hands it back as a new chat.
+        for (const id of chatsIn(name))
+          await withConversation(id, (c) => (project && isFresh(c, project) ? withProject({ ...c, folder: null, ragFolders: undefined }, undefined) : { ...c, folder: null }))
+        if (project) await storeProject(name, null)
+        get().refreshTokenCount()
+      }),
+
+    renameFolder: (name, wanted) =>
+      folderTurn(async () => {
+        const to = wanted.trim()
+        if (to === name) return true
+        const refuse = (why: string): false => {
+          toast.error(why)
+          return false
+        }
+        if (!get().folders.includes(name)) return refuse(`The folder "${name}" no longer exists.`)
+        const problem = folderNameProblem(to, get().folders)
+        if (problem) return refuse(problem)
+        const inside = chatsIn(name)
+        if (inside.some((id) => get().poolChats.includes(id))) return refuse('The batch run is using a chat in this folder.')
+        if (inside.some(isReplying)) return refuse('Wait for the current reply to finish first.')
+        if (!(await loadFolderProjects())) return false
+        // The new name is complete (settings, list, chats) before anything of the old one goes, so stopping at any step loses nothing.
+        const project = get().folderProjects.get(name) ?? null
+        if ((project || get().folderProjects.has(to)) && !(await storeProject(to, project))) return false
+        if (!(await saveFolders(sortedFolders([...get().folders, to])))) {
+          if (project) await storeProject(to, null)
+          return false
+        }
+        // Also a chat that comes into the folder meanwhile. One that a reply or a batch run took since stays where it is.
+        const tried = new Set<string>()
+        for (let id: string | undefined; (id = chatsIn(name).find((x) => !tried.has(x))); ) {
+          tried.add(id)
+          if (!isReplying(id) && !get().poolChats.includes(id)) await changeConversation(id, (c) => (c.folder === name ? { ...c, folder: to } : c))
+        }
+        const left = chatsIn(name).length
+        if (left) {
+          toast.warning(`${left} ${left === 1 ? 'chat' : 'chats'} could not be moved to "${to}", so the folder "${name}" stays with ${left === 1 ? 'it' : 'them'}.`)
+          return true
+        }
+        if ((await saveFolders(get().folders.filter((f) => f !== name))) && project) await storeProject(name, null)
+        return true
+      }),
+
+    loadFolderProjects,
+
+    saveFolderProject: (name, project) =>
+      folderTurn(async () => {
+        if (!get().folders.includes(name)) {
+          toast.error(`The folder "${name}" no longer exists.`)
+          return false
+        }
+        // Without the saved settings the caller cannot have shown them, so they are not replaced.
+        if (!get().projectsLoaded) {
+          toast.error('The project settings could not be read, so they were not changed.')
+          return false
+        }
+        // The open chat is compared with the settings it was made with, just before the new ones take their place.
+        const fresh: Conversation[] = []
+        const saved = await storeProject(name, project, () => {
+          const cur = get().current
+          if (cur && cur.folder === name && !get().poolChats.includes(cur.id) && !isReplying(cur.id) && isFresh(cur)) fresh.push(cur)
+        })
+        if (!saved) return false
+        const cur = get().current
+        if (cur && cur === fresh[0]) {
+          // Not a change by the user: updatedAt stays.
+          const next = withProject({ ...cur, ragFolders: undefined }, projectOf(name))
+          set({ current: next, tokenCount: null })
+          persistSoon(next)
+          get().refreshTokenCount()
+        }
+        return true
+      }),
 
     savePreset: async (name) => {
       const cur = get().current

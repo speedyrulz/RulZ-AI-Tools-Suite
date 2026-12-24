@@ -1314,6 +1314,20 @@ export interface Preset {
   updatedAt: number
 }
 
+/** What a chat folder gives the chats started in it (folder-settings.json). Copied into a chat, never read live. */
+export interface FolderProject {
+  /** Added after the preset's or the model's own system prompt. */
+  instructions?: string
+  presetId?: string
+  /** Document folders (RagFolder ids). */
+  ragFolders?: string[]
+  /** Preferred model. Never loaded or connected by itself. */
+  modelId?: string
+}
+
+/** A folder's name and its project settings: pairs, so that a name like '__proto__' is only text. */
+export type FolderProjectEntry = [folder: string, project: FolderProject]
+
 /** OpenAI-style message as sent to llama-server. */
 export type WireContentPart =
   | { type: 'text'; text: string }

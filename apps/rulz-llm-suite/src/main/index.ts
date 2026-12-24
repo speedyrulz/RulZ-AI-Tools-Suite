@@ -1155,6 +1155,8 @@ async function main(): Promise<void> {
   })
   handle('folders:list', () => conversations.listFolders())
   handle('folders:save', (f) => conversations.saveFolders(f))
+  handle('folders:settings', () => conversations.folderSettings())
+  handle('folders:saveSettings', (folder, project) => conversations.saveFolderSettings(folder, project))
 
   handle('mcp:getConfig', () => mcp.config())
   handle('mcp:saveConfig', (text) => mcp.saveConfig(text))
