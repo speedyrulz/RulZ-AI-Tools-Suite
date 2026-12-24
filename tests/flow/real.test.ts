@@ -12,7 +12,7 @@ import { Flow, SETTLE_MS, startDetached } from '../../src/main/flow'
 import { actOnProcesses } from '../../src/main/process'
 import { startCommand, type CommandEnd } from '../../src/runner/command'
 import { askRunner, pipeName } from '../../src/runner/lock'
-import { endTree } from '../../src/runner/processes'
+import { endTree, findRoot, listAll } from '../../src/runner/processes'
 import { EXIT, serve } from '../../src/runner/service'
 
 // With real programs, so few and short. Everything that is started here is ended by its own id.
@@ -39,11 +39,17 @@ async function until(what: () => boolean, ms = 20_000): Promise<void> {
 
 beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'rulz-flow-real-'))))
 afterEach(async () => {
-  const own = [...lines('started.jsonl').map((p) => p.pid as number), ...['long.pid', 'helper.pid', 'command.pid'].filter((f) => existsSync(join(dir, f))).map(pidIn)]
-  for (const pid of own) if (alive(pid)) process.kill(pid)
+  const files = ['long.pid', 'helper.pid', 'command.pid'].filter((f) => existsSync(join(dir, f)))
+  const own = [...lines('started.jsonl'), ...files.map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as object)] as { pid: number; startedAt: number }[]
+  // Never by the id alone: Windows soon gives the id of an ended program to another one. On CI this ended a PowerShell
+  // that another test file had just started (2026-12-24).
+  const maybe = own.filter((p) => alive(p.pid))
+  const all = maybe.length ? await listAll([]) : null
+  const left = maybe.flatMap((p) => (all && findRoot(all, { pid: p.pid, startedAt: p.startedAt - 10_000, startedBy: p.startedAt, program: process.execPath })) ?? [])
+  await actOnProcesses(left.map((p) => ({ pid: p.pid, path: p.path, created: p.created, mode: 'kill' })))
   await sleep(100)
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-})
+}, 60_000)
 
 describe.runIf(win)('a real command', () => {
   function start(...args: string[]): { c: ReturnType<typeof startCommand>; said: string[]; events: string[] } {
@@ -102,17 +108,17 @@ describe.runIf(win)('a real command', () => {
     void c.ended.then((e) => (end = e))
     await until(() => ['long.pid', 'helper.pid', 'command.pid'].every((f) => existsSync(join(dir, f))))
     await sleep(200)
-    const { listAll } = await import('../../src/runner/processes')
     const job = { contract: 1 as const, key: 'rulz-flow-9f3a51c27be04d18', state: 'started' as const, programs: [JSON.parse(readFileSync(join(dir, 'long.pid'), 'utf8'))], rentals: [] }
     const root = { pid: c.pid!, startedAt: c.startedAt, startedBy: c.startedBy, program: process.execPath, endedAt: null, own: true }
+    // (by id and start time: a moment after a program has ended, its id can be another's)
+    const ids = [pidIn('command.pid'), pidIn('helper.pid'), c.pid!]
+    const before = (await listAll([]))!.filter((p) => ids.includes(p.pid))
+    expect(before.map((p) => p.pid).sort()).toEqual([...ids].sort())
     expect(await endTree([root], marks, () => job, { list: listAll, act: actOnProcesses, sleep, now: Date.now })).toMatchObject({ clean: true })
     await until(() => end !== null)
     const starter = lines('started.jsonl').find((p) => (p.args as string[])[0] === 'starter')!.pid as number
-    // (a program that is being ended can be out of the listing a moment before it is gone)
-    const ended = [pidIn('command.pid'), pidIn('helper.pid'), c.pid!]
-    // (the next line says which one is still there)
-    await until(() => !ended.some(alive), 10_000).catch(() => undefined)
-    expect(ended.map(alive)).toEqual([false, false, false])
+    const now = (await listAll([]))!
+    expect(before.filter((b) => now.some((p) => p.pid === b.pid && (p.created === b.created || !p.created)))).toEqual([])
     expect([starter, pidIn('long.pid')].map(alive)).toEqual([true, true])
   }, 60_000)
 })
