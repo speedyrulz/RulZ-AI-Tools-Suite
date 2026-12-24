@@ -37,6 +37,27 @@ To list every scene of a video at once, find its [scene cuts](Clip-Extractor-Sce
 - Every clip lies wholly inside its scene or range, so none runs across a cut. The dialog shows how many clips it will add and how many scenes are too short.
 - The clips get the picture settings as they are now, as with Add to list. Clips already listed are not added twice.
 
+### Skip black and silent parts
+
+New in 1.19.0. Two boxes in the dialog leave such stretches out, so no clip has them: **Skip black and faded parts** and **Skip silent parts**. Both work with all three choices and are off each time the dialog opens.
+
+- The dialog shows how much is left out, for example "Adds 34 clips (2 scenes are too short), leaving out 12.4 s of black and 8.0 s of silence". The message after **OK** says it too.
+- Clips start again at the first usable frame after a skipped part.
+- **At most per scene/range** still counts per scene or range. The gap is also kept across a skipped part that is shorter than the gap.
+
+What counts:
+
+- **Black:** the picture is black all over, or nearly, for at least 2 frames. One frame is enough at the start or end of the video, or with a fade next to it. A night scene, or a dark picture with a few lights in it, does not count.
+- **Faded:** the frames next to black in which the picture gets steadily brighter from it (or darker down to it), up to 3 seconds on each side. Fades to white and dissolves between two pictures are not covered.
+- **Silent:** nothing louder than about -50 dB for at least 1 second. Shorter pauses stay with the sound around them, and a little is kept around each sound. Where there is no sound because the sound track starts late or ends early counts as silent.
+
+What is read first:
+
+- **Skip black** needs the video read as for [scene cuts](Clip-Extractor-Scene-Cuts), and **Skip silent** needs the sound read as for the [waveform](Clip-Extractor-Sound-Waveform).
+- If that is missing, the box is greyed out and **Read the video** or **Read the sound** beside it does the read. The box is ticked when it is done. A read you started goes on if you close the dialog.
+- A video searched for scene cuts before 1.19.0 needs one more read for **Skip black**. Its cuts stay as they are.
+- A video without sound can't use **Skip silent**.
+
 ## The list
 
 | Column | Shows |
