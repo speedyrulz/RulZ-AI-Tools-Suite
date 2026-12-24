@@ -527,9 +527,10 @@ def test_the_folder_of_the_last_save_stays_with_its_place(world, monkeypatch):
         await world.wait(lambda: folder.value == 'deep/er', 'the pasted folder')
         await world.choose('bucket:me/bucket')
         assert folder.value == ''
-        await world.set(folder, 'runs')  # the same name as before, but typed for this place
-        await world.choose('bucket:me/bucket')  # looked up again (the refresh button, Check again)
-        assert folder.value == 'runs'
+        await world.set(folder, 'deep/er')  # the same name as the pasted one, but typed for this place
+        await world.page.press(world.page.button('Check again'))
+        await world.wait(lambda: world.save.enabled)
+        assert folder.value == 'deep/er'
         await world.finish(task)
     asyncio.run(main())
 
