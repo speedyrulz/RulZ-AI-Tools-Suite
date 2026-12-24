@@ -3,6 +3,9 @@
 Click **Export Image…** (Ctrl+E) to save the grid as one picture. Empty slots are left blank: their dashed outlines
 show only on screen.
 
+Export makes a picture. To keep the grid itself and change it later, use
+[Save grid](Image-Grid-Building-a-Grid#saving-and-opening-a-grid).
+
 ![The Export window with its size, format and preview](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/image-grid/screenshots/03-export.png)
 
 ## Size
@@ -42,7 +45,7 @@ The preview shows the result and its real size; **Save…** (or Enter) writes it
   `.png` or `.jpg`; other endings, such as `.bmp` or `.webp`, aren't accepted.
 - **You can't save over one of the grid's own pictures.** Pick another name.
 - **Every picture must still be there.** Any that were moved, renamed or deleted are listed before anything is saved. Put
-  them back (or reconnect the drive), or remove them from the grid, and try again.
+  them back (or reconnect the drive), use **Grid** > **Find missing images…**, or remove them from the grid, and try again.
 - **A picture cropped, turned on its side or replaced by one of another shape** after you added it stops the save with a message naming it.
   Remove it from the grid and add it again.
 

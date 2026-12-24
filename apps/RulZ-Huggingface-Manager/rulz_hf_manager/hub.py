@@ -562,6 +562,15 @@ def _take_early_listing() -> Future | None:
     return None if future.done() and future.exception() is not None else future
 
 
+def _bucket_updated(bucket: Any) -> datetime | None:
+    """When a bucket last changed. The library keeps the Hub's "updatedAt" only as the raw text; unknown stays unknown
+    (the creation date would look like a change date)."""
+    try:
+        return parse_datetime(getattr(bucket, 'updatedAt', None))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def list_namespace(namespace: str, kinds: tuple[str, ...] = KINDS) -> list[RepoRow]:
     """List repos and buckets in a user/org namespace."""
     a = api()
@@ -603,7 +612,7 @@ def list_namespace(namespace: str, kinds: tuple[str, ...] = KINDS) -> list[RepoR
                 for s in a.list_spaces(author=namespace, limit=2000, expand=['private', 'lastModified', 'likes'])]
 
     def buckets() -> list[RepoRow]:
-        return [RepoRow('bucket', b.id, 'private' if b.private else 'public', b.created_at, b.size,
+        return [RepoRow('bucket', b.id, 'private' if b.private else 'public', _bucket_updated(b), b.size,
                         files=b.total_files)
                 for b in a.list_buckets(namespace=namespace)]
 
@@ -664,6 +673,8 @@ def delete_repo(kind: str, repo_id: str) -> None:
             api().delete_bucket(repo_id)
         else:
             api().delete_repo(repo_id, repo_type=kind)
+    with contextlib.suppress(OSError):  # a locked settings file must not make a finished delete look failed
+        config.get().drop_ref(kind, repo_id)
 
 
 def rename_repo(kind: str, from_id: str, to_id: str) -> None:
@@ -672,6 +683,8 @@ def rename_repo(kind: str, from_id: str, to_id: str) -> None:
             api().move_bucket(from_id, to_id)
         else:
             api().move_repo(from_id, to_id, repo_type=kind)
+    with contextlib.suppress(OSError):
+        config.get().rename_ref(kind, from_id, to_id)
 
 
 def set_private(kind: str, repo_id: str, private: bool) -> None:
@@ -734,6 +747,13 @@ def local_target(root: Path, remote_path: str) -> Path:
     if windows and (problem := windows_name_problem(remote_path)):
         raise ValueError(f'Windows cannot store "{remote_path}": {problem}.')
     return root.joinpath(*parts)
+
+
+def _has_size(path: Path, size: int | None) -> bool:
+    try:
+        return size is not None and path.is_file() and path.stat().st_size == size
+    except OSError:
+        return False
 
 
 def _on_windows() -> bool:
@@ -1136,6 +1156,7 @@ def job_tqdm(job: Job, file_size: int):
             if self._job_unit != 'B' or self._job_desc.endswith(': downloading bytes'):
                 return
             done = min(self._job_n, file_size) if file_size else self._job_n
+            job.written_bytes = int(done)
             job.set(progress=min(1.0, done / file_size) if file_size else None,
                     detail=f'{human_size(done)} of {human_size(file_size)}')
 
@@ -1331,6 +1352,10 @@ class RemoteFS:
         raise NotImplementedError
 
     def download(self, entries: list[Entry], local_dir: Path, job: Job | None = None) -> Path:
+        raise NotImplementedError
+
+    def files_for_download(self, entries: list[Entry]) -> list[Entry]:
+        """The files ``download`` would fetch, with their sizes."""
         raise NotImplementedError
 
     def read_bytes(self, path: str) -> bytes:
@@ -1783,11 +1808,14 @@ class RepoFS(RemoteFS):
     def copy(self, plan, message, create_pr=False):
         return self._commit(copy_operations(self.api, self, plan, self), message, create_pr)
 
+    def files_for_download(self, entries):
+        return self._files_at(self.revision_sha() or self.revision, entries)
+
     def download(self, entries, local_dir, job=None):
         local_dir.mkdir(parents=True, exist_ok=True)
         # Ask the Hub for the commit first. When the Hub cannot be reached, snapshot_download quietly returns
         # whatever is already in local_dir: an earlier download there turned an outage into "Saved to ...".
-        sha = self.api.repo_info(self.repo_id, repo_type=self.kind, revision=self.revision, expand=['sha']).sha
+        sha = self.revision_sha()
         revision = sha or self.revision
         # What there is to download at that commit (not the browser's rows, whose sizes may be from an older one).
         # snapshot_download with a sha lists the repo again, and when that listing fails it returns whatever is in
@@ -1845,6 +1873,7 @@ class RepoFS(RemoteFS):
         def one(f: Entry) -> None:
             if stop.is_set():
                 return
+            there = job is not None and _has_size(local_target(local_dir, f.path), f.size)
             try:
                 if not self._download_small(f, revision, local_dir):
                     self.api.hf_hub_download(self.repo_id, f.path, repo_type=self.kind, revision=revision,
@@ -1856,6 +1885,8 @@ class RepoFS(RemoteFS):
                 with lock:
                     state['files'] += 1
                     state['bytes'] += f.size or 0
+                    if not there:  # new on the disk: the free-space check of the next download counts on it
+                        job.written_bytes += f.size or 0
                     detail = f'{human_size(state["bytes"])} of {human_size(total_bytes)}' if known else None
                     job.set(progress=state['files'] / total, message=f'{state["files"]}/{total} files', detail=detail)
 
@@ -2044,6 +2075,9 @@ class BucketFS(RemoteFS):
     def copy(self, plan, message='', create_pr=False):
         if plan:
             self._server_copy(plan)
+
+    def files_for_download(self, entries):
+        return self.expand(entries)
 
     def download(self, entries, local_dir, job=None):
         files = self.expand(entries)
