@@ -1,5 +1,7 @@
+import { Film } from 'lucide-react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cellAt, gridDims } from '../../lib/grid'
+import { cellClip } from '../../lib/clips'
 import { cn } from '../../lib/format'
 import { rowCardText } from '../../lib/twoGpu'
 import { cellTitle, columnLabel, pageRows, rowLabel, slotOf, starredCells, yRowLabel } from '../../lib/results'
@@ -16,6 +18,7 @@ function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: s
   const slot = slotOf(selection, cell)
   const done = cellAt(job, cell.col, cell.row)?.status === 'done'
   const title = cellTitle(job, cell)
+  const clip = cellClip(job, cell) !== null
   return (
     <div className={cn('relative rounded-lg border bg-panel-2 p-1.5', slot ? 'border-accent' : 'border-border')}>
       {label && (
@@ -26,12 +29,17 @@ function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: s
       <button
         type="button"
         disabled={!done}
-        aria-label={`Open ${title} full size`}
+        aria-label={`Open ${title} full size${clip ? ', with its video clip' : ''}`}
         title="Click to open full size. Ctrl+click picks it for comparing."
         onClick={(e) => (e.ctrlKey || e.metaKey ? toggleSelect(cell) : setOpen(cell))}
-        className="block w-full rounded-md text-left disabled:cursor-default"
+        className="relative block w-full rounded-md text-left disabled:cursor-default"
       >
         <CellImage job={job} cell={cell} />
+        {clip && (
+          <span title="Has a video clip. It plays in full size." className="absolute right-1.5 bottom-1.5 inline-flex size-6 items-center justify-center rounded-md border border-border bg-panel/90 text-muted">
+            <Film size={14} />
+          </span>
+        )}
       </button>
       <ScoreLine job={job} cell={cell} />
       <LikenessLine job={job} cell={cell} />

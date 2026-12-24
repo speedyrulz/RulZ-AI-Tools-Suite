@@ -388,6 +388,7 @@ function registerIpc(): void {
   handle('server2:log', () => secondServer.logTail())
   handle('grid:list', () => grids.list())
   handle('grid:image', (id, file) => grids.image(id, file))
+  handle('grid:clip', (id, file) => grids.clip(id, file))
   handle('grid:saveImage', (dataUrl, name) => grids.saveImage(dataUrl, name))
   handle('grid:openFolder', (id) => grids.openFolder(id))
   handle('grid:delete', (id) => grids.delete(id))
@@ -860,7 +861,7 @@ async function main(): Promise<void> {
       grids.close()
       // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
       await Promise.all([ownServer.dispose(), secondServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose(), likeness.dispose()]).catch(() => undefined)
-      await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved, testSets.whenIdle(), blind.whenIdle()])
+      await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved, testSets.whenIdle(), blind.whenIdle(), grids.clipsIdle()])
       // Last: a rented machine that is being stopped above still needs the PC awake.
       awake.release()
     })

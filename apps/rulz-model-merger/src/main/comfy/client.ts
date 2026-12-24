@@ -32,6 +32,8 @@ export interface HistoryEntry {
   statusStr: string | null
   images: { nodeId: string; image: HistoryImage }[]
   error: string | null
+  /** The node an execution error came from, when the server names it. */
+  errorNode?: string
 }
 
 export interface ComfyEventHandlers {
@@ -259,6 +261,7 @@ export class ComfyClient {
       for (const image of parseImages(rec(out).images)) images.push({ nodeId, image })
     }
     let error: string | null = null
+    let errorNode: string | null = null
     const messages = Array.isArray(status.messages) ? status.messages : []
     for (const m of messages) {
       if (!Array.isArray(m)) continue
@@ -268,12 +271,13 @@ export class ComfyClient {
         const text = str(d.exception_message)?.trim() || 'The server reported an error.'
         const type = str(d.node_type)
         error = type ? `${type}: ${text}` : text
+        errorNode = str(d.node_id)
       } else if (kind === 'execution_interrupted' && error === null) {
         error = 'Interrupted'
       }
     }
     if (error === null && statusStr === 'error') error = 'The server reported an error.'
-    return { promptId, completed, statusStr, images, error }
+    return { promptId, completed, statusStr, images, error, ...(errorNode ? { errorNode } : {}) }
   }
 
   /** GET /queue -> prompt ids (item[1] of each queue tuple). */

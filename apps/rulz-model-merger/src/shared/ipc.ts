@@ -176,6 +176,8 @@ export interface IpcInvoke {
   'grid:list': () => GridJob[]
   /** One cell image as a data: URL (image/png or the type ComfyUI returned). */
   'grid:image': (gridId: string, file: string) => string
+  /** The bytes of one cell's clip (an mp4). Rejects with a plain message when it is missing or damaged. */
+  'grid:clip': (gridId: string, file: string) => Uint8Array
   /** Saves a PNG the renderer composed (data: URL) through a save dialog; returns the path, or null if cancelled. */
   'grid:saveImage': (dataUrl: string, suggestedName: string) => string | null
   /** Opens the grid's folder in Explorer. */

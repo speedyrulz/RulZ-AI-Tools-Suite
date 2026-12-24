@@ -62,6 +62,20 @@ export interface GridAxis {
   extraSlot?: true
 }
 
+/** The video of a workflow that makes more than one frame: what its clip is made from. */
+export interface GridClipInfo {
+  /** The node output that holds the frames, the ones the still image is the first of. */
+  frames: [string, number]
+  /** Frames per second, from the workflow's own video node; GRID_CLIP_FPS when that does not say it (`fpsAssumed`). */
+  fps: number
+  fpsAssumed: boolean
+  /** The node output that holds the sound, or null. */
+  audio: [string, number] | null
+}
+
+/** The frame rate of a clip whose workflow names none. */
+export const GRID_CLIP_FPS = 24
+
 /** What the app found in a template workflow (API format, as saved by ComfyUI's "Export (API)"). */
 export interface GridTemplateInfo {
   /** Windows path of the JSON file. */
@@ -81,6 +95,8 @@ export interface GridTemplateInfo {
   imageOutputs: string[]
   /** The template's own prompt text (shown as the first prompt by default), or null. */
   defaultPrompt: string | null
+  /** Only for a workflow that makes video (more than one frame). */
+  clip?: GridClipInfo
 }
 
 /**
@@ -131,9 +147,23 @@ export interface GridRequest {
   templatePath: string
   /** Render on two cards. Absent: one card (the connected server), as every sweep before 0.32.0. */
   twoGpus?: GridTwoGpus
+  /** "Keep video clips": a video workflow also keeps the clip next to each image. Absent: without clips, as every older sweep. */
+  clips?: boolean
 }
 
 export type GridStatus = 'running' | 'done' | 'error' | 'cancelled'
+
+/** The clip next to a cell's image. An extra: the image is there without it. */
+export interface GridCellClip {
+  /** File name inside the grid folder, always the cell's own (gridClipName). */
+  file: string
+  bytes: number
+  /** The workflow's sound was passed along. */
+  sound?: true
+}
+
+/** The only name a cell's clip can have. */
+export const gridClipName = (cell: { col: number; row: number }): string => `c${cell.col}-r${cell.row}.mp4`
 
 export interface GridCell {
   /** Column (value index) and row. Without axisY the row is the prompt or seed index; with it, row = page * (number of Y
@@ -151,6 +181,8 @@ export interface GridCell {
   madeAt?: number
   /** The image was copied from an earlier sweep ("Add to this sweep"), with its seconds. */
   reused?: true
+  /** The clip of a video workflow. Absent: there is none. */
+  clip?: GridCellClip
 }
 
 export interface GridProgress {
