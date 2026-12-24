@@ -157,5 +157,6 @@ def test_run_llama_arguments_and_process_group(tmp_path, monkeypatch):
     assert cmd[cmd.index("-ngl") + 1] == "0" and cmd[cmd.index("--device") + 1] == "none"
     assert cmd[cmd.index("-fa") + 1] == "off" and "--lora" in cmd
     assert seen["kw"]["env"]["CUDA_VISIBLE_DEVICES"] == "-1"
+    assert seen["kw"]["env"]["LLAMA_ARG_REPACK"] == "0"  # the model stays in its file, not copied into RAM
     flag = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP")         and __import__("sys").platform == "win32" else {"start_new_session": True}
     assert {k: seen["kw"][k] for k in flag} == flag
