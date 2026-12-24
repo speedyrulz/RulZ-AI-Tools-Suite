@@ -36,7 +36,8 @@ differently:
   the launcher closes before that, the server keeps its entry and its log says so.
 - A server whose configuration was deleted while the launcher was closed has no line in the list,
   but it is shown in `rcl --status`, `GET /status` and the tray tip as "<name> (configuration
-  deleted)", a tray message says so, and **Stop all** stops it. It is never stopped by itself.
+  deleted)", a tray message says so, and **Stop all** stops it, as does `rcl --stop` (or `POST /stop`)
+  with its name or id. It is never stopped by itself.
 - While the launcher is closed nothing looks after the server: no crash restart, no idle stop,
   no notifications. The log file in WSL keeps growing meanwhile; it is moved to `comfyui.log.1`
   at each start.
