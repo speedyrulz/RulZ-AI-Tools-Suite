@@ -194,6 +194,12 @@ def _unpremultiply(img: np.ndarray) -> None:
         band[:, :, :3] = np.minimum(255, (c * 255 + a // 2) // np.maximum(a, 1))
 
 
+def has_plain_extra(data: np.ndarray) -> bool:
+    """True for an RGB TIFF whose extra channel isn't said to be transparency (ExtraSamples 0)."""
+    return (data[:2].tobytes() in (b"II", b"MM") and _ifd_value(data, 0, len(data), _EXTRA_SAMPLES) == 0
+            and _ifd_value(data, 0, len(data), _PHOTOMETRIC) == 2)
+
+
 def can_copy_unchanged(src) -> bool:
     """True when load() gives this file's picture as stored, with nothing to bake in: no EXIF rotation and
     no CMYK colors. Such a file can be copied as is when nothing about it changes, instead of re-encoded.
@@ -530,8 +536,9 @@ _KEEP_EXIF = {
 }
 
 
-def _exif_tiff(data: np.ndarray) -> bytes | None:
-    """The EXIF block (TIFF structure) of a JPEG, PNG or WebP file, or None. TIFF files: none taken."""
+def _exif_tiff(data: np.ndarray) -> bytes | memoryview | None:
+    """The EXIF block (TIFF structure) of a JPEG, PNG or WebP file, or None. A TIFF file is such a structure
+    itself: a view of it, as a copy of a big one would take hundreds of MB."""
     head = data[:12].tobytes()
     if head[:2] == b"\xff\xd8":
         for marker, start, end in _jpeg_segments(data):
@@ -546,6 +553,8 @@ def _exif_tiff(data: np.ndarray) -> bytes | None:
             if kind == b"EXIF":
                 block = data[start:start + size].tobytes()
                 return block[6:] if block[:6] == b"Exif\0\0" else block
+    elif head[:4] in (b"II*\0", b"MM\0*"):  # not BigTIFF
+        return memoryview(data)
     return None
 
 
@@ -574,7 +583,7 @@ def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int
         at = e + 8 if size <= 4 else struct.unpack_from(bo + "I", block, e + 8)[0]
         if at + size > n:
             raise ValueError("value outside the block")
-        raw = block[at:at + size]
+        raw = bytes(block[at:at + size])
         if kind == _ASCII:
             text = raw.split(b"\0", 1)[0].strip()  # nothing after the end of the text
             if text:
@@ -586,14 +595,14 @@ def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int
 
 
 def camera_exif(src) -> tuple[dict, dict] | None:
-    """The camera details of a JPEG, PNG or WebP file that a re-saved picture keeps (see _KEEP_IFD0 and
+    """The camera details of a JPEG, PNG, WebP or classic TIFF file that a re-saved picture keeps (see _KEEP_IFD0 and
     _KEEP_EXIF), for save(); None when there are none, or when its EXIF can't be read (then none is kept).
     src is the file's path or its bytes (read())."""
     try:
         block = _exif_tiff(_bytes(src))
         if not block:
             return None
-        bo = {b"II": "<", b"MM": ">"}[block[:2]]
+        bo = {b"II": "<", b"MM": ">"}[bytes(block[:2])]
         if struct.unpack_from(bo + "H", block, 2)[0] != 42:
             raise ValueError("not a TIFF structure")
         ifd0, pointer = _exif_ifd(block, bo, struct.unpack_from(bo + "I", block, 4)[0], _KEEP_IFD0)
@@ -706,6 +715,16 @@ def _tiff_params(img: np.ndarray) -> list[int]:
     return []
 
 
+def _float_to_16bit(img: np.ndarray) -> np.ndarray:
+    """A float picture (black 0, white 1) as 16-bit: values outside are cut off, "not a number" is black. OpenCV
+    writes a float PNG by rounding to whole 8-bit numbers, which left the picture black."""
+    out = np.empty(img.shape, np.uint16)
+    for y in range(0, len(img), 64):  # a few rows at a time: no second float copy of the whole picture
+        band = np.nan_to_num(img[y:y + 64], nan=0.0, posinf=1.0, neginf=0.0)
+        out[y:y + 64] = np.clip(band, 0.0, 1.0) * 65535.0 + 0.5
+    return out
+
+
 def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
          exif: tuple[dict, dict] | None = None) -> None:
     """Write in the format given by the file extension. `icc` is the source's color profile (icc_profile()),
@@ -727,6 +746,8 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
         img = to_8bit(img)
         params = [cv2.IMWRITE_WEBP_QUALITY, 101]  # >100 = lossless
     elif ext == ".png":
+        if img.dtype.kind == "f":  # a float TIFF saved as PNG
+            img = _float_to_16bit(img)
         params = _png_params(img)
     elif ext in (".tif", ".tiff"):
         params = _tiff_params(img)
