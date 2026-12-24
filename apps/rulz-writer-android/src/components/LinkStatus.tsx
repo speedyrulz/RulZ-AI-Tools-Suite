@@ -78,8 +78,10 @@ export function LinkBanner() {
   const workspaceView = useUi((s) => s.view === 'workspace')
   const projectOpen = useProject((s) => !!s.state)
   const inWorkspace = workspaceView && projectOpen
+  // The play page too: the strip would cover the bar of the passage being read.
+  const playing = useUi((s) => s.view === 'adventure-play')
   if (state.kind === 'connected' || state.kind === 'idle') return null
-  if (inWorkspace) return null
+  if (inWorkspace || playing) return null
   const problem = linkProblem(state, name)
   return (
     <div

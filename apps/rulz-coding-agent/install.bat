@@ -10,10 +10,15 @@ echo.
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [ERROR] Node.js was not found. Install Node.js 22 or newer from https://nodejs.org and run this again.
+  echo [ERROR] Node.js was not found. Install Node.js 22.12 or newer from https://nodejs.org and run this again.
   goto :fail
 )
 for /f "delims=" %%v in ('node --version') do echo Node.js %%v found.
+node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=12)?0:1)"
+if errorlevel 1 (
+  echo [ERROR] This Node.js is too old. Install Node.js 22.12 or newer from https://nodejs.org and run this again.
+  goto :fail
+)
 
 echo.
 echo [1/3] Installing dependencies...

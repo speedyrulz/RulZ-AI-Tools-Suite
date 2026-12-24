@@ -105,7 +105,43 @@ start file or `start_app.ps1`.
 - Reloading or reopening the page brings a running search back with its controls.
 - A search that was running when you quit the app shows as **Cancelled** under Past searches; **Interrupted** means the app
   ended without shutting down (a crash, for example). Either way the matches it saved are kept.
-- The zip starts at once: it is made while it downloads. Its `matches.json` lists every match of the run.
+- The zip starts at once: it is made while it downloads. Its `matches.json` lists every match of the run (the ones you
+  [removed](#remove-wrong-matches) are marked there, and their pictures left out).
+
+</details>
+
+### Remove wrong matches
+
+Since 1.19.0. On a finished search, **Remove** on a card takes a wrong or unwanted picture out of the search. **Show
+removed** brings the removed cards back into view, dimmed, each with **Restore**.
+
+<details>
+<summary>What leaves a removed picture out, and where the list is kept</summary>
+
+- Remove is for the whole search, every description. It does not mark the picture **Wrong**.
+- Left out: the counts, the zip, the training export and its estimate, **Send to Image Preparer**, workflow job results,
+  the match count under Past searches and **Re-check this run**. **Run again, new images only** still counts the picture
+  as seen.
+- It stays in the **Review** tab, labelled *Removed*, where you can still mark it.
+- The picture file and `matches.json` are not touched. The list is `removed.json` in the search's folder.
+- If that list can't be read (damaged, held by another program, or from a newer version), the search shows every picture
+  and says why. The zip, export, Send to and re-check are refused until it can be read.
+- A damaged list is kept as `removed.json.bad-<date>-<time>` when your next **Remove** starts a new one.
+
+</details>
+
+### Sort the matches
+
+Since 1.19.0. **Sort by**, next to the confidence slider, orders the cards: **Order found** (the default), confidence,
+size or source page.
+
+<details>
+<summary>How the order works</summary>
+
+- With a description chosen, confidence is that description's, as on the card.
+- Pictures with no size or source page go last. Equal ones stay in the order found.
+- It works while a search runs, and on past searches. The browser remembers the choice.
+- It changes the view only (Review's matches follow it), never the zip, an export or the files.
 
 </details>
 
@@ -366,6 +402,26 @@ Expand-Archive "<the zip>" labeled
 
 </details>
 
+### Suggested confidence
+
+Since 1.19.0. In the **Review** tab, once 3 pictures of a description are marked **Right** and 3 **Wrong**, a box shows how
+well the search's confidence separates them, and suggests a better one.
+
+- **Precision:** of the marked pictures that confidence would keep, how many are right.
+- **Recall:** of the pictures you marked Right, how many it keeps.
+
+<details>
+<summary>How it is worked out, and Use this confidence</summary>
+
+- Only the pictures you marked are measured, so the figures are a guide, not a promise for the rest.
+- The suggestion is the confidence with the best balance of the two (the F1 score).
+- A picture the model said no to is never kept, so one marked Right lowers recall at every confidence.
+- **Use this confidence** moves the Matches slider and is what **Re-check this run** then uses; **Clear** puts the
+  re-check back to the search's own. Below that, it applies to the re-check only. Nothing saved changes.
+- Removed pictures count in the figures, but a re-check leaves them out, so its result can differ.
+
+</details>
+
 ### Only new images
 
 Since 1.12.0. **Run again, new images only** in Past searches starts a new search with the same settings that skips the
@@ -384,6 +440,31 @@ Every search writes `seen.json.gz` in its folder, with the addresses and picture
 - **Folder re-runs skip by hash only** (the app reads each file to find its hash).
 - A search made before 1.12.0 has no list, so its pictures are downloaded again (ones the model already checked are
   instant, from the cache). The page says so.
+
+</details>
+
+### Skip pictures already saved
+
+Since 1.20.0, for websites and folders. Tick **Skip pictures already saved by past searches** (off by default) to leave
+out what any search in the output folder has saved, whatever that search was for. A counter shows how many were skipped,
+and opening it lists them, each with a link to the copy you already have.
+
+<details>
+<summary>What counts as already saved, and what the first search costs</summary>
+
+- A picture is skipped when a past search saved the very same file, or a resized or re-compressed copy of it that is at
+  least as large (the **Strict** rule of [Near-duplicates](#near-duplicates), whatever that box says).
+- A **larger** copy than the one you have is still checked, and saved if it matches. The smaller one stays as it is.
+- Saved means listed in a search's `matches.json` with its file still on disk, [removed](#remove-wrong-matches) pictures
+  included. Near-misses do not count.
+- Skipped pictures count toward **Max images**.
+- They do not go into the new search's list of seen pictures: delete the older search, and **Run again, new images only**
+  checks them again.
+- A re-check never skips anything.
+- Older searches kept no fingerprints for some pictures. The first search with the box ticked works them out, which can
+  take a while with many searches: it shows how far it is and can be cancelled. They are kept in `fingerprints.json`;
+  the folders of past searches are not changed.
+- The list is `already_saved.json` in the new search's folder. It holds the first 1,000.
 
 </details>
 
@@ -496,6 +577,30 @@ Good to know:
 - Expect about 3 s per picture on the GPU (about 3.5 s with crop).
 - A full disk stops the export and says so.
 - Exports can only be started from this PC itself.
+- Since 1.20.0, **Save a source record file** (off by default) writes `dataset-sources.json` into the folder: the search,
+  web addresses and confidence of each picture, and what was left out and why. For a folder search the addresses are
+  file paths on this PC. Leave it off when they must not travel with the dataset.
+
+</details>
+
+### One dataset from several searches
+
+Since 1.20.0. Tick two or more finished searches under **Past searches** and press **Export selected as one dataset**.
+It is the training export above, into one empty or new folder, with each picture once: of identical, resized and
+re-compressed copies, the largest is kept.
+
+<details>
+<summary>What goes in, repeats and removed pictures</summary>
+
+- Every picture the searches keep goes in, whatever its confidence, with one trigger word for all of them.
+- Copies are found with the **Strict** rule of [Near-duplicates](#near-duplicates). Plain or nearly empty pictures count
+  as copies only when the files are identical.
+- Older pictures without a fingerprint are compared first (**Preparing**), with progress and **Cancel**. Until then the
+  numbers in the window can change. The folder is only made once there is something to put into it.
+- [Removed](#remove-wrong-matches) pictures stay out. If another of the searches still keeps one, the window says so and
+  **Leave such pictures out** takes it out of the dataset too.
+- When it is done, the window says how many repeats were left out, and **Pictures left out** lists them and the others.
+- The searches' folders are not changed. Up to 200 searches can be picked.
 
 </details>
 
@@ -525,6 +630,7 @@ first, and nothing is moved or copied.
 | `image_detection/` | the detection engine and the model files (`LLM/`, downloaded by `scripts/download_model.py`); see its README for the API and tuning knobs |
 | `output/` | saved matches, one folder per run |
 | `checklists.json` | your saved checklists (made when you save the first one) |
+| `fingerprints.json` | fingerprints of older saved pictures, so each is worked out once; safe to delete |
 | `queue.json` | the search queue (made when you add the first search) |
 | `sessions/` | saved site sign-ins (cookies and stored page data), one file per site (`CRAWLER_SESSIONS`); keep it private, the app never shares it |
 | `export_settings.json` | the training export's saved options and caption prompt |
@@ -542,7 +648,7 @@ number falls back to the default. The detection engine's own knobs (model server
 | Variable | Default | |
 |---|---|---|
 | `CRAWLER_OUTPUT` | `output` here | where each run's folder is saved |
-| `CRAWLER_CHECKLISTS` | `checklists.json` here | the file the saved checklists are kept in |
+| `CRAWLER_CHECKLISTS` | `checklists.json` here | the file the saved checklists are kept in (`fingerprints.json` goes beside it) |
 | `CRAWLER_QUEUE` | `queue.json` here | the file the search queue is kept in |
 | `CRAWLER_SESSIONS` | `sessions` here | the folder the saved sign-ins are kept in; the app doesn't start when it is inside the output folder |
 | `CRAWLER_EXPORT_SETTINGS` | `export_settings.json` here | the file the training export's saved options are kept in |
