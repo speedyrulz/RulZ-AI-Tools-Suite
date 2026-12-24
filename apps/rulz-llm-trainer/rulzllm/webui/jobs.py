@@ -41,7 +41,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Sequence
 
 from .. import keepawake
-from ..runlock import RUN_LOCK_FILE, is_held
+from ..runlock import HELD_ERRNOS, RUN_LOCK_FILE, is_held
 from .settings import app_dir, load as load_settings, package_root
 
 try:  # a requirement of the app; the fallbacks below keep the module importable without it
@@ -223,10 +223,13 @@ def _run_row(folder: Path) -> dict | None:
     status = read_status(folder)
     if status is None:  # half-written or briefly locked: look again next time
         return None
+    updated = status.get("updated")
+    if isinstance(updated, bool) or not isinstance(updated, (int, float)) or not 0 < updated < 1e300:
+        updated = info.st_mtime  # another tool's file: the runs are sorted by it
     row = {
         "name": folder.name, "path": str(folder), "state": str(status.get("state") or ""),
         "step": status.get("step") or 0, "steps": status.get("steps") or 0,
-        "updated": status.get("updated") or info.st_mtime, "started": status.get("started") or 0.0,
+        "updated": updated, "started": status.get("started") or 0.0,
         "status": {k: status[k] for k in ("state", "updated", "checkpoints") if k in status},
     }
     _run_rows[str(path)] = (key, row)
@@ -612,10 +615,14 @@ def _kill_pid_tree(pid: int, create_time: float) -> bool:
     return True
 
 
+class _LockHeld(OSError):
+    """Another process holds the lock (any other OSError: the lock file cannot be opened or locked at all)."""
+
+
 class _OsLock:
     """An exclusive lock the operating system holds for as long as this object's file handle is open: msvcrt.locking
     on Windows, fcntl.flock elsewhere, on a lock file that is never deleted. A process that dies releases it, so there
-    is no stale lock to take over. `acquire` raises OSError at once when someone else holds it."""
+    is no stale lock to take over. `acquire` raises _LockHeld at once when someone else holds it."""
 
     def __init__(self, path: Path) -> None:
         self.path, self.fd = path, None
@@ -632,8 +639,10 @@ class _OsLock:
                 import fcntl
 
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except OSError as e:
             os.close(fd)
+            if e.errno in HELD_ERRNOS:
+                raise _LockHeld(e.errno, str(e)) from None
             raise
         self.fd = fd
 
@@ -683,7 +692,7 @@ class JobManager:
 
     def record(self) -> dict | None:
         data = read_json(self.record_path)
-        return data if data and data.get("job_dir") else None
+        return data if data and isinstance(data.get("job_dir"), str) and data["job_dir"] else None
 
     def current_job_dir(self) -> Path | None:
         """The job the record names, running or not (the Monitor shows the last job)."""
@@ -721,12 +730,14 @@ class JobManager:
         and started, so two WebUIs (or two threads) cannot both start a job of this kind. The lock dies with its process:
         nothing is ever taken over."""
         path = self.record_path.with_name(self.lock_name or f"{self.record_name}.lock")
-        path.parent.mkdir(parents=True, exist_ok=True)
         lock = _OsLock(path)
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
             lock.acquire()
-        except OSError:
+        except _LockHeld:
             raise JobError(f"Another WebUI is starting a {self.kind} job right now. Try again in a moment.") from None
+        except OSError as e:
+            raise JobError(f"The lock file {path} cannot be used ({e}): this app needs to write in that folder.") from e
         try:
             yield
         finally:

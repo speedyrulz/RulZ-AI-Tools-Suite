@@ -67,16 +67,18 @@ def build() -> None:
         with card("This server", "dns"):
             ui.input("Host", value=st.host).props("outlined dense readonly").classes("w-64")
             ui.input("Port", value=str(st.port)).props("outlined dense readonly").classes("w-64")
-            ui.label("Set with --host and --port when starting the WebUI.").classes("rz-hint")
+            ui.label("The port is set when the WebUI is started: run_webui.bat 8000 (Windows) or ./run_webui.sh 8000 "
+                     "(Linux).").classes("rz-hint")
 
         def save() -> None:
-            cfg.output_dir = (output.value or "").strip()
-            cfg.llama_cpp_dir = (llama.value or "").strip()
-            cfg.models_dir = (models.value or "").strip()
-            cfg.theme = "light" if look.light else "dark"
-            cfg.keep_awake = "on" if awake.value else "off"
+            # a copy: values that could not be written must not be used until the next restart either
+            new = dataclasses.replace(cfg, output_dir=(output.value or "").strip(),
+                                      llama_cpp_dir=(llama.value or "").strip(),
+                                      models_dir=(models.value or "").strip(),
+                                      theme="light" if look.light else "dark",
+                                      keep_awake="on" if awake.value else "off")
             try:
-                st.save_settings()
+                settings_mod.save(new)  # (updates the live settings, `cfg`, after the write)
             except OSError as e:
                 notify_error(f"Could not save the settings: {e}")
                 return
