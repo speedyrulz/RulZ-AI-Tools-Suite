@@ -636,9 +636,10 @@ current job (the canonical row, never twice). `Row`:
 | `files` | true while a job folder on this PC holds this run (Files, Log, Samples, the loss chart need it) |
 | `race` | true for a race run (Compare, release 4a, does not take it) |
 
-`Queue` (also the `queue` topic): `{"paused": bool, "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
+`Queue` (also the `queue` topic): `{"paused": bool, "hold": "<text>", "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
 "after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
-"job", "label", "added", "position" (0 first), "steps", "model", "adapter"}`. `After` (only to a browser on this PC,
+"job", "label", "added", "position" (0 first), "steps", "model", "adapter"}`. `hold`: the automatic LoRA test the next
+run waits for, `""` for none, with nothing waiting or while paused. `After` (only to a browser on this PC,
 null otherwise, as the classic page shows it only there): `{"action": "nothing|sleep|hibernate|shutdown|command",
 "counting": bool, "held": bool, "seconds_left": int|null, "notice": "<last notice>"}` (`counting`: a countdown runs or
 waits; `held`: it waits for a download from vast.ai, `seconds_left` is null then, and a full countdown starts when the
@@ -748,7 +749,8 @@ Model card are phase 4.
 ### Settings (`/app/settings`)
 
 - `GET /api/v1/settings`: `{"local": bool, "history": {"folder", "missing", "moving"}, "notify": {"configured": bool,
-  "channels": n} , "after": After | null, "autostop": Autostop | null, "pc": {"keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool}}`.
+  "channels": n} , "after": After | null, "autostop": Autostop | null, "pc": {"keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool,
+  "auto_test": bool | null, "auto_test_last": {"note", "state"}}}`.
   No notification address is in it. `pc.windows` is true when keeping awake does anything here (Windows, not a
   vast.ai instance): the "This PC" card shows its keep-awake box only then.
 - Notifications, exactly as the classic dialog (`rulztrainer/notify.py`, `.rulz_settings.json` key `notify`), **local
@@ -772,13 +774,22 @@ Model card are phase 4.
     starts when the download ends. Runs, sends, LoRA tests and rendering that are still going when it ends call the
     action off.
 - This PC (`rulztrainer/awake.py` and `gpubusy.py`, `.rulz_settings.json` key `pc`, the classic Monitor's Queue
-  section), **local only**: `PUT /api/v1/settings/pc` `{"keep_awake": bool, "gpu_busy_warn_gb": number}`, one or both →
-  `{"ok": true, "keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool}`. Neither, or a value of the wrong
+  section), **local only**: `PUT /api/v1/settings/pc` `{"keep_awake": bool, "gpu_busy_warn_gb": number, "auto_test":
+  bool}`, one or more → `{"ok": true, ...}` with the whole `pc` object. None of them, or a value of the wrong
   type or range, answers 400 `bad_request` and saves nothing. `windows`: whether `keep_awake` does anything here (the
   new UI shows its box only then; the card and the GPU warning are always there).
   - `{"pc": {"keep_awake": true, "gpu_busy_warn_gb": 2.5}}` is the default, also for a missing or broken value; other
     keys of the file, and under `pc`, are kept.
-  - A vast.ai instance takes `gpu_busy_warn_gb`; a body with `keep_awake` answers 409 `state` there.
+  - A vast.ai instance takes `gpu_busy_warn_gb`; a body with `keep_awake` or `auto_test` answers 409 `state` there.
+  - `auto_test` (`rulztrainer/autotest.py`, its own key `{"auto_test": {"on": false}}` in `.rulz_settings.json`, off by
+    default): a finished run of this PC is tested (Test LoRAs) before the next queued run. `null` on an instance: the
+    page shows no switch. `auto_test_last`: `state` `waiting`, `testing`, `done`, `failed`, `stopped`, `skipped` or
+    `""`, and `note`, the sentence to show (which run waits, is tested, or how the last one went; a run that was not
+    tested says why). While it is on, `GET /api/v1/draft/summary`'s `issues` has an `info` entry that says whether this
+    run will be tested. Waiting tests count in the after-queue blockers and keep the PC awake. No run setting and no
+    new route. New notification events `test_finished` and `test_failed` (local, ticked in a new channel; a saved
+    channel keeps its own list); neither carries a picture, a link or an error's own words (those are in `note`). A
+    finished run that is not tested has the reason in its own message.
   - `gpu_busy_warn_gb` (0 to 64, 0 = off): a GPU the run uses on which other programs hold that many GB or more (MiB /
     1024, from `nvidia-smi`, matched to `cuda:N` by PCI bus id) gives a warning, never a refusal. It is a `warning`
     entry (`blocks: []`) in `GET /api/v1/draft/summary`'s `issues` (from the last GPU sample, none older than 30 s; with

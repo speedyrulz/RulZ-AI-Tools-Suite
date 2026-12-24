@@ -38,6 +38,18 @@ The score does not see everything, so each column also shows:
 
 A measure that could not run says why. The copy check downloads about 99 MB the first time.
 
+## Test by itself when a run ends
+
+**Test the LoRAs when a run ends** (off by default; **Settings** > **This PC**, or the classic Queue section) tests every run that finishes on this PC, before the next queued run starts. It takes the best, final and 2 newest saves at strengths 0.8, 1.0 and 1.2, and once without a LoRA. That is up to 52 pictures, roughly 17 to 52 minutes. Sleep or shutdown waits for it.
+
+- The message names the winner, or says that no save beat the base model. It also says when nothing passed the other checks, for example because a picture copies a training photo. On a channel you already had, tick the two automatic test events under **Notifications**.
+- Not tested: runs you stopped, failed runs, video, races, fine-tunes, LoRA Isolation and per-person runs, Wan 2.2 A14B, and runs with block swap but no **Sampling model** (the test loads the whole model). The line under the switch gives the reason for the last run. Where the settings decide it, the summary before a start says so too.
+- A run, a LoRA test or a scoring you started by hand goes first. If an intruder reduction run keeps the GPU for 60 minutes, the test is dropped with a message and the queue goes on.
+- It never records a **Pick** for you.
+- It works for runs on this PC, not yet on a vast.ai instance. A run that ends while the WebUI is closed is not tested.
+
+It has not been tried on a real GPU yet.
+
 ## Pick
 
 **Pick** on a column gives you that file. When you download it or copy it to ComfyUI, the column's strength is remembered for the file's [info card](topic:using-in-comfyui). This works only for the file the test used.

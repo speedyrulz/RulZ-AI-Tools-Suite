@@ -132,6 +132,10 @@ Since 5.0.0 the app opens in the new UI, where the same work is under **Datasets
    can still turn off, and the sleep button and the lid work as before. A training run also keeps the PC awake by
    itself, so it is covered when the WebUI is closed, even if you switch the setting off while it runs. Not yet tried
    on a real Windows PC.
+   **Test the LoRAs when a run ends** (off by default; the *Queue* section, or *Settings* > *This PC* in the new UI)
+   tests the best, final and 2 newest saves of every finished run on this PC before the next queued run starts, and
+   sends you the winner. Sleep or shutdown waits for it. See *Automatic test when a run ends* under
+   [Test LoRAs](RulzTrainer-Previous-runs#test-loras). Not yet tried on a real GPU.
    **Warn when a GPU is already in use** (on by default, from 2.5 GB; the *Queue* section, or *Settings* > *This PC*
    in the new UI) warns when other programs, such as ComfyUI or a game, already hold that much memory of a GPU the run
    uses. It names the GPU and how much is taken: in the new UI's summary, on the wizard's last step, in the classic
