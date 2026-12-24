@@ -36,6 +36,35 @@ import { measureQuality } from './quality'
 const EXE = process.platform === 'win32' ? '.exe' : ''
 const CONVERTER = 'convert_hf_to_gguf.py'
 const MAX_LEVELS = 6
+/** Windows briefly locks new files (antivirus, indexer); a rename that ends with one of these is tried again. */
+const LOCKED = new Set(['EBUSY', 'EPERM', 'EACCES'])
+const LOCK_WAIT_MS = 30_000
+/** The hidden work folder of a job, and how long one must be untouched before it counts as left by a crash. */
+const WORK_FOLDER = /^\.rulz-quantize-[0-9a-f]{8}$/
+const STALE_WORK_MS = 24 * 60 * 60 * 1000
+
+/** Whether anything at `path` (or, in a folder, below it) changed after `since`. Links are not followed. */
+async function changedSince(path: string, since: number): Promise<boolean> {
+  const s = await fs.lstat(path)
+  if (s.mtimeMs > since) return true
+  if (!s.isDirectory()) return false
+  for (const name of await fs.readdir(path)) if (await changedSince(join(path, name), since)) return true
+  return false
+}
+
+/** Deletes the work folders a crash left in `dir`. One that changed lately may belong to another running copy of the app and stays. */
+async function removeStaleWork(dir: string, onLog: (line: string) => void): Promise<void> {
+  for (const name of (await fs.readdir(dir).catch(() => [])).filter((n) => WORK_FOLDER.test(n))) {
+    const path = join(dir, name)
+    try {
+      if (!(await fs.lstat(path)).isDirectory() || (await changedSince(path, Date.now() - STALE_WORK_MS))) continue
+      await fs.rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      onLog(`Removed ${path}, left by a quantization that was cut off.`)
+    } catch (e) {
+      onLog(`Note: ${path} was left by a quantization that was cut off and could not be removed: ${(e as Error).message}`)
+    }
+  }
+}
 
 /** A tool next to llama-server (llama-quantize, llama-imatrix, llama-perplexity), or null. */
 export function findSiblingTool(serverExe: string, name: string, exists: (p: string) => boolean = existsSync): string | null {
@@ -119,6 +148,8 @@ export interface QuantizeDeps {
   /** Finds the tools; injectable for tests. */
   findTool?: (serverExe: string, name: string) => string | null
   findConverter?: (serverExe: string) => string | null
+  /** How long a finished file that another program holds open is waited for; injectable for tests. */
+  lockWaitMs?: number
   /** Keeps a file's quality numbers (the app's data folder); without it they only reach the dialog. */
   saveQuality?: (m: QualityMeasurement) => Promise<void>
 }
@@ -175,6 +206,8 @@ export class QuantizeService {
   /** A start is still checking: a second one must not pass the same checks. */
   private starting = false
   private work: string | null = null
+  /** The files of the model being moved into the library right now (one, or its shards). */
+  private moving: { from: string; dest: string }[] = []
 
   constructor(private readonly deps: QuantizeDeps) {}
 
@@ -222,6 +255,16 @@ export class QuantizeService {
   disposeSync(): void {
     this.stopped = true
     killTree(this.proc?.pid, true)
+    // Quit between two shards: those already moved are taken out again, so no half model stays.
+    if (this.moving.some((m) => existsSync(m.from))) {
+      for (const m of this.moving.filter((m) => !existsSync(m.from))) {
+        try {
+          rmSync(m.dest, { force: true })
+        } catch {
+          // best effort, as for the work folder
+        }
+      }
+    }
     this.removeWork()
   }
 
@@ -328,6 +371,7 @@ export class QuantizeService {
     const largest = Math.max(0, ...job.types.map((t) => estimateQuantBytes(sourceBytes, bits, t) ?? 0))
     const measureBytes = job.measure ? measureBaseBytes(vocab, job.measure.chunks) : 0
     const need = largest + (job.source.kind === 'hf' ? sourceBytes : 0) + measureBytes + 512 * 1024 * 1024
+    await removeStaleWork(outDir, this.deps.onLog)
     const free = await (this.deps.freeBytes ?? statfsFree)(outDir)
     if (free !== null && free < need) return { error: `Not enough free space in ${outDir}: about ${gb(need)} needed, ${gb(free)} free.` }
     const steps: Plan['steps'] = []
@@ -419,8 +463,12 @@ export class QuantizeService {
       if (job.imatrix.kind === 'make' && imatrix) {
         const name = basename(imatrix)
         if (!existsSync(join(plan.outDir, name))) {
-          await fs.rename(imatrix, join(plan.outDir, name)).catch(() => undefined)
-          if (existsSync(join(plan.outDir, name))) this.progress!.outputs.push(join(plan.outDir, name))
+          try {
+            await this.rename(imatrix, join(plan.outDir, name))
+            this.progress!.outputs.push(join(plan.outDir, name))
+          } catch (e) {
+            this.deps.onLog(`Note: the importance matrix ${name} could not be kept: ${(e as Error).message || 'stopped'}`)
+          }
         }
       }
       if (job.measure) await this.measure(job, plan, tools, input, made, index)
@@ -497,16 +545,44 @@ export class QuantizeService {
     }
   }
 
-  /** Moves `name` (or its shards) from the work folder into place; refuses to replace a file. Returns the new paths. */
+  /** Renames a finished file, waiting while another program holds it open; refuses to replace a file, also one that appears while waiting. */
+  private async rename(from: string, to: string): Promise<void> {
+    const end = Date.now() + (this.deps.lockWaitMs ?? LOCK_WAIT_MS)
+    for (let wait = 100; ; wait = Math.min(wait * 2, 2000)) {
+      if (existsSync(to)) throw new Error(`${basename(to)} appeared in ${dirname(to)} while quantizing; it was not replaced.`)
+      try {
+        return await fs.rename(from, to)
+      } catch (e) {
+        if (!LOCKED.has((e as NodeJS.ErrnoException).code ?? '')) throw e
+        if (this.stopped) throw new Stopped()
+        if (Date.now() >= end) {
+          throw new Error(`${basename(to)} was finished but could not be moved into ${dirname(to)}: another program (often antivirus) holds it open, or the folder is not writable. Close that program or choose another folder, then start again. (${(e as Error).message})`)
+        }
+        await new Promise((r) => setTimeout(r, wait))
+      }
+    }
+  }
+
+  /**
+   * Moves `name` (or its shards) from the work folder into place; refuses to replace a file. Returns the new paths.
+   * All or nothing: when one shard cannot be moved, those already moved are taken out again.
+   */
   private async moveOut(from: string, to: string, name: string): Promise<string[]> {
     const stem = name.replace(/\.gguf$/i, '')
     const files = (await fs.readdir(from)).filter((f) => f === name || (f.startsWith(`${stem}-`) && /-\d{5}-of-\d{5}\.gguf$/i.test(f)))
     const out: string[] = []
-    for (const f of files.sort()) {
-      const dest = join(to, f)
-      if (existsSync(dest)) throw new Error(`${f} appeared in ${to} while quantizing; it was not replaced.`)
-      await fs.rename(join(from, f), dest)
-      out.push(dest)
+    this.moving = files.sort().map((f) => ({ from: join(from, f), dest: join(to, f) }))
+    try {
+      for (const { from: made, dest } of this.moving) {
+        await this.rename(made, dest)
+        out.push(dest)
+      }
+    } catch (e) {
+      // recursive: only then are locked files tried again.
+      for (const f of out) await fs.rm(f, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch((err) => this.deps.onLog(`Note: ${f} is part of an incomplete model and could not be removed: ${(err as Error).message}`))
+      throw e
+    } finally {
+      this.moving = []
     }
     return out
   }

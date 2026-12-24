@@ -100,8 +100,10 @@ describe('index.ts: the switches and the service wiring', () => {
     const block = index.slice(at, index.indexOf('\n  })\n', at))
     expect(block).toContain("rentalsDir: join(app.getPath('userData'), 'quant', 'rentals')")
     expect(block).toContain("sshKeys: new AppSshKeys(join(app.getPath('userData'), 'ssh'))")
-    expect(block).toMatch(/keepAwake: \(on\) => \{\n\s+if \(on && awakeBlocker === null\) awakeBlocker = powerSaveBlocker\.start\('prevent-app-suspension'\)/)
-    expect(block).toContain('powerSaveBlocker.stop(awakeBlocker)')
+    // The blocker itself is shared with the other long work (keepAwake.ts, tests/keep-awake.test.ts).
+    expect(block).toContain("keepAwake: (on) => awake.set('rental', on)")
+    expect(index).toContain("() => powerSaveBlocker.start('prevent-app-suspension')")
+    expect(index).toContain('(id) => powerSaveBlocker.stop(id)')
     // The test hooks stay test hooks: the real process type is used.
     expect(block).not.toMatch(/startRental|hasRentalCheck|writeRental/)
   })
