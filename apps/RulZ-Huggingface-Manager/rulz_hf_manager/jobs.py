@@ -70,6 +70,7 @@ class Job:
     dropped: Callable[[], Any] | None = None  # see JobManager.submit
     # Names what this job leaves half done on the disk, so that it can be cleared without touching another job's files.
     mark: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    warning: str = ''  # set by fn when it succeeded but something is missing: the Windows alert says so
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
         if progress is not None:
