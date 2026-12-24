@@ -1,4 +1,5 @@
 """Photos that are missing (offscreen): the question after a scan, its answers, the warning on the Library page."""
+import os
 import time
 from types import SimpleNamespace
 
@@ -257,7 +258,7 @@ def test_the_viewer_shows_where_it_was(qapp, window, nameless, tmp_path):
     _wait(qapp, lambda: not viewer._loading, 10)
     assert viewer.title.text() == "q00.jpg"
     assert str(tmp_path / "pics") in viewer.details.text() and ".missing" not in viewer.details.text()
-    message = viewer.canvas.message
+    message = viewer.canvas.message.replace("\\\\", "\\")  # the error quotes the path: twice as many on Windows
     assert message.startswith("Can't open this photo") and str(tmp_path / "pics" / "q00.jpg") in message
 
 
@@ -328,4 +329,4 @@ def test_dragging_it_out_gives_no_made_up_path(window, nameless, monkeypatch):
     assert not dragged
     real = window.db.one("SELECT path FROM photos WHERE path=?", (scanner.unparked(path),))[0]
     dragout.drag_files(window, [path, real])
-    assert [u.toLocalFile() for u in dragged[0]] == [real]
+    assert [os.path.normpath(u.toLocalFile()) for u in dragged[0]] == [real]
