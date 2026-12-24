@@ -18888,8 +18888,12 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None, is_visible
                 ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
                 ui.button("Remove", on_click=lambda: dlg.submit(True)).props("unelevated color=negative")
         if await dlg:
-            history.hide_folders(removed_run_folders(picked, history.list_runs()))
-            history.delete_runs([r["id"] for r in picked])
+            try:
+                history.check_hidden_lists(history.history_dir())
+                history.hide_folders(removed_run_folders(picked, history.list_runs()))
+                history.delete_runs([r["id"] for r in picked])
+            except history.HiddenHeld as e:
+                ui.notify(str(e), type="warning")
             reload(True)
 
     async def trim_run():

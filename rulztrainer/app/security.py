@@ -6,6 +6,7 @@ to import: webui imports PROXY_HEADERS and is_local_viewer from here at import t
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import os
 import secrets
@@ -168,7 +169,11 @@ def name_forms(name: str) -> set[str]:
     if name.endswith(".local"):
         name = name[: -len(".local")]
     short = name.split(".")[0]
-    return {n for n in (name, short, f"{short}.local", f"{name}.local") if n and not n.startswith(".")}
+    forms = {n for n in (name, short, f"{short}.local", f"{name}.local") if n and not n.startswith(".")}
+    for n in tuple(forms):  # (a browser sends a name with letters outside ASCII as xn--...)
+        with contextlib.suppress(UnicodeError):
+            forms.add(n.encode("idna").decode("ascii"))
+    return forms
 
 
 def machine_names() -> set[str]:

@@ -205,8 +205,11 @@ def test_a_hidden_list_that_stays_held_removes_nothing(hidden, tmp_path, hold):
     before = {p.name: p.read_bytes() for p in hidden.iterdir()}
     hold(history.HIDDEN_VAST, ALWAYS)
     hold(history.HIDDEN_FOLDERS, ALWAYS)
-    assert history.delete_runs(["vast-1-c", "local"], hidden) == 0
-    assert history.hide_folders([tmp_path / "job"], hidden) == 0
+    for remove in (lambda: history.delete_runs(["vast-1-c", "local"], hidden),
+                   lambda: history.hide_folders([tmp_path / "job"], hidden),
+                   lambda: history.check_hidden_lists(hidden)):
+        with pytest.raises(history.HiddenHeld, match="nothing was removed"):  # (said, not only logged)
+            remove()
     assert history.hide_folders([], hidden) == 0
     assert {p.name: p.read_bytes() for p in hidden.iterdir()} == before
 

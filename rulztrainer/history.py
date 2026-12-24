@@ -838,9 +838,19 @@ def set_label(run_id: str, label: str, root: Path | None = None) -> bool:
     return True
 
 
+class HiddenHeld(OSError):
+    """A list of the removed runs cannot be read now, so nothing was removed (its text says so)."""
+
+
+def check_hidden_lists(root: Path) -> None:
+    """Raises HiddenHeld when a hidden list cannot be read now: for a caller that deletes files before it removes."""
+    _hidden_for_write(root / HIDDEN_FOLDERS, dict)
+    _hidden_for_write(root / HIDDEN_VAST, list)
+
+
 def _hidden_for_write(path: Path, kind: type):
-    """A hidden list (`kind`: list or dict) for a change that is written back; None when it cannot be read now: written
-    then, every run removed earlier would come back. A damaged file is kept aside (_move_aside)."""
+    """A hidden list (`kind`: list or dict) for a change that is written back. Raises HiddenHeld when it cannot be read
+    now: written then, every run removed earlier would come back. A damaged file is kept aside (_move_aside)."""
     try:
         try:
             data = storage.read_json(path, kind())
@@ -852,7 +862,8 @@ def _hidden_for_write(path: Path, kind: type):
             data = kind()
     except OSError as e:
         log.warning("Nothing was removed from the runs list: %s cannot be read now (%s). Try again.", path.name, e)
-        return None
+        raise HiddenHeld("The list of removed runs cannot be read now (another program holds it): nothing was removed. "
+                         "Try again.") from e
     return data
 
 
@@ -921,14 +932,13 @@ def folder_hidden(folder, hidden: dict[str, str], status: dict | None = None) ->
 def hide_folders(folders, root: Path | None = None) -> int:
     """Put job folders on the hidden list: the new UI's runs list leaves them out and import_jobs makes no run of
     them, until a new run is trained in them or Import old runs is pressed (unhide_folders). Nothing in the folders
-    is touched. Returns how many were added; 0 when the history folder cannot be written or the list cannot be read."""
+    is touched. Returns how many were added; 0 when the history folder cannot be written. Raises HiddenHeld when the
+    list cannot be read now."""
     root = history_dir() if root is None else root
     if not _can_write(root):
         return 0
     folders = list(folders)
     hidden = _hidden_for_write(root / HIDDEN_FOLDERS, dict) if folders else {}
-    if hidden is None:
-        return 0
     n = 0
     for folder in folders:
         try:
@@ -971,7 +981,8 @@ def imported_from(rec: dict) -> Path | None:
 def delete_runs(run_ids: list[str], root: Path | None = None) -> int:
     """Remove runs from the history (the record and the probe thumbnails). A vast.ai run's id is also put on the
     hidden list, so the next import of the Fleet's records leaves it out; the Fleet's record and the downloaded files
-    are never touched. Returns how many were removed; 0 when the hidden list cannot be read now (nothing is removed)."""
+    are never touched. Returns how many were removed. Raises HiddenHeld when the hidden list cannot be read now
+    (nothing is removed)."""
     root = history_dir() if root is None else root
     n = 0
     if not _can_write(root):
@@ -979,8 +990,6 @@ def delete_runs(run_ids: list[str], root: Path | None = None) -> int:
     vast = [r for r in run_ids if str(r).startswith(VAST_PREFIX)]
     if vast:
         hidden = _hidden_for_write(root / HIDDEN_VAST, list)
-        if hidden is None:
-            return 0
         _write(root / HIDDEN_VAST, sorted({str(x) for x in hidden} | set(vast)))
     for rid in run_ids:
         p = root / f"{rid}.json"
