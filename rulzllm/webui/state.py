@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from . import presets
 from . import settings as settings_mod
 from .jobs import DataCheckJob, ExportJob, FitCheckJob, FitPlanJob, JobManager, TaskScoresJob, link_jobs
 from .runconfig import form_defaults
+from .train_queue import QueueRunner, TrainQueue
 
 
 def _smi_gpu(smi: str, index: int) -> dict[str, Any] | None:
@@ -125,8 +127,10 @@ def detect_gpus() -> list[dict[str, Any]]:
     if not smi:
         return []
     try:
+        # (no console window on Windows: the run queue asks every few seconds)
         out = subprocess.run([smi, "--query-gpu=index,name,memory.total,memory.free", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=10, check=True).stdout
+                             capture_output=True, text=True, timeout=10, check=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     except Exception:  # noqa: BLE001
         return []
     return parse_gpu_list(out)
@@ -156,6 +160,8 @@ class AppState:
     prep: DataCheckJob = field(default_factory=DataCheckJob)
     plan: FitPlanJob = field(default_factory=FitPlanJob)
     taskscores: TaskScoresJob = field(default_factory=TaskScoresJob)
+    queue: TrainQueue = field(default_factory=TrainQueue)  # runs waiting for the cards
+    runner: QueueRunner | None = None  # what starts them; made by app.main() only
     form: dict[str, Any] = field(default_factory=dict)  # the Data and Train pages' form (one config)
     export_form: dict[str, Any] = field(default_factory=dict)  # the Export page's choices
     monitor_job: str = ""  # the run folder the Monitor shows ("" = the current or last job)
@@ -171,12 +177,18 @@ class AppState:
 
     def __post_init__(self) -> None:
         link_jobs(self.jobs, self.fit, self.export)
+        self.jobs.on_start = self._note_cards
         if not self.form:
             self.form = form_defaults(str(self.settings.effective_output_dir()))
             saved = presets.load_form()
             self.form_locked = saved is None
             self.form.update(saved or {})
         self.saved_form = presets.clean(self.form)
+
+    def _note_cards(self, rec: dict[str, Any]) -> None:
+        """A training run was started: keep what the cards had free, for the run queue. In a thread, as Start is a click
+        on the pages' event loop and nvidia-smi can take seconds."""
+        threading.Thread(target=self.queue.note_start, args=(rec["started"], detect_gpus), daemon=True).start()
 
     def save_form(self) -> None:
         """Keep the form for the next start, when it changed. A failed write is tried again at the next call."""

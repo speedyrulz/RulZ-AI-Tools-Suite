@@ -26,7 +26,8 @@ BASE_FORMAT_CHOICES = {"bf16": "bf16 (full precision, 2 bytes a weight)", "int8"
                        "4bit": "4 bit (smallest, prepared once on the CPU)"}
 SCHEDULE_CHOICES = {"cosine": "Cosine", "linear": "Linear", "constant": "Constant"}
 LONG_SESSION_CHOICES = {"cut": "Cut at the last answer that fits", "drop": "Drop the session",
-                        "middle": "Drop middle turns (loses context)"}
+                        "middle": "Drop middle turns (loses context)",
+                        "parts": "Split into parts (trains the later turns too)"}
 LOSS_CHOICES = {"liger": "Liger (fused, fastest)", "chunked": "Chunked (fallback)"}
 KIND_CHOICES = {k: k for k in rcfg.SOURCE_KINDS}
 GPU_MODE_CHOICES = {"one": "One card", "two_copies": "Two copies", "split": "Split model",

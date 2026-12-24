@@ -28,7 +28,8 @@ REASON_TEXT = {
     "not_prefix_stable": "Template is not prefix-stable", "template not prefix-stable": "Template is not prefix-stable",
 }
 SPLIT_TEXT = {"train": "Train", "held_out": "Held out"}
-CUT_TEXT = {None: "Whole", "cut_at_turn": "Cut at a turn", "middle_dropped": "Middle dropped"}
+CUT_TEXT = {None: "Whole", "cut_at_turn": "Cut at a turn", "middle_dropped": "Middle dropped",
+            "later_part": "Later part"}
 ORDERS = {"file": "File and line", "trained_desc": "Most trained tokens", "trained_asc": "Fewest trained tokens",
           "tokens_desc": "Longest first", "tokens_asc": "Shortest first"}
 SAMPLE_COLUMNS = [("file", "File"), ("line", "Line"), ("task", "Task"), ("split", "Split"), ("tokens", "Tokens"),
@@ -68,25 +69,33 @@ def source_labels(index: dict) -> list[str]:
 
 def place(index: dict, labels: list[str], item: dict) -> tuple[str, str]:
     """(file, line) of a sample or a refused row. A text source names its document, and a window of it; a JSON array
-    counts rows, not lines."""
+    counts rows, not lines; a later part of a session says which one it is."""
     if item.get("document") is not None:
         return str(item["document"]), f"window {item['window']}" if item.get("window") else ""
     n = item["source"]
     line = item.get("line")
     if line is None:
         return labels[n], ""
-    return labels[n], f"row {line}" if index["sources"][n].get("unit") == "row" else str(line)
+    where = f"row {line}" if index["sources"][n].get("unit") == "row" else str(line)
+    return labels[n], f"{where}, part {item['part']}" if item.get("part") else where
+
+
+def later_parts_unused(index: dict, s: dict) -> bool:
+    """Whether a sample is the first part of a held-out session: nothing after its cut is used."""
+    mode = (index["report"].get("settings") or {}).get("long_sessions")
+    return mode == "parts" and s["split"] == "held_out" and bool(s["cut"])
 
 
 def filter_samples(samples: list[dict], *, source: int | None = None, split: str = "", cut: str = "",
                    shortened: bool = False, text: str = "", order: str = "file") -> list[int]:
-    """The positions in `samples` that pass the filters, in `order` (the index is in source and row order). `text` is
-    looked for in the task and the sample id, any case."""
+    """The positions in `samples` that pass the filters, in `order` (the index is in source and row order). `cut`:
+    cut | whole | part (later parts of a session, which are neither). `text` is looked for in the task and the sample
+    id, any case."""
     needle = (text or "").strip().casefold()
     found = [i for i, s in enumerate(samples)
              if (source is None or s["source"] == source)
              and (not split or s["split"] == split)
-             and (not cut or bool(s["cut"]) == (cut == "cut"))
+             and (not cut or cut == ("part" if s.get("part") else "cut" if s["cut"] else "whole"))
              and (not shortened or s.get("shortened"))
              and (not needle or needle in f"{s.get('task') or ''}\n{s['id']}".casefold())]
     if order != "file":
@@ -97,11 +106,11 @@ def filter_samples(samples: list[dict], *, source: int | None = None, split: str
 
 def refused_and_cut(index: dict) -> list[dict]:
     """The refused rows and the samples that were cut, in source and row order: {source, line, document, window,
-    reason (readable), length (tokens before a cut; None when unknown)}."""
+    reason (readable), length (tokens before a cut; None when unknown)}. A session split into parts is one row."""
     rows = [{**r, "window": None, "reason": reason_text(r["reason"])} for r in index["refused"]]
     rows += [{"source": s["source"], "line": s["line"], "document": s["document"], "window": s["window"],
               "reason": CUT_TEXT.get(s["cut"], str(s["cut"])), "length": s["full_length"]}
-             for s in index["samples"] if s["cut"]]
+             for s in index["samples"] if s["cut"] and not s.get("part")]
     return sorted(rows, key=lambda r: (r["source"], r["line"] or 0, r["document"] or "", r["window"] or 0))
 
 
@@ -257,8 +266,10 @@ class InspectView:
                                    "w-56")
             self.f_source.set_visibility(len(self.labels) > 1)
             self.f_split = choose("Split", {"": "Train and held out", **SPLIT_TEXT}, "", "sample-split", "w-48")
-            self.f_cut = choose("Cut or whole", {"": "Cut and whole", "cut": "Cut", "whole": "Whole"}, "", "sample-cut",
-                                "w-40")
+            cuts = {"": "Cut and whole", "cut": "Cut", "whole": "Whole"}
+            if any(s.get("part") for s in self.index["samples"]):
+                cuts = {**cuts, "": "All", "part": "Later parts"}
+            self.f_cut = choose("Cut or whole", cuts, "", "sample-cut", "w-40")
             self.f_order = choose("Order", ORDERS, "file", "sample-order", "w-52")
             self.f_text = ui.input("Task or sample id", on_change=changed) \
                 .props("outlined dense clearable debounce=300").classes("w-56 rulz-mono").mark("sample-search")
@@ -359,9 +370,15 @@ class InspectView:
         file, line = place(index, self.labels, s)
         where = "" if not line else line if line.startswith(("row ", "window ")) else f"line {line}"
         self.title.set_text(f"{file}, {where}" if where else file)
+        cut = CUT_TEXT.get(s["cut"], s["cut"])
+        if s.get("part"):
+            cut = f"Part {s['part']} of a session of {s['full_length']:,} tokens"
+        elif s["cut"]:
+            cut += f" from {s['full_length']:,} tokens"
         facts = [f"Task {s['task']}" if s["task"] else "No task ID", SPLIT_TEXT.get(s["split"], s["split"]),
-                 f"{s['tokens']:,} tokens, {s['trained']:,} trained",
-                 CUT_TEXT.get(s["cut"], s["cut"]) + (f" from {s['full_length']:,} tokens" if s["cut"] else "")]
+                 f"{s['tokens']:,} tokens, {s['trained']:,} trained", cut]
+        if later_parts_unused(index, s):
+            facts.append("Held out: its later parts are not used")
         if s.get("shortened"):
             facts.append(f"{s['shortened']:,} trained turn(s) after a shortened tool result")
         self.meta.set_text(". ".join(facts) + f". Sample ID {s['id']}")
@@ -413,5 +430,5 @@ class InspectView:
         self.more.set_text(f"Show more ({end:,} of {total:,} characters shown)")
 
 
-__all__ = ["InspectView", "PagedTable", "filter_samples", "load_inspection", "note", "place", "reason_text",
-           "refused_and_cut", "shortened_line", "slice_segments", "source_labels"]
+__all__ = ["InspectView", "PagedTable", "filter_samples", "later_parts_unused", "load_inspection", "note", "place",
+           "reason_text", "refused_and_cut", "shortened_line", "slice_segments", "source_labels"]

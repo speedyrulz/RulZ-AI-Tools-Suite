@@ -17,6 +17,13 @@ copied to a rental is the same as here. Two sources can share a file name (every
 a second row with an id already seen is the same row at the same line of a same-named file and is refused as a
 duplicate, so ids stay unique. Of a text document only the windows already seen are left out (a longer version of the
 same file keeps its new text); it is refused when that is all of them.
+
+`long_sessions: parts` makes further samples of a long conversation. The first part is `cut`'s sample with its id and
+alone decides the held-out split, so both settings hold out the same samples. Later parts follow their part one into
+the training set, right behind it; those of a held-out conversation are not used. Part k's id is that of the row with
+"part k" added to the content hash. A later part with the tokens and labels of one already added is left out: the same
+conversation can be in several files, or in several rows that each end at a later answer. LLM Suite's chat export has
+such rows and says so: each of them gets later parts for its own reply only (cutting.later_parts, `last_reply`).
 """
 from __future__ import annotations
 
@@ -26,6 +33,7 @@ import json
 import logging
 import sys
 from array import array
+from collections import Counter
 from dataclasses import dataclass
 
 from ..config import without_default_detect
@@ -54,7 +62,7 @@ class Sample:
     input_ids: tuple[int, ...]
     labels: tuple[int, ...]   # same length; -100 where not trained
     n_trained: int            # count of labels != -100 after the shift (labels[1:]); the step-wide N uses this
-    cut: str | None           # None | "cut_at_turn" | "middle_dropped"
+    cut: str | None           # None | "cut_at_turn" | "middle_dropped" | "later_part"
 
 
 @dataclass
@@ -168,7 +176,8 @@ def build_dataset(cfg_data, tokenizer, *, max_tokens: int, cache_dir=None, cache
 def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBuild:
     """build_dataset without the cache. `collector` (rulzllm.datainspect.Collector) is told what became of every row:
     source(src) as each source starts, then keep_conversation / keep_window per sample and refuse per refused row or
-    document. It only watches: samples, report and fingerprint are the same with and without it."""
+    document; keep_part per later part of a long session, once the split is known. It only watches: samples, report and
+    fingerprint are the same with and without it."""
     cfg = _data_config(cfg_data)
     max_tokens = int(max_tokens)
     if max_tokens < 2:
@@ -182,11 +191,14 @@ def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBu
     seen: set[str] = set()
     ints = SharedInts()
     reports: list[report.SourceReport] = []
+    later: dict[str, _Later] = {}  # long_sessions: parts, what follows a part one (by its sample id)
     for src_cfg in cfg.sources:
         src = formats.read_source(src_cfg.path, src_cfg.kind, cfg.detect)
         rep = report.SourceReport(str(src.path), str(src.file), src.kind, src.detected)
         reports.append(rep)
         rep.counts["read"] = src.read
+        if cfg.long_sessions == "parts" and src.kind != "text":
+            rep.parts = Counter()
         rep.extra = src.extra
         rep.first_task_row = src.first_task_row
         if collector is not None:
@@ -205,13 +217,16 @@ def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBu
                                 ints=ints, collector=collector)
         else:
             new = _conversation_samples(src, kind, tokenizer, rep, seen, max_tokens=max_tokens,
-                                        long_sessions=cfg.long_sessions, ints=ints, collector=collector)
+                                        long_sessions=cfg.long_sessions, ints=ints, later=later, collector=collector)
         samples += [s for s, _ in new]
         documents += [doc for _, doc in new]
         owner += [rep] * len(new)
 
+    # Only part ones are split, as with `cut`; the id of a later part stands for its session.
+    part_one = {p.sample.sample_id: sid for sid, more in later.items() for p in more.parts}
     held, info = heldout.split([(s.sample_id, s.task_id, doc) for s, doc in zip(samples, documents)],
-                               every=int(cfg.held_out.every), ids=list(cfg.held_out.ids or []),
+                               every=int(cfg.held_out.every),
+                               ids=[part_one.get(str(x), x) for x in cfg.held_out.ids or []],
                                same=heldout.first_ids(samples, documents))
     moved = heldout.copies(samples, held, documents)
     if moved:  # (in the report only when there are any)
@@ -221,10 +236,13 @@ def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBu
         log.warning("Data: %d training sample(s) are copies of held-out ones and were held out too, so the held-out "
                     "loss measures unseen text", len(moved))
     train, held_out = [], []
+    added: set[tuple] = set()  # (input_ids, labels) of the later parts in `train`
     for i, (s, rep) in enumerate(zip(samples, owner)):
         is_held = i in held
         (held_out if is_held else train).append(s)
         rep.split(is_held, s.n_trained)
+        if s.sample_id in later:
+            _add_later(later[s.sample_id], s, is_held, rep, train, added, collector)
 
     settings = {"max_tokens": max_tokens, "long_sessions": cfg.long_sessions, "text_window": window,
                 "text_overlap": overlap, "held_out_every": int(cfg.held_out.every)}
@@ -233,10 +251,49 @@ def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBu
     return DatasetBuild(train=train, held_out=held_out, report=rep_dict, fingerprint=fp)
 
 
+@dataclass
+class _Part:
+    """A later part, waiting for the split."""
+    sample: Sample
+    number: int               # 2, 3, ...
+    turns_trained: int
+    turns_unstable: int
+    note: tuple | None        # the collector's (datainspect.Collector.note)
+
+
+@dataclass
+class _Later:
+    """What cutting.later_parts made of a conversation."""
+    parts: list[_Part]
+    turns_unstable: int       # turns taken that are in no part
+
+
+def _add_later(more: _Later, first: Sample, is_held: bool, rep: report.SourceReport, train: list[Sample],
+               added: set[tuple], collector) -> None:
+    """Append the later parts of `first` to `train`, unless it is held out: then they are only counted."""
+    if is_held:
+        rep.parts["held_out_sessions"] += bool(more.parts)
+        return
+    before = len(train)
+    for p in more.parts:
+        s = p.sample
+        if (s.input_ids, s.labels) in added:
+            rep.parts["repeats"] += 1
+            continue
+        added.add((s.input_ids, s.labels))
+        train.append(s)
+        rep.keep_part(len(s.input_ids), s.n_trained, p.turns_trained, p.turns_unstable)
+        if collector is not None:
+            collector.keep_part(s, first.sample_id, p.number, p.note)
+    rep.parts["sessions"] += len(train) > before
+    rep.take_turns(0, more.turns_unstable)
+
+
 def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: report.SourceReport, seen: set[str],
-                          *, max_tokens: int, long_sessions: str, ints: SharedInts,
+                          *, max_tokens: int, long_sessions: str, ints: SharedInts, later: dict[str, _Later],
                           collector=None) -> list[tuple[Sample, None]]:
-    """(sample, None) per kept row: a conversation has no text document."""
+    """(sample, None) per kept row: a conversation has no text document. With `parts` the samples after a row's first
+    go into `later`."""
     def refuse(row, reason: str, full_length: int | None = None) -> None:
         rep.refuse(reason, full_length)
         if collector is not None:
@@ -261,6 +318,15 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
                            cut=enc.cut), None))
         if collector is not None:
             collector.keep_conversation(out[-1][0], row.index, enc)
+        if long_sessions == "parts" and enc.cut:
+            encs, unstable = cutting.later_parts(tokenizer, row.messages, row.tools, enc, max_tokens=max_tokens,
+                                                 last_reply=formats.is_chat_export(row.meta), pieces=pieces)
+            later[sid] = _Later([_Part(
+                Sample(sample_id=sample_id(src.name, row.index, f"{row.content_hash}\x00part {k}"),
+                       source=str(src.file), kind=kind, task_id=row.task_id, input_ids=ints(e.input_ids),
+                       labels=ints(e.labels), n_trained=e.n_trained, cut=e.cut),
+                k, e.turns_trained, e.turns_unstable, None if collector is None else collector.note(e))
+                for k, e in enumerate(encs, 2)], unstable)
     return out
 
 

@@ -1063,6 +1063,10 @@ class Trainer:
                  summ.get("cache", "not used"))
         for reason, n in sorted(summ["refused"].items()):
             log.info("  refused %d: %s", n, reason)
+        parts = tot.get("parts") or {}
+        if parts.get("samples"):
+            log.info("  %d of the train samples are later parts of %d long sessions", parts["samples"],
+                     parts["sessions"])
         if not build.train:
             raise TrainError("no training samples: every sample was refused or held out (data.held_out.ids), nothing "
                              "to train")
@@ -3275,7 +3279,8 @@ def check(config_path, job_dir=None) -> dict:
     tokens_per_step, training_hash, warnings, data (the summary)} or {"ok": False, "error"}. `warnings`: what the
     config allows but should not be left as it is (config.two_copies_warning: Two copies with steps of one sample;
     config.held_out_warning: early stop or the best checkpoint without held-out samples;
-    config.task_ids_warning: task ids that data.detect "head" missed).
+    config.task_ids_warning: task ids that data.detect "head" missed). With data.long_sessions "parts" the summary's
+    totals.parts counts the later parts (rulzllm.data.report); `steps` always takes in every sample.
     Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
     written."""
     from rulzllm.data import DataError, step_plan

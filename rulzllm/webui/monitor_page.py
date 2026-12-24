@@ -16,22 +16,24 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from nicegui import ui
+from nicegui import run, ui
 
 from ..runlock import is_held
-from . import presets, state
+from . import presets, queue_view, state
 from .export_page import (EFFECT_TOO_SMALL, best_export_error, best_note, check_lines, checkpoint_marks,
                           checkpoint_rows, export_tags, export_title, pin_and_say, pins_state)
-from .frame import STATUS, StatusBadge, frame, notify_error, notify_ok, open_folder
+from .frame import STATUS, StatusBadge, choose, confirm, frame, notify_error, notify_ok, open_folder
 from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, has_resume_point, list_checkpoints,
                    list_exports,
                    list_runs, read_json, read_status, request_stop, run_folder_target, safe_relative, tail_lines)
 from .theme import button
-from .train_page import card_label, memory_text, mode_name
+from .train_page import TASKSCORES_BUSY, card_label, memory_text, mode_name
+from .train_queue import waiting_count
 from .widgets import card, page_title
 
 LOG_LINES = 200
 RESUMABLE = ("stopped", "failed", "interrupted")
+STOP_ASKS = [("pause", "Stop and pause the queue"), ("next", "Stop, then start the next run")]
 ROLE_TEXT = {"primary": "Primary", "replica": "Copy", "split": "Split part", "helper": "Helper"}
 HELPER_STATUS = {  # the states rulzllm.helper writes to helper.json
     "starting": ("Starting", "hourglass_top", "info"),
@@ -590,6 +592,9 @@ def build() -> None:
                             "files_key": None, "runs_key": None, "pref_points": [], "pref_base": None}
     with frame("monitor") as look:
         page_title("Monitor", "A run, live. It follows the training job; pick another run below to look at it.")
+        # (tick() is below: the button of a finished queued run opens it in the cards under this one)
+        refresh_queue = queue_view.queue_card(st, lambda path: open_run(path), fmt_when) if st.runner is not None \
+            else (lambda: None)
 
         empty = ui.column().classes("w-full")
         with empty:
@@ -687,7 +692,8 @@ def build() -> None:
         def use_settings(path: str | Path) -> None:
             try:
                 st.loaded_notes = presets.use_run(st.form, path, st.output_root(), cwd=st.jobs.cwd,
-                                                  llama_cpp_dir=st.settings.effective_llama_cpp_dir())
+                                                  llama_cpp_dir=st.settings.effective_llama_cpp_dir(),
+                                                  reserved=st.queue.reserved_names(st.output_root()))
             except presets.LoadError as e:
                 notify_error(f"The settings were not loaded. {e}")
                 return
@@ -699,20 +705,65 @@ def build() -> None:
                 st.monitor_job = str(view["dir"])  # the Compare page opens on the run shown here
             ui.navigate.to("/compare")
 
-        def do_stop() -> None:
-            job_dir = view["dir"]
+        def write_stop(job_dir: Path) -> None:
+            # looked at now, not when the button was pressed: only this run is stopped, never one that came after it
             ours = st.jobs.is_running() and st.jobs.current_job_dir() == job_dir
-            if job_dir is not None and not ours and is_held(job_dir):  # started outside this WebUI: STOP works the same
+            if not ours and is_held(job_dir):  # started outside this WebUI: STOP works the same
                 request_stop(job_dir)
                 notify_ok("Stop requested. The trainer finishes the step, saves and ends.")
-            elif st.jobs.request_stop():
+            elif ours and st.jobs.request_stop():
                 notify_ok("Stop requested. The trainer finishes the step, saves and ends.")
             else:
                 notify_error("No training job is running.")
 
-        def do_resume() -> None:
+        async def do_stop() -> None:
             job_dir = view["dir"]
             if job_dir is None:
+                return
+            data = st.queue.peek() if st.runner is not None else None
+            waiting = waiting_count(data) if data and data["paused"] is None else 0
+            if not waiting:
+                write_stop(job_dir)
+                return
+            count = "1 run is" if waiting == 1 else f"{waiting} runs are"
+            choice = await choose("Stop this run?", f"{count} waiting in the queue.", STOP_ASKS)
+            if choice is None:
+                return
+            ours = st.jobs.is_running() and st.jobs.current_job_dir() == job_dir
+            alive = ours or is_held(job_dir)
+            name = Path(job_dir).name
+            # the queue hears about it before STOP is written: the run may end at once
+            if choice == "pause":
+                try:
+                    await run.io_bound(st.queue.pause, "stop", name=name)
+                except Exception as e:  # noqa: BLE001
+                    notify_error(e)
+                    # a run of this app pauses the queue by itself when it ends stopped; one from outside does not
+                    if not ours:
+                        notify_error("Nothing was stopped, because the next queued run would have started. Try again.")
+                        return
+            elif alive:
+                try:
+                    await run.io_bound(st.queue.mark_go_on, job_dir)
+                except Exception as e:  # noqa: BLE001
+                    notify_error(f"{e} The queue will be paused after this run.")
+            if alive:
+                write_stop(job_dir)
+            else:  # it ended while the question was open
+                after = ""
+                if choice == "pause":
+                    after = " The queue is paused."
+                    if st.jobs.is_running():
+                        after += " Another run is going on now: press Stop again to end it."
+                ui.notify(f"{name} had already ended.{after}")
+            tick()
+
+        async def do_resume() -> None:
+            job_dir = view["dir"]
+            if job_dir is None:
+                return
+            if st.taskscores.is_running() and not await confirm("Task scores is running", TASKSCORES_BUSY,
+                                                                ok_label="Resume anyway", primary=False):
                 return
             try:
                 st.jobs.resume(job_dir)
@@ -847,6 +898,7 @@ def build() -> None:
                 cells["when"].set_text(fmt_when(r["updated"]))
 
         def tick() -> None:
+            refresh_queue()
             job_dir = current_target(st)
             running_job = st.jobs.is_running()
             active = st.jobs.current_job_dir()
