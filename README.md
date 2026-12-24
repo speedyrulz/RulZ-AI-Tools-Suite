@@ -730,12 +730,37 @@ not share that file.
 - **On vast.ai:** a run finished, failed, was lost or was continued after an interruption, a run could not be started,
   an instance went down, a watch you set went off, a send needs you.
 - **Spend:** your daily budget was passed, or the credit is running low.
-- Only job names, steps and instance numbers are sent, to the service you choose; no folder paths, no settings, no
-  pictures.
+- Job names, steps and instance numbers are sent, to the service you choose; no folder paths and no settings, and
+  pictures only when you tick them (below).
 - Nothing is sent until you add a channel.
 - Vast.ai events are also sent while only `scripts/vast/rulz_fleet.py daemon` is running.
 - A run the out-of-memory recovery started again is not reported as failed, and events from before you added the first
   channel are not sent late.
+
+</details>
+
+**Pictures and a link.** Each channel has two boxes, *Send pictures* and *Link to the run*, both off. They add to the
+finished, failed and stopped messages of runs on this PC and of vast.ai runs. **A picture of a face leaves your PC**, and
+anyone who knows a public ntfy topic can read it.
+
+<details><summary>Which picture is sent, where the link goes, and who can see them</summary>
+
+- Other messages stay text. A stopped vast.ai run is told as finished.
+- The picture is the best probe render of the run (the winner's in a race), else the newest sample picture of the run
+  that ended (an earlier run's samples in the same job folder are not sent). In an image-edit run a sample of a prompt
+  comes before an edit sample; without sample prompts it is an edit of one of your training pictures that is sent.
+- It is a small JPEG copy (at most 1024 pixels on its longest side and 1 MB) with its metadata removed; the original is
+  never sent.
+- A run with no still picture gives the text alone. So does a picture the service refuses or that cannot be uploaded,
+  and the dialog then shows why under *Last problem*.
+- The link opens the run's **Pictures** page in the new UI over Tailscale, so start the WebUI with `--tailscale`
+  (`run_webui_tailscale.bat`). Without it the message has no link. Tap the notification (ntfy) or the link (Discord,
+  webhook).
+- ntfy.sh keeps the file for a few hours and Discord keeps it. A generic webhook gets the picture inside its JSON
+  (`picture`: `filename`, `mime`, `base64`; `link`). The link holds the names of your PC and of your tailnet.
+- A vast.ai picture comes from the files downloaded so far (every 5 minutes, and after the run ends), so it can be a
+  little old, and there is none when probe and sample downloads are off.
+- The old *Send pictures* box did nothing. A tick you made there is not carried over: tick the new box.
 
 </details>
 
@@ -5529,7 +5554,8 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
   column means (face, body, gold, combined), the best strength per LoRA and the winner.
   - Scores use the run's own scale when every LoRA comes from runs with the same face model, body score and gold face
     and the run's recorded scale can be read; otherwise they use the references' own scale and the page says so.
-    **Pick** puts a label on that run in Previous Runs; nothing is moved.
+    **Pick** puts a label on that run in Previous Runs; nothing is moved. The picked strength is also remembered for the
+    file's ComfyUI info card (see [Using the LoRA in ComfyUI](#using-the-lora-in-comfyui)).
   - **Blind compare** (since 4.17.0) takes two columns (a LoRA at a strength) and shows their pictures of the same
     prompt and seed side by side with the order shuffled and the names hidden; you vote X, Y or Same, and your votes
     and how often each automatic score agreed with you appear under **Your votes** on Previous Runs (see there).
@@ -7603,7 +7629,7 @@ Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word al
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
 caption), the base model's unconditional input.
 
-Caption embedding noise (`cep_gamma`, since 5.14.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
+Caption embedding noise (`cep_gamma`, since 5.20.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
 noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption
 in Pre-training Data Makes Better Diffusion Models", NeurIPS 2024). As in OneTrainer (PR 1235), the value is the noise's
 standard deviation in percent of each token's own RMS, and 2 is the suggested start. Samples, probes, region sweeps and
@@ -10504,6 +10530,36 @@ ComfyUI Launcher (a ComfyUI in WSL is reached as `\\wsl.localhost\<distro>\...`)
 content is reported as already there; a different one asks whether to replace it or keep both.
 
 The copy is written under a temporary name (`.part`) and renamed when complete. Since 4.14.0.
+
+**The info card.** Beside the copy the trainer also writes two files, so the folder itself says how to use the LoRA:
+
+- `<name>.rulz.json`: the trigger word, the strength, steps and CFG, a turbo or sample LoRA, and the companion LoRAs
+  you tested with.
+- `<name>.preview.png`: one picture of what the LoRA was trained to make. **It is a picture of your subject**: if the
+  ComfyUI folder is shared or synced, the picture goes with it.
+
+To switch it off, untick **Write an info card beside each copy** in the ComfyUI folder settings (on by default).
+
+<details><summary>Where the card's numbers come from, and what it never does</summary>
+
+- `<name>` is the name the copy got (with **Keep both** its number too). A pair of expert files gets one card.
+- **Strength** is the one you picked in Test LoRAs: open **Pick** on a column, then press **Download** or **Copy to
+  ComfyUI** (in the classic tab, **Pick** is enough). It is remembered by the file's fingerprint, so a file that changed
+  since the test does not inherit it. Without a pick the card says 1.0, **not tested**.
+- **Steps and CFG** are those your picked test rendered with, else the run's sample settings. The card says so when they
+  belong to a separate sampling model or a distilled model, and it names no turbo LoRA for an already distilled one.
+- With Wan 2.2's Lightning pair they are the pair's own 4 steps at CFG 1, which is what the trainer renders with, and
+  the pair is named with its release folder. A sample LoRA's strength is given when it is not 1.0.
+- A test run on a vast.ai instance gives its steps and CFG only; the turbo and sample LoRAs come from the run's own
+  settings.
+- **Trigger word:** a LoRA Isolation run that read its class word from the captions gets no trigger word in the card,
+  with a note, because the saved settings hold only the plain trigger.
+- The card holds no folder paths, prompts or scores.
+- Only files this app wrote are overwritten. A card that cannot be written never fails the copy.
+- After you switch it off, cards already there are left as they are.
+- The card has not been tried with a real ComfyUI or LoRA manager yet.
+
+</details>
 
 <details><summary>MOSS-Image's file layout</summary>
 

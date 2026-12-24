@@ -39,6 +39,11 @@ export function copyToast(r: ComfyCopyAnswer | null, name: string): { main: stri
   return { main: c.length ? `Copied ${c.map(baseName).join(', ')} to ${parentOf(c[0])}` : `Copied ${name} to ComfyUI`, note }
 }
 
+/** What the server said about the info card beside the copy: written, or why not. */
+export function cardToast(r: ComfyCopyAnswer | null): void {
+  if (r?.card?.note) toast(r.card.note, r.card.written ? 'info' : 'error')
+}
+
 export interface FileBlock {
   title: string
   /** `pair`: the server's own group holds several files (an expert pair), not a group the page made by merging singles. */
@@ -133,6 +138,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
       const t = copyToast(r, name)
       toast(t.main)
       if (t.note) toast(t.note, 'info')
+      cardToast(r)
       setConflict(null)
     } catch (e) {
       if (e instanceof ApiError && e.code === 'comfyui_folder') setFolderDlg({ retry: { name, how } })
@@ -150,6 +156,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
       const t = copyToast(r, name)
       toast(t.main)
       if (t.note) toast(t.note, 'info')
+      cardToast(r)
       toast(r?.message ?? 'Asked the launcher to open this in RulZ Render')
       setConflict(null)
     } catch (e) {

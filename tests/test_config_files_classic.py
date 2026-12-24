@@ -69,7 +69,7 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # 416 before 4.159.0 removed Automagic 4's four settings; 413 before 4.158.0's ffn_chunk_rows,
     # audio_preservation_weight and audio_preservation_every; 412 before 4.168.0's keel_history and
     # automagic_depth_rates; 414 before 4.169.0's automagic_taper and automagic_taper_to;
-    # 416 before 4.170.0's automagic_momentum; 417 before 5.14.0's cep_gamma
+    # 416 before 4.170.0's automagic_momentum; 417 before 5.20.0's cep_gamma
     assert ". 418 newer options use their defaults: preset, experiment," in s["status"]
     assert s["status"].endswith(" and 406 more")
 
