@@ -8,9 +8,9 @@ using System.Windows.Forms;
 
 namespace RulZ.ImageTournament
 {
-    enum ViewMode { SideBySide, Split }
+    enum ViewMode { SideBySide, Split, Flip }
 
-    // Draws two images side by side, or overlapped with a draggable divider (split).
+    // Draws two images side by side, overlapped with a draggable divider (split), or one at a time in the same spot (flip).
     // Zoom and pan are shared: each image is fitted to its pane, then both are zoomed by the
     // same factor around the same point, measured as a fraction of the image's width and
     // height. That keeps both images showing the same spot relative to their middle.
@@ -45,7 +45,19 @@ namespace RulZ.ImageTournament
         object[] _nextOf; // null: not wanted any more, and the worker stops after the image it is at
         Task<bool> _nextTask;
 
+        // The pair (or the champion, with _pairRight null), and which of it is drawn: _left and _right, except in the flip view,
+        // where _left is the one of the two that shows and _right is null.
+        LoadedImage _pairLeft, _pairRight;
         LoadedImage _left, _right;
+        bool _showOther; // the flip view shows the right image
+        bool _blind;
+
+        // The flip view keeps the finished picture of its other side too, so going back and forth is at once. It is drawn a
+        // moment after this side (_spareTimer), once per pair and view.
+        Bitmap _spare;
+        object[] _spareOf;
+        readonly Timer _spareTimer = new Timer { Interval = 60 };
+
         string _message = "", _bannerText;
         bool _dropHint, _loading, _fast;
         ViewMode _mode;
@@ -64,6 +76,7 @@ namespace RulZ.ImageTournament
             TabStop = true;
             // Draw with a fast filter while zooming/panning, then redraw in high quality once it settles.
             _settle.Tick += delegate { _settle.Stop(); _fast = false; Invalidate(); };
+            _spareTimer.Tick += delegate { _spareTimer.Stop(); DrawSpare(); };
         }
 
         // Shown above the welcome message.
@@ -72,7 +85,41 @@ namespace RulZ.ImageTournament
         public ViewMode Mode
         {
             get { return _mode; }
-            set { _mode = value; Invalidate(); }
+            set { _mode = value; _showOther = false; Arrange(); Invalidate(); }
+        }
+
+        // In the flip view: the right image takes the left one's place while this is on.
+        public bool ShowOther
+        {
+            get { return _showOther; }
+            set
+            {
+                if (!IsFlip) value = false;
+                if (_showOther == value) return;
+                _showOther = value;
+                _drag = DragKind.None; // the other image may have another size
+                Arrange();
+                Invalidate();
+            }
+        }
+
+        // Hides what tells the images of a pair apart by name or size. A single image (the champion) keeps its label.
+        public bool Blind
+        {
+            get { return _blind; }
+            set { if (_blind != value) { _blind = value; Invalidate(); } }
+        }
+
+        bool IsFlip { get { return _mode == ViewMode.Flip && _pairRight != null; } }
+
+        bool Hidden { get { return _blind && _pairRight != null; } }
+
+        // Which images are drawn, after a new pair or another view.
+        void Arrange()
+        {
+            _left = IsFlip && _showOther ? _pairRight : _pairLeft;
+            _right = IsFlip ? null : _pairRight;
+            if (!IsFlip) DropSpare();
         }
 
         public bool DropHint
@@ -115,7 +162,9 @@ namespace RulZ.ImageTournament
 
         public void ShowMessage(string message)
         {
-            _left = _right = null;
+            _pairLeft = _pairRight = null;
+            _showOther = false;
+            Arrange();
             DropNext();
             DropStill();
             _bannerText = null;
@@ -126,8 +175,10 @@ namespace RulZ.ImageTournament
 
         public void ShowPair(LoadedImage left, LoadedImage right, bool resetView)
         {
-            _left = left;
-            _right = right;
+            _pairLeft = left;
+            _pairRight = right;
+            _showOther = false;
+            Arrange();
             _bannerText = null;
             _loading = false;
             if (resetView) ResetView();
@@ -136,8 +187,10 @@ namespace RulZ.ImageTournament
 
         public void ShowSingle(LoadedImage image, string banner, bool resetView)
         {
-            _left = image;
-            _right = null;
+            _pairLeft = image;
+            _pairRight = null;
+            _showOther = false;
+            Arrange();
             _bannerText = banner;
             _loading = false;
             if (resetView) ResetView();
@@ -150,6 +203,37 @@ namespace RulZ.ImageTournament
             if (left == null || right == null || left.Bitmap == null || right.Bitmap == null) return;
             _plan = new NextPair { Left = left, Right = right, ResetView = resetView };
             if (_stillOf != null) DrawAhead();
+        }
+
+        // The image drawn under a point, also one that couldn't be opened; null outside any.
+        public LoadedImage ImageAt(Point p)
+        {
+            if (_left == null || !ClientRectangle.Contains(p)) return null;
+            if (!IsPair) return _left;
+            Rectangle a, b;
+            GetPanes(out a, out b);
+            return (_mode == ViewMode.Split ? p.X >= DividerX : p.X >= b.X) ? _right : _left;
+        }
+
+        // A copy of the whole image that belongs to the caller, on white where it is transparent; null when the image is no
+        // longer shown.
+        public Bitmap CopyOf(LoadedImage image)
+        {
+            if (image == null || image != _pairLeft && image != _pairRight || image.Bitmap == null) return null;
+            if (_nextScene != null && Uses(_nextScene, image)) StopNext();
+            var copy = new Bitmap(image.Size.Width, image.Size.Height, PixelFormat.Format24bppRgb);
+            try
+            {
+                using (var g = Graphics.FromImage(copy))
+                {
+                    g.Clear(Color.White);
+                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(image.Bitmap, new Rectangle(Point.Empty, copy.Size), 0, 0, copy.Width, copy.Height, GraphicsUnit.Pixel);
+                }
+                return copy;
+            }
+            catch (Exception) { copy.Dispose(); throw; }
         }
 
         // Called before an image's bitmaps are freed.
@@ -329,7 +413,7 @@ namespace RulZ.ImageTournament
                 }
                 Rectangle a, b;
                 GetPanes(out a, out b);
-                if (!IsPair) DrawLabel(g, _left, a, null, false);
+                if (!IsPair) DrawLabel(g, _left, a, !IsFlip ? null : _showOther ? "RIGHT" : "LEFT", false);
                 else
                 {
                     bool split = _mode == ViewMode.Split;
@@ -342,7 +426,11 @@ namespace RulZ.ImageTournament
             if (_bannerText != null) DrawBanner(g);
             if (_loading) DrawPill(g, "Loading…", _bold, Theme.Text, ClientSize.Height / 2);
             if (_dropHint) DrawDropHint(g);
-            if (_stillOf != null) DrawAhead();
+            if (_stillOf != null)
+            {
+                DrawAhead();
+                if (IsFlip && !SpareIsReady()) { _spareTimer.Stop(); _spareTimer.Start(); }
+            }
         }
 
         // OnPaint covers all of it.
@@ -364,7 +452,7 @@ namespace RulZ.ImageTournament
 
         void DrawError(Graphics g, LoadedImage image, Rectangle clip)
         {
-            TextRenderer.DrawText(g, "Couldn't open this image\n\n" + image.FileName + "\n" + image.Error, _bold, clip,
+            TextRenderer.DrawText(g, "Couldn't open this image" + (Hidden ? "" : "\n\n" + image.FileName + "\n" + image.Error), _bold, clip,
                 Theme.ErrorText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
 
@@ -372,7 +460,7 @@ namespace RulZ.ImageTournament
         // is part of the picture.
         object[] KeyOf(Scene s)
         {
-            return new object[] { s.Left, s.Right, s.Mode, s.Zoom, s.Center, s.Split, s.Size, BackColor, Theme.Current, _bold };
+            return new object[] { s.Left, s.Right, s.Mode, s.Zoom, s.Center, s.Split, s.Size, BackColor, Theme.Current, _bold, _blind };
         }
 
         static Bitmap NewStill(Size size) { return new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb); }
@@ -387,28 +475,32 @@ namespace RulZ.ImageTournament
             var of = KeyOf(scene);
             if (_stillOf == null || !of.SequenceEqual(_stillOf))
             {
-                _stillOf = null; // not valid until it is drawn
-                if (!TakeNext(of))
+                if (IsFlip) SwapSpare(); // it may be the other side's picture; and this side's is kept
+                if (_stillOf == null || !of.SequenceEqual(_stillOf))
                 {
-                    if (_still == null || _still.Size != size)
+                    _stillOf = null; // not valid until it is drawn
+                    if (!TakeNext(of))
                     {
-                        DropStill();
-                        try { _still = NewStill(size); }
-                        catch (ArgumentException) { return false; }
+                        if (_still == null || _still.Size != size)
+                        {
+                            DropStill();
+                            try { _still = NewStill(size); }
+                            catch (ArgumentException) { return false; }
+                        }
+                        if (_fast)
+                        {
+                            WaitForNext();
+                            scene.DrawFast(_still, BackColor);
+                            using (var s = Graphics.FromImage(_still)) DrawErrors(s, scene);
+                        }
+                        else using (var s = Graphics.FromImage(_still))
+                        {
+                            s.Clear(BackColor);
+                            DrawImages(s);
+                        }
                     }
-                    if (_fast)
-                    {
-                        WaitForNext();
-                        scene.DrawFast(_still, BackColor);
-                        using (var s = Graphics.FromImage(_still)) DrawErrors(s, scene);
-                    }
-                    else using (var s = Graphics.FromImage(_still))
-                    {
-                        s.Clear(BackColor);
-                        DrawImages(s);
-                    }
+                    if (!_fast) _stillOf = of;
                 }
-                if (!_fast) _stillOf = of;
             }
             g.CompositingMode = CompositingMode.SourceCopy;
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
@@ -416,6 +508,52 @@ namespace RulZ.ImageTournament
             g.DrawImage(_still, ClientRectangle, 0, 0, size.Width, size.Height, GraphicsUnit.Pixel);
             g.CompositingMode = CompositingMode.SourceOver;
             return true;
+        }
+
+        void SwapSpare()
+        {
+            Bitmap picture = _still;
+            object[] of = _stillOf;
+            _still = _spare;
+            _stillOf = _spareOf;
+            _spare = picture;
+            _spareOf = of;
+        }
+
+        void DropSpare()
+        {
+            _spareTimer.Stop();
+            if (_spare != null) _spare.Dispose();
+            _spare = null;
+            _spareOf = null;
+        }
+
+        // The other side of the flip view, as it is looked at now.
+        Scene OtherSide() { return new Scene(_showOther ? _pairLeft : _pairRight, null, _mode, _zoom, _center, _split, ClientSize, DeviceDpi / 96f); }
+
+        bool SpareIsReady() { return _spareOf != null && KeyOf(OtherSide()).SequenceEqual(_spareOf); }
+
+        void DrawSpare()
+        {
+            if (!IsFlip || _fast || _stillOf == null || SpareIsReady()) return;
+            var scene = OtherSide();
+            if (scene.Size.Width <= 0 || scene.Size.Height <= 0) return;
+            if (_nextScene != null && Uses(_nextScene, scene.Left)) StopNext();
+            _spareOf = null;
+            if (_spare == null || _spare.Size != scene.Size)
+            {
+                if (_spare != null) _spare.Dispose();
+                _spare = null;
+                try { _spare = NewStill(scene.Size); }
+                catch (ArgumentException) { return; } // no memory: it is drawn when it is asked for
+            }
+            using (var g = Graphics.FromImage(_spare))
+            {
+                g.Clear(BackColor);
+                foreach (var side in scene.Sides()) scene.Draw(g, side);
+                DrawErrors(g, scene);
+            }
+            _spareOf = KeyOf(scene);
         }
 
         void DropStill()
@@ -430,9 +568,9 @@ namespace RulZ.ImageTournament
         // Starts drawing the planned pair as it will be shown, unless that is done or under way.
         void DrawAhead()
         {
-            if (_plan == null || _fast || _left == null || _plan.Left == _left || _plan.Left == _right || _plan.Right == _left || _plan.Right == _right) return;
+            if (_plan == null || _fast || _left == null || _plan.Left == _pairLeft || _plan.Left == _pairRight || _plan.Right == _pairLeft || _plan.Right == _pairRight) return;
             bool reset = _plan.ResetView;
-            var scene = new Scene(_plan.Left, _plan.Right, _mode, reset ? 1f : _zoom, reset ? new PointF(0.5f, 0.5f) : _center, _split, ClientSize, DeviceDpi / 96f);
+            var scene = new Scene(_plan.Left, _mode == ViewMode.Flip ? null : _plan.Right, _mode, reset ? 1f : _zoom, reset ? new PointF(0.5f, 0.5f) : _center, _split, ClientSize, DeviceDpi / 96f);
             var of = KeyOf(scene);
             if (_nextOf != null && of.SequenceEqual(_nextOf)) return;
             StopNext();
@@ -512,8 +650,8 @@ namespace RulZ.ImageTournament
         void DrawLabel(Graphics g, LoadedImage image, Rectangle pane, string side, bool alignRight)
         {
             if (pane.Width < 60) return;
-            string title = side == null ? image.FileName : side + "  ·  " + image.FileName;
-            string info = image.Bitmap == null ? "" : string.Format("{0} × {1}   ·   {2}   ·   {3:0}%",
+            string title = side == null ? image.FileName : Hidden ? side : side + "  ·  " + image.FileName;
+            string info = image.Bitmap == null || Hidden ? "" : string.Format("{0} × {1}   ·   {2}   ·   {3:0}%",
                 image.Size.Width, image.Size.Height, FormatBytes(image.FileSize),
                 100 * Scene.FitScale(image.Size, pane) * _zoom);
 
@@ -523,7 +661,7 @@ namespace RulZ.ImageTournament
             flags |= TextFormatFlags.EndEllipsis;
             int pad = (int)(8 * Dpi), margin = (int)(10 * Dpi);
             int w = Math.Min(Math.Max(s1.Width, s2.Width) + 2 * pad, (IsPair && _mode == ViewMode.Split ? pane.Width / 2 : pane.Width) - 2 * margin);
-            int h = s1.Height + s2.Height + 2 * pad;
+            int h = s1.Height + (Hidden ? 0 : s2.Height) + 2 * pad;
             int x = alignRight ? pane.Right - margin - w : pane.X + margin;
             var box = new Rectangle(x, pane.Y + margin, w, h);
 
@@ -624,6 +762,8 @@ namespace RulZ.ImageTournament
             if (disposing)
             {
                 _settle.Dispose();
+                DropSpare();
+                _spareTimer.Dispose();
                 DropNext();
                 DropStill();
                 _bold.Dispose();

@@ -235,6 +235,19 @@ static class TournamentTests
         t.Choose(true); // 3 v 4 next, 5 has the bye
         Check(string.Join(",", t.Upcoming(2)) == "5,1", "bye and first winner are preloaded at the end of a round");
 
+        // Shuffling before the first pick: the same images, another order; never after a pick, and undo snapshots stay as they were.
+        t.Start(Images(40));
+        var beforeShuffle = t.Clone();
+        string sorted = string.Join(",", t.AliveImages());
+        Check(t.ShuffleBeforeFirstPick(new Random(5)) && string.Join(",", t.AliveImages()) != sorted
+              && t.AliveImages().OrderBy(int.Parse).SequenceEqual(Images(40)) && t.Remaining == 40, "shuffled before the first pick");
+        Check(string.Join(",", beforeShuffle.AliveImages()) == sorted, "a beforeShuffle keeps its order");
+        t.Choose(true);
+        sorted = string.Join(",", t.AliveImages());
+        Check(!t.ShuffleBeforeFirstPick(new Random(5)) && string.Join(",", t.AliveImages()) == sorted, "not after a pick");
+        t.Start(Images(1));
+        Check(!t.ShuffleBeforeFirstPick(new Random(5)), "nor a single image");
+
         // RemoveAll drops many images in one pass and keeps the bracket valid.
         t.Start(Images(6));
         t.Choose(true); // 1 beats 2

@@ -137,7 +137,10 @@ namespace RulZ.ImageTournament
         // The options, as the layouts show them and settings.ini keeps them.
         int _loserAction;
         string _losersFolder = "";
-        bool _subfolders, _shuffle, _keepZoom;
+        bool _subfolders, _shuffle, _keepZoom, _blind;
+        ViewMode _twoUp; // the view V goes back to from the flip view
+        ToolStripDropDown _menu; // the open menu of an image
+        bool _reordering; // a change of the order is being saved (see ChangeOrder): adds wait for it
 
         public MainForm(string[] startupPaths)
         {
@@ -186,7 +189,9 @@ namespace RulZ.ImageTournament
             catch (ArgumentException) { }
 
             LoadLogo();
+            KeyPreview = true; // for OnKeyUp
             _view = new CompareView { Dock = DockStyle.Fill, AllowDrop = true, Logo = _logo };
+            _view.MouseUp += (s, e) => { if (e.Button == MouseButtons.Right) ShowImageMenu(e.Location); };
             _view.UseComfortableType(_newUi);
             _sendNoteTimer.Tick += delegate { _sendNoteTimer.Stop(); _sendNote = null; if (!IsDisposed) UpdateStatus(); };
             Activated += delegate { UpdateSendButton(); }; // the launcher may have been set up meanwhile
@@ -304,11 +309,20 @@ namespace RulZ.ImageTournament
 
         internal void SetMode(ViewMode mode)
         {
+            if (mode != ViewMode.Flip) _twoUp = mode;
             _view.Mode = mode;
             _layout.ShowOptions();
             _view.Focus();
             SaveOptions();
         }
+
+        // V and S: between the two views that show both images, also back from the flip view.
+        void ToggleTwoUp()
+        {
+            SetMode(_view.Mode == ViewMode.Flip ? _twoUp : _view.Mode == ViewMode.Split ? ViewMode.SideBySide : ViewMode.Split);
+        }
+
+        internal void LeaveFlip() { SetMode(_twoUp); }
 
         internal void FocusView() { if (!IsDisposed) _view.Focus(); }
 
@@ -328,10 +342,130 @@ namespace RulZ.ImageTournament
         internal bool Subfolders { get { return _subfolders; } }
         internal bool Shuffle { get { return _shuffle; } }
         internal bool KeepZoom { get { return _keepZoom; } }
+        internal bool Blind { get { return _blind; } }
 
         internal void SetSubfolders(bool on) { _subfolders = on; SaveOptions(); }
         internal void SetShuffle(bool on) { _shuffle = on; SaveOptions(); }
         internal void SetKeepZoom(bool on) { _keepZoom = on; SaveOptions(); }
+
+        // Blind mode hides the names until there is a champion. Before the first pick it also shuffles what is there: images
+        // are paired in the order of their names.
+        internal async void SetBlind(bool on)
+        {
+            if (on == _blind) return;
+            if (_busy || AddsWait || Stopping) { _layout.ShowOptions(); return; } // a pick is being carried out: it keeps its match
+            _blind = _view.Blind = on;
+            _layout.ShowOptions();
+            SaveOptions();
+            UpdateStatus();
+            if (!on || _t.MatchesPlayed > 0 || !_t.HasMatch) return;
+            // Undo would bring the old order back, and with it the names' order.
+            if (await ChangeOrder(t => t.ShuffleBeforeFirstPick(_random), "The images were not shuffled")) ClearHistory();
+            else if (!Stopping)
+            {
+                // Hidden names in the names' own order would give them away.
+                _blind = _view.Blind = false;
+                _layout.ShowOptions();
+                SaveOptions();
+                UpdateStatus();
+            }
+            if (!IsDisposed && !_closing) ShowCurrent();
+        }
+
+        // ---------- Changing the order ----------
+
+        // Changes the bracket other than by a pick. After a crash, picks are found again by their pair (PickJournal.Reconcile),
+        // so a pick made on an order that tournament.txt doesn't have would be lost, and every pick after it. So the changed
+        // tournament is saved first, and is the current one only once that worked: true. Meanwhile no pick, undo or add
+        // starts. False if it couldn't be saved (the user is told failed) or the window is closing: nothing has changed.
+        async Task<bool> ChangeOrder(Func<Tournament, bool> change, string failed)
+        {
+            if (_busy || AddsWait || Stopping) return false;
+            _busy = _reordering = true;
+            UpdateSendButton();
+            bool changed = false;
+            string error = null;
+            try
+            {
+                Tournament next = _t.Clone();
+                if (!change(next)) return false;
+                if (!_holdState) // while it is held, nothing is journaled either
+                {
+                    while (_saving != null) { await _saving; await Task.Yield(); }
+                    if (_closing || IsDisposed) return false;
+                    Tournament copy = next.CopyToSave();
+                    Task<string> saving = _saving = Task.Run(() => WriteState(copy, null));
+                    try { error = await saving; }
+                    finally { _saving = null; }
+                    if (_closing || IsDisposed) return false; // closing saved the tournament as it was
+                }
+                if (error == null)
+                {
+                    _t = next;
+                    changed = true;
+                    if (!_holdState)
+                    {
+                        _stateDue = false;
+                        _stateFailures.Record(true);
+                        if (_launchesDelete) DeleteLaunches();
+                    }
+                }
+            }
+            finally
+            {
+                _busy = _reordering = false;
+                if (!IsDisposed && !_closing)
+                {
+                    UpdateSendButton();
+                    if (_stateDue && !_saveTimer.Enabled) _saveTimer.Start();
+                }
+                // Also while _closing: another program may have cancelled the shutdown that set it.
+                if (_closeWhenDone && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(Close));
+            }
+            if (error != null && !Stopping)
+                Ask(new Notice
+                {
+                    Title = failed,
+                    Text = failed + ", because your progress couldn't be saved to " + Settings.Folder + ":\n\n" + error,
+                    Body = "Your progress couldn't be saved to " + Settings.Folder + ":\n\n" + error + "\n\nNothing has changed. Try again in a moment.",
+                    Icon = MessageBoxIcon.Warning,
+                });
+            if (!Stopping) AddPendingPaths(); // what was handed in meanwhile
+            return changed;
+        }
+
+        // ---------- An image's menu ----------
+
+        void ShowImageMenu(Point at)
+        {
+            LoadedImage image = _view.ImageAt(at);
+            // Not while a pick moves the file, and not where the names are hidden.
+            if (image == null || _busy || Stopping || _blind && _t.HasMatch) return;
+            if (_menu != null) _menu.Dispose();
+            var menu = new ThemedMenu(_layout is NewLayout);
+            _menu = menu;
+            string path = image.Path;
+            menu.Add("Show in Explorer", null, delegate { if (!_busy) ShowInExplorer(path); });
+            menu.Add("Copy path", null, delegate { CopyToClipboard("the path", () => path); });
+            if (image.Bitmap != null) menu.Add("Copy image", null, delegate { CopyToClipboard("the image", () => _view.CopyOf(image)); });
+            menu.Show(_view, at);
+        }
+
+        void CopyToClipboard(string what, Func<object> get)
+        {
+            string error;
+            try
+            {
+                object data = get();
+                if (data == null) return; // another pair is shown by now
+                using (data as IDisposable) Clipboard.SetDataObject(data, true, 5, 100);
+                return;
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { error = "Another program is using the clipboard. Try again in a moment."; }
+            catch (ArgumentException) { error = "There is not enough memory for a copy of it."; }
+            catch (OutOfMemoryException) { error = "There is not enough memory for a copy of it."; }
+            Ask(new Notice { Title = "Couldn't copy " + what, Text = "Couldn't copy " + what + ".\n\n" + error, Body = error, Icon = MessageBoxIcon.Warning });
+        }
 
         // ---------- Settings & lifecycle ----------
 
@@ -342,7 +476,9 @@ namespace RulZ.ImageTournament
             _subfolders = _settings.GetBool("subfolders", false);
             _shuffle = _settings.GetBool("shuffle", false);
             _keepZoom = _settings.GetBool("keepZoom", false);
-            SetMode(_settings.Get("viewMode", "") == "Split" ? ViewMode.Split : ViewMode.SideBySide); // shows all the options
+            _blind = _view.Blind = _settings.GetBool("blind", false);
+            _twoUp = _settings.Get("viewMode", "") == "Split" ? ViewMode.Split : ViewMode.SideBySide;
+            SetMode(_settings.GetBool("flip", false) ? ViewMode.Flip : _twoUp); // shows all the options
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -554,7 +690,9 @@ namespace RulZ.ImageTournament
             _settings.Set("subfolders", _subfolders);
             _settings.Set("shuffle", _shuffle);
             _settings.Set("keepZoom", _keepZoom);
-            _settings.Set("viewMode", _view.Mode);
+            _settings.Set("viewMode", _twoUp); // the launcher's backup and older versions know these two
+            _settings.Set("flip", _view.Mode == ViewMode.Flip);
+            _settings.Set("blind", _blind);
             if (!_themeUnchosen) _settings.Set("theme", Theme.IsLight ? "light" : "dark");
         }
 
@@ -972,7 +1110,7 @@ namespace RulZ.ImageTournament
         }
 
         // A question about which tournament goes on is open: images handed in wait for the answer.
-        bool AddsWait { get { return _resuming || _abandoning; } }
+        bool AddsWait { get { return _resuming || _abandoning || _reordering; } }
 
         // Looks for images off the UI thread (large folders take a while), then adds them.
         // Paths dropped while a search is running, or while a saved tournament is being resumed, are queued
@@ -1053,7 +1191,7 @@ namespace RulZ.ImageTournament
                 });
                 return;
             }
-            if (_shuffle)
+            if (_shuffle || _blind)
                 for (int i = fresh.Count - 1; i > 0; i--)
                 {
                     int j = _random.Next(i + 1);
@@ -1395,7 +1533,7 @@ namespace RulZ.ImageTournament
                 s.Round = _t.Round;
                 s.MatchInRound = _t.MatchInRound;
                 s.MatchesInRound = _t.MatchesInRound;
-                s.Bye = _t.ByeThisRound;
+                s.Bye = _blind && _t.ByeThisRound != null ? "name hidden" : _t.ByeThisRound;
                 s.Remaining = _t.Remaining;
                 s.TotalMatches = _t.TotalMatches;
                 Text = string.Format("{0} — Round {1}, {2} left", AppName, _t.Round, _t.Remaining);
@@ -1886,8 +2024,8 @@ namespace RulZ.ImageTournament
                 const string Gone = "It may have been moved or deleted, or its drive isn't connected.\n\n";
                 Ask(new Notice
                 {
-                    Title = "The champion's file could not be found",
-                    Text = "The champion's file could not be found. " + Gone + path,
+                    Title = "The image could not be found",
+                    Text = "The image could not be found. " + Gone + path,
                     Body = Gone + path,
                     Icon = MessageBoxIcon.Warning,
                 });
@@ -1965,6 +2103,19 @@ namespace RulZ.ImageTournament
 
         // ---------- Keyboard ----------
 
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            base.OnKeyUp(e);
+            if (e.KeyCode == Keys.X) _view.ShowOther = false;
+        }
+
+        // The key can be let go in another window.
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            _view.ShowOther = false;
+        }
+
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == Keys.Escape && _layout.HandleEscape()) return true;
@@ -1989,7 +2140,13 @@ namespace RulZ.ImageTournament
                     return true;
                 case Keys.V:
                 case Keys.S:
-                    SetMode(_view.Mode == ViewMode.Split ? ViewMode.SideBySide : ViewMode.Split);
+                    ToggleTwoUp();
+                    return true;
+                case Keys.X:
+                    // Held down it stays with the first press: a new pair starts with its left image.
+                    if (KeyRouting.IsRepeat(msg)) return true;
+                    if (_view.Mode != ViewMode.Flip) SetMode(ViewMode.Flip);
+                    else _view.ShowOther = true;
                     return true;
                 case Keys.F:
                 case Keys.D0:

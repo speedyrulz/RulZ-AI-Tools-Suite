@@ -38,7 +38,7 @@ namespace RulZ.ImageTournament
         NText _folderLabel, _folderHint;
         NField _folder;
         NButton _browse;
-        NCheck _subfolders, _shuffle, _keepZoom;
+        NCheck _subfolders, _shuffle, _keepZoom, _blind;
         NSegmented _themeSwitch;
         NSlider _pageSlider;
         NText _pageHint;
@@ -192,12 +192,13 @@ namespace RulZ.ImageTournament
             _addImages.Click += delegate { Form.AddImagesDialog(); };
             _addFolder = HeaderButton("Add folder", "folder-plus", "Add every image in a folder (Ctrl+Shift+O)");
             _addFolder.Click += delegate { Form.AddFolderDialog(); };
-            _viewSwitch = new NSegmented("Side by side|columns-2", "Split|square-split-horizontal");
+            _viewSwitch = new NSegmented("Side by side|columns-2", "Split|square-split-horizontal", "Flip|arrow-left-right");
             _viewSwitch.SetTip(0, "Side by side: the two images next to each other (V)", _tips);
             _viewSwitch.SetTip(1, "Split: the images overlap with a divider you can drag (V)", _tips);
+            _viewSwitch.SetTip(2, "Flip: one image at a time in the same spot. Hold X to see the other one (X)", _tips);
             _viewSwitch.SelectedChanged += delegate
             {
-                if (!_syncing) Form.SetMode(_viewSwitch.SelectedIndex == 1 ? ViewMode.Split : ViewMode.SideBySide);
+                if (!_syncing) Form.SetMode(_viewSwitch.SelectedIndex == 2 ? ViewMode.Flip : _viewSwitch.SelectedIndex == 1 ? ViewMode.Split : ViewMode.SideBySide);
             };
             _fit = HeaderButton("Fit", "maximize", "Fit both images in view again (F or double-click)");
             _fit.Click += delegate { Form.FitView(); };
@@ -346,6 +347,9 @@ namespace RulZ.ImageTournament
             _keepZoom = s.Add(new NCheck { Text = "Keep zoom between matches", Hint = "Keeps the zoom and position from one match to the next, to compare the same detail across similar shots." }, 8);
             _keepZoom.CheckedChanged += delegate { if (!_syncing) Form.SetKeepZoom(_keepZoom.Checked); };
 
+            _blind = s.Add(new NCheck { Text = "Hide names until there is a champion", Hint = "Hides the file names and sizes during a match, so they can't sway you. Images you add are shuffled; turned on before the first pick, it shuffles the ones already here too." }, 8);
+            _blind.CheckedChanged += delegate { if (!_syncing) Form.SetBlind(_blind.Checked); };
+
             Section(s, "Look", null, 28);
             s.Add(new NText { Text = "Theme", Font = NM.Text(16), Tone = NTone.Text }, 8);
             _themeSwitch = s.Add(new NSegmented("Dark|moon", "Light|sun"), 6);
@@ -393,6 +397,8 @@ namespace RulZ.ImageTournament
                 new[] { "Fit them in view again", "Double-click, F, 0 or Home" },
                 new[] { "Side by side or split", "V or S" },
                 new[] { "Move the split line", "Drag the red divider" },
+                new[] { "Flip view", "X, then hold X for the other image" },
+                new[] { "An image's menu", "Right-click it" },
                 new[] { "Add images", "Ctrl+O, or drop them on the window" },
                 new[] { "Add a folder", "Ctrl+Shift+O" },
                 new[] { "Close this panel", "Esc" },
@@ -523,7 +529,8 @@ namespace RulZ.ImageTournament
                 _subfolders.Checked = Form.Subfolders;
                 _shuffle.Checked = Form.Shuffle;
                 _keepZoom.Checked = Form.KeepZoom;
-                _viewSwitch.SelectedIndex = Form.Mode == ViewMode.Split ? 1 : 0;
+                _blind.Checked = Form.Blind;
+                _viewSwitch.SelectedIndex = Form.Mode == ViewMode.Flip ? 2 : Form.Mode == ViewMode.Split ? 1 : 0;
                 _themeSwitch.SelectedIndex = Theme.IsLight ? 1 : 0;
                 _pageSlider.Value = PagePercent;
             }

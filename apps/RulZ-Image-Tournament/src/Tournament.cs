@@ -204,6 +204,21 @@ namespace RulZ.ImageTournament
             };
         }
 
+        // Puts the images still to come in this round in a random order. Only before the first pick, when no match depends on it.
+        // False if there is nothing to shuffle. Builds a new list, for the undo snapshots.
+        public bool ShuffleBeforeFirstPick(Random random)
+        {
+            if (MatchesPlayed > 0 || !HasMatch) return false;
+            var round = new List<string>(_round);
+            for (int i = round.Count - 1; i > _pos; i--)
+            {
+                int j = random.Next(_pos, i + 1);
+                string tmp = round[i]; round[i] = round[j]; round[j] = tmp;
+            }
+            _round = round;
+            return true;
+        }
+
         // What Save writes, as it is now: saving it on another thread isn't disturbed by the picks made meanwhile.
         public Tournament CopyToSave()
         {
