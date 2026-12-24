@@ -62,6 +62,15 @@ def _fresh_sweep_state(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_gpu_busy_look(monkeypatch):
+    """No start or review looks at this machine's GPUs for the "already in use" warning: a developer's open ComfyUI
+    would change messages, and nvidia-smi would run through a test's faked Popen. test_gpubusy gives its own rows."""
+    webui = sys.modules.get("webui")
+    if webui is not None:
+        monkeypatch.setattr(webui, "gpu_busy_sample", lambda fresh: ([], 0.0))
+
+
+@pytest.fixture(autouse=True)
 def _own_vram_record(tmp_path, monkeypatch):
     from rulztrainer import measured
 
