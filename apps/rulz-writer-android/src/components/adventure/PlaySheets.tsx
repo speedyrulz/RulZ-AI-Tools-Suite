@@ -92,7 +92,8 @@ export function MapSheet({ open, adventure, path, onClose, onMove }: {
           <button
             key={node.id}
             className={`min-h-11 w-full rounded-lg px-3 text-left ${inPath ? 'bg-accent-soft text-text' : 'text-muted'}`}
-            style={{ paddingLeft: `${depth * 16 + 12}px` }}
+            // Every passage is one level deeper than the last: without a limit a long story runs off the screen.
+            style={{ paddingLeft: `${Math.min(depth, 12) * 12 + 12}px` }}
             onClick={() => {
               onMove(node.id)
               onClose()

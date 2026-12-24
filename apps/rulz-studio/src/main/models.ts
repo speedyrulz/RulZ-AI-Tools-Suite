@@ -1,5 +1,6 @@
 // Model lists and recipe checks across the servers: what the Create page offers and checks.
-import type { LoraInfo, RecipeCheck } from '@shared/types'
+import type { LoraEntry } from '@shared/loraFiles'
+import type { RecipeCheck } from '@shared/types'
 import type { ComfyClient, LoraCatalog, RecipeService, ServerHandle } from './contracts'
 import { rootKeyOf } from './integrations/wslFiles'
 import type { LocalLoras } from './localLoras'
@@ -7,10 +8,12 @@ import { isRentalServerId, type RentalService } from './rental/contract'
 
 export interface ModelService {
   list(folder: string, serverId?: string): Promise<string[]>
-  loras(serverId?: string): Promise<LoraInfo[]>
+  loras(serverId?: string): Promise<LoraEntry[]>
   check(recipeId: string, variantId: string, models: Record<string, string>): Promise<RecipeCheck[]>
   /** Forgets cached LoRA lists (after trigger words changed). */
   forgetLoras(): void
+  /** Forgets every list and what the servers said about their nodes, so a file added just now is seen. */
+  rescan(): void
 }
 
 export interface ModelServiceDeps {
@@ -62,18 +65,18 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
   const listModels = (c: ComfyClient, key: string, folder: string): Promise<string[]> =>
     cached(`models|${key}|${folder}`, () => c.listModels(folder))
 
-  const lorasOf = (h: ServerHandle): Promise<LoraInfo[]> => cached(`loras|${keyOf(h)}`, () => deps.loras.list(h))
+  const lorasOf = (h: ServerHandle): Promise<LoraEntry[]> => cached(`loras|${keyOf(h)}`, () => deps.loras.list(h))
 
   /** The LoRAs a rented card can be given: those of the servers here that run, then those of their folders that can be
    *  read while the server is off. Only files this PC really has (a server added by hand may be another computer). */
-  async function lorasForRental(): Promise<LoraInfo[]> {
+  async function lorasForRental(): Promise<LoraEntry[]> {
     const { localLoras } = deps
-    const out = new Map<string, LoraInfo>()
+    const out = new Map<string, LoraEntry>()
     const seen = new Set<string>()
-    const take = async (h: ServerHandle, list: () => Promise<LoraInfo[]>): Promise<void> => {
+    const take = async (h: ServerHandle, list: () => Promise<LoraEntry[]>): Promise<void> => {
       const root = rootKeyOf(h.config)
       if (root && seen.has(root)) return // two servers of one ComfyUI list the same files
-      let infos: LoraInfo[]
+      let infos: LoraEntry[]
       try {
         infos = await list()
       } catch {
@@ -90,7 +93,7 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
     for (const h of (await localLoras?.folders()) ?? []) await take(h, () => deps.loras.list(h))
     return [...out.values()]
   }
-  const rentalLoras = (): Promise<LoraInfo[]> => cached('loras|rental', lorasForRental)
+  const rentalLoras = (): Promise<LoraEntry[]> => cached('loras|rental', lorasForRental)
 
   /** A check on the rented card: a model file it can still get is not missing. */
   function withManifest(c: RecipeCheck): RecipeCheck {
@@ -128,6 +131,11 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
   return {
     forgetLoras() {
       for (const k of [...cache.keys()]) if (k.startsWith('loras|')) cache.delete(k)
+    },
+    rescan() {
+      // A read that is still running keeps its own promise and is never written back, so it cannot pass as fresh.
+      cache.clear()
+      for (const h of deps.handles()) h.client.refresh()
     },
     list: async (folder, serverId) => {
       if (folder === 'loras' && isRentalServerId(serverId)) return (await rentalLoras()).map((l) => l.file)

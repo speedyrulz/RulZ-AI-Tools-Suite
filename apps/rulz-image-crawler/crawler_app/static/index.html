@@ -314,6 +314,9 @@
           <div class="check" title="Only follow links in the start address's folder and below, e.g. /gallery/cats/... but not /blog/"><input id="stayInPath" type="checkbox"><label for="stayInPath" style="margin:0;color:inherit;font-size:inherit">Stay in this folder</label></div>
         </div>
         <div class="field web-only">
+          <div class="check" title="Also read the next pages of a gallery or list, even past Max link depth. Max pages and your link patterns still apply to them"><input id="followNext" type="checkbox" checked><label for="followNext" style="margin:0;color:inherit;font-size:inherit">Follow Next page links</label></div>
+        </div>
+        <div class="field web-only">
           <div class="check"><input id="robots" type="checkbox"><label for="robots" style="margin:0;color:inherit;font-size:inherit">Respect robots.txt</label></div>
         </div>
       </div>
@@ -617,12 +620,12 @@
     ["pages_blocked", "pages skipped (robots.txt or redirected away)"],
     ["images_blocked", "pictures skipped (robots.txt)"],
     ["links_filtered", "links skipped (your link patterns)"],
-    ["near_misses", "near-misses kept"], ["seen_before", "seen before, skipped"],
+    ["near_misses", "near-misses kept"], ["seen_before", "seen before, skipped"], ["next_pages", "next pages followed"],
   ];
   // Shown only when non-zero.
   const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "near_duplicates", "skipped",
                                   "originals", "too_small_mp", "pages_blocked", "images_blocked", "links_filtered",
-                                  "near_misses", "seen_before"]);
+                                  "near_misses", "seen_before", "next_pages"]);
   const FINAL = new Set(["done", "cancelled", "failed"]);
   const STATUS_TEXT = { starting: "Starting", running: "Running", paused: "Paused", done: "Done",
                         cancelled: "Cancelled", failed: "Failed" };
@@ -995,6 +998,7 @@
         put("delay", opts.page_delay_s);
         tick("originals", opts.prefer_originals);
         tick("stayInPath", opts.stay_in_path);
+        $("followNext").checked = !!opts.follow_next;  // not tick(): a search from before 1.18.0 ran without it
         tick("robots", opts.respect_robots);
         $("followInclude").value = (opts.follow_include || []).join("\n");
         $("followExclude").value = (opts.follow_exclude || []).join("\n");
@@ -1067,6 +1071,7 @@
     };
     if (!folderMode) {  // folder scans ignore link patterns
       const lines = (id) => $(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      body.follow_next = $("followNext").checked;
       body.follow_include = lines("followInclude");
       body.follow_exclude = lines("followExclude");
       for (const [list, box] of [[body.follow_include, "Only follow links containing"],

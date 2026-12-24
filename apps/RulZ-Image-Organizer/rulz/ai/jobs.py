@@ -6,6 +6,7 @@ job's own thread and database connection, so a stopped or crashed job keeps what
 """
 from __future__ import annotations
 
+import http.client
 import queue
 import threading
 import time
@@ -234,7 +235,7 @@ class AIController(QObject):
         try:
             sees, detail = client.vision_test(ep, conn.api_key, timeout=s["timeout"],
                                               disable_thinking=s["disable_thinking"])
-        except (AIError, OSError) as e:
+        except (AIError, OSError, http.client.HTTPException) as e:
             text = str(e) if isinstance(e, AIError) else client._unreachable(ep["url"], e)
             if models and conn.model and conn.model not in models:
                 text += f"\n\nModels on this server: {', '.join(models[:12])}"

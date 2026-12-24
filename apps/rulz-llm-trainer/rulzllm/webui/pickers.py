@@ -63,11 +63,14 @@ def quick_places() -> list[tuple[str, str, str]]:
     return [(a, b, str(c)) for a, b, c in places]
 
 
+SHOWN_ROWS = 500  # folders, and files, listed in the dialog: each row is five elements the browser must build
+
+
 async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[str, ...] | None,
                 folder_ok: bool) -> str | None:
     """The dialog. `files`: files are listed and a click on one chooses it; `folder_ok`: "Use this folder" is offered."""
     global _last_dir
-    start_path = Path(start).expanduser() if start and str(start).strip() else None
+    start_path = Path(os.path.expanduser(str(start))) if start and str(start).strip() else None
     if start_path is not None and not start_path.is_absolute():
         # a relative path that exists is made absolute (Up needs its parents); anything else is a repo id like gpt2
         there = await run.io_bound(start_path.exists)
@@ -129,21 +132,29 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
         with listing:
             if not info["folders"] and not info["files"]:
                 ui.label("Nothing to choose here.").classes("rulz-muted text-sm p-3")
-            for name in info["folders"]:
+            for name in info["folders"][:SHOWN_ROWS]:
                 with ui.item(on_click=lambda n=name: go(cwd["path"] / n)).classes("rounded"):
                     with ui.item_section().props("avatar"):
                         ui.icon("folder").classes("rz-ic-dir")
                     with ui.item_section():
                         ui.item_label(name)
-            for name in info["files"]:
+            _more_row(len(info["folders"]) - SHOWN_ROWS, "folders")
+            for name in info["files"][:SHOWN_ROWS]:
                 with ui.item(on_click=lambda n=name: dialog.submit(str(cwd["path"] / n))).classes("rounded"):
                     with ui.item_section().props("avatar"):
                         ui.icon("description").classes("rz-ic-file")
                     with ui.item_section():
                         ui.item_label(name)
+            _more_row(len(info["files"]) - SHOWN_ROWS, "files")
 
     await go(cwd["path"])
     return await dialog
+
+
+def _more_row(n: int, what: str) -> None:
+    if n > 0:
+        ui.label(f"... and {n:,} more {what}. To choose one of them, close this and type its path in the field."
+                 ).classes("rulz-muted text-sm p-3")
 
 
 async def pick_folder(title: str = "Choose a folder", start: str | Path | None = None) -> str | None:

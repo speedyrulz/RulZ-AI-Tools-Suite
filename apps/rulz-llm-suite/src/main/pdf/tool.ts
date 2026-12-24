@@ -1,8 +1,9 @@
 // The read_pdf tool's work and the attachment read, both on top of a PdfReader. fileTools.ts checks and expands the
 // path first; this file takes the path as it is.
 import { promises as fs } from 'node:fs'
-import { basename, join, parse, resolve } from 'node:path'
+import { basename } from 'node:path'
 import { MAX_PDF_ATTACH_BYTES, type PdfAttachmentResult } from '@shared/pdf'
+import { followLinks, NETWORK_OR_DEVICE } from '../files/localPath'
 import type { PdfReader } from './reader'
 import {
   attachmentText,
@@ -41,36 +42,6 @@ function describe(err: unknown, path: string): string {
 }
 
 const problemText = (e: unknown): string => (e instanceof PdfProblem ? e.message : `This PDF could not be read: ${(e as Error)?.message ?? String(e)}`)
-
-const NETWORK_OR_DEVICE = /^[\\/]{2}/
-const MAX_LINKS = 40
-
-/**
- * Follows the links in a path one at a time, reading only where each one points. realpath alone would contact a share
- * a link leads to (\\host\share) before it could be refused, and contacting it signs in to that host.
- */
-async function followLinks(full: string, refuse: (target: string) => Error): Promise<string> {
-  let path = full
-  for (let hop = 0; hop <= MAX_LINKS; hop++) {
-    let at = parse(path).root
-    const rest = path.slice(at.length).split(/[\\/]+/).filter(Boolean)
-    let next: string | null = null
-    for (let i = 0; i < rest.length && next === null; i++) {
-      const here = join(at, rest[i])
-      if ((await fs.lstat(here)).isSymbolicLink()) {
-        // "\\?\C:\..." is a local path in its long form.
-        const target = (await fs.readlink(here)).replace(/^\\\\\?\\(?=[a-z]:[\\/])/i, '')
-        if (NETWORK_OR_DEVICE.test(target)) throw refuse(target)
-        next = resolve(at, target, ...rest.slice(i + 1))
-        if (NETWORK_OR_DEVICE.test(next)) throw refuse(next)
-      }
-      at = here
-    }
-    if (next === null) return path
-    path = next
-  }
-  throw new Error(`"${full}" goes through too many links.`)
-}
 
 /** A path made safe to read: no data streams, and no link that leads to a network share or device. Returns the real file. */
 async function localFile(full: string): Promise<string> {

@@ -23,6 +23,7 @@ import type { ComfyEventHandlers, HistoryEntry } from '../comfy/client'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { parseCapabilities } from '../comfy/parse'
 import { BusyError, MaybeStartedError, TargetError } from '../queue/busy'
+import { LoraLogReader } from './loraLog'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { buildMergeGraph, completeBlocks, validateRecipe, type BuiltGraph } from './graph'
 import { blockNodeOptions, checkMerge, comparableKeys, describeLoraFile, describeModelFile, isTextEncoderLoraKey } from './inspect'
@@ -100,23 +101,12 @@ export interface MergeRunnerDeps {
   objectInfoCache?: ObjectInfoCache
 }
 
-/**
- * Keys ComfyUI reports as skipped while applying a LoRA: lines "lora key not loaded: <key>" or "NOT LOADED <key>".
- * Windows line endings are accepted; keys are returned once each, in order of appearance.
- */
-export function parseLoraNotLoaded(text: string): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const line of text.split(/\r?\n/)) {
-    const m = /lora key not loaded:\s*(\S+)/i.exec(line) ?? /\bNOT LOADED\s+(\S+)/.exec(line)
-    if (!m || seen.has(m[1])) continue
-    seen.add(m[1])
-    out.push(m[1])
-  }
-  return out
-}
+export { parseLoraNotLoaded } from './loraLog'
 
 export const URL_MODE_MESSAGE = 'Files of a server the app did not start cannot be read; ComfyUI checks them when the merge runs.'
+
+/** What the client reports for a prompt that was interrupted. */
+const INTERRUPTED = 'Interrupted'
 
 interface Ctx {
   job: MergeJob
@@ -132,6 +122,9 @@ interface Ctx {
   aHeader: SafetensorsHeader | null
   recipeRecord: RecipeRecord
   finalizing: boolean
+  /** Cancels whose requests are on their way. Meanwhile an error the server reports waits in heldError: the cancel decides. */
+  cancelling: number
+  heldError: string | null
   /** Events seen before the prompt id was known (prompt id kept), replayed once it is. */
   early: Array<{ promptId: string; run: () => void }>
   /** Polls in a row where history had no entry and the queue did not list the prompt. */
@@ -142,9 +135,8 @@ interface Ctx {
   failed: number
   /** Own-server log collection for a job with LoRAs (null when not collecting). */
   logUnsub: (() => void) | null
-  /** The unfinished last log line. */
-  logPartial: string
-  notLoaded: Set<string>
+  /** The LoRA weights that log says were not loaded. */
+  log: LoraLogReader
 }
 
 /** Polls in a row that must say a server by URL is gone before its merge is given up: 5 minutes at the default poll time.
@@ -420,13 +412,13 @@ export class MergeRunner extends EventEmitter {
       output: null,
       error: null
     }
-    const ctx: Ctx = { job, client, ws: null, timer: null, graph, record, stem, subfolder, before, aHeader, recipeRecord, finalizing: false, early: [], missing: 0, gone: 0, failed: 0, logUnsub: null, logPartial: '', notLoaded: new Set() }
+    const ctx: Ctx = { job, client, ws: null, timer: null, graph, record, stem, subfolder, before, aHeader, recipeRecord, finalizing: false, cancelling: 0, heldError: null, early: [], missing: 0, gone: 0, failed: 0, logUnsub: null, log: new LoraLogReader() }
 
     const clientId = `rulz-model-merger-${job.id}`
     // The socket opens before the prompt is queued, so no event is missed.
     ctx.ws = client.openEvents(clientId, this.handlers(ctx))
     // ComfyUI logs the LoRA weights it could not map; only the app's own server's log is visible here.
-    if (record && loraList.length && this.d.onServerLog) ctx.logUnsub = this.d.onServerLog((text) => this.feedLog(ctx, text))
+    if (record && loraList.length && this.d.onServerLog) ctx.logUnsub = this.d.onServerLog((text) => ctx.log.feed(text))
     let queued: { promptId: string; number: number }
     try {
       if (this.closing) throw new Error('The app is closing.')
@@ -483,7 +475,7 @@ export class MergeRunner extends EventEmitter {
           this.emitJob(ctx)
         }),
       onSuccess: (id) => route(id, () => void this.finalize(ctx)),
-      onError: (p) => route(p.promptId, () => this.fail(ctx, p.message))
+      onError: (p) => route(p.promptId, () => this.serverError(ctx, p.message))
     }
   }
 
@@ -509,11 +501,11 @@ export class MergeRunner extends EventEmitter {
       }
       if (TERMINAL.has(ctx.job.status) || ctx.finalizing) return
       ctx.missing = known ? 0 : ctx.missing + 1
-      if (ctx.missing >= 3) this.fail(ctx, 'ComfyUI no longer knows this merge; it may have been cleared or the server restarted.')
+      if (ctx.missing >= 3 && ctx.cancelling === 0) this.fail(ctx, 'ComfyUI no longer knows this merge; it may have been cleared or the server restarted.')
       return
     }
     ctx.missing = 0
-    if (h.error) this.fail(ctx, h.error)
+    if (h.error) this.serverError(ctx, h.error)
     else if (h.completed) await this.finalize(ctx)
   }
 
@@ -548,16 +540,15 @@ export class MergeRunner extends EventEmitter {
     ctx.aHeader = null
   }
 
-  /** Server log text arrives in chunks that may split lines: complete lines are parsed, the rest waits for more. */
-  private feedLog(ctx: Ctx, text: string): void {
-    const all = ctx.logPartial + text
-    const cut = all.lastIndexOf('\n')
-    if (cut < 0) {
-      ctx.logPartial = all.length > 20_000 ? all.slice(-20_000) : all
+  /** An error the server reports. The app's own interrupt also ends the prompt with "Interrupted", often before the cancel
+   *  has its answer: cancel() then ends the job, so it is not recorded as failed. */
+  private serverError(ctx: Ctx, message: string): void {
+    if (ctx.cancelling > 0) {
+      // A real error is worth more than the interrupt that followed it.
+      if (ctx.heldError === null || ctx.heldError === INTERRUPTED) ctx.heldError = message
       return
     }
-    ctx.logPartial = all.slice(cut + 1)
-    for (const k of parseLoraNotLoaded(all.slice(0, cut))) ctx.notLoaded.add(k)
+    this.fail(ctx, message)
   }
 
   private fail(ctx: Ctx, message: string): void {
@@ -659,11 +650,11 @@ export class MergeRunner extends EventEmitter {
     // Only the app's own server's log is seen; without LoRAs or without it nothing is known about skipped weights.
     if (!loras.length || !ctx.record) return v
     if (!ctx.logUnsub) return v
-    for (const k of parseLoraNotLoaded(ctx.logPartial)) ctx.notLoaded.add(k)
+    ctx.log.flush()
     const diffusion = ctx.job.recipe.kind === 'diffusion'
     const lost: string[] = []
     let te = 0
-    for (const k of ctx.notLoaded) {
+    for (const k of ctx.log.keys) {
       if (diffusion && isTextEncoderLoraKey(k)) te++
       else lost.push(k)
     }
@@ -724,42 +715,24 @@ export class MergeRunner extends EventEmitter {
     const ctx = this.find(id)
     const job = ctx.job
     if (TERMINAL.has(job.status)) return structuredClone(job)
-    const promptId = job.promptId
     let gaveUp = false
-    if (promptId) {
-      // Never the whole queue, never /free: only this app's prompt id. Do both, because the prompt may have started
-      // between a look at the queue and the delete; /interrupt with a prompt id only stops that prompt when it runs.
-      const errors: Error[] = []
-      let deleteError: Error | null = null
-      try {
-        await ctx.client.deletePending([promptId])
-      } catch (e) {
-        deleteError = e as Error
-        errors.push(deleteError)
-      }
-      try {
-        await ctx.client.interrupt(promptId)
-      } catch (e) {
-        errors.push(e as Error)
-      }
-      if (errors.length === 2) {
-        // A server by URL that failed several polls and both calls is gone, cut off or very slow: the user asked to end it.
-        if (job.own || ctx.failed < FAILED_CANCEL) throw errors[0]
-        gaveUp = true
-      } else if (errors.length === 1) {
-        // One of the two worked. The delete does nothing for a prompt that runs, and the interrupt nothing for one that
-        // waits: it would go on untracked. Only go on when the queue shows it is gone.
-        const failed = errors[0].message
-        let q: { running: string[]; pending: string[] }
-        try {
-          q = await ctx.client.queue()
-        } catch (e) {
-          throw new Error(`The merge could not be cancelled: ${failed} (and the queue could not be read: ${(e as Error).message}).`)
-        }
-        if (deleteError && q.pending.includes(promptId)) throw new Error(`The merge could not be cancelled: ${failed} It is still waiting in the server queue.`)
-        if (!deleteError && q.running.includes(promptId)) throw new Error(`The merge could not be cancelled: ${failed} It is still running on the server.`)
-      }
+    let failed: unknown = null
+    ctx.cancelling++
+    try {
+      if (job.promptId) gaveUp = await this.sendCancel(ctx, job.promptId)
+    } catch (e) {
+      failed = e
+    } finally {
+      ctx.cancelling--
     }
+    const held = ctx.heldError
+    if (held !== null && held !== INTERRUPTED) {
+      this.fail(ctx, held)
+      return structuredClone(job)
+    }
+    // "Interrupted" proves that the prompt has stopped, even when the answers to the requests were lost.
+    if (held !== null) gaveUp = false
+    else if (failed !== null) throw failed
     if (!TERMINAL.has(job.status)) {
       job.status = 'cancelled'
       if (gaveUp) job.error = 'The server did not answer, so the cancel may not have reached it. If it still runs, the merge may still finish there.'
@@ -769,6 +742,43 @@ export class MergeRunner extends EventEmitter {
       this.emitJob(ctx)
     }
     return structuredClone(job)
+  }
+
+  /** Asks the server to stop this prompt. True when nothing answered and the job is given up; throws when it may go on. */
+  private async sendCancel(ctx: Ctx, promptId: string): Promise<boolean> {
+    // Never the whole queue, never /free: only this app's prompt id. Do both, because the prompt may have started
+    // between a look at the queue and the delete; /interrupt with a prompt id only stops that prompt when it runs.
+    const errors: Error[] = []
+    let deleteError: Error | null = null
+    try {
+      await ctx.client.deletePending([promptId])
+    } catch (e) {
+      deleteError = e as Error
+      errors.push(deleteError)
+    }
+    try {
+      await ctx.client.interrupt(promptId)
+    } catch (e) {
+      errors.push(e as Error)
+    }
+    if (errors.length === 2) {
+      // A server by URL that failed several polls and both calls is gone, cut off or very slow: the user asked to end it.
+      if (ctx.job.own || ctx.failed < FAILED_CANCEL) throw errors[0]
+      return true
+    } else if (errors.length === 1) {
+      // One of the two worked. The delete does nothing for a prompt that runs, and the interrupt nothing for one that
+      // waits: it would go on untracked. Only go on when the queue shows it is gone.
+      const failed = errors[0].message
+      let q: { running: string[]; pending: string[] }
+      try {
+        q = await ctx.client.queue()
+      } catch (e) {
+        throw new Error(`The merge could not be cancelled: ${failed} (and the queue could not be read: ${(e as Error).message}).`)
+      }
+      if (deleteError && q.pending.includes(promptId)) throw new Error(`The merge could not be cancelled: ${failed} It is still waiting in the server queue.`)
+      if (!deleteError && q.running.includes(promptId)) throw new Error(`The merge could not be cancelled: ${failed} It is still running on the server.`)
+    }
+    return false
   }
 
   async moveToModels(id: string): Promise<MergeJob> {

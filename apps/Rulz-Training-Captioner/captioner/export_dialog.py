@@ -237,7 +237,7 @@ class ExportDialog(QDialog):
         return self.items
 
     def parent_dir(self):
-        return self.parent_box.text().strip()
+        return self.parent_box.text().strip().strip('"').strip()  # "Copy as path" puts quotes around it
 
     def dataset_name(self):
         return self.name_box.text().strip()
@@ -260,6 +260,13 @@ class ExportDialog(QDialog):
         notes = []
         if any(self.repeats.get(f[0], 1) > 1 for f in plan.folders):
             notes.append(REPEATS_NOTE)
+        # a folder left at 1 that carries a count in its own name: 5_anna counts five times
+        own = [n for k, _, _, name in plan.folders for n in [name.split(os.sep)[-1]]
+               if self.repeats.get(k, 1) == 1 and (export._count_in(n) or 1) > 1]
+        if own:
+            notes.append(f"{own[0]} starts with a number, so trainers read it as {export._count_in(own[0])} repeats"
+                         + (f" (and {len(own) - 1} more like it)" if len(own) > 1 else "")
+                         + ". Set another count to replace it.")
         if plan.not_trainer:
             notes.append(f"{plan.not_trainer:,} image(s) are of a type RulZ Trainer skips (it reads png, jpg, "
                          "jpeg, webp and bmp images and mp4, mov, webm, mkv, avi and m4v clips); they are copied anyway.")
@@ -319,6 +326,8 @@ class ExportDialog(QDialog):
         parent = self.parent_dir()
         if not parent:
             return "choose the folder the dataset goes in."
+        if not os.path.isabs(parent):  # it would land in the app's own folder
+            return "give the full path of the folder the dataset goes in, for example D:\\datasets."
         try:
             if Path(parent).is_file():
                 return f"{parent} is a file, not a folder."

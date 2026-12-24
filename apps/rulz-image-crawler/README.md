@@ -230,6 +230,13 @@ On by default. For each picture the app first tries the full-size original and f
 The original is the image file a thumbnail links to, or the address with the site's resize markers removed: Wikimedia,
 WordPress `-300x200`, Shopify, Google/Blogger, `?w=…` CDN parameters.
 
+Since 1.18.0 it also finds:
+
+- the picture file a background-picture tile links to;
+- the addresses galleries keep in `data-full`, `data-zoom-image` and similar attributes;
+- plain text links that lead straight to a picture file. Of links that differ only by a size in the file name
+  (`-1024x768`), only the largest is downloaded.
+
 The page's own copy is also used when the site answers with a tiny or "not available" picture. Pictures served as AVIF
 are kept like any other format.
 
@@ -254,6 +261,25 @@ same site.
   `/gallery/dogs/` or the site's home page.
 - On or off, a link that redirects off the site (or out of the folder) is skipped once the crawler sees where it landed.
   So is a page **Respect robots.txt** rules out at its new address. They count as *pages skipped*.
+
+</details>
+
+### Follow Next page links
+
+Since 1.18.0, ticked for a new search. The "next page", "older posts" or "load more" links of a gallery are read on
+without counting toward Max link depth. Max pages and Max images still apply.
+
+<details>
+<summary>How next pages are read</summary>
+
+- It works even with Max link depth 0.
+- The start page's next pages take turns with the other links, so a small Max pages reads some of both. A next link found
+  on any other page waits with the ordinary links.
+- Stay in this folder, robots.txt and your link patterns apply: an *Only follow links containing* pattern such as
+  `/photos/` can stop the next pages at `/page/2`.
+- Buttons that are not links are not pressed.
+- *Next pages followed* counts them.
+- Searches made or queued before 1.18.0, and workflow steps, run without it.
 
 </details>
 
