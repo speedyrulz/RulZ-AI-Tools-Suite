@@ -1,6 +1,5 @@
 // Puts the parts of src/main/remote together for index.ts. Nothing here starts or ends billing by itself; the rental
 // manager does, when the window asks or a limit is reached (docs/vast-design.md, section 2).
-import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { isRemoteModelId, NINFER_TAG, ninferArtifactOf, type RemoteGpu, type RemoteHost, type RemoteState } from '@shared/remote'
 import type { AdapterEntry, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
@@ -16,7 +15,7 @@ import { archSourceKey, hfUrl, RemoteModelStore, slugOf, toModelEntry, type Remo
 import { SshRentalOps } from './ops'
 import { createRemoteLauncher } from './remoteServer'
 import { RentalManager } from './rentals'
-import { SecretStore } from './secrets'
+import { readTextFile, SecretStore } from './secrets'
 import { ninferQualityScript, parseQuality, QUALITY_TIMEOUT_SECONDS } from './scripts'
 import { marker, SshRunner, sshKeyInfo } from './ssh'
 import { readMachines } from './ignoredMachines'
@@ -25,6 +24,7 @@ import { VastApi } from './vastApi'
 const MiB = 1024 * 1024
 /** A rental's RAM is not read; enough that the estimate only judges its GPUs. */
 const ASSUMED_RAM = 64 * 1024 * MiB
+const MODELS_RETRY_MS = 10_000
 
 export interface RemoteServiceDeps {
   userData: string
@@ -88,7 +88,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     available: () => deps.safeStorage.isEncryptionAvailable(),
     encrypt: (t) => deps.safeStorage.encryptString(t),
     decrypt: (d) => deps.safeStorage.decryptString(d),
-    readFile: (p) => fs.readFile(p, 'utf8').catch(() => null),
+    readFile: readTextFile,
     writeFile: (p, data) => writeJsonAtomic(p, data),
     env: deps.env,
     homedir: deps.homedir,
@@ -204,6 +204,19 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     return state
   }
 
+  /** Reads the saved models. A locked file is read again every few seconds, so it never keeps the rentals from being watched. */
+  const loadModels = async (retry: boolean): Promise<void> => {
+    try {
+      await store.load()
+    } catch (err) {
+      if (!retry) console.error('Could not read remote-models.json:', err)
+      setTimeout(() => void loadModels(true), MODELS_RETRY_MS).unref()
+      return
+    }
+    for (const d of store.list()) if (d.source.kind === 'hf' && !d.arch) void readArch(d.id)
+    if (retry) changed()
+  }
+
   return {
     rentals: manager,
     launcher,
@@ -295,9 +308,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       }
     },
     load: async () => {
-      await store.load()
-      for (const d of store.list()) if (d.source.kind === 'hf' && !d.arch) void readArch(d.id)
-      await manager.load()
+      // The manager first notes that its list is not read yet, so nothing saves over it meanwhile.
+      const rentalsRead = manager.load()
+      await loadModels(false)
+      await rentalsRead
       manager.startTicking()
     }
   }

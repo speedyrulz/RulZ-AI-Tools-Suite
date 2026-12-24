@@ -32,6 +32,8 @@ interface AdventureStore {
   load: () => Promise<void>
   open: (id: string) => Promise<boolean>
   close: () => void
+  /** Another computer: nothing of the old one stays, its list included. */
+  reset: () => void
   refresh: () => Promise<void>
   change: (change: AdventureChange) => void
   job: (job: AdventureJob) => void
@@ -47,6 +49,8 @@ export const useAdventure = create<AdventureStore>((set, get) => {
   let openBuffer: { id: string, events: ({ change: AdventureChange } | { job: AdventureJob })[] } | null = null
   let pendingPosition: string | null = null
   const reported = new Set<string>()
+  /** Every job this phone started. `ownJobs` starts over when an adventure is opened; how such a job ended is still told. */
+  const startedHere = new Set<string>()
   /** Results already followed, offered or on screen. Kept outside `jobs`, which a refresh fills again. */
   const seenResults = new Set<string>()
   let jobVersion = 0
@@ -57,6 +61,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
     set({ starting: true })
     try {
       const job = await call()
+      startedHere.add(job.id)
       if (get().adventure?.id !== job.adventureId) return job
       set((s) => ({ ownJobs: [...s.ownJobs, job.id] }))
       get().job(get().jobs[job.id] ?? job)
@@ -96,6 +101,10 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       openBuffer = null
       pendingPosition = null
       set({ adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, failedAction: null })
+    },
+    reset: () => {
+      get().close()
+      set({ list: [], error: '' })
     },
     refresh: async () => {
       const id = get().adventure?.id
@@ -170,7 +179,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
         }
         else if (!s.ownJobs.includes(job.id) && !seen && !pathTo(s.adventure, s.position).some((n) => n.id === job.resultNodeId)) set({ otherNode: job.resultNodeId })
       }
-      if (s.ownJobs.includes(job.id) && !running(job) && !reported.has(job.id)) {
+      if ((s.ownJobs.includes(job.id) || startedHere.has(job.id)) && !running(job) && !reported.has(job.id)) {
         reported.add(job.id)
         if (job.status === 'error') toast.error(job.error || 'The adventure job failed.')
         if (job.status === 'stopped') toast.info(job.resultNodeId ? 'Stopped. The passage was kept.' : 'Stopped.')

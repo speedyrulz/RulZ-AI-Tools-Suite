@@ -1,7 +1,22 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are in 0.93.0 (section 5.7) and 0.95.0 (section 5.8, with the load stages and the room for context left over from steps 3 and 4). Upstream was checked again on 2026-12-21 (section 7): the pin is still current. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
-remote code as described in [vast-design.md](vast-design.md).
+Status: **built.** Steps 0 to 6 are done (LLM Suite 0.91.0 and 0.92.0), for Qwen4-35B-A3B only. The extras followed in
+0.93.0 and 0.95.0. Upstream was checked again on 2026-12-21 and the pin is still current (section 7).
+
+| Step | Result | Section |
+| --- | --- | --- |
+| 0 Benchmark by hand | Measured on 2026-12-21: go, with a quality caveat | 2.1 |
+| 1 CI build | `.github/workflows/ninfer-engine.yml` | 5.1 |
+| 2 Model definitions, dialogs, offer filter | In the app | 5.2 |
+| 3 Install, start, stop | In the app; ran on a rented RTX 5090 | 5.3, 5.4 |
+| 4 Endpoints, preflight | In the app; ran on a rented RTX 5090 | 5.5, 5.6 |
+| 5 Tests | Listed per step | 5.2, 5.3, 5.5 |
+| 6 Docs | The wiki's vast.ai and Model Library pages, and the README | |
+| Extras of 3.7 | 0.93.0: draft and cache figures, request log. 0.95.0: quality check, plus the load stages and the room for context left over from steps 3 and 4 | 5.7, 5.8 |
+
+Sections 1 to 4 are the plan as written before building, read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+remote code as described in [vast-design.md](vast-design.md). Where they differ from section 5, section 5 is what the
+code does.
 
 ## 1. Goal
 
@@ -96,7 +111,8 @@ migration). A Hugging Face source whose file ends in `.ninfer` is NInfer; the ad
 repositories NInfer publishes (`neroued/*-NInfer`) plus any repo with a `.ninfer` entry file. Local GGUF models never
 get this engine.
 
-`LoadedInstance` gets `engine` too, so code that needs a llama-only endpoint can ask (3.5).
+`LoadedInstance` gets `engine` too, so code that needs a llama-only endpoint can ask (3.5). (As built:
+`LoadedInstance.remoteEngine`, section 5.5.)
 
 ### 3.2 The engine on the instance
 
@@ -112,7 +128,7 @@ CUDA 13 devel toolchain plus seven `-dev` packages, which a vast image normally 
 With A: a workflow job in this repo builds NInfer at a pinned commit in `nvidia/cuda:13.1.2-devel-ubuntu24.04`
 (`-DNINFER_TARGET=rtx5090`, apps `ninfer-serve` and `ninfer-perplexity`), packs `apps/` and `lib/` with the
 needed shared libraries (ffmpeg, hwloc, liburing, libcurl, libjpeg) and publishes `ninfer-<commit>-linux-x64-sm120.tar.gz`
-with its sha256 as a release asset. `installEngine` gets a NInfer branch: engine folder `engine/ninfer-<commit>/`, a
+(as built: `ninfer-<12 hex>-linux-x64-rtx5090.tar.gz`, 5.3) with its sha256 as a release asset. `installEngine` gets a NInfer branch: engine folder `engine/ninfer-<commit>/`, a
 `run-env` with `LD_LIBRARY_PATH`, then `ninfer-serve --help` must run and `nvidia-smi` must show a GPU it can use.
 Bundling the libraries keeps it working on any Ubuntu 22.04/24.04 image; if that proves fragile, fall back to an
 apt install of the runtime packages listed in NInfer's Dockerfile.
@@ -146,7 +162,7 @@ by pid after checking `/proc/<pid>/exe`). Changes:
   | parallel slots | `--max-concurrency` |
   | KV cache type | `--kv-dtype`: f16/bf16 → `bf16`, q8_0 → `fp8` (NInfer's default choice in its examples), others refused |
   | vision projector on | `--vision` |
-  | draft on, draft length | `--spec mtp|dflash|dflash2|dspark` (from the artifact's known backend), `--draft-tokens`, `--proposal-head optimized` (`full` for DSpark) |
+  | draft on, draft length | `--spec` with `mtp`, `dflash`, `dflash2` or `dspark` (from the artifact's known backend), `--draft-tokens`, `--proposal-head optimized` (`full` for DSpark) |
   | always | `--host 127.0.0.1 --port <p> --model-id <alias>` |
 
   Refused with a sentence when set: GPU layers, tensor split, CPU MoE offload, override tensors, LoRA adapters, mmap/mlock,

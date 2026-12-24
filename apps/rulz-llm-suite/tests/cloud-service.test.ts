@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, promises as fsp, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -239,6 +239,71 @@ describe('models', () => {
     const again = setup()
     await again.svc.load()
     expect(again.svc.models()[0].cloud).toMatchObject({ slug: SLUG, allowApps: true, replyLimit: 4000, provider: 'openrouter' })
+  })
+
+  it('a list that was locked at the start is never written over, and is read again before the next change', async () => {
+    const e = setup()
+    await e.svc.load()
+    await h(e)['cloud:addModel'](SLUG)
+    await h(e)['cloud:setOptions']({ dailyLimitUsd: 0.05 })
+    const file = join(dir, 'cloud.json')
+    const saved = readFileSync(file, 'utf8')
+    const again = setup()
+    let locked = true
+    const readFile = fsp.readFile.bind(fsp)
+    const spy = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof readFile>) => {
+      if (locked && args[0] === file) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      return readFile(...args)
+    }) as never)
+    try {
+      await again.svc.load()
+      expect((await h(again)['cloud:state']()).error).toMatch(/model list could not be read/)
+      // Still locked: every change is refused with the reason, and the file stays as it was.
+      const refused = /could not be read, so nothing was changed.*EBUSY.*try again/
+      await expect(h(again)['cloud:addModel'](SLUG)).rejects.toThrow(refused)
+      await expect(h(again)['cloud:setOptions']({ allowTraining: true })).rejects.toThrow(refused)
+      await expect(h(again)['cloud:removeModel'](SLUG)).rejects.toThrow(refused)
+      expect(readFileSync(file, 'utf8')).toBe(saved)
+      // Free again: the change is made to what was saved, and the error goes.
+      locked = false
+      const s = await h(again)['cloud:setOptions']({ allowTraining: true })
+      expect(s).toMatchObject({ error: null, options: { dailyLimitUsd: 0.05, allowTraining: true } })
+      expect(s.models.map((m) => m.slug)).toEqual([SLUG])
+      expect(again.models).toHaveBeenCalled()
+      expect(JSON.parse(readFileSync(file, 'utf8')).models).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+    }
+  }, 20_000)
+
+  it('shows a list that was read late even when the change is then refused', async () => {
+    const e = setup()
+    await e.svc.load()
+    await h(e)['cloud:addModel'](SLUG)
+    const file = join(dir, 'cloud.json')
+    const again = setup()
+    const readFile = fsp.readFile.bind(fsp)
+    const spy = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof readFile>) => {
+      if (args[0] === file) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      return readFile(...args)
+    }) as never)
+    try {
+      await again.svc.load()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(again.states.at(-1)).toMatchObject({ error: expect.stringMatching(/could not be read/), models: [] })
+    await expect(h(again)['cloud:addModel'](SLUG)).rejects.toThrow(/already in your models/)
+    expect(again.states.at(-1)).toMatchObject({ error: null, models: [{ slug: SLUG }] })
+  }, 20_000)
+
+  it('keeps a change made before the start-up read', async () => {
+    const e = setup()
+    await h(e)['cloud:addModel'](SLUG)
+    // What a second read would find while a change is still being saved.
+    writeFileSync(join(dir, 'cloud.json'), '{}')
+    await e.svc.load()
+    expect(e.svc.models()).toHaveLength(1)
   })
 })
 
