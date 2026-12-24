@@ -20,13 +20,9 @@ export function CodingSheet({ open, onOpenChange }: { open: boolean; onOpenChang
   useEffect(() => {
     if (!open || !linked) return
     let live = true
-    Promise.all([invoke('coding:state'), invoke('coding:kit')])
-      .then(([s, k]) => {
-        if (!live) return
-        setState(s)
-        setKit(k)
-        setProblem(null)
-      })
+    // Each answer is shown when it comes: a run's state held back until the kit is read could replace a newer coding:changed.
+    Promise.all([invoke('coding:state').then((s) => live && setState(s)), invoke('coding:kit').then((k) => live && setKit(k))])
+      .then(() => live && setProblem(null))
       .catch((e) => live && setProblem(isOldCodingError(e) ? OLD_CODING_MSG : errorMessage(e)))
     return () => {
       live = false
