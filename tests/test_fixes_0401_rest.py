@@ -181,19 +181,19 @@ def test_context_has_no_name_and_no_folder(tmp_path, trigger):
     assert 'ohwx' not in body
     assert question.strip() == 'Is Jane ok?'
     assert '<trigger> stands for' in body
-    assert '| face_refs | 1 folder |' in body and '| datasets | 1 folder |' in body
+    assert "| face_refs | ['(local folder)'] |" in body and '(local folder)' in body.split('| datasets |')[1].split('|')[0]
     assert 'your run <trigger>_krea2' in body and '- job: <trigger>_krea2_v2' in body
     assert 'portrait photo of <trigger>' in body
     assert 'krea/Krea-2' in body  # model ids stay
 
 
-def test_local_model_paths_become_a_count_and_common_words_stay():
+def test_local_model_paths_become_a_file_name_and_common_words_stay():
     k = load()
     rec = recommend.recommend(k, 'krea2', None, recommend.Goals(trigger='woman'))
     rec.choices['model_path'] = NS(value='D:\\models\\mine.safetensors', why='', confidence='DOC', sources=[],
                                    origin='base_config')
     text = advisor.build_context(k, 'krea2', rec=rec)
-    assert '| model_path | 1 local path |' in text and 'mine.safetensors' not in text
+    assert '| model_path | mine.safetensors |' in text and 'models' not in text.split('| model_path |')[1].split('|')[0]
     # the knowledge part is what it is without any user data
     def knowledge_part(context):
         return context.split('\n## Model')[1].split('\n## Recommendation')[0].split('\n## Question')[0].strip()
@@ -224,6 +224,6 @@ def test_advice_and_model_ids_keep_their_words(tmp_path):
     rec = recommend.recommend(k, 'krea2', scan, recommend.Goals(vram_gb=24))
     rec.choices['vae_file'] = NS(value='models/jane/v.safetensors', why='', confidence='DOC', sources=[], origin='base_config')
     text = advisor.build_context(k, 'krea2', rec=rec, scan=scan)
-    assert '| model_path | krea/Krea-2-Raw |' in text and '| vae_file | 1 local path |' in text
+    assert '| model_path | krea/Krea-2-Raw |' in text and '| vae_file | v.safetensors |' in text and 'jane' not in text.lower()
     for choice in rec.choices.values():
         assert (choice.why or '').replace('|', '/').replace('\n', ' ') in text

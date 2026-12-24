@@ -41,13 +41,15 @@ echo Creating virtual environment in %VENV% ...
 "%VENV%\Scripts\python.exe" -m rulz_optimizer.depcheck >nul 2>nul
 if errorlevel 1 (
     echo Installing dependencies ...
+    rem a first start that was interrupted can leave an environment without pip
+    "%VENV%\Scripts\python.exe" -m pip --version >nul 2>nul || "%VENV%\Scripts\python.exe" -m ensurepip --upgrade >nul 2>nul
     "%VENV%\Scripts\python.exe" -m pip install --upgrade pip >nul
     "%VENV%\Scripts\python.exe" -m pip install -r requirements.txt || goto :install_failed
 )
 goto :installed
 :install_failed
 rem offline with older libraries: they may still work
-"%VENV%\Scripts\python.exe" -c "import nicegui, yaml, PIL" >nul 2>nul || (echo Dependency install failed. & pause & exit /b 1)
+"%VENV%\Scripts\python.exe" -c "import nicegui, yaml, PIL" >nul 2>nul || (echo Dependency install failed. If this keeps happening, delete the %VENV% folder and start again. & pause & exit /b 1)
 echo The dependencies could not be updated; starting with the installed ones.
 :installed
 
@@ -111,6 +113,8 @@ if "%CONSOLE%"=="1" set TRAY=0
 if "%RULZ_CONSOLE%"=="1" set TRAY=0
 if not exist "%VENV%\Scripts\pythonw.exe" set TRAY=0
 if not exist "rulz_tray.py" set TRAY=0
+rem a port that is not a number: the tray program would end without a word, the app itself says what is wrong
+for /f "delims=0123456789" %%a in ("%PORT%") do set TRAY=0
 rem the tray icon reaches the app on 127.0.0.1 only
 set LOOPBACK=0
 if not defined LISTEN set LOOPBACK=1

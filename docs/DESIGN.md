@@ -23,7 +23,7 @@ with the code that depends on it.
 4. **Ask an AI**: sends the knowledge for the chosen model, the dataset summary, the recommendation and/or the run
    analysis to Claude Code, Codex, Grok Build or Antigravity (the user's choice), read-only, and shows the answer.
 
-No torch, no GPU. Dependencies: `nicegui>=4.0,<5`, `pyyaml`, `pillow`. Python 3.11+ (NiceGUI 4 needs it).
+No torch, no GPU. Dependencies: `nicegui>=4.0,<5`, `pyyaml`, `pillow>=13.0.0` and, on Windows, `pystray` for the tray icon. Python 3.11+ (NiceGUI 4 needs it).
 
 ## Layout
 
@@ -41,6 +41,8 @@ apps/RulZ-AI-Trainer-Optimizer/
     __main__.py  main.py         # NiceGUI app, port search from 8775, /api/rulz-ping; reads the knowledge ahead
     hostcheck.py                 # Host header check (DNS rebinding) while listening on loopback
     settings.py                  # app settings (see "Settings")
+    depcheck.py                  # do the installed libraries match requirements.txt (the start files ask it)
+    thumbs.py                    # small copies of probe and sample images for the grids
     knowledge.py                 # load + validate the knowledge base
     dataset_scan.py              # scan dataset folders
     caption_check.py             # warnings about caption files (no trigger, too short or long, fixed traits)
@@ -53,7 +55,11 @@ apps/RulZ-AI-Trainer-Optimizer/
     diagnose.py                  # run -> flaws -> fixes -> next config
     lineage.py                   # which run a next config came from (exports.jsonl) and the before/after comparison
     estimate.py                  # training time and vast.ai cost from the user's earlier runs
+    races.py                     # what each race compared and what its two seeds said (races.json)
+    heldout.py                   # the trainer's held-out photo results (region_sweep*.jsonl)
     marks.py                     # the user's own Good / OK / Bad mark per run (marks.json)
+    flaws.py                     # the flaws the user ticked per run, and whether they looked at it (flaws.json)
+    jsonstore.py                 # safe reading and writing of the app's small JSON files
     yourruns.py                  # the user's runs as evidence: best run per model + subject, its recipe (override layer)
     gaps.py                      # where the knowledge of each model is thin
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
@@ -66,6 +72,8 @@ apps/RulZ-AI-Trainer-Optimizer/
     static/                      # icon.png, logo-dark.png, logo-light.png (served by the app)
     ui/ __init__.py  theme.py  common.py  recommend_page.py  runs_page.py  advisor_page.py  knowledge_page.py
         settings_page.py
+        new/frame.py  new/icons.py  new/style.py   # the new look (preview): rail, icons, stylesheet
+        design/tokens.json  design/SOURCE.md       # the suite's design tokens and where they come from
   tools/snapshot_trainer_keys.py # regenerates trainer_keys.py from apps/RulzTrainer/rulztrainer/config.py and
                                  # race_keys.py from its race.py (read as text: it imports torch); --race-only
                                  # writes race_keys.py alone
@@ -285,7 +293,7 @@ def load_yaml(text: str)                       # yaml.safe_load with the fast C 
     @property image_count: int
     def captions_ok(...) -> bool             # >= 80% captioned, counted as the model reads captions
 def scan(folders: list[Path], *, caption_ext: str = ".txt") -> DatasetScan
-    # images: .png .jpg .jpeg .webp .bmp; videos: .mp4 .mov .mkv .webm; recursive (os.walk) over every sub-folder,
+    # images: .png .jpg .jpeg .webp .bmp and .avif (where Pillow can read it); videos: .mp4 .mov .mkv .webm .avi .m4v; recursive (os.walk) over every sub-folder,
     # skipping hidden folders and files (a leading dot) and excluded_by_look; PIL only. A JPEG is decoded at reduced size
     # for its hash, and the size and hash of a file with the same path, mtime and byte count are remembered for the
     # process (KEEP_MEASURED), so a second scan decodes only new images; captions are read every time
@@ -433,8 +441,9 @@ def available() -> dict[str, Path | None]        # shutil.which per CLI (claude,
     # 30 s while PATH stays the same (ask() looks for itself); forget_available() makes it look again
 def build_context(k, model_id, *, scan=None, rec=None, run=None, findings=None, proposals=None, question="") -> str
     # Markdown: the model's knowledge (summary, facts, base, flaws, open questions with confidence), dataset summary,
-    # recommendation table, run analysis. The user's own data goes without local paths (folders as a count) and with
-    # <trigger> for the trigger word and the dataset folder names (_Private); knowledge and question as they are
+    # recommendation table, run analysis. The user's own data goes without folder paths (a folder is "(local folder)", a
+    # file keeps its name) and with <trigger> for the trigger word and the dataset folder names (_Private); knowledge
+    # and question as they are
 def ask(provider: str, context: str, question: str, model: str | None = None, timeout: int = 600) -> AdvisorResult
     # writes context to a fresh temp folder as advisor_context.md and runs the CLI there, read-only:
     #   claude: claude -p "<instruction>" --permission-mode plan --output-format text [--model m]
@@ -471,6 +480,11 @@ def compare(parent: Run, child: Run, record=None) -> Comparison
     # verdict "Better: ..." / "Worse: ..." when |delta combined| >= max(4, half the widest seed spread of the two best
     # points), "Too close to call: ...", or a plain line for no probes / different scales; " The new run is still going."
     # is appended for an unfinished child
+def flaw_results(parent, child, record=None, parent_flaws=None, child_flaws=None, kinds=None) -> list[FlawResult]
+    # one per flaw fixed, detected or ticked in either run: gone | still there | new | not reviewed | cannot be judged.
+    # An unticked flaw is absent only in a run marked as looked at (flaws.looked_at); one found by numbers is gone only
+    # when the other run measured every signal that showed it (Finding.evidence['signals'], SIGNAL_LACKS). Never gone in
+    # a run that is unfinished, failed or was stopped early (runs.stopped_early)
 
 # estimate.py
 @dataclass class RunSpeed: path: Path; arch: str; seconds_per_step: float; resolution: int | None;
@@ -485,6 +499,23 @@ def estimate(arch, steps, resolution, batch_size, target, speeds, instances=None
     # median seconds per step of earlier runs of the model (the target's own kind first, same resolution and batch size
     # when any) x steps; seconds None and "No estimate yet: ..." when there is no run; vast cost = hours x the
     # cheapest / dearest enabled instance with a price. Model download and loading are not counted (a note)
+
+# jsonstore.py   (marks.json, flaws.json, races.json, people.json)
+class Store(path: Callable, parse_entry)         # .load() (a damaged file reads as {}), .change(edit) (atomic write under
+    # a lock; a damaged file is moved aside as <name>.unreadable-<time>.json; a locked one raises StoreUnreadable)
+
+# flaws.py   (settings.config_dir()/flaws.json: {marks key: {ticked, reviewed, seen: {step, finished}, job, folder, time}})
+def get(key) -> dict | None                      # OSError when the file cannot be read (not the same as no ticks)
+def change(key, ticks=None, reviewed=None, job='', folder='', seen=None) -> None   # only what is given changes
+def change_later(...) -> Future; def after_saves(fn, *args)   # one worker, in click order
+def looked_at(entry, run) -> bool                # false once the run finished or trained further after the look
+
+# heldout.py   (region_sweep.jsonl; in a race region_sweep.race<i>.jsonl, by each row's config)
+def growing_gap(rows) -> dict | None             # the trainer's rule (runreport.growing_gap): of the region whose gap grew
+    # most, rise >= 15 and end >= 15 points. first and late rows are never judged. runs.Run.sweeps holds the rows
+def peak(rows) -> tuple[int, float] | None       # where the held-out subject was learned best
+# diagnose.usable_step(run): the best combined probe that step_problems(run, point) does not rule out (copy, body, prompt);
+# checks_made(point): what was measured. shorter_run(...): Proposal.unticked; hidden when changes_schedule(ticked keys)
 
 # marks.py   (settings.config_dir()/marks.json: {key: {mark, folder, job, started, time}})
 MARKS = ('good', 'ok', 'bad'); MARKS_NAME = "marks.json"; FOLDER_PREFIX = "folder:"; RUN_TIME_SEP = "@"
@@ -625,6 +656,10 @@ def race_config(cfg, rows, seed=None) -> tuple[dict, list[str]]
     # bad rows
 def second_seed(seed) -> int                     # 1234 after 42, else 42
 def race_cost(rows, steps) -> int                # rows x steps
+def pair_candidates(run, others, linked=None) -> list   # the other seed's runs, nearest in time first: same rows, model,
+    # settings and dataset folders (full path); a local and a rented-machine run only when races.json links them
+def joint_verdict(a, b) -> JointVerdict          # per row: ahead / behind only when both seeds say so, else too close,
+    # seeds disagree or no verdict. unfinished_reason(run, verdict, error): why a seed cannot count yet (a stopped run too)
 def race_verdict(run) -> RaceVerdict | None      # per row: mean ProbePoint.combined from step steps/2 on; reference
     # current (else the first row); ruler max(4, |twin - reference|); ahead / behind / too close to call / not enough
     # probes yet / left the race; None without two named rows; the text always says one seed and names the second.
@@ -632,6 +667,13 @@ def race_verdict(run) -> RaceVerdict | None      # per row: mean ProbePoint.comb
     # rows are always compared only up to the last step every row with second-half probes has reached. When the
     # reference row was dropped there is no verdict; a dropped second-seed twin is not used as the ruler.
     # race_config also sets race_drop_drift 0, so no row leaves early.
+
+# races.py   (settings.config_dir()/races.json, one entry per saved or queued race; stays on this PC)
+# {model, subject, folders, key, current, sides: {row: {setting: value}}, rows, steps, seeds: {seed: {job, queued, unclear}},
+#  race_job, queue, config2, config2_sha, dismissed, time, outcome: {ahead, behind, close, disagree, gaps, ...}}
+# latest(...): the newest race by when it was made, with same_person True / False / None (None: only rented-machine folders,
+# it cannot be told). changes / apply_side: the winner's settings as RaceChoice (origin "race_side"), only when the page's
+# value is the one the race compared. pending second seeds are offered only while the saved config's fingerprint fits.
 
 # flawspot.py   (AI flaw spotting; nothing here sends anything by itself)
 # On the user's opt-in for each ask (a confirm dialog, nothing remembered, off by default), up to 6 probe or sample
@@ -663,7 +705,8 @@ def framing_view(report, knowledge) -> FramingView
 `settings.json` in `%APPDATA%/RulZ-AI-Trainer-Optimizer/` (Windows) or `~/.config/rulz-ai-trainer-optimizer/`:
 `trainer_dir`, `advisor` (`claude|codex|grok|agy|none`), `advisor_model` per provider, `export_dir` (default
 `<trainer_dir>/configs` when known, else `~/Documents/RulZ AI Trainer Optimizer`), `run_roots` (extra folders),
-`last` (last model, folders, goals). Written atomically (a unique temporary file in the same folder, then
+`last` (last model, folders, goals), `dark_mode` (`dark|light`), `look_chosen`, `host`, `port`, `ui` (written only when
+it is `new`) and `recent_runs` (the new look's rail; written only when there are any). Written atomically (a unique temporary file in the same folder, then
 `os.replace`). A damaged or unreadable file is kept aside (`settings.json.broken-<time>` / `.unread-<time>`: renamed,
 else copied); when that fails too the file is left untouched, `settings.save()` returns `False` instead of writing
 (`True` when written) and `settings.is_protected()` is true.
