@@ -7,11 +7,17 @@ import sys
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
 
+# What SQLite says when the library's drive is full, read-only or failing, or its file is damaged.
+CANT_WRITE = ("disk is full", "readonly database", "disk I/O error", "malformed", "not a database",
+              "unable to open database")
+
+
 def _install_busy_handler() -> None:
     """A UI edit that can't get the library's write lock in time, or that refers to something a scan or
     regroup just changed, shows a message instead of a traceback (nobody sees those in the windowed app)."""
     import sqlite3
 
+    from . import config
     from .db import Gone
     from .undo import CropKeepFailed
 
@@ -29,6 +35,10 @@ def _install_busy_handler() -> None:
                                           and "FOREIGN KEY" in str(exc)):
             return ("Library changed", "That person, face or album was just changed by a scan, a regroup or "
                     "another window, so this change wasn't saved. The page has been updated; please try again.")
+        if issubclass(exc_type, sqlite3.DatabaseError) and any(w in str(exc) for w in CANT_WRITE):
+            return ("Couldn't save the change", f"RulZ couldn't write to your library: {exc}.\n\nCheck that the drive "
+                    f"with this folder has free space and isn't read-only, then try again:\n"
+                    f"{config.data_dir_unchecked()}")
         return None
 
     def hook(exc_type, exc, tb):
@@ -79,6 +89,16 @@ def single_instance_lock():
         return lock, None
     err = lock.error()
     if err == QLockFile.LockError.LockFailedError:
+        # Qt takes over the lock of a RulZ that is gone only when it can read it and it names this PC. An empty one
+        # (a power cut) or one from before the PC was renamed stayed for good. Windows doesn't delete a file that a
+        # running RulZ holds, so there a lock that can be deleted is nobody's.
+        if os.name == "nt":
+            try:
+                os.remove(lock_file)
+            except OSError:
+                return None, ALREADY_OPEN
+            if lock.tryLock(0):
+                return lock, None
         return None, ALREADY_OPEN
     reason = {QLockFile.LockError.PermissionError: "the folder can't be written to"}.get(
         err, "the lock file couldn't be made")
@@ -155,18 +175,26 @@ def _upgrade_library(app) -> str:
 
 
 def _open_window():
-    """The main window, or None after telling the user that another program keeps the library locked. The first
-    start of a new version adds its tables, so it can't open a library it can't write to."""
+    """The main window, or None after telling the user why the library can't be opened: another program keeps it
+    locked, or it is damaged or can't be read or written. (The first start of a new version adds its tables, so it
+    can't open a library it can't write to.)"""
     import sqlite3
+    import traceback
 
     from . import config
     from .ui.main_window import MainWindow
 
     try:
         return MainWindow()
-    except sqlite3.OperationalError as e:
+    except sqlite3.DatabaseError as e:
         if "locked" not in str(e) and "busy" not in str(e):
-            raise
+            traceback.print_exc()
+            _tell(config.APP_NAME, f"RulZ couldn't open your library: {e}.\n\nThe library file may be damaged, or its "
+                                   f"drive may be full or read-only:\n{config.db_path()}\n\nYour photos are not "
+                                   "affected. If you have a copy of library.db, put it back. To start with a new, "
+                                   "empty library, move library.db (and library.db-wal and library.db-shm, if they are "
+                                   "there) to another folder, then start RulZ again.")
+            return None
     _tell(config.APP_NAME, "RulZ couldn't open your library, because another program is using it.\n\nClose other "
                            "programs that use the library, then start RulZ again.")
     return None
