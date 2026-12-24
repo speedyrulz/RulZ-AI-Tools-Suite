@@ -3702,6 +3702,13 @@ too.
   there.
 - **Also render without the LoRA** (ticked for a new test): adds one column of the base model alone (strength 0), one
   more picture per prompt and seed. It is what "did this save help at all" is judged against.
+- **Also load** (optional): up to four other LoRAs, each at a fixed strength (0 to 2), on in every picture of the test,
+  the column without the LoRA included: a detail or style LoRA you will use together with yours. They are added the way
+  turbo and sample LoRAs are, and no file is changed. The results, exports and PDF name each file, its strength and how
+  many of its layers matched the model; a partial match warns, a file that matches nothing stops the test, and OFT,
+  DoRA, combined and GLoRA files are refused. This PC and one GPU only for now. The scores include these files' effect,
+  so they do not compare with the run's probes. Untested on a real GPU: compare with ComfyUI at the same strengths, and
+  expect more VRAM use.
 - **Framing, softness, copies:** after scoring, each column also says how many pictures kept the framing their prompt
   asks for (headshot, waist-up, full body), whether it turned soft beside the other columns, and whether a picture
   redraws one of the run's training photos (SSCD; a 99 MB download the first time, and the run's `copy_check` off or

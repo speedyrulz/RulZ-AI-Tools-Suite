@@ -31,6 +31,7 @@ SUGGEST_TIE = 2.0  # combined scores this close count as the same, and the lower
 CELL_KEYS = {"clarity": ("clarity",), "framing": ("frame", "kept"), "copy": ("copy", "copy_of")}
 COLUMN_KEYS = {"clarity": ("clarity", "soft"), "framing": ("framing",), "copy": ("copy", "copied", "copy_limit")}
 NOT_BASE_NOTE = "Judged against the prompt alone: the test has no render without the LoRA."
+NOT_BASE_ALSO_NOTE = "Judged against the prompt alone: the test has no render without the tested LoRA."  # Also load
 NO_FRAMING_WORDS = "No prompt asks for a framing (words such as headshot, waist-up or full body)."
 
 
@@ -96,7 +97,7 @@ def add_clarity(test_dir, cells: list[dict], columns: list[dict], full: int) -> 
 
 
 def add_framing(cells: list[dict], columns: list[dict], expects: list[str], frames: dict,
-                why_none: str | None) -> dict:
+                why_none: str | None, companions: bool = False) -> dict:
     """Whether each picture kept the framing its prompt asks for. frames: {cell image: promptcheck.frame_of(...)}, read
     while the face model was loaded. With a strength 0 render of the same prompt it counts as the reference, as the
     training probes count against step 0: a picture the base model itself did not keep is left out (base_miss)."""
@@ -128,7 +129,7 @@ def add_framing(cells: list[dict], columns: list[dict], expects: list[str], fram
         counted = kept + sum(c["kept"] is False for c in mine)
         miss = missed.get(_key(col), 0)
         col["framing"] = {"kept": kept, "counted": counted, "base_miss": miss} if counted or miss else None
-    return _state(True, None if referenced else NOT_BASE_NOTE)
+    return _state(True, None if referenced else NOT_BASE_ALSO_NOTE if companions else NOT_BASE_NOTE)
 
 
 # ---------------------------------------------------------------- copies of training photos
@@ -248,10 +249,13 @@ def _passes(col: dict) -> list[str]:
     return failed
 
 
-def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int, complete: bool = True) -> dict:
+def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int, complete: bool = True,
+            companions: bool = False) -> dict:
     """The advisory pick among the complete, scored columns above strength 0 that beat the base model (when the test
     rendered it), keep the framing, are not soft and copy no photo: the highest likeness, and of those within
-    SUGGEST_TIE points of it the lowest strength. why says what was found, not_checked what was not looked at."""
+    SUGGEST_TIE points of it the lowest strength. why says what was found, not_checked what was not looked at.
+    companions: the test had Also load files, which strength 0 has too, so it is only without the tested LoRA."""
+    zero = "the model without the tested LoRA" if companions else "the model without a LoRA"
     def nothing(why: str) -> dict:
         return {"contestant": None, "strength": None, "why": why, "not_checked": []}
 
@@ -269,8 +273,8 @@ def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int,
         if not loras:
             if not complete:  # a stopped test: the columns never rendered may have beaten it
                 return nothing("The test was stopped early: no finished LoRA column made the pictures more alike than "
-                               "the model without a LoRA.")
-            return nothing("No save made the pictures more alike than the model without a LoRA.")
+                               f"{zero}.")
+            return nothing(f"No save made the pictures more alike than {zero}.")
     passing = [c for c in loras if not _passes(c)]
     if not passing:
         fails = [f for c in loras for f in _passes(c)]
@@ -289,7 +293,7 @@ def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int,
     if fr and fr["counted"]:
         text = f"framing kept {fr['kept']} of {fr['counted']}"
         if fr["base_miss"]:
-            text += f" ({fr['base_miss']} left out: the model without a LoRA missed it too)"
+            text += f" ({fr['base_miss']} left out: {zero} missed it too)"
         why.append(text)
     else:
         not_checked.append("framing")
@@ -302,7 +306,7 @@ def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int,
     else:
         not_checked.append("copies")
     if base is None:
-        not_checked.append("whether it beats the model without a LoRA")
+        not_checked.append(f"whether it beats {zero}")
     text = ", ".join(why) or "highest likeness"
     return {"contestant": pick["contestant"], "strength": pick["strength"], "why": text[0].upper() + text[1:] + ".",
             "not_checked": not_checked}
@@ -313,14 +317,14 @@ def suggest(cells: list[dict], columns: list[dict], order: list[str], full: int,
 
 def measure(test_dir, cells: list[dict], columns: list[dict], *, order: list[str], expects: list[str], full: int,
             frames: dict, why_no_frames: str | None, configs: dict, base: Path, make_checker,
-            complete: bool = True) -> tuple[dict, dict]:
+            complete: bool = True, companions: bool = False) -> tuple[dict, dict]:
     """(measures, suggested): fills the cells and columns (in place) with every measure's keys, None where a measure
     did not run. Never raises for a measure: one that fails says so in its note and the test goes on."""
     for keys, rows in ((CELL_KEYS, cells), (COLUMN_KEYS, columns)):
         for row in rows:
             row.update({k: None for names in keys.values() for k in names})
     runs = {"clarity": lambda: add_clarity(test_dir, cells, columns, full),
-            "framing": lambda: add_framing(cells, columns, expects, frames, why_no_frames),
+            "framing": lambda: add_framing(cells, columns, expects, frames, why_no_frames, companions),
             "copy": lambda: add_copy(test_dir, cells, columns, configs, base, make_checker)}
     measures = {}
     for name, run in runs.items():
@@ -334,4 +338,4 @@ def measure(test_dir, cells: list[dict], columns: list[dict], *, order: list[str
             what = {"clarity": "Clarity", "framing": "Framing", "copy": "Copies"}[name]
             measures[name] = _state(False, f"{what} could not be measured: {_short(e)}",
                                     **({"limit": None, "baseline": None} if name == "copy" else {}))
-    return measures, suggest(cells, columns, order, full, complete)
+    return measures, suggest(cells, columns, order, full, complete, companions)

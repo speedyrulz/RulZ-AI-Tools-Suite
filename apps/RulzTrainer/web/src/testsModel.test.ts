@@ -7,7 +7,8 @@ import {
   defaultPrompts, downloadPct, draftOf, draftSig, driverLines, fileText, gridPages, groupsOf, initialState, interpretStart,
   interpretStartError, numbersText, orderColumns, parseNumbers, parseTestPath, pickBlocked, pickNote, pickPlan, pollDelay, progressPct, removeRow, removeSoup,
   restoreState, rowTitle, scoreText, setFile, stateLook, strengthText, testHref, toggleDevice, toggleTick, whereLabel, winnerLine, headerNotes, PickInfo,
-  COPY_TRIES, COPY_TRIES_AFTER_ERROR, gaveUpText, cellMarks, colLabel, colName, columnMarks, framingText, suggestionLines, toggleBase, GridCell
+  COPY_TRIES, COPY_TRIES_AFTER_ERROR, gaveUpText, cellMarks, colLabel, colName, columnMarks, framingText, suggestionLines, toggleBase, GridCell,
+  MAX_COMPANIONS, PanelState, addCompanion, companionLine, removeCompanion, setCompanion
 } from './testsModel'
 
 const file = (name: string, step: number | null, over: Partial<OptFile> = {}): OptFile => ({ key: `run:r1::${name}`, label: step == null ? 'final' : String(step).padStart(6, '0'), name, step, size: 150 * 1024 ** 2, unavailable: null, ...over })
@@ -490,5 +491,40 @@ describe('framing, clarity, copies and the suggestion', () => {
     expect(framingText({ kept: 7, counted: 8, base_miss: 0 })).toBe('7 of 8')
     expect(framingText(null)).toBe('-')
     expect(cellScores(cell)).toBe('combined 60.0 | clarity 12.0 | framing lost | closest photo 0.90 (a.png)')
+  })
+})
+
+describe('Also load', () => {
+  it('starts empty, holds up to four rows, and a form kept from before it has none', () => {
+    let s = initialState(options())
+    expect(s.companions).toEqual([])
+    for (let i = 0; i < 6; i++) s = addCompanion(s)
+    expect(s.companions).toHaveLength(MAX_COMPANIONS)
+    expect(removeCompanion(s, s.companions[0].uid).companions).toHaveLength(MAX_COMPANIONS - 1)
+    const old = { ...initialState(options()) } as Record<string, unknown>
+    delete old.companions
+    expect(restoreState(old as unknown as PanelState, options()).companions).toEqual([])
+  })
+
+  it('goes into the draft with number strengths; rows without a file are left out, and a word as strength is a problem', () => {
+    let s = addCompanion(addCompanion(initialState(options())))
+    expect(draftOf(s).draft).not.toHaveProperty('companions')
+    s = setCompanion(s, s.companions[0].uid, { path: '  loras/detail.safetensors ', strength: '0.6' })
+    expect(draftOf(s).draft.companions).toEqual([{ path: 'loras/detail.safetensors', strength: 0.6 }])
+    s = setCompanion(s, s.companions[0].uid, { strength: '' })
+    expect(draftOf(s).problems).toEqual(["Also load: '' is not a number"])
+  })
+
+  it('names strength 0 as no tested LoRA, says how much matched, and shows the warnings while the test runs', () => {
+    expect(colName({ label: 'x', strength: 0 }, true)).toBe('No tested LoRA')
+    expect(colLabel({ label: 'x', strength: 0 }, true)).toBe('No tested LoRA')
+    expect(colName({ label: 'x', strength: 1 }, true)).toBe('x')
+    const r = { complete: true, winner: { contestant: 'c1', strength: 0, combined: 50, label: 'x' }, best_strength: { c1: 0 }, companions: [{ name: 'd', strength: 1 }] } as unknown as ViewResults
+    expect(winnerLine(r)).toContain('no tested LoRA (strength 0)')
+    expect(bestLine(r, [{ id: 'c1', label: 'x', kind: 'file', run_id: null }])).toContain('no tested LoRA scored highest')
+    expect(companionLine({ name: 'd.safetensors', strength: 0.6, matched: 120, missed: 4 })).toBe('d.safetensors at strength 0.60: 120 of 124 layers matched.')
+    expect(companionLine({ name: 'd', strength: 1, matched: null, missed: null })).toContain('was not recorded')
+    expect(headerNotes(view({ active: true, notes: ['partial'] }))).toContain('Warning: partial')
+    expect(headerNotes(view({ active: false, notes: ['partial'] }))).not.toContain('Warning: partial')
   })
 })

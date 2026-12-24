@@ -15364,8 +15364,8 @@ async def blind_test_compare(test_dir, results: dict, cols: list[dict], on_vote=
     if len(cols) < 2:
         ui.notify("This test has fewer than two columns to compare.", type="warning")
         return
-    options = {i: f"{lt_column_name(c['label'], c['strength'])} at strength {c['strength']:.2f}"
-               for i, c in enumerate(cols)}
+    options = {i: f"{lt_column_name(c['label'], c['strength'], bool(results.get('companions')))} at strength "
+                  f"{c['strength']:.2f}" for i, c in enumerate(cols)}
     with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
         ui.label("Blind compare").classes("rz-setting-title")
         hint("Pick two columns. You then see their pictures of the same prompt and seed side by side, in a random "
@@ -16233,7 +16233,8 @@ def lt_eta_text(seconds) -> str:
 
 
 def lt_build_spec(name: str, picks: list[dict], prompts: list[dict], seeds: list[int], strengths: list[float],
-                  soups: list[list[int]], devices: list[str], base: Path | None = None) -> dict:
+                  soups: list[list[int]], devices: list[str], base: Path | None = None,
+                  companions: list[dict] | None = None) -> dict:
     """A test spec (docs/lora-test-contract.md section 2) from the form: picks [{"path", "config", "label",
     "run_id"}] in order (c1, c2, ...), prompts [{"text", "kind"}], soups as lists of indexes into picks (s1, s2, ...).
     No test_id: loratest.cmd_new makes one."""
@@ -16245,7 +16246,10 @@ def lt_build_spec(name: str, picks: list[dict], prompts: list[dict], seeds: list
             c["scale_dir"] = lt_path_text(p["scale_dir"], base)
     soup_specs = [{"id": f"s{i + 1}", "label": "soup " + "+".join(f"c{j + 1}" for j in of),
                    "of": [f"c{j + 1}" for j in of], "weights": None} for i, of in enumerate(soups)]
-    return {"version": loratest.SPEC_VERSION, "name": " ".join(str(name or "").split()) or "LoRA test",
+    extra = [{"path": lt_path_text(c["path"], base) if Path(c["path"]).is_absolute() else c["path"].replace("\\", "/"),
+              "strength": float(c["strength"])} for c in companions or []]
+    return {**({"companions": extra} if extra else {}),
+            "version": loratest.SPEC_VERSION, "name": " ".join(str(name or "").split()) or "LoRA test",
             "contestants": contestants, "soups": soup_specs,
             "prompts": [" ".join(str(p["text"]).split()) for p in prompts], "prompt_kinds": [p["kind"] for p in prompts],
             "seeds": list(seeds), "strengths": [float(s) for s in strengths],
@@ -16431,9 +16435,12 @@ def lt_score_text(cell) -> str:
     return text
 
 
-def lt_column_name(label: str, strength: float) -> str:
-    """A column's LoRA name; strength 0 is the base model without any LoRA, whoever's column it is."""
-    return "No LoRA" if loratest.strength_name(float(strength)) == "0.00" else label
+def lt_column_name(label: str, strength: float, companions: bool = False) -> str:
+    """A column's LoRA name; strength 0 is the base model without any LoRA, whoever's column it is. companions: the
+    test had Also load files, which are on in that column too, so it is only without the tested LoRA."""
+    if loratest.strength_name(float(strength)) != "0.00":
+        return label
+    return "No tested LoRA" if companions else "No LoRA"
 
 
 def lt_framing_text(framing) -> str:
@@ -16463,7 +16470,7 @@ def lt_winner_line(results: dict, labels: dict) -> str:
     comb = winner.get("combined") if winner.get("combined") is not None else "-"
     who = f"{labels.get(winner['contestant'], winner['contestant'])} at strength {float(winner['strength']):.2f}"
     if loratest.strength_name(float(winner["strength"])) == "0.00":
-        who = "no LoRA (strength 0)"
+        who = "no tested LoRA (strength 0)" if results.get("companions") else "no LoRA (strength 0)"
         if results.get("complete") is not False:
             comb = f"{comb}. No save scored higher."
     return f"Winner: {who}, combined {comb}"
@@ -16471,7 +16478,8 @@ def lt_winner_line(results: dict, labels: dict) -> str:
 
 def lt_best_line(results: dict, labels: dict) -> str:
     """"Best strength: ..." per LoRA ("" without any). A LoRA the base model beat has none, not 0.00."""
-    none = "none" if results.get("complete") is False else "none (no LoRA scored highest)"
+    zero = "no tested LoRA" if results.get("companions") else "no LoRA"
+    none = "none" if results.get("complete") is False else f"none ({zero} scored highest)"
     parts = [f"{labels.get(cid, cid)} " + (none if loratest.strength_name(float(s)) == "0.00" else f"{float(s):.2f}")
              for cid, s in (results.get("best_strength") or {}).items() if s is not None]
     return "Best strength: " + " · ".join(parts) if parts else ""
@@ -16617,9 +16625,14 @@ def lt_remote_job_files(listing: dict, job: str) -> dict:
     return {"files": files, "config": config, "problem": problem}
 
 
+LT_COMPANIONS_REMOTE = ("Also load works on this PC only for now. Remove the extra LoRAs, or set Run on to This PC.")
+
+
 def lt_remote_precheck(spec: dict) -> str | None:
     """What can be checked without the instance's files (loratest.validate needs them here): the refusal text, or None.
     The instance checks the rest (files, base models) when it starts the test, and its refusal is shown as it is."""
+    if spec.get("companions"):  # the files are on this PC: an instance would not find them
+        return LT_COMPANIONS_REMOTE
     if not spec.get("contestants"):
         return "Pick at least one LoRA file."
     if not spec.get("prompts"):
@@ -16934,12 +16947,14 @@ def lt_number_list(values, what: str, whole: bool) -> list:
 
 
 def lt_form_spec(name, picks: list[dict], prompts: list[dict], seeds, strengths, soups: list[list[int]],
-                 devices: list[str], base: Path | None = None, no_lora: bool = False) -> tuple[dict | None, str, int]:
+                 devices: list[str], base: Path | None = None, no_lora: bool = False,
+                 companions: list[dict] | None = None) -> tuple[dict | None, str, int]:
     """(spec or None, the refusal or "", pictures) from what a form holds: picks [{"path", "config", "label", "run_id"
     (, "spec_lora", "spec_config" for an instance's file)}] in order (c1, c2, ...), prompts [{"text", "kind"}], seeds
     and strengths as text ("1, 2", lt_parse_numbers) or lists of numbers (lt_number_list), soups as lists of indexes
     into picks, devices the GPUs to render on (the classic page passes the ticked ones no job holds). no_lora ("Also
-    render without the LoRA"): strength 0 is added and rendered once for the whole test (the spec's without_once). The
+    render without the LoRA"): strength 0 is added and rendered once for the whole test (the spec's without_once).
+    companions ("Also load"): [{"path", "strength"}], rows without a path skipped. The
     classic
     form's current() and the new UI's check and Start build the spec here; the full validation comes after."""
     try:
@@ -16963,7 +16978,16 @@ def lt_form_spec(name, picks: list[dict], prompts: list[dict], seeds, strengths,
         return None, "Each soup needs two or more LoRAs.", n
     if not devices:
         return None, "Pick a GPU that no training job is using.", n
-    spec = lt_build_spec(name, picks, prompts, seeds, strengths, soups, devices, base=base)
+    extra = []
+    for c in companions or []:
+        path = str(c.get("path") or "").strip().strip('"').strip()  # (Windows "Copy as path" puts quotes around it)
+        if not path:
+            continue
+        try:
+            extra.append({"path": path, "strength": float(c.get("strength"))})
+        except (TypeError, ValueError):
+            return None, f"Also load: give {Path(path).name} a strength from 0 to 2.", n
+    spec = lt_build_spec(name, picks, prompts, seeds, strengths, soups, devices, base=base, companions=extra)
     if no_lora:
         spec["without_once"] = True
     return spec, "", n
@@ -17261,12 +17285,24 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
     best_line = lt_best_line(results, labels)
     if best_line:
         ui.label(best_line).classes("rz-hint")
+    companions = [c for c in results.get("companions") or [] if isinstance(c, dict)]
+    with_extra = bool(companions)
+    if companions:
+        from rulztrainer import loratest_export
+
+        ui.label("Also loaded").classes("rz-setting-title")
+        for c in companions:
+            hint(loratest_export.companion_line(c))
+            if c.get("warning"):
+                hint(f"Warning: {c['warning']}", warn=True)
+        hint(loratest_export.COMPANION_NOTE)
 
     # the column table: one row per contestant x strength
     def num(v):
         return "-" if not isinstance(v, (int, float)) else f"{v:.1f}"
 
-    table_rows = [{"key": f"{c['contestant']}-{c['strength']:.2f}", "lora": lt_column_name(c["label"], c["strength"]),
+    table_rows = [{"key": f"{c['contestant']}-{c['strength']:.2f}",
+                   "lora": lt_column_name(c["label"], c["strength"], with_extra),
                    "strength": f"{c['strength']:.2f}",
                    "framing": lt_framing_text(c["stats"].get("framing")), "clarity": num(c["stats"].get("clarity")),
                    "copy": "-" if c["stats"].get("copy") is None else f"{c['stats']['copy']:.2f}",
@@ -17334,7 +17370,8 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
             ui.element("div")
             for c in cols:
                 with ui.element("div").classes("rz-lt-head" + (" rz-lt-win" if c["winner"] else "")):
-                    ui.label(lt_column_name(c["label"], c["strength"])).classes("rz-shot-title").style("padding: 0")
+                    ui.label(lt_column_name(c["label"], c["strength"], with_extra)).classes("rz-shot-title") \
+                        .style("padding: 0")
                     ui.label(f"strength {c['strength']:.2f}" + ("  ·  winner" if c["winner"] else
                                                                   "  ·  best" if c["best"] else "")).classes("rz-hint")
                     comb = c["stats"].get("combined")
@@ -17359,7 +17396,8 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
                         img = ui.image(url).props("fit=contain loading=lazy").classes("w-full rz-imgbg")
                         if open_image is not None:
                             img.classes("cursor-pointer")
-                            img.on("click", lambda _, u=url, t=f"{lt_column_name(col['label'], col['strength'])} at "
+                            name = lt_column_name(col["label"], col["strength"], with_extra)
+                            img.on("click", lambda _, u=url, t=f"{name} at "
                                    f"{col['strength']:.2f}, prompt "
                                    f"{row['prompt_index'] + 1}, seed {row['seed']}": open_image(u, t))
                         comb = cell.get("combined")
@@ -18018,6 +18056,21 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
                 .props("flat dense no-caps")
             picked_label = ui.label("").classes("rz-hint")
         runs_box = ui.column().classes("w-full gap-1").style("max-height: 24rem; overflow-y: auto")
+        ui.label("Also load (optional)").classes("rz-setting-title")
+        hint(f"Up to {loratest.MAX_COMPANIONS} other LoRAs, each at a fixed strength, on in every picture of the test: "
+             "a detail or style LoRA you will use together with yours. This PC and one GPU only.")
+        extra_rows = []  # built once (path_field reads this viewer's Browse kind while the page is built), shown on Add
+        for i in range(loratest.MAX_COMPANIONS):
+            with ui.row().classes("items-center gap-2 w-full no-wrap") as extra_row:
+                with ui.element("div").classes("grow min-w-0"):
+                    extra_path = path_field(f"Extra LoRA file {i + 1}", "file", width="w-full")
+                extra_strength = ui.number("Strength", value=1.0, min=0.0, max=2.0, step=0.05).props("dense") \
+                    .classes("w-28")
+                extra_x = ui.button(icon="close", color=None).props("flat dense round")
+                extra_x.tooltip(f"Remove extra LoRA {i + 1}")
+            extra_row.set_visibility(False)
+            extra_rows.append((extra_row, extra_path, extra_strength, extra_x))
+        extra_add = ui.button("Add a LoRA", icon="add", color=None).props("outline dense no-caps")
 
     with card():
         subhead("2. Prompts, seeds and strengths")
@@ -18038,7 +18091,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
                 ui.tooltip("1.0 is the LoRA exactly as the probes render it. Allowed: 0 to 2.")
         base_in = ui.checkbox("Also render without the LoRA", value=True)
         hint("Adds one shared column with no LoRA (strength 0), one more picture per prompt and seed. The framing, "
-             "softness and suggestion are judged against it.")
+             "softness and suggestion are judged against it. Files under Also load are on in this column too.")
 
     with card():
         subhead("3. Seed soups (optional)")
@@ -18069,6 +18122,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             eta_label = ui.label("").classes("rz-hint")
             stop_btn = ui.button("Stop", icon="stop", on_click=lambda: stop(), color=None).props("outline dense no-caps")
         current_label = ui.label("").classes("rz-hint")
+        notes_label = ui.label("").classes("rz-hint rz-warn").style("white-space: pre-wrap")
         error_label = ui.label("").classes("rz-mono").style("white-space: pre-wrap")
         results_box = ui.column().classes("w-full gap-3")
     test_card.visible = False
@@ -18420,7 +18474,9 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             soups.append(idx)
         devices = [g for g, cb in gpu_boxes.items() if cb.value and cb.enabled and g not in st["held"]]
         spec, why, n = lt_form_spec(name_in.value, picks, st["prompts"], seeds_in.value, strengths_in.value, soups,
-                                    devices, no_lora=bool(base_in.value))
+                                    devices, no_lora=bool(base_in.value),
+                                    companions=[{"path": p.value, "strength": w.value}
+                                                for row, p, w, _ in extra_rows if row.visible])
         if spec is None:
             return None, why, n
         if is_remote():
@@ -18457,8 +18513,25 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             refusal.text, refusal.visible = st["refused"], True
         start_btn.set_enabled(spec is not None and not live)
 
-    for w in (seeds_in, strengths_in, name_in, base_in):
+    for w in (seeds_in, strengths_in, name_in, base_in, *(x for _, p, v, _ in extra_rows for x in (p, v))):
         w.on_value_change(changed)
+
+    def extra_add_row() -> None:
+        hidden = [row for row, *_ in extra_rows if not row.visible]
+        if hidden:
+            hidden[0].set_visibility(True)
+        extra_add.set_visibility(len(hidden) > 1)
+        changed()
+
+    def extra_remove_row(row, path_in, strength_in) -> None:
+        row.set_visibility(False)
+        path_in.value, strength_in.value = "", 1.0
+        extra_add.set_visibility(True)
+        changed()
+
+    extra_add.on_click(lambda: extra_add_row())
+    for extra_row, extra_path, extra_strength, extra_x in extra_rows:
+        extra_x.on_click(lambda _, r=extra_row, p=extra_path, w=extra_strength: extra_remove_row(r, p, w))
 
     async def start() -> None:
         spec, text, _ = current()
@@ -18545,6 +18618,9 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
         if state == "failed" and status and not status.get("error") and not status.get("reason"):
             why = "The test's process is no longer running."
         why = "\n".join(x for x in (str(why), st["remote_err"]) if x)
+        notes = [f"Warning: {n}" for n in (status or {}).get("notes") or [] if active and isinstance(n, str)]
+        notes_label.text = "\n".join(notes)
+        notes_label.visible = bool(notes)
         error_label.text = why
         error_label.visible = bool(why)
         stop_btn.visible = active
