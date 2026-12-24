@@ -8,6 +8,7 @@ import type {
   ServerLogEvent,
   ServerState
 } from './types'
+import type { BlindState, BlindVote } from './blind'
 import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe, MergeSourceKind } from './merge'
 import type {
   LoraMergeCheck,
@@ -22,9 +23,12 @@ import type { CombineCheck, CombineInspectRequest, CombineJob, CombineRecipe } f
 import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from './grid'
+import type { GridFinishPlan } from './gridFinish'
+import type { ZoomChanges } from './zoom'
 import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
 import type { QueueAddRequest, QueueState } from './queue'
+import type { TestSetContent, TestSetList, TestSetOpened } from './testSets'
 import type {
   QuantJob,
   QuantLogEvent,
@@ -131,6 +135,15 @@ export interface IpcInvoke {
    *  each card is told on its own: when only the first card's cancel fails this rejects, the first card goes on, and a second
    *  call can finish it. */
   'grid:cancel': (gridId: string) => GridJob
+  /** What "Finish missing images" would do for a stopped or partly failed sweep, and what is in its way. Changes nothing. */
+  'grid:finishPlan': (gridId: string) => GridFinishPlan
+  /** Makes the missing images in the same sweep. Checks everything again; rejects for a block, or a confirm of the plan whose
+   *  code is not in `confirmed`, and then nothing is changed. */
+  'grid:finish': (gridId: string, confirmed: string[]) => GridJob
+  /** "Zoom in": starts a new sweep from a saved one, with its request and workflow and only these changes. */
+  'grid:zoom': (sourceId: string, changes: ZoomChanges) => GridJob
+  /** True when the models, LoRAs or input files are known to have changed since this sweep was made. */
+  'grid:filesChanged': (gridId: string) => boolean
   /** Whether this sweep can run on two cards, how its pages are split, and what the user must confirm. Starts nothing. The
    *  request may be unfinished. `secondIndex` picks the second card (default: the first other one). */
   'grid:checkTwoGpus': (req: GridRequest, secondIndex?: number | null) => GridTwoGpuCheck
@@ -156,6 +169,14 @@ export interface IpcInvoke {
   /** Saves the starred cells of a finished (or stopped) grid in its grid.json; returns the updated job. Cells outside
    *  the grid are dropped, duplicates removed. Rejects for a running grid. */
   'grid:setFavourites': (gridId: string, cells: GridCellRef[]) => GridJob
+  /** The pictures and the blind votes that count (blind.json). Read only. */
+  'grid:blind': (gridId: string) => BlindState
+  /** Saves one blind vote; rejects for a running grid, a missing picture or a newer blind.json. */
+  'grid:blindVote': (gridId: string, vote: BlindVote) => void
+  /** Takes back the blind vote on these two cells. */
+  'grid:blindUndo': (gridId: string, left: GridCellRef, right: GridCellRef) => void
+  /** Forgets every blind vote of the grid. */
+  'grid:blindClear': (gridId: string) => void
   /** Every finished merge, bake and LoRA merge (history.json) plus every grid (grid folders), newest first by
    *  createdAt. Jobs still running are not listed. */
   'history:list': () => HistoryEntry[]
@@ -295,6 +316,16 @@ export interface IpcInvoke {
   /** Removes every ended entry. */
   'queue:clearFinished': () => QueueState
   'queue:setStopOnFailure': (value: boolean) => QueueState
+  /** The Sweep page's saved test sets (test-sets.json). */
+  'testSets:list': () => TestSetList
+  /** One set, and whether its workflow file is still the saved one. */
+  'testSets:open': (id: string) => TestSetOpened
+  /** Saves a new set. Rejects for a taken or bad name, at the limit, or a workflow with a problem. */
+  'testSets:save': (name: string, content: TestSetContent) => TestSetList
+  /** Replaces what a set holds (its name stays) and stores the workflow as it is now. */
+  'testSets:update': (id: string, content: TestSetContent) => TestSetList
+  'testSets:rename': (id: string, name: string) => TestSetList
+  'testSets:delete': (id: string) => TestSetList
 }
 
 /** Push channels (main -> renderer). */

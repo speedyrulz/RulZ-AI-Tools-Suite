@@ -1,4 +1,5 @@
 // Sample grids: reads a user's ComfyUI workflow (API format) and builds one grid cell's prompt from it. Pure, no I/O.
+// A change that sends another prompt for the same sweep must raise CELLS_BUILT_ALIKE_SINCE in finish.ts.
 import type { GridTemplateInfo } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
 import { buildMergeModelSubgraph } from '../merge/graph'
