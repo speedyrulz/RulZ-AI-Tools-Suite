@@ -297,7 +297,8 @@ describe('RulZ Coding Agent', () => {
     expect(await stayAwake.getAttribute('aria-checked')).toBe('false')
     await stayAwake.click()
     await expect.poll(() => saved().remoteStayAwake).toBe(true)
-    expect(await stayAwake.getAttribute('aria-checked')).toBe('true')
+    // The file is written before the window has drawn the switch again.
+    await expect.poll(() => stayAwake.getAttribute('aria-checked')).toBe('true')
     await page.screenshot({ path: join(shots, '7-phone-access.png') })
     const { remoteToken } = saved()
     expect(remoteToken.length).toBeGreaterThan(20)
