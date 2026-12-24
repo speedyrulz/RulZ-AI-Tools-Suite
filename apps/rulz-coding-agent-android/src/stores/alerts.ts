@@ -1,16 +1,18 @@
-import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
 import type { AgentState } from '../lib/agentState'
-import { DEFAULT_ALERT_PREFS, type AlertAction, type AlertPrefs } from '../lib/alerts'
+import { DEFAULT_ALERT_PREFS, type AlertAction, type AlertPrefs, type ReplyTo } from '../lib/alerts'
 import type { Computer } from '../lib/computers'
 import { isNative, loadPref, onActiveChange, savePref } from '../lib/native'
 import { Notifier, type NotifyContext, type Observation } from '../lib/notifier'
 import type { NotificationPress, WaitingButtons } from '../lib/notificationAnswer'
-import { runningTask } from '../lib/projectState'
+import { runningTask, samePath } from '../lib/projectState'
 import { Reminders } from '../lib/reminders'
-import { link } from '../lib/remote'
-import { RunWatch, type RunSeen } from '../lib/runWatch'
+import { link, type LinkState, type RemoteLink } from '../lib/remote'
+import { maybeBatch, RunWatch, type RunSeen, type TaskMark } from '../lib/runWatch'
+import { countSteps, planCount, taskClocks, type PlanCount, type RunningWork } from '../lib/taskProgress'
+import { Replier, Stopper, type ReplyPress, type ReplyResult, type StopPress, type TaskTarget } from '../lib/taskPress'
 import { combinedStatus, routePress, selectedStatus, watchStatus, type ComputerStatus, type PressTarget } from '../lib/watchers'
 import { useLink } from './link'
 import { observeWatchersAgain, setKeepInBackground, setWatchObserver, useWatchers, watcherFor } from './watchers'
@@ -25,7 +27,8 @@ import { resyncPending, useWorkspace } from './workspace'
 // own notification ids (`Computer.slot`), whichever computer is on screen.
 //
 // The same notifier tells when a queue or a practice batch ended by itself (lib/runWatch.ts), and a waiting
-// notification nobody answers sounds again (lib/reminders.ts).
+// notification nobody answers sounds again (lib/reminders.ts). Stop on the ongoing notification and Reply on a finished
+// task's are decided in lib/taskPress.ts.
 //
 // On the phone, notifications are posted by KeepAlivePlugin (android/): the local-notifications
 // plugin treats every notification as an exact alarm and first asks for that permission, which
@@ -33,7 +36,18 @@ import { resyncPending, useWorkspace } from './workspace'
 // and shows them when the app runs in a desktop browser.
 
 /** The ongoing notification's text, plus the state and project the Quick Settings tile and the widget show. */
-type KeepAliveStatus = { title: string; text: string; /** The computer shown: tapping the notification, tile or widget opens it. */ computerId: string } & AgentState
+type KeepAliveStatus = {
+  title: string
+  text: string
+  /** The computer shown: tapping the notification, tile or widget opens it. */
+  computerId: string
+  /** The computer a tap on the notification opens, when it says how a press on Stop goes: that press's. */
+  tapComputerId?: string
+  /** The running task, for the notification's timer, bar and Stop button. */
+  task?: { computerId: string; projectPath: string; taskId: string; /** Phone's clock; 0: not known. */ startedAt: number; done: number; total: number; canStop: boolean }
+  /** The last press on Stop that arrived here: from now on this status says how it goes, instead of Android's own "Stopping…". */
+  pressed?: string
+} & AgentState
 
 interface KeepAlive {
   start(o: KeepAliveStatus): Promise<void>
@@ -41,7 +55,7 @@ interface KeepAlive {
   stop(): Promise<void>
   setBusy(o: { busy: boolean }): Promise<void>
   /** `computerId`: tapping the notification opens that computer. `promptId`: the prompt a waiting notification is about (for remind). */
-  notify(o: { id: number; channel: string; title: string; body: string; buttons?: WaitingButtons; computerId?: string; promptId?: string }): Promise<void>
+  notify(o: { id: number; channel: string; title: string; body: string; buttons?: WaitingButtons; reply?: ReplyTo; computerId?: string; promptId?: string }): Promise<void>
   /** Sounds a waiting notification again, if it still shows that prompt. `sending`: not now, a button press on it is being sent. Neither: it is gone. */
   remind(o: { id: number; promptId: string }): Promise<{ sounded: boolean; sending: boolean }>
   /** `force`: removes it even while a button press on it is being sent (a forgotten computer). */
@@ -49,13 +63,19 @@ interface KeepAlive {
   /** How a notification button press went: native then removes the notification or shows why it failed. */
   /** `unknown`: the answer went out but wasn't confirmed (said as such, not as a failure). */
   actionDone(o: { token: string; ok: boolean; message: string; unknown?: boolean }): Promise<void>
+  /** How a reply on a finished notification went; can come again for the same press. The typed text stays with native. */
+  replyDone(o: { token: string } & ReplyResult): Promise<void>
   addListener(event: 'notificationAction', listener: (press: NotificationPress) => void): Promise<PluginListenerHandle>
+  /** Stop on the ongoing notification, Reply on a finished one. */
+  addListener(event: 'taskAction', listener: (press: TaskPress) => void): Promise<PluginListenerHandle>
   notificationStatus(): Promise<{ allowed: boolean; problem?: string | null }>
   batteryStatus(): Promise<{ unrestricted: boolean }>
   openBatterySettings(): Promise<void>
   openNotificationSettings(): Promise<void>
 }
 const KeepAlive = registerPlugin<KeepAlive>('KeepAlive')
+
+type TaskPress = ({ kind: 'stop' } & StopPress) | ({ kind: 'reply' } & ReplyPress)
 
 export type Permission = 'granted' | 'denied' | 'prompt' | 'unknown'
 
@@ -129,7 +149,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
           continue
         }
         const promptId = computerId ? notifier.promptOf(computerId, a) : null
-        if (isNative) await KeepAlive.notify({ id: a.id, channel: a.channel, title: a.title, body: a.body, ...(a.buttons ? { buttons: a.buttons } : {}), ...(computerId ? { computerId } : {}), ...(promptId ? { promptId } : {}) })
+        if (isNative) await KeepAlive.notify({ id: a.id, channel: a.channel, title: a.title, body: a.body, ...(a.buttons ? { buttons: a.buttons } : {}), ...(a.reply ? { reply: a.reply } : {}), ...(computerId ? { computerId } : {}), ...(promptId ? { promptId } : {}) })
         else await LocalNotifications.schedule({ notifications: [{ id: a.id, title: a.title, body: a.body, isExactNotification: false }] })
         set({ last: { title: a.title, at: Date.now() } })
         // It is up, and still the one to answer: its reminders count from now.
@@ -266,7 +286,19 @@ export const useAlerts = create<AlertsState>((set, get) => {
   const runsSeen = (computerId: string | undefined, seen: RunSeen): void => {
     const c = computerId ? computerOf(computerId) : undefined
     if (c) void show(notifier.seeRuns(c.id, seen, notifyContext(c, active && c.id === useLink.getState().currentId)), c.id)
+    // Whether the running task may be stopped from the notification can depend on it.
+    refreshOngoing()
   }
+
+  /** A computer's running task for the ongoing notification. */
+  const workOf = (computerId: string, projectPath: string, task: TaskMark, steps: number, plan: PlanCount | null): RunningWork => ({
+    taskId: task.id,
+    projectPath,
+    startedAt: taskClocks.startOf(computerId, task.startedAt),
+    steps,
+    plan,
+    canStop: isNative && get().prefs.background && !maybeBatch(notifier.runsOf(computerId), task, projectPath)
+  })
 
   /** Every saved computer's status: the one on screen from the workspace, the others from their watchers. */
   const statuses = (): ComputerStatus[] => {
@@ -276,30 +308,44 @@ export const useAlerts = create<AlertsState>((set, get) => {
       if (c.id === currentId) {
         // Right after a switch the connection and the workspace may still be the previous computer's.
         const ws = useWorkspace.getState()
+        const task = ws.running ? runningTask(ws.tasks) : undefined
         const work = selectedReady()
           ? {
               project: ws.project?.name,
               running: ws.running,
-              task: runningTask(ws.tasks)?.title,
+              task: task?.title,
               doing: ws.status.phase === 'idle' ? undefined : ws.status.text,
-              prompt: ws.prompt
+              prompt: ws.prompt,
+              ...(task && ws.project ? { work: workOf(c.id, ws.project.path, task, countSteps(task), planCount(task.plan)) } : {})
             }
           : null
         const input = selectedStatus(c.name, link.target?.id === c.id ? link.state : null, work)
         return { id: c.id, name: c.name, input }
       }
       const s = summaries[c.id]
-      return { id: c.id, name: c.name, input: s ? watchStatus(c.name, s) : { computer: c.name, link: 'stopped', running: false, prompt: null } }
+      // Only from this connection's own state: what was known before may be over.
+      const work = s?.ready && s.running && s.task && s.project ? workOf(c.id, s.project.path, s.task, s.task.steps, s.task.plan) : undefined
+      return { id: c.id, name: c.name, input: s ? watchStatus(c.name, s, work) : { computer: c.name, link: 'stopped', running: false, prompt: null } }
     })
   }
 
   const currentStatus = (): KeepAliveStatus => {
     const s = combinedStatus(statuses(), useLink.getState().currentId)
-    return s ?? { title: 'Not connected', text: 'Open the app to connect to a computer.', state: 'offline', project: '', computerId: '' }
+    const pressed = lastStop ? { pressed: lastStop } : {}
+    if (!s) return { title: 'Not connected', text: 'Open the app to connect to a computer.', state: 'offline', project: '', computerId: '', ...pressed }
+    const { work, ...status } = s
+    // How a press on Stop goes takes the notification's text for a moment. The tile and the widget go on as they are.
+    const notice = stopper.notice()
+    if (notice) return { ...status, title: notice.title, text: notice.text, tapComputerId: notice.computerId, ...pressed }
+    if (!work) return { ...status, ...pressed }
+    const { taskId, projectPath, startedAt, plan, canStop } = work
+    return { ...status, task: { computerId: s.computerId, projectPath, taskId, startedAt: startedAt ?? 0, done: plan?.done ?? 0, total: plan?.total ?? 0, canStop }, ...pressed }
   }
 
   /** A task runs on any connected computer: the phone stays awake so its messages arrive right away. */
   const busyNow = (): boolean => {
+    // Also while a reply is on its way: the phone may be locked again before the computer has it.
+    if (replying > 0) return true
     const { currentId } = useLink.getState()
     if (currentId && selectedReady() && useWorkspace.getState().running) return true
     const summaries = useWatchers.getState().summaries
@@ -397,18 +443,103 @@ export const useAlerts = create<AlertsState>((set, get) => {
     }
   }
 
-  // The ongoing notification follows what the agents do, at most about once a second.
+  /** A computer as a press on Stop or a reply is checked against: the one on screen or a watched one, with the same rules. */
+  const taskTarget = (computerId: string): TaskTarget | null => {
+    const c = computerOf(computerId)
+    if (!c) return null
+    const { currentId, computers } = useLink.getState()
+    const runs = notifier.runsOf(computerId)
+    const base = { computerName: c.name, on: computers.length > 1 ? ` on ${c.name}` : '' }
+    const of = (connected: boolean, state: LinkState, projectPath: string | null, running: boolean, task: (TaskMark & { title: string }) | null, newestTask: string | null): TaskTarget => ({
+      ...base,
+      connected,
+      connecting: !connected && (state.kind === 'connecting' || state.kind === 'connected'),
+      version: state.kind === 'connected' ? state.version : '',
+      projectPath,
+      running,
+      task: task && { id: task.id, title: task.title },
+      newestTask,
+      batchTask: !!task && !!projectPath && maybeBatch(runs, task, projectPath),
+      batch: runs.batch !== null && !runs.learning && !runs.stale,
+      queueRunning: !!runs.queue?.running && samePath(runs.queue.projectPath, projectPath)
+    })
+    if (computerId === currentId) {
+      const ws = useWorkspace.getState()
+      return of(selectedReady(), link.target?.id === computerId ? link.state : { kind: 'idle' }, ws.project?.path ?? null, ws.running, (ws.running && runningTask(ws.tasks)) || null, ws.tasks.at(-1)?.id ?? null)
+    }
+    const w = watcherFor(computerId)
+    if (!w) return of(false, { kind: 'idle' }, null, false, null, null)
+    const s = w.summary
+    return of(w.link.connected && s.ready, w.link.state, s.project?.path ?? null, s.running, s.task, w.newestTask)
+  }
+  const linkOf = (computerId: string): RemoteLink | undefined => (computerId === useLink.getState().currentId ? (link.target?.id === computerId ? link : undefined) : watcherFor(computerId)?.link)
+
+  /** Resolves once a computer is connected with its state read, or nothing is trying to any more, or after `ms`. */
+  const targetReady = (computerId: string, ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const waits = (): boolean => {
+        const t = taskTarget(computerId)
+        return !!t && !t.connected && t.connecting
+      }
+      if (ms <= 0 || !waits()) return resolve()
+      const done = (): void => {
+        clearTimeout(timer)
+        for (const off of offs) off()
+        resolve()
+      }
+      // Looked at once everybody has heard of the change: choosing another computer passes through a moment without any.
+      const look = (): void => queueMicrotask(() => { if (!waits()) done() })
+      const timer = setTimeout(done, ms)
+      const offs = [useLink.subscribe(look), useWatchers.subscribe(look), useWorkspace.subscribe(look)]
+    })
+
+  /** The last press on Stop that arrived (its token), so native lets this side say how it goes. */
+  let lastStop = ''
+  const stopper = new Stopper({ target: taskTarget, link: linkOf, changed: () => postStatus() })
+  /** Replies being sent. */
+  let replying = 0
+  const replier = new Replier({
+    target: taskTarget,
+    link: linkOf,
+    ready: targetReady,
+    report: (press, result) => void KeepAlive.replyDone({ token: press.token, ...result }).catch(() => undefined)
+  })
+
+  const onTaskPress = async (press: TaskPress): Promise<void> => {
+    if (press.kind === 'stop') {
+      lastStop = press.token
+      const going = stopper.press(press)
+      // At once, not in a second: also when nothing was sent, so native's own "Stopping…" goes.
+      postStatus()
+      return going
+    }
+    replying++
+    syncBusy()
+    try {
+      await replier.press(press)
+    } finally {
+      replying--
+      syncBusy()
+    }
+  }
+
+  // The ongoing notification follows what the agents do, at most about once a second. Its timer is Android's own: nothing
+  // is posted for a passing second.
   let lastStatus = ''
   let statusTimer: ReturnType<typeof setTimeout> | null = null
+  const postStatus = (): void => {
+    if (!isNative) return
+    const s = currentStatus()
+    const key = JSON.stringify(s)
+    if (key === lastStatus) return
+    lastStatus = key
+    void KeepAlive.update(s).catch(() => undefined)
+  }
   const refreshOngoing = (): void => {
     if (!isNative || statusTimer) return
     statusTimer = setTimeout(() => {
       statusTimer = null
-      const s = currentStatus()
-      const key = JSON.stringify(s)
-      if (key === lastStatus) return
-      lastStatus = key
-      void KeepAlive.update(s).catch(() => undefined)
+      postStatus()
     }, 1000)
   }
 
@@ -449,7 +580,11 @@ export const useAlerts = create<AlertsState>((set, get) => {
       })
 
       if (isNative) {
+        // A test build of the app writes every message between here and Android to the phone's log, and what the owner
+        // types into a notification is one.
+        Capacitor.isLoggingEnabled = false
         void KeepAlive.addListener('notificationAction', (press) => void onPress(press))
+        void KeepAlive.addListener('taskAction', (press) => void onTaskPress(press))
       }
       onActiveChange((isActive) => {
         active = isActive
@@ -470,7 +605,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
         if (s.running !== prev.running || s.synced !== prev.synced) syncBusy()
         if (s.prompt !== prev.prompt || s.running !== prev.running || s.project !== prev.project || s.synced !== prev.synced) observeSelected()
         if (s.project !== prev.project || s.synced !== prev.synced) watchProject()
-        if (s.running !== prev.running || s.prompt !== prev.prompt || s.status !== prev.status || s.project !== prev.project || s.synced !== prev.synced) refreshOngoing()
+        if (s.running !== prev.running || s.prompt !== prev.prompt || s.status !== prev.status || s.tasks !== prev.tasks || s.project !== prev.project || s.synced !== prev.synced) refreshOngoing()
       })
       useWatchers.subscribe(() => {
         syncBusy()

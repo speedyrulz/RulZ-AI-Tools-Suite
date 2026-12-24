@@ -4,7 +4,7 @@ import type { Observation } from '../lib/notifier'
 import { runningTask } from '../lib/projectState'
 import { link, type RemoteLink } from '../lib/remote'
 import type { RunSeen } from '../lib/runWatch'
-import { Watcher, WatcherSet, type WatchSummary } from '../lib/watchers'
+import { watchedTask, Watcher, WatcherSet, type WatchSummary } from '../lib/watchers'
 import { useLink } from './link'
 import { useWorkspace } from './workspace'
 
@@ -82,7 +82,7 @@ useLink.subscribe((s, prev) => {
     watchers.seed(
       prev.currentId,
       ws.project
-        ? { project: { path: ws.project.path, name: ws.project.name }, running: ws.running, task: task ? { id: task.id, title: task.title } : null, prompt: ws.prompt }
+        ? { project: { path: ws.project.path, name: ws.project.name }, running: ws.running, task: task ? watchedTask(task) : null, prompt: ws.prompt }
         : {}
     )
   }

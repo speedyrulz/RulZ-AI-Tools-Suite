@@ -17,6 +17,7 @@ import type {
 import { errorMessage, invoke, on } from '../lib/api'
 import { notesAfterEvent } from '../lib/composerLogic'
 import { link, UnconfirmedError } from '../lib/remote'
+import { taskClocks } from '../lib/taskProgress'
 import { keepTail } from '../lib/textBlocks'
 import { useUi } from './ui'
 
@@ -212,6 +213,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     if (e.type === 'notes' || e.type === 'task-end') set((s) => ({ notes: notesAfterEvent(s.notes, e) }))
     switch (e.type) {
       case 'task-start':
+        taskClocks.started(link.target?.id, e.task.startedAt)
         set((s) => ({ tasks: [...s.tasks, e.task], timeline: [...s.timeline, e.item], running: true, selectedTaskId: null }))
         break
       case 'status':
