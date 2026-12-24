@@ -21,9 +21,9 @@ class Scope(NamedTuple):
 
 class VisionCheckDialog(QDialog):
     """`scopes`: {SELECTED, SHOWN, UNCHECKED: Scope}. `where` says in a few words which server is asked. `selected`: opened for the
-    selected images."""
+    selected images. `flags`: what is found goes to Needs review (Settings, Caption check)."""
 
-    def __init__(self, scopes, where, parent=None, selected=False):
+    def __init__(self, scopes, where, parent=None, selected=False, flags=True):
         super().__init__(parent)
         self.setWindowTitle("Check against image")
         self.setMinimumWidth(480)
@@ -53,9 +53,11 @@ class VisionCheckDialog(QDialog):
         self.count.setMinimumHeight(self.count.fontMetrics().lineSpacing() * 2)
         lay.addSpacing(6)
         lay.addWidget(self.count)
-        note = QLabel("The model can be wrong. A caption with a detail it doubts goes to Needs review under \"Doesn't "
-                      "match\", and Mark as checked takes it off. What is only left out is listed in the preview and the "
-                      f"card's tooltip. {where}")
+        shown = ("A caption with a detail it doubts goes to Needs review under \"Doesn't match\", and Mark as checked "
+                 "takes it off. What is only left out is listed in the preview and the card's tooltip." if flags else
+                 "What it finds is listed in the preview and the card's tooltip. Needs review leaves it out, as set in "
+                 "Settings, Caption check.")
+        note = QLabel(f"The model can be wrong. {shown} {where}")
         note.setObjectName("hint")
         note.setWordWrap(True)
         lay.addWidget(note)

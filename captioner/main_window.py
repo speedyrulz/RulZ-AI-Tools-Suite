@@ -83,9 +83,11 @@ class CheckRun:
     """A check against the images that is going (or waits for the model to load), and what it has found so far."""
 
     def __init__(self):
-        self.texts = {}   # path -> the caption the model is asked about, once the engine has the job
+        self.texts = None  # path -> the caption the model is asked about, once the engine has the job
         self.done = 0     # answers that could be read, about captions that are still the same
         self.wrong = 0    # of these: the model thinks a detail doesn't match
+        self.known = 0    # of those: the user marked the caption as checked with these very details
+        self.chosen = ()  # the paths the user chose; `texts` lacks those without a caption by then
         self.changed = 0  # captions changed before their answer came: it was dropped
         self.over = set()  # images whose turn is over, however it went
 
@@ -2181,6 +2183,7 @@ class MainWindow(QMainWindow):
         """_begin_job for a check against the images: no snapshots, no undo group and no restore point, because it
         writes nothing. An image whose captioning failed stays shown as failed."""
         self.check_run = CheckRun()
+        self.check_run.chosen = [self.model.items[r]["path"] for r in rows]
         self.model.set_statuses(rows, QUEUED, only=(IDLE,))
         self.snapshots, self.job_group = {}, None
         self._count_job(rows, self.engine)
@@ -2374,7 +2377,8 @@ class MainWindow(QMainWindow):
             return
         dlg = VisionCheckDialog(scopes, "It runs on the external server set in Settings, not on vast.ai."
                                 if s["backend"] == "external" else
-                                "It runs on this PC with the model set in Settings, not on vast.ai.", self, selected)
+                                "It runs on this PC with the model set in Settings, not on vast.ai.", self, selected,
+                                "vision" not in s["review_skip"].split(","))
         paths = dlg.paths() if dlg.exec() else []
         dlg.deleteLater()
         rows = [self.model.index_of[p] for p in paths if p in self.model.index_of]
@@ -2433,11 +2437,12 @@ class MainWindow(QMainWindow):
         elif self.model.set_finding(path, text, finding):
             run.done += 1
             run.wrong += bool(finding.wrong)
+            run.known += bool(finding.wrong) and self.model.quieted(row)
         self._turn_over(path)
 
     def _on_check_failed(self, path, err):
         self.failures += 1
-        self.model.set_not_seen(path, self.check_run.texts.get(path), "the request failed (see the log)")
+        self.model.set_not_seen(path, (self.check_run.texts or {}).get(path), "the request failed (see the log)")
         self._log(f"Not checked against the image: {os.path.basename(path)}: {err}")
         self._turn_over(path)
 
@@ -2455,14 +2460,21 @@ class MainWindow(QMainWindow):
             msg = "No caption was checked against the image"
         elif run.wrong:
             msg = what + (f"the model thinks {run.wrong:,} {'has a detail' if run.wrong == 1 else 'have details'} "
-                          "that may not match" + ("" if "vision" in self.s["review_skip"].split(",") else
-                                                  " (Needs review)"))
+                          "that may not match" + (
+                              "" if "vision" in self.s["review_skip"].split(",") else
+                              " (Needs review)" if not run.known else
+                              " (you marked it as checked)" if run.known == run.wrong == 1 else
+                              " (you marked them as checked)" if run.known == run.wrong else
+                              f" (Needs review, less {run.known:,} you marked as checked)"))
         else:
             msg = what + "the model found nothing that doesn't match"
         rest = self.run_problems()[:bool(self.unread) + bool(self.failures)]  # a warning is no caption
         if run.changed:
             rest.append(f"{run.changed:,} changed meanwhile")
-        left = sum(p not in run.over and not self.engine.is_dropped(p) for p in run.texts)
+        gone = sum(p not in run.texts and p in self.model.index_of for p in run.chosen) if run.texts is not None else 0
+        if gone:
+            rest.append(f"{gone:,} had no saved caption any more")
+        left = sum(p not in run.over and not self.engine.is_dropped(p) for p in run.texts or ())
         if left > 0 and (stopped or reason):
             rest.append(f"{left:,} not reached")
         msg += f". Not checked: {', '.join(rest)}" if rest else ""

@@ -1042,6 +1042,10 @@ class ImageModel(QAbstractListModel):
         self._use_store(1, _mark_job, functools.partial(self._store_marks.set_findings, [(path, text, finding)]))
         return True
 
+    def quieted(self, row):
+        """True when the user's mark hides what the check found about this image."""
+        return "vision" in self._hidden(self.items[row])
+
     def set_not_seen(self, path, text, why):
         """The check of the caption `text` gave nothing: `why` is said with the image until it is checked or its
         caption changes. An earlier finding for it stays."""
