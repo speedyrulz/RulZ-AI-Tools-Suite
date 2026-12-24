@@ -500,7 +500,7 @@ def test_export_and_advisor_with_your_run_choices(rec, tmp_path):
     assert cfg["lora_rank"] == 16
     export.write(cfg, tmp_path / "x.yaml", "header")
     text = advisor.build_context(None, "krea2", rec=new)
-    assert "| lora_rank | 16 | your run elena/v3 |" in text
+    assert "| lora_rank | 16 | your run <trigger>/v3 |" in text
     assert "| None |" not in text
 
 

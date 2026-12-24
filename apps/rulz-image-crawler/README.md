@@ -93,8 +93,9 @@ start file or `start_app.ps1`.
    - the confidence to save at (0.8 is suggested for small body details like hands or eyes),
    - a **minimum size in megapixels** (0 = any) and the crawl limits,
    - for a website, which links to follow (see [Link patterns](#link-patterns)).
-3. **Crawl & Download** (or **Scan & Copy matches**). Matches appear as they're found, each with its size.
-   Pause, Resume and Cancel at any time.
+3. To try the checklist first, press [**Test on 20 pictures**](#test-on-20-pictures).
+   **Crawl & Download** (or **Scan & Copy matches**) starts the search. Matches appear as they're found, each with its
+   size. Pause, Resume and Cancel at any time.
 4. Use the slider to hide less certain matches and **Download shown as zip**, or grab single images.
 5. **Past searches** lists every earlier run (also from before a restart); **View** reopens its matches.
 
@@ -107,6 +108,28 @@ start file or `start_app.ps1`.
   ended without shutting down (a crash, for example). Either way the matches it saved are kept.
 - The zip starts at once: it is made while it downloads. Its `matches.json` lists every match of the run (the ones you
   [removed](#remove-wrong-matches) are marked there, and their pictures left out).
+
+</details>
+
+### Test on 20 pictures
+
+Since 1.21.0. **Test on 20 pictures** runs the search as filled in, stops after 20 pictures and shows every one with
+the model's answer for each description: yes or no, the confidence, the reason, and how many would be kept. Nothing is
+saved.
+
+<details>
+<summary>What a test does, and its limits</summary>
+
+- It takes the first 20 pictures found this time (fewer when the source or your limits run out first). A website may
+  serve other pictures the next time.
+- A picture that fails or is too small for the model takes one of the 20 places and shows why. Pictures skipped before
+  the model (below the minimum size, duplicates, near-duplicates) take none.
+- Changing **Save if confidence** or any / all repaints the answers at once, without asking the model. After a change
+  to a description or checklist, test again: the page says so.
+- **Skip pictures already saved by past searches** and the seen list do not apply to a test.
+- No folder, `matches.json`, near-misses or Past searches entry is made. The results are gone once you start something
+  else, reload the page after the test has ended, or quit the app.
+- The full search downloads the tested pictures again but does not judge them again (the answers are cached).
 
 </details>
 
@@ -468,6 +491,30 @@ and opening it lists them, each with a link to the copy you already have.
 
 </details>
 
+### Time left and notifications
+
+Since 1.21.0. A folder scan or re-check shows a progress bar and the time left. A website search shows pages read and
+pictures checked and waiting, then the bar and time left once all pages are read. The browser tab's title shows the
+percentage, *Paused* or *Done*.
+
+Tick **Notify me when a search ends or pauses by itself** (off by default, remembered) for a browser notification.
+
+<details>
+<summary>When a time and a notification appear</summary>
+
+- With **new images only** on a folder, the total is "up to" until every file was looked at.
+- The time left is an estimate from the pace so far. It needs about 10 seconds and 5 pictures, and shows none while the
+  search is paused.
+- You are told when a search finishes, fails, or is paused by the app (the model stopped, the disk is full), queued
+  searches included. Never for your own **Pause** or **Cancel**, a test, or searches already finished when the page was
+  opened.
+- Only while the tab is open and not in front. The browser asks for permission when you tick the box.
+- Windows Focus Assist (Do not disturb) and notification settings can hide notifications.
+- A search you are not watching on the page can be reported up to a minute late.
+- It works on this PC (`127.0.0.1` or `localhost`), not from another device over the network.
+
+</details>
+
 ### Search queue
 
 Since 1.12.0. **Add to queue** saves the search on the page, as filled in. Queued searches run one at a time, in order.
@@ -490,7 +537,7 @@ After a restart the queue is paused: press **Resume queue**.
 - After a restart, an item that was running waits again.
 - An item the app refuses to start (for example the same search is running) is marked failed with the reason, and the
   queue goes on. If the model isn't running, the queue waits for it.
-- The page asks for the queue every 3 seconds while it is open (no push connection).
+- The page asks for the queue and the searches every 3 seconds while it is open (no push connection).
 - It is saved in `queue.json`, next to `checklists.json` (change it with `CRAWLER_QUEUE`). One that can't be read is
   moved aside as `queue.json.bad-<date>-<time>`; one written by a newer version is shown but never changed.
 

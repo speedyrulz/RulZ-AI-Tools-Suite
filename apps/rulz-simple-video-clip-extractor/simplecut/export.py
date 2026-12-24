@@ -182,7 +182,8 @@ def lossless_can_rotate(info: VideoInfo) -> bool:
     display matrix, and files whose container has none are cut to MKV instead; but an AVI with
     B-frames stores no presentation timestamps, and ffmpeg can't write its packets to MKV
     ("unknown timestamp"). -fflags +genpts rebuilds them for MPEG-4 Part 2 but puts H.264's
-    B-pyramid frames out of order, so rotating such a file needs a re-encode."""
+    B-pyramid frames out of order, so rotating such a file needs a re-encode. (MPEG-1/2 in an MPEG-PS
+    does take +genpts, see build_command.)"""
     return keeps_rotation_flag(info.container) or not (
         "avi" in info.container.split(",") and info.has_b_frames)
 
@@ -429,6 +430,10 @@ def build_command(info: VideoInfo, start: float, end: float,
         # Pixels are copied untouched; store the rotation in the container's
         # display matrix (negative = clockwise), replacing the source's flag.
         cmd += ["-display_rotation", str(-total_rot)]
+        if "mpeg" in info.container.split(",") and info.codec in ("mpeg1video", "mpeg2video"):
+            # The clip becomes an MKV, which needs a pts on every picture; an MPEG-PS leaves some out
+            # (several small pictures in one packet).
+            cmd += ["-fflags", "+genpts"]
     # ffmpeg's input -ss counts from the container's start time, while our
     # marks are absolute pts, so subtract it.
     fmt0 = info.fmt_start_time
@@ -950,6 +955,10 @@ def hide_extra_frame(out_path: str) -> str:
     return "" if can_hide_frame(out_path) and hide_last_frame(out_path) else EXTRA_FRAME
 
 
+NO_PICTURE = ("No picture was written: the video holds none between In and Out. It may be damaged or cut short, "
+              "or it was changed since it was opened.")
+
+
 class ExportJob(QObject):
     """Runs ffmpeg asynchronously via QProcess and reports progress in [0,1].
 
@@ -971,6 +980,8 @@ class ExportJob(QObject):
         self.fallback_warning = fallback_warning
         self.finish = finish
         self.warning = ""  # something the user should know about a successful export
+        self.reason = ""   # why the export failed, when it isn't an error of ffmpeg's own
+        self._frames: int | None = None   # pictures written so far; None: ffmpeg hasn't said
         self.duration = max(duration, 1e-6)
         self.proc = QProcess(self)
         if cwd:
@@ -997,6 +1008,7 @@ class ExportJob(QObject):
         self.cmd = self.cmds[self._attempt]
         self._err_tail = []
         self._out = b""
+        self._frames = None
         self._started = True
         self.proc.start(self.cmd[0], self.cmd[1:])
 
@@ -1028,6 +1040,8 @@ class ExportJob(QObject):
             us = int(m.group(1))
             if us < 2 ** 62:     # (with -copyts ffmpeg writes "no time yet" as a huge number)
                 self.progress.emit(min(us / 1e6 / self.duration, 1.0))
+        for m in re.finditer(r"^frame=\s*(\d+)", data, re.M):
+            self._frames = int(m.group(1))
         if "progress=end" in data:
             self.progress.emit(1.0)
 
@@ -1037,7 +1051,14 @@ class ExportJob(QObject):
         self._err_tail = self._err_tail[-40:]
 
     def _on_finished(self, code: int, status):
-        self._end(code == 0 and status == QProcess.NormalExit)
+        ok = code == 0 and status == QProcess.NormalExit
+        self.reason = ""
+        if ok and self._frames == 0:
+            # ffmpeg calls an empty file a success, and it would replace a good clip of that name
+            self.reason = NO_PICTURE
+            self._err_tail.append(NO_PICTURE)
+            ok = False
+        self._end(ok)
 
     def _end(self, ok: bool):
         if self.done:
@@ -1080,7 +1101,9 @@ def default_output_path(info: VideoInfo, start: float, end: float, mode: str,
         tag += "_crop"
     if mode == "lossless":
         # keep the source container so any codec can be copied as-is
-        if not ext or (rotation and not keeps_rotation_flag(info.container)):
+        # (the name counts too: ffmpeg picks the format by it, and an MP4 can be named .avi)
+        if not ext or (rotation and not (keeps_rotation_flag(info.container)
+                                         and keeps_rotation_flag(info.container, "x" + ext))):
             ext = ".mkv"
         return f"{base}_clip_{tag}{ext}"
     return f"{base}_clip_{tag}.mp4"

@@ -37,6 +37,7 @@ const api: StudioApi = {
     cancel: call('queue.cancel'),
     cancelBatch: call('queue.cancelBatch'),
     cancelAll: call('queue.cancelAll'),
+    retry: call('queue.retry'),
     freeMemory: call('queue.freeMemory'),
     clearFinished: call('queue.clearFinished')
   },
@@ -73,6 +74,8 @@ const api: StudioApi = {
   tests: {
     run: call('tests.run'),
     preview: call('tests.preview'),
+    previewExtend: call('tests.previewExtend'),
+    extend: call('tests.extend'),
     list: call('tests.list'),
     saveGrid: call('tests.saveGrid'),
     cancel: call('tests.cancel'),

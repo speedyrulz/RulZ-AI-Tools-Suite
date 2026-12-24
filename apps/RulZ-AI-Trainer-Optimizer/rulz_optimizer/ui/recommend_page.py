@@ -350,6 +350,13 @@ def build(state: AppState) -> None:
         variant_select = ui.select({}, label="Variant", value=None).props("outlined dense clearable") \
             .classes("w-full max-w-xl")
         summary_box = ui.column().classes("w-full gap-2")
+        filling = {"on": False}  # show_model is setting the variant: not the user's choice
+
+        def variant_picked() -> None:
+            if not filling["on"]:
+                remember_variant(model_select.value, variant_select.value)
+
+        variant_select.on_value_change(lambda _: variant_picked())
 
         def show_model() -> None:
             mid = model_select.value
@@ -358,7 +365,12 @@ def build(state: AppState) -> None:
             state.model_id = mid
             m = models.get(mid)
             variants = {v["id"]: v.get("label", v["id"]) for v in (m.variants if m else [])}
-            variant_select.set_options(variants, value=next(iter(variants), None))
+            saved = settings.get().last.get("variants", {}).get(mid)
+            filling["on"] = True
+            try:
+                variant_select.set_options(variants, value=saved if saved in variants else next(iter(variants), None))
+            finally:
+                filling["on"] = False
             variant_select.set_visibility(bool(variants))
             summary_box.clear()
             with summary_box:
@@ -691,6 +703,18 @@ def build(state: AppState) -> None:
                             base_config=settings.expand(base) if base else None)
         return g
 
+    def remember_variant(mid: str | None, variant: str | None) -> None:
+        """Remember the variant of this model (cleared: the next visit starts with the first one again)."""
+        if not mid:
+            return
+        saved = dict(settings.get().last.get("variants", {}))
+        if variant:
+            saved[mid] = variant
+        else:
+            saved.pop(mid, None)
+        if saved or "variants" in settings.get().last:
+            settings.remember("variants", saved)
+
     def remember_goals() -> None:
         s = settings.get()
         s.last.update({"goal": goal.value, "focus": focus.value, "target": target.value,
@@ -725,6 +749,8 @@ def build(state: AppState) -> None:
                     with ui.row().classes("items-center gap-2 no-wrap"):
                         ui.icon("warning").classes("rz-warn")
                         ui.label(w).classes("text-sm rz-warn")
+                        if w == recommend.NO_VRAM_WARNING and rec.goals.target == "local":
+                            common.ghost_button("Detect", "memory", detect_vram, small=True)
                 for n in rec.notes:
                     ui.label(n).classes("text-sm rulz-muted")
                 k = knowledge
@@ -996,8 +1022,10 @@ def build(state: AppState) -> None:
         try:
             goals = collect_goals()
             state.goals = goals
-            rec = await common.io(recommend.recommend, knowledge, state.model_id, state.scan, goals)
+            mid = state.model_id
+            rec = await common.io(recommend.recommend, knowledge, mid, state.scan, goals)
             remember_goals()
+            remember_variant(mid, goals.variant)
         except Exception as e:  # noqa: BLE001
             ui.notify(f"Could not recommend: {e}", type="negative")
             if started == newest["n"] and state.rec is not None:

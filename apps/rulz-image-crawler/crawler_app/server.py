@@ -764,6 +764,7 @@ def create_app(
             if (
                 other.status not in FINAL_STATUSES
                 and _source_key(other.opts) == source
+                and other.opts.sample == opts.sample  # a test and a search of the same website are not the same work
                 and other.opts.mode == opts.mode
                 and sorted((t["id"], t["rubric"]) for t in other.opts.tags) == wanted
                 # link patterns tell website searches apart; folder scans (and re-checks) ignore them
@@ -772,7 +773,7 @@ def create_app(
                     or (other.opts.follow_include == opts.follow_include and other.opts.follow_exclude == opts.follow_exclude)
                 )
             ):
-                raise HTTPException(409, "This search is already running.")
+                raise HTTPException(409, f"This {'test' if opts.sample else 'search'} is already running.")
         return mgr.create(opts)
 
     def _signin_from_this_pc(body: RunIn, request: Request) -> None:
@@ -798,6 +799,27 @@ def create_app(
         run = await _begin(_manager(request), run_options(body, folder))
         return {"run_id": run.id}
 
+    @app.post("/api/test")
+    async def create_test(body: RunIn, request: Request):
+        """"Test on 20 pictures": the search as it would start, but it stops after 20 and saves nothing
+        (RunOptions.sample). The page follows it like any search; each picture comes as a "sample" event, and all of them in the snapshot."""
+        _signin_from_this_pc(body, request)
+        folder = await _folder_of(body)
+        run = await _begin(_manager(request), run_options(body, folder, sample=True))
+        run.form_skip_saved = body.skip_saved  # for a page that is reloaded during the test
+        return {"run_id": run.id}
+
+    @app.get("/api/runs/{run_id}/samples/{sha256}")
+    async def sample_picture(run_id: str, sha256: str, request: Request):
+        """The small copy of one of a test's pictures: from memory, never a path."""
+        data = _run(request, run_id).thumbs.get(sha256)
+        if data is None:
+            raise HTTPException(404, "no such picture")
+        # no-store: a test leaves nothing on the disk, in the browser's cache either
+        return Response(data, media_type="image/jpeg", headers={
+            "Content-Disposition": f'inline; filename="preview-{sha256[:12]}.jpg"', "Cache-Control": "no-store",
+        })
+
     @app.post("/api/pick-folder")
     async def pick_folder_dialog():
         try:
@@ -816,12 +838,13 @@ def create_app(
     async def list_runs(request: Request):
         runs = list(_manager(request).runs.values())
         await _refresh_removed(*runs)
-        return [
-            {"id": r.id, "status": r.status, "url": r.opts.folder or r.opts.url, "tag": r.opts.tag_id,
+        return SafeJSONResponse([  # see history_run: a message can name a file
+            {"id": r.id, "status": r.status, "message": r.message, "paused_by": r.paused_by, "sample": r.opts.sample,
+             "url": r.opts.folder or r.opts.url, "tag": r.opts.tag_id,
              "tags": [t["id"] for t in r.opts.tags],
              "matches": r.storage.visible_count() if r.storage is not None else r.stats["matches"]}
             for r in runs
-        ]
+        ])
 
     @app.get("/api/runs/{run_id}")
     async def get_run(run_id: str, request: Request):
