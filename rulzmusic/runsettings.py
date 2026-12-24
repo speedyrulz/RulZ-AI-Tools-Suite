@@ -281,6 +281,16 @@ def _cache_name(audio: Path, dataset: Path) -> str:
     return f"{safe}-{hashlib.sha256(posix.encode('utf-8', 'surrogatepass')).hexdigest()[:10]}.pt"
 
 
+# a name _cache_name makes: it ends with the audio file's extension, then the hash
+_CACHE_ENTRY = re.compile(r"[A-Za-z0-9._-]*\.(?i:" + "|".join(e[1:] for e in AUDIO_EXTS) + r")-[0-9a-f]{10}\.pt")
+
+
+def is_cache_name(name: str) -> bool:
+    """Whether a file name is one this app's cache gives an entry: only such files are ever deleted from a cache
+    folder (cache_dir may be set by hand, to a folder with other files in it)."""
+    return _CACHE_ENTRY.fullmatch(name) is not None
+
+
 def _item_key(audio: Path, item: dict, settings: dict) -> str:
     """What a cached entry was built from: the audio file's size and mtime, the sidecar item and the stage's
     cache-relevant settings. An entry is reused only while this stays the same."""
