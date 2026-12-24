@@ -143,12 +143,17 @@ def in_child(spec: dict, job: Job, tmp: Path | None = None) -> Any:
     clean = True
     child = None
     try:
-        with _lock:
-            if _closing or job.cancelling:
-                raise JobCancelled(changed=False)
-        clean = False
+        def go_on() -> None:
+            with _lock:
+                if _closing or job.cancelling:
+                    raise JobCancelled(changed=False)
+        go_on()
         token = hub.current_token()
-        job.runs_as(token)
+        try:
+            job.runs_as(token)  # raises when a Retry was allowed for another account: nothing was done yet
+        finally:
+            go_on()  # it may have asked the Hub for the account, which takes a while
+        clean = False
         child = _Child(spec, job, tmp, token)
         with _lock:
             _children.add(child)

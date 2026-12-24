@@ -266,8 +266,10 @@ def account(token: str | None) -> str | None:
 
 def _ask_identity() -> Identity:
     a = api()
-    info = a.whoami()
-    if isinstance(token := getattr(a, 'token', None), str) and info.get('name'):
+    # Named here: with HF_TOKEN or a CLI login ``a`` has none of its own, and the library would look one up unseen.
+    token = a.token or current_token()
+    info = a.whoami(token=token)
+    if token and info.get('name'):
         _names[token] = info['name']  # known from here on, also when the Hub cannot be reached later (see account)
     auth = info.get('auth') or {}
     access = auth.get('accessToken') or {}
@@ -1169,6 +1171,16 @@ def push_state(folder: Path) -> tuple[list[str], int, str]:
     return files, total, digest.hexdigest()
 
 
+def sync_state(plan: Any) -> tuple[int, int, str]:
+    """(number of files, total bytes, digest) of the local folder of a sync up, as the plan saw it: its filters left out
+    what does not count."""
+    local = [op for op in plan.operations if getattr(op, 'local_mtime', None) is not None]
+    digest = hashlib.sha256()
+    for op in local:
+        digest.update(f'{op.path}\0{op.size}\0{op.local_mtime}\n'.encode('utf-8', 'surrogatepass'))
+    return len(local), sum(op.size or 0 for op in local), digest.hexdigest()
+
+
 def file_state(path: str | Path) -> tuple[int | None, int | None]:
     """(size, time of the last change in ns) of a local file; (None, None) when it is not there or not a file."""
     try:
@@ -1377,14 +1389,25 @@ class RemoteFS:
         """What the Hub says now about ``paths``; one that is not there is left out."""
         raise NotImplementedError
 
-    def entries_now(self, paths: list[str]) -> list[Entry]:
-        """The entries for paths kept by a Retry (a folder ends in "/"), as they are on the Hub now."""
-        files = [p for p in paths if not p.endswith('/')]
-        now = {e.path: e for e in (self._entry(i) for i in self._infos(files)) if not e.is_dir} if files else {}
-        if missing := [p for p in files if p not in now]:
-            raise ValueError(f'"{missing[0]}" is no longer on the Hub ({len(missing)} of {len(files)} file(s) '
-                             'missing).')
-        return [Entry(p[:-1], True, raw=True) if p.endswith('/') else now[p] for p in paths]
+    def chosen_now(self, paths: list[str]) -> tuple[list[Entry], list[Entry], list[str]]:
+        """What paths kept by a Retry (a folder ends in "/") are on the Hub now: the entries that are still there, all
+        files of these, and the paths that are gone. A folder without files is gone: neither a repo nor a bucket has
+        such a thing."""
+        def listing(folder: str) -> list[Entry]:
+            try:
+                return self.list_files(folder[:-1])
+            except hf_errors.LocalEntryNotFoundError:  # (a subclass, but it means that the Hub cannot be reached)
+                raise
+            except hf_errors.EntryNotFoundError:  # a repo says it like this, a bucket has an empty list
+                return []
+        single = [p for p in paths if not p.endswith('/')]
+        folders = [p for p in paths if p.endswith('/')]
+        now = {e.path: [e] for e in (self._entry(i) for i in self._infos(single)) if not e.is_dir} if single else {}
+        now.update(zip(folders, each(listing, folders)))
+        there = [p for p in paths if now.get(p)]
+        entries = [Entry(p[:-1], True, raw=True) if p.endswith('/') else now[p][0] for p in there]
+        files = {f.path: f for p in there for f in now[p]}
+        return entries, list(files.values()), [p for p in paths if not now.get(p)]
 
     def copy_targets(self, entries: list[Entry], files: list[Entry], dest_kind: str, dest_folder: str) -> list[str]:
         """Where ``copy_to`` puts ``files``, the ones ``entries`` stand for."""

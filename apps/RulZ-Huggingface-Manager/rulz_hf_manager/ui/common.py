@@ -140,7 +140,7 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             after: Callable[[Job], Any] | None = None, after_cancel: Callable[[Job], Any] | None = None,
             limited: bool = True, stoppable: bool = False, dropped: Callable[[], Any] | None = None,
             redo: dict | None = None, no_retry: str = '', instead_of: Job | None = None,
-            changes: tuple[str, str] | None = None) -> Job:
+            pinned: tuple[str | None, str] | None = None, changes: tuple[str, str] | None = None) -> Job:
     """Submit a background job and notify the current tab when it finishes (not when it is cancelled: its card says
     so). ``after_cancel`` is called in the tab when a cancelled job may have changed something. ``changes``: the
     (kind, id) of the repo it writes to, when that is not this page's: every tab that shows it is refreshed. The others:
@@ -168,7 +168,8 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             refresh_repo(*changes)
 
     return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, on_cancel=cancelled, limited=limited,
-                          stoppable=stoppable, dropped=dropped, redo=redo, no_retry=no_retry, instead_of=instead_of)
+                          stoppable=stoppable, dropped=dropped, redo=redo, no_retry=no_retry, instead_of=instead_of,
+                          pinned=pinned)
 
 
 async def show_folder(path: Path) -> None:
@@ -346,15 +347,23 @@ def replace_rows(table: ui.table, rows: list[dict], *, keep_selection: bool = Fa
         table.selected[:] = [r for r in rows if r.get(key) in kept]
 
 
-def warning_row(text: str) -> None:
+Caution = str | tuple[str, list[str]]  # a text, or one with the names it is about
+
+
+def warning_row(text: Caution) -> None:
+    text, names = (text, []) if isinstance(text, str) else text
     with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
         ui.icon('warning')
         ui.label(text).classes('text-sm')
+    if names:  # all of them, and as one text: they can be thousands
+        # Not a scroll area: that is always as high as it may get, also for one name.
+        with ui.element('div').classes('max-h-32 w-full overflow-auto rz-box p-2'):
+            ui.label('\n'.join(names)).classes('rulz-mono text-sm whitespace-pre-line')
 
 
 async def confirm(title: str, message: str = '', *, ok_label: str = 'OK', ok_color: str = 'primary',
                   items: list[str] | None = None, require_text: str | None = None,
-                  warning: str | list[str] = '') -> bool:
+                  warning: str | list[Caution] = '') -> bool:
     with ui.dialog() as dialog, ui.card().classes('rulz-card w-[560px] max-w-[95vw]'):
         ui.label(title).classes('text-lg font-semibold')
         if message:
@@ -493,9 +502,9 @@ def _update_job_cards(refs: dict) -> None:
 
 
 def mention_interrupted() -> None:
-    """Once after a start of the app, in the first tab that looks: the list they are in is closed."""
+    """Once for each interruption, in the first tab that looks: the list they are in is closed."""
     if manager.news:
-        n, manager.news = manager.news, 0
+        n = manager.mention()
         ui.notify(('1 transfer was' if n == 1 else f'{n} transfers were') + ' interrupted when the app closed. '
                   'See Activity.', type='warning', timeout=10000, close_button=True)
 
@@ -513,6 +522,7 @@ _ENDED_ICON = {'done': ('check_circle', 'positive'), 'error': ('error', 'negativ
 def _job_list(refs: dict | None = None) -> None:
     refs = {} if refs is None else refs
     refs.clear()
+    manager.saw()  # (drawn only while the list is open)
     if not manager.jobs:
         with ui.column().classes('w-full items-center py-10 rulz-muted'):
             ui.icon('inbox', size='lg')

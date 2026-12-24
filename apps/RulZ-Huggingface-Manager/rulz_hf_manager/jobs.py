@@ -79,8 +79,12 @@ class Job:
     no_retry: str = ''  # why there is none, a key of unfinished.NO_RETRY; '': not worth a word
     account: str | None = None  # the user name it ran as; '': without a token, None: not known
     token_mark: str | None = field(default=None, repr=False)  # tells its token from another one; in memory only
+    pinned: bool = False  # a Retry: it was allowed for ``account`` and may run as nobody else
     parts: dict[str, list[str]] = field(default_factory=dict, repr=False)  # unfinished files (see hub.by_folder)
+    tried: bool = False  # it is a Retry, and a job before it had started
     earlier: bool = False  # from an earlier run of the app
+    mentioned: bool = False  # a page has said that it was interrupted
+    seen: bool = False  # it ended badly, has no Retry, and the Activity list was opened since
     save: Callable[..., None] = field(default=lambda **fields: None, repr=False)  # changes its item in the file
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
@@ -102,22 +106,54 @@ class Job:
         self.parts = parts
         self.save(parts=parts)
 
-    def runs_as(self, token: str | None) -> None:
-        """The job works with ``token``. Finds out whose it is, in a thread of its own: the Hub may take its time."""
+    def runs_as(self, token: str | None, first: bool = False) -> None:
+        """The job works with ``token`` from now on. Finds out whose it is, in a thread of its own: the Hub may take its
+        time. A Retry can have waited for hours since its account was checked: one that would run as somebody else now
+        ends here, before anything is sent. ``first``: only when no token was named before."""
         if self.redo is None:
             return
-        mark = self.token_mark = token_mark(token)
+        mark = token_mark(token)
+        if self.pinned and mark != self.token_mark:  # a new token, which a browser login gets every few hours
+            self._still_the_same(hub.account(token))
+        with _account_lock:
+            if first and self.token_mark is not None:
+                return
+            if mark != self.token_mark:
+                self.token_mark = mark
+                if not self.pinned and self.account is not None:  # that was the name of the token before
+                    self.account = None
+                    self.save(user=None)
+            if self.account is not None:
+                return
 
         def ask() -> None:
             name = hub.account(token)
-            if self.token_mark == mark:  # not another one by now
-                self.account = name
-                self.save(user=name)
+            with _account_lock:
+                if self.token_mark == mark:  # not another one by now
+                    self.account = name
+                    self.save(user=name)
         threading.Thread(target=ask, name=f'job-{self.id}-account', daemon=True).start()
+
+    def _still_the_same(self, now: str | None) -> None:
+        if now is not None and now == self.account:
+            return
+        if now is None:
+            why = 'Could not check which Hugging Face account you use now.'
+        elif self.account is None:
+            why = 'The Hugging Face token was changed while this waited.'
+        else:
+            why = (f'This was to run {"as " + self.account if self.account else "without a token"}, and '
+                   f'{"you are signed in as " + now if now else "there is no token"} now.')
+        raise hub.FriendlyError(f'Not started, and nothing was sent. {why}')
 
     @property
     def can_retry(self) -> bool:
         return self.redo is not None and self.status in ('error', 'cancelled', 'interrupted')
+
+    @property
+    def was_tried(self) -> bool:
+        """This job, or one before it that it is the Retry of, has started: the Hub may hold something of it."""
+        return self.tried or self.started is not None
 
     @property
     def elapsed(self) -> float:
@@ -140,6 +176,9 @@ class Job:
         """For a job that runs in this process: call it between two items (and submit the job with ``stoppable``)."""
         if self.cancelling:
             raise JobCancelled
+
+
+_account_lock = threading.Lock()  # around a job's token_mark and account, and what the file says of them
 
 
 def token_mark(token: str | None) -> str:
@@ -206,6 +245,24 @@ class JobManager:
             self.store.drop(job.mark)
         self.bump()
 
+    def mention(self) -> int:
+        """How many interrupted jobs no page has told the user about, in any run of the app. The caller does."""
+        n, self.news = self.news, 0
+        for j in self.jobs:
+            if j.status == 'interrupted' and not j.mentioned:
+                j.mentioned = True
+                j.save(mentioned=True)
+        return n
+
+    def saw(self) -> None:
+        """The Activity list is open: what ended badly and has no Retry needs no further word outside it."""
+        new = [j for j in self.jobs if j.status in ('error', 'interrupted') and not j.can_retry and not j.seen]
+        for j in new:
+            j.seen = True
+            j.save(seen=True)
+        if new:
+            self.bump()
+
     # ---------------------------------------------------------------- the list that outlives the app (unfinished.py)
 
     async def restore(self) -> None:
@@ -224,7 +281,8 @@ class JobManager:
         for n, i in enumerate(items, 1):
             job = Job(below - n, i['title'], i['icon'], i['status'], created=i['created'], started=i['started'],
                       finished=i['finished'], mark=i['mark'], redo=i['redo'], no_retry=i['no_retry'],
-                      account=i['user'], parts=i['parts'], earlier=True)
+                      account=i['user'], parts=i['parts'], tried=i['tried'], mentioned=i['mentioned'], seen=i['seen'],
+                      earlier=True)
             if job.status == 'error':
                 job.error = i['text']
             elif job.status == 'interrupted':
@@ -234,7 +292,7 @@ class JobManager:
             job.save = self._saver(job)
             jobs.append(job)
         self.jobs += jobs
-        self.news += sum(j.status == 'interrupted' for j in jobs)
+        self.news += sum(j.status == 'interrupted' and not j.mentioned for j in jobs)
         self.bump()
         # Off the loop, and not in the store's thread: a download folder on a network drive may be asleep.
         threading.Thread(target=lambda: [transfers.clear_after_crash(j) for j in jobs], name='leftovers',
@@ -252,7 +310,8 @@ class JobManager:
             else:
                 # Cut off by the end of the app, not by the user: "Interrupted" at the next start.
                 cut_off = job.status == 'cancelled' and self.closing and not job.cancelling
-                self.store.put(unfinished.item(job, 'interrupted' if cut_off else job.status))
+                with _account_lock:  # or a name that comes in just now would be written over
+                    self.store.put(unfinished.item(job, 'interrupted' if cut_off else job.status))
         if job.status == 'done':
             job.redo = None  # it can hold thousands of paths
 
@@ -260,16 +319,20 @@ class JobManager:
                on_success: Callable[[Job], Any] | None = None,
                on_error: Callable[[Job], Any] | None = None, on_cancel: Callable[[Job], Any] | None = None,
                limited: bool = True, stoppable: bool = False, dropped: Callable[[], Any] | None = None,
-               redo: dict | None = None, no_retry: str = '', instead_of: Job | None = None) -> Job:
+               redo: dict | None = None, no_retry: str = '', instead_of: Job | None = None,
+               pinned: tuple[str | None, str] | None = None) -> Job:
         """Run ``fn(job)`` in a worker thread. Callbacks run on the event loop afterwards; ``on_cancel`` only when the
         cancelled job may have changed something. ``stoppable``: fn can be cancelled while it runs. ``dropped`` runs (in
         a thread) when the job ends before it started: it clears what fn would have cleared. While the app closes no
         job starts: the one returned has ended already. ``redo``, ``no_retry``: see ``Job``. ``instead_of``: the job
-        this one is the Retry of, which goes."""
-        if instead_of is not None:
-            self.dismiss(instead_of)
+        this one is the Retry of, which goes. ``pinned``: (account, token mark) that Retry was allowed for."""
         job = Job(id=self._next_id, title=title, icon=icon, limited=limited, stoppable=stoppable,
                   dropped=dropped, redo=redo, no_retry=no_retry)
+        if instead_of is not None:
+            job.tried = instead_of.was_tried
+            self.dismiss(instead_of)
+        if pinned is not None:
+            job.pinned, (job.account, job.token_mark) = True, pinned
         job.save = self._saver(job)
         self._next_id += 1
         self.jobs.insert(0, job)
@@ -296,9 +359,8 @@ class JobManager:
 
     @staticmethod
     def _note_account(job: Job) -> None:
-        token = hub.current_token()  # may ask the Hub for a new one
         if job.token_mark is None:
-            job.runs_as(token)
+            job.runs_as(hub.current_token(), first=True)  # (that may ask the Hub for a new one, which takes a while)
 
     @property
     def closing(self) -> bool:

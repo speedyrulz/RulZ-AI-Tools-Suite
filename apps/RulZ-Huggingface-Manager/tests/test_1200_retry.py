@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,10 +53,12 @@ class Repo(hub.RepoFS):
     def existing(self, paths):
         return {p for p in paths if p in self.there}
 
-    def files_for_download(self, entries):
-        return [f for e in entries for f in ([e] if not e.is_dir else [
-            hub.Entry(p, False, size=s, uploaded=self.uploaded, raw=True) for p, s in self.there.items()
-            if p.startswith(e.path + '/')])]
+    def list_files(self, folder=''):
+        found = [hub.Entry(p, False, size=s, uploaded=self.uploaded, raw=True) for p, s in self.there.items()
+                 if p.startswith(folder + '/')]
+        if not found and not self.is_bucket:  # a repo answers 404, a bucket an empty list
+            raise hf_errors.EntryNotFoundError('404')
+        return found
 
     def sync(self, local, remote, direction, delete, include, exclude, plan_file):
         self.synced.append((local, remote, direction, delete, include, exclude))
@@ -205,19 +208,46 @@ def test_the_first_tab_mentions_what_was_interrupted_once(tab, monkeypatch):
     assert tab.said == ['2 transfers were interrupted when the app closed. See Activity.']
 
 
+@pytest.mark.parametrize('look', ['old', 'new'])
+def test_a_page_in_either_look_mentions_it(monkeypatch, look):
+    if look == 'new':
+        new_look()
+    page = Hub(monkeypatch, repo_rows())
+    one = Job(1, 'x', status='interrupted', redo=redo())
+    monkeypatch.setattr(manager, 'jobs', [one])
+    monkeypatch.setattr(manager, 'news', 1)
+    said: list = []
+    monkeypatch.setattr(ui, 'notify', lambda text, **kw: said.append(text))
+
+    async def go():
+        await page.open_hub()
+        tick = next(cb for cb in page.repeating if getattr(cb, '__name__', '') == 'tick')
+        with page.client:
+            tick()
+            tick()
+    asyncio.run(go())
+    assert [t for t in said if 'interrupted' in t] == ['1 transfer was interrupted when the app closed. See Activity.']
+    assert one.mentioned
+
+
 def test_the_new_look_keeps_the_way_to_a_retry_open(monkeypatch):
     """Its Activity card is left out while nothing runs, and there is no other way to the list."""
     new_look()
     page = Hub(monkeypatch, repo_rows())
-    states = [([], None), ([Job(1, 'x', status='done'), Job(2, 'x', status='cancelled')], None),
-              ([Job(1, 'x', status='interrupted', redo=redo())], '1 job did not finish'),
-              ([Job(1, 'x', status='cancelled', redo=redo()), Job(2, 'x', status='error')], '2 jobs did not finish'),
-              ([Job(3, 'Runs', status='running'), Job(1, 'x', status='error')], 'Runs')]
+
+    def again(n, status):
+        return Job(n, 'x', status=status, redo=redo())
+    states = [([], None, None), ([Job(1, 'x', status='done'), Job(2, 'x', status='cancelled')], None, None),
+              ([again(1, 'interrupted')], '1 job did not finish', 'warning'),
+              ([again(1, 'cancelled'), Job(2, 'x', status='error')], '2 jobs did not finish', 'warning'),
+              ([again(1, 'cancelled')], '1 job cancelled', 'grey'),
+              ([again(1, 'cancelled'), again(2, 'cancelled')], '2 jobs cancelled', 'grey'),
+              ([Job(3, 'Runs', status='running'), Job(1, 'x', status='error')], 'Runs', 'primary')]
 
     async def go():
         await page.open_hub()
         frame = _frame_of(page)
-        for shown, title in states:
+        for shown, title, color in states:
             monkeypatch.setattr(manager, 'jobs', shown)
             manager.bump()
             with page.client:
@@ -225,6 +255,44 @@ def test_the_new_look_keeps_the_way_to_a_retry_open(monkeypatch):
             assert frame._run_card.visible == (title is not None) == frame._rings[0][0].visible
             if title:
                 assert frame._run_title.text == title and frame._run_bar.visible == (title == 'Runs')
+                assert frame._rings[0][1].props['color'] == color
+    asyncio.run(go())
+
+
+def test_what_has_no_retry_leaves_the_card_once_the_list_was_opened(monkeypatch):
+    new_look()
+    page = Hub(monkeypatch, repo_rows())
+    plain = [Job(1, 'Move', status='error'), Job(2, 'Upload', status='interrupted', no_retry='browser')]
+    monkeypatch.setattr(manager, 'jobs', list(plain))
+
+    async def go():
+        await page.open_hub()
+        frame = _frame_of(page)
+
+        async def tick():
+            with page.client:
+                frame.tick()
+            await asyncio.sleep(0.05)  # the list is drawn a moment later
+        await tick()
+        assert frame._run_title.text == '2 jobs did not finish' and not any(j.seen for j in plain)
+        await page.send(frame._run_card, 'click')
+        await tick()
+        assert all(j.seen for j in plain) and not frame._run_card.visible and not frame._rings[0][0].visible
+        manager.jobs.append(Job(3, 'Delete', status='error'))  # while it is open
+        manager.bump()
+        await tick()
+        await tick()
+        assert not frame._run_card.visible
+        with page.client:
+            frame.close_activity()
+        manager.jobs.append(Job(4, 'Delete', status='error'))
+        manager.bump()
+        await tick()
+        assert frame._run_card.visible and frame._run_title.text == '1 job did not finish'
+        manager.jobs[-1] = Job(5, 'Push', status='error', redo=redo())  # its Retry is only there
+        await page.send(frame._run_card, 'click')
+        await tick()
+        assert frame._run_card.visible
     asyncio.run(go())
 
 
@@ -290,6 +358,111 @@ def test_the_account_is_looked_at_again_after_the_question(tab, tmp_path):
     assert 'signed in as eve' in tab.said[-1] and manager.jobs == [old] and not tab.ran
 
 
+class Child:
+    """In place of a transfer's process: notes the token it would have been given."""
+    tokens: list = []
+
+    def __init__(self, spec, job, tmp, token):
+        self.tokens.append(token)
+
+    def wait(self):
+        return None
+
+
+@pytest.mark.parametrize('token, user, text', [
+    ('now', 'bob', None), ('refreshed', 'bob', None),
+    ('other', 'eve', 'This was to run as bob, and you are signed in as eve now.'),
+    ('other', None, 'Could not check which Hugging Face account you use now.'),
+    (None, '', 'This was to run as bob, and there is no token now.')])
+@pytest.mark.parametrize('op', ['upload', 'download'])
+def test_the_account_is_looked_at_again_when_the_transfer_takes_its_token(tab, tmp_path, monkeypatch, op, token, user,
+                                                                          text):
+    """It can wait for hours for its turn, and the login can change meanwhile."""
+    monkeypatch.setattr(transfers, 'execute', transfers.in_child)
+    monkeypatch.setattr(transfers, '_Child', Child)
+    monkeypatch.setattr(Child, 'tokens', [])
+    monkeypatch.setattr(manager, '_max', 1)
+    Repo.there = {'a.bin': 5}
+    failed(tab, op, **({'files': local_files(tmp_path / 'f', a=b'1')} if op == 'upload' else
+                       {'paths': ['a.bin'], 'target': str(tmp_path / 'dl')}))
+
+    async def go():
+        gate = asyncio.Event()
+
+        async def busy(fn, *a):
+            await gate.wait()
+        real = jobs.run.io_bound
+        monkeypatch.setattr(jobs.run, 'io_bound', lambda fn, *a: (
+            busy(fn) if a and getattr(a[0], 'title', '') == 'blocker' else real(fn, *a)))
+        manager.submit('blocker', lambda job: None)
+        await asyncio.sleep(0)
+        client = tab.open()
+        task = tab.press(client)
+        if op == 'upload':
+            await tab.question(client)
+            tab.press(client, 'Upload')
+        await asyncio.wait_for(task, 10)
+        new = manager.jobs[0]
+        assert (new.status, new.account, new.pinned) == ('queued', 'bob', True)
+        monkeypatch.setattr(hub, 'current_token', lambda: token)
+        tab.user = user
+        gate.set()
+        await tab.done()
+        assert new.account == 'bob'  # who it is for, also in the file and for the next Retry
+        if text:
+            assert (new.status, Child.tokens) == ('error', []) and new.can_retry
+            assert new.error == f'Not started, and nothing was sent. {text}'
+        else:
+            assert (new.status, Child.tokens) == ('done', [token])
+    asyncio.run(go())
+
+
+def test_a_retry_whose_account_was_never_known_ends_when_the_token_changes(monkeypatch):
+    monkeypatch.setattr(hub, 'account', lambda token: 'bob')
+    one = Job(1, 'x', redo=redo(), pinned=True, account=None, token_mark=jobs.token_mark('a'))
+    with pytest.raises(hub.FriendlyError, match='token was changed while this waited'):
+        one.runs_as('b')
+
+
+@pytest.mark.parametrize('user', ['bob', 'eve'])
+def test_cancel_while_the_account_is_looked_up_starts_nothing(monkeypatch, user):
+    monkeypatch.setattr(transfers, '_Child', Child)
+    monkeypatch.setattr(Child, 'tokens', [])
+    monkeypatch.setattr(hub, 'current_token', lambda: 'b')
+    one = Job(1, 'x', redo=redo('copy_to'), pinned=True, account='bob', token_mark=jobs.token_mark('a'))
+
+    def account(token):
+        one.cancelling = True
+        return user
+    monkeypatch.setattr(hub, 'account', account)
+    with pytest.raises(jobs.JobCancelled):
+        transfers.in_child({'op': 'copy_to', 'args': {}}, one)
+    assert Child.tokens == []
+
+
+def test_a_job_that_ran_without_a_token_and_gets_one_is_not_known_yet(monkeypatch):
+    asked = threading.Event()
+    monkeypatch.setattr(hub, 'account', lambda token: asked.wait(10) and 'bob')
+    fields: list = []
+    one = Job(1, 'x', redo=redo('download'), account='', token_mark=jobs.token_mark(None))
+    one.save = lambda **f: fields.append(f)
+    one.runs_as('b')
+    assert one.account is None and fields == [{'user': None}]
+    asked.set()
+    wait(lambda: one.account == 'bob')
+
+
+def test_a_first_start_notes_the_account_of_the_token_it_takes(monkeypatch):
+    monkeypatch.setattr(transfers, '_Child', Child)
+    monkeypatch.setattr(Child, 'tokens', [])
+    monkeypatch.setattr(hub, 'current_token', lambda: 'b')
+    monkeypatch.setattr(hub, 'account', lambda token: {'a': 'alice', 'b': 'bob'}[token])
+    one = Job(1, 'x', redo=redo('copy_to'), account='alice', token_mark=jobs.token_mark('a'))
+    transfers.in_child({'op': 'copy_to', 'args': {}}, one)
+    wait(lambda: one.account == 'bob')
+    assert Child.tokens == ['b']
+
+
 # ---------------------------------------------------------------- downloads
 
 def test_a_download_starts_again_with_the_free_space_check(tab, tmp_path):
@@ -317,14 +490,58 @@ def test_a_download_starts_again_with_the_free_space_check(tab, tmp_path):
     assert new.result == tmp_path / 'dl' and tab.said[-1] == f'Saved to {tmp_path / "dl"}'
 
 
-def test_a_file_that_is_no_longer_on_the_hub_is_said(tab):
+@pytest.mark.parametrize('kind', ['model', 'bucket'])
+@pytest.mark.parametrize('op, button', [('download', 'Download'), ('copy_to', 'Copy')])
+def test_everything_that_is_no_longer_on_the_hub_is_named(tab, op, button, kind):
+    paths = ['keep/', 'gone-1/', 'a.bin', 'gone-2/', 'gone.bin']
+    failed(tab, op, paths=paths).redo['kind'] = kind
+    Repo.there = {'a.bin': 5, 'keep/x.bin': 1, 'gone-10/x.bin': 1}
+
+    async def go():
+        texts = await answer(tab, tab.open(), button)
+        assert 'No longer on the Hub and left out (3 of the 5 chosen):' in texts
+        assert 'gone-1/\ngone-2/\ngone.bin' in texts and any('2 file(s), 6 B' in t for t in texts)
+    asyncio.run(go())
+    assert [e['path'] for e in tab.ran[0]['args']['entries']] == ['keep', 'a.bin']
+
+
+def test_what_is_gone_from_the_hub_is_looked_for_again_at_the_next_retry(tab, monkeypatch):
     failed(tab, paths=['a.bin', 'gone.bin'])
     Repo.there = {'a.bin': 5}
+
+    def fail(spec, job, tmp):
+        raise RuntimeError('no')
+    monkeypatch.setattr(transfers, 'execute', fail)
+
+    async def go():
+        await answer(tab, tab.open(), 'Download')
+    asyncio.run(go())
+    assert manager.jobs[0].status == 'error' and manager.jobs[0].redo['paths'] == ['a.bin', 'gone.bin']
+
+
+def test_the_hub_out_of_reach_does_not_read_as_gone(tab, monkeypatch):
+    def offline(self, folder=''):
+        raise hf_errors.LocalEntryNotFoundError('offline')
+    monkeypatch.setattr(Repo, 'list_files', offline)
+    old = failed(tab, paths=['d/'])
 
     async def go():
         await tab.done(tab.press(tab.open()))
     asyncio.run(go())
-    assert tab.said == ['Not started. "gone.bin" is no longer on the Hub (1 of 2 file(s) missing).'] and not tab.ran
+    assert manager.jobs == [old] and 'any more' not in tab.said[0] and tab.said[0].startswith('Not started.')
+
+
+def test_what_a_crash_left_is_removed_before_a_retry(tab, tmp_path):
+    """The drive was off when the app started."""
+    left = tmp_path / 'a.bin.rulz-0123abcd.part'
+    left.write_bytes(b'x')
+    old = failed(tab, paths=['a.bin'], target=str(tmp_path))
+    old.mark, old.parts, Repo.there = '0123abcd', {str(tmp_path): ['a.bin']}, {'a.bin': 5}
+
+    async def go():
+        await tab.done(tab.press(tab.open()))
+    asyncio.run(go())
+    assert len(tab.ran) == 1 and not left.exists()
 
 
 @pytest.mark.parametrize('op', ['download', 'copy_to'])
@@ -356,7 +573,8 @@ def test_a_bucket_download_leaves_out_what_the_first_try_finished(tab, tmp_path)
         client = tab.open()
         await tab.done(tab.press(client))
         assert len(tab.ran) == 1 and tab.said[-1].startswith('Nothing left to download')
-        assert not any(j.can_retry for j in manager.jobs)
+        assert manager.jobs[-1].can_retry  # only the user takes a card away
+        manager.jobs.clear()
         Repo.uploaded = datetime.now(timezone.utc)  # new ones on the Hub, of the same size
         failed(tab, paths=paths, target=str(tmp_path), since=since).redo['kind'] = 'bucket'
         await tab.done(tab.press(tab.open()))
@@ -390,8 +608,8 @@ def test_an_upload_asks_with_everything_looked_up_again(tab, tmp_path, private, 
         client = tab.open()
         texts = await answer(tab, client, 'Upload')
         assert texts[:3] == ['Retry this upload?', '2 file(s), 3 B from this computer', 'Destination: u/m / lora']
-        for part in ('1 file(s) are gone from this computer and are left out, e.g. "lora/gone.bin".',
-                     '1 file(s) changed since the first try, e.g. "lora/edited.bin". They are uploaded as they are '
+        for part in ('1 file(s) are gone from this computer and are left out:', 'lora/gone.bin',
+                     '1 file(s) changed since the last try, e.g. "lora/edited.bin". They are uploaded as they are '
                      'now.',
                      '1 file(s) already exist and will be overwritten.', retry.SECOND_PR):
             assert part in texts
@@ -405,12 +623,12 @@ def test_an_upload_asks_with_everything_looked_up_again(tab, tmp_path, private, 
 def test_nothing_is_written_when_the_question_is_answered_with_no(tab, tmp_path):
     ops = {'upload': {'files': local_files(tmp_path / 'f', a=b'1')}, 'push': {'local_dir': str(tmp_path / 'f')},
            'sync_up': {'local_dir': str(tmp_path / 'f')}, 'copy_to': {'paths': ['a.bin']}}
-    Repo.there, Repo.planned = {'a.bin': 1}, [NS(action='upload', path='a', size=1, reason='new file')]
+    Repo.there, Repo.planned = {'a.bin': 1}, [op('upload', 'a')]
 
     async def go():
-        for op, args in ops.items():
+        for name, args in ops.items():
             manager.jobs.clear()
-            old = failed(tab, op, **args)
+            old = failed(tab, name, **args)
             texts = await answer(tab, tab.open(), 'Cancel')
             assert texts[0].startswith('Retry this') and manager.jobs == [old]
     asyncio.run(go())
@@ -423,6 +641,57 @@ def test_a_first_try_that_never_began_opened_no_pull_request(tab, tmp_path):
     async def go():
         assert retry.SECOND_PR not in await answer(tab, tab.open(), 'Upload')
     asyncio.run(go())
+
+
+def test_a_retry_of_a_retry_that_waited_still_warns_of_a_second_pull_request(tab, tmp_path):
+    failed(tab, 'upload', files=local_files(tmp_path / 'f', a=b'1'), create_pr=True)
+
+    async def go():
+        monkeypatched = manager.submit
+        client = tab.open()
+        try:
+            manager.submit = lambda *a, **kw: _cancelled(monkeypatched(*a, **kw))
+            await answer(tab, client, 'Upload')
+        finally:
+            del manager.submit
+        (waited,) = manager.jobs
+        assert (waited.status, waited.started, waited.tried) == ('cancelled', None, True) and not tab.ran
+        assert retry.SECOND_PR in await answer(tab, tab.open(), 'Upload')
+    asyncio.run(go())
+
+
+def _cancelled(job: Job) -> Job:
+    assert manager.cancel(job)
+    return job
+
+
+def test_files_that_are_gone_are_tried_again_by_the_next_retry(tab, tmp_path, monkeypatch):
+    files = local_files(tmp_path / 'f', a=b'1', b=b'22', c=b'333')
+    failed(tab, 'upload', files=files)
+    away = tmp_path / 'away'
+    away.mkdir()
+    for name in 'bc':
+        (tmp_path / f'f/{name}.bin').rename(away / f'{name}.bin')  # the drive is off
+
+    def fail(spec, job, tmp):
+        tab.ran.append(spec)
+        raise RuntimeError('no')
+    monkeypatch.setattr(transfers, 'execute', fail)
+
+    async def go():
+        texts = await answer(tab, tab.open(), 'Upload')
+        assert '2 file(s) are gone from this computer and are left out:' in texts and 'lora/b.bin\nlora/c.bin' in texts
+        (job,) = manager.jobs
+        assert sorted(job.redo['files']) == files and job.redo['left_out'] == ['lora/b.bin', 'lora/c.bin']
+        assert unfinished.checked(job.redo)
+        (away / 'b.bin').rename(tmp_path / 'f/b.bin')
+        texts = await answer(tab, tab.open(), 'Upload')  # one of them is back
+        assert '1 file(s) that the last try left out are there again, e.g. "lora/b.bin".' in texts
+        assert '1 file(s) are gone from this computer and are left out:' in texts and 'lora/c.bin' in texts
+        assert not any('changed' in t for t in texts)
+        assert manager.jobs[0].redo['left_out'] == ['lora/c.bin']
+    asyncio.run(go())
+    assert [len(s['args']['pairs']) for s in tab.ran] == [1, 2]
 
 
 def test_an_upload_whose_files_are_all_gone_is_refused(tab, tmp_path):
@@ -460,7 +729,9 @@ def test_a_model_card_is_read_and_checked_again(tab, tmp_path, monkeypatch):
         task = tab.press(client)
         texts = await tab.question(client)
         assert '1 file(s), 1 B from a model card' in texts and 'The image holds a prompt.' in texts
-        assert '1 file(s) are gone from this computer and are left out, e.g. "lora/b.bin".' in texts
+        # b.bin is still in the folder, but the card does not name it any more
+        assert '1 file(s) are no longer in the model card and are left out:' in texts and 'lora/b.bin' in texts
+        assert not any('gone from this computer' in t for t in texts)
         assert not tab.buttons(client, 'Upload')[-1].enabled  # until "Upload anyway" is ticked
         tab.press(client, 'Cancel')
         await tab.done(task)
@@ -504,8 +775,8 @@ def test_a_push_asks_again_and_says_when_the_folder_changed(tab, tmp_path, edite
         assert '1 file(s) are there already' in texts[1] and 'd/a.bin' in texts and 'd/b.bin' not in texts
         assert 'This repo is public: anyone can see these files.' in texts and retry.SECOND_PR in texts
         changed = [t for t in texts if t.startswith('The folder has changed')]
-        assert changed == (['The folder has changed since the first try: it had 2 file(s), 3 B. It is pushed as it is '
-                            'now.'] if edited else [])
+        assert changed == (['The folder has changed since the last try: it had 2 file(s), 3 B, and has 2, 3 B now. '
+                            'It is pushed as it is now.'] if edited else [])
     asyncio.run(go())
     assert tab.ran[0]['args'] == {'local_dir': str(tmp_path / 'run'), 'dest': 'd', 'message': 'm', 'mirror': False,
                                   'create_pr': True}
@@ -522,15 +793,44 @@ def test_a_push_of_a_folder_that_is_gone_or_empty_is_refused(tab, tmp_path, fold
     assert text in tab.said[0] and not tab.ran
 
 
+@pytest.mark.parametrize('kind, button', [('push', 'Push'), ('sync_up', 'Run sync')])
+def test_the_next_retry_compares_with_the_folder_as_it_was_at_this_one(tab, tmp_path, monkeypatch, kind, button):
+    local_files(tmp_path / 'run', a=b'1')
+    failed(tab, kind, local_dir=str(tmp_path / 'run'))
+    Repo.planned = [op('upload', 'a.bin')]
+
+    def fail(spec, job, tmp):
+        raise RuntimeError('no')
+    monkeypatch.setattr(transfers, 'execute', fail)
+
+    async def go():
+        for changed in (True, False):
+            texts = await answer(tab, tab.open(), button)
+            assert any(t.startswith('The folder has changed') for t in texts) == changed
+            assert manager.jobs[0].redo['count'] == 1 and unfinished.checked(manager.jobs[0].redo)
+    asyncio.run(go())
+
+
 def plans() -> list[Path]:
     return list(Path(tempfile.gettempdir()).glob('rulz-hf-plan-*'))
 
 
-def test_a_sync_is_planned_again_and_shown(tab, tmp_path):
-    failed(tab, 'sync_up', local_dir=str(tmp_path), remote='d')
-    Repo.planned = [NS(action='upload', path='new.bin', size=1, reason='new file'),
-                    NS(action='upload', path='old.bin', size=1, reason='size differs'),
-                    NS(action='skip', path='same.bin', size=1, reason='identical')]
+def op(action: str, path: str, reason: str = 'new file', size: int = 1) -> NS:
+    return NS(action=action, path=path, size=size, reason=reason,
+              local_mtime=None if action == 'delete' else '2026-01-01T00:00:00+00:00')
+
+
+def state(*ops) -> dict:
+    return dict(zip(('count', 'size', 'digest'), hub.sync_state(NS(operations=ops))))
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_a_sync_is_planned_again_and_shown(tab, tmp_path, changed):
+    Repo.planned = [op('upload', 'new.bin'), op('upload', 'old.bin', 'size differs'),
+                    op('skip', 'same.bin', 'identical')]
+    # What happened on the Hub since is no change of the folder.
+    before = [op('upload', 'new.bin'), op('upload', 'old.bin'), op('upload', 'same.bin', size=3 if changed else 1)]
+    failed(tab, 'sync_up', local_dir=str(tmp_path), remote='d', **state(*before))
     tab.private = False
 
     async def go():
@@ -540,6 +840,9 @@ def test_a_sync_is_planned_again_and_shown(tab, tmp_path):
         assert f'From: {tmp_path}\nTo: u/m / d' in texts and '2 uploads' in texts
         assert '1 file(s) are there already and are replaced. A bucket keeps no earlier version.' in texts
         assert 'This bucket is public: anyone can see these files.' in texts
+        assert [t for t in texts if 'changed' in t] == ([
+            'The folder has changed since the last try: it had 3 file(s), 5 B, and has 3, 3 B now. What is '
+            'missing in the bucket is looked at as the folder is now.'] if changed else [])
         table = next(e for e in client.elements.values() if isinstance(e, ui.table))
         assert [r['path'] for r in table.rows] == ['new.bin', 'old.bin'] and len(plans()) == 1
         tab.press(client, 'Run sync')
@@ -549,24 +852,112 @@ def test_a_sync_is_planned_again_and_shown(tab, tmp_path):
     assert [s['op'] for s in tab.ran] == ['sync_up'] and not plans()
 
 
+def test_a_sync_state_tells_any_change_of_a_file():
+    one = [op('upload', 'a'), op('skip', 'b')]
+    assert state(*one) == state(op('skip', 'a'), op('upload', 'b')) and state(*one)['count'] == 2
+    later = op('skip', 'b')
+    later.local_mtime = '2026-01-02T00:00:00+00:00'
+    others = [state(one[0]), state(one[0], op('skip', 'c')), state(one[0], op('skip', 'b', size=2)),
+              state(one[0], later)]
+    assert len({s['digest'] for s in [state(*one), *others]}) == 5
+
+
 def test_a_sync_that_would_delete_now_is_refused(tab, tmp_path):
     failed(tab, 'sync_up', local_dir=str(tmp_path))
-    Repo.planned = [NS(action='delete', path='x', size=1, reason='')]
+    Repo.planned = [op('delete', 'x')]
 
     async def go():
         client = tab.open()
         await tab.done(tab.press(client))
         assert tab.said == ['Not started. This sync would now delete files. Open Sync and preview it again.']
-        Repo.planned = []
-        await asyncio.sleep(0.7)
-        await tab.done(tab.press(client))
     asyncio.run(go())
-    assert tab.said[-1].startswith('Nothing left to sync') and not manager.jobs and not tab.ran and not plans()
+    assert not tab.ran and not plans()
+
+
+@pytest.mark.parametrize('planned, args, text', [
+    ([], {}, 'Not started. There are no files in "{}" now. Is its drive connected?'),
+    ([], {'include': ['*.bin']}, 'Not started. There are no files that the patterns take in "{}" now. Is its drive '
+                                 'connected?'),
+    ([op('skip', 'a')], state(op('upload', 'a')), 'The preview found nothing to upload from {}.'),
+    ([op('skip', 'a')], state(op('upload', 'a'), op('upload', 'b')),
+     'The preview found nothing to upload from {}. The folder has changed since the last try: it had 2 file(s), 2 B, '
+     'and has 1, 1 B now. What is missing in the bucket is looked at as the folder is now.')])
+def test_a_sync_with_nothing_to_upload_keeps_its_card(tab, tmp_path, planned, args, text):
+    """The folder of a drive that is off can be there and empty: the user must not think that all of it is uploaded."""
+    old = failed(tab, 'sync_up', local_dir=str(tmp_path), **{'include': [], **args})
+    Repo.planned = planned
+
+    async def go():
+        await tab.done(tab.press(tab.open()))
+    asyncio.run(go())
+    assert tab.said == [text.format(tmp_path)]
+    assert manager.jobs == [old] and old.can_retry and not tab.ran and not plans()
+
+
+def test_a_real_sync_plan_of_a_missing_or_empty_folder(tab, tmp_path, monkeypatch):
+    from huggingface_hub import HfApi
+    api = HfApi(endpoint='http://127.0.0.1:9', token='t')
+    monkeypatch.setattr(api, 'list_bucket_tree', lambda *a, **kw: [], raising=False)
+    monkeypatch.setattr(hub, 'api', lambda: api)
+    monkeypatch.setattr(Repo, 'sync', hub.BucketFS.sync)
+    failed(tab, 'sync_up', local_dir=str(tmp_path / 'run'), include=[])
+
+    async def go(expected):
+        await tab.done(tab.press(tab.open()))
+        assert expected in tab.said[-1] and len(manager.jobs) == 1 and not tab.ran and not plans()
+        await asyncio.sleep(0.7)
+    asyncio.run(go('Local folder not found'))
+    (tmp_path / 'run').mkdir()
+    asyncio.run(go('There are no files in'))
+    local_files(tmp_path / 'run', a=b'1', b=b'22')
+    plan = Repo('bucket', 'u/b').sync(str(tmp_path / 'run'), '', 'up', False, None, None, str(tmp_path / 'plan'))
+    assert hub.sync_state(plan)[:2] == (2, 3)  # the library gives what is needed for it
+
+
+def test_a_sync_whose_tab_is_closed_during_the_look_leaves_no_plan(tab, tmp_path, monkeypatch):
+    failed(tab, 'sync_up', local_dir=str(tmp_path))
+    Repo.planned, real = [op('upload', 'x')], Repo.sync
+    began, go_on = threading.Event(), threading.Event()
+
+    def slow(*a):
+        began.set()
+        go_on.wait(10)
+        return real(*a)
+    monkeypatch.setattr(Repo, 'sync', slow)
+
+    async def go():
+        client = tab.open()
+        task = tab.press(client)
+        await asyncio.to_thread(began.wait, 10)
+        client.delete()
+        go_on.set()
+        await tab.done(task)
+    asyncio.run(go())
+    assert not plans() and not tab.ran
+
+
+def test_a_sync_that_is_cancelled_while_it_waits_leaves_no_plan(tab, tmp_path):
+    failed(tab, 'sync_up', local_dir=str(tmp_path))
+    Repo.planned = [op('upload', 'x')]
+
+    async def go():
+        real = manager.submit
+        try:
+            manager.submit = lambda *a, **kw: _cancelled(real(*a, **kw))
+            await answer(tab, tab.open(), 'Run sync')
+        finally:
+            del manager.submit
+        for _ in range(300):
+            if not plans():
+                break
+            await asyncio.sleep(0.01)
+    asyncio.run(go())
+    assert manager.jobs[0].status == 'cancelled' and not plans() and not tab.ran
 
 
 def test_a_sync_whose_question_is_answered_with_no_leaves_no_plan(tab, tmp_path):
     failed(tab, 'sync_up', local_dir=str(tmp_path))
-    Repo.planned = [NS(action='upload', path='x', size=1, reason='new file')]
+    Repo.planned = [op('upload', 'x')]
 
     async def go():
         await answer(tab, tab.open(), 'Cancel')
@@ -618,8 +1009,11 @@ def test_two_clicks_and_two_tabs_make_one_job(tab, tmp_path):
         one, two = tab.open(), tab.open('/t-1200-b')
         tasks = [tab.press(one), tab.press(one), tab.press(two)]
         await tab.question(one)
+        said = len(tab.said)
+        tab.press(one)
         tasks.append(tab.press(two))
-        assert not tab.dialog(two)
+        await asyncio.sleep(0.05)
+        assert tab.said[said:] == ['Its Retry is already open in another tab.'] and not tab.dialog(two)
         tab.press(one, 'Upload')
         for t in tasks:
             await tab.done(t)
@@ -645,9 +1039,14 @@ def test_a_tab_that_closes_during_the_question_does_not_block_the_next(tab, tmp_
     assert len(tab.ran) == 1
 
 
-def test_the_tabs_that_show_the_repo_are_refreshed_and_no_others(tab, tmp_path):
+@pytest.mark.parametrize('kind, button', [('upload', 'Upload'), ('push', 'Push'), ('sync_up', 'Run sync'),
+                                          ('copy_to', 'Copy')])
+def test_the_tabs_that_show_the_repo_are_refreshed_and_no_others(tab, tmp_path, kind, button):
     refreshed: list = []
-    failed(tab, 'upload', files=local_files(tmp_path / 'f', a=b'1'))
+    files = local_files(tmp_path / 'f', a=b'1')
+    args = {'upload': {'files': files}, 'copy_to': {'paths': ['a.bin'], 'dest_id': 'u/m'}}
+    failed(tab, kind, **args.get(kind, {'local_dir': str(tmp_path / 'f')})).redo['kind'] = 'model'
+    Repo.there, Repo.planned = {'a.bin': 1}, [op('upload', 'a')]
 
     async def go():
         for name, repo in (('/a', ('model', 'u/m')), ('/b', ('dataset', 'u/m')), ('/c', ('model', 'u/other'))):
@@ -657,9 +1056,39 @@ def test_the_tabs_that_show_the_repo_are_refreshed_and_no_others(tab, tmp_path):
         with closed:
             common.shows_repo('model', 'u/m', lambda: refreshed.append('closed'))
         closed.delete()
-        await answer(tab, tab.open(), 'Upload')
+        await answer(tab, tab.open(), button)
     asyncio.run(go())
     assert refreshed == ['/a']
+
+
+@pytest.mark.parametrize('client_gone', [False, True])
+def test_a_retried_job_can_be_cancelled_while_it_runs(tab, tmp_path, monkeypatch, client_gone):
+    failed(tab, 'upload', files=local_files(tmp_path / 'f', a=b'1'))
+    monkeypatch.setattr(transfers, 'execute', lambda spec, job, tmp: until_cancelled(job))
+
+    def until_cancelled(job):
+        wait(lambda: job.cancelling)
+        job.stop_if_cancelled()
+
+    async def go():
+        client = tab.open()
+        if client_gone:
+            monkeypatch.setattr(browser, 'run_job', None)  # not used without the page
+            real = retry.run_download
+            monkeypatch.setattr(retry, 'run_download', lambda c, *a, **kw: real(NS(is_deleted=True), *a, **kw))
+        task = tab.press(client)
+        await tab.question(client)
+        tab.press(client, 'Upload')
+        await task
+        (new,) = manager.jobs
+        for _ in range(300):
+            if new.status == 'running':
+                break
+            await asyncio.sleep(0.01)
+        assert new.pinned and manager.cancel(new)
+        await tab.done()
+        assert new.status == 'cancelled'
+    asyncio.run(go())
 
 
 # ---------------------------------------------------------------- what the file browser saves for it
@@ -687,6 +1116,7 @@ def test_every_start_says_how_to_do_it_again(download_page, monkeypatch, tmp_pat
     if expected == 'upload':
         st = (tmp_path / 'm.bin').stat()
         assert again['files'] == [[str(tmp_path / 'm.bin'), 'm.bin', 1, st.st_mtime_ns]] and again['card'] is None
+        assert again['left_out'] == []
     elif expected == 'push':
         files, size, digest = hub.push_state(tmp_path / 'run')
         assert (again['count'], again['size'], again['digest']) == (len(files), size, digest)
@@ -721,6 +1151,9 @@ def test_only_a_sync_up_that_deletes_nothing_has_a_retry(download_page, monkeypa
                                                          direction, delete, expected):
     page = download_page
     page.fs, page.free = Bucket(), 20 * GB
+    planned = op('upload', 'a.bin', size=4)
+    if direction == 'up':
+        page.fs.sync = lambda *a, **kw: NS(operations=[planned], summary=lambda: {'uploads': 1})
     made = submitted(page, monkeypatch)
     (tmp_path / 'sync').mkdir()
 
@@ -743,4 +1176,4 @@ def test_only_a_sync_up_that_deletes_nothing_has_a_retry(download_page, monkeypa
     else:
         assert unfinished.checked(kw['redo']) == kw['redo'] == unfinished.make(
             'sync_up', 'bucket', 'u/b', None, local_dir=str(tmp_path / 'sync'), remote='', include=[],
-            exclude=['*.tmp', 'logs/*'])
+            exclude=['*.tmp', 'logs/*'], **state(planned))

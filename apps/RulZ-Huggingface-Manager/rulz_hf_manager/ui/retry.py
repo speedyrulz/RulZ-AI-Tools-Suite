@@ -22,13 +22,14 @@ from .. import hub, space, transfers, unfinished
 from ..jobs import Job, manager, token_mark
 from .browser import (card_helpers_note, check_room, confirm_upload, nothing_to_push_text, overwrite_check_warning,
                       public_warning, push_confirm_text, repo_privacy, resolve_push_folder, run_download, show_plan)
-from .common import OnceGuard, await_dialog, confirm, notify_error, warning_row
+from .common import Caution, OnceGuard, await_dialog, confirm, notify_error, warning_row
 
 log = logging.getLogger('rulz_hf_manager')
 
 _once = OnceGuard()  # for all tabs together: two clicks, or two tabs, make one job
+_asking: dict[str, str] = {}  # a job's mark -> the id of the tab where its Retry is open
 
-SECOND_PR = 'The first try may already have opened a pull request. This can open a second one: check the repo first.'
+SECOND_PR = 'An earlier try may already have opened a pull request. This can open a second one: check the repo first.'
 CLOCKS_APART = 300  # seconds this computer's clock and the Hub's may differ
 
 
@@ -38,6 +39,9 @@ class Refused(Exception):
 
 async def retry(job: Job) -> None:
     client = ui.context.client  # the button is gone as soon as the list is drawn anew
+    if _asking.get(job.mark, client.id) != client.id:
+        ui.notify('Its Retry is already open in another tab.', type='info')
+        return
     await _once.run(job.mark, lambda: _retry(client, job))
 
 
@@ -45,6 +49,7 @@ async def _retry(client: Client, job: Job) -> None:
     if not job.can_retry or not any(j is job for j in manager.jobs):  # an old card in another tab
         return
     look, ask = _STEPS[job.redo['op']]
+    _asking[job.mark] = client.id
     try:
         with client.content:
             notice = ui.notification('Checking what is there now...', spinner=True, timeout=None)
@@ -55,6 +60,7 @@ async def _retry(client: Client, job: Job) -> None:
             if not client.is_deleted:
                 notice.dismiss()
         if client.is_deleted:  # nobody left to ask
+            await run.io_bound(found.clear)
             return
         with client.content:
             await ask(client, job, found)
@@ -64,20 +70,23 @@ async def _retry(client: Client, job: Job) -> None:
         if not client.is_deleted:
             with client.content:
                 notify_error(str(e) if isinstance(e, Refused) else e, prefix='Not started. ')
+    finally:
+        del _asking[job.mark]
 
 
 # --------------------------------------------------------------------------------------------------
 # The account
 # --------------------------------------------------------------------------------------------------
 
-def check_account(job: Job) -> None:
+def check_account(job: Job) -> tuple[str | None, str] | None:
     """Refuse when the transfer would run as somebody else than the first time: a repo with the same name could be
-    another one to them, and a private file could go to the wrong place. May ask the Hub."""
+    another one to them, and a private file could go to the wrong place. May ask the Hub. Returns what the new job is
+    pinned to (see ``JobManager.submit``), None when anyone may run it."""
     if job.redo['op'] == 'download' and job.account == '':  # public files, without a token then
-        return
+        return None
     token = hub.current_token()
     if job.token_mark is not None and job.token_mark == token_mark(token):
-        return
+        return job.account, job.token_mark
     if job.account is None:
         raise Refused('It is not known which Hugging Face account this ran with. Start it again yourself.')
     now = hub.account(token)
@@ -87,6 +96,7 @@ def check_account(job: Job) -> None:
         before = f'as {job.account}' if job.account else 'without a token'
         here = f'you are signed in as {now} now' if now else 'there is no token now'
         raise Refused(f'This ran {before}, and {here}. Change that back to retry it, or start it again yourself.')
+    return now, token_mark(token)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -99,15 +109,25 @@ class Found:
     entries: list[hub.Entry] = field(default_factory=list)  # what is chosen on the Hub
     files: list[hub.Entry] = field(default_factory=list)  # and the files in it
     pairs: list[tuple[Path, str]] = field(default_factory=list)  # local files and where they go
+    gone: list[str] = field(default_factory=list)  # what was chosen, on the Hub or here, and is not there any more
+    kept: list[list] = field(default_factory=list)  # rows of the files gone from here, for the next Retry
     replaced: list[str] = field(default_factory=list)  # files on the Hub that are there already
-    cautions: list[str] = field(default_factory=list)
+    cautions: list[Caution] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     card: list[str] | None = None  # the problems of a model card; None: it is none
     public: str | None = None  # the public-repo warning
     plan: Any = None
     plan_file: str = ''
+    count: int = 0  # the local folder of a push or a sync, as it is now
     size: int = 0
     digest: str = ''
+
+    def clear(self) -> None:
+        if self.plan_file:
+            shutil.rmtree(Path(self.plan_file).parent, ignore_errors=True)
+
+    def state(self) -> dict:
+        return {'count': self.count, 'size': self.size, 'digest': self.digest}
 
 
 def _fs(redo: dict) -> hub.RemoteFS:
@@ -135,18 +155,31 @@ def _note_replaced(found: Found, fs: hub.RemoteFS, paths: list[str]) -> None:
 
 
 def _note_pr(found: Found, job: Job) -> None:
-    if job.redo['create_pr'] and job.started:
+    if job.redo['create_pr'] and job.was_tried:
         found.cautions.append(SECOND_PR)
+
+
+def _note_changed(found: Found, redo: dict, what: str) -> None:
+    if found.digest != redo['digest']:
+        found.cautions.append(f'The folder has changed since the last try: it had {redo["count"]} file(s), '
+                              f'{hub.human_size(redo["size"])}, and has {found.count}, {hub.human_size(found.size)} '
+                              f'now. {what}')
+
+
+def _look_at_chosen(found: Found, paths: list[str]) -> None:
+    found.entries, found.files, found.gone = found.fs.chosen_now(paths)
+    if not found.files:
+        raise Refused('There are no files there on the Hub any more.')
+    if found.gone:
+        found.cautions.append((f'No longer on the Hub and left out ({len(found.gone)} of the {len(paths)} chosen):',
+                               found.gone))
 
 
 def look_download(job: Job) -> Found:
     transfers.clear_after_crash(job)  # what could not be removed when the app started
     redo = job.redo
     found = Found(_fs(redo))
-    found.entries = found.fs.entries_now(redo['paths'])
-    found.files = found.fs.files_for_download(found.entries)
-    if not found.files:
-        raise Refused('There are no files there on the Hub any more.')
+    _look_at_chosen(found, redo['paths'])
     if found.fs.is_bucket and redo['since']:
         # A repo's finished files are known to the library. A bucket's are fetched again without asking: leave out the
         # ones the first try finished (they get their name only when they are whole) if the Hub's are still the same.
@@ -181,11 +214,20 @@ def look_upload(job: Job) -> Found:
     found.pairs = [(src, dest) for src, dest in found.pairs if now[dest][1] is not None]
     if not found.pairs:
         raise Refused('None of its files is on this computer any more.')
-    listed = set(now) if redo['card'] is None else {*before, *now}
-    if gone := sorted(d for d in listed if now.get(d, (None, None))[1] is None):
-        found.cautions.append(f'{len(gone)} file(s) are gone from this computer and are left out, e.g. "{gone[0]}".')
+    others = {d: hub.file_state(row[0])[0] is not None for d, row in before.items() if d not in now}
+    found.gone = sorted([*(d for d in now if now[d][1] is None), *(d for d, there in others.items() if not there)])
+    if found.gone:
+        # They stay on the list as they were: a drive can be back at the next Retry.
+        found.kept = [[src, d, size, changed] for d in found.gone
+                      for src, size, changed in [before.get(d) or (now[d][0], None, None)]]
+        found.cautions.append((f'{len(found.gone)} file(s) are gone from this computer and are left out:', found.gone))
+    if redo['card'] and (unlisted := sorted(d for d, there in others.items() if there)):
+        found.cautions.append((f'{len(unlisted)} file(s) are no longer in the model card and are left out:', unlisted))
+    left_out = set(redo['left_out'])
+    if back := sorted(d for _, d in found.pairs if d in left_out):
+        found.notes.append(f'{len(back)} file(s) that the last try left out are there again, e.g. "{back[0]}".')
     if changed := sorted(d for _, d in found.pairs if d in before and now[d][1:] != before[d][1:]):
-        found.cautions.append(f'{len(changed)} file(s) changed since the first try, e.g. "{changed[0]}". They are '
+        found.cautions.append(f'{len(changed)} file(s) changed since the last try, e.g. "{changed[0]}". They are '
                               'uploaded as they are now.')
     _note_pr(found, job)
     found.public = _public_note(redo['kind'], redo['repo_id'])
@@ -197,12 +239,11 @@ def look_push(job: Job) -> Found:
     found = Found(_fs(redo))
     folder = resolve_push_folder(redo['local_dir'])
     files, found.size, found.digest = hub.push_state(folder)
+    found.count = len(files)
     if not files:
         raise Refused(nothing_to_push_text(folder, False))
     found.pairs = [(folder, hub.join(redo['dest'], f)) for f in files]
-    if found.digest != redo['digest']:
-        found.cautions.append(f'The folder has changed since the first try: it had {redo["count"]} file(s), '
-                              f'{hub.human_size(redo["size"])}. It is pushed as it is now.')
+    _note_changed(found, redo, 'It is pushed as it is now.')
     _note_replaced(found, found.fs, [dest for _, dest in found.pairs])
     _note_pr(found, job)
     found.public = _public_note(redo['kind'], redo['repo_id'])
@@ -212,15 +253,19 @@ def look_push(job: Job) -> Found:
 def look_sync(job: Job) -> Found:
     redo = job.redo
     found = Found(_fs(redo), public=_public_note(redo['kind'], redo['repo_id']))
-    folder = tempfile.mkdtemp(prefix='rulz-hf-plan-')
+    found.plan_file = str(Path(tempfile.mkdtemp(prefix='rulz-hf-plan-')) / 'plan.jsonl')
     try:
-        found.plan_file = str(Path(folder) / 'plan.jsonl')
         found.plan = found.fs.sync(redo['local_dir'], redo['remote'], 'up', False, redo['include'], redo['exclude'],
                                    found.plan_file)
         if any(op.action not in ('upload', 'skip') for op in found.plan.operations):
             raise Refused('This sync would now delete files. Open Sync and preview it again.')
+        found.count, found.size, found.digest = hub.sync_state(found.plan)
+        if not found.count:  # a drive that is off can leave an empty folder: nothing of it is in the bucket for sure
+            which = ' that the patterns take' if redo['include'] or redo['exclude'] else ''
+            raise Refused(f'There are no files{which} in "{redo["local_dir"]}" now. Is its drive connected?')
+        _note_changed(found, redo, 'What is missing in the bucket is looked at as the folder is now.')
     except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)
+        found.clear()
         raise
     return found
 
@@ -228,12 +273,11 @@ def look_sync(job: Job) -> Found:
 def look_copy(job: Job) -> Found:
     redo = job.redo
     found = Found(_fs(redo))
-    found.entries = found.fs.entries_now(redo['paths'])
-    found.files = found.fs.files_for_download(found.entries)
+    _look_at_chosen(found, redo['paths'])
     dest = hub.open_fs(redo['dest_kind'], redo['dest_id'], redo['dest_revision'])
     paths = found.fs.copy_targets(found.entries, found.files, redo['dest_kind'], redo['dest_folder'])
     if not paths:
-        raise Refused('There are no files there on the Hub any more.')
+        raise Refused('Only git\'s own .gitattributes is left there, which a bucket does not hold.')
     _note_replaced(found, dest, paths)
     found.public = _public_note(redo['dest_kind'], redo['dest_id'])
     return found
@@ -251,7 +295,7 @@ async def _start(client: Client, job: Job, what: dict, *, success: str, title: s
                  room: tuple[int, str] = (0, ''), changes: tuple[str, str] | None = None, result: Path | None = None,
                  clear: Callable[[], None] = lambda: None) -> None:
     try:
-        await run.io_bound(check_account, job)  # again: the question can have been open for long
+        pinned = await run.io_bound(check_account, job)  # again: the question can have been open for long
     except BaseException:
         clear()
         raise
@@ -263,15 +307,21 @@ async def _start(client: Client, job: Job, what: dict, *, success: str, title: s
             clear()
         return result
     run_download(client, room, title or job.title, work, icon=job.icon, stoppable=True, dropped=clear,
-                 success=success, changes=changes, redo=redo or job.redo, instead_of=job)
+                 success=success, changes=changes, redo=redo or job.redo, instead_of=job, pinned=pinned)
 
 
 async def ask_download(client: Client, job: Job, found: Found) -> None:
     redo, target = job.redo, Path(job.redo['target'])
-    if not found.files:
-        manager.dismiss(job)
-        ui.notify('Nothing left to download: every file is in the folder.', type='positive')
+    if not found.files:  # the card stays: whether that is all is the user's to say
+        more = f' {len(found.gone)} chosen are no longer on the Hub: {", ".join(found.gone)}.' if found.gone else ''
+        ui.notify(f'Nothing left to download: what the Hub has of it is in {target}.{more}', type='info',
+                  multi_line=True, timeout=10000, close_button=True)
         return
+    if found.gone:
+        size = hub.human_size(sum(f.size or 0 for f in found.files))
+        if not await confirm('Retry this download?', f'From: {redo["repo_id"]}\n{len(found.files)} file(s), {size}\n'
+                             f'To: {target}', ok_label='Download', warning=found.cautions):
+            return
     measure = space.bucket_need if found.fs.is_bucket else space.repo_need
     go_on, *room = await check_room(client, job.title, target, lambda: measure(found.files, target))
     if go_on:
@@ -289,9 +339,9 @@ async def ask_upload(client: Client, job: Job, found: Found) -> None:
     if not ok:
         return
     n = len(found.pairs)
-    files = await run.io_bound(unfinished.files_of, found.pairs)
+    files = await run.io_bound(unfinished.files_of, found.pairs) + found.kept
     again = unfinished.make('upload', redo['kind'], redo['repo_id'], redo['revision'], files=files, message=message,
-                            create_pr=create_pr, card=redo['card'])
+                            create_pr=create_pr, card=redo['card'], left_out=[row[1] for row in found.kept])
     await _start(client, job, _spec(redo, 'upload', pairs=found.pairs, message=message, create_pr=create_pr),
                  title=f'Upload {n} file(s) to {redo["repo_id"]}', redo=again,
                  success=f'Uploaded {n} file(s) to {redo["repo_id"]}', changes=(redo['kind'], redo['repo_id']))
@@ -308,23 +358,18 @@ async def ask_push(client: Client, job: Job, found: Found) -> None:
     if not await confirm('Retry this push?', text, ok_label=label, ok_color=color, items=found.replaced,
                          warning=[found.public or '', *found.cautions]):
         return
-    again = {**redo, 'count': len(found.pairs), 'size': found.size, 'digest': found.digest}
     await _start(client, job, _spec(redo, 'push', local_dir=folder, dest=redo['dest'], message=redo['message'],
                                     mirror=False, create_pr=redo['create_pr']),
-                 redo=again, success='Folder pushed', changes=(redo['kind'], redo['repo_id']))
+                 redo={**redo, **found.state()}, success='Folder pushed', changes=(redo['kind'], redo['repo_id']))
 
 
 async def ask_sync(client: Client, job: Job, found: Found) -> None:
-    redo = job.redo
-
-    def clear() -> None:
-        shutil.rmtree(Path(found.plan_file).parent, ignore_errors=True)
-
-    ok = False
+    redo, ok = job.redo, False
     try:
         if all(op.action == 'skip' for op in found.plan.operations):
-            manager.dismiss(job)
-            ui.notify('Nothing left to sync: everything is in the bucket.', type='positive')
+            # The card stays. The preview compares sizes and dates: that is no proof that the bucket has every file.
+            ui.notify(' '.join([f'The preview found nothing to upload from {redo["local_dir"]}.', *found.cautions]),
+                      type='info', multi_line=True, timeout=10000, close_button=True)
             return
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[760px] max-w-[96vw] gap-3'):
             ui.label('Retry this sync?').classes('text-lg font-semibold')
@@ -334,18 +379,19 @@ async def ask_sync(client: Client, job: Job, found: Found) -> None:
             if replaced := sum(op.reason != 'new file' for op in ops):
                 warning_row(f'{replaced} file(s) are there already and are replaced. A bucket keeps no earlier '
                             'version.')
-            if found.public:
-                warning_row(found.public)
+            for text in (found.public, *found.cautions):
+                if text:
+                    warning_row(text)
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
                 ui.button('Run sync', icon='sync', on_click=lambda: dialog.submit(True))
         ok = bool(await await_dialog(dialog))
     finally:
         if not ok:
-            await run.io_bound(clear)
+            await run.io_bound(found.clear)
     if ok:
         await _start(client, job, _spec(redo, 'sync_up', plan_file=found.plan_file), success='Sync finished',
-                     changes=(redo['kind'], redo['repo_id']), clear=clear)
+                     redo={**redo, **found.state()}, changes=(redo['kind'], redo['repo_id']), clear=found.clear)
 
 
 async def ask_copy(client: Client, job: Job, found: Found) -> None:
