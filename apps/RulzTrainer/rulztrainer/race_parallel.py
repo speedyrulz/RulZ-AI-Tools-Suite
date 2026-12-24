@@ -63,7 +63,7 @@ def _forward_backward(job):
     from . import lora as lora_mod
     from .archs import get_arch
     from .dataset import batch_loss_mask
-    from .losses import apply_loss_mask, elementwise_loss
+    from .losses import apply_loss_mask, elementwise_loss, signal_correction
 
     (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, ctx = job[:11]
     sound = job[11] if len(job) > 11 else None  # a batch with sound (LTX-2.3): (audio latents, their noise)
@@ -77,6 +77,7 @@ def _forward_backward(job):
         return 0.0, [1.0] * len(batch), None
     latents = latents.to(rdev, torch.float32)
     embeds, mask, sigma, noise = embeds.to(rdev), mask.to(rdev), sigma.to(rdev), noise.to(rdev)
+    noise = signal_correction(noise, latents, sigma, cfg.signal_correction_noise)  # (0: the noise as it is)
     s = sigma.view(-1, *([1] * (latents.ndim - 1)))  # a still [B, C, h, w] or a clip [B, C, T, h, w]
     noisy = (1 - s) * latents + s * noise
     target = noise - latents

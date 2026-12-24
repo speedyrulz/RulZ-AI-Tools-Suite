@@ -464,7 +464,8 @@ export async function releaseByTag(repo: string, tag: string): Promise<Release |
  * orders them. An app whose releases are buried under other apps' (more than RELEASE_PAGES pages) is found through
  * its tags instead: a request per tag, newest first, until TAG_WANTED releases that pass `usable` (default: `accept`) are
  * known or TAG_BUDGET tags have been looked at. `truncated` is true when the budget ran out with fewer than that and
- * more tags left, so older releases may exist that are not in the list.
+ * more tags left, so older releases may exist that are not in the list. `complete` is true only when every release of the
+ * app was looked at: a list can be long enough for the page (not truncated) and still leave older ones out.
  *
  * One rule decides which releases count, for the early exit of the pages, the count of the tag lookup and the rows the
  * list shows (chooseVersions): the tag is the prefix and a dotted version (listedTag), the release passes `accept`, and
@@ -476,7 +477,7 @@ export async function appReleases(
   accept: (r: Release) => boolean = () => true,
   want = 40,
   usable: (r: Release) => boolean = accept
-): Promise<{ releases: Release[]; truncated: boolean }> {
+): Promise<{ releases: Release[]; truncated: boolean; complete: boolean }> {
   const found = new Map<string, Release>()
   let usableCount = 0
   let extra = false
@@ -490,18 +491,19 @@ export async function appReleases(
       if (usable(release)) usableCount++
     }
     // A short page is the last one: every release has been seen.
-    if (list.length < RELEASE_PAGE || extra) return { releases: [...found.values()], truncated: false }
+    if (list.length < RELEASE_PAGE) return { releases: [...found.values()], truncated: false, complete: true }
+    if (extra) return { releases: [...found.values()], truncated: false, complete: false }
     if (usableCount >= want) extra = true
   }
-  if (usableCount >= want) return { releases: [...found.values()], truncated: false }
+  if (usableCount >= want) return { releases: [...found.values()], truncated: false, complete: false }
   const tags = await tagsWithPrefix(repo, prefix)
   const newest = tags
     .filter((t) => hasPrefix(t, prefix) && !found.has(t) && listedTag(prefix, t))
     .sort((a, b) => compareVersions(b.slice(prefix.length), a.slice(prefix.length)))
   let looked = 0
   for (const tag of newest) {
-    if (usableCount >= TAG_WANTED) return { releases: [...found.values()], truncated: false }
-    if (looked >= TAG_BUDGET) return { releases: [...found.values()], truncated: true }
+    if (usableCount >= TAG_WANTED) return { releases: [...found.values()], truncated: false, complete: false }
+    if (looked >= TAG_BUDGET) return { releases: [...found.values()], truncated: true, complete: false }
     looked++
     // A tag without a release, or with a draft one, isn't found; one the caller can't use is passed over.
     const release = await releaseByTag(repo, tag)
@@ -509,7 +511,7 @@ export async function appReleases(
     found.set(tag, release)
     if (usable(release)) usableCount++
   }
-  return { releases: [...found.values()], truncated: false }
+  return { releases: [...found.values()], truncated: false, complete: true }
 }
 
 /**

@@ -261,6 +261,11 @@ straight from Hugging Face at datacenter speed, and keeps going if you close the
   keep the repo's folders, files only (for ComfyUI's `loras`, `checkpoints`...), a folder named after the repo, or
   the Hugging Face cache (`HF_HOME`) for `from_pretrained()`. Optional filters (`*.safetensors`, skip `*.bin`...;
   letter case does not matter). The dialog shows the total size against the free space there.
+- **Setup kits**: do you send the same models to every new rental? Fill in the Send dialog once and press **Save as
+  kit**. The kit keeps the repos, files, folder, layout and filters under a name; on the next instance, **Send** on its
+  card fills the dialog in for you, and nothing goes until you press **Send** there. It always sends the newest files,
+  except for a repo you picked at a fixed commit. What is no longer on the Hub is named, and you decide whether to send
+  the rest. A kit is kept in the settings file on your computer, without any token.
 
 </details>
 
@@ -444,6 +449,7 @@ rulz_hf_manager/
   vast.py            vast.ai: instances, ssh, planning a transfer, following it, command prompt
   remote_agent.py    the instance's side (standard library only, piped over ssh on every call)
   depcheck.py        checks the installed libraries against requirements.txt at the start
+  kits.py            setup kits: saved Send dialogs
   jobs.py            background jobs with progress
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon

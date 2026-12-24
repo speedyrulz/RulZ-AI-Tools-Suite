@@ -239,3 +239,50 @@ def _plan(moov: bytes) -> list[tuple[int, bytes]]:
     # The edit itself goes last: until it is written the file plays as before.
     put(elst[0] + 8 + (n - 1) * entries.dtype.itemsize, "Q" if v1 else "I", new)
     return edits
+
+
+def shown_times(path: str) -> tuple[np.ndarray, np.ndarray, bool, float]:
+    """Of a finished MP4's only video track: when each frame in the file is shown (seconds, in stored order), which
+    of them the edit list lets through, whether the first one stored is a keyframe, and how many seconds pass
+    before the first is shown. Only the header is read.
+    Raises for a file that isn't the plain kind ffmpeg writes."""
+    with open(path, "rb") as f:
+        moov = _read_moov(f)[1]
+    top = (0, len(moov))
+    if any(k in (b"mvex", b"cmov") for k, _ in _children(moov, top)):
+        raise _Refused("fragmented or compressed")
+    tracks = [s for k, s in _children(moov, top)
+              if k == b"trak" and _get(moov, _find(moov, s, b"mdia", b"hdlr"), 8, "4s") == b"vide"]
+    if len(tracks) != 1:
+        raise _Refused(f"{len(tracks)} video tracks")
+    trak = tracks[0]
+    stbl = _find(moov, trak, b"mdia", b"minf", b"stbl")
+    samples = _get(moov, _find(moov, stbl, b"stsz"), 8, "I")
+    if not 1 <= samples <= MAX_SAMPLES:
+        raise _Refused("unexpected number of samples")
+    steps = _per_sample(moov, _find(moov, stbl, b"stts"), ">u4", samples)
+    shown = np.cumsum(steps) - steps
+    ctts = _find(moov, stbl, b"ctts", optional=True)     # (none without B-frames)
+    if ctts is not None:
+        shown = shown + _per_sample(moov, ctts, ">i4", samples)
+    stss = _find(moov, stbl, b"stss", optional=True)     # (none when every frame is a keyframe)
+    starts_on_key = stss is None or bool((_table(moov, stss, ">u4") == 1).any())
+    mdhd = _find(moov, trak, b"mdia", b"mdhd")
+    scale = _get(moov, mdhd, 20 if _version(moov, mdhd) else 12, "I")
+    mvhd = _find(moov, top, b"mvhd")
+    movie_scale = _get(moov, mvhd, 20 if _version(moov, mvhd) else 12, "I")
+    if not scale or not movie_scale:
+        raise _Refused("no clock")
+    seen, wait = np.ones(samples, bool), 0.0
+    elst = _find(moov, trak, b"edts", b"elst", optional=True)
+    if elst is not None:
+        v1 = _version(moov, elst)
+        entries = _table(moov, elst, [("dur", ">u8" if v1 else ">u4"), ("time", ">i8" if v1 else ">i4"),
+                                      ("rate", ">u4")])
+        seen[:] = False
+        if len(entries) and entries["time"][0] < 0:
+            wait = int(entries["dur"][0]) / movie_scale
+        for dur, time in zip(entries["dur"].tolist(), entries["time"].tolist()):
+            if time >= 0:            # (-1: nothing is shown for that long)
+                seen |= (shown >= time) & ((shown - time) * movie_scale < dur * scale)
+    return shown / scale, seen, starts_on_key, wait

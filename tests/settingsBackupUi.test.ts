@@ -60,6 +60,7 @@ const view = (appId: string, state: RestoreState, over: Partial<RestoreAppView> 
   name: appId.toUpperCase(),
   state,
   reason: null,
+  neverStarted: false,
   backupVersion: '1.0.0',
   installedVersion: '1.0.0',
   newer: false,
@@ -69,7 +70,7 @@ const view = (appId: string, state: RestoreState, over: Partial<RestoreAppView> 
   skipped: [],
   ...over
 })
-const preview = (apps: RestoreAppView[]): RestorePreview => ({ confirmId: 'c1', fileName: 'RulZ settings.json', createdAt: null, launcher: null, apps, installs: [] })
+const preview = (apps: RestoreAppView[]): RestorePreview => ({ confirmId: 'c1', backupId: 'b1', fileName: 'RulZ settings.json', createdAt: null, launcher: null, apps, installs: [], unknownInstalls: [] })
 
 describe('small text helpers', () => {
   it('plural picks by count', () => {
@@ -317,6 +318,12 @@ describe('Check again keeps the ticks', () => {
     // Also when the part that changed is not shown.
     const hidden = preview([view('a', 'ready', { rows: [row('r1'), { ...row('r2'), mark: 'another' }] })])
     expect(keepPicks(before, picks, hidden).a.rows).toEqual(['r1'])
+  })
+  it('"I closed it" is only kept in the same list, not in a new one made hours later', () => {
+    const before = { ...preview([view('x', 'cantTell')]), confirmId: 'one' }
+    const picks: Picks = { x: { on: true, rows: [], closed: true, newerOk: false } }
+    expect(keepPicks(before, picks, { ...before }).x).toMatchObject({ on: true, closed: true })
+    expect(keepPicks(before, picks, { ...before, confirmId: 'two' }).x).toMatchObject({ on: false, closed: false })
   })
   it('an app that was running and is closed now starts ticked', () => {
     const before = preview([view('c', 'running')])

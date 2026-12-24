@@ -60,10 +60,16 @@ export function askAgain(
   return now.destroyRun > asked.destroyRun || (asked.decision === 'ask-destroy' && now.hasJobs)
 }
 
-/** The question of confirmQuit: `names` are the apps being installed or updated. The second button quits. */
-export function quitQuestion(names: string[], destroying: boolean): { message: string; detail: string; buttons: [string, string] } {
+/**
+ * The question of confirmQuit: `names` are the apps being installed or updated, `closed` the ones of them that are closed
+ * (or closing) for the update and would have been opened again after it. The second button quits.
+ */
+export function quitQuestion(names: string[], destroying: boolean, closed: string[] = []): { message: string; detail: string; buttons: [string, string] } {
   const jobs = `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} still being installed or updated.`
-  const cancels = 'Quitting now cancels it. You can install or repair it again later.'
+  const stays = closed.length
+    ? ` ${closed.join(', ')} ${closed.length > 1 ? 'were' : 'was'} closed for the update and will not be opened again by ${closed.length > 1 ? 'themselves' : 'itself'}.`
+    : ''
+  const cancels = `Quitting now cancels it. You can install or repair it again later.${stays}`
   const destroy = 'A vast.ai instance is still being destroyed.'
   const lost =
     'The request may already have been sent. If you quit now, its result will not be shown: check vast.ai to see whether the instance is gone.'
@@ -71,7 +77,7 @@ export function quitQuestion(names: string[], destroying: boolean): { message: s
   if (!names.length) return { message: destroy, detail: lost, buttons: ['Keep waiting', 'Quit anyway'] }
   return {
     message: `${jobs} ${destroy}`,
-    detail: `Quitting now cancels the install. You can install or repair it again later.\n\n${lost}`,
+    detail: `Quitting now cancels the install. You can install or repair it again later.${stays}\n\n${lost}`,
     buttons: ['Keep the launcher open', 'Cancel install and quit']
   }
 }

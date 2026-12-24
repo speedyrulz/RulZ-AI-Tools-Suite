@@ -1120,3 +1120,10 @@ def unique_path(path: str, taken=()) -> str:
     while not free(f"{base}_{n}{ext}"):
         n += 1
     return f"{base}_{n}{ext}"
+
+
+def bad_name_chars(path: str) -> bool:
+    """Whether a typed Windows path holds a character no file or folder name can have. A colon is the worst one:
+    "scene 1:23.mp4" would put the clip into a hidden stream of a file called "scene 1"."""
+    rest = re.sub(r'^(\\\\[?.]\\)?([A-Za-z]:(?=[\\/]))?', "", path)
+    return any(c in '<>:"|?*' for c in rest)
