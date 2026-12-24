@@ -70,16 +70,16 @@ export async function startSummarizeChapter(chapterId: string): Promise<void> {
   await start(cardRequest(project.folder, 'summarizeChapter', null, { chapterId }))
 }
 
-export async function startPlanChapters(count: number, note: string): Promise<void> {
+export async function startPlanChapters(count: number, note: string): Promise<WritingJob | null> {
   const project = useProject.getState().state
-  if (!project) return
-  await start(cardRequest(project.folder, 'outlineChapters', null, { count, note: note.trim() }))
+  if (!project) return null
+  return start(cardRequest(project.folder, 'outlineChapters', null, { count, note: note.trim() }))
 }
 
-export async function startPlanScenes(chapterId: string, count: number, note: string): Promise<void> {
+export async function startPlanScenes(chapterId: string, count: number, note: string): Promise<WritingJob | null> {
   const project = useProject.getState().state
-  if (!project) return
-  await start(cardRequest(project.folder, 'outlineScenes', null, { chapterId, count, note: note.trim() }))
+  if (!project) return null
+  return start(cardRequest(project.folder, 'outlineScenes', null, { chapterId, count, note: note.trim() }))
 }
 
 /** Check and Update state read the scene as the computer has it, so unsaved text is saved first. */

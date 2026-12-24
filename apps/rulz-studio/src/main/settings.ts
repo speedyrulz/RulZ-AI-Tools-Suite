@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { NotificationSettings } from '@shared/notifications'
 import { PHONE_DEFAULT_PORT } from '@shared/phone'
 import { DEFAULT_PROMPT_HELPER_URL, type StudioSettings } from '@shared/types'
 import { isRecord, normalizeHelperUrl, parseGpu, parseJobSettings } from './validate'
@@ -134,6 +135,17 @@ export interface PhoneAccessSettingsStore {
   setPhone(patch: Partial<PhoneAccessSettings>): PhoneAccessSettings
 }
 
+/** Windows notifications (see src/main/rental/notify): in the same file and, like phone access, not part of StudioSettings.
+ *  In the file it is `rentalNotifications`; on unless it was switched off. */
+export function normalizeNotificationSettings(raw: unknown): NotificationSettings {
+  return { rental: !isRecord(raw) || raw.rentalNotifications !== false }
+}
+
+export interface NotificationSettingsStore {
+  notifications(): NotificationSettings
+  setNotifications(settings: NotificationSettings): NotificationSettings
+}
+
 function writeAtomic(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
@@ -141,7 +153,7 @@ function writeAtomic(file: string, text: string): void {
   renameSync(tmp, file)
 }
 
-export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & PhoneAccessSettingsStore {
+export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & PhoneAccessSettingsStore & NotificationSettingsStore {
   const now = deps.now ?? Date.now
   let raw: unknown
   let firstStart = false
@@ -160,7 +172,9 @@ export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & 
   }
   let current = normalizeSettings(raw, deps)
   let phone = normalizePhoneSettings(raw)
-  const write = (s: StudioSettings, p: PhoneAccessSettings = phone): void => writeAtomic(file, `${JSON.stringify({ ...s, ...p }, null, 2)}\n`)
+  let notes = normalizeNotificationSettings(raw)
+  const write = (s: StudioSettings, p: PhoneAccessSettings = phone, n: NotificationSettings = notes): void =>
+    writeAtomic(file, `${JSON.stringify({ ...s, ...p, rentalNotifications: n.rental }, null, 2)}\n`)
   // The client id is made once and kept: write it (and everything else) right away.
   if (firstStart || !isRecord(raw) || raw.clientId !== current.clientId) {
     try {
@@ -184,6 +198,13 @@ export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & 
       write(current, next)
       phone = next
       return { ...phone }
+    },
+    notifications: () => ({ ...notes }),
+    setNotifications(settings) {
+      const next = { rental: settings.rental === true }
+      write(current, phone, next)
+      notes = next
+      return { ...notes }
     }
   }
 }

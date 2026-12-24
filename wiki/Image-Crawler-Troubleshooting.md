@@ -63,6 +63,7 @@ make REQUIRE less strict. Check **Save if confidence ≥** and **Min size** too.
 - **Respect robots.txt** skips pages, and pictures, the site asks robots not to visit. Pictures often come from a
   separate picture server, whose own robots.txt counts for them.
 - Raise **Max pages** and **Max link depth** to go further into the site.
+- A gallery stops after a few pages? Tick **Follow Next page links** and raise **Max pages**.
 - **Stay in this folder** keeps the app out of pages above or beside the start address; untick it to roam the whole site.
 - "Asked us to slow down" under **Problems** means the site is slowing the app down; raise **Delay between pages**.
 - With **Respect robots.txt** on, a site whose robots.txt gives a server error counts as closed to the app.

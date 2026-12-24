@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { RENTAL_PHASES, type RentalAsk, type RentalChoice, type RentalLimits, type RentalPhase } from '@shared/rental'
+import { RENTAL_PHASES, RENTAL_STOP_REASONS, type RentalAsk, type RentalChoice, type RentalLimits, type RentalPhase, type RentalStopReason } from '@shared/rental'
 import type { Billing, RentalPrices } from './cost'
 import { isRentalLabel } from './watchdog'
 
@@ -51,6 +51,10 @@ export interface RentalRecord {
   endSentAt: number | null
   /** Why it is being stopped, for the sentence once it is. */
   endReason: string
+  /** The same as a fixed word, for a notification; null outside `ending`. */
+  endCause: RentalStopReason | null
+  /** Why it is stopped; null while it is not, and in notes of an older version. */
+  stopReason: RentalStopReason | null
   /** vast.ai no longer has it, and nobody here destroyed it. Only shown any more. */
   gone: boolean
   choices: RentalChoice[]
@@ -121,6 +125,8 @@ const oneOf = <T extends string>(o: Obj, k: string, all: readonly T[]): T => {
   if (v === undefined) throw new Damaged(k)
   return v
 }
+/** Only words for a notification: a missing or unknown one never makes the notes damaged (a rental would be unseen). */
+const reasonOf = (v: unknown): RentalStopReason | null => RENTAL_STOP_REASONS.find((x) => x === v) ?? null
 const list = <T>(o: Obj, k: string, read: (o: Obj) => T): T[] => {
   if (!Array.isArray(o[k])) throw new Damaged(k)
   return (o[k] as unknown[]).map((x) => read(obj(x, k)))
@@ -166,6 +172,8 @@ function record(raw: unknown): RentalRecord {
     endAction,
     endSentAt: orNull(o, 'endSentAt', num),
     endReason: text(o, 'endReason'),
+    endCause: reasonOf(o.endCause),
+    stopReason: reasonOf(o.stopReason),
     gone: bool(o, 'gone'),
     choices: list(o, 'choices', (c) => ({ recipeId: text(c, 'recipeId', 200), variantId: text(c, 'variantId', 200) })),
     extraFiles: [...(o.extraFiles as string[])],

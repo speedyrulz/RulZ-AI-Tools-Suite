@@ -19,6 +19,11 @@ async function main() {
     reply({ ok: false, sandbox: false, stderr: 'The Python sandbox could not lock itself down (this Node has no permission model), so the code was not run.' })
     return
   }
+  // The classes that open network connections: Python code can reach them through process.stdin, which is a socket on a
+  // pipe. Taken here, while stdin still has its handle.
+  const net = require('net')
+  const connecting = [net.Socket.prototype, net.Server.prototype, require('dgram').Socket.prototype]
+  for (const s of [process.stdin, process.stdout, process.stderr]) if (s._handle) connecting.push(Object.getPrototypeOf(s._handle))
   const pyodideDir = process.argv[2]
   const input = await new Promise((resolve, reject) => {
     let text = ''
@@ -54,7 +59,9 @@ async function main() {
     return
   }
   const write = process.stdout.write.bind(process.stdout)
-  for (const k of ['getBuiltinModule', '_linkedBinding', 'dlopen', 'kill', 'chdir', 'setuid', 'setgid', 'seteuid', 'setegid', 'setgroups', 'abort']) {
+  // Not in a try: when one of these cannot be blocked, the code does not run.
+  for (const p of connecting) for (const k of ['connect', 'listen', 'bind', 'send', 'open']) if (k in p) p[k] = deny
+  for (const k of ['getBuiltinModule', '_linkedBinding', 'dlopen', 'kill', '_kill', '_debugProcess', '_debugEnd', 'execve', 'loadEnvFile', 'initgroups', 'chdir', 'setuid', 'setgid', 'seteuid', 'setegid', 'setgroups', 'abort']) {
     try { process[k] = deny } catch { /* not writable: fine */ }
   }
   process.mainModule = undefined
