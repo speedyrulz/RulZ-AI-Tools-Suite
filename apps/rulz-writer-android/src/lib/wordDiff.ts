@@ -12,10 +12,14 @@ function tokens(text: string): string[] {
   return text.match(/\s+|[^\s]+/g) ?? []
 }
 
-export function wordDiff(before: string, after: string): DiffPart[] {
-  if (before === after) return before ? [{ kind: 'same', text: before }] : []
-  const a = tokens(before)
-  const b = tokens(after)
+/** A run of tokens that both lists have, that only the first has, or that only the second has. */
+export interface DiffRun<T> {
+  kind: DiffPart['kind']
+  items: T[]
+}
+
+/** Matches two lists by their longest common subsequence. `tooBig`: over the size cap, so the middle is all replaced. */
+export function diffTokens<T>(a: readonly T[], b: readonly T[]): { runs: DiffRun<T>[]; tooBig: boolean } {
   // Trim what both ends share first; it is most of a typical edit and keeps the table small.
   let start = 0
   while (start < a.length && start < b.length && a[start] === b[start]) start++
@@ -27,17 +31,23 @@ export function wordDiff(before: string, after: string): DiffPart[] {
   }
   const midA = a.slice(start, endA)
   const midB = b.slice(start, endB)
-  const parts: DiffPart[] = []
-  const push = (kind: DiffPart['kind'], text: string): void => {
-    if (!text) return
-    const last = parts[parts.length - 1]
-    if (last && last.kind === kind) last.text += text
-    else parts.push({ kind, text })
+  const runs: DiffRun<T>[] = []
+  const pushAll = (kind: DiffPart['kind'], items: readonly T[]): void => {
+    if (!items.length) return
+    const last = runs[runs.length - 1]
+    if (last && last.kind === kind) for (const item of items) last.items.push(item)
+    else runs.push({ kind, items: [...items] })
   }
-  push('same', a.slice(0, start).join(''))
-  if ((midA.length + 1) * (midB.length + 1) > MAX_CELLS) {
-    push('del', midA.join(''))
-    push('add', midB.join(''))
+  const push = (kind: DiffPart['kind'], item: T): void => {
+    const last = runs[runs.length - 1]
+    if (last && last.kind === kind) last.items.push(item)
+    else runs.push({ kind, items: [item] })
+  }
+  const tooBig = (midA.length + 1) * (midB.length + 1) > MAX_CELLS
+  pushAll('same', a.slice(0, start))
+  if (tooBig) {
+    pushAll('del', midA)
+    pushAll('add', midB)
   } else {
     const n = midA.length
     const m = midB.length
@@ -66,11 +76,16 @@ export function wordDiff(before: string, after: string): DiffPart[] {
         push('add', midB[j++])
       }
     }
-    while (i < n) push('del', midA[i++])
-    while (j < m) push('add', midB[j++])
+    pushAll('del', midA.slice(i))
+    pushAll('add', midB.slice(j))
   }
-  push('same', a.slice(endA).join(''))
-  return parts
+  pushAll('same', a.slice(endA))
+  return { runs, tooBig }
+}
+
+export function wordDiff(before: string, after: string): DiffPart[] {
+  if (before === after) return before ? [{ kind: 'same', text: before }] : []
+  return diffTokens(tokens(before), tokens(after)).runs.map((r) => ({ kind: r.kind, text: r.items.join('') }))
 }
 
 /** True when the diff is only additions (a Continue): then the new text can be shown alone. */

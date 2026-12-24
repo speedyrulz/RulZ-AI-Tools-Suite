@@ -10,7 +10,6 @@ import {
   type BatchRequest,
   type GpuChoice,
   type JobSettings,
-  type LibraryQuery,
   type ParamKey,
   type PromptHelperAction,
   type PromptHelperRequest,
@@ -21,6 +20,8 @@ import {
   type TestAxis,
   type TestSpec
 } from '@shared/types'
+import { DATASET_MAX, type DatasetOptions, type DatasetRequest } from '@shared/datasetExport'
+import type { GalleryQuery } from '@shared/gallery'
 import type { Person } from '@shared/likeness'
 import { LOOK_NAME_MAX, LOOK_TEXT_MAX, type LookInput } from '@shared/looks'
 import { PROMPT_BATCH_MAX, WILDCARD_NAME_MAX, cleanLines, wildcardLinesProblem, wildcardNameProblem } from '@shared/wildcards'
@@ -166,9 +167,9 @@ export function parseBatchRequest(v: unknown): BatchRequest {
   }
 }
 
-export function parseLibraryQuery(v: unknown): LibraryQuery {
+export function parseLibraryQuery(v: unknown): GalleryQuery {
   if (!isRecord(v)) throw new Error('The query is missing.')
-  const q: LibraryQuery = {}
+  const q: GalleryQuery = {}
   for (const k of ['text', 'family', 'recipeId', 'lora', 'model', 'tag'] as const) {
     if (v[k] !== undefined && v[k] !== '') q[k] = text(v[k], k, 300, true)
   }
@@ -177,6 +178,7 @@ export function parseLibraryQuery(v: unknown): LibraryQuery {
     q.kind = v.kind
   }
   if (v.testId !== undefined && v.testId !== '') q.testId = id(v.testId, 'The test id')
+  if (v.batchId !== undefined && v.batchId !== '') q.batchId = id(v.batchId, 'The batch id')
   if (v.minRating !== undefined) q.minRating = int(v.minRating, 'minRating', 0, 5)
   if (v.from !== undefined) q.from = num(v.from, 'from', 0, 1e15)
   if (v.to !== undefined) q.to = num(v.to, 'to', 0, 1e15)
@@ -401,4 +403,17 @@ export function parsePersonInput(v: unknown): Omit<Person, 'id'> & { id?: string
 export function scoresAt(v: unknown): number | undefined {
   if (v === undefined || v === null) return undefined
   return num(v, 'The scores time', 0, Number.MAX_SAFE_INTEGER)
+}
+
+export function parseDatasetOptions(v: unknown): DatasetOptions {
+  if (!isRecord(v)) throw new Error('The export settings are missing.')
+  return { removeWord: text(v.removeWord, 'The word to remove', 200, true) }
+}
+
+export function parseDatasetRequest(v: unknown): DatasetRequest {
+  if (!isRecord(v)) throw new Error('The export settings are missing.')
+  const { ids } = v
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > DATASET_MAX) throw new Error(`The pictures must be a list of 1 to ${DATASET_MAX} items.`)
+  if (typeof v.keepText !== 'boolean') throw new Error('Keeping the settings must be true or false.')
+  return { ...parseDatasetOptions(v), ids: ids.map((x) => id(x, 'A picture id')), keepText: v.keepText }
 }
