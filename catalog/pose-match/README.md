@@ -160,7 +160,7 @@ Click **Search options** by the sliders to search for something else than the in
 in it is off at the start, and your choices are remembered. **Reset options** puts it all back.
 
 ![Search options](docs/images/search-options.png)
-*Search options opened, taken with the built-in test engine and drawn stick figures.*
+*Search options opened and **Check everyone in a photo** on, taken with the built-in test engine and drawn stick figures.*
 
 <details>
 <summary>What the search options do</summary>
@@ -169,6 +169,10 @@ in it is off at the start, and your choices are remembered. **Reset options** pu
   three-quarter, profile, back three-quarter or back. Left and right are the image's.
 - **Compare** leaves the arms, the legs or the head out of the score. A part stays on when too little
   of the input would be left to compare.
+- **Check everyone in a photo** ranks each picture by the best matching person in it, not only the main
+  one. A result matched by someone else says *Person 2 of 3* and outlines them. People much smaller
+  than the main person (under a quarter of their size) are skipped. ComfyUI still gets the whole
+  picture.
 - **Show only** hides results by the way they face, when the arms or legs are not in frame, or when
   fewer limbs were compared than you ask for. *In frame* means inside the picture; with the NLF engine
   a limb hidden behind something still counts.
@@ -190,8 +194,9 @@ pose model.*
 <summary>What the compare view shows</summary>
 
 - The scores, each limb's agreement, and which way each body faces.
-- In a reference with several people, a click on another person scores that person instead. This is
-  for the compare view only; the list keeps using the most prominent person.
+- It opens on the person the list matched, and follows when a slider makes another person win. In a
+  reference with several people, a click on another person scores that person instead and keeps them
+  until you open another result. This is for the compare view only; the list does not change.
 - A mirrored match is shown flipped (the **Show flipped** switch).
 
 </details>
