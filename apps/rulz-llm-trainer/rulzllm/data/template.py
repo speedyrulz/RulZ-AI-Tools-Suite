@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import unicodedata
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 IGNORE = -100
 
@@ -245,13 +245,16 @@ class Labelled:
     turns_trained: int
     turns_unstable: int   # not prefix-stable (or a prefix the template refused): left untrained
     ids: list[int] | None = None   # the tokens the labels are for when they are not `full` itself (label_turns)
+    spans: list[tuple[int, int, int]] = field(default_factory=list)  # (message index, start, end) per trained turn
 
 
-def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int | None = None) -> Labelled:
+def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int | None = None,
+                first: int = 0) -> Labelled:
     """Labels for `full` (the render of messages[:upto], or of all messages): every assistant message before `upto`
     whose prefix renders (with and without the generation prompt) are exact token prefixes of `full` is trained from
     the end of the generation prompt (answer_start) through its end token; any other turn stays -100 and counts as
-    unstable. The first label is always -100 (nothing predicts the first token).
+    unstable. The first label is always -100 (nothing predicts the first token). Assistant messages before `first` are
+    context only: untrained and not counted.
 
     Gemma 4's prompt has an empty thought block the rendered message lacks. When `full` ends with such an answer the
     block is put in front of it (untrained), so the answer is trained after exactly the prompt it gets at inference;
@@ -260,8 +263,11 @@ def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int
     full = as_ids(full)  # the prefix checks compare arrays with arrays (an array never equals a list)
     labels = [IGNORE] * len(full)
     ids = None
+    spans = []
     trained = unstable = 0
     for i in renderer.assistant_indices(upto):
+        if i < first:
+            continue
         try:
             b = renderer.render(i + 1, False)
             found = answer_start(renderer, i, b) if full[:len(b)] == b else None
@@ -273,14 +279,16 @@ def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int
         start, block = found
         labels[start:len(b)] = full[start:len(b)]
         trained += 1
+        spans.append((i, start, len(b)))
         if len(block) and len(b) == len(full) and (limit is None or len(full) + len(block) <= limit):
             ids = list(full[:start] + block + full[start:])
             labels[start:start] = [IGNORE] * len(block)
+            spans[-1] = (i, start + len(block), len(b) + len(block))
     if labels:
         labels[0] = IGNORE
     n_trained = sum(1 for x in labels[1:] if x != IGNORE)
     return Labelled(labels=labels, n_trained=n_trained, turns_trained=trained, turns_unstable=unstable,
-                    ids=ids)
+                    ids=ids, spans=spans)
 
 
 def refusal_reason(lab: Labelled) -> str:

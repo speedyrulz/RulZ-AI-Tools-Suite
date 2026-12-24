@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { copyToClipboard } from '../lib/clipboard'
 import { cn } from '../lib/format'
 import { highlightBlock, isKnownLanguage } from '../lib/highlight'
+import { nestsTooDeep } from '../lib/nesting'
 import { openLink } from '../lib/openLink'
 
 /** Whether the text still streams in. A context, not other components: those would make React build every code block again when the reply ends. */
@@ -127,9 +128,11 @@ interface PlainState {
   failed: string | null
 }
 
+const plain = (text: string): ReactNode => <div className="break-words whitespace-pre-wrap">{text}</div>
+
 /**
- * Shows a text as it is when it can't be drawn as Markdown: a model stuck repeating "1. 1. 1. …" nests so deep that
- * drawing it overflows the stack, and without this the whole app would go blank. While more of the same text streams
+ * Shows a text as it is when it can't be drawn as Markdown, for what nestsTooDeep misses: drawing very deep text
+ * overflows the stack, and without this the whole app would go blank. While more of the same text streams
  * in it stays plain, because every failed try takes long; another text is tried again.
  */
 export class PlainOnError extends Component<{ text: string; children: ReactNode }, PlainState> {
@@ -146,20 +149,25 @@ export class PlainOnError extends Component<{ text: string; children: ReactNode 
   }
 
   render(): ReactNode {
-    return this.state.broken ? <div className="break-words whitespace-pre-wrap">{this.props.text}</div> : this.props.children
+    return this.state.broken ? plain(this.props.text) : this.props.children
   }
 }
 
 export const Markdown = memo(function Markdown({ text, className, streaming = false }: { text: string; className?: string; streaming?: boolean }) {
   return (
     <div className={cn('md', className)}>
-      <Streaming value={streaming}>
-        <PlainOnError text={text}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-            {text}
-          </ReactMarkdown>
-        </PlainOnError>
-      </Streaming>
+      {/* Checked before parsing: drawing very deep text (a model stuck repeating "1. 1. 1. …") first freezes the app for seconds. */}
+      {nestsTooDeep(text) ? (
+        plain(text)
+      ) : (
+        <Streaming value={streaming}>
+          <PlainOnError text={text}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+              {text}
+            </ReactMarkdown>
+          </PlainOnError>
+        </Streaming>
+      )}
     </div>
   )
 })

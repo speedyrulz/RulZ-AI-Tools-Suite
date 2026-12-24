@@ -56,6 +56,8 @@ apps/RulZ-AI-Trainer-Optimizer/
     lineage.py                   # which run a next config came from (exports.jsonl) and the before/after comparison
     estimate.py                  # training time and vast.ai cost from the user's earlier runs
     marks.py                     # the user's own Good / OK / Bad mark per run (marks.json)
+    flaws.py                     # the flaws the user ticked per run, and whether they looked at it (flaws.json)
+    jsonstore.py                 # safe reading and writing of the app's small JSON files
     yourruns.py                  # the user's runs as evidence: best run per model + subject, its recipe (override layer)
     gaps.py                      # where the knowledge of each model is thin
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
@@ -476,6 +478,11 @@ def compare(parent: Run, child: Run, record=None) -> Comparison
     # verdict "Better: ..." / "Worse: ..." when |delta combined| >= max(4, half the widest seed spread of the two best
     # points), "Too close to call: ...", or a plain line for no probes / different scales; " The new run is still going."
     # is appended for an unfinished child
+def flaw_results(parent, child, record=None, parent_flaws=None, child_flaws=None, kinds=None) -> list[FlawResult]
+    # one per flaw fixed, detected or ticked in either run: gone | still there | new | not reviewed | cannot be judged.
+    # An unticked flaw is absent only in a run marked as looked at (flaws.looked_at); one found by numbers is gone only
+    # when the other run measured every signal that showed it (Finding.evidence['signals'], SIGNAL_LACKS). Never gone in
+    # a run that is unfinished, failed or was stopped early (runs.stopped_early)
 
 # estimate.py
 @dataclass class RunSpeed: path: Path; arch: str; seconds_per_step: float; resolution: int | None;
@@ -490,6 +497,16 @@ def estimate(arch, steps, resolution, batch_size, target, speeds, instances=None
     # median seconds per step of earlier runs of the model (the target's own kind first, same resolution and batch size
     # when any) x steps; seconds None and "No estimate yet: ..." when there is no run; vast cost = hours x the
     # cheapest / dearest enabled instance with a price. Model download and loading are not counted (a note)
+
+# jsonstore.py   (marks.json, flaws.json, races.json, people.json)
+class Store(path: Callable, parse_entry)         # .load() (a damaged file reads as {}), .change(edit) (atomic write under
+    # a lock; a damaged file is moved aside as <name>.unreadable-<time>.json; a locked one raises StoreUnreadable)
+
+# flaws.py   (settings.config_dir()/flaws.json: {marks key: {ticked, reviewed, seen: {step, finished}, job, folder, time}})
+def get(key) -> dict | None                      # OSError when the file cannot be read (not the same as no ticks)
+def change(key, ticks=None, reviewed=None, job='', folder='', seen=None) -> None   # only what is given changes
+def change_later(...) -> Future; def after_saves(fn, *args)   # one worker, in click order
+def looked_at(entry, run) -> bool                # false once the run finished or trained further after the look
 
 # marks.py   (settings.config_dir()/marks.json: {key: {mark, folder, job, started, time}})
 MARKS = ('good', 'ok', 'bad'); MARKS_NAME = "marks.json"; FOLDER_PREFIX = "folder:"; RUN_TIME_SEP = "@"

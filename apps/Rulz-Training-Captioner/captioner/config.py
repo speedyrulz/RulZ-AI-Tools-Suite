@@ -71,6 +71,7 @@ DEFAULT_SETTINGS = {
     "required_words": "",  # caption check: words a caption must have (placeholders allowed), comma separated
     "banned_words": "",    # caption check: words a caption must not have; Edit > Remove banned words, comma separated
     "review_skip": "",  # caption check: the checks switched off (codes from check.CHECKS, comma separated)
+    "token_limit": 0,  # caption check: flag captions over about this many tokens (Training for); 0 = off
     "thumb_size": 180,
     "last_dir": "",
     "last_prompt": "Natural language",

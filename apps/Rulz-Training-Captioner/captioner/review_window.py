@@ -669,7 +669,8 @@ class ReviewWindow(QDialog):
         elif k in (Qt.Key_PageUp, Qt.Key_Left):
             self.step(-1)
         else:
-            super().keyPressEvent(e)  # Esc closes
+            if not self.view.zoom_key(e):  # Ctrl+0 / plus / minus, from the caption boxes too
+                super().keyPressEvent(e)  # Esc closes
 
     # -- closing
     def done(self, result):

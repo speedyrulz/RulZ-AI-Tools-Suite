@@ -397,8 +397,9 @@ class ImageModel(QAbstractListModel):
         self._recording = True   # off while undo / redo write captions themselves
         self.review = 0          # images the "Needs review" filter shows
         self.failed = 0          # images whose status was ERROR at the last recheck
-        # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words
-        self._review_opts = ((), frozenset(), "", "", "", (), (), {})
+        # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words,
+        # folder settings, token limit
+        self._review_opts = ((), frozenset(), "", "", "", (), (), {}, 0)
         self._find_word = check.word_finder(())
         self._find_banned = check.word_finder(())
         self._opts_version = 0
@@ -804,15 +805,17 @@ class ImageModel(QAbstractListModel):
 
     # -- caption check
     def set_review_options(self, words=(), skip=(), suffix="", prefix="", trigger="", required=(), banned=(),
-                           folders=None):
+                           folders=None, limit=0):
         """What the caption check looks for: words to flag, the checks switched off (check.CODES) and
         the fixed texts the app adds to the end and the start of generated captions. `required` and
         `banned` are lists of words; the suffix, prefix and required words may hold placeholders, filled
         for each image with the `trigger` word. Every caption is looked at again, in slices (seconds at
         20,000 long captions). `folders` is the folder_settings table: an image in a folder with its own
-        prefix, suffix or trigger word is checked against those (the required words get its trigger word)."""
+        prefix, suffix or trigger word is checked against those (the required words get its trigger word).
+        `limit` is the token limit of what is trained for (0: none); a caption that lacks its image's trigger
+        word is counted with it."""
         opts = (tuple(words), frozenset(skip), suffix, prefix, trigger, tuple(required), tuple(banned),
-                copy.deepcopy(folders) if folders else {})
+                copy.deepcopy(folders) if folders else {}, max(0, int(limit or 0)))
         if opts != self._review_opts:
             self._review_opts = opts
             self._find_word = check.word_finder(opts[0])
@@ -832,6 +835,7 @@ class ImageModel(QAbstractListModel):
         version, find = self._opts_version, self._find_word
         suffix, prefix, trigger, required = self._review_opts[2:6]
         folders, seen = self._review_opts[7], {}
+        limit = self._review_opts[8]
         find_banned = self._find_banned
         n = len(self.items)
         start = self._look_from if self._look_from < n else 0
@@ -852,7 +856,7 @@ class ImageModel(QAbstractListModel):
                 it["own"] = (it["caption"], version, check.inspect(
                     it["caption"], find, placeholders.fill(suf, path, trig),
                     placeholders.fill(pre, path, trig),
-                    [placeholders.fill(w, path, trig) for w in required], find_banned))
+                    [placeholders.fill(w, path, trig) for w in required], find_banned, limit, trig))
                 looked += 1
         self._look_from = 0
         return True
@@ -883,6 +887,22 @@ class ImageModel(QAbstractListModel):
         if changed or review != self.review or failed != self.failed:  # a flagged image that fails is in review already
             self.review, self.failed = review, failed
             self.stats_changed.emit()
+
+    def token_note(self, row, text=None):
+        """For the preview: "about 92 of 77 tokens" for the caption of `row`, or for `text` being typed into it,
+        counted as the check counts it. "" with no limit set or nothing written."""
+        limit, trigger, folders = self._review_opts[8], self._review_opts[4], self._review_opts[7]
+        it = self.items[row]
+        text = (it["caption"] if text is None else text).strip()
+        if not limit or not text:
+            return ""
+        trigger = folder_settings.for_image(it["path"], folders).get("trigger", trigger)
+        return f"about {check.token_count(text, limit, trigger)} of {limit} tokens"
+
+    def only_too_long(self, row):
+        """True when the check flags `row` for its length in tokens and nothing else (not a failed image)."""
+        it = self.items[row]
+        return it["status"] != ERROR and check.only_too_long(it.get("issues", ()))
 
     def mark_cut_off(self, path):
         """The caption just saved for `path` was cut off by the token limit."""
