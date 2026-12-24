@@ -1915,6 +1915,17 @@ steps at the clean end, where sigma is below 0.5 and faces and fine detail are r
     MSE run's. Judge it by samples and probes.
   - Unmeasured here: race `loss_type: band` against `mse` (it is a race setting). It works with region weights,
     loss weighting and every model.
+- **Signal correction noise** (`signal_correction_noise`, experimental, after AI-Toolkit's
+  `do_signal_correction_noise`; since 5.21.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
+  the training noise: `noise - k x0`, with `k = scale (1 - sigma) / (1 - sigma + scale sigma)`. The noised input and the
+  target both use it, so the model learns to push harder toward the picture.
+  - `k` is 0 at pure noise, and the picture's share of the input never turns negative.
+  - AI-Toolkit's default scale is 0.1. Its author warns that too high a scale can oversaturate or destabilise training.
+  - It changes the target, so the loss is not comparable with a run without it. Judge it by samples and probes.
+  - The clip's sound, LoRA Isolation's trigger-free pass, samples and probes keep plain noise.
+  - Unmeasured here: race `signal_correction_noise: 0.1` against `0` (it is a race setting). It works with every model
+    except Ostris MGIT, which trains without noise. On SDXL sigma is the flow noise level, not AI-Toolkit's
+    timestep / 1000, so the fade differs a little from AI-Toolkit's.
 
 </details>
 
