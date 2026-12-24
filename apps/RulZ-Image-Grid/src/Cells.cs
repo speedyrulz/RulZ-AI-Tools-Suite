@@ -200,6 +200,8 @@ namespace RulZImageGrid
             s.Columns = Number("gridColumns", Default.Columns, 1, Limits.Columns);
             s.CaptionLines = Number("gridTextLines", Default.CaptionLines, 1, Limits.CaptionLines);
             s.Upscale = Switch("gridEnlarge", Default.Upscale);
+            s.FitRows = string.Equals(from.Get("gridRowHeight", "").Trim(), RowHeightName(true), StringComparison.OrdinalIgnoreCase);
+            s.CropShape = Math.Max(0, CropShapes.Find(from.Get("gridCrop", "").Trim()));
             s.ShowCaptions = Switch("gridCaptions", Default.ShowCaptions);
             s.ShowColLabels = Switch("gridColumnLabels", Default.ShowColLabels);
             s.ShowRowLabels = Switch("gridRowLabels", Default.ShowRowLabels);
@@ -243,6 +245,8 @@ namespace RulZImageGrid
             if (!s.KeepPlaces) Put("gridColumns", Text(s.Columns), Text(Default.Columns));
             Put("gridTextLines", Text(s.CaptionLines), Text(Default.CaptionLines));
             Put("gridEnlarge", Bit(s.Upscale), Bit(Default.Upscale));
+            Put("gridRowHeight", RowHeightName(s.FitRows), RowHeightName(Default.FitRows));
+            Put("gridCrop", CropShapes.NameOf(s.CropShape), CropShapes.NameOf(Default.CropShape));
             Put("gridCaptions", Bit(s.ShowCaptions), Bit(Default.ShowCaptions));
             Put("gridColumnLabels", Bit(s.ShowColLabels), Bit(Default.ShowColLabels));
             Put("gridRowLabels", Bit(s.ShowRowLabels), Bit(Default.ShowRowLabels));
@@ -258,6 +262,10 @@ namespace RulZImageGrid
 
         internal static readonly string[] TextColors = { "auto", "black", "white", "gray" }; // in the order of GridSettings.TextColorMode
 
+        internal static readonly string[] RowHeights = { "same", "fit" }; // GridSettings.FitRows off and on
+
+        internal static string RowHeightName(bool fit) => RowHeights[fit ? 1 : 0];
+
         internal static string BackgroundName(Color c, bool transparent) => transparent ? "transparent" : $"#{c.R:X2}{c.G:X2}{c.B:X2}";
 
         /// <summary>
@@ -270,6 +278,8 @@ namespace RulZImageGrid
             if (now.Columns == fromFile.Columns) own.Columns = usual.Columns;
             if (now.CaptionLines == fromFile.CaptionLines) own.CaptionLines = usual.CaptionLines;
             if (now.Upscale == fromFile.Upscale) own.Upscale = usual.Upscale;
+            if (now.FitRows == fromFile.FitRows) own.FitRows = usual.FitRows;
+            if (now.CropShape == fromFile.CropShape) own.CropShape = usual.CropShape;
             if (now.ShowCaptions == fromFile.ShowCaptions) own.ShowCaptions = usual.ShowCaptions;
             if (now.ShowColLabels == fromFile.ShowColLabels) own.ShowColLabels = usual.ShowColLabels;
             if (now.ShowRowLabels == fromFile.ShowRowLabels) own.ShowRowLabels = usual.ShowRowLabels;

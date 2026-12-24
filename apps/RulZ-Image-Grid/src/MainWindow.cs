@@ -72,7 +72,7 @@ namespace RulZImageGrid
         internal IntBox columnsBox, paddingBox, captionFontBox, captionLinesBox, labelFontBox;
         internal CheckBox captionsCheck, colLabelsCheck, rowLabelsCheck, upscaleCheck, keepCheck;
         internal TextBox colLabelsBox, rowLabelsBox;
-        internal ComboBox bgCombo, textColorCombo;
+        internal ComboBox bgCombo, textColorCombo, rowHeightCombo, cropCombo;
 
         // state
         int selected = -1;
@@ -93,6 +93,10 @@ namespace RulZImageGrid
             ("Black", Colors.Black, false),
             ("Transparent (PNG)", Colors.Transparent, true),
         };
+
+        // In the order of CropShapes.All.
+        internal static readonly string[] CropNames = CropShapes.All.Select(s => s.W == 0 ? "Off" : s.Name).ToArray();
+        internal static readonly string[] RowHeightNames = { "Same for every row", "Fit each row" };
 
         internal const string StartHint =
             "Drag images onto the window or click Add Images… Drag tiles to rearrange. Double-click a header or a file name to change it.";
@@ -292,6 +296,17 @@ namespace RulZImageGrid
             textColorCombo.SelectionChanged += (s, e) => Change("text color", () => S.TextColorMode = textColorCombo.SelectedIndex);
 
             upscaleCheck = Check("Enlarge smaller images to fill tiles", S.Upscale, v => Change("enlarging smaller images", () => S.Upscale = v));
+
+            rowHeightCombo = new ComboBox { Width = Theme.NewLook ? 186 : 156 }; // its longest choice needs a little more room
+            foreach (var n in RowHeightNames) rowHeightCombo.Items.Add(n);
+            rowHeightCombo.SelectedIndex = S.FitRows ? 1 : 0;
+            rowHeightCombo.SelectionChanged += (s, e) => Change("row height", () => S.FitRows = rowHeightCombo.SelectedIndex == 1);
+
+            cropCombo = new ComboBox { Width = Theme.NewLook ? 168 : 150 };
+            foreach (var n in CropNames) cropCombo.Items.Add(n);
+            cropCombo.SelectedIndex = CropShapes.Known(S.CropShape);
+            cropCombo.SelectionChanged += (s, e) => Change("crop to shape", () => S.CropShape = cropCombo.SelectedIndex);
+
             captionsCheck = Check("Show file name under each image", S.ShowCaptions, v => Change("showing file names", () => S.ShowCaptions = v));
             captionFontBox = new IntBox((int)S.CaptionFont, Limits.MinFont, Limits.MaxFont, step);
             captionFontBox.ValueChanged += v => Change("file name size", () => { S.CaptionFont = v; S.UserSized = true; }, true);
@@ -348,6 +363,8 @@ namespace RulZImageGrid
                 bgCombo.SelectedIndex = BackgroundIndex();
                 textColorCombo.SelectedIndex = Math.Max(0, Math.Min(3, S.TextColorMode));
                 upscaleCheck.IsChecked = S.Upscale;
+                rowHeightCombo.SelectedIndex = S.FitRows ? 1 : 0;
+                cropCombo.SelectedIndex = CropShapes.Known(S.CropShape);
                 captionsCheck.IsChecked = S.ShowCaptions;
                 captionFontBox.SetSilently((int)S.CaptionFont);
                 captionLinesBox.SetSilently(S.CaptionLines);
@@ -573,9 +590,9 @@ namespace RulZImageGrid
         /// <summary>Scales text and padding to suit the image size so they're readable at 100%.</summary>
         void AutoSize()
         {
-            var images = cells.Where(c => !c.IsEmpty).Select(c => c.Image).ToList();
-            if (images.Count == 0) return;
-            double cellW = images.Max(i => i.PixelW), cellH = images.Max(i => i.PixelH);
+            var shown = cells.Where(c => !c.IsEmpty).Select(c => CropShapes.Area(c.Image.PixelW, c.Image.PixelH, S.CropShape)).ToList();
+            if (shown.Count == 0) return;
+            double cellW = shown.Max(a => a.Width), cellH = shown.Max(a => a.Height);
             int caption = (int)Math.Max(12, Math.Min(600, Math.Round(cellH * 0.05)));
             S.CaptionFont = caption;
             S.LabelFont = Math.Round(caption * 1.25);
@@ -799,6 +816,7 @@ namespace RulZImageGrid
                 Rows = layout.Rows,
                 CellW = layout.CellW,
                 CellH = layout.CellH,
+                LowH = layout.LowestRowHeight,
                 SavedW = layout.Width - (saved.ShowRowLabels ? 0 : layout.RowHeaderW),
                 SavedH = layout.Height - (saved.ShowColLabels ? 0 : layout.ColHeaderH),
             });
@@ -922,12 +940,15 @@ namespace RulZImageGrid
         /// <summary>Where a tile's image goes; the whole cell for an empty slot.</summary>
         Rect TileRect(int i) => layout.ImageRect(i, cells[i].Image?.PixelW ?? 0, cells[i].Image?.PixelH ?? 0);
 
+        /// <summary>The one piece that an image's tile shows so far, in the one picture element that a tile has.</summary>
+        PicturePart PartOf(int i) => layout.Parts(i, cells[i].Image.PixelW, cells[i].Image.PixelH).Single();
+
         /// <summary>What a tile shows: its sharp copy, its preview, or a placeholder until that is loaded again. Nothing in an empty slot.</summary>
         ImageSource SourceFor(int i)
         {
             if (cells[i].IsEmpty) return null;
             int id = cells[i].Id;
-            if (sharp.TryGetValue(id, out var b) || thumbs.TryGetValue(id, out b)) return b;
+            if (sharp.TryGetValue(id, out var b) || thumbs.TryGetValue(id, out b)) return PartOf(i).From(b, i < tileImages.Count ? tileImages[i].Source : null);
             unreadable.TryGetValue(id, out string why);
             if (cells[i].Image.Refused) why = NetworkImage;
             var r = TileRect(i);
@@ -1024,7 +1045,7 @@ namespace RulZImageGrid
         void RefreshSharpness()
         {
             sharpenTimer.Stop();
-            var want = new Dictionary<int, int>(); // cell id → on-screen width in device pixels
+            var want = new Dictionary<int, int>(); // cell id → the width its image needs for the tile on screen, in device pixels
             var distance = new Dictionary<int, double>(); // cell id → how far from the middle of the view; the ones out of view last
             if (layout != null && cells.Count > 0 && canvasHolder.IsVisible && scroller.ViewportWidth > 0)
             {
@@ -1044,11 +1065,11 @@ namespace RulZImageGrid
                     var r = TileRect(i);
                     var image = cells[i].Image;
                     if (!r.IntersectsWith(view) || !thumbs.TryGetValue(cells[i].Id, out var thumb) || thumb.PixelWidth >= image.PixelW) continue;
-                    int need = (int)Math.Ceiling(r.Width * Zoom * dpi);
+                    int need = PartOf(i).WidthToLoad(r.Width * Zoom * dpi); // of the whole image, as that is what is loaded
                     // A full-size copy is as sharp as the tile gets, even shown bigger than that; asking for more made
                     // every scroll or zoom reload it.
                     if (need <= thumb.PixelWidth) continue;
-                    want[cells[i].Id] = Math.Min(need, image.PixelW);
+                    want[cells[i].Id] = need;
                     double dx = r.X + r.Width / 2 - inView.X - inView.Width / 2, dy = r.Y + r.Height / 2 - inView.Y - inView.Height / 2;
                     distance[cells[i].Id] = dx * dx + dy * dy + (r.IntersectsWith(inView) ? 0 : 1e18);
                 }
@@ -1162,8 +1183,7 @@ namespace RulZImageGrid
         void PositionOutline(Rectangle rect, int idx, double thickness)
         {
             if (idx < 0 || layout == null) return;
-            var r = layout.CellRect(idx);
-            r.Height += layout.CaptionH;
+            var r = layout.SlotRect(idx);
             r.Inflate(thickness + 2 / Zoom, thickness + 2 / Zoom);
             rect.Width = r.Width;
             rect.Height = r.Height;
@@ -1215,7 +1235,7 @@ namespace RulZImageGrid
             var r = TileRect(dragIndex);
             ghost = new Image
             {
-                Source = thumbs.TryGetValue(cells[dragIndex].Id, out var thumb) ? thumb : SourceFor(dragIndex),
+                Source = thumbs.TryGetValue(cells[dragIndex].Id, out var thumb) ? PartOf(dragIndex).From(thumb) : SourceFor(dragIndex),
                 Width = r.Width * 0.6,
                 Height = r.Height * 0.6,
                 Stretch = Stretch.Fill,
@@ -1990,12 +2010,16 @@ namespace RulZImageGrid
 
         protected override void OnRender(DrawingContext dc)
         {
-            double t = Math.Min(1.5 / zoom, Math.Min(layout.CellW, layout.CellH) / 8);
-            var pen = new Pen(brush, t) { DashStyle = new DashStyle(new double[] { 5, 4 }, 0) };
-            pen.Freeze();
+            Pen pen = null;
             foreach (int i in slots)
             {
                 var r = layout.CellRect(i);
+                double t = Math.Min(1.5 / zoom, Math.Min(r.Width, r.Height) / 8);
+                if (pen == null || pen.Thickness != t) // rows of another height can need a thinner one
+                {
+                    pen = new Pen(brush, t) { DashStyle = new DashStyle(new double[] { 5, 4 }, 0) };
+                    pen.Freeze();
+                }
                 r.Inflate(-t / 2, -t / 2);
                 dc.DrawRectangle(null, pen, r);
             }

@@ -60,6 +60,7 @@ static partial class WindowTests
         LockedSettings();
         UndoTests(dir, files);
         SlotTests(dir, files);
+        FitWindowTests(dir);
         NumbersTests(dir);
         FileTests(dir, files);
         ClipboardWindowTests(dir);

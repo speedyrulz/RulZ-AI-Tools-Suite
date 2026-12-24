@@ -60,6 +60,7 @@ static class ImageGridTests
             UndoSteps();
             WrappedText(dir);
             SlotTests.Run(dir, Check);
+            FitTests.Run(dir, Check);
             NamePartsTests.Run(Check);
             GridFileTests.Run(dir, Check);
             ClipboardTests.Run(dir, Check);

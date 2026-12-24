@@ -42,8 +42,9 @@ namespace RulZImageGrid
         /// <summary>
         /// Goes up when a file can hold something that an older app would lose. Files with a lower number must always open;
         /// one with a higher number is refused.
+        /// 2 (1.13.0): the settings have "rowHeight" and "crop".
         /// </summary>
-        public const int Format = 1;
+        public const int Format = 2;
 
         internal const int MaxBytes = 16 << 20, MaxCells = 10000, MaxText = 10000, MaxSide = 1000000;
         const int MaxDepth = 100;
@@ -87,6 +88,8 @@ namespace RulZImageGrid
                 ("background", Quote(LayoutOptions.BackgroundName(s.Background, s.Transparent))),
                 ("textColor", Quote(LayoutOptions.TextColors[Math.Max(0, Math.Min(LayoutOptions.TextColors.Length - 1, s.TextColorMode))])),
                 ("enlarge", Bit(s.Upscale)),
+                ("rowHeight", Quote(LayoutOptions.RowHeightName(s.FitRows))),
+                ("crop", Quote(CropShapes.NameOf(s.CropShape))),
                 ("showText", Bit(s.ShowCaptions)),
                 ("textSize", Number(s.CaptionFont)),
                 ("textLines", Number(s.CaptionLines)),
@@ -196,6 +199,19 @@ namespace RulZImageGrid
                 TextColorMode = Array.IndexOf(LayoutOptions.TextColors, Get<string>(options, "textColor")),
             };
             if (s.TextColorMode < 0) throw Damaged("\"textColor\" isn't one of the text colors");
+            // Files of before 1.13.0 have neither, and their grids look as they did then.
+            bool Has(string name) => format >= 2 || options.ContainsKey(name);
+            if (Has("rowHeight"))
+            {
+                int rows = Array.IndexOf(LayoutOptions.RowHeights, Get<string>(options, "rowHeight"));
+                if (rows < 0) throw Damaged("\"rowHeight\" isn't one of the row heights");
+                s.FitRows = rows == 1;
+            }
+            if (Has("crop"))
+            {
+                s.CropShape = CropShapes.Find(Get<string>(options, "crop"));
+                if (s.CropShape < 0) throw Damaged("\"crop\" isn't one of the shapes");
+            }
             string back = Get<string>(options, "background");
             int known = Array.FindIndex(MainWindow.Backgrounds, b => string.Equals(LayoutOptions.BackgroundName(b.Color, b.Transparent), back, StringComparison.OrdinalIgnoreCase));
             if (known < 0) throw Damaged("\"background\" isn't one of the backgrounds");

@@ -52,6 +52,9 @@ static partial class WindowTests
         return string.Join(" ", Cells(w).Select(c => c.Id + ":" + c.Caption)) + " | " + string.Join(" ", options);
     }
 
+    /// <summary>The loaded copy a tile shows a part of, or all of.</summary>
+    static ImageSource CopyOf(ImageSource shown) => shown is CroppedBitmap c ? c.Source : shown;
+
     /// <summary>The controls and the tiles show the current settings and images.</summary>
     static bool InStep(MainWindow w, out string wrong)
     {
@@ -68,13 +71,14 @@ static partial class WindowTests
         Is(w.captionFontBox.Value == s.CaptionFont && w.labelFontBox.Value == s.LabelFont, "text sizes");
         Is(w.captionLinesBox.Value == s.CaptionLines, "lines of text");
         Is(w.captionsCheck.IsChecked == s.ShowCaptions && w.upscaleCheck.IsChecked == s.Upscale, "switches");
+        Is(w.rowHeightCombo.SelectedIndex == (s.FitRows ? 1 : 0) && w.cropCombo.SelectedIndex == s.CropShape, "row height and crop");
         Is(w.colLabelsCheck.IsChecked == s.ShowColLabels && w.rowLabelsCheck.IsChecked == s.ShowRowLabels, "label switches");
         Is(w.colLabelsBox.Text.Replace("\r", "") == Lines(s.ColLabels) && w.rowLabelsBox.Text.Replace("\r", "") == Lines(s.RowLabels), "labels");
         Is(MainWindow.Backgrounds[w.bgCombo.SelectedIndex].Color == s.Background && w.textColorCombo.SelectedIndex == s.TextColorMode, "colours");
         // On a screen with high scaling a tile can already show its sharp copy.
         var sharp = Get<Dictionary<int, BitmapSource>>(w, "sharp");
         Is(tiles.Count == cells.Count && thumbs.Count == cells.Count(c => !c.IsEmpty) && cells.Select((c, i) => c.IsEmpty ? tiles[i].Source == null
-            : thumbs.TryGetValue(c.Id, out var t) && tiles[i].Source == (sharp.TryGetValue(c.Id, out var b) ? b : t)).All(x => x), "tiles");
+            : thumbs.TryGetValue(c.Id, out var t) && CopyOf(tiles[i].Source) == (sharp.TryGetValue(c.Id, out var b) ? b : t)).All(x => x), "tiles");
         wrong = string.Join(", ", bad);
         return bad.Count == 0;
     }
@@ -108,6 +112,11 @@ static partial class WindowTests
         Do("a transparent background", () => w.bgCombo.SelectedIndex = 4);
         Do("the text colour", () => w.textColorCombo.SelectedIndex = 2);
         Do("enlarging", () => w.upscaleCheck.IsChecked = false);
+        Do("fitting each row", () => w.rowHeightCombo.SelectedIndex = 1);
+        Check(UndoName(w) == "row height", "a row height is one step: " + UndoName(w));
+        Do("a crop", () => w.cropCombo.SelectedIndex = 1);
+        Check(UndoName(w) == "crop to shape", "and so is a crop: " + UndoName(w));
+        Do("another crop", () => w.cropCombo.SelectedIndex = 7);
         Do("file names off", () => w.captionsCheck.IsChecked = false);
         Do("file names on", () => w.captionsCheck.IsChecked = true);
         Do("the file name size", () => w.captionFontBox.Value += 6);
@@ -454,7 +463,7 @@ static partial class WindowTests
         var s = new GridSettings();
         var kept = new Settings();
         Check(!LayoutOptions.Store(s, kept) && !kept.Has("gridColumns"), "options at their defaults are not stored");
-        s.Columns = 5; s.Background = Colors.Black; s.TextColorMode = 3; s.Upscale = false; s.ShowCaptions = false; s.CaptionLines = 4;
+        s.Columns = 5; s.Background = Colors.Black; s.TextColorMode = 3; s.Upscale = false; s.ShowCaptions = false; s.CaptionLines = 4; s.FitRows = true; s.CropShape = 2;
         s.ShowColLabels = false; s.ShowRowLabels = false; s.Padding = 77; s.CaptionFont = 55; s.LabelFont = 66;
         s.ColLabels = new List<string> { "mine" };
         Check(LayoutOptions.Store(s, kept) && !LayoutOptions.Store(s, kept), "storing says whether anything changed");
@@ -485,8 +494,11 @@ static partial class WindowTests
             return g;
         }
         foreach (var junk in new[] { "", "x", "NaN", "1,5", "--1", "blue" })
-            Check(Reads("gridColumns", junk, "gridTextLines", junk, "gridEnlarge", junk, "gridCaptions", junk, "gridTextColor", junk, "gridBackground", junk,
+            Check(Reads("gridColumns", junk, "gridTextLines", junk, "gridEnlarge", junk, "gridRowHeight", junk, "gridCrop", junk, "gridCaptions", junk, "gridTextColor", junk, "gridBackground", junk,
                 "gridPadding", junk, "gridColumnLabels", junk, "gridRowLabels", junk, "gridSizesByHand", junk).SameAs(new GridSettings()), $"'{junk}' for every option gives the defaults");
+        Check(kept.Get("gridRowHeight", "") == "fit" && kept.Get("gridCrop", "") == "4:5", "row height and crop are stored by name");
+        for (int i = 0; i < CropShapes.All.Length; i++)
+            Check(Reads("gridCrop", CropShapes.All[i].Name).CropShape == i, CropShapes.All[i].Name + " is read by its name");
         var low = Reads("gridColumns", "-4", "gridTextLines", "0", "gridSizesByHand", "1", "gridPadding", "-1", "gridCaptionSize", "0", "gridLabelSize", "junk");
         Check(low.Columns == 1 && low.CaptionLines == 1 && low.Padding == 0 && low.CaptionFont == 4 && low.LabelFont == 30, "numbers under the limit become the limit");
         var high = Reads("gridColumns", "99999999999999999999", "gridTextLines", "7", "gridSizesByHand", "1", "gridPadding", "6000", "gridCaptionSize", "9999");
