@@ -104,6 +104,10 @@ captioning runs.
 - `Page Down` / `Page Up`: next / previous image, in the order and filter the grid shows. `Right` / `Left` do the
   same when the caption box is not selected.
 - `Ctrl+Enter`: save and go to the next image. `Tab`: switch between the image and the caption box. `Esc`: close.
+- **Zoom** (since 2.10.0): the mouse wheel zooms in and out, dragging moves the image, a double-click switches between
+  the whole image and 100%. `Ctrl+0` shows the whole image, `Ctrl` with `+` or `-` zooms. The zoom stays when you go to
+  the next image. It works in **Review changes** too.
+- With a [length limit](#needs-review-caption-check) set, a line under the caption shows its estimated length.
 - Only text you type is saved, when you move on or close, the same way as in a card's caption box (undo and the
   caption check included). A caption that arrives from a run while you type does not replace your text; what
   you typed counts as your edit.
@@ -162,6 +166,9 @@ The toolbar has:
 
 </details>
 
+While captions come in, the status bar (new look: next to the title, and **Activity**) also shows the speed and the time
+left, such as "12 a minute, about 38 min left" (since 2.10.0). It appears after a few captions, and on vast.ai too.
+
 The status bar shows totals: images, captioned and missing, how many are flagged to review, and how many the grid shows when a filter or search hides some.
 
 ## Needs review (caption check)
@@ -187,6 +194,7 @@ Since 1.6.0 every caption is checked for signs that the model got it wrong. The 
 | Flagged word | *flagged word* | One of the words you list in Settings |
 | Missing word | *missing word* | Lacks one of your **Required words** (since 1.11.0) |
 | Banned word | *banned word* | Has one of your **Banned words** (since 1.11.0) |
+| Too long | *too long* | Longer than the model you train can read (since 2.10.0). Off until you set **Training for** in Settings |
 
 - **Show ▸ Needs review** lists the flagged images, plus the ones whose captioning failed.
 - Your caption prefix and suffix are left out when the check looks at how a caption starts and ends, so a
@@ -194,6 +202,10 @@ Since 1.6.0 every caption is checked for signs that the model got it wrong. The 
 - **Captions ▸ Re-caption flagged** (since 1.11.0) captions again just the marked images the grid shows (not the
   ones marked as checked). A small window picks the prompt (the current one or a saved one) and *Max new
   tokens* for that run only; your settings stay as they are. The run is one undo step.
+- **Too long** counts tokens by an estimate, usually within about 10%, so look at captions close to the limit yourself.
+  The trigger word is counted when the caption lacks it, because RulZ Trainer adds it. Some trainers can use longer
+  captions with SDXL; pick **Custom** then. A caption that is only too long is still exported, and **Re-caption
+  flagged** takes it only when you tick that box.
 - A caption that is fine after all: select it and use **Edit ▸ Mark Selected as Checked**. The mark stays away
   until the caption changes or the app closes.
 - Each check can be switched off in [Settings ▸ Caption check](Training-Captioner-Settings-Reference#caption-check-tab).
@@ -243,6 +255,10 @@ moved or changed.
    you point to it once.
 2. **All listed images** or **Only the selected images**. Images without a caption are always left out. Tick
    **Leave out flagged images** to also leave out the ones the [caption check](#needs-review-caption-check) flags.
+   **Leave the trigger word out** (since 2.10.0, off by default): RulZ Trainer puts the trigger word in front of every
+   caption itself, so a caption that already starts with "ohwx," would have it twice. Ticked, the exported copies leave
+   it out; your own captions stay as they are. It needs one trigger word for all exported images. Leave it off for
+   trainers that don't add the word.
 3. **Repeats** per folder: each source folder keeps its name in the dataset; a count above 1 exports it as
    `N_name` (for example `10_anna`). RulZ Trainer reads these names only when its **Folder repeats** setting is
    on (off by default); Kohya and OneTrainer read the same names. A subfolder set to 1 inside a repeated folder
