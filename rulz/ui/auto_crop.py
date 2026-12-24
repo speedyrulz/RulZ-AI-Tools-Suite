@@ -349,6 +349,15 @@ class AutoCropDialog(QDialog):
         self.preview.focused.connect(self._on_focus)
         return both
 
+    def _fit_note(self):
+        """Room for the whole note, which a wide font breaks into three lines: the picture would lose it otherwise."""
+        self.note.setMinimumHeight(max(2 * self.note.fontMetrics().lineSpacing(),
+                                       self.note.heightForWidth(self.note.width())))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_note()
+
     # ---- settings panel --------------------------------------------------------
     def _build_settings(self) -> QWidget:
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.NoFrame)
@@ -674,6 +683,7 @@ class AutoCropDialog(QDialog):
             else:
                 text = "Drag the box or its edges. Drag outside it to draw a new one."
         self.note.setText(text)
+        self._fit_note()
         if self.note.property("warn") != warn:
             self.note.setProperty("warn", warn)
             self.note.style().unpolish(self.note)
