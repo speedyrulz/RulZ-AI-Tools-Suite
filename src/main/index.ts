@@ -23,6 +23,7 @@ import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import { earlyCloseText } from '@shared/running'
 import type { ClosedEarly, Settings, ThemeName } from '@shared/types'
+import type { ReopenOutcome } from '@shared/updateReopen'
 import { AppManager, FIRST_LOOK_MS } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
@@ -210,6 +211,8 @@ async function main(): Promise<void> {
   let workflows: Workflows | null = null
   /** Tells of an app that closed right after starting; set once the notifications and the window are set up. */
   let tellClosedEarly: ((appId: string, info: ClosedEarly) => void) | null = null
+  /** Tells how an update that opens its app again ended; set at the same place. */
+  let tellReopened: ((outcome: ReopenOutcome) => void) | null = null
   const apps = new AppManager({
     store,
     usage,
@@ -231,7 +234,11 @@ async function main(): Promise<void> {
     onClosedEarly: (id, info, background) => {
       if (!background) tellClosedEarly?.(id, info)
     },
-    emitSpace: (warnings) => broadcast('apps:spaceWarning', warnings)
+    emitSpace: (warnings) => broadcast('apps:spaceWarning', warnings),
+    emitReopened: (outcome) => {
+      broadcast('apps:reopened', outcome)
+      tellReopened?.(outcome)
+    }
   })
   // Quick (cached answers and the bundled files); the registry search for outside installs runs once the window is up.
   await apps.init()
@@ -590,6 +597,13 @@ async function main(): Promise<void> {
     )
   }
 
+  // The window always gets it as a toast; a Windows notification says it when the window can't be seen.
+  tellReopened = (outcome) => {
+    if (sysMode === 'off' || (mainVisible() && !cover.get())) return
+    const name = findApp(outcome.appId)?.name ?? outcome.appId
+    showNotification(`Update of ${name}`, outcome.text, () => requests.showApp(outcome.appId))
+  }
+
   // ---- IPC ----
   handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
   handle('settings:get', () => store.getSettings())
@@ -707,6 +721,9 @@ async function main(): Promise<void> {
   handle('apps:install', (id, opts) => apps.install(id, opts))
   handle('apps:space', (items) => apps.space(items))
   handle('apps:update', (id) => apps.update(id))
+  handle('apps:reopenInfo', (id) => apps.reopenInfo(id))
+  handle('apps:updateReopen', (id, confirmId, saved) => apps.updateReopen(id, typeof confirmId === 'string' ? confirmId : null, saved === true))
+  handle('apps:reopenMissed', () => apps.missedReopens())
   handle('apps:repair', (id) => apps.repair(id))
   handle('apps:versions', (id) => apps.versions(id))
   handle('apps:installVersion', (id, tag) => apps.installVersion(id, tag))
@@ -935,7 +952,7 @@ async function main(): Promise<void> {
     const options: Electron.MessageBoxSyncOptions = {
       type: 'warning',
       title: 'RulZ AI Tools Suite',
-      ...quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying),
+      ...quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying, decision === 'ask' ? apps.closedJobNames() : []),
       defaultId: 0,
       cancelId: 0,
       noLink: true

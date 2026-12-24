@@ -5,6 +5,7 @@ import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } f
 import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
 import type { BackupAnswer, PreviewAnswer, RestoreChoice, RestorePreview, RestoreResult, UndoResult, UndoView } from './settingsBackup'
 import type { SpaceWarning } from './space'
+import type { ReopenInfo, ReopenOutcome } from './updateReopen'
 import type {
   AppView,
   InstallOptions,
@@ -119,6 +120,12 @@ export interface IpcInvoke {
   'apps:defaultDir': (appId: string) => string
   'apps:install': (appId: string, opts: InstallOptions) => void
   'apps:update': (appId: string) => void
+  /** What "Update it and open it again?" needs: the question with its id, or why it can't be done. Looks at the PC (a few seconds); closes nothing. */
+  'apps:reopenInfo': (appId: string) => ReopenInfo
+  /** Closes the running app, updates it and starts it again, as one job, on the question `confirmId`. `saved`: the tick was set. */
+  'apps:updateReopen': (appId: string, confirmId: string, saved: boolean) => void
+  /** The launcher ended last time while an app was closed for its update: told once. */
+  'apps:reopenMissed': () => ReopenOutcome[]
   /** Drives short of space: with `dir` for an install into that folder, without for an update. Never throws. */
   'apps:space': (items: { appId: string; dir?: string }[]) => SpaceWarning[]
   'apps:repair': (appId: string) => void
@@ -241,6 +248,8 @@ export interface IpcEvents {
   'self:progress': number
   'apps:changed': AppView[]
   'job:update': JobState
+  /** How an update that opens the app again ended: its one message, sent after the job. */
+  'apps:reopened': ReopenOutcome
   /** A drive is short of space for an update that has just started. */
   'apps:spaceWarning': SpaceWarning[]
   /** Lines in order, sent in batches. */

@@ -75,6 +75,8 @@ Update one app or all of them, read what changed first, or go back to an older r
   yours. Settings saved by a newer version may not load in an older one.
 - **Hold:** installing any release but the newest holds the app, and **Hold at this version** holds the one you have. A
   held app is left out of the Updates chip, the tray count and Update all until you press **Release hold**.
+- **An app that is open:** **Update** offers to close it, update it and open it again. It is only asked to close, and is
+  left alone while a job runs in it. For an app with its own window you tick **I saved my work** first.
 - **Free space:** a message says when a drive may be too full for an update. The update goes on all the same.
 - Apps installed from source can go back to a release that has a source tag (`<app>-src-v<version>`).
 

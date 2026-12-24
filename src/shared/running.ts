@@ -528,6 +528,8 @@ export interface ConfirmRecord {
   port: number | null
   /** Window apps: a clean close was tried under this record, so a Force stop may follow. */
   closeTried: boolean
+  /** The question was "Update it and open it again?": only such a one is good for that job (see AppManager.updateReopen). */
+  reopen?: boolean
 }
 
 export type ConfirmCheck = 'ok' | 'none' | 'old' | 'changed' | 'force-first'

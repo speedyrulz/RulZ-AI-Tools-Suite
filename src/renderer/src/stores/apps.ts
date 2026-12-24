@@ -4,6 +4,7 @@ import type { HomeFilter } from '@shared/arrange'
 import { appendLogLines } from '@shared/log'
 import { refFor } from '@shared/requirements'
 import type { SpaceWarning } from '@shared/space'
+import type { ReopenOutcome } from '@shared/updateReopen'
 import { updatable as updatableView } from '@shared/versions'
 import type { AppView, JobState, SelfUpdate, RequirementRef, RequirementStatus, Settings, ThemeName } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -87,6 +88,7 @@ export const useApps = create<AppsState>((set, get) => ({
     initialized = true
     on('apps:changed', (apps) => set({ apps }))
     on('apps:spaceWarning', warnSpace)
+    on('apps:reopened', tellReopened)
     // A batch of lines (pip can print hundreds a second) is one store update.
     on('job:log', (lines) => set((s) => ({ logs: appendLogLines(s.logs, lines, LOG_LIMIT, LOG_SLACK) })))
     on('job:update', (job) => {
@@ -94,7 +96,8 @@ export const useApps = create<AppsState>((set, get) => ({
       // A new job starts with a fresh log.
       if (!isActive(prev) && isActive(job)) set((s) => ({ logs: { ...s.logs, [job.appId]: [] } }))
       set((s) => ({ jobs: { ...s.jobs, [job.appId]: job } }))
-      if (isActive(prev) || !prev) notify(job, get().apps.find((a) => a.app.id === job.appId)?.app.name ?? job.appId)
+      // An update that opens the app again says how it ended in one message of its own ('apps:reopened').
+      if (!job.reopen && (isActive(prev) || !prev)) notify(job, get().apps.find((a) => a.app.id === job.appId)?.app.name ?? job.appId)
       // Something has to be installed by hand: walk them through it.
       if (job.phase === 'error' && job.missing?.length) {
         set({ guide: refFor(get().apps.find((a) => a.app.id === job.appId)?.app.requirements, job.missing[0]) })
@@ -117,6 +120,10 @@ export const useApps = create<AppsState>((set, get) => ({
       })
     }
     void get().checkRequirements()
+    // The launcher ended last time while an app was closed for its update.
+    void invoke('apps:reopenMissed')
+      .then((outcomes) => outcomes.forEach(tellReopened))
+      .catch(() => undefined)
   },
 
   refresh: async () => {
@@ -255,6 +262,12 @@ function waitForJob(id: string): Promise<JobState['phase']> {
     let unsubscribe: (() => void) | undefined
     if (!check(useApps.getState())) unsubscribe = useApps.subscribe(check)
   })
+}
+
+/** A warning stays until it is dismissed: it may say that an app was closed and does not run. */
+function tellReopened(o: ReopenOutcome): void {
+  if (o.level === 'warning') toast.warning(o.text, { duration: Infinity, closeButton: true })
+  else toast[o.level](o.text)
 }
 
 function notify(job: JobState, name: string): void {
