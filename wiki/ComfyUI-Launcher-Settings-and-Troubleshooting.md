@@ -3,7 +3,9 @@
 ## Preferences
 
 - **Theme:** Dark or Light. The button at the bottom left and Ctrl+Shift+L switch it too.
-- **Pause between simultaneous starts**, **Wait for a clean stop** and **Log lines kept per instance**.
+- **Pause between simultaneous starts:** 3 s by default.
+- **Wait for a clean stop:** how long a server gets after Ctrl+C before it is forced; 10 s by default.
+- **Log lines kept per instance:** 5000 by default (200 to 200000).
 - **Closing the window keeps the launcher in the tray:** the close button hides the window, and **Exit** in the tray
   menu quits. While the window is in the tray, the GPU readings pause and ports are checked less often; both pick up
   again when you open the window.
@@ -12,7 +14,7 @@
   was rendering but has not answered for 2 hours no longer counts.
 - **Notifications:** when a server is ready, crashes or is restarted (on by default), stops, or when WSL RAM runs low.
   The crash setting also covers "is not answering" and "is not running any more" (a server that keeps running); the
-  stopped setting also covers the warning a minute before an idle stop. They need a notification area.
+  stopped setting also covers the warning before an idle stop. They need a notification area.
 - **Notify when a queue has finished** and **Notify when a job fails** (both on by default): "Queue finished: 6 jobs,
   1 failed, 2 h 10 min" when a queue is empty for at least 15 seconds, and a message with the node and the reason when
   a job fails (at most one a minute for each server). A queue under a minute gives no message unless a job failed.
@@ -22,11 +24,14 @@
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
   start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
 - **Start the launcher when I sign in to Windows** and **Then start the checked configurations**: a shortcut
-  in your Startup folder (one per config file) that opens the launcher in the tray; with the second box, it
-  waits for WSL (up to 2 minutes, only when a ticked configuration runs in WSL) and starts the ticked configurations. One that would have needed a
-  question (low WSL RAM, two servers on one GPU, a port in use), or whose drive is not mounted, is not started; a
-  tray message and its log say why. A missing folder or little free disk space is only written in its log.
-- **Control service:** an HTTP service on 127.0.0.1 for scripts, off by default, with its port and token; see
+  in your Startup folder (one per config file) that opens the launcher in the tray; with the second box, it also starts
+  the ticked configurations.
+  - It waits for WSL first (up to 2 minutes), only when a ticked configuration runs in WSL. If WSL does not answer, the
+    WSL configurations are not started; Windows ones still are.
+  - One that would have needed a question (low RAM, two servers on one GPU, a port in use), or whose drive is not
+    mounted, is not started; a tray message and its log say why. A missing folder or little free disk space is only
+    written in its log.
+- **Control service:** an HTTP service on 127.0.0.1 for scripts, off by default, with its port (8799) and token; see
   [Remote control](ComfyUI-Launcher-Remote-Control).
 - **Log files:** start a new file after a size (20 MB) and keep the last files of each configuration (10).
 
@@ -61,7 +66,7 @@ Alerts are sent only while the launcher runs, and one from just before you close
 
 | Path | Content |
 | --- | --- |
-| `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences. A damaged file is kept as `config.unreadable-<number>.json` |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.startreports.json` | The custom node names of each configuration's last start, for "new since the last start" |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened |
@@ -74,13 +79,15 @@ Alerts are sent only while the launcher runs, and one from just before you close
 
 ## Good to know
 
-- **Exiting the launcher stops the servers it started**, except those with **Keep running when the launcher closes**
-  ticked. It asks first while something runs: **Stop all and exit**,
-  **Keep running in the tray** (when Windows offers a system tray) or Cancel. If the launcher crashes or is ended from Task Manager, Windows ends the
-  servers with it, again except those that keep running: the next launcher finds them again. See
-  [Servers that keep running](ComfyUI-Launcher-Keep-Running) (ComfyUI in WSL only). When you sign out of Windows or
-  shut down, the launcher saves its configuration, sends Ctrl+C to all of them (a forced stop after a few
-  seconds) and closes without asking.
+- **Exiting the launcher stops the servers it started,** except the ones that
+  [keep running](ComfyUI-Launcher-Keep-Running). It asks first while something runs:
+  - **Stop all and exit**
+  - **Exit** (only when a server keeps running): leaves that one on
+  - **Keep running in the tray** (when Windows offers a system tray)
+  - **Cancel**
+- If the launcher crashes or is ended from Task Manager, its other servers end with it.
+- When you sign out of Windows or shut down, the launcher saves its configuration, sends Ctrl+C to all its servers (a
+  forced stop after a few seconds) and closes without asking.
 - **Stop** sends Ctrl+C to ComfyUI. After the waiting time from **Preferences** it sends a stronger stop, and the button
   reads **Force stop** while it waits.
 - **Stop**, **Restart** and **Stop all** ask first when a server is rendering or has jobs waiting. **When the queue is
@@ -129,7 +136,8 @@ Alerts are sent only while the launcher runs, and one from just before you close
 | --- | --- |
 | The normal page opens instead of RulZFlow | Read the status bar. "Not installed" means the extension is missing or ComfyUI was not restarted after installing it; "missing page files" means the extension's built page is not there. |
 | RulZFlow opens but the page does not load | The server did not answer within 3 seconds. Check the **Log** tab, then use **Open in browser** again. |
-| No GPUs are listed | Install the NVIDIA driver on Windows, so that `nvidia-smi` works. |
+| The log says ComfyUI does not know an option | It may have been removed by an update. Untick it under **ComfyUI options** (or remove it from **Extra arguments**) and start again. The launcher reads the option list again by itself, and does not crash-restart this failure. |
+| No GPUs are listed | Install the NVIDIA driver on Windows, so that `nvidia-smi` works. If they were listed before, `nvidia-smi` has stopped answering: the driver may have crashed. |
 | **Cannot start**: "Drive F: is not mounted in WSL" | Connect the drive. Then run `wsl --shutdown` in Windows (it stops everything in WSL) and start again. For a USB or network drive, run `sudo mkdir -p /mnt/f && sudo mount -t drvfs F: /mnt/f` in WSL. A configuration that mounts the drive in its bash commands only gets a warning; the launcher cannot see a mount inside a script file, so write the mount command itself there. |
 | **Cannot start**: "Drive F: does not exist" | A Windows configuration uses a folder on a drive that is not there. Connect it, or change the folder. |
 | "The ... folder ... does not exist" or "is not a folder" | Check the path in the message and your folder options for a typing mistake, or make the folder. The server can still be started. |
@@ -139,12 +147,14 @@ Alerts are sent only while the launcher runs, and one from just before you close
 | There is no **Start-up report** button | ComfyUI printed no table of custom nodes (they are switched off, or there are none), the server has not reached that point yet, or it kept running while the launcher was closed. |
 | **Open folder** says the folder does not exist | It is not created for you. ComfyUI makes the output folder when it saves its first file. Check the path in the message and your folder options. |
 | A server fails at start | The **Log** tab has ComfyUI's own message. Check the folder and the Python path. |
-| The log says ComfyUI does not know an option | It may have been removed by an update. Untick it under **ComfyUI options** (or remove it from **Extra arguments**) and start again. The launcher reads the option list again by itself, and does not crash-restart this failure. |
 | A Windows configuration says Python was not found | Look at the **Found:** line under **Python**. With the field empty, the launcher looks for `venv\Scripts\python.exe` and `.venv\Scripts\python.exe` in the ComfyUI folder, then `..\python_embeded\python.exe`. Check that **ComfyUI folder** is the one that holds `main.py` (for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`), or type the path of the Python. |
 | **Stop** does not end a Windows server | The launcher sends Ctrl+C, and after the waiting time in **Preferences** it ends the server and every process it started. If it still shows as running, press **Force stop**, or end the Python process in Task Manager. |
 | **Cannot start** says a port is already in use | A program that was not started from this launcher, probably another ComfyUI, holds the port. Stop that one, or pick another port. |
 | **Start anyway?** lists warnings | Read them. They are things the launcher can start with but you may not want, such as two servers on one GPU. |
-| The config file could not be read | The launcher tries to keep the damaged file next to the new one, named `config.unreadable-<number>.json` (the message says whether it could), and starts with a fresh configuration. If it could not keep the file, nothing is saved over it: changes are not saved until the file can be set aside (for example once another program lets go of it). |
+| "The config file could not be read. It was left as it is" | Another program holds the file, or its drive is not there. Your configurations are safe but not shown, and nothing is saved over the file. Close the launcher and start it again. |
+| "The config file could not be read. It was kept as ..." | The file is damaged. The launcher keeps it as `config.unreadable-<number>.json` next to the new one and starts with a fresh configuration. If it cannot keep the file, changes are not saved until it can. |
+| "A config file that was not there when the launcher started is there now" | The drive or folder of the config file came back late. Close the launcher and start it again to use that file. |
+| "The launcher could not be loaded" (from source) | PySide6 is missing in the Python that started it. Run the command the box shows. |
 | A server shows **Not responding** | Check its **Log** tab. A large model load can take a while; if it stays like that, **Stop** it. |
 | A server does not stop although its queue is done | The queue must be empty for at least 15 seconds, and every new job or missed answer starts that again. While the window is in the tray the launcher looks every 15 seconds, so it takes a little longer. To stop it now, press **Stop**. |
 | **Now, and queue the jobs again** is greyed out | The box says why: no job is waiting, none of them can be saved, the server does not answer now, or too many saved jobs are left from earlier restarts. |
@@ -152,7 +162,7 @@ Alerts are sent only while the launcher runs, and one from just before you close
 | A few outputs are missing after a restart with the queue | The new server refused them, for example because a model or node is gone. The message after queueing says so. Fix it and queue that workflow again from the browser. |
 | There is no **Queue finished** message | The queue ran for less than a minute without a failed job, its only job failed and that message was already shown, every job was cancelled, or the server ended first. Jobs that had finished before the launcher first looked are not counted. |
 | The PC still goes to sleep during a render | Check **Keep the PC awake while a queue is running** in **Preferences**. It does not stop you, a closed laptop lid or a low battery from putting the PC to sleep. |
-| Nothing started at sign-in | Read the tray message and the configuration's **Log** tab. "WSL did not answer" means a distro did not answer within 2 minutes; otherwise the log says which check refused it. |
+| Nothing started at sign-in | Read the tray message and the configuration's **Log** tab. "WSL did not answer" means a distro did not answer within 2 minutes (only the WSL configurations are then left out); otherwise the log says which check refused it. |
 | `rcl` exits with 5 | The launcher could not be reached, is closing, or has a question open in its window. Answer it, or check that `rcl.exe` is from the same version. |
 | A server that should keep running shows as gone | Its log and a tray message say "was not running any more when the launcher started". It ended while the launcher was closed (a crash, `wsl --shutdown`, a restart of Windows, or WSL stopping a distro nobody else used). Its own log is `comfyui.log` (and `comfyui.log.1`) in its folder under `~/.cache/rulz-comfy-launcher/` inside WSL. |
 | "(configuration deleted)" in the status | A server that keeps running belongs to a configuration that is no longer in the list. **Stop all** stops it, as does `rcl --stop` with its name or id. |

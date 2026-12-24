@@ -12,7 +12,7 @@ export interface PdfHandlerDeps {
   caller: () => string
 }
 
-/** The caller of this computer's own window (a phone connection has its own id). Only the window attaches pictures. */
+/** The caller of this computer's own window (a phone connection has its own id). Its unsent files stay when the project closes; a phone's go. */
 const WINDOW = 'window'
 
 const text = (v: unknown, what: string, max: number): string => {

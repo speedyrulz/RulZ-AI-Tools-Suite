@@ -113,7 +113,9 @@ def test_the_folders_comfyui_will_use(catalog):
     profile.extra_args = "--base-directory /data --output-directory=/mnt/g/out"
     targets = {t.kind: t for t in request_for(profile, catalog).targets}
     assert targets["base"].path == "/data" and targets["temp"].path == "/mnt/f/t/temp"
-    assert targets["input"].path == "./~/in" and not targets["input"].is_created   # a folder called "~"
+    assert targets["input"].path == "~/in" and not targets["input"].is_created   # in the home folder
+    joined = cpu("B", 8189, comfy_dir="~/ComfyUI", extra_args="--input-directory=~/in")   # a folder called "~"
+    assert {t.kind: t for t in request_for(joined, catalog).targets}["input"].path == "./~/in"
     assert targets["output"].path == "/mnt/g/out" and targets["custom_nodes"].path == "/data/custom_nodes"
     assert targets["user"].is_created
     profile.extra_args += " --user-directory /home/u/mine"      # ComfyUI does not start when it is missing

@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { GridResultCard } from '../components/grid/ResultCards'
 import { MergeCard, PromptsCard, SecondSettingCard, TemplateCard, ValuesCard } from '../components/grid/SetupCards'
+import { TestSetBar } from '../components/grid/TestSetBar'
 import { TwoGpuCard, TwoGpuStatus } from '../components/grid/TwoGpuCard'
 import { AddToQueueButton } from '../components/queue/AddToQueueButton'
 import { Button, Dialog, PageTitle, Tooltip } from '../components/ui'
@@ -66,6 +67,7 @@ export function SweepPage() {
         Renders the merge from the Merge page at several values of one setting, or of two settings (one across, one down), for up to four prompts or four seeds, so you can compare them side by
         side, or renders one workflow with several model files (a model and its quantized copies). Nothing is saved as a model. Finished sweeps open in Results and are listed in History.
       </PageTitle>
+      <TestSetBar />
       <TemplateCard />
       <MergeCard />
       <ValuesCard />
