@@ -718,6 +718,18 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     `cloud_limit`.
 
   </details>
+- **Model rules** (0.100.0) — send names other programs ask for to a local model you choose, for example `claude-haiku*` to
+  a small one. Set them on the Developer page.
+
+  <details><summary>Order and limits</summary>
+
+  - A rule can load its model with the Coding or Reverse engineering load settings, or answer **Only if already loaded**.
+  - A model's exact name always wins, rules are tried from top to bottom, and no rule can reach OpenRouter or a rental.
+  - A skipped rule (its model is not loaded or is gone) leaves the name to the usual matching, which can pick a model
+    loaded on a rental; send `X-RulZ-Rental: deny` to prevent that.
+  - A load a rule asks for never unloads a model that is in use or reserved; the request gets 503 instead.
+
+  </details>
 - **A model that won't fit** (0.64.0) — a request for a model that only fits after unloading idle models gets **409** with
   error code `model_wont_fit`, naming those models. This includes a model on automatic GPU layers that used to load
   partly on the CPU.

@@ -35,7 +35,7 @@ Some settings live on the page they belong to rather than here.
 <summary>Settings on other pages</summary>
 
 - **MCP Tools page** — tool use on or off, tool approval, tool loading mode and budget, shortening old tool results. See [MCP Tools](LLM-Suite-MCP-Tools).
-- **Developer page** — starting the server with the app, port, who can reach it, API key, CORS, loading models on request, idle unload, **Let the API server unload idle models to make room**, **Leave room for the answer**, **Answer any model name** and the default model. See [Local API Server](LLM-Suite-Local-API-Server).
+- **Developer page** — starting the server with the app, port, who can reach it, API key, CORS, loading models on request, idle unload, **Let the API server unload idle models to make room**, **Leave room for the answer**, **Answer any model name**, the default model and the [model rules](LLM-Suite-Local-API-Server#model-rules) (0.100.0+). See [Local API Server](LLM-Suite-Local-API-Server).
 - **Reverse Engineering page** — the model and kit folder for RE sessions, recording, whether static-analysis tools run without asking, tool rounds, the tool budget and skills. See [Reverse Engineering](LLM-Suite-Reverse-Engineering#options).
 - **vast.ai page** — the vast.ai key, the Hugging Face token, the llama.cpp build for instances, and the auto-stop limits. See [vast.ai](LLM-Suite-vast-ai).
 - **OpenRouter page** — the OpenRouter key, the daily limit, the privacy switch and the models with their limits. See [OpenRouter](LLM-Suite-OpenRouter).
