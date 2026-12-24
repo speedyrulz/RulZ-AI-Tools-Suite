@@ -34,6 +34,10 @@ and pairing code) is kept in the app's private storage and left out of Android b
 
 **Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
 choose a path or type an action, and use the map to return to earlier passages. Export shares the current path through Android's share sheet.
+Since 0.24.0 an adventure opens at the start of its latest passage, each passage shows what it changed ("+ lantern",
+"Health 10 → 8"), and the map shows a preview of every passage, **You are here** and **The end**. Tap the speaker on a
+passage to hear it, or turn on **Read new passages aloud** in the adventure's Settings: only passages you start on this
+phone are read, once, without the choices.
 
 - **Projects**: the projects in the computer's Writing folder; open one or start a new one.
 - **Offline** (0.19.0): the phone keeps a copy of the projects you open, so you can read and write with the computer
@@ -53,8 +57,12 @@ choose a path or type an action, and use the map to return to earlier passages. 
 - **Focus mode** (0.16.0): the button at the top of the Write page hides the bars while you write; the small button in
   the corner, or Android's back button, brings them back.
 - **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the
-  phone's own voice. The bar above the buttons has the speed and **Stop**; reading stops when you leave the scene or
-  the app. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
+  phone's own voice. The bar at the bottom has pause, a paragraph back or on, the speed and **Stop**. Since
+  0.24.0 it stays while you use the other pages of the project, and the screen stays on while it reads. Leaving the app, locking the phone or a
+  call pauses it; it never starts again by itself. Other music pauses while it reads. Opening another scene stops the
+  reading of a scene. **Listen** on a chapter in **Chapters and scenes** (0.24.0) reads its scenes in order, each with
+  its title, also offline; scenes whose text can't be read are skipped and named.
+  The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
 - **Story bible while writing** (0.21.0): the bookmark button beside the scene title lists who and what is in the scene,
   with each entry's text and the facts true at that point. Find any other entry by name. It only reads, and it works
   without the computer too.
@@ -100,6 +108,15 @@ choose a path or type an action, and use the map to return to earlier passages. 
   alternatives and what each changes; **Accept** puts it in the scene and saves it, **Reject** forgets it. If you
   changed the scene after starting, Accept says "The text changed since this was written." instead of overwriting.
   Results are kept on the computer until you accept or reject them, so they are there again after the phone slept.
+  - **Keep only the good parts** (0.22.0): tick the paragraphs or changes you want, or **Edit** the new text first, then
+    accept it as one Undo step. What you typed is kept on the phone until you accept or reject the result; if the
+    computer forgets the result first (LLM Suite was restarted), it stays under **Your kept text** in the Writing sheet.
+    A rewrite that changes every sentence can't be split: edit it, or take it whole.
+  - **Stop** keeps the alternatives that were already written (0.22.0).
+  - **Retry** (0.22.0) runs a finished, stopped or failed job again with a changed note. The old result stays until you
+    accept or reject it. If the scene changed since, you choose the passage again. Summaries take no note.
+  - **Saved instructions** (0.22.0): keep notes you use often, one list for all projects on this phone; a tap adds one to
+    your note and never replaces what you typed.
 - **Summaries and outline proposals**: summarize a scene or chapter, plan chapters, plan the scenes of a chapter;
   accept them into the outline. Names the AI used that aren't in the story bible are listed.
 - **Bible**: entries by kind; open one to edit its file (the front matter is part of the text and is saved as it is),
