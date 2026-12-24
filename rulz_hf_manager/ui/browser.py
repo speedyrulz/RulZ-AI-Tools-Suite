@@ -25,12 +25,12 @@ from .. import alerts, config, hub, safetensors_info, search, space, transfers, 
 from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path
 from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields,
-                     confirm, delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error,
-                     notify_ok, prompt, public_warning, refresh_repo, repo_privacy, run_job, shows_repo, start_early,
-                     warning_row)
+                     confirm, delete_when_hidden, discard_dialog, esc_was_used, fmt_ago, fmt_date, frame, name_error,
+                     notify_error, notify_ok, prompt, public_warning, refresh_repo, repo_privacy, run_job, shows_repo,
+                     start_early, warning_row)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
-from .search_view import SearchView, amount, count_box, is_count
+from .search_view import SearchView, amount, content, count_box, is_count
 from .tensors import show_tensors
 from .vast_page import add_to_basket, send_dialog
 
@@ -745,8 +745,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             delete_btn.set_enabled(n > 0)
             what = f' {amount([r["size"] for r in ticked_rows()])}' if n else ''
             dl_btn.set_text(f'Download{what}')
-            delete_btn.set_text(f'Delete{what}')
-            vast_btn.set_text(f'Send{what} to vast.ai' if n else 'To vast.ai')
+            # The size only once: with three of them the new look's toolbar breaks into two rows, and the table jumps.
+            delete_btn.set_text(f'Delete {n:,}' if n else 'Delete')
+            vast_btn.set_text(f'Send {n:,} to vast.ai' if n else 'To vast.ai')
             if sel_count is not None:
                 sel_group.set_visibility(n > 0)
                 sel_count.set_text('')
@@ -822,6 +823,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         except Exception as e:  # noqa: BLE001
             if state['listing'] != ticket:
                 return
+            if state.pop('keep_ticks', False) and state.get('entries_folder') == folder:
+                table.set_loading(False)  # nobody asked for this look: the list stays as it is
+                notify_error(e, prefix='Could not update the list: ')
+                return
             entries = []
             missing = isinstance(e, (hub.hf_errors.EntryNotFoundError, hub.hf_errors.RemoteEntryNotFoundError))
             if not (missing and folder in state['virtual']):
@@ -852,6 +857,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         for e in entries:  # dates already fetched for this folder stay while a refresh fetches them again
             if e.modified is None and e.path in known:
                 e.modified = known[e.path]
+        before = state['entries'] if state.pop('keep_ticks', False) else {}
         state['entries'], state['entries_folder'] = {e.path: e for e in entries}, folder
         rows = [many[e.path] for e in entries] if many is not None else [to_row(e) for e in entries]
         for v in sorted(state['virtual']):
@@ -862,7 +868,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     rows.append(to_row(ve, virtual=True))
         rows.sort(key=lambda r: (not r['is_dir'], r['name'].lower()))
         show_date_columns(rows)
-        table.update_rows(rows)
+        kept = {p for r in table.selected if (p := r['path']) in before and p in state['entries']
+                and content(before[p]) == content(state['entries'][p])}
+        table.update_rows(rows)  # (clears the ticks)
+        table.selected[:] = [r for r in rows if r['path'] in kept]
         table.update()
         virtual_note.set_visibility(folder in state['virtual'] and not entries)
         update_buttons()
@@ -941,6 +950,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
     async def navigate(folder: str) -> None:
         results.leave()
+        state['keep_ticks'] = False
         state['folder'] = folder.strip('/')
         table.selected.clear()
         filter_box.value = ''
@@ -961,6 +971,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 if panels.value == 'history':
                     ui.timer(0.05, show_history, once=True)
 
+    def after_other_change(job: Job | None = None) -> None:
+        """After a change that is no success of this tab: ticks stay, on files that are still the same."""
+        state['keep_ticks'] = True
+        after_change(job)
+
     def forget_new_marks(paths: list[str]) -> None:
         """These folders are gone from their place: a "new" mark on them or inside them is over."""
         state['virtual'] = {v for v in state['virtual']
@@ -968,7 +983,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
     results = SearchView(fs, state, table, filter_box, search_banner, to_row=to_row, dates=show_date_columns,
                          hidden=lambda: settings.show_hidden, changed=update_buttons, open_folder=navigate,
-                         on_top=lambda: panels.value == 'files')
+                         on_top=lambda: panels.value == 'files' and not esc_was_used(page_client))
 
     once = OnceGuard()  # a double click must open one preview / start one download
     page_client = ui.context.client  # for what runs on after the button's own dialog is gone
@@ -1821,7 +1836,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         run_job(f'Delete {len(entries)} item(s) from {repo_id}', delete_found if found else
                 lambda job: fs.delete(entries, message, create_pr), icon='delete',
                 success=(lambda job: job.result) if found else 'Deleted', after=deleted,
-                after_failed=after_change, changes=(kind, repo_id))  # (a bucket's files go in several requests)
+                after_failed=after_other_change, changes=(kind, repo_id))  # (a bucket's files go in several requests)
 
     async def delete_selected() -> None:
         await delete_entries(selected_entries())
@@ -2048,7 +2063,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         for release in list(open_previews):
             release()
     ui.context.client.on_delete(tab_closed)
-    shows_repo(kind, repo_id, after_change)
+    shows_repo(kind, repo_id, after_other_change)
 
     # ======================================================================== initial load
     render_crumbs()

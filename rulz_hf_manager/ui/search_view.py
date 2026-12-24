@@ -49,6 +49,11 @@ def amount(sizes: list[int | None]) -> str:
     return f'{len(sizes):,} ({hub.human_size(sum(s or 0 for s in sizes))})'
 
 
+def content(e: hub.Entry) -> tuple:
+    """Equal for a file that was not changed."""
+    return e.size, e.xet_hash, e.sha256, e.blob_id
+
+
 def describe(found: Search, place: str) -> tuple[str, list[str]]:
     """What the banner says of an ended search: a title, and everything that is missing from the list."""
     shown, what = len(found.found), f'"{found.query}" in {place}'
@@ -69,7 +74,10 @@ def describe(found: Search, place: str) -> tuple[str, list[str]]:
                      f'{hub.friendly_error(found.error)}')
     if found.matched > shown:
         notes.append(f'The other {found.matched - shown:,} are not in the list, and nothing you do here touches them.')
-    if found.outdated:
+    if found.unchecked:
+        notes.append('Files were changed since this search, and the list could not be updated: some of these files may '
+                     'have changed or be gone, and new ones are missing.')
+    elif found.outdated:
         notes.append('Files were changed since this search. New ones are not in the list.')
     if found.hidden:
         notes.append(f'{found.hidden:,} match(es) in hidden files are left out (see Settings).')
@@ -178,7 +186,7 @@ class SearchView:
         if ticket != self._ticket or self.table.is_deleted:
             return False
         table, state = self.table, self.state
-        before = {e.path: self._content(e) for e in self.found.found} if keep and self.found else {}
+        before = {e.path: content(e) for e in self.found.found} if keep and self.found else {}
         if not keep and (dropped := len(table.selected)):  # Enter comes easily, as if it belonged to the filter
             ui.notify(f'These are new results: your {dropped:,} tick(s) were dropped', type='info')
         self.found, self.running, self._again, self._shown_at = new, None, None, changes
@@ -193,17 +201,13 @@ class SearchView:
         self.dates(rows)
         replace_rows(table, rows, keep_selection=keep)
         # A tick was given to the file as it was then.
-        table.selected = [r for r in table.selected if before.get(r['path']) == self._content(new.found[r['n']])]
+        table.selected = [r for r in table.selected if before.get(r['path']) == content(new.found[r['n']])]
         table._handle_filter_change(self.box.value or '')  # the numbers mean other rows now
         if not keep:
             table.pagination = {**table.pagination, 'page': 1}
         table.update()
         self._draw()
         return True
-
-    @staticmethod
-    def _content(e: hub.Entry) -> tuple:
-        return e.size, e.xet_hash, e.sha256, e.blob_id
 
     def stop(self) -> None:
         if self.running:
@@ -257,6 +261,8 @@ class SearchView:
             with self.table:  # not in the slot of the banner's own button: ``leave`` deletes it
                 await self.open_folder(self.state['folder'])  # (which calls leave)
         elif self.running:
+            if (self.box.value or '').split() == self.running.query.split():
+                self.box.value = ''  # it was the query: as a filter it would hide the folder's own rows
             self.leave()
 
     # ---------------------------------------------------------------- the repo changed
@@ -277,15 +283,20 @@ class SearchView:
             await self.after_change()
         return True
 
+    def _show_behind(self) -> None:
+        """The loading bar, during the wait for a look too: files that are gone are still in the list."""
+        if self._behind and not self.running and not self.table.is_deleted:
+            self.table.set_loading(True)
+
     async def after_change(self) -> None:
         """Bring the results on the screen up to date, once for all changes that come while one look waits or runs. A
         search of a huge repo is not run again: only the files in the list are looked at."""
+        self._show_behind()
         if self._due:
             return
         self._due = True
         async with self._one:
-            if self._behind and not self.running and not self.table.is_deleted:
-                self.table.set_loading(True)  # during the wait too: files that are gone are still in the list
+            self._show_behind()  # (the look before this one took it away)
             await asyncio.sleep(max(0.0, self._rest_until - time.monotonic()))
             self._due = False
             old, ticket, start, changes = self.found, self._ticket, time.monotonic(), self._changes
@@ -304,7 +315,7 @@ class SearchView:
             if new:
                 await self._show(new, True, changes)
             else:
-                old.outdated = True
+                old.outdated = old.unchecked = True
                 self.table.set_loading(False)
                 self._draw()
 

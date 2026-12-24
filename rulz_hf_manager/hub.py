@@ -2405,7 +2405,8 @@ class BucketFS(RemoteFS):
         plan = self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude,
                                     plan=plan_file, quiet=True)
         if direction == 'down':
-            refuse_same_names([op.path for op in plan.operations if op.action == 'download'])
+            # What stays or is deleted here counts too: a download would write over the one, and go with the other.
+            refuse_same_names([op.path for op in plan.operations])
         return plan
 
 
