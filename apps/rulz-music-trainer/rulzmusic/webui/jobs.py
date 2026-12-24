@@ -712,6 +712,7 @@ class PrepJob(JobManager):
 TRYIT_RECORD_FILE = ".webui_tryit_job.json"
 TRYIT_LOG_FILE = "tryit.log"
 TRYIT_DIR = "tryit"
+LORA_FILES_DIR = "_lora_files"  # in the output folder: stands in for the run folder when Try it renders LoRA files
 
 
 def tryit_command(job_dir: str | Path) -> list[str]:

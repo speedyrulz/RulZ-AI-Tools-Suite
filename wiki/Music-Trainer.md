@@ -430,13 +430,30 @@ The **Try it** page renders a run's LoRA from your own prompts without a trainin
 write up to four prompts (caption and lyrics) and press **Render**. Each prompt is rendered without the LoRA first and
 then at each strength, all with the same seed, so the only difference is the LoRA. **Strength sweep** fills in 0.5,
 0.75, 1 and 1.25: a LoRA that sounds best below 1 was trained too hard, one that needs more than 1 too little.
-It is a GPU job like training and is not available for a full fine-tune. Not yet run with real models.
+It is a GPU job like training. For a full fine-tune, use one of its extracted LoRAs as a
+[LoRA file](#try-a-lora-file-0310). Not yet run with real models.
 
 **ComfyUI workflow at X** (ACE-Step 1.5 and Stable Audio 3; one button per prompt and strength) writes a workflow for
 what you heard: that checkpoint, strength, prompt, seed, length, sampler steps and guidance. A checkpoint that is not the
 run's final one is exported first as `<name>-step<step>.safetensors`; copy the LoRA the message names into
 `ComfyUI/models/loras`. ComfyUI runs its own sampler, so the song is close, not identical, and ACE-Step's node gets the
 first training song's BPM, key and time signature. Checked on the CPU only, not yet loaded into ComfyUI.
+
+### Try a LoRA file (0.31.0)
+
+Choose **LoRA files** at the top of the Try it page, then paste the path of a `.safetensors` file or pick one under **From
+your runs**. The page says what the file is, or why it cannot be used. The model and its variant come from the file.
+
+- **What works:** files this app made for ACE-Step 1.5 (LoRA, LoKr) and Stable Audio 3 (LoRA, DoRA), also the LoRAs
+  extracted from a full fine-tune. Stable Audio 3 needs `<name>_sa3.safetensors`; choosing `<name>.safetensors` uses the
+  `_sa3` file next to it.
+- **Two at once:** a second file for the same model keeps one fixed strength while the first goes through the strengths
+  under **Render**. The base model is rendered with neither.
+- **What does not:** ACE-Step DoRA, YuE2 and HeartMuLa files (use the run's checkpoint), files from other tools, and files
+  that do not fit the model completely.
+- Only real safetensors files are read, checked by their contents, and nothing in a file is ever run.
+
+The songs go to `_lora_files/tryit` in the output folder. Tested on the CPU only, with tiny stand-in models.
 
 ### Publish to Hugging Face (0.19.0)
 
@@ -793,6 +810,11 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.31.0:** **Try any LoRA file.** The Try it page also renders with a LoRA file this app made, not only with a run's
+  checkpoint, and can combine two files, with one strength changing and the other fixed. It works for ACE-Step 1.5 (LoRA,
+  LoKr) and Stable Audio 3 (LoRA, DoRA), also with LoRAs extracted from a full fine-tune. See
+  [Try a LoRA file](#try-a-lora-file-0310).
+  - Tested on the CPU only, with tiny stand-in models, not yet with real models, on a GPU or on Windows.
 - **0.30.0:** **Blind knockout.** A **Knockout** card on the Compare page: tick 2 to 8 checkpoints or race runs, vote on
   one blind pair at a time, and see the names only at the end, with **Keep this one** for the winner. You can leave and
   resume. See [Knockout](#knockout-0300).
