@@ -5,14 +5,15 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.55.1**, with new pictures of RulZ Image Grid.
+**Latest version: 1.55.3**, with new pictures of RulZ Image Grid.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
-- **1.55.1**: new pictures on RulZ Image Grid's page, which show the app as it looks now.
+- **1.55.3**: new pictures on RulZ Image Grid's page, which show the app as it looks now.
+- **1.55.2**: only corrects a note in the source code on what a settings backup leaves out; the launcher works as before.
 - **1.55.0**: the **Updates** list also shows what each release brings for apps installed from source, such as RulZ AI
   Trainer.
 - **1.54.10**: fixes from a check of the whole launcher: it also starts when the Documents folder can't be reached, a window
