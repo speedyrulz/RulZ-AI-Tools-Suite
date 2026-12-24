@@ -16,7 +16,7 @@ click, keep it up to date and start it, all from one window.
 1. Download `RulZ-AI-Tools-Suite-Setup-<version>.exe` from the
    [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases/latest) and run it.
 2. Click an app and press **Install**. If it needs Python, Git, FFmpeg or another program, the launcher installs it
-   first or shows you how.
+   first or shows you how. The dialog also warns you when the drive is short of space.
 
 The launcher keeps itself and your apps up to date. How to use it, and a guide for every app, are in the
 **[wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki)**.
@@ -75,6 +75,7 @@ Update one app or all of them, read what changed first, or go back to an older r
   yours. Settings saved by a newer version may not load in an older one.
 - **Hold:** installing any release but the newest holds the app, and **Hold at this version** holds the one you have. A
   held app is left out of the Updates chip, the tray count and Update all until you press **Release hold**.
+- **Free space:** a message says when a drive may be too full for an update. The update goes on all the same.
 - Apps installed from source can go back to a release that has a source tag (`<app>-src-v<version>`).
 
 </details>

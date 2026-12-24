@@ -113,6 +113,10 @@ installs anything it needs first, and shows the progress on the page.
   `\`, is fine. It also can't overlap another app's folder (the same folder, one inside it, or one around it): one
   app's update or uninstall would take the other with it. A path with a `%name%` pair in it, or a folder ending in
   `.rulz-new` or `.rulz-old` (the launcher's own working folders), isn't accepted either.
+- **Free space.** A box under the folder says when a drive **may** or **will probably** run out of space. It looks at the
+  drive you picked and at the one with Windows' temp folder, where downloads go first. For apps installed from source it
+  warns under 20 GB, and more strongly under 5 GB. For the others it goes by the size of the download. You can install
+  all the same. A network folder or a drive that does not answer reads *Free space not known*.
 - **Shortcuts.** Desktop and Start Menu (the Start Menu ones go in a *RulZ AI Tools Suite* folder).
 - **Optional parts**, for apps that have them.
 - **Requirements**, with what is found and what is missing (see [Prerequisites](Prerequisites)), and **Launch when
@@ -276,6 +280,8 @@ after the other.
 
 - **One at a time.** Several setup programs running at once tend to get in each other's way, so each update
   finishes before the next starts. The button shows *Updating…* until the last one is done.
+- **Short of space?** One message per drive says so before the first update; the updates still run. A single **Update**
+  and **Other versions** say it too.
 - **A failure doesn't stop the rest.** If an app's update fails, you see its error and the launcher moves on to the
   next app. Each app is tried once per click.
 - **Cancelling stops the queue.** Cancelling the update in progress (the **×** on its card) also skips the apps still
