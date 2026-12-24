@@ -161,15 +161,21 @@ trainer's Fleet page, else `~/.rulz_vast/runs`, one folder per instance) and any
 - a line chart of face, body and combined likeness against step,
 - the best checkpoint for each, with the probe images saved near that step (click one to enlarge) and
   **Copy to ComfyUI** (see below),
+- the **best usable step**: the highest combined score with no copied photo, no lost body and a passed prompt check. When
+  it is not the best scoring step, it says why, and what went wrong later. **Copy usable step to ComfyUI** copies its
+  checkpoint. A check the trainer did not make is named, never counted as passed. Overfit scores and sharpness are notes
+  only. A run that held photos out also shows where learning on them peaked,
 - the run's **samples**: pick a step, newest first; the best checkpoint's step is marked,
-- what the numbers show (for example peaked early, lost framing, collapsed learning rate),
+- what the numbers show (for example peaked early, lost framing, collapsed learning rate). `memorized` also uses the
+  held-out photos: when the gap to them grew 15 points or more, it names the region (face, hair, clothes ...),
 - a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...). The ticks are saved to
   `flaws.json` beside `settings.json` as you click and come back when you open the run again. Tick **I have looked at
   this run** when you are done: only then does a flaw you did not tick count as not there. If the run trains on after
   that, the box is empty again,
 - proposed fixes with their confidence, each with a checkbox, and **Export the next config** for the ticked ones. When
   two fixes change the same setting, the second is shown indented under the first as an alternative, unticked;
-  ticking one unticks the other. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`),
+  ticking one unticks the other. When the run went wrong after its best usable step, a shorter run is offered too,
+  unticked, unless a ticked fix already changes the learning rate or schedule. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`),
 - **Did the fix work?** for a run whose config was exported from this tab (see below),
 - a **Live check** for a run that is not finished (see below),
 - **Your mark** (Good, OK or Bad) in the run's header, with **Clear**: your own verdict on the run. A click saves at once
