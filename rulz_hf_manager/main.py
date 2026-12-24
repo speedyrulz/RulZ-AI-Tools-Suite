@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import os
@@ -22,21 +23,41 @@ from .platform_utils import background_mode, is_wsl, open_url, platform_label
 PING_PATH = '/api/rulz-ping'
 
 
-def _port_free(host: str, port: int) -> bool:
+def _local_url(host: str, port: int) -> str:
+    """Where this computer reaches the app: "localhost", or the one address it listens on when that is another one."""
+    if host in ('', '0.0.0.0', '::', '127.0.0.1', 'localhost', '::1'):
+        host = 'localhost'
+    return f'http://[{host}]:{port}' if ':' in host else f'http://{host}:{port}'
+
+
+def _bind_error(host: str, port: int) -> OSError | None:
+    """Why the app cannot listen there; None when it can."""
     try:
         with socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, socket.SOCK_STREAM) as s:
             if sys.platform != 'win32':
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind((host, port))
-            return True
-    except OSError:  # taken, or no IPv6 on this computer
-        return False
+            return None
+    except OSError as e:  # taken, or no IPv6 on this computer
+        return e
+
+
+def _port_free(host: str, port: int) -> bool:
+    return _bind_error(host, port) is None
+
+
+def _not_our_address(e: OSError | None) -> bool:
+    """It is the address that is wrong (a name nobody has, an address this computer no longer has), not the port."""
+    return isinstance(e, socket.gaierror) or (e is not None and e.errno in (errno.EADDRNOTAVAIL, 10049))
 
 
 def _already_running(port: int, host: str = '127.0.0.1') -> bool:
     # Never through a proxy: it would answer for this computer, and a second copy would start beside the running one.
     opener = None
-    for name in ('127.0.0.1', '[::1]') if ':' in host else ('127.0.0.1',):
+    names = ['127.0.0.1', '[::1]'] if ':' in host else ['127.0.0.1']
+    if '//localhost:' not in _local_url(host, port):  # a copy that listens on this address answers on no other
+        names.insert(0, f'[{host}]' if ':' in host else host)
+    for name in names:
         try:
             # A plain connect first: 30 free ports asked over HTTP took 0.2 s, and seconds each where a closed port
             # gives no quick refusal.
@@ -170,7 +191,11 @@ def main(argv: list[str] | None = None) -> None:
     if not 1 <= port <= 65535:
         where = '--port' if args.port else f'the port in {config.settings_path()}'
         parser.error(f'{where} is {port}: a port must be from 1 to 65535.')
-    url = f'http://localhost:{port}'
+    url = _local_url(host, port)
+    if _not_our_address(_bind_error(host, port)):
+        print(f'Cannot listen on {host}: it is not an address of this computer. Start with --host 127.0.0.1, or change '
+              f'"host" in {config.settings_path()}.', file=sys.stderr, flush=True)
+        sys.exit(1)
 
     def port_free(p: int) -> bool:
         # An IPv6 address can be free beside a copy that listens on 127.0.0.1: that copy is opened, not doubled.
@@ -179,7 +204,7 @@ def main(argv: list[str] | None = None) -> None:
     action, chosen = choose_port(port, port_free,
                                  lambda p: _already_running(p, host))
     if action == 'open':
-        url = f'http://localhost:{chosen}'
+        url = _local_url(host, chosen)
         print(f'{APP_NAME} is already running at {url} - opening it.')
         if not args.no_browser:
             open_url(url)
@@ -191,7 +216,7 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
     if chosen != port:
         print(f'Port {port} is busy, using {chosen} instead.')
-        port, url = chosen, f'http://localhost:{chosen}'
+        port, url = chosen, _local_url(host, chosen)
 
     from nicegui import app, ui
 
