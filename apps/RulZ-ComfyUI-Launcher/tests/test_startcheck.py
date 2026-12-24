@@ -92,6 +92,10 @@ def test_mount_command_makes_it_a_warning():
     "mountpoint -q /mnt/f || sudo mount -t drvfs F: /mnt/f", "if ! timeout 5 mount /mnt/f; then echo no; fi",
     "cd ~ && mount.drvfs F: /mnt/f", "sudo mount \\\n  -t drvfs F: /mnt/f", "A=1 mount \"$MP\" 2>/dev/null",
     "echo pw | sudo -S mount /mnt/f", "true; (mount /mnt/f)",
+    "wsl.exe -u root mount -t drvfs F: /mnt/f", "wsl.exe -d Ubuntu -u root -e mount /mnt/f",
+    "/mnt/c/Windows/System32/wsl.exe --user root -- mount -a", "sudo mount.cifs //nas/share /mnt/z -o ro",
+    "sshfs u@h:/d /mnt/z", "rclone mount r: /mnt/g --daemon", "sudo sh -c 'mount -t drvfs F: /mnt/f'",
+    "bash -lc 'cd / && sudo mount /mnt/f'",
 ])
 def test_mount_commands(text):
     assert mounts_a_drive(text)
@@ -101,6 +105,8 @@ def test_mount_commands(text):
     "", "# sudo mount /mnt/f", "echo 'mount /mnt/f'", 'echo "please; mount /mnt/f"', "mount",
     "mount | grep drvfs", "mount -l -t drvfs", "umount /mnt/f", "source ~/mount.sh", "./mount-f.sh",
     "export MOUNT=1", "mountpoint /mnt/f", "mount 2>/dev/null", "echo 'open quote mount /x",
+    "wsl.exe -u root umount /mnt/f", "wsl.exe -l", "rclone copy a: /mnt/g", "sh -c 'echo mount /mnt/f'",
+    "bash mount.sh -c 'mount /mnt/f'", "sh -c", "wsl.exe -u",
 ])
 def test_not_mount_commands(text):
     assert not mounts_a_drive(text)
@@ -113,6 +119,20 @@ def test_missing_folders():
     found = findings([req(targets)], raw)["a"]
     assert [f.path for f in found] == ["/c/m", "/c/i"]
     assert all(f.kind == FOLDER_MISSING and not f.refusal for f in found)
+
+
+def test_the_temp_folder_is_made_with_all_above_it():
+    raw = record(exists=0, is_dir=0, parent=0)
+    assert findings([req([Target("temp folder", "t", "temp")])], raw)["a"] == []
+
+
+def test_a_refusal_says_that_scripts_are_not_seen():
+    target = [out("/mnt/f/o")]
+    raw = record(drive="f", mounted=0)
+    [plain] = findings([req(target)], raw)["a"]
+    [script] = findings([req(target, pre_commands="~/drives.sh")], raw)["a"]
+    assert plain.refusal and script.refusal
+    assert "script" not in plain.text and "write the mount command itself" in script.text
 
 
 def test_created_folder_without_parent_is_missing():
@@ -359,6 +379,11 @@ def test_windows_resolved_links():
     fs = fake_fs(["C:\\ComfyUI"], real=lambda p: "\\\\?\\F:\\out" if p.endswith("output") else p)
     [finding] = win([out("output")], fs)
     assert finding.kind == DRIVE_NOT_MOUNTED and "Drive F:" in finding.text
+    # A volume without a letter: the user's path stays, and its space is looked at.
+    fs = fake_fs(["C:\\ComfyUI", "C:\\ComfyUI\\models", "C:\\ComfyUI\\output"], free=GB,
+                 real=lambda p: "\\\\?\\Volume{1b2c}\\" + p.rsplit("\\", 1)[-1])
+    [finding] = win([Target("models folder", "models", "models"), out("output")], fs)
+    assert finding.kind == LOW_SPACE and finding.path == "C:\\ComfyUI\\output"
     # A mapped drive resolves to its share: the letter the user wrote stays.
     fs = fake_fs(["Z:\\out"], drives=("C", "Z"), real=lambda p: "\\\\nas\\share\\out")
     assert win([out("Z:\\out")], fs) == []

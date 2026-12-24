@@ -50,9 +50,10 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   server ends with an error, up to a number of times within a time window you set. It never
   restarts after a Stop you pressed, after a clean exit, or when a start check failed (folder,
   Python, port, GPU). A restart uses the settings the server was started with, and it is
-  refused (with the reason in the log) when a normal start would have asked a question: a
-  conflict on a port or GPU, an option error, low WSL RAM, or a drive that is not mounted. It is also not restarted when
-  ComfyUI ended because it does not know an option it was given (see below).
+  refused (with the reason in the log) for a conflict on a port or GPU, an option error, low WSL
+  RAM, or a drive that is not mounted. A missing folder or little free disk space is only written
+  in the log. It is also not restarted when ComfyUI ended because it does not know an option it
+  was given (see below).
 - **Options a new ComfyUI no longer has.** When a start fails that way (typically after a ComfyUI
   update), the log names the option, says to untick it under **ComfyUI options** (or remove it
   from **Extra arguments**), and the launcher reads that install's option list again.
@@ -293,11 +294,13 @@ models and custom nodes folders, following ComfyUI's own options (see **Open fol
 `--user-directory`). Extra model folders from `extra_model_paths.yaml` are not looked at.
 
 - **A drive that is not mounted** (`/mnt/f` in WSL without drive F:, or a Windows drive that does not exist) refuses
-  the start, however it was asked for. A configuration whose bash commands run `mount` only gets a warning.
+  the start, however it was asked for. A configuration whose bash commands mount something (`mount`, `mount.cifs`,
+  `sshfs`, `rclone mount`, also through `sudo`, `wsl.exe` or `bash -c`) only gets a warning. The launcher cannot see
+  that a script file mounts a drive: write the mount command itself in the bash commands then.
 - **A missing folder** and **little free space** are warnings. A start by hand asks **Start anyway?** (or **Restart
   anyway?**). Starts at sign-in, by `rcl`, the control service, from the queue, crash restarts and a restart that
-  waited for the queue write them in the server's log and go on. Output, temp and user folders that ComfyUI makes
-  itself are not missing while the folder above them exists.
+  waited for the queue write them in the server's log and go on. Folders that ComfyUI makes itself are not missing:
+  the temp folder always, the output folder and the default input and user folders while the folder above them exists.
 - Custom nodes and models folders are only checked for their drive and existence.
 - No answer within a few seconds means no finding, never a refusal.
 

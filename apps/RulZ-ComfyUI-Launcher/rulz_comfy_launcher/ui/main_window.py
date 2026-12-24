@@ -2054,10 +2054,9 @@ class MainWindow(QMainWindow):
         if self._quitting or all(self.manager.is_busy(p.id) for p in profiles):
             return
         self._save_now()
-        # One reading for the whole batch, beside the RAM reading; the answers after a box use it too.
-        reading = self._begin_drive_check(
-            [(p, self.catalog_for(p)) for p in profiles if not self.manager.is_busy(p.id)],
-            drive_check.MANUAL_LIMIT)
+        # One reading for the whole batch, beside the RAM reading; the answers after a box use it too. Those that
+        # run now are read as well: one may have ended by the time a question is answered, and is started then.
+        reading = self._begin_drive_check([(p, self.catalog_for(p)) for p in profiles], drive_check.MANUAL_LIMIT)
 
         def check():
             # Again after each answer: something may have started meanwhile (see _settle_start).
