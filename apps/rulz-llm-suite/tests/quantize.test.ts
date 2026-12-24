@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   baseFileBytes,
   baseLineProgress,
@@ -36,7 +36,7 @@ import {
   type QuantizeJob,
   type QuantizeProgress
 } from '../src/shared/quantize'
-import { buildImatrixArgs, buildQuantizeArgs, findHfConverter, findSiblingTool, QuantizeService, type QuantizeDeps } from '../src/main/models/quantize'
+import { buildImatrixArgs, buildQuantizeArgs, findHfConverter, findSiblingTool, QuantizeService, type QuantizeDeps, type QuantizeEnded } from '../src/main/models/quantize'
 import type { ModelEntry } from '../src/shared/types'
 
 const job = (over: Partial<QuantizeJob> = {}): QuantizeJob => ({
@@ -831,5 +831,33 @@ if (!a.includes('--kl-divergence')) {
       expect(end.measure?.results[0]).toMatchObject({ referenceName: 'Y-Q4_K_M.gguf', referenceQuantization: 'Q4_K_M' })
       expect(logs).toContain('Note: the quality numbers compare each file with Y-Q4_K_M.gguf, which is itself Q4_K_M, not with the original model.')
     })
+  })
+
+  it('says once that it ended, after its clean-up: done, failed or stopped; and a throw there changes nothing', async () => {
+    const told: QuantizeEnded[] = []
+    const svc = service([entry(join(models, 'Llama-8B-BF16.gguf'))], {
+      onEnded: (e) => {
+        told.push(e)
+        throw new Error('no notifications')
+      }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const source = { kind: 'gguf' as const, modelId: 'Llama-8B-BF16.gguf' }
+    const run = async (types: string[], baseName: string, stop = false): Promise<QuantizeEnded> => {
+      const n = told.length
+      events = []
+      expect((await svc.start(job({ source, types, baseName }))).ok).toBe(true)
+      if (stop) svc.stop()
+      await finished()
+      await vi.waitFor(() => expect(told).toHaveLength(n + 1))
+      return told[n]
+    }
+    expect(await run(['Q8_0', 'Q4_K_M'], '')).toEqual({ name: 'Llama-8B', stopped: false, ok: true, made: 2, total: 2, measureFailed: false })
+    process.env.FAIL_TYPE = 'Q4_K_M'
+    expect(await run(['Q8_0', 'Q4_K_M'], 'two')).toMatchObject({ name: 'two', stopped: false, ok: false, made: 1, total: 2 })
+    process.env.HANG = '1'
+    expect(await run(['Q8_0'], 'three', true)).toMatchObject({ stopped: true, ok: false, made: 0 })
+    expect(told).toHaveLength(3)
+    warn.mockRestore()
   })
 })

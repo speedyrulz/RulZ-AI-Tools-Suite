@@ -1,6 +1,6 @@
 # OpenRouter
 
-Use models that run at [OpenRouter](https://openrouter.ai) next to your own (0.36.0+): in Chat with MCP tools, Writing, Adventure, Reverse Engineering and batch practice, and from other apps if you allow it. Open the page with **Ctrl+0**.
+Use models that run at [OpenRouter](https://openrouter.ai) next to your own (0.36.0+). They work in Chat with MCP tools, Writing, Adventure, Reverse Engineering and batch practice, and from other apps if you allow it. Open the page with **Ctrl+0**.
 
 Text, images and tool results of chats with these models go to OpenRouter and to the provider that answers. Models on this PC and on [vast.ai](LLM-Suite-vast-ai) rentals never send anything there.
 
@@ -9,13 +9,37 @@ Text, images and tool results of chats with these models go to OpenRouter and to
 ## Set it up
 
 1. Create a key at [openrouter.ai/keys](https://openrouter.ai/keys) and set a credit limit on it.
-2. Paste it under **Account** and press **Save**. The app checks it with OpenRouter first, and keeps it encrypted for your Windows account. It is never read from an environment variable or another file, and only sent to openrouter.ai.
+2. Paste it under **Account** and press **Save**. The app checks it with OpenRouter first.
 3. Under **Add models**, search OpenRouter's list and press **Add**. The list can be read without a key.
-4. Press **Use**, or choose the model in the model picker (**Ctrl+L**) and press **Connect**. Nothing is loaded on this PC, and your loaded models stay loaded. **Disconnect** ends the connection, and **Remove** takes the model off your list (nothing is deleted at OpenRouter).
-
-Once a key is saved, the **Account** card shows whether OpenRouter accepted it, the **Limit left on the key**, what was **Used today on the key** and the **Free requests left today**; **Check the key** reads them again. **Forget saved** removes the key from this app and disconnects the OpenRouter models. In **Add models**, the **Free**, **Images** and **Tools** buttons narrow the list, prices are dollars per million tokens (input / output), and **Refresh** reads OpenRouter's list again. A long list shows the first 100 matches; refine the search to see the rest.
+4. Press **Use**, or choose the model in the model picker (**Ctrl+L**) and press **Connect**. Nothing is loaded on this PC, and your loaded models stay loaded.
 
 A cloud model is only used when you choose it. Closing your local model does not switch the window to one.
+
+<details>
+<summary>The key, the account card and the model list</summary>
+
+**The key**
+
+- It is kept encrypted for your Windows account. It is never read from an environment variable or another file, and only sent to openrouter.ai.
+- **Forget saved** removes the key from this app and disconnects the OpenRouter models.
+
+**The Account card**
+
+- Once a key is saved, it shows whether OpenRouter accepted it, the **Limit left on the key**, what was **Used today on the key** and the **Free requests left today**.
+- **Check the key** reads them again.
+
+**Your models**
+
+- **Disconnect** ends the connection.
+- **Remove** takes the model off your list (nothing is deleted at OpenRouter).
+
+**Add models**
+
+- The **Free**, **Images** and **Tools** buttons narrow the list. Prices are dollars per million tokens (input / output).
+- **Refresh** reads OpenRouter's list again.
+- A long list shows the first 100 matches; refine the search to see the rest.
+
+</details>
 
 ## Spending
 
@@ -30,7 +54,13 @@ A daily limit ($1.00 to start with): a request that could pass it is refused. Th
 | **Spent today** | What OpenRouter charged, in total and by model, with the last days below. The top bar shows today's total. |
 | **Reserved** | The most that requests still running could cost. |
 
-Before each request the app books the most it could cost (its text, the longest allowed reply, and the dearest price the model lists) and refuses it when that would pass the limit. Afterwards the booking is replaced by what OpenRouter charged. If that is not known, because a reply was cut off, the app asks OpenRouter; with no answer it counts the whole booking.
+**How the limit works**
+
+1. Before each request the app books the most it could cost (its text, the longest allowed reply, and the dearest price the model lists) and refuses it when that would pass the limit.
+2. Afterwards the booking is replaced by what OpenRouter charged.
+3. If that is not known, because a reply was cut off, the app asks OpenRouter; with no answer it counts the whole booking.
+
+**Good to know**
 
 - The size of the text is an estimate, so one request can end slightly above the limit.
 - A request that may already have been billed is never sent again by itself.
@@ -52,7 +82,8 @@ Each OpenRouter model's context and reply limits, and whether other apps (the AP
 | **Reply limit** | 8,192 tokens | The most one reply may write, thinking included. |
 | **Allow other apps** | Off | The [API server](LLM-Suite-Local-API-Server#openrouter-models), [RulZ Coding Agent](Coding-Agent) and the phone apps may use the model and spend money on it. |
 
-Sampling settings a model does not take are greyed out. Load settings, adapters, memory estimates and benchmarks do not apply. Router models, batch variants and models that answer with images or sound are not in the list, because their cost cannot be limited beforehand.
+- Sampling settings a model does not take are greyed out. Load settings, adapters, memory estimates and benchmarks do not apply.
+- Router models, batch variants and models that answer with images or sound are not in the list, because their cost cannot be limited beforehand.
 
 </details>
 

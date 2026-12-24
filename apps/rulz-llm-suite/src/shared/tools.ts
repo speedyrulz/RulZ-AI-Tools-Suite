@@ -193,6 +193,11 @@ export function prettyJson(text: string): string {
   }
 }
 
+/** Text with every half character (see cutAt) replaced by the usual sign for an unreadable one. */
+export function wellFormed(text: string): string {
+  return text.replace(/\p{Surrogate}/gu, '\uFFFD')
+}
+
 // ---------- Compacting old tool results ----------
 
 /** Results at or below this size are always sent in full. */
