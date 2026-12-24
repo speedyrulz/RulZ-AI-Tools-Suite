@@ -1,4 +1,5 @@
-"""The instance's side of "Send to vast.ai". Standard library only, Python 3.8+.
+"""The instance's side of "Send to vast.ai". Standard library only, Python 3.8+ (a transfer
+needs Python 3.10+, because huggingface_hub does: see install_hub).
 
 RulZ Huggingface Manager pipes this file into ``python -`` over ssh on every call, with the call's arguments written
 into ``PAYLOAD`` below (compressed JSON as base64), so nothing has to be installed on the instance beforehand and the instance always
@@ -360,6 +361,10 @@ def cmd_start(p: dict) -> dict:
     job['token_sent'] = bool(p.get('token'))
     total = sum(int(i.get('size') or 0) for i in job.get('items', []))
     with job_lock(folder):
+        # The same start sent twice (the connection dropped after the first): it runs already. Its files stay as they
+        # are, the runner writes them.
+        if os.path.exists(os.path.join(folder, 'status.json')):
+            return job_status(job_id)
         write_json(os.path.join(folder, 'job.json'), job)
         write_json(os.path.join(folder, 'status.json'),
                    {'id': job_id, 'state': 'queued', 'title': job.get('title'), 'dest': job['dest'],
@@ -656,6 +661,9 @@ class Runner:
         return huggingface_hub
 
     def install_hub(self, pylib: str, marker: str) -> None:
+        if sys.version_info < (3, 10):  # pip's own words are a long list of versions
+            raise RuntimeError('This machine has Python %d.%d. Transfers need Python 3.10 or newer, because '
+                               'huggingface_hub does.' % sys.version_info[:2])
         self.write(state='installing', message='Installing huggingface_hub on the instance (once)...')
         cmd = [sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',
                '--no-warn-script-location', '--upgrade', '--target', pylib, HUB_REQUIREMENT]

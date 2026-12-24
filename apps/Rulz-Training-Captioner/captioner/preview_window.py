@@ -1,5 +1,6 @@
 """Large preview: one image at full size next to its caption, with the keyboard to step through the images.
 A video clip shows the still frames the model will be sent (2.0.0), as a grid, with no playback."""
+import html
 import os
 import threading
 
@@ -164,9 +165,11 @@ class PreviewWindow(QDialog):
         self.edit.setPlaceholderText("No caption yet. Type one here.")
         self.edit.installEventFilter(self)
         self.issues = QLabel()
+        self.issues.setTextFormat(Qt.PlainText)
         self.issues.setWordWrap(True)
         self.issues.setVisible(False)
         self.error = QLabel()
+        self.error.setTextFormat(Qt.PlainText)
         self.error.setWordWrap(True)
         self.error.setVisible(False)
         hint = QLabel(HINT)
@@ -323,7 +326,7 @@ class PreviewWindow(QDialog):
 
     def _show(self, path):
         self.path = path
-        self.name.setText(f"<b>{os.path.basename(path)}</b>")
+        self.name.setText(f"<b>{html.escape(os.path.basename(path))}</b>")
         self.folder.setText(os.path.dirname(path))
         self.error.setVisible(False)
         self._load_image(path)

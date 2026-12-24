@@ -2521,3 +2521,9 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
   64 MiB are read. The verdict and `checked_bytes` are those of the whole read.
 - **`action_history`** parses a line again only for the rows it returns. **`records_csv`** encodes while it writes.
 - **Page.** The Library table's rows are held once per browser tab (`_drawn_rows` is the table's own list: never edit it).
+
+# 0.13.7: links from workflows
+
+- `missing_links` accepts a ref's `url` only when its raw text starts with `https://`, one of `LINK_HOSTS` or a subdomain of
+  it, and then `/`, `?`, `#`, `:443` or the end, with no backslash or control character anywhere. Do not go back to
+  `urlsplit` for this: it and a browser can name different hosts for one address. Anything else gets the search links.

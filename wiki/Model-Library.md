@@ -452,6 +452,9 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.7:** A safety fix for **Check a workflow**. A specially made workflow file could show a link named after
+  huggingface.co, civitai.com or github.com that a browser opens on another site. The app now refuses such an address and
+  shows the two searches instead. Normal download links work as before.
 - **0.13.6:** Uses less memory, with the same results. In our test with 20,000 files the app's file list takes about 84 MB
   instead of 230 MB, and about 100 MB instead of 285 MB at most while it is refreshed. **Hash all** and the check of old
   PyTorch files (`.pt`, `.pth`, `.ckpt`) for unsafe code also need much less, and each open browser tab holds the list
