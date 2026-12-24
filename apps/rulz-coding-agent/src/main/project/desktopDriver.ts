@@ -769,6 +769,11 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
         // The console's own messages come as Runtime events.
         if (e.level !== 'error' && e.level !== 'warning') return
         addMessage({ level: e.level, message: plainText(e.text, 2000), ...place(e.url, e.lineNumber) })
+        // The first window doesn't wait for this check: what it asked for before Network was on is only in this log.
+        if (e.source === 'network' && typeof e.url === 'string' && plainText(e.url, 500) !== w.url) {
+          const why = /^Failed to load resource: (?:(net::ERR_\w+)|.*\bstatus of (\d{3})\b)/.exec(plainText(e.text, 2000))
+          if (why && why[1] !== 'net::ERR_ABORTED') addFailure(plainText(e.url, 500), why[1] ?? `status ${why[2]}`)
+        }
         break
       }
       case 'Network.requestWillBeSent':
