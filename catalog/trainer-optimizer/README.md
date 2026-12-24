@@ -131,7 +131,10 @@ trainer's Fleet page, else `~/.rulz_vast/runs`, one folder per instance) and any
   4.14.0 or newer,
 - the run's **samples**: pick a step, newest first; the best checkpoint's step is marked,
 - what the numbers show (for example peaked early, lost framing, collapsed learning rate),
-- a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...),
+- a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...). The ticks are saved to
+  `flaws.json` beside `settings.json` as you click and come back when you open the run again. Tick **I have looked at
+  this run** when you are done: only then does a flaw you did not tick count as not there. If the run trains on after
+  that, the box is empty again,
 - proposed fixes with their confidence, each with a checkbox, and **Export the next config** for the ticked ones. When
   two fixes change the same setting, the second is shown indented under the first as an alternative, unticked;
   ticking one unticks the other. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`),
@@ -150,7 +153,9 @@ Every time you save, validate or queue a next config from the Runs tab, the app 
 open the run with that job name, a **Did the fix work?** section sits under its chart. It finds the parent run (the
 folder in the log, else a folder you found under **Find runs** with that name) and shows a verdict, a Before / After /
 Change table for face, body, combined likeness and the best step, the fixes applied in words, and the settings that
-differ (40 rows at most). The verdict says **Better** or **Worse** when the best combined likeness moved by 4 points
+differ (40 rows at most). Under the verdict it lists each flaw as **Gone**, **Still there**, **New**, **Not reviewed** or
+**Cannot be judged**, with where that comes from (your ticks or the numbers), and your mark of both runs. A flaw found by
+a score is only called gone when the new run measured the same score. The verdict says **Better** or **Worse** when the best combined likeness moved by 4 points
 or more (more when the probes disagree with each other by more than that), **Too close to call** below that, and says
 so when a run has too few probes or the two scores are on different scales. A run that is still going is compared as it
 is so far. If the parent's folder cannot be found, the section says which job it was made from and asks you to add its
@@ -219,11 +224,18 @@ gets **Race these**. It writes one RulZ AI Trainer race config: the recommendati
 row per side you tick, and a `twin` row identical to `current`. The twin is the noise ruler: two equal runs drift apart
 by a few points, so only a gap larger than that, and at least 4 points of mean combined likeness over the second half
 of the run, counts. Every row trains all the steps (nothing is dropped early), so the dialog shows rows x steps and the
-time and cost for that. One race is one seed, which is weak evidence: tick **Also save a second-seed copy** to get the
-same race on seed 1234 (or 42), and trust a row only when it is ahead on both. The race needs likeness probes (face
+time and cost for that. One race is one seed, which is weak evidence, so tick **Also run the second seed**: both seeds
+(42 and 1234) are saved or queued, and steps, time and cost cover both. If only the first could be queued, **Queue seed 2
+only** adds the other one later; it is still there after a restart, for 14 days. The race needs likeness probes (face
 and/or body references). Save, Validate and Queue work as on the page, and RulZ AI Trainer checks the race before it is
 queued. On the Runs tab a race run gets a **Race verdict** card: each row's mean, its gap to `current`, the ruler, and
 ahead / behind / too close to call; it never names a winner when the gap is too small.
+
+When both seeds are found, a **Both seeds** card gives one answer per row: ahead or behind only when both seeds agree, else
+too close to call or *seeds disagree*. It is preliminary until both runs trained to the end. The two runs must use the same
+person's folders and the same settings. The result is kept in `races.json` beside `settings.json` (it stays on this PC), and
+the raced setting on the Recommend tab shows it: *Your race on this person (2 seeds): ...*. With a winner for the same person,
+**Use this side** sets only the settings that side changes, after RulZ AI Trainer checked the config, and **Undo** takes it back.
 
 Some sides cannot race in one run, and the dialog says why: a side that would change settings a race shares (race
 those as two runs), automagic or Keel while LoRA Isolation is on (the trainer trains them as AdamW then; turn Isolation

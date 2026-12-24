@@ -200,8 +200,10 @@ Where the sources disagree about a setting (**Disputed**) and one of them gives 
 tick, and a `twin` row identical to `current`. The twin is the noise ruler: two equal runs drift a few points apart,
 so a gap counts only when it is larger than the twin's and at least 4 points of mean combined likeness over the second
 half of the run. Nothing is dropped early: every row trains all the steps, and the dialog shows rows x steps with the
-time and cost. One race is one seed; tick **Also save a second-seed copy** and trust a row only when it is ahead on
-both. The race needs likeness probes. Save, Validate and Queue work as for the normal config; **Queue on vast.ai**
+time and cost. One race is one seed; tick **Also run the second seed** (0.42.0) to save or queue both, with
+steps, time and cost for both. If only the first could be queued, **Queue seed 2 only** adds the other later. When both
+are done, the setting's row shows the result, and **Use this side** takes the winner's settings for the same person
+(**Undo** takes it back). The race needs likeness probes. Save, Validate and Queue work as for the normal config; **Queue on vast.ai**
 checks the race in the trainer first. Some sides cannot race in one run and the dialog says why: a side that changes
 settings a race shares, automagic or Keel while LoRA Isolation is on (the trainer trains them as AdamW then), and
 Prodigy. The result shows on the Runs tab as a [Race verdict](Trainer-Optimizer-Run-Analysis#race-verdict).
