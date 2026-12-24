@@ -49,14 +49,14 @@ being worked out, its label says **Processing…** instead of **Processed**.
 
 ## Saving
 
-**Save all…** writes every picture to a folder you pick, each with its own settings.
+**Save all…** writes every picture to a folder you pick, each with its own settings. Your originals are never changed.
 
 <details>
 <summary>More details</summary>
 
 Click **Save all…** and pick a folder. Every picture in the list is written there with its own settings, and a
 progress window lets you **Cancel** part-way. At the end, the app tells you how many it saved, how many caption
-files it copied or kept, lists any that failed and offers **Open folder**.
+files it copied or kept, lists the first 10 that failed (and says how many more did) and offers **Open folder**.
 
 - **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked. The type can change: see
   [File formats](#file-formats).
@@ -108,6 +108,10 @@ A caption file that lies beside a picture is copied with the saved picture.
 
 It reads JPG, PNG, WebP, BMP and TIFF. **File types** decides which type each picture is saved as.
 
+**Before you publish a dataset:** cleaned and cropped JPG, PNG and WebP pictures keep the camera details, artist and
+copyright, but not the GPS location. Pictures with *No changes* are copied as they are and **keep everything, GPS
+location included**.
+
 <details>
 <summary>More details</summary>
 
@@ -130,17 +134,34 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
 | JPG | Quality 97 (very high), 8-bit, full color resolution (4:4:4) |
 | PNG | Lossless; 16-bit stays 16-bit; transparency kept |
 | WebP | Lossless, 8-bit; transparency kept |
-| TIFF | Saved as PNG with **Training-ready**. 16-bit stays 16-bit; transparency kept (except on a black-and-white TIFF, which loses it and becomes 8-bit when it's cleaned or saved as PNG); the color profile is kept. TIFFs with 32-bit whole-number or signed pixels, and 16-bit color ones saved "per channel" (planar), can't be read |
+| TIFF | Saved as PNG with **Training-ready**, else as TIFF. 16-bit stays 16-bit; transparency and the color profile are kept (see the limits below) |
 | BMP | 8-bit |
 
 Transparent areas are left exactly as they were; only the visible picture is cleaned.
 
-**Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a camera) is copied into the cleaned or cropped JPG, PNG or WebP, so other apps show the same colors as in the original. Before 0.5.0 it was dropped, and such photos looked duller in other apps.
+**Limits:**
 
-**Camera details are kept** in cleaned-up, shadow-lifted and cropped JPG, PNG and WebP pictures: make and model,
-software, artist and copyright, dates and times, and the exposure and lens. The GPS location, thumbnails, the
-camera maker's notes, XMP, comments, serial numbers and IDs are left out on purpose. A TIFF saved as PNG keeps the
-same details (a BigTIFF's camera details and color profile are not read). BMP pictures and pictures saved as TIFF get none. Pictures that are copied
-unchanged keep everything, GPS location included.
+- A black-and-white TIFF loses its transparency when it's cleaned, cropped or saved as PNG, and a 16-bit
+  one with transparency is then saved as 8-bit.
+- These TIFFs can't be read: 32-bit whole-number or signed pixels, 16-bit color saved "per channel" (planar), and
+  floating-point ones whose values aren't about 0 to 1 (for example 0 to 255).
+- Of a file with several pictures in it (a TIFF with pages, an animated WebP or PNG), only the first is cleaned and
+  saved, or turned into a PNG.
+- A JPG with a side over 65,500 pixels can't be read. A WebP can't hold more than 16,383 pixels a side.
+
+**Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a
+camera) is copied into the cleaned or cropped JPG, PNG, WebP or TIFF, so other apps show the same colors as in the
+original. Before 0.5.0 (TIFF: before 0.9.0) it was dropped, and such photos looked duller in other apps.
+
+**Camera details (EXIF)** in cleaned, shadow-lifted and cropped JPG, PNG and WebP pictures, since 0.9.0:
+
+| Kept | Left out |
+| --- | --- |
+| Camera make and model, lens, software, artist, copyright | GPS location |
+| Dates and times taken | Thumbnails, XMP, comments |
+| Exposure: shutter speed, aperture, ISO, flash, focal length and so on | The camera maker's notes, serial numbers and IDs |
+
+A TIFF saved as PNG keeps the same details (a BigTIFF's camera details and color profile are not read). BMP pictures
+and pictures saved as TIFF get none.
 
 </details>

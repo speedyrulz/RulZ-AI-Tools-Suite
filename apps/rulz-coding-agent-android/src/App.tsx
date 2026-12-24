@@ -272,7 +272,8 @@ export function App() {
         }
       >
         <p className="px-4 pb-4 text-[15px] text-muted">
-          This phone will be able to see and control RulZ Coding Agent on <b className="text-text">{pairing?.name}</b> ({pairing?.host}:{pairing?.port}). Only
+          This phone will be able to see and control RulZ Coding Agent on <b className="text-text">{pairing?.name}</b> ({pairing?.host}:{pairing?.port}
+          {pairing?.dns && <span className="break-all">, or {pairing.dns}</span>}). Only
           continue if you just scanned the QR code on your own computer.
         </p>
       </Sheet>

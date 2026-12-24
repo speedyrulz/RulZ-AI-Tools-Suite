@@ -9,10 +9,14 @@ it is the suite's launcher (under **Datasets**). Guide: [the wiki](https://githu
 
 Each adjustment has a **global** slider (main screen) that applies to every image, and the same
 slider per image (click a photo) to override it for just that one. Overridden images get a red
-**Custom** badge; the ↺ button next to a slider sends that image back to the global value, and
-**Use global for all** does it for all three. **Set all to 0** moves the global sliders to 0 (main screen) or
-gives the open image its own 0 on all three (single-image view). **Reset all to global** on the main screen
-clears every image's own values.
+**Custom** badge.
+
+| Button | What it does |
+|---|---|
+| **↺** next to a slider | Sends the open image back to the global value |
+| **Use global for all** | The same, for all three sliders |
+| **Set all to 0** | Moves the global sliders to 0 (main screen), or gives the open image its own 0 on all three (single-image view) |
+| **Reset all to global** (main screen) | Clears every image's own values |
 
 | Adjustment | What it does |
 |---|---|
@@ -25,10 +29,11 @@ JPEG artifact removal has two modes (switch next to its slider):
 - **Balanced** — a fast classic filter (edge-preserving smoothing + color cleanup). Instant previews.
 - **Best quality (AI)** — [FBCNN](https://github.com/jiaxi-jiang/FBCNN) (Jiang et al., ICCV 2021,
   Apache-2.0), a neural network made for JPEG artifact removal, run on your NVIDIA GPU. Much
-  cleaner results; about 1 s per 2 MP and 6–8 s per 24 MP photo. The first time you pick it, the
-  app offers a one-time setup: PyTorch with CUDA (~3 GB) and the model file (288 MB, checksum
-  verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models`. Without a usable NVIDIA GPU it
-  still runs, on the CPU, but takes minutes per picture: the editor and Save all then say so.
+  cleaner results; about 1 s per 2 MP and 6–8 s per 24 MP photo.
+  - **One-time setup**, offered the first time you pick it: PyTorch with CUDA (~3 GB) and the model file
+    (288 MB, checksum verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models`.
+  - **Without a usable NVIDIA GPU** it still runs, on the CPU, but takes minutes per picture: the editor and
+    Save all then say so.
 
 On a large photo the editor first shows a quick screen-sized **Draft** of Color noise removal and
 shadow changes, then the full-size result. JPEG artifact removal and Detail recovery can't be shown
@@ -43,26 +48,41 @@ Open a photo and paint over a shadow to brighten it to the light level around it
   **Brush** sets the size (`[` / `]`), **Undo** (`Ctrl+Z`) takes back the last stroke, **Clear**
   removes them all. **Show areas** tints what you painted red on the original.
 - **Keep lit spots** — leaves lit spots inside the painted shadow lit, such as sun through leaves
-  (see below). Set per photo, off at first.
+  (more below). Set per photo, off at first.
 - **Shadow lift** — how far the shadow is brightened (100 matches its surroundings).
 - **Edge blend** — how softly the painted area fades into the rest of the picture.
 
-It doesn't just raise brightness: the app separates the lighting from the surface detail, measures
-how deep the shadow is, and undoes it the way extra light would, so texture and contrast are kept,
-dark and bright things in the shadow keep their difference, lit parts you brush over are left alone
-(a lit strip between two shadows, or cutting into one, too), the shadow's soft edge is brightened only as
-much as it was darkened (so brushing past it leaves no bright ring), and a blue shadow tint is matched to
-the surroundings. A lit spot with shadow all around it, like sun through leaves, looks just like a bright
-object in the shadow (not even its colour tells them apart), so it's brightened too unless you tick
-**Keep lit spots**: then lit spots in the painted shadow are left lit, in any light, and so is a thing in
-the shadow about as bright as sunlit ground (a much brighter one is still brightened). Some spots still come
-out too bright: with something bright in them (a pale stone, or on strongly patterned ground the pattern's
-own lighter bits), or narrower than about a fiftieth of the picture. Erase those, and any lit strip that still
-comes out too bright (one in a faint shadow on busy ground, or with something bright in it). On ground whose
-own pattern is strong (grass, gravel), **Keep lit spots** also takes some of the pattern's lighter patches for
-lit spots and leaves them a little dark: in a faint shadow, beside something dark, or where the shadow also
-covers smoother ground. Painted areas are per photo and are applied by
-**Save all** and by Auto crop's clean-up option. They aren't kept after the app closes.
+**Painted areas are per photo and aren't kept after the app closes.** **Save all** and Auto crop's clean-up
+option apply them.
+
+It doesn't just raise brightness: it undoes the shadow the way extra light would, so texture and contrast are kept.
+
+<details>
+<summary>How it works, and when to use Keep lit spots</summary>
+
+The app separates the lighting from the surface detail, measures how deep the shadow is, and undoes it:
+
+- Dark and bright things in the shadow keep their difference.
+- Lit parts you brush over are left alone, also a lit strip between two shadows, or cutting into one.
+- The shadow's soft edge is brightened only as much as it was darkened, so brushing past it leaves no bright ring.
+- A blue shadow tint is matched to the surroundings.
+
+**Lit spots.** A lit spot with shadow all around it, like sun through leaves, looks just like a bright object in
+the shadow (not even its color tells them apart), so it's brightened too unless you tick **Keep lit spots**. With
+it on:
+
+- Lit spots in the painted shadow are left lit, in any light, and so is a thing in the shadow about as bright as
+  sunlit ground (a much brighter one is still brightened).
+- Some spots still come out too bright: with something bright in them (a pale stone, or on strongly patterned
+  ground the pattern's own lighter bits), or narrower than about a fiftieth of the picture. Erase those.
+- On ground whose own pattern is strong (grass, gravel), some of the pattern's lighter patches are taken for lit
+  spots and left a little dark: in a faint shadow, beside something dark, or where the shadow also covers smoother
+  ground.
+
+Erase any lit strip that still comes out too bright (one in a faint shadow on busy ground, or with something bright
+in it).
+
+</details>
 
 ## Auto crop
 
@@ -87,16 +107,19 @@ Crops pictures to something you describe, such as `face` or `dog`, found by AI. 
 | **Padding** | Room left around what was found: **Same on every side** (one %) or **Each side separately** (top, bottom, left, right). Default 10%. |
 | **Measured against** | What the % is of: **The final crop** (default; what was found sits inside a border of that share), **The found area**, or **The whole picture**. |
 | **Shape limit** | Never crop narrower or wider than this shape (default 2:3 / 3:2). A too-tall crop is widened, too wide made taller; it only grows. |
-| **Divisible by** | Grow the crop so width and height are multiples of this (e.g. 64 for training). 1 = off. |
+| **Divisible by** | Grow the crop so width and height are multiples of this (e.g. 64 for training). 1 = off. A side where no multiple fits both the picture and what was found keeps the picture's full size. |
 | **Also remove noise and JPEG damage first** | Applies each picture's clean-up settings before cropping, so one press cleans and crops. |
 
 The crop follows the [RulZ Mask Intelligent Crop](https://github.com/speedyrulz/ComfyUI-RulZnodes#rulz-mask-intelligent-crop)
-ComfyUI node exactly. The first time you use Auto crop, the app offers a one-time setup: PyTorch with CUDA
-(~3 GB, shared with Best quality), Transformers and TorchVision, and the SAM 3.1 model (1.7 GB, from
-[huggingface.co/unsloth/sam3.1](https://huggingface.co/unsloth/sam3.1), no sign-in needed, checksum
-verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models\sam3.1`. SAM loads each time you open
-Auto crop (closing it frees the video memory), so the first Preview takes up to half a minute; after that it's well under a second per picture on an
-NVIDIA GPU (about 2 GB of video memory).
+ComfyUI node exactly.
+
+- **One-time setup**, offered on first use: PyTorch with CUDA (~3 GB, shared with Best quality), Transformers and
+  TorchVision, and the SAM 3.1 model (1.7 GB, from
+  [huggingface.co/unsloth/sam3.1](https://huggingface.co/unsloth/sam3.1), no sign-in needed, checksums verified),
+  stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models\sam3.1`.
+- **Speed:** SAM loads each time you open Auto crop (closing it frees the video memory), so the first Preview takes
+  up to half a minute; after that it's well under a second per picture on an NVIDIA GPU (about 2 GB of video memory).
+  Without one it still works, much more slowly.
 
 ## Using it
 
@@ -130,11 +153,16 @@ NVIDIA GPU (about 2 GB of video memory).
   aperture, ISO, exposure bias, metering, flash, focal length, lens). Everything else is left out, on
   purpose: the GPS location, thumbnails, the camera maker's notes, XMP, comments, serial numbers and IDs.
   The picture is saved upright, so it isn't turned again in other apps. BMP pictures and pictures saved as TIFF
-  get none. A TIFF saved as PNG keeps these details, without the GPS location (a BigTIFF's camera details and color profile are not read).
+  get none. A TIFF saved as PNG keeps these details, without the GPS location (a BigTIFF's camera details and color
+  profile are not read).
   Pictures **Save all** copies unchanged keep everything, GPS location included.
 
-Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF; a gray TIFF
-with transparency loses it, and becomes 8-bit, when it's cleaned up or saved as PNG).
+Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF). Limits:
+
+- A gray TIFF with transparency loses it when it's cleaned up, cropped or saved as PNG, and a 16-bit one
+  is then saved as 8-bit.
+- Of a file with several pictures (TIFF pages, an animated WebP or PNG), only the first is cleaned and saved, or turned into a PNG.
+- A floating-point TIFF is read only when its values are about 0 to 1.
 
 ## Send to other RulZ apps
 
@@ -172,7 +200,7 @@ python -m venv .venv
 `torchvision` from the same CUDA index, then `requirements-crop.txt` from PyPI, in two separate installs:
 with both indexes in one install, pip takes PyPI's CPU-only PyTorch.)
 
-Tests: `.venv\Scripts\python -m unittest discover tests`
+Tests (they also need `pillow`): `.venv\Scripts\python -m unittest discover tests`
 
 ## License
 
