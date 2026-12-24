@@ -1,6 +1,7 @@
 @echo off
 setlocal
-rem Before delayed expansion is on: that would drop a "!" in the folder's name.
+rem Both before delayed expansion is on: that would drop a "!" in the folder's name.
+set "HERE=%~dp0"
 cd /d "%~dp0"
 setlocal enabledelayedexpansion
 rem Double-click to start the model, the app, and open it in your browser.
@@ -42,5 +43,5 @@ if "%TRAY%"=="1" (
 )
 
 title RulZ Image Crawler
-powershell -NoProfile -ExecutionPolicy Bypass -File start_app.ps1 %ARGS%
+powershell -NoProfile -ExecutionPolicy Bypass -File "!HERE!start_app.ps1" %ARGS%
 if errorlevel 1 pause

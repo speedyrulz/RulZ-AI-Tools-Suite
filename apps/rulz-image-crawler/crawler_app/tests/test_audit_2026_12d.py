@@ -118,6 +118,17 @@ def test_windows_a_page_opens_do_not_stay_open(tmp_path, fake_service):
     assert most <= 2  # the crawl's page, and at most the form's window on its way out
 
 
+@pytest.mark.parametrize("target", ["_self", "_top"])
+def test_a_page_that_moves_itself_on_with_window_open_is_still_followed(tmp_path, fake_service, target):
+    server, port = _serve({"/": _html(f"<script>window.open('/real', '{target}')</script>"),
+                           "/real": _html('<img src="/a.jpg">'), "/a.jpg": (200, JPG, _jpeg("red"))})
+    try:
+        run = asyncio.run(_crawl(tmp_path, fake_service, f"http://127.0.0.1:{port}/"))
+    finally:
+        server.shutdown()
+    assert (run.status, run.stats["matches"]) == ("done", 1), run.errors
+
+
 # ---- the browser's driver ----------------------------------------------------------------------------------------------
 
 
