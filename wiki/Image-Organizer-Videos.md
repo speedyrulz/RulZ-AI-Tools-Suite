@@ -19,9 +19,12 @@ Click a video to open it. It shows its picture first and never starts by itself.
 | `←` / `→`, `Page Up` / `Page Down` | Previous or next photo or video |
 | `,` and `.` | 5 seconds back or forward |
 | `M` | Mute or unmute |
+| `F11` | Full screen and back |
 | `Esc` | Close the viewer |
 
 If a video can't be played, RulZ says why and offers **Open with default app**.
+
+A [[slideshow|Image-Organizer-Photo-Viewer#slideshow]] skips videos unless you switch **Videos** on. Zoom in the viewer is for photos only.
 
 ## People in videos
 RulZ looks at one picture every 2 seconds and groups the faces with the people it knows from your photos.

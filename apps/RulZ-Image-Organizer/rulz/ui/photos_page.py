@@ -19,6 +19,7 @@ from .bgquery import BackgroundQuery
 from .common import (SelectionBar, button, circle_pixmap, face_image, h_scroll, label, media_count, menu_action,
                      month_sections, only_tiles, open_default, photo_tile, plural, show_in_explorer, show_menu)
 from .onthisday import OnThisDayRow
+from .slideshow import ids_to_play, play_button
 from .tilegrid import TileGrid
 
 OTD_HIDDEN_KEY = "otd_hidden_on"   # library setting: the date (ISO) the On this day row was closed
@@ -107,14 +108,15 @@ class PhotosPage(QWidget):
         self.search.setClearButtonEnabled(True)
         search_icon = self.search.addAction(theme.icon("search", theme.C["muted"], 16), QLineEdit.LeadingPosition)
         search_icon.setProperty("_rulzThemeIcon", "search|muted|16")
-        self.search.setMinimumWidth(380)
+        self.search.setMinimumWidth(200)  # gives way in a narrow window, where the row's buttons need the room
+        self.search.setMaximumWidth(380)
         self.search.setAcceptDrops(False)  # a photo dragged over it would leave its file name there
         self.names = QStringListModel()
         comp = _TermCompleter(self.names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setFilterMode(Qt.MatchContains)
         self.search.setCompleter(comp)
-        top.addWidget(self.search)
+        top.addWidget(self.search, 100)  # the free width is the search box's up to its full size, then the stretch's
         self.filter_btn = button("Filters", "filter")
         self.filter_btn.setCheckable(True)
         self.filter_btn.toggled.connect(self._show_filters)
@@ -127,6 +129,9 @@ class PhotosPage(QWidget):
         menu_action(self.ai_menu, "settings", "AI settings…", self._ai_settings)
         self.ai_btn.setMenu(self.ai_menu)
         top.addWidget(self.ai_btn)
+        self.play_btn = play_button()
+        self.play_btn.clicked.connect(lambda: self.ctx.open_slideshow(ids_to_play(self.grid)))
+        top.addWidget(self.play_btn)
         lay.addLayout(top)
 
         self.note = label("", "Muted", wrap=True)  # what the search did that may surprise: a name taken as a person
@@ -236,6 +241,11 @@ class PhotosPage(QWidget):
         self.otd.seeAll.connect(lambda: self.ctx.show_search("on this day"))
         self.otd.dismissed.connect(self._close_on_this_day)
         self.otd.opened.connect(lambda ids, i: self.ctx.open_viewer(ids, i))
+        self.otd_play = play_button(flat=True)  # beside "See all": the row's photos, all years
+        self.otd_play.setEnabled(True)  # the row is only shown when it has photos
+        self.otd_play.clicked.connect(lambda: self.ctx.open_slideshow(list(self.otd.ids)))
+        head = self.otd.layout().itemAt(0).layout()
+        head.insertWidget(head.indexOf(self.otd.see_btn), self.otd_play)
         self.otd_box = QWidget()
         otd_lay = QVBoxLayout(self.otd_box)
         otd_lay.setContentsMargins(24, 0, 24, 8)
@@ -336,6 +346,7 @@ class PhotosPage(QWidget):
             self._waiting_places = True
             self.note.setVisible(False)
             self.grid.set_sections([])
+            self.play_btn.setEnabled(False)
             self.count.setText("")
             self.grid.set_empty("Working out where your photos were taken…",
                                 "This search needs the places of your photos. It can take a moment the first time; "
@@ -361,6 +372,7 @@ class PhotosPage(QWidget):
             sections = month_sections([p for p in photos if p.id in wanted], tiles)
         self.grid.set_sections(sections, keep_scroll=wanted is None or same)
         shown = self.grid.flat
+        self.play_btn.setEnabled(bool(shown))
         self._sel_changed()  # the same photos can be selected, but no longer be favourites (undo, the viewer)
         self.count.setText(media_count(len(shown), sum(t.video for t in shown)) if shown else "")
         if not shown:
@@ -400,6 +412,7 @@ class PhotosPage(QWidget):
         if self._waiting_places:
             self._waiting_places = False
             self.grid.set_sections([])
+            self.play_btn.setEnabled(False)
             self.grid.set_empty("Could not work out the places",
                                 "RulZ could not read your library just now. Change the search or press F5 to try again.")
 

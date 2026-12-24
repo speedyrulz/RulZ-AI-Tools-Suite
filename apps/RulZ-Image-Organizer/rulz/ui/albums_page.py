@@ -9,6 +9,7 @@ from ..db import AlbumNameTaken
 from . import dialogs, theme
 from .common import (SelectionBar, button, button_text, ctx_items, label, menu_action, month_sections, plural,
                      show_menu)
+from .slideshow import ids_to_play, play_button
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -144,6 +145,9 @@ class AlbumPage(QWidget):
         self.sub.setContentsMargins(8, 0, 0, 0)
         col.addWidget(self.sub)
         head.addLayout(col, 1)
+        self.play_btn = play_button()
+        self.play_btn.clicked.connect(lambda: self.ctx.open_slideshow(ids_to_play(self.grid)))
+        head.addWidget(self.play_btn)
         self.rename_btn = button("Rename", "edit")
         self.rename_btn.clicked.connect(lambda: self.rename(self.album_id))
         self.delete_btn = button("Delete album", "delete", danger=True)
@@ -191,6 +195,7 @@ class AlbumPage(QWidget):
         self.grid.set_empty("This album is empty",
                             "Select photos on the Photos page and choose Add to album, or open a photo and use "
                             "its Add to album button.")
+        self.play_btn.setEnabled(bool(self.grid.flat))
         return True
 
     # ---- actions ----------------------------------------------------------------

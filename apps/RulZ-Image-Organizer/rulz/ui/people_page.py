@@ -17,6 +17,7 @@ from .bgquery import BackgroundQuery
 from .common import (SelectionBar, Segmented, button, button_text, circle_pixmap, ctx_items, face_image, h_scroll,
                      label, menu_action, month_sections, open_default, photo_tile, plural, show_in_explorer, show_menu,
                      year_sections)
+from .slideshow import ids_to_play, play_button
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -380,10 +381,14 @@ class PersonPage(QWidget):
         self.tabs = Segmented(["Photos", "Faces", "Review suggestions", "Timeline"])
         self.tabs.changed.connect(self._tab_changed)
         tabs_row.addWidget(self.tabs)
-        tabs_row.addSpacing(12)
-        self.tab_hint = label("", "Muted", wrap=True)
-        tabs_row.addWidget(self.tab_hint, 1)
+        tabs_row.addStretch(1)
+        self.play_btn = play_button()  # here, not in the header: that row is full in a narrow window
+        self.play_btn.clicked.connect(self._slideshow)
+        tabs_row.addWidget(self.play_btn)
         lay.addLayout(tabs_row)
+        self.tab_hint = label("", "Muted", wrap=True)  # a line of its own: beside the button it had no room
+        self.tab_hint.setContentsMargins(30, 0, 30, 8)
+        lay.addWidget(self.tab_hint)
 
         # selection bars
         self.photo_bar = SelectionBar()  # for the Photos and Timeline tabs
@@ -514,6 +519,7 @@ class PersonPage(QWidget):
         self._photos_sel()  # the same photos can be selected, but no longer be favourites (undo, the viewer)
         self._update_companions(p)
         self._update_hint()
+        self.play_btn.setEnabled(bool(self._shown_grid().flat))
         return True
 
     # ---- often with --------------------------------------------------------------
@@ -609,6 +615,8 @@ class PersonPage(QWidget):
             f"Unassigned faces that might be {who}. Select the right ones and confirm.",
             f"The photos of {who} by year, newest first. Click one to open it with {who}'s face marked.",
         ][i])
+        self.tab_hint.setVisible(bool(self.tab_hint.text()))
+        self.play_btn.setVisible(i in (self.TAB_PHOTOS, self.TAB_TIMELINE))  # the face tabs show no photos
         self.photo_bar.setVisible(i in (self.TAB_PHOTOS, self.TAB_TIMELINE) and bool(self._picked()))
         self.face_bar.setVisible(i == self.TAB_FACES and bool(self.faces.selected))
         self.sug_bar.setVisible(i == self.TAB_SUGGEST and bool(self.suggest.selected))
@@ -624,6 +632,7 @@ class PersonPage(QWidget):
         elif i == self.TAB_FACES:
             self._show_faces()
         self._update_hint()
+        self.play_btn.setEnabled(bool(self._shown_grid().flat))
 
     # ---- header actions -------------------------------------------------------
     def _rename(self):
@@ -662,6 +671,13 @@ class PersonPage(QWidget):
         ids = [t.key for t in self.photos.flat]
         if tile.key in ids:  # a refresh can have taken it away while its menu was open
             self.ctx.open_viewer(ids, ids.index(tile.key))
+
+    def _shown_grid(self) -> TileGrid:
+        """The photos a slideshow plays: the Timeline's on that tab, else those of the Photos tab."""
+        return self.timeline if self.stack.currentIndex() == self.TAB_TIMELINE else self.photos
+
+    def _slideshow(self):
+        self.ctx.open_slideshow(ids_to_play(self._shown_grid()))
 
     def _picked(self) -> list[Tile]:
         """The photos selected on the Photos or Timeline tab, whichever is shown."""

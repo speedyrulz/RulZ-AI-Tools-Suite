@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import errno
 import html
+import math
 import os
 import sqlite3
 import threading
 from datetime import datetime
 
 import numpy as np
-from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer,
+                            Signal)
 from PySide6.QtGui import (QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen,
                            QPixmap)
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSlider, QToolButton,
@@ -30,6 +32,10 @@ from .thumbs import ThumbLoader
 FRAME_TOLERANCE_MS = 2
 JUMP_LEAD_MS = 1   # a jump to a frame goes this far into it: asked for its exact start, the player can show the one before
 SKIP_MS = 5000     # what the , and . keys move by
+ZOOM_STEP = 1.2    # one notch of the wheel, or one press of + or -
+BIG_PIXELS = 50_000_000  # the most that is decoded for a close look
+BIG_IDLE_MS = 30_000     # fitted this long, the large picture is let go of
+FACE_MIN_PX = 24         # zoomed in, a drawn face needs this many pixels of the picture that faces are read from
 
 
 def _int(value, default: int) -> int:
@@ -65,6 +71,45 @@ class _LoadJob(QRunnable):
             if was != self.path:  # said as for any missing photo; Windows calls the made-up path an invalid one
                 e = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), was)
             self.sig.done.emit(self.gen, None, None, str(e))
+
+
+def _half(pm):
+    """A picture (QImage or QPixmap) at half its size, every pixel counted."""
+    return pm.scaled((pm.width() + 1) // 2, (pm.height() + 1) // 2, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+
+def _big_side(long: int, size: QSize) -> int:
+    """The long side to decode for a close look at a photo of this long side and the shape of ``size``."""
+    ratio = min(size.width(), size.height()) / max(size.width(), size.height())
+    side = min(long, int(math.sqrt(BIG_PIXELS / ratio)))
+    while side * max(1, round(side * ratio)) > BIG_PIXELS:  # the short side is rounded, maybe upwards
+        side -= 1
+    return side
+
+
+class _BigJob(QRunnable):
+    """Decodes the photo on screen again, larger, for a zoom that shows more pixels than the usual picture has."""
+
+    def __init__(self, gen: int, path: str, side: int, sig: _LoadSignals):
+        super().__init__()
+        self.gen, self.path, self.side, self.sig = gen, path, side, sig
+
+    def run(self):
+        try:
+            li = imaging.load(self.path, self.side, quick=True)
+            w, h = li.image.size
+            data = li.image.tobytes()
+            del li
+            # The format the screen takes, made here: converting 50 megapixels would hold up the window.
+            img = QImage(data, w, h, 3 * w, QImage.Format_RGB888).convertToFormat(QImage.Format_RGB32)
+            # The half size is drawn while the zoom shows less than it has: made here too, for the same reason.
+            result = (_half(img) if max(w, h) > 2 * VIEW_SIDE else None, img, "")
+        except Exception as e:  # noqa: BLE001 - the usual picture stays
+            result = (None, None, str(e) or type(e).__name__)
+        try:
+            self.sig.done.emit(self.gen, *result)
+        except RuntimeError:  # the viewer was destroyed meanwhile
+            pass
 
 
 class _EmbedSignals(QObject):
@@ -123,6 +168,7 @@ class ImageCanvas(QWidget):
     draggedOut = Signal()                  # the photo is being dragged to another program
     navigate = Signal(int)
     resized = Signal()
+    viewChanged = Signal()                 # zoomed, panned or fitted again
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -141,6 +187,17 @@ class ImageCanvas(QWidget):
         self._drag_start: QPointF | None = None
         self._drag_now: QPointF | None = None
         self._grab: QPointF | None = None  # the left button went down here on the photo (not on a face)
+        self.zoom = 1.0    # times the fitted size; 1.0 is fitted
+        self._center = QPointF(0.5, 0.5)  # the point of the picture in the middle of a zoomed view, as fractions of it
+        self._photo_long = 0   # the photo's real long side; 0: what is shown can't be zoomed
+        self.large = QPixmap()     # the same photo decoded larger, for a close look
+        # The two at half their size, a quarter and so on, made when the zoom first draws from them.
+        self._halves: list[QPixmap] = []
+        self._large_halves: list[QPixmap] = []
+        self._face_press: Face | None = None  # zoomed in, the left button went down on this face
+        self._pointer: QPointF | None = None  # where the mouse is over the canvas
+        self._pan_button = None    # the button that is moving a zoomed picture
+        self._pan_last = QPointF()
         self.prev_btn = self._nav_button("prev", -1)
         self.next_btn = self._nav_button("next", 1)
 
@@ -161,7 +218,13 @@ class ImageCanvas(QWidget):
     def resizeEvent(self, e):
         self.prev_btn.move(16, self.height() // 2 - 24)
         self.next_btn.move(self.width() - 64, self.height() // 2 - 24)
+        self._settle()
         self.resized.emit()
+
+    def event(self, e):
+        if e.type() == QEvent.DevicePixelRatioChange:  # moved to another screen: the percentage is another one
+            self._settle()
+        return super().event(e)
 
     def fit_size(self) -> QSize:
         """The size, in pixels of the screen, that the picture is shown at when it fills the window."""
@@ -172,16 +235,160 @@ class ImageCanvas(QWidget):
     def set_image(self, pm: QPixmap) -> None:
         self.image = pm
         self._scaled = QPixmap()
+        self._halves = []
+        self.no_zoom()
         self.update()
 
-    def image_rect(self) -> QRectF:
-        if self.image.isNull():
-            return QRectF()
-        area = QRectF(self.rect()).adjusted(12, 12, -12, -12)
+    def set_large(self, pm: QPixmap, half: QPixmap | None = None) -> None:
+        self.large = pm
+        self._large_halves = [] if half is None else [half]
+
+    # ---- zoom and pan ---------------------------------------------------------
+    def allow_zoom(self, photo_long: int = 0) -> None:
+        """The picture is a photo and can be zoomed. ``photo_long``: its real long side (0: not known)."""
+        self._photo_long = photo_long or max(self.image.width(), self.image.height())
+
+    def no_zoom(self) -> None:
+        """Fitted, and nothing to zoom until ``allow_zoom``: a video, or a photo that is still being decoded."""
+        was = self.zoom > 1.0 or not self.large.isNull()
+        self._photo_long = 0
+        self.zoom = 1.0
+        self._center = QPointF(0.5, 0.5)
+        self.set_large(QPixmap())
+        self._pan_button = None
+        self._face_press = None  # a face of the photo before
+        if was:  # else nothing changes: a video sends this for every frame
+            if self.cursor().shape() in (Qt.OpenHandCursor, Qt.ClosedHandCursor):
+                self.unsetCursor()  # not an arrow: the viewer's busy cursor shows while the next photo loads
+            self.viewChanged.emit()
+
+    @property
+    def zoomable(self) -> bool:
+        return bool(self._photo_long) and not self.video and not self.image.isNull()
+
+    def _area(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(12, 12, -12, -12)
+
+    def _fitted_rect(self) -> QRectF:
+        area = self._area()
         iw, ih = self.image.width(), self.image.height()
         scale = min(area.width() / iw, area.height() / ih, 1e9 if self.video else 2.0)
         w, h = iw * scale, ih * scale
         return QRectF(area.center().x() - w / 2, area.center().y() - h / 2, w, h)
+
+    def image_rect(self) -> QRectF:
+        if self.image.isNull():
+            return QRectF()
+        r = self._fitted_rect()
+        if self.zoom <= 1.0:
+            return r
+        area = self._area()
+
+        def place(size, low, high, middle, center):  # larger than the view: no gap at an edge; smaller: centred
+            if size <= high - low:
+                return middle - size / 2
+            return max(high - size, min(low, middle - center * size))
+
+        w, h = r.width() * self.zoom, r.height() * self.zoom
+        return QRectF(place(w, area.left(), area.right(), area.center().x(), self._center.x()),
+                      place(h, area.top(), area.bottom(), area.center().y(), self._center.y()), w, h)
+
+    def _full_zoom(self) -> float:
+        """The zoom at which one pixel of the photo is one pixel of the screen."""
+        r = self._fitted_rect()
+        return self._photo_long / self.devicePixelRatioF() / max(1.0, r.width(), r.height())
+
+    def max_zoom(self) -> float:
+        return max(4.0 * self._full_zoom(), 4.0)
+
+    def percent(self) -> int:
+        return round(100 * self.zoom / self._full_zoom())
+
+    def zoom_to(self, zoom: float, at: QPointF | None = None) -> None:
+        """Zoom so that the point of the picture at ``at`` (the middle of the view if not given) stays there."""
+        if not self.zoomable:
+            return
+        area = self._area()
+        at = area.center() if at is None else at
+        old = self.image_rect()
+        zoom = min(zoom, self.max_zoom())
+        self.zoom = 1.0 if zoom < 1.001 else zoom  # steps in and back out don't add up to exactly 1
+        fitted = self._fitted_rect()
+        w, h = fitted.width() * self.zoom, fitted.height() * self.zoom
+        self._center = QPointF((area.center().x() - at.x()) / w + (at.x() - old.left()) / old.width(),
+                               (area.center().y() - at.y()) / h + (at.y() - old.top()) / old.height())
+        self._moved(old)
+
+    def _pan(self, delta: QPointF) -> None:
+        if self.zoom <= 1.0:
+            return
+        old = self.image_rect()
+        self._center = QPointF(self._center.x() - delta.x() / old.width(), self._center.y() - delta.y() / old.height())
+        self._moved(old)
+
+    def _settle(self) -> None:
+        """Keep the zoom and the middle of the view within what the window and the screen allow now."""
+        if self.zoom > 1.0 and self.zoomable:
+            zoom = min(self.zoom, self.max_zoom())
+            self.zoom = 1.0 if zoom < 1.001 else zoom
+            self._moved(None)
+        else:
+            self.viewChanged.emit()
+
+    def _moved(self, old: QRectF | None) -> None:
+        """The zoom or the pan changed: hold the picture inside its bounds and let everything on it follow."""
+        r, middle = self.image_rect(), self._area().center()
+        if self.zoom <= 1.0:
+            self._center = QPointF(0.5, 0.5)
+        else:
+            self._center = QPointF((middle.x() - r.left()) / r.width(), (middle.y() - r.top()) / r.height())
+        if old is not None and self._drag_start is not None:  # a box being drawn stays on its spot of the picture
+            self._drag_start = QPointF(r.left() + (self._drag_start.x() - old.left()) / old.width() * r.width(),
+                                       r.top() + (self._drag_start.y() - old.top()) / old.height() * r.height())
+        self._follow()
+        self.update()
+
+    def _follow(self) -> None:
+        if self.zoom <= 1.0:
+            self._pan_button = None
+        if not self.add_mode and self._pan_button is None and self._grab is None:
+            if self._pointer is not None:
+                self._point(self._pointer)
+            elif self.cursor().shape() == Qt.OpenHandCursor:
+                self.unsetCursor()
+        elif self.add_mode and self._pan_button is None:
+            self.setCursor(Qt.CrossCursor)
+        self.viewChanged.emit()
+
+    def wants_large(self) -> bool:
+        """The zoom shows more pixels than the picture has, and the photo has more."""
+        have = max(self.image.width(), self.image.height())
+        r = self.image_rect()
+        return (self.zoom > 1.0 and self.zoomable and self.large.isNull() and self._photo_long > have
+                and max(r.width(), r.height()) * self.devicePixelRatioF() > have + 1)
+
+    def wheelEvent(self, e):
+        dy = e.angleDelta().y()
+        if not self.zoomable or not dy:
+            e.ignore()
+            return
+        self._pointer = e.position()
+        self.zoom_to(self.zoom * ZOOM_STEP ** (dy / 120), e.position())  # a touchpad sends parts of a notch
+        e.accept()
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() != Qt.LeftButton or self.add_mode or not self.zoomable:
+            self.mousePressEvent(e)
+            return
+        if self._face_at(e.position()) is not None:
+            return  # the first click has opened its menu
+        self._grab = None
+        self._pointer = e.position()
+        if self.zoom > 1.0:
+            self.zoom_to(1.0)
+        elif self.image_rect().contains(e.position()):
+            full = self._full_zoom()
+            self.zoom_to(full if full >= 1.25 else 2.5, e.position())
 
     def face_rect(self, f: Face) -> QRectF:
         r = self.image_rect()
@@ -191,10 +398,15 @@ class ImageCanvas(QWidget):
         """No face is under the mouse any more, or tagging was switched on or off: the cursor and tooltip follow."""
         self.hover = None
         self.setToolTip("")
-        if self.add_mode:
+        if self._pan_button is not None:
+            self.setCursor(Qt.ClosedHandCursor)
+        elif self.add_mode:
             self.setCursor(Qt.CrossCursor)
+        elif self.zoom > 1.0 and self._pointer is not None and self.image_rect().contains(self._pointer):
+            self.setCursor(Qt.OpenHandCursor)
         else:
             self.unsetCursor()  # not an arrow: the viewer's busy cursor shows here while a photo loads
+        if not self.add_mode:
             self._drag_start = self._drag_now = None  # a box being drawn when tagging ends is dropped
 
     def _face_at(self, pos: QPointF) -> int | None:
@@ -217,11 +429,14 @@ class ImageCanvas(QWidget):
             return
         ir = self.image_rect()
         dpr = self.devicePixelRatioF()
-        size = QSize(max(1, round(ir.width() * dpr)), max(1, round(ir.height() * dpr)))
-        if self._scaled.size() != size:
-            self._scaled = self.image.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            self._scaled.setDevicePixelRatio(dpr)
-        p.drawPixmap(ir.topLeft(), self._scaled)
+        if self.zoom > 1.0:
+            self._paint_visible(p, ir, dpr)
+        else:
+            size = QSize(max(1, round(ir.width() * dpr)), max(1, round(ir.height() * dpr)))
+            if self._scaled.size() != size:
+                self._scaled = self.image.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                self._scaled.setDevicePixelRatio(dpr)
+            p.drawPixmap(ir.topLeft(), self._scaled)
         accent = QColor(theme.BRAND_RED)
         if self.show_faces and not self.add_mode:
             f = QFont(self.font())
@@ -257,39 +472,117 @@ class ImageCanvas(QWidget):
                 p.setBrush(QColor(238, 1, 13, 45))
                 p.drawRoundedRect(r, 6, 6)
 
+    def _paint_visible(self, p: QPainter, ir: QRectF, dpr: float) -> None:
+        """Zoomed in: only the part in the window, straight from the source pixels. A scaled copy of the whole
+        picture would be many times the window."""
+        shown = ir.width() * dpr
+        pm, halves = self.image, self._halves
+        if not self.large.isNull() and shown > pm.width():
+            pm, halves = self.large, self._large_halves
+        # Drawing takes four source pixels for each one on screen: more than twice the size shown would be grainy and
+        # shimmer while panning. So it is drawn from the smallest half that still has all the pixels that are shown.
+        level = 0
+        while (pm.width() + 1) // 2 >= shown and pm.width() > 1:
+            if level == len(halves):
+                halves.append(_half(pm))
+            pm, level = halves[level], level + 1
+        seen = ir.intersected(QRectF(self.rect()))
+        sx, sy = ir.width() / pm.width(), ir.height() / pm.height()
+        # Whole source pixels, so that the picture lies exactly under the face boxes.
+        left, top = math.floor((seen.left() - ir.left()) / sx), math.floor((seen.top() - ir.top()) / sy)
+        right = min(pm.width(), math.ceil((seen.right() - ir.left()) / sx))
+        bottom = min(pm.height(), math.ceil((seen.bottom() - ir.top()) / sy))
+        p.drawPixmap(QRectF(ir.left() + left * sx, ir.top() + top * sy, (right - left) * sx, (bottom - top) * sy), pm,
+                     QRectF(left, top, right - left, bottom - top))
+
+    def _point(self, pos: QPointF) -> None:
+        """The cursor, the tooltip and the marked face for the mouse at ``pos``."""
+        h = self._face_at(pos)
+        changed = h != self.hover
+        if changed:
+            self.hover = h
+            self.setToolTip("Click to change who this is" if h is not None else "")
+            self.update()
+        if h is not None:
+            shape = Qt.PointingHandCursor
+        elif self.zoom > 1.0 and self.image_rect().contains(pos):
+            shape = Qt.OpenHandCursor
+        else:
+            shape = Qt.ArrowCursor
+        now = self.cursor().shape()
+        if changed or shape == Qt.OpenHandCursor or now in (Qt.OpenHandCursor, Qt.ClosedHandCursor):
+            self.setCursor(shape)
+
+    def _start_pan(self, button, pos: QPointF) -> None:
+        self._pan_button, self._pan_last = button, pos
+        self._grab = self._face_press = None
+        self.hover = None
+        self.setToolTip("")
+        self.setCursor(Qt.ClosedHandCursor)
+        self.update()
+
+    def _end_pan(self) -> None:
+        self._pan_button = None
+        if self.add_mode:
+            self.setCursor(Qt.CrossCursor)
+        elif self._pointer is not None:
+            self._point(self._pointer)
+
     def mouseMoveEvent(self, e):
-        pos = e.position()
+        pos = self._pointer = e.position()
+        if self._pan_button is not None and not e.buttons() & self._pan_button:
+            self._end_pan()  # let go of where the release didn't reach the canvas
+        if self._pan_button is not None:
+            delta, self._pan_last = pos - self._pan_last, pos
+            self._pan(delta)
         if self.add_mode:
             if self._drag_start is not None:
                 self._drag_now = pos
                 self.update()
             return
+        if self._pan_button is not None:
+            return
         if self._grab is not None and e.buttons() & Qt.LeftButton:
             if (pos - self._grab).manhattanLength() >= QApplication.startDragDistance():
-                self._grab = None
-                self.draggedOut.emit()
+                if self.zoom > 1.0:
+                    delta = pos - self._grab
+                    self._start_pan(Qt.LeftButton, pos)
+                    self._pan(delta)
+                elif self._face_press is None:  # a press on a face never drags the photo out
+                    self._grab = None
+                    self.draggedOut.emit()
             return
-        h = self._face_at(pos)
-        if h != self.hover:
-            self.hover = h
-            self.setCursor(Qt.PointingHandCursor if h is not None else Qt.ArrowCursor)
-            self.setToolTip("Click to change who this is" if h is not None else "")
-            self.update()
+        self._point(pos)
 
     def mousePressEvent(self, e):
+        self._pointer = e.position()
+        if e.button() == Qt.MiddleButton and self.zoom > 1.0 and self._pan_button is None:
+            self._start_pan(Qt.MiddleButton, e.position())
         if e.button() != Qt.LeftButton:
             return
         if self.add_mode:
             self._drag_start = self._drag_now = e.position()
             return
+        self._face_press = None
         h = self._face_at(e.position())
         if h is not None:
-            self.faceClicked.emit(self.faces[h], e.globalPosition().toPoint())
+            if self.zoom > 1.0:  # one face can fill the view: a drag from it pans, the menu waits for the release
+                self._face_press, self._grab = self.faces[h], e.position()
+            else:
+                self.faceClicked.emit(self.faces[h], e.globalPosition().toPoint())
         elif self.image_rect().contains(e.position()):
             self._grab = e.position()
 
     def mouseReleaseEvent(self, e):
+        self._pointer = e.position()
+        if e.button() == self._pan_button:
+            self._end_pan()
+        if e.button() != Qt.LeftButton:
+            return
         self._grab = None
+        face, self._face_press = self._face_press, None
+        if face is not None and not self.add_mode:
+            self.faceClicked.emit(face, e.globalPosition().toPoint())
         if not self.add_mode or self._drag_start is None:
             return
         r = QRectF(self._drag_start, e.position()).normalized()
@@ -297,12 +590,15 @@ class ImageCanvas(QWidget):
         self.update()
         ir = self.image_rect()
         r = r.intersected(ir)
+        if self.zoom > 1.0:  # the picture goes on beyond the window: only what can be seen is tagged
+            r = r.intersected(QRectF(self.rect()))
         if r.width() < 12 or r.height() < 12:
             return
         self.boxDrawn.emit(QRectF((r.left() - ir.left()) / ir.width(), (r.top() - ir.top()) / ir.height(),
                                   r.width() / ir.width(), r.height() / ir.height()))
 
     def leaveEvent(self, e):
+        self._pointer = None
         self.reset_pointer()
         self.update()
 
@@ -554,6 +850,14 @@ class ViewerPage(QWidget):
         self._pool.setMaxThreadCount(2)
         self._sig = _LoadSignals(self)
         self._sig.done.connect(self._loaded)
+        self._big_pool = QThreadPool(self)  # its own: a large decode must not hold up the next photo
+        self._big_pool.setMaxThreadCount(1)
+        self._big_sig = _LoadSignals(self)
+        self._big_sig.done.connect(self._big_loaded)
+        self._big_busy = False
+        self._big_failed = 0   # the generation whose large decode was of no use: not tried again
+        self._big_timer = QTimer(self, singleShot=True, interval=BIG_IDLE_MS)
+        self._big_timer.timeout.connect(self._drop_large)
         self._embed_pool = QThreadPool(self)
         self._embed_pool.setMaxThreadCount(1)  # one embed at a time (the engine is not thread-safe)
         self._embed_sig = _EmbedSignals(self)
@@ -612,6 +916,11 @@ class ViewerPage(QWidget):
         self.position = QLabel()
         self.position.setStyleSheet("color: #9aa0b0; padding-left: 8px;")
         bl.addWidget(self.position)
+        self.zoom_label = QLabel()  # empty while the photo is fitted
+        self.zoom_label.setStyleSheet("color: #9aa0b0; padding-left: 8px;")
+        self.zoom_label.setToolTip("Zoom (+ and − change it, 0 fits the photo)")
+        self.zoom_label.setAccessibleName("Zoom")
+        bl.addWidget(self.zoom_label)
         bl.addStretch(1)
         self.faces_btn = self._tool("face", "Show faces (F)", self._toggle_faces, checkable=True)
         self.faces_btn.setChecked(True)
@@ -636,6 +945,7 @@ class ViewerPage(QWidget):
         self.canvas.draggedOut.connect(self._drag_out)
         self.canvas.navigate.connect(self.step)
         self.canvas.resized.connect(self._canvas_resized)
+        self.canvas.viewChanged.connect(self._view_changed)
         left.addWidget(self.canvas, 1)
         self._build_video_bar(left)
         root.addLayout(left, 1)
@@ -822,6 +1132,7 @@ class ViewerPage(QWidget):
         self._gen += 1
         self._embed_ctx.clear()
         self.pil = None
+        self.canvas.no_zoom()  # another item starts fitted
         self._leave_video()  # playback of the item before ends, and its file is let go of
         if ph is None:
             self._loading = False
@@ -870,9 +1181,60 @@ class ViewerPage(QWidget):
         else:
             self.canvas.message = ""
             self.canvas.set_image(QPixmap.fromImage(img))
+            ph = self._photo()
+            if ph is not None and not ph.is_video:
+                self.canvas.allow_zoom(max(ph.width or 0, ph.height or 0))
         self.canvas.faces = self._faces
         self.canvas.update()
         self._show_rows()
+
+    # ---- zoom -----------------------------------------------------------------
+    def _view_changed(self) -> None:
+        c = self.canvas
+        self.zoom_label.setText(f"{c.percent()}%" if c.zoom > 1.0 and c.zoomable else "")
+        if c.zoom > 1.0:
+            self._big_timer.stop()
+            self._load_large()
+        elif c.large.isNull():
+            self._big_timer.stop()
+        elif not self._big_timer.isActive():
+            self._big_timer.start()
+
+    def _load_large(self) -> None:
+        """Decode the photo larger when the zoom asks for it: one such decode at a time."""
+        if self._big_busy or self._big_failed == self._gen or not self.canvas.wants_large():
+            return
+        ph = self._photo()
+        if ph is None:
+            return
+        side = _big_side(max(ph.width, ph.height), self.canvas.image.size())
+        if side <= max(self.canvas.image.width(), self.canvas.image.height()):
+            return
+        self._big_busy = True
+        self._big_pool.start(_BigJob(self._gen, ph.path, side, self._big_sig))
+
+    def _big_loaded(self, gen: int, half, img, err: str) -> None:
+        self._big_busy = False
+        if gen != self._gen:
+            self._load_large()  # the photo on screen may be waiting for its turn
+            return
+        c = self.canvas
+        if not c.zoomable:
+            return
+        if img is not None:
+            have = c.image.size()
+            off = img.width() * have.height() / (img.height() * have.width()) - 1
+            if abs(off) * min(have.width(), have.height()) > 1.5:  # more than rounding: the file is another picture
+                img = None
+        if img is None:
+            self._big_failed = gen
+            return
+        c.set_large(QPixmap.fromImage(img), None if half is None else QPixmap.fromImage(half))
+        c.update()
+        self._view_changed()  # fitted again meanwhile: it is let go of after a while
+
+    def _drop_large(self) -> None:
+        self.canvas.set_large(QPixmap())
 
     # ---- videos ---------------------------------------------------------------
     def _get_player(self):
@@ -1467,7 +1829,21 @@ class ViewerPage(QWidget):
                     self.canvas.highlight_person = pid
             self._apply(lambda: None)
 
+    def _too_small(self, box: QRectF) -> bool:
+        """A box drawn zoomed in can look large and cover a few pixels of the picture the face is read from: the tag
+        would hold a blur. It needs FACE_MIN_PX of them, or what the smallest box of the fitted photo covers."""
+        c = self.canvas
+        if c.zoom <= 1.0 or self.pil is None:
+            return False
+        w, h = self.pil.size
+        need = min(FACE_MIN_PX, 12 * w / c._fitted_rect().width())
+        return min(box.width() * w, box.height() * h) < need
+
     def _add_face(self, box: QRectF):
+        if self._too_small(box):  # tagging stays on, for another box
+            dialogs.info(self, "Face too small", "This box holds too few pixels of the photo to read a face from. "
+                         "Draw it around the whole head, or tag a larger face.")
+            return
         self.add_btn.setChecked(False)
         self.canvas.add_mode = False
         self.canvas.reset_pointer()
@@ -1599,6 +1975,10 @@ class ViewerPage(QWidget):
                 self._toggle_add()
             else:
                 self.close_viewer()
+        elif k in (Qt.Key_Plus, Qt.Key_Equal, Qt.Key_Minus, Qt.Key_0) and self._video is None \
+                and not e.modifiers() & Qt.AltModifier:
+            c = self.canvas
+            c.zoom_to(1.0 if k == Qt.Key_0 else c.zoom / ZOOM_STEP if k == Qt.Key_Minus else c.zoom * ZOOM_STEP)
         elif k in (Qt.Key_Left, Qt.Key_PageUp):
             self.step(-1)
         elif k == Qt.Key_Space and self._video is not None:

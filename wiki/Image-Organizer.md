@@ -24,7 +24,8 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 | Undo a change with Ctrl+Z | [[Undo|Image-Organizer-Undo]] |
 | Export a person for LoRA training or a family tree, or share names with other photo programs | [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]] |
 | Tag photos with an AI model, or look for things like "red sweater" | [[AI Tagging and Search|Image-Organizer-AI-Tagging-and-Search]] |
-| Use the full-size viewer, tag a missed face | [[Photo Viewer|Image-Organizer-Photo-Viewer]] |
+| Use the full-size viewer, zoom, tag a missed face | [[Photo Viewer|Image-Organizer-Photo-Viewer]] |
+| Play photos as a slideshow | [[Photo Viewer|Image-Organizer-Photo-Viewer#slideshow]] |
 | Switch between dark and light | [[Appearance|Image-Organizer-Appearance]] |
 | Fix a problem or answer a question | [[FAQ and Troubleshooting|Image-Organizer-FAQ-and-Troubleshooting]] |
 | Build it from source, or see how it works | [[How It Works|Image-Organizer-How-It-Works]] |
@@ -49,6 +50,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.8.0 | **Zoom**: the mouse wheel, `+` / `-` and a double click zoom into a photo in the viewer (not videos). **Slideshow**: play what a page shows, or your selected photos, full screen; videos are skipped unless you switch them on. **Full screen**: `F11`. RulZ no longer freezes in a rare case while it reads thumbnails. See [[Photo Viewer|Image-Organizer-Photo-Viewer#zoom]]. |
 | 2.7.0 | **Backup**: a new card on the Library page saves your names, albums, favourites, tags and face pictures in one file, by hand or every week, and restores it. Your photos are not in it. **Find folder...** keeps your work when a folder moved to another drive letter, a new drive or a new name. **Missing photos**: when very many files of a folder are gone, a scan keeps them and asks before it removes them. A **damaged library** found at start can be restored from a backup right there. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]] and [[Library and Scanning|Image-Organizer-Library-and-Scanning#a-folder-moved]]. |
 | 2.6.0 | Fixes from a stability and security audit, listed under [What 2.6.0 fixes](#what-260-fixes). |
 | 2.5.6 | Less memory, with the same results. **Scanning** shares the big face models between its threads, and big PNG, TIFF and other see-through, greyscale or turned pictures need less memory to open. **Grouping faces** and **exporting** full-size photos need less too. The face models are let go of two minutes after you last drew a box, and minimizing the window frees most of the thumbnails. **AI with the Training Captioner's server**: RulZ waits when the Captioner is still loading its model instead of loading a second copy onto the graphics card, and its own server closes when you switch AI off or to another server. |

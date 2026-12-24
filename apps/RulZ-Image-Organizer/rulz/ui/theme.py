@@ -368,6 +368,19 @@ QPushButton[primary="true"]:disabled { background: %(placeholder)s; border-color
 #InfoPanel QLabel { color: %(text)s; }
 #FaceRow { border-radius: 10px; }
 #FaceRow:hover { background: %(hover)s; }
+/* The bar of a slideshow: always dark, over the photo. */
+#SlideBar { background: rgba(10,10,11,0.86); border: 1px solid rgba(255,255,255,0.16); border-radius: 14px; }
+#SlideBar QLabel { color: #f2f3f7; background: transparent; }
+#SlideBar QToolButton { color: #f2f3f7; }
+#SlideBar QToolButton:hover { background: rgba(255,255,255,0.12); }
+#SlideBar QToolButton#SlideToggle { border: 2px solid rgba(255,255,255,0.22); padding: 4px 12px; }
+#SlideBar QToolButton#SlideToggle:checked { background: rgba(238,1,13,0.45); border-color: transparent; }
+#SlideBar QToolButton#SlidePlay { background: %(accent)s; }
+#SlideBar QToolButton#SlidePlay:hover { background: %(accent_hover)s; }
+#SlideBar QToolButton:focus, #SlideBar QToolButton#SlideToggle:focus { border: 2px solid %(accent)s; }
+#SlideBar QToolButton#SlidePlay:focus { border: 2px solid #ffffff; }
+#SlideBar QComboBox { background: rgba(255,255,255,0.10); color: #f2f3f7; border: 1px solid rgba(255,255,255,0.22); }
+#SlideBar QComboBox:focus { border: 2px solid %(accent)s; }
 /* The control bar under a video: always dark like the viewer; its one accent-coloured action is the play button. */
 #VideoBar { background: #0a0a0b; }
 #VideoBar QLabel { color: #f2f3f7; }
