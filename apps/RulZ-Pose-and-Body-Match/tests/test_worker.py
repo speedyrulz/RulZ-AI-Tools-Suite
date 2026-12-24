@@ -279,6 +279,25 @@ def test_a_failing_thumbnail_before_the_first_load_is_an_engine_error(rec, make,
     assert len(lines(rec, "loads.txt")) == 1
 
 
+@pytest.mark.parametrize("text, new_process", [
+    ("CUDA error: unknown error", True),
+    ("cuDNN error: CUDNN_STATUS_EXECUTION_FAILED", True),
+    ("CUDA error: device-side assert triggered", True),
+    ("index 5 is out of bounds", False),
+])
+def test_a_cuda_failure_ends_the_worker_so_the_next_call_works(rec, make, image, text, new_process):
+    worker = make("t-cuda")
+    worker.analyse_file(image)
+    before = proc_of(worker).pid
+    (rec / "cuda.txt").write_text(text, encoding="utf-8")
+    with pytest.raises(EngineAnalyseError, match=text):
+        worker.analyse_file(image)
+    if new_process:
+        assert worker.analyse_file(image).people and proc_of(worker).pid != before
+    else:  # one image failed: the loaded model stays
+        assert proc_of(worker).pid == before
+
+
 def test_a_thumbnail_out_of_memory_is_an_engine_error_not_vram(rec, make, image, tmp_path):
     from posematch.library import add_sources, connect, index_library
     from posematch.library.thumbs import thumbs_dir

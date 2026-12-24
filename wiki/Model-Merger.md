@@ -35,7 +35,7 @@ It starts its own ComfyUI on Windows (or uses one you already run), checks memor
   ComfyUI servers use, and whether the folders and Python exist. Anything that needs your OK has to be ticked first.
 - **GPU picker** with memory and load, a live server log, and a summary of what the server can do (models found, merge
   and save nodes, per-model block merge nodes).
-- **Pages:** Merge, LoRA merge, Quantize, Sweep, Results and History in the left bar, and Server and Settings below
+- **Pages:** Merge, LoRA merge, Quantize, Sweep, Queue, Results and History in the left bar, and Server and Settings below
   them. **Settings** has the dark or light theme (dark is the default; the button at the top right or Ctrl+Shift+L
   switches too), **Cloud keys**, the **vast.ai machines** lists and the version.
 
@@ -66,6 +66,7 @@ The **Own server** card has these fields (they are locked while the server runs)
 | Base folder | Where the own server keeps its `output`, `input`, `user` and `custom_nodes` folders (default: a `comfy` folder in the app's own data folder). It must be outside the ComfyUI folder. |
 | Models folder | The models it reads. Empty means the `models` folder inside your ComfyUI folder. |
 | First port | The first free port at or above this one is used (default 8288). |
+| Load my custom nodes | Also loads the node packs of your ComfyUI folder. Off by default. |
 | Extra options | Added to the ComfyUI command line, split on spaces. |
 | Minimum free memory (GiB) | Below this much free memory you must confirm before starting (default 24). |
 | Stop wait (seconds) | The time between Ctrl+C and forcing the server to stop (default 20). |
@@ -182,9 +183,10 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
 - **After saving** the app reads the file back and compares 16 of its layers with the weighted sum of the inputs.
 - An existing file is never overwritten; the new one gets `-2`, `-3`… instead. A `.recipe.json` with the inputs,
   weights, mode and rank is saved next to it. **Cancel** removes only the merge's own partial file.
-- Speed on the CPU, two rank-32 LoRAs with 252 layers: exact merge about 10 s, shrink to rank 32 about 25 s. Shrinking
+- Speed on the CPU, two rank-32 LoRAs with 252 layers: exact merge 11 s, shrink to rank 32 about 25 s. Shrinking
   many high-rank LoRAs can take minutes. One SDXL LoRA of rank 64 with 788 layers (0.18.0): rank table 44 s, shrink to
-  rank 32 about 72 s (394 MB to 197 MB, 98.0% kept on average, lowest layer 81.5%).
+  rank 32 in 74 s (394 MB to 197 MB, 98.0% kept on average, lowest layer 81.5%). Version 0.32.1 cut the shrink and
+  the rank table by about 60% in tests.
 - LoRA files reached through a symbolic link with an absolute target cannot be read from Windows; use a hard link or a
   copy in the models folder.
 
@@ -444,11 +446,18 @@ Runs a measurement on a GPU rented on vast.ai, for a model too large for your ow
 - **Check price** asks vast.ai for the cheapest matching offer without renting and shows the GPU, its hourly price and the estimated cost, for exactly the options on screen.
 - **The tick** ("Rent and spend up to $X, plus traffic") is needed for every rental, for exactly the request being started. The spend cap stops the run; traffic is billed on top.
 - **Tokens:** **Send Hugging Face and Civitai tokens** is off by default, and then the machine gets no token. Turn it on only for private or gated sources: the tokens that are set go to the machine as part of its environment when it is rented, and the tick says so. A build with an upload needs the Hugging Face token, so it stays on then. The vast.ai key never goes to the machine.
-- **Build on the rental** (optional) builds mixes there and can upload them to a Hugging Face bucket.
+- **Build on the rental** (optional) builds mixes there and uploads them to a Hugging Face bucket (`hf-bucket:owner/bucket`, optionally with `/prefix`). The bucket is required: the built files are not copied back to this PC.
 - **Not from the queue:** a queued job that asks for a rental fails. Quick quantize, Mixes and Verify never rent.
 - **Rentals of earlier versions** (before 0.27.0, under WSL) are not known to this version. Look at the vast.ai console once and destroy any you no longer need.
 
-**When the machine is destroyed:** when the run ends, with a report or an error; when the spend cap or the time cap is reached; on **Cancel**; and when you close the app (the app waits up to ten minutes for it). The app never kills the engine, because that would skip the destroy.
+**When the machine is destroyed:**
+
+- when the run ends, with a report or an error;
+- when the spend cap or the time cap is reached;
+- when the machine dies during the job (0.33.1): vast.ai says it stopped or is gone, or it has not answered for about 30 minutes;
+- on **Cancel**, and when you close the app (the app waits up to ten minutes for it).
+
+The app never kills the engine, because that would skip the destroy.
 
 **What covers a crash:**
 
@@ -482,7 +491,7 @@ Windows is kept awake while a rental runs, and for the checks right after it.
 Mark a vast.ai machine as a favorite or ignore it. The lists are shared with every RulZ app that rents on vast.ai.
 
 - **Ignored:** the engine never rents a machine on your ignored list.
-- **Favorite:** the engine picks a favorite machine instead of the cheapest offer when the favorite costs at most 15% more per hour. This app is the only one that picks a machine by itself.
+- **Favorite:** the engine picks a favorite machine instead of the cheapest offer when the favorite costs at most 15% more per hour.
 - **Mark a machine:** use **Favorite** or **Ignore this machine** on the checked offer or on a vast.ai run's details.
 - **See and edit the lists:** Settings, **vast.ai machines**, lists both, with **Remove favorite** and **Un-ignore**.
 - **What is marked:** the machine (vast.ai's machine id), not the single offer. A machine is on one list only.
@@ -639,14 +648,14 @@ Every merge, bake, quantize, measurement and sweep, newest first. Reopen or re-r
 <details>
 <summary>More details</summary>
 
-The **History** page lists every merge, bake, combine, LoRA merge, extract, quantize run, measurement, verification and sweep, newest first, and keeps them after the app closes.
+The **History** page lists every merge, bake, combine, LoRA merge, extract, quantize run, measurement, verification and sweep, newest first, and keeps them after the app closes (besides the sweeps, the newest 500).
 Filter by kind or search by name.
 
 - **Reopen** fills the entry's page with its recipe; for a sweep it also sets the Merge page to the sweep's merge and
   loads its workflow again.
 - **Re-run** reopens the entry and starts it with the same checks as that page's start button; if a check fails, or you
   change the recipe while it checks, it stops and says why.
-- **Remove from history** forgets a merge entry (the saved file stays). **Delete grid** moves a sweep's folder to the
+- **Remove from history** forgets an entry that is not a sweep (the saved file stays). **Delete grid** moves a sweep's folder to the
   Recycle Bin.
 
 ![The History page (made-up files)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/12-history-dark.png)
@@ -693,6 +702,16 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.33.1:** Fixes from an audit.
+  - **Rentals:** a rented machine that dies during a measurement is given up and destroyed (within minutes when vast.ai says it
+    stopped, after about 30 minutes when it only does not answer), not at the time or spend cap. A model file whose download stopped early is refused before anything is built, uploaded or rented.
+  - **Cancel:** cancelling a merge no longer ends it as failed with "Interrupted", which also stopped the queue.
+  - **Sweeps:** one lost answer of the server no longer ends the sweep. A sweep whose folder you deleted yourself can be
+    removed from the list.
+  - **Keys:** a damaged key file no longer blocks the keys. Save the key again; the damaged file is kept.
+  - **Messages:** History says when its file cannot be read, **Install LPIPS** shows how it ended after you left the page,
+    Add difference refuses the same file as B and C, and starting the app while it is still closing says so.
+  - The engine is now Model Quantization Optimizer 0.4.4.
 - **0.33.0:** Before a quick quantize, mix build, measurement or verification on this PC, the app asks its own idle ComfyUI
   server to unload its models, as the queue already did. That frees the graphics memory and RAM of its last job.
 - **0.32.3:** Uses less memory, with the same results. In tests, an exact LoRA merge needed about 15 % less memory at its
@@ -726,6 +745,10 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
   when another one has the same name, use your seeds and steps when the workflow links them, and work with Flux and SD3
   text nodes. Quantize refuses files with diffusers layer names, which came out broken before. Compare models no longer
   shows plain bf16 or fp8 rounding as a change. The engine is now Model Quantization Optimizer 0.4.3.
+
+<details>
+<summary>Older versions</summary>
+
 - **0.30.0:** Measuring on a GPU rented on vast.ai works again, now on Windows (OpenSSH of Windows, the app's own SSH
   key). A record is written before anything is rented, and a new **Rented machines** card on the Quantize page, a badge
   in the side bar and checks after each run, at app start and when Windows wakes up show any machine that is not known
@@ -801,10 +824,6 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
   lines broke the check ("printed no valid JSON").
 - **0.14.3:** Node packs that expect ComfyUI's web server (route, preview or progress calls) load and run in a
   measure: some packs failed to load, and a preview call could stop calibration.
-
-<details>
-<summary>Older versions</summary>
-
 - **0.14.2:** Files sent to a rented machine whose names have spaces, quotes or other special characters are
   uploaded safely.
 - **0.14.1:** On vast.ai, model files uploaded from this PC keep their names (a LoRA was seen on the rented

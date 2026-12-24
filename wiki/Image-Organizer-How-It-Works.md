@@ -34,6 +34,12 @@ These are small, fast models running on your own PC rather than large cloud mode
 | Grouping | `rulz/clustering.py` |
 | Scanning, thumbnails | `rulz/scanner.py`, `rulz/imaging.py` |
 | Reading videos | `rulz/video.py` |
+| Places | `rulz/places.py` |
+| Undo | `rulz/undo.py` |
+| Copy to folder, and moves | `rulz/transfer.py` |
+| Exports and XMP sidecars | `rulz/export.py`, `rulz/xmp.py` |
+| Duplicates and the Recycle Bin | `rulz/duplicates.py`, `rulz/recycle.py`, `rulz/remove.py` |
+| Send to Image Preparer | `rulz/rulz_sendto.py` |
 | Optional AI tagging and Look for | `rulz/ai/` |
 | Database | `rulz/db.py` |
 | Interface | `rulz/ui/` |

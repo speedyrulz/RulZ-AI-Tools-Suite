@@ -33,6 +33,9 @@ the same as before.
 - **Show only** keeps the results that face a chosen way, have the arms or legs in frame, or had enough limbs to compare.
 - The compare view follows the same choices.
 
+**0.3.9**: after a graphics driver reset or another CUDA failure, the next image or **Analyse** starts the engine
+again. Before, every image failed until you pressed **Unload** or restarted the app.
+
 **0.3.8**: fixes from an audit.
 
 - **Library**
