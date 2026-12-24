@@ -102,6 +102,7 @@ class EngineHost(QObject):
     index_progress = Signal(object, int, int, str, object)  # token, done, total, path, ProgressStatus
     index_finished = Signal(object, object)  # token, IndexSummary (summary.stopped is True if cut short)
     index_failed = Signal(object, object)  # token, HostError
+    old_run_ended = Signal()  # a run that set_engine replaced writes nothing any more
     references_ready = Signal(object, object)  # token, ReferenceSet
     references_failed = Signal(object, object)  # token, HostError
     ranked = Signal(object, object)  # token, RankResult
@@ -329,6 +330,9 @@ class EngineHost(QObject):
     @Slot(object)
     def _on_inbox(self, event: tuple) -> None:
         kind, token, generation, signal, args = event
+        if kind == "old_run_ended" and not self._closed:
+            self.old_run_ended.emit()
+            return
         if self._closed or generation != self._generation:
             return  # a reply from before set_engine, or after shutdown
         if kind == "status":
@@ -534,6 +538,9 @@ class EngineHost(QObject):
             with self._cond:
                 if self._active_run is run:
                     self._active_run = None
+                replaced = generation != self._generation
+            if replaced:
+                self._post("old_run_ended", None, generation, None)
             # Whatever was asked while the run ended; but not on a runner that was just closed (its
             # load failed): the engine loop then serves the search with a new one.
             if not self._shutdown and runner is not None and self._runner is runner:
