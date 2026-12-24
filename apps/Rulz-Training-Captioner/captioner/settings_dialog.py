@@ -304,6 +304,15 @@ class SettingsForm(QWidget):
     def _gpu_note_update(self, *_):
         self.gpu_note.setVisible(bool(self.gpu_checks) and not any(c.isChecked() for _, c in self.gpu_checks))
 
+    def set_values(self, values):
+        """Show new values of some settings (a prompt's remembered ones); the other fields keep what they hold."""
+        fields = {"temperature": self.temp.setValue, "max_tokens": self.maxtok.setValue,
+                  "max_image_side": self.side.setValue, "single_line": self.single.setChecked,
+                  "required_words": self.required_words.setText}
+        for key, value in values.items():
+            if key in fields:
+                fields[key](value)
+
     def result_settings(self):
         s = dict(self.s)
 
