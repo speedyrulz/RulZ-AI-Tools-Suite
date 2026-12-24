@@ -110,7 +110,8 @@ describe.runIf(win)('a real command', () => {
     const starter = lines('started.jsonl').find((p) => (p.args as string[])[0] === 'starter')!.pid as number
     // (a program that is being ended can be out of the listing a moment before it is gone)
     const ended = [pidIn('command.pid'), pidIn('helper.pid'), c.pid!]
-    await until(() => !ended.some(alive), 10_000)
+    // (the next line says which one is still there)
+    await until(() => !ended.some(alive), 10_000).catch(() => undefined)
     expect(ended.map(alive)).toEqual([false, false, false])
     expect([starter, pidIn('long.pid')].map(alive)).toEqual([true, true])
   }, 60_000)
