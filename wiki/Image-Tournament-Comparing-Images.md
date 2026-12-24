@@ -1,6 +1,6 @@
 # Comparing Images
 
-## Two ways to view a match
+## Three ways to view a match
 
 | Side by Side | Split |
 |---|---|
@@ -12,6 +12,10 @@ Switch with the **Side by Side** / **Split** buttons, or press `V` (or `S`). The
 ### Split view
 
 The left image shows on the left of the divider, and the right image on the right. **Drag the red divider** left or right to reveal more of either image. This makes small differences, such as sharpness, noise or color, easy to spot, because the same spot in both images is lined up under the divider.
+
+### Flip view
+
+Flip view shows one image at a time, as large as the window allows. Press `X` to switch to it (or use **More > Flip view**; **Flip** in the header of the new look). It starts with the left image. **Hold `X`** to see the right image in exactly the same spot, and let go to see the left one again, so even a tiny change jumps out. The label says which of the two you're looking at. `V` goes back to the view you had before.
 
 ## Zoom and pan
 
@@ -36,3 +40,21 @@ Turn on **Keep zoom** to keep your zoom and position when moving to the next mat
 ## The info labels
 
 Each image has a label showing its file name, its size in pixels, its file size, and the current zoom level. The labels read **LEFT** and **RIGHT** so you can match them to the **Keep Left** and **Keep Right** buttons.
+
+### Hide the names
+
+Turn on **Hide names until there is a champion** (under **More**, or in the new look's Settings) to judge the pictures and nothing else: during a match the labels show only **LEFT** and **RIGHT**. Images you add are shuffled, and if you turn it on before the first pick, the ones already there are shuffled too. The champion is shown with its name.
+
+## Generation settings
+
+Turn on **Show generation settings** (under **More**, or in the new look's Settings), or press `I`, to see a box at the bottom of each image with what it was made with: model, LoRAs, seed, steps, CFG, sampler, scheduler and prompt.
+
+- The settings are read from **PNG files** made with **ComfyUI** or **A1111/Forge**. JPEG and WebP files are not read.
+- Lines that differ between the two images are marked with `≠`, in bold and in the accent colour. A value that only one of them has shows as `–` on the other. A long prompt is cut to the part where the two differ.
+- Custom ComfyUI nodes may leave a line empty.
+- While names are hidden, the settings are hidden too during a match; the champion shows them.
+- In a small window the lower lines are left out.
+
+## An image's menu
+
+Right-click an image for **Show in Explorer**, **Copy path** and **Copy image**, and **Copy settings** for an image that has [generation settings](#generation-settings). The image copy is the whole image at its full size; transparent parts turn white. The menu is off during a match while names are hidden.

@@ -16,7 +16,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 
 - **Add images**: click *Add Images…* (Ctrl+O), or drag files or folders onto the window.
 - **Rearrange**: drag a tile to a new slot, or *Sort A–Z* by file name. Delete removes the selected tile.
-- **File names and labels**: a name under each image, and your own row and column labels.
+- **Undo and redo**: Ctrl+Z and Ctrl+Y, up to 50 steps.
+- **File names and labels**: a name (or a text of your own) under each image, and your own row and column labels.
 - **Layout**: columns, padding, text sizes, background (white, gray, black or transparent) and text color.
 - **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*.
 - **Export** (Ctrl+E): one PNG or JPG (with a quality setting) at 1–200% of full resolution, with a live preview and the
@@ -29,7 +30,9 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - A folder's images are added in name order (img2 before img10). Its subfolders are skipped.
 - Dropping onto the grid inserts the images at the slot marked in red.
 - Big batches load several images at once, with progress in the status bar.
-- Right-click a tile to remove it or show it in File Explorer. *Sort A–Z* puts img2 before img10 too.
+- Right-click a tile to edit its text, remove it or show it in File Explorer. *Sort A–Z* puts img2 before img10 too.
+- Undo (Ctrl+Z) and redo (Ctrl+Y or Ctrl+Shift+Z) are also in the **Grid** menu, in both looks. They cover the images, their
+  text, the labels and the layout options. While you type in a box, Ctrl+Z stays with that box.
 - Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
 
 </details>
@@ -38,6 +41,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 <summary>Labels, tile sizes and layout</summary>
 
 - File names are shown without the extension. Turn them off with *Show file name under each image*.
+- To write something else under an image, double-click the text, or right-click the tile > *Edit text*. The file keeps its
+  name, and *Use the file name again* puts it back. *Lines of text* (1–6) lets longer text wrap before it ends in "…".
 - Type row and column labels in the side panel (one per line), or double-click a header on the grid. Each set can be
   turned off.
 - A set of labels you leave completely empty takes no space in the saved image. One empty label in a set that has others
@@ -50,11 +55,12 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 </details>
 
 <details>
-<summary>Dark or light look, and where settings are kept</summary>
+<summary>Dark or light look, and what is remembered</summary>
 
 - Black and red (the default) or white and red, matching the other RulZ apps.
 - Switch with the *Light mode* checkbox at the right end of the toolbar.
-- The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`.
+- The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`, with the layout options. Padding and text sizes are saved
+  only if you set them by hand; *Auto-size text & padding* forgets them. Labels and the text under images aren't saved.
 
 </details>
 
@@ -118,7 +124,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, and the main window shown off screen). The release workflow does this.
+  background threads, undo, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -130,12 +136,16 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/NewUi/` | The new look (preview): colours (`NewPalettes.cs`), control styles (`NewTheme.xaml`), Lucide icons (`Icons.cs`), dialog (`NewDialog.cs`), and the side bar, header, Layout panel and side panels (`NewLayout.cs`) |
 | `src/ExportWindow.cs` | Export dialog: scale, resolution preview, format |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
+| `src/Cells.cs` | The grid's cells, a whole grid as one undo step, and the layout options kept between starts |
+| `src/History.cs` | Undo and redo |
 | `src/Renderer.cs` | Draws the full-resolution output and encodes PNG/JPG |
 | `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
 | `src/Theme.xaml` | The old look's control styles (buttons, inputs, sliders, scroll bars, menus), dark and light |
 | `src/ChooseLook.cs` | First-run "Choose your look" dialog |
 | `src/Ui.cs` | Small UI helpers (number box, input dialog, section headings) |
 | `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
+| `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
+| `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |
 

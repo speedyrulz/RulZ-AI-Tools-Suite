@@ -5,9 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="dark light" />
     <title>RulZ Writer</title>
+    <style>
+      /* Only seen when the app's script can't start (the app replaces it at once): an Android System WebView that is too old. */
+      #too-old { margin: 25vh 24px 0; color: #ddd; font: 17px/1.5 sans-serif; text-align: center; opacity: 0; animation: too-old 0s 8s forwards; }
+      @keyframes too-old { to { opacity: 1; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <p id="too-old">RulZ Writer could not start. Update <b>Android System WebView</b> and <b>Chrome</b> in the Play Store, then open the app again.</p>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

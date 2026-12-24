@@ -685,6 +685,16 @@ to see whether a difference holds for other seeds). With a **second setting** th
 - **Warnings** say what the app found and changed: where the prompt came from, LoRA loaders of the workflow that are
   applied on top of the merge, a negative prompt that uses the same text field as the positive one, and the outputs
   left out.
+- **Input files (0.34.0):** the app's own ComfyUI server has its own input folder. When the workflow loads an image, video
+  or audio file that is not there, a sweep takes it from your ComfyUI folder and puts a copy, named `rulz_…`, in the own
+  server's input folder; it stays there for the next sweep. A file that is in neither folder stops the start, with its
+  name. This knows ComfyUI's own loaders and those of VideoHelperSuite. On a server by URL nothing is copied.
+- **The LoRAs are checked first (0.34.0),** with the rules of the Merge page. A LoRA that does not fit model A stops the
+  start, because every column would look the same. One that fits partly, or that could not be checked, gives a warning
+  on the sweep and on Results. The app also counts the LoRA weights ComfyUI's log says it did not load; no such warning
+  does not prove that every weight was applied. This needs the own server; Model file sweeps skip the check.
+- **Overnight (0.34.0):** Windows does not go to sleep by itself while a sweep, the queue or scoring runs (the screen may
+  turn off). The launcher gets a note when a sweep is done or failed.
 - The images run one at a time, column by column, so the models of one column are loaded once. **Cancel** removes only
   this grid's job from the queue or stops it while it runs (on a server you share, a job that is already running
   finishes and its image is dropped).
@@ -997,6 +1007,8 @@ images yet, and rentals on Windows were tried twice. Look at the vast.ai console
   int8 models at 512x512: one sweep of 4 images (2 ratios, 2 seeds; about 45 s, and about 12 s before it to start the second
   server), and one that was cancelled while both cards rendered. Not tried on real cards: **Model A alone** on two cards,
   sweeps of two settings, Model file sweeps, queued sweeps, and a second server that is lost during a sweep.
+- Not tried with a real server or model yet (0.34.0): bringing over input files, the LoRA check of a sweep and its count of
+  skipped weights, and staying awake during a sweep.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps

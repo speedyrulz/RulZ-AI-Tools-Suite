@@ -31,7 +31,7 @@ from .folder import list_image_files
 from .neardup import Fingerprint, NearDupIndex, fingerprint
 from .review import CAPPED_MESSAGE, NearMissStore, is_near_miss, recheck_items
 from .seen import SeenSet, load_seen
-from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, RunStorage, make_run_dir, run_dir_tag
+from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, Removed, RunStorage, make_run_dir, run_dir_tag
 from .signin import CONTEXT_VIEWPORT, load_session_state
 from .urls import (
     in_path_scope, link_allowed, looks_like_login, looks_like_page, normalize_page_url, page_key, path_scope, risky_link,
@@ -470,12 +470,13 @@ class Run:
         return {"type": "stats", "stats": dict(self.stats), "current_page": self.current_page}
 
     def snapshot(self) -> dict[str, Any]:
-        # The entries and their visible count from one read of the storage, so the two always agree
+        # The entries, the removed ones and their count from one read of the storage, so they always agree
         # (the live stats are updated a moment after a save changes what is visible).
         stats = dict(self.stats)
         matches: list[dict[str, Any]] = []
+        removed = Removed()
         if self.storage is not None:
-            matches, stats["matches"] = self.storage.state()
+            matches, stats["matches"], removed = self.storage.state()
         return {
             "id": self.id,
             "status": self.status,
@@ -486,6 +487,8 @@ class Run:
             "near_misses_capped": bool(self.review is not None and self.review.capped),
             "current_page": self.current_page,
             "matches": matches,  # saved entries are never changed in place
+            "removed": sorted(removed.names),  # as in RunStorage.view; nothing while the run goes on
+            "removed_problem": removed.problem,
             "errors": list(self.errors),
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -884,7 +887,7 @@ class Run:
         return "done", self._end_message
 
     async def _scan_recheck(self, classify_q: asyncio.Queue) -> None:
-        """The pictures an earlier run kept (matches, hidden copies, near-misses), read from disk like a folder
+        """The pictures an earlier run kept (matches not removed, hidden copies, near-misses), read from disk like a folder
         scan; a file that is gone is skipped and counted as an error."""
         s = self.s
         items = await asyncio.to_thread(lambda: recheck_items(self._source_run_folder(self.opts.recheck_from)))

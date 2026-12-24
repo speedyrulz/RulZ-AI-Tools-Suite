@@ -17,11 +17,18 @@ The app reads every `.gguf` in your models folder (`C:\LLM` by default) and its 
 - The folder is watched. New, removed or changed `.gguf` files show up a couple of seconds later; **Rescan** forces it.
 - A folder whose *name* ends in `.gguf` is handled correctly; only real files count as models.
 
-Each row shows the model's name (its file name without `.gguf`), architecture, parameter count, quantization, trained context length and size. A small eye icon marks models that have a vision projector.
+**The list**
 
-Type in the search box (**Search names, labels and tags**) to narrow the list, and use **Sort** to order it by name, size or date modified. **Open folder** opens the models folder in Explorer. The line under the title shows how many models there are, their total size and the models folder.
+- Each row shows the model's name (its file name without `.gguf`), architecture, parameter count, quantization, trained context length and size. A small eye icon marks models that have a vision projector.
+- Type in the search box (**Search names, labels and tags**) to narrow the list, and use **Sort** to order it by name, size or date modified.
+- The line under the title shows how many models there are, their total size and the models folder. **Open folder** opens that folder in Explorer.
+- A file the app cannot read shows an **Unreadable** badge.
 
-Models on [vast.ai](LLM-Suite-vast-ai) rentals and at [OpenRouter](LLM-Suite-OpenRouter) are listed here too, with a **vast.ai** or **OpenRouter** badge. OpenRouter models come last under their own heading, show their price instead of a file size, and have **Use** instead of **Load**. They are not files on this PC, so they are not counted in the size, have no **Benchmark** or **Move to Recycle Bin**, and are edited on their own pages. A file the app cannot read shows an **Unreadable** badge.
+**Models that are not on this PC**
+
+- Models on [vast.ai](LLM-Suite-vast-ai) rentals and at [OpenRouter](LLM-Suite-OpenRouter) are listed here too, with a **vast.ai** or **OpenRouter** badge.
+- OpenRouter models come last under their own heading, show their price instead of a file size, and have **Use** instead of **Load**.
+- They are not files on this PC, so they are not counted in the size, have no **Benchmark** or **Move to Recycle Bin**, and are edited on their own pages.
 
 </details>
 
@@ -37,10 +44,14 @@ Some models come with extra files. RulZ pairs them with the model automatically 
 | Sidecar | How it is recognised | What it enables |
 | --- | --- | --- |
 | **Vision projector** | The file's architecture is `clip`, or its name contains `mmproj` | Image input. See [Chat](LLM-Suite-Chat#attachments). |
-| **Draft head** | The file name starts with `mtp`, `eagle3`, `dflash` or `dspark` (or its architecture ends in `-assistant`) | [Speculative decoding](LLM-Suite-Loading-Models#speculative-decoding) |
+| **Draft head** | The file name starts with `mtp`, `eagle3`, `dflash` or `dspark`, or has one of these words in it and its architecture ends in `-assistant` | [Speculative decoding](LLM-Suite-Loading-Models#speculative-decoding) |
+| **Per-layer embedding table** | The file holds only the tensor `per_layer_token_embd.weight`, and the model has the same architecture and no such table of its own | Loaded with the model and kept in system RAM, as some Qwen4 GGUFs need (0.90.0+) |
 | **Extra shards** | `name-00002-of-00005.gguf` and so on | Joined into one model; only the first shard is listed |
 
-Keeping each model, with its own projector and draft head, **in its own folder** is simplest. In a folder with several models, each sidecar goes to the model whose name it matches (quantization tags and words like `mmproj` aside), so `mmproj-Qwen3.5-9B-F16.gguf` goes to `Qwen3.5-9B-Q4_K_M.gguf`. A sidecar with a generic name such as `mmproj-F16.gguf` is only used when the model name stored inside it matches, or when the folder holds one model or several quantizations of one model.
+Keeping each model, with its own projector and draft head, **in its own folder** is simplest. In a folder with several models:
+
+- Each sidecar goes to the model whose name it matches (quantization tags and words like `mmproj` aside), so `mmproj-Qwen3.5-9B-F16.gguf` goes to `Qwen3.5-9B-Q4_K_M.gguf`.
+- A sidecar with a generic name such as `mmproj-F16.gguf` is only used when the model name stored inside it matches, or when the folder holds one model or several quantizations of one model.
 
 A model whose name merely contains "MTP" (for example `Some-Model-MTP-Q4_K_M.gguf`) is still treated as a model; draft heads are the small files that *start* with `mtp`.
 
@@ -48,23 +59,38 @@ A model whose name merely contains "MTP" (for example `Some-Model-MTP-Q4_K_M.ggu
 
 ## Adapters
 
-Since **0.18.0**, LoRA adapter GGUFs (files whose type is `adapter`) are listed in their own **Adapters** section instead of as models. Each row shows the adapter's name, architecture, size, LoRA alpha and the base model it was trained on, when the file records one. Each model's details list the adapters that go with it: every adapter with the same architecture, anywhere in the models folder. How to load them is on [Loading Models](LLM-Suite-Loading-Models#lora-adapters).
+Since **0.18.0**, LoRA adapter GGUFs (files whose type is `adapter`) are listed in their own **Adapters** section instead of as models. How to load them is on [Loading Models](LLM-Suite-Loading-Models#lora-adapters).
+
+- Each row shows the adapter's name, architecture, size, LoRA alpha and the base model it was trained on, when the file records one.
+- A model's row lists the adapters that go with it: every adapter with the same architecture, anywhere in the models folder.
 
 **Move to Recycle Bin** works as for models, but is refused while a loaded model is using the adapter.
 
 ### Converting a PEFT adapter
 
-Turns a fine-tuning tool's PEFT adapter folder into a GGUF adapter the app can load.
+Turns a fine-tuning tool's PEFT adapter folder into a GGUF adapter the app can load. It needs Python 3.8 or newer with `torch`, `safetensors` and `transformers` installed.
 
 <details>
 <summary>More details</summary>
 
-Fine-tuning tools usually save adapters in Hugging Face's PEFT format: a folder with `adapter_config.json` and `adapter_model.safetensors`. **Convert PEFT adapter** turns one into a GGUF in your models folder, using llama.cpp's `convert_lora_to_gguf.py`, which RulZ looks for next to the llama.cpp build it uses.
+Fine-tuning tools usually save adapters in Hugging Face's PEFT format: a folder with `adapter_config.json` and `adapter_model.safetensors`. **Convert PEFT adapter** turns one into a GGUF in your models folder. It uses llama.cpp's `convert_lora_to_gguf.py`, which RulZ looks for in the folder of the llama.cpp build it uses and the folders above it.
 
-- **Needs** Python with `torch`, `safetensors` and `transformers` installed.
-- **Base model.** Give the base model's folder (only its `config.json` is read) or its Hugging Face model id. With neither, the base named in `adapter_config.json` is used, but only when it is a Hugging Face model id (`owner/name`) or a folder on a local drive (0.41.0+); a network path or anything else stops the conversion and asks you to choose the base, so a downloaded adapter can never make the app open a network share.
-- **Inkling 2 adapters** (0.41.0+). Adapters for Inkling 2 models trained with Hugging Face Transformers are handled automatically. Without a base folder, the app fetches only the base model's `config.json` from Hugging Face and passes it as the base folder, so an older `transformers` that doesn't know Inkling 2 is no problem. The adapter's attention weights carry Transformers' names, so the app writes a copy with the names llama.cpp expects into a temporary folder and converts that; the weights themselves are copied unchanged and your adapter folder is never changed. An adapter with weights the app can't rename (for example on the MLP or experts) stops with a message naming one of them.
-- **Output.** Pick the type (`f16`, `bf16`, `q8_0`, `f32` or `auto`) and a file name. The converter's output is shown as it runs, and **Cancel** stops it. An existing file is never overwritten: if the name is taken, the conversion fails and says so. Commas and characters Windows doesn't allow are removed from the name.
+**Base model.** Give the base model's folder (only its `config.json` is read) or its Hugging Face model id. With neither, the base named in `adapter_config.json` is used:
+
+- Only when it is a Hugging Face model id (`owner/name`) or a folder on a local drive (0.41.0+).
+- A network path or anything else stops the conversion and asks you to choose the base, so a downloaded adapter can never make the app open a network share.
+
+**Inkling 2 adapters** (0.41.0+). Adapters for Inkling 2 models trained with Hugging Face Transformers are handled automatically:
+
+- Without a base folder, the app fetches only the base model's `config.json` from Hugging Face and passes it as the base folder, so an older `transformers` that doesn't know Inkling 2 is no problem.
+- The adapter's attention weights carry Transformers' names, so the app writes a copy with the names llama.cpp expects into a temporary folder and converts that. The weights themselves are copied unchanged and your adapter folder is never changed.
+- An adapter with weights the app can't rename (for example on the MLP or experts) stops with a message naming one of them.
+
+**Output**
+
+- Pick the type (`f16`, `bf16`, `q8_0`, `f32` or `auto`) and a file name. Commas and characters Windows doesn't allow are removed from the name.
+- The converter's output is shown as it runs, and **Cancel** stops it.
+- An existing file is never overwritten: if the name is taken, the conversion fails and says so.
 
 </details>
 
@@ -72,11 +98,31 @@ Fine-tuning tools usually save adapters in Hugging Face's PEFT format: a folder 
 
 File names like `Qwen3-30B-A3B-Instruct-2507-UD-Q4_K_XL` are hard to read, so you can give any model a **label**: a friendly name, tags and a colour.
 
-- **Adding a label.** Click a row to open the details panel and fill in **Label** at the top, or choose **Add a label…** in the row's **⋯** menu. Type a name, tags separated by commas (for example `coding, favourite`), pick a colour and press **Save label** (or Enter). **Remove** takes the label away.
-- **Where it shows.** The label's name replaces the file name in My Models and in the model picker (Ctrl+L), with the colour dot and the tags next to it and the file name underneath. Sorting by name uses the label. The file is not renamed and its load settings stay as they are.
-- **Filters.** Under the table header is a row of filters, one per column: **Architecture**, **Params**, **Quant**, **Context** and **Size** (in ranges), and in the Model column **Source** (this PC, vast.ai, OpenRouter), **Tag** and **Vision**, when your models differ there. Each choice shows how many models have it. The **Clear filter** button next to the search (it says **Clear 2 filters** when two are set, and so on), or the filter icon at the right end of the filter row, resets them, and a count shows how many models are left. The search box also finds label names and tags.
+**Adding a label**
+
+1. Click a row to open the details panel and find **Label** at the top, or choose **Add a label…** in the row's **⋯** menu.
+2. Type a name and tags separated by commas (for example `coding, favourite`), and pick a colour.
+3. Press **Save label** (or Enter). **Remove** takes the label away.
+
+**Where it shows**
+
+- The label's name replaces the file name in My Models and in the model picker (Ctrl+L), with the colour dot and the tags next to it and the file name underneath.
+- Sorting by name uses the label, and the search box also finds label names and tags.
+- The file is not renamed and its load settings stay as they are.
+
+**Filters**
+
+Under the table header is a row of filters, one per column: **Architecture**, **Params**, **Quant**, **Context** and **Size** (in ranges). The Model column has **Source** (this PC, vast.ai, OpenRouter), **Tag** and **Vision**, when your models differ there. Each choice shows how many models have it.
+
+<details>
+<summary>More about filters and labels</summary>
+
+- **Clearing.** The **Clear filter** button at the right of the search row (it says **Clear 2 filters** when two are set, and so on), or the filter icon at the right end of the filter row, resets them. A count shows how many models are left.
 - **In the model picker** the same filters are behind the filter button next to the search; the number on it says how many are set. Opening the picker with a model's **Load** button always shows that model, even when the filters would hide it.
-- Filters stay set until you change them, also after a restart (0.83.0+). My Models and the model picker each keep their own. Labels are saved in `model-labels.json` in the app's data folder, and are removed with a model you move to the Recycle Bin.
+- **Kept.** Filters stay set until you change them, also after a restart (0.83.0+). My Models and the model picker each keep their own.
+- **Where labels are saved.** In `model-labels.json` in the app's data folder. A label is removed with a model you move to the Recycle Bin.
+
+</details>
 
 ## Model details and defaults
 
@@ -84,37 +130,104 @@ Click a row to open the details panel: architecture, layers, attention heads, ex
 
 At the bottom of the panel you can edit the model's **default load settings** and press **Save as default**. These are used whenever the model is loaded without opening the load panel, for example by a chat or by the [API server](LLM-Suite-Local-API-Server). **Reset** goes back to the app defaults from **Settings → Default load settings**.
 
-**Settings for** above them switches to one mode (Chat, Reverse engineering, Adventure or Writing), which can have its own load settings, sampling and system prompt. See [Settings per mode](LLM-Suite-Loading-Models#settings-per-mode).
+**Settings for** above them switches to one mode (Chat, Reverse engineering, Adventure, Writing or Coding), which can have its own load settings, sampling and system prompt. See [Settings per mode](LLM-Suite-Loading-Models#settings-per-mode).
 
 ## Benchmarking load settings
 
-Loads a model with each combination of settings you choose and shows which is fastest on your hardware.
+Loads a model with each combination of settings you choose, sends the same prompts each time, and shows which is fastest on your hardware.
+
+Open it with **Benchmark** in the details panel, or **Benchmark load settings…** in the row's **⋯** menu.
+
+> **Every loaded model is unloaded first**, and nothing is left loaded when the run ends, however it ends. Don't use the app for other chats during a run, or the numbers will be off. **Stop** cancels the current load or request.
 
 <details>
-<summary>More details</summary>
+<summary>Setting up a run</summary>
 
-**Benchmark** in the details panel, or **Benchmark load settings…** in the row's **⋯** menu, opens a benchmark page for that model. It loads the model once for each combination of the settings you choose, sends the same prompts each time, and shows which combination is fastest on your hardware.
+It starts from the model's saved default load settings. For each setting you want to vary, tick **Vary** and choose the values to try. Every combination is run, up to 48.
 
-- **Setup.** It starts from the model's saved default load settings. For each setting you want to vary, enter the values to try: GPU layers, GPUs (split, one card, or [fill one card first](LLM-Suite-Loading-Models#fill-one-gpu-first-0830) with limits to compare; two or more GPUs), MoE offload and the automatic GPU cache (mixture-of-experts models only), KV cache type, draft tokens (models with a draft model only), faster repeated text, llama.cpp build (when more than one is installed), context length, batch size and micro-batch size. Every combination is run, up to 48. Pick the prompt length (512, 2048 or 8192 tokens), how many tokens to generate, how many timed repeats to run, and the text to write. An optional **Label** names the run in the list of runs. **Skip combinations the estimate says won't fit** leaves out the combinations the [memory estimate](LLM-Suite-Loading-Models) says won't fit.
-- **Text to write** (0.87.0). How fast a model writes depends on what it writes. Draft tokens and faster repeated text gain the most on text that is easy to predict, and little on text that is not. So each combination is timed on up to three kinds of text, all ticked to start with (at least one stays ticked): **Conversation**, the answer to a practical question in the model's own chat format; **Structured**, more records of a JSON list that already holds a few, which is very predictable; and **Prose**, the next part of a short story. If the model's chat template can't be applied, the conversation is laid out as plain "User:" and "Assistant:" lines, and the results say so.
-- **The prompts.** Each prompt is filled up to the chosen length with made-up notes in which no passage repeats, and ends with a few hundred tokens that set up what the model writes. Only the notes are cut to make the length fit. The prompts are the same on every run. Conversation and prose are written at temperature 0.6 with a fixed seed, so every repeat and every combination draws the same random numbers; structured text is written at temperature 0. End-of-text is ignored, so every request writes the number of tokens you chose.
-- **For each combination**, the model is loaded, one untimed warm-up request is sent, and then the timed requests: the repeats for each kind of text, so three kinds take about three times as long as one. The table shows the load time, time to first token and prompt speed (tokens per second, middle value of all timed requests), generation speed, draft acceptance, and peak VRAM per GPU next to the estimate. VRAM is read with `nvidia-smi` about every half second, minus what was already in use before loading.
-- **Results.** Each kind of text has its own column with its generation speed, the middle value of its repeats. Hover a value to see the slowest and fastest repeat and the kind's draft acceptance. **Gen t/s** is the mean of the kinds, so no kind counts for more than another, and **Draft hit** is the mean of the kinds that drafted. The row with the highest **Gen t/s** is marked **Fastest**. The save button on a finished row (after a confirmation, **Save as default**) saves that combination as the model's default load settings. Failed and skipped rows say why. Past runs for the model are listed below, and can be deleted.
-- **Spread.** The repeats of one kind never give exactly the same speed; the distance between the slowest and the fastest is the spread. **Noisy** marks a row in which the repeats of a kind differ by more than 10% of their middle value: a small difference between that row and another may be chance. Run it again with more repeats and nothing else using the GPUs. **About as fast** marks a row whose **Gen t/s** lies inside the spread of the fastest row, so this run can't tell the two apart; pick between them by VRAM or load time. With one repeat there is no spread to judge by, so run at least two repeats to use these marks.
-- **Older runs** were measured with one prompt: a single sentence repeated up to the prompt length, at temperature 0. A model tends to repeat such a prompt back, which is the best case for draft tokens and faster repeated text, so both look faster in those runs than they are in real use. These runs are kept as they are and marked **old repeated-sentence prompt**; they have no columns for the kinds and no spread.
-- **While it runs**, every loaded model is unloaded first, and nothing is left loaded when the run ends, however it ends. **Stop** cancels the current load or request. Don't use the app for other chats during a run, or the numbers will be off.
-- Runs are saved in `benchmarks.json` in the app's data folder (the newest 100).
-- **The memory estimate learns from them** (since 0.45.0): settings that were benchmarked show the measured VRAM, and other settings of the model are corrected by what the benchmarks found. See [Corrected by benchmarks](LLM-Suite-Loading-Models#corrected-by-benchmarks-0450).
+| Setting to vary | Shown when |
+| --- | --- |
+| GPU layers, KV cache type, context length, batch size, micro-batch size, faster repeated text | Always |
+| GPUs: split, one card, or [fill one card first](LLM-Suite-Loading-Models#fill-one-gpu-first-0830) with limits to compare | You have two or more GPUs |
+| MoE offload and the automatic GPU cache | The model is a mixture-of-experts model |
+| Draft tokens | The model has a draft model |
+| llama.cpp build | More than one is installed |
 
-Not yet tried on a real GPU.
+Then pick:
+
+- the prompt length (512, 2048 or 8192 tokens), how many tokens to generate and how many timed repeats to run
+- the **Text to write** (0.87.0), see the next box
+- an optional **Label**, which names the run in the list of runs
+- **Skip combinations the estimate says won't fit**, which leaves out the combinations the [memory estimate](LLM-Suite-Loading-Models#memory-estimate) says won't fit
 
 </details>
+
+<details>
+<summary>Text to write and the prompts</summary>
+
+How fast a model writes depends on what it writes. Draft tokens and faster repeated text gain the most on text that is easy to predict, and little on text that is not. So each combination is timed on up to three kinds of text, all ticked to start with (at least one stays ticked):
+
+| Kind | What the model writes | Temperature |
+| --- | --- | --- |
+| **Conversation** | The answer to a practical question, in the model's own chat format | 0.6, fixed seed |
+| **Structured** | More records of a JSON list that already holds a few, which is very predictable | 0 |
+| **Prose** | The next part of a short story | 0.6, fixed seed |
+
+- With the fixed seed, every repeat and every combination draws the same random numbers.
+- If the model's chat template can't be applied, the conversation is laid out as plain "User:" and "Assistant:" lines, and the results say so.
+- Each prompt is filled up to the chosen length with made-up notes in which no passage repeats, and ends with a few hundred tokens that set up what the model writes. Only the notes are cut to make the length fit.
+- The prompts are the same on every run.
+- End-of-text is ignored, so every request writes the number of tokens you chose.
+
+</details>
+
+<details>
+<summary>What is measured and how to read the results</summary>
+
+For each combination, the model is loaded, one untimed warm-up request is sent, and then the timed requests: the repeats for each kind of text. Three kinds take about three times as long as one.
+
+| Column | What it shows |
+| --- | --- |
+| **Load** | The load time |
+| **First token**, **Prompt t/s** | Time to first token and prompt speed (tokens per second), the middle value of all timed requests |
+| **Gen t/s** | Generation speed: the mean of the kinds, so no kind counts for more than another |
+| **Conversation**, **Structured**, **Prose** | The generation speed of each kind, the middle value of its repeats. Hover a value to see the slowest and fastest repeat and the kind's draft acceptance |
+| **Draft hit** | Draft acceptance: the mean of the kinds that drafted |
+| **VRAM**, **Estimate**, **Diff** | Peak VRAM summed over the GPUs, next to the estimate. Read with `nvidia-smi` about every half second, minus what was already in use before loading |
+
+Marks and buttons on a row:
+
+- **Fastest** is the row with the highest **Gen t/s**.
+- **Noisy** marks a row in which the repeats of a kind differ by more than 10% of their middle value: a small difference between that row and another may be chance. Run it again with more repeats and nothing else using the GPUs.
+- **About as fast** marks a row whose **Gen t/s** lies inside the spread of the fastest row, so this run can't tell the two apart; pick between them by VRAM or load time.
+- The save button on a finished row (after a confirmation, **Save as default**) saves that combination as the model's default load settings.
+- Failed and skipped rows say why. A row is also skipped when the llama.cpp build left out an option it was meant to use.
+
+The repeats of one kind never give exactly the same speed; the distance between the slowest and the fastest is the spread. With one repeat there is no spread to judge by, so run at least two repeats to use the **Noisy** and **About as fast** marks.
+
+</details>
+
+<details>
+<summary>Past runs</summary>
+
+- Past runs for the model are listed below the setup, and can be deleted. They are saved in `benchmarks.json` in the app's data folder (the newest 100).
+- **The memory estimate learns from them** (since 0.45.0): settings that were benchmarked show the measured VRAM, and other settings of the model are corrected by what the benchmarks found. See [Corrected by benchmarks](LLM-Suite-Loading-Models#corrected-by-benchmarks-0450).
+- **Runs from before 0.87.0** were measured with one prompt: a single sentence repeated up to the prompt length, at temperature 0. A model tends to repeat such a prompt back, which is the best case for draft tokens and faster repeated text, so both look faster in those runs than they are in real use.
+- These older runs are kept as they are and marked **old repeated-sentence prompt**; they have no columns for the kinds and no spread.
+
+</details>
+
+Not yet tried on a real GPU.
 
 ## Update notices (0.71.0)
 
 **Check for updates** at the top of My Models compares each model with the Hugging Face repository it came from. A model with a newer version there gets an **Update** badge (for example a re-uploaded quant or a fixed chat template); one whose files were taken down gets **Removed upstream** (your copy keeps working). The count shows next to the folder line.
 
-The model's details show the repository, what changed (old and new size) and **Download update**. The new files download beside the old ones, are checked against the Hub's sha256, and only then do the old files go to the Recycle Bin. Unload the model first: Windows does not let a file in use be replaced. If the Recycle Bin still refuses, the checked download waits on the Discover page until you resume it.
+The model's details show the repository, what changed (old and new size) and **Download update**:
+
+- **Unload the model first**: Windows does not let a file in use be replaced.
+- The new files download beside the old ones and are checked against the Hub's sha256. Only then do the old files go to the Recycle Bin.
+- If the Recycle Bin still refuses, the checked download waits on the Discover page until you resume it.
 
 <details>
 <summary>More details</summary>
@@ -129,15 +242,36 @@ The model's details show the repository, what changed (old and new size) and **D
 
 ## Quantize (0.79.0)
 
-**Quantize** at the top of My Models (or **Quantize…** in a model's **⋯** menu) makes smaller GGUF files with llama.cpp's `llama-quantize`, which must be next to the `llama-server.exe` the app uses (build the `llama-quantize` target too).
+**Quantize** at the top of My Models (or **Quantize…** in a model's **⋯** menu) makes smaller GGUF files with llama.cpp's `llama-quantize`. It runs on the CPU and keeps going if you close the window.
 
-1. **Start from** a model of your library (F16, BF16, F32 or Q8_0 is best; quantizing an already small quant again loses more) or a **Hugging Face model folder** with `config.json` and `.safetensors` files. A folder is first converted to BF16, F16 or F32 with `convert_hf_to_gguf.py` from your llama.cpp checkout; Python with llama.cpp's requirements is needed. You can keep the converted file.
+**Needs** `llama-quantize` next to the `llama-server.exe` the app uses (build the `llama-quantize` target too). A Hugging Face folder also needs Python 3.8 or newer with llama.cpp's requirements.
+
+1. **Start from** a model of your library or a **Hugging Face model folder**. Quantizing an already small quant again loses more.
 2. Tick the **types** to make, Q8_0 down to IQ1_M, each with a rough size. One file each.
-3. An **importance matrix** makes 4-bit and smaller types noticeably better: use a file you have, or make one with `llama-imatrix` from a text file of the kind of writing you will use the model for. Making one runs the model, on the GPUs unless you set GPU layers to 0. The smallest IQ types need one.
+3. Choose an **importance matrix**: it makes 4-bit and smaller types noticeably better, and the smallest types (IQ2 and IQ1) need one. Making one runs the model, on the GPUs unless you set GPU layers to 0.
 4. **Measure quality** (off at first) measures afterwards how far each new file is from the source; see [Measure quality](#measure-quality) below.
 5. **More options**: file name, folder, output and token-embedding tensor types, CPU threads.
 
-Files are named `<name>-<TYPE>.gguf` and go next to the source (or the models folder, or a folder you pick). Each is built in a hidden folder and moved into place when done, so a stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced. It runs on the CPU and keeps going if you close the window.
+<details>
+<summary>More details</summary>
+
+**The source**
+
+- A library model is best as F16, BF16, F32 or Q8_0.
+- A Hugging Face folder has `config.json` and `.safetensors` files. It is first converted to BF16, F16 or F32 with `convert_hf_to_gguf.py` from your llama.cpp checkout. You can keep the converted file.
+
+**The importance matrix**
+
+Use a file you have, or make one with `llama-imatrix` from a text file of the kind of writing you will use the model for.
+
+**The files**
+
+- They are named `<name>-<TYPE>.gguf` and go next to the source (or the models folder, or a folder you pick).
+- Each is built in a hidden folder and moved into place when done, so a stopped or failed run leaves nothing half-written in the library. An existing file is never replaced.
+- A hidden `.rulz-quantize-…` folder left by a crash is deleted when the next job writes to the same folder, once nothing in it changed for 24 hours (0.95.11).
+- If another program (often antivirus) holds the finished file open, the app waits up to 30 seconds. After that the job fails, says so, and the finished file is lost.
+
+</details>
 
 ### Measure quality
 
@@ -155,15 +289,44 @@ The results appear under the progress bar, one row per file next to its size:
 | **Perplexity ratio** | The file's perplexity on this text divided by the source's. 1 means the same; above 1, the file predicts the text worse. |
 | **99.9% KLD** | How far off the file is at its worst positions: 999 of 1000 are closer to the source than this. |
 
-The app shows the numbers and gives no verdict. They are saved in `quality-measurements.json` in the app's data folder, and a measured model shows a **Measured quality** line in its details panel (for example `KLD 0.012 · same top token 96.1% · measured against Llama-8B-BF16.gguf`) for as long as the file is the one that was measured: when its size or modified time changes, the line is gone.
+The app shows the numbers and gives no verdict.
+
+Before you start:
 
 - **It needs `llama-perplexity`** next to the `llama-server.exe` the app uses (build the `llama-perplexity` target too). Without it the option is greyed out and Quantize works as before.
-- **It runs the models.** The source and then each new file are loaded one after the other, on the GPUs unless you set **GPU layers** to 0, so it takes about the memory and the loading time of each of them, and the full-precision source is the largest. Eject loaded models first if there is not enough GPU memory free beside them.
-- **How much text**: 8, 16 or 32 chunks of 512 tokens (16 at first, about 6,000 words). More is slower and more exact. A shorter text uses the chunks it has; with fewer than 1,024 tokens nothing can be measured.
-- **The temporary file** holds one value per vocabulary entry for every position that is scored, so it is large: for 16 chunks about 0.25 GB with a 32,000-token vocabulary, 1 GB with 128,000 tokens and 2 GB with 262,000 tokens, and twice that for 32 chunks. The dialog shows the size when the model states its vocabulary size. That much free space is needed in the folder the files go to, on top of the files. The file is always deleted at the end, also when the measurement fails or you stop it.
-- **Choosing a text**: ordinary prose of a few tens of thousands of words that was not used for the importance matrix. Measuring on the calibration text flatters the result, and the dialog warns when both are the same file. The wikitext-2 test file (`wiki.test.raw`, which llama.cpp's `scripts/get-wikitext-2.sh` downloads) is the usual choice.
-- **The source is what the files are compared with**: the library model you chose, or the GGUF converted from the Hugging Face folder. When the source is itself a small quant (below Q8_0), the numbers compare with that file and not with the original model, and the dialog says so.
-- **A measurement that fails or is stopped** changes nothing about the files: they were complete before it began. The dialog reports it as a failed or stopped measurement, not as a failed job, and when one file cannot be measured the others still are.
+- **It runs the models.** The source and then each new file are loaded one after the other, on the GPUs unless you set **GPU layers** to 0. It takes about the memory and the loading time of each of them, and the full-precision source is the largest. Eject loaded models first if there is not enough GPU memory free beside them.
+- **It needs disk space** for a large temporary file, in the folder the files go to and on top of the files: up to about 4 GB, depending on the model's vocabulary and how much text you choose.
+
+<details>
+<summary>More details</summary>
+
+**The temporary file** holds one value per vocabulary entry for every position that is scored:
+
+| Vocabulary | 16 chunks | 32 chunks |
+| --- | --- | --- |
+| 32,000 tokens | about 0.25 GB | about 0.5 GB |
+| 128,000 tokens | about 1 GB | about 2 GB |
+| 262,000 tokens | about 2 GB | about 4 GB |
+
+The dialog shows the size when the model states its vocabulary size. The file is always deleted at the end, also when the measurement fails or you stop it.
+
+**The text**
+
+- **How much**: 8, 16 or 32 chunks of 512 tokens (16 at first, about 6,000 words). More is slower and more exact. A shorter text uses the chunks it has; with fewer than 1,024 tokens nothing can be measured.
+- **Which**: ordinary prose of a few tens of thousands of words that was not used for the importance matrix. Measuring on the calibration text flatters the result, and the dialog warns when both are the same file.
+- The wikitext-2 test file (`wiki.test.raw`, which llama.cpp's `scripts/get-wikitext-2.sh` downloads) is the usual choice.
+
+**The source** is what the files are compared with: the library model you chose, or the GGUF converted from the Hugging Face folder. When the source is itself a small quant (below Q8_0), the numbers compare with that file and not with the original model, and the dialog says so.
+
+**Where the numbers are kept**
+
+- They are saved in `quality-measurements.json` in the app's data folder.
+- A measured model shows a **Measured quality** line in its details panel, for example `KLD 0.012 · same top token 96.1% · measured against Llama-8B-BF16.gguf`.
+- The line stays for as long as the file is the one that was measured: when its size or modified time changes, it is gone.
+
+**A measurement that fails or is stopped** changes nothing about the files: they were complete before it began. The dialog reports it as a failed or stopped measurement, not as a failed job, and when one file cannot be measured the others still are.
+
+</details>
 
 ## NInfer models (0.91.0)
 
@@ -181,18 +344,26 @@ A model that runs on [NInfer](LLM-Suite-vast-ai#ninfer-models-0910) on a rented 
 ## Other actions
 
 - **Load** opens the load panel with that model selected.
-- The row's **⋯** menu has **Add a label…** / **Edit label…** (see [Labels and filters](#labels-and-filters-0480)), **Benchmark load settings…** (see above), **Show in Explorer**, which reveals the file, and **Move to Recycle Bin**.
+- The row's **⋯** menu has **Add a label…** / **Edit label…** (see [Labels and filters](#labels-and-filters-0480)), **Benchmark load settings…** and **Quantize…** (see above), **Show in Explorer**, which reveals the file, and **Move to Recycle Bin**.
 - **Move to Recycle Bin** removes the model's files after a confirmation, and they can be restored from the Recycle Bin. A model that is currently loaded must be ejected first.
 
 ## Discover and download
 
 Since 0.65.0 the **Discover** page finds GGUF models on Hugging Face and downloads them into your models folder.
 
-- **Search** by name, sorted by most downloaded, recently updated or most liked. Gated and private repositories are marked.
-- **Open a repository** to see one row per quantization, smallest first, with its size. Split files (`-00001-of-00003.gguf`) are one row; vision projectors (`mmproj`) and MTP draft files are offered as extras under the model and are ticked when they belong to it. A row whose split files are incomplete on Hugging Face can't be downloaded. **On disk** marks one you already have.
-- **Fits your GPUs?** Each row is rated **Fits**, **Partly on CPU**, **Won't fit** or **Unknown**, using the same memory estimate as the load panel with your default load settings and the GPU memory free now. Only the start of the file (the GGUF header) is read for this, not the model. When the header can't be read, the rating is estimated from the file size and says so.
-- **Download** saves the files to `<models folder>\<owner>\<repository>\`. Large files are fetched over several connections. The downloads list shows progress and speed, with **Pause**, **Resume** and **Cancel**. Downloads that were running when the app closed come back paused, and **Resume** continues where they stopped.
-- **Checks:** free disk space is checked first. When the download ends, the file is checked against Hugging Face's sha256 before it is added; a file that doesn't match goes to the Recycle Bin and is not added. An existing file is never overwritten. **Cancel** sends the partial file to the Recycle Bin.
+1. **Search** by name, sorted by most downloaded, recently updated or most liked. Gated and private repositories are marked.
+2. **Open a repository** to see one row per quantization, smallest first, with its size. **On disk** marks one you already have.
+3. **Check whether it fits.** Each row is rated **Fits**, **Partly on CPU**, **Won't fit** or **Unknown**.
+4. **Download** saves the files to `<models folder>\<owner>\<repository>\`.
+
+Good to know:
+
+- **Split files** (`-00001-of-00003.gguf`) are one row. A row whose split files are incomplete on Hugging Face can't be downloaded.
+- **Extras.** Vision projectors (`mmproj`) and MTP draft files are offered under the model and are ticked when they belong to it.
+- **The rating** uses the same memory estimate as the load panel with your default load settings and the GPU memory free now. Only the start of the file (the GGUF header) is read for this, not the model. When the header can't be read, the rating is estimated from the file size and says so.
+- **Large files** are fetched over several connections. The downloads list shows progress and speed, with **Pause**, **Resume** and **Cancel**. Downloads that were running when the app closed come back paused, and **Resume** continues where they stopped.
+- **Checks.** Free disk space is checked first. When the download ends, the file is checked against Hugging Face's sha256 before it is added; a file that doesn't match goes to the Recycle Bin and is not added.
+- **Your files.** An existing file is never overwritten. **Cancel** sends the partial file to the Recycle Bin.
 - The new model appears in **My Models** by itself.
 - **Gated repositories** use the Hugging Face token set on the [vast.ai page](LLM-Suite-vast-ai). Accept the repository's terms on huggingface.co first. The token is sent only to huggingface.co.
 

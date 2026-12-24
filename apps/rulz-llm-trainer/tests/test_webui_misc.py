@@ -41,11 +41,10 @@ def test_install_bat_checks_every_step_the_robust_way():
     # every command that can fail is followed by its check
     lines = text.splitlines()
     for i, ln in enumerate(lines):
-        if re.match(r'^(git -C|git init|"%PY%"|python |where )', ln):
-            assert lines[i + 1].startswith("if %errorlevel% neq 0") or lines[i + 1].startswith("if %errorlevel% neq 0"), (
-                ln, lines[i + 1])
+        if re.match(r'^(git -C|git init|"%PY%"|(call )?python |where )', ln):
+            assert re.match(r"if %errorlevel% (neq|equ) 0 goto :", lines[i + 1]), (ln, lines[i + 1])
     assert "for %%F in" in text and "%%~zF==0" in text  # an empty requirements file fails
-    assert text.count("rmdir /s /q llama.cpp") >= 2  # a fresh start and the removal after a failure
+    assert text.count("rmdir /s /q llama.cpp.new") >= 2  # a fresh start and the removal after a failure
     assert "if %errorlevel% neq 0 goto :fail" in text
     # the final torch import is checked
     tail = text[text.index(":done"):]
@@ -54,10 +53,10 @@ def test_install_bat_checks_every_step_the_robust_way():
 
 def test_install_sh_guards_git_and_falls_back_to_pypi_gguf():
     text = (APP / "install.sh").read_text(encoding="ascii")
-    body = text[text.index("fetch_llama() {"):text.index("llama_ok=0")]
-    git_lines = [ln for ln in body.splitlines() if re.match(r"\s+git (init|-C llama.cpp (remote|config|fetch|checkout))", ln)]
-    assert git_lines and all(ln.rstrip().endswith("|| return 1") for ln in git_lines), git_lines
-    assert "if fetch_llama; then" in text and "rm -rf llama.cpp" in text and "pip install gguf" in text
+    body = text[text.index("download_llama() {"):text.index("llama_ok=0")]
+    git_lines = [ln for ln in body.splitlines() if re.match(r"\s+git (init|-C llama.cpp.new (remote|config|fetch|checkout))", ln)]
+    assert len(git_lines) == 6 and all(ln.rstrip().endswith("|| return 1") for ln in git_lines), git_lines
+    assert "if fetch_llama; then" in text and "rm -rf llama.cpp.new" in text and "pip install gguf" in text
     assert '--index-url "${1:-' in text and '|| fail "torch cannot be imported"' in text
     import subprocess
 
@@ -94,7 +93,7 @@ def test_requirements_keep_the_pins_and_add_the_webui():
     for pin in ("transformers==5.25.1", "peft==0.22.0", "liger-kernel==0.8.5", "flash-linear-attention==0.6.0",
                 "torch>=2.14"):
         assert pin in lines
-    assert "nicegui>=3" in lines and "psutil" in lines
+    assert "nicegui>=4.1" in lines and "psutil" in lines
 
 
 def test_entry_point_help_and_default_port():
