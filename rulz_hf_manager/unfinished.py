@@ -9,11 +9,13 @@ This module does not import NiceGUI. All reading and writing happens in one thre
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
 import logging
-import math
 import os
 import re
+import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -55,12 +57,13 @@ KEPT = {'browser', 'mirror', 'sync', 'sync_down', 'lost'}
 # What to do again
 # --------------------------------------------------------------------------------------------------
 # A folder in ``paths`` ends in "/". ``files``: [local file, path on the Hub, size, last change in ns] at the start.
+# ``left_out``: the paths on the Hub of those that were gone from this computer at the last Retry.
 
 _ARGS = {
     'download': {'paths', 'target', 'since'},
-    'upload': {'files', 'message', 'create_pr', 'card'},
+    'upload': {'files', 'message', 'create_pr', 'card', 'left_out'},
     'push': {'local_dir', 'dest', 'message', 'create_pr', 'count', 'size', 'digest'},
-    'sync_up': {'local_dir', 'remote', 'include', 'exclude'},
+    'sync_up': {'local_dir', 'remote', 'include', 'exclude', 'count', 'size', 'digest'},
     'copy_to': {'paths', 'dest_kind', 'dest_id', 'dest_folder', 'dest_revision'},
 }
 
@@ -82,8 +85,16 @@ def files_of(pairs: list[tuple[str | Path, str]]) -> list[list]:
     return [[str(Path(src).absolute()), dest, *hub.file_state(src)] for src, dest in pairs]
 
 
+LAST_TIME = 3e10  # about the year 2920: Windows knows no date after 3000, and drawing the list would fail
+
+
 def _text(v: Any, limit: int = 4096) -> bool:
     return isinstance(v, str) and len(v) <= limit and '\0' not in v
+
+
+def _shown(text: str) -> str:
+    """``text`` without half characters (a file name on Linux can hold them): no page with one can be sent."""
+    return text.encode('utf-8', 'replace').decode('utf-8')
 
 
 def _remote(v: Any) -> bool:
@@ -99,12 +110,12 @@ def _local(v: Any) -> bool:
     return _text(v) and bool(v) and Path(v).is_absolute()
 
 
-def _number(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+def _time(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < LAST_TIME  # (never true for NaN)
 
 
-def _count(v: Any) -> bool:
-    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+def _count(v: Any, least: int = 0) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and least <= v < 2 ** 63
 
 
 def _id(v: Any) -> bool:
@@ -121,7 +132,8 @@ def _all(v: Any, good: Callable[[Any], bool], at_least: int = 0) -> bool:
 
 def _file(v: Any) -> bool:
     return (isinstance(v, list) and len(v) == 4 and _local(v[0]) and _remote(v[1])
-            and all(x is None or _count(x) for x in v[2:]))
+            and (v[2] is None or _count(v[2]))
+            and (v[3] is None or _count(v[3], -2 ** 64)))  # (a file without a date is of 1601 on Windows)
 
 
 def _path(v: Any) -> bool:
@@ -130,9 +142,9 @@ def _path(v: Any) -> bool:
 
 _GOOD: dict[str, Callable[[Any], bool]] = {
     'kind': lambda v: v in hub.KINDS, 'repo_id': _id, 'revision': _revision,
-    'paths': lambda v: _all(v, _path, 1), 'target': _local, 'since': lambda v: v is None or _number(v),
+    'paths': lambda v: _all(v, _path, 1), 'target': _local, 'since': lambda v: v is None or _time(v),
     'files': lambda v: _all(v, _file, 1), 'message': _text, 'create_pr': lambda v: isinstance(v, bool),
-    'card': lambda v: v is None or _local(v),
+    'card': lambda v: v is None or _local(v), 'left_out': lambda v: _all(v, _remote),
     'local_dir': _local, 'dest': _folder, 'count': _count, 'size': _count, 'digest': _text,
     'remote': _folder, 'include': lambda v: _all(v, _text), 'exclude': lambda v: _all(v, _text),
     'dest_kind': lambda v: v in hub.KINDS, 'dest_id': _id, 'dest_folder': _folder, 'dest_revision': _revision,
@@ -168,7 +180,13 @@ def item(job: Any, status: str) -> dict:
     return {'mark': job.mark, 'title': without_tokens(job.title)[:1000], 'icon': job.icon, 'status': status,
             'text': without_tokens(job.error or job.message)[:4000] if ended else '', 'created': job.created,
             'started': job.started, 'finished': job.finished, 'user': job.account, 'no_retry': job.no_retry,
-            'redo': job.redo, 'parts': {} if ended else job.parts}
+            'redo': job.redo, 'parts': {} if ended else job.parts, 'tried': job.tried, 'mentioned': job.mentioned,
+            'seen': job.seen}
+
+
+def _stub(i: dict) -> dict:
+    """The item without what can be big: after a restart it says what did not end, without a Retry."""
+    return {**i, 'parts': {}, 'redo': None, 'no_retry': 'lost' if i['redo'] else i['no_retry']}
 
 
 def _parts(v: Any) -> dict[str, list[str]]:
@@ -182,43 +200,49 @@ def _part_name(v: Any) -> bool:
     return _text(v) and not set(v) & set('/' if os.sep == '/' else '/\\:')
 
 
-def _read_item(raw: Any, now: float) -> dict | None:
-    """An item of the file, with only what is as expected; None for one that is too old or cannot be shown."""
+def _read_item(raw: Any) -> dict | None:
+    """An item of the file, with only what is as expected; None for one that cannot be shown."""
     if not isinstance(raw, dict):
         return None
     mark, title, status = raw.get('mark'), raw.get('title'), raw.get('status')
     if not (isinstance(mark, str) and re.fullmatch('[0-9a-f]{8}', mark) and _text(title) and title
-            and status in STATES and _number(raw.get('created'))):
+            and status in STATES and _time(raw.get('created'))):
         return None
-    times = {k: raw.get(k) if _number(raw.get(k)) else None for k in ('created', 'started', 'finished')}
-    if _when(times) < now - MAX_AGE:
-        return None
+    times = {k: raw.get(k) if _time(raw.get(k)) else None for k in ('created', 'started', 'finished')}
     redo, why = checked(raw.get('redo')), raw.get('no_retry')
-    return {'mark': mark, 'title': title, 'icon': raw['icon'] if _text(raw.get('icon'), 40) else 'sync',
+    return {'mark': mark, 'title': _shown(title), 'icon': raw['icon'] if _text(raw.get('icon'), 40) else 'sync',
             # Written while it waited or ran: the app ended before that could be changed.
             'status': 'interrupted' if status in ('queued', 'running') else status,
-            'text': raw['text'] if _text(raw.get('text')) else '', **times,
-            'user': raw['user'] if _text(raw.get('user'), 200) else None,
+            'text': _shown(raw['text']) if _text(raw.get('text')) else '', **times,
+            'user': _shown(raw['user']) if _text(raw.get('user'), 200) else None,
             'no_retry': '' if redo else why if isinstance(why, str) and why in NO_RETRY else 'lost',
-            'redo': redo, 'parts': _parts(raw.get('parts'))}
+            'redo': redo, 'parts': _parts(raw.get('parts')),
+            'tried': raw.get('tried') is not False,  # when in doubt it was: that only means one more warning
+            'mentioned': raw.get('mentioned') is True, 'seen': raw.get('seen') is True}
 
 
 class _Newer(Exception):
     """The file was written by a newer version of the app."""
 
 
-def _parse(data: bytes, now: float) -> dict[str, dict]:
-    """The items by mark. ValueError when the file is damaged."""
-    try:
-        content = json.loads(data)
-    except RecursionError as e:
-        raise ValueError('nested too deep') from e
-    if not isinstance(content, dict) or not _count(content.get('v')) or not isinstance(content.get('items'), list):
-        raise ValueError('not a list of transfers')
-    if content['v'] > VERSION:
+def _parse(data: bytes, now: float) -> tuple[dict[str, dict], bool]:
+    """(the items by mark, whether all of the file could be used). Any exception but _Newer: it is damaged."""
+    content = json.loads(data)
+    version = content['v']  # first: a newer version may keep its items in another shape
+    if not isinstance(version, (int, float)) or isinstance(version, bool) or not version >= VERSION:
+        raise ValueError('no version')
+    if version > VERSION:
         raise _Newer
-    items = (_read_item(raw, now) for raw in content['items'])
-    return {i['mark']: i for i in items if i}
+    if not isinstance(content['items'], list):
+        raise ValueError('no list of transfers')
+    items, whole = {}, True
+    for raw in content['items']:
+        i = _read_item(raw)
+        if i is None or (raw.get('redo') is not None and i['redo'] is None):
+            whole = False
+        if i is not None and _when(i) >= now - MAX_AGE:
+            items[i['mark']] = i
+    return items, whole
 
 
 def _when(i: dict) -> float:
@@ -235,7 +259,8 @@ def _order(i: dict) -> tuple:
 # --------------------------------------------------------------------------------------------------
 
 def _take(path: Path) -> int | None:
-    """Lock ``path`` for this process until ``_let_go`` or its end, however it ends. None: another process has it."""
+    """Lock ``path`` for this process until ``_let_go`` or its end, however it ends. None: another process has it.
+    OSError: this folder cannot lock files (some network drives), or the file cannot be made."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -243,9 +268,11 @@ def _take(path: Path) -> int | None:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         else:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as e:
         os.close(fd)
-        return None
+        if e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):  # (Windows says EACCES)
+            return None
+        raise OSError(e.errno, f'the settings folder cannot lock files ({e})') from e
     return fd
 
 
@@ -258,12 +285,20 @@ def _let_go(fd: int) -> None:
         os.close(fd)
 
 
+def _dumps(i: dict) -> str:
+    return json.dumps(i, separators=(',', ':'))
+
+
 class Store:
     """The items, and the thread that reads and writes the file.
 
     Two copies of the app can run on the same settings (on ports far apart). Only the one that holds the lock file reads
     and writes: what the other one runs is not interrupted, and its file is not written over. The second copy keeps its
-    items in memory, looks every two seconds whether the first has ended, and takes over then."""
+    items in memory, looks every two seconds whether the first has ended, and takes over then.
+
+    Where files cannot be locked at all, nobody can tell whether another copy runs. Then nothing is read or saved, as in
+    a second copy: transfers and Retry work until the app ends, and the log says it once. To save without the lock could
+    write over the other copy's list."""
 
     def __init__(self) -> None:
         self.items: dict[str, dict] = {}  # an item is replaced, never changed
@@ -327,6 +362,8 @@ class Store:
                 try:
                     if lock is None:
                         lock = _take(path.with_suffix('.lock'))
+                        if lock is None:
+                            self._say_once('Another copy of the app keeps the list of unfinished transfers')
                     earlier = None if lock is None else self._read(path)
                 except _Newer:
                     log.warning('%s is of a newer version of the app: left as it is, and nothing is saved', path)
@@ -354,11 +391,21 @@ class Store:
         except FileNotFoundError:
             return {}
         try:
-            return _parse(data, time.time())
-        except ValueError as e:
-            log.warning('%s is damaged (%s): kept aside, starting a new one', path, e)
+            items, whole = _parse(data, time.time())
+        except _Newer:
+            raise
+        except Exception as e:  # noqa: BLE001  (whatever is wrong with it: the next start would find the same)
+            log.warning('%s is damaged (%r): kept aside, starting a new one', path, e)
+            items, whole = {}, False
+        if items and not whole:
+            log.warning('Part of %s is damaged: a copy is kept aside, and the rest goes on', path)
+            with contextlib.suppress(OSError):  # a copy: until the rest is written again, this file is all there is
+                shutil.copy2(path, aside(path, 'broken'))
+            with self._cond:
+                self._dirty = True  # at once
+        elif not whole:
             path.replace(aside(path, 'broken'))
-            return {}
+        return items
 
     def _write_changes(self, path: Path) -> None:
         failed = False
@@ -375,8 +422,8 @@ class Store:
             try:
                 write_private(path, self._content(items))
                 failed = False
-            except (OSError, ValueError) as e:
-                self._say_once('Unfinished transfers could not be saved: %s', e)
+            except Exception as e:  # noqa: BLE001  (whatever it is, the next change is tried again)
+                self._say_once('Unfinished transfers could not be saved: %r', e)
                 failed = True
                 if last:
                     return
@@ -384,19 +431,29 @@ class Store:
     def _content(self, items: list[dict]) -> str:
         """The file: one item a line, no more than it may hold."""
         oldest = time.time() - MAX_AGE
-        lines, texts, room = [], {}, MAX_BYTES
-        for i in sorted(items, key=_order)[:MAX_ITEMS]:
-            if i['status'] not in ('queued', 'running') and _when(i) < oldest:
-                continue
+        kept = [i for i in items if i['status'] in ('queued', 'running') or _when(i) >= oldest]
+        kept = sorted(kept, key=_order)[:MAX_ITEMS]
+        texts = {}
+        for i in kept:
             known = self._texts.get(i['mark'])
-            text = known[1] if known and known[0] is i else json.dumps(i, separators=(',', ':'))
-            if len(text) > room and i['parts']:
-                text = json.dumps({**i, 'parts': {}}, separators=(',', ':'))
-            if len(text) > room:
-                self._say_once('Too many files in "%s": its Retry is gone after a restart', i['title'])
-                continue
-            texts[i['mark']] = i, text
-            room -= len(text)
-            lines.append(text)
+            texts[i['mark']] = known if known and known[0] is i else (i, _dumps(i))
         self._texts = texts
+        lines = [text for _i, text in texts.values()]
+        if sum(len(text) + 2 for text in lines) > MAX_BYTES:
+            lines = self._shorter(kept, lines)
         return f'{{"v":{VERSION},"items":[\n' + ',\n'.join(lines) + '\n]}\n'
+
+    def _shorter(self, items: list[dict], lines: list[str]) -> list[str]:
+        """When not everything fits: the first ones whole, and of the others what a card needs."""
+        stubs = [_dumps(_stub(i)) for i in items]
+        out, room, later = [], MAX_BYTES, sum(len(stub) + 2 for stub in stubs)
+        for i, text, stub in zip(items, lines, stubs):
+            later -= len(stub) + 2
+            if len(text) + 2 > room - later and i['parts']:
+                text = _dumps({**i, 'parts': {}})
+            if len(text) + 2 > room - later:
+                self._say_once('Too many files in "%s": its Retry is gone after a restart', i['title'])
+                text = stub
+            out.append(text)
+            room -= len(text) + 2
+        return out

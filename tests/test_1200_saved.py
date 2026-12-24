@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import stat
@@ -21,6 +22,7 @@ from test_audit_1213_ui import fresh_settings  # noqa: E402,F401
 
 from rulz_hf_manager import config, hub, jobs, platform_utils, transfers, unfinished  # noqa: E402
 from rulz_hf_manager.jobs import Job, JobCancelled, JobManager  # noqa: E402
+from rulz_hf_manager.ui import common  # noqa: E402
 
 TOKEN = 'hf_abcdefghijklmnopqrstuvwxyz'
 HERE = str(Path(__file__).resolve().parent)  # a full path on every system
@@ -30,10 +32,11 @@ def redo(op='download', **args) -> dict:
     default = {
         'download': {'paths': ['d/', 'a.bin'], 'target': HERE, 'since': 1.5},
         'upload': {'files': [[str(Path(HERE, 'a.bin')), 'd/a.bin', 3, 1766500000123456789]], 'message': 'm',
-                   'create_pr': False, 'card': None},
+                   'create_pr': False, 'card': None, 'left_out': []},
         'push': {'local_dir': HERE, 'dest': 'd', 'message': 'm', 'create_pr': True, 'count': 2, 'size': 7,
                  'digest': 'x'},
-        'sync_up': {'local_dir': HERE, 'remote': 'd/e', 'include': ['*.bin'], 'exclude': []},
+        'sync_up': {'local_dir': HERE, 'remote': 'd/e', 'include': ['*.bin'], 'exclude': [], 'count': 2, 'size': 7,
+                    'digest': 'x'},
         'copy_to': {'paths': ['d/'], 'dest_kind': 'model', 'dest_id': 'u/other', 'dest_folder': '',
                     'dest_revision': 'main'}}[op]
     return unfinished.make(op, 'bucket' if op == 'sync_up' else 'model', 'u/m', None, **{**default, **args})
@@ -125,6 +128,7 @@ def test_only_the_user_can_read_the_file(stores):
 
 @pytest.mark.parametrize('content', [
     b'', b'{"v":1,"items":[', b'[]', b'{"items":[]}', b'{"v":"1","items":[]}', b'{"v":1,"items":{}}', b'\xff\xfe\x00',
+    b'7', b'{"v":NaN,"items":[]}', b'{"v":0,"items":[]}', b'{"v":1}', b'{"v":1,"items":[' + b'9' * 5000 + b']}',
     b'{"v":1,"items":' + b'[' * 100_000])
 def test_a_damaged_file_is_kept_aside_and_the_app_goes_on(stores, content):
     list_file().parent.mkdir(parents=True)
@@ -138,9 +142,10 @@ def test_a_damaged_file_is_kept_aside_and_the_app_goes_on(stores, content):
     assert kept.read_bytes() == content
 
 
-def test_a_file_of_a_newer_version_is_left_alone(stores, caplog):
+@pytest.mark.parametrize('content', ['{"v":2,"items":[],"more":1}', '{"v":2,"items":{"a":1}}', '{"v":3,"transfers":[]}',
+                                     '{"v":1.5}', '{"v":1' + '0' * 400 + '}'])
+def test_a_file_of_a_newer_version_is_left_alone(stores, caplog, content):
     list_file().parent.mkdir(parents=True)
-    content = '{"v":2,"items":[],"more":1}'
     list_file().write_text(content)
     store = stores(ready=False)
     put(store, job())
@@ -197,6 +202,7 @@ def test_the_lock_on_windows(tmp_path, monkeypatch, taken):
         if taken:
             raise OSError(13, 'Permission denied')
     monkeypatch.setattr(unfinished, 'msvcrt', NS(locking=locking, LK_NBLCK='lock', LK_UNLCK='unlock'))
+    monkeypatch.setattr(unfinished, 'fcntl', None, raising=False)
     fd = unfinished._take(tmp_path / 'x.lock')
     assert (fd is None) == taken and calls == [('lock', 1, 0)]
     if not taken:
@@ -204,6 +210,27 @@ def test_the_lock_on_windows(tmp_path, monkeypatch, taken):
         assert calls[1:] == [('unlock', 1, 0)]
         with pytest.raises(OSError):
             os.fstat(fd)
+
+
+@pytest.mark.parametrize('windows', [False, True])
+def test_a_folder_that_cannot_lock_files_is_said_once_and_nothing_is_written(stores, monkeypatch, caplog, windows):
+    """Another copy may run there and nobody could tell: its list must not be written over."""
+    first = stores()
+    put(first, job(1))
+    first.close(10)
+    before, tries = list_file().read_bytes(), []
+
+    def refuse(*args):
+        tries.append(args)
+        raise OSError(errno.EINVAL if windows else errno.ENOLCK, 'not here')
+    monkeypatch.setattr(unfinished, 'msvcrt', NS(locking=refuse, LK_NBLCK=2) if windows else None)
+    monkeypatch.setattr(unfinished, 'fcntl', None if windows else NS(flock=refuse, LOCK_EX=2, LOCK_NB=4), raising=False)
+    store = stores(ready=False)
+    put(store, job(2))
+    wait(lambda: len(tries) > 3)
+    store.close(10)
+    assert store.found is None and list_file().read_bytes() == before
+    assert caplog.text.count('cannot lock files') == 1
 
 
 def test_a_failed_write_is_logged_once_and_made_up_for(stores, monkeypatch, caplog):
@@ -247,8 +274,23 @@ def test_a_file_is_never_huge(stores, monkeypatch, caplog):
     big = redo(paths=[f'folder/file_{i}.bin' for i in range(4000)])
     put(store, job(1, title='huge', redo=big), job(2), job(3, parts={HERE: ['x' * 50] * 1500}))
     store.close(10)
-    assert [(i['title'], i['parts']) for i in saved()] == [('Upload 2', {}), ('Upload 3', {})]
+    # "huge" is still said to be interrupted, and the ones after it keep their Retry.
+    assert [(i['title'], i['parts'], bool(i['redo']), i['no_retry']) for i in saved()] == [
+        ('huge', {}, False, 'lost'), ('Upload 2', {}, True, ''), ('Upload 3', {}, True, '')]
     assert list_file().stat().st_size < 60_000 and 'Too many files in "huge"' in caplog.text
+    assert [(i['status'], i['no_retry']) for i in stores().found if i['title'] == 'huge'] == [('interrupted', 'lost')]
+
+
+def test_many_big_items_leave_room_for_a_word_about_each(stores, monkeypatch):
+    big = redo(paths=[f'folder/file_{i}.bin' for i in range(1000)])
+    made = [job(n, 'error', created=1e9 + n, finished=time.time() - n, redo=big, error='why') for n in range(9)]
+    # Two of them would fit, and then nothing of the others.
+    monkeypatch.setattr(unfinished, 'MAX_BYTES', 2 * len(unfinished._dumps(unfinished.item(made[0], 'error'))) + 100)
+    store = stores()
+    put(store, *made)
+    store.close(10)
+    assert [bool(i['redo']) for i in saved()] == [True] + [False] * 8
+    assert all(i['text'] == 'why' for i in saved())
 
 
 def test_20000_files_are_saved_quickly_and_not_again_with_every_change(stores, monkeypatch):
@@ -301,7 +343,10 @@ BAD = [
     ('download', {'paths': ['a//b']}), ('download', {'paths': ['']}), ('download', {'paths': ['/']}),
     ('download', {'paths': 'abc'}), ('download', {'paths': [1]}), ('download', {'target': ''}),
     ('download', {'target': 'models'}), ('download', {'target': '.'}), ('download', {'target': None}),
-    ('download', {'since': 'x'}), ('download', {'since': float('nan')}), ('download', {'since': True}),
+    ('download', {'since': 1e300}), ('download', {'since': 10 ** 400}), ('push', {'count': 10 ** 400}),
+    ('upload', {'files': [[HERE, 'a.bin', 1, 10 ** 400]]}), ('upload', {'left_out': ['../x']}),
+    ('sync_up', {'size': float('inf')}), ('sync_up', {'digest': 7}), ('download', {'since': 'x'}),
+    ('download', {'since': float('nan')}), ('download', {'since': True}),
     ('download', {'token': TOKEN}), ('upload', {'files': []}), ('upload', {'files': [['a.bin', 'a.bin', 1, 1]]}),
     ('upload', {'files': [[HERE, '../a.bin', 1, 1]]}), ('upload', {'files': [[HERE, 'a.bin', -1, 1]]}),
     ('upload', {'files': [[HERE, 'a.bin']]}), ('upload', {'files': {'0': 1}}), ('upload', {'create_pr': 1}),
@@ -329,16 +374,101 @@ def test_a_missing_part_of_it_gets_no_retry():
 
 
 @pytest.mark.parametrize('change', [{'mark': '../../x'}, {'mark': 7}, {'title': None}, {'status': 'done'},
-                                    {'status': ['error']}, {'created': 'x'}, {'created': float('inf')}])
+                                    {'status': ['error']}, {'created': 'x'}, {'created': float('inf')},
+                                    {'created': 1e300}, {'created': 10 ** 400}, {'created': 3.3e10}])
 def test_an_item_that_cannot_be_shown_is_left_out(change):
     good = json.loads(json.dumps(unfinished.item(job(), 'error')))
-    assert unfinished._read_item(good, time.time()) and unfinished._read_item({**good, **change}, time.time()) is None
+    assert unfinished._read_item(good) and unfinished._read_item({**good, **change}) is None
+
+
+def test_one_damaged_item_costs_neither_the_others_nor_the_list(stores, caplog):
+    first = stores()
+    put(first, *(job(n, 'error', created=time.time() - n) for n in range(1, 5)))
+    first.close(10)
+    content = json.loads(list_file().read_text())
+    content['items'][0]['created'] = 10 ** 400
+    content['items'][1].update(finished=1e300, started=10 ** 400, title='half \ud800', text='\udfff', user='\ud800')
+    content['items'][2]['redo']['since'] = 10 ** 400
+    list_file().write_text(damaged := json.dumps(content))
+    store = stores()
+    assert [bool(i['redo']) for i in store.found] == [True, False, True]
+    odd = store.found[0]
+    assert (odd['title'], odd['text'], odd['user'], odd['finished'], odd['started']) == ('half ?', '?', '?', None, None)
+    m = JobManager(store=None)
+    m._add_earlier(store.found)
+    for j in m.jobs:
+        json.dumps([j.title, j.error], ensure_ascii=False).encode()  # as it goes to the page
+        assert common._job_time(j).endswith('ago')
+    wait(lambda: len(saved()) == 3)  # written again at once
+    put(store, job(9))  # and the thread goes on
+    wait(lambda: len(saved()) == 4)
+    (kept,) = list_file().parent.glob('transfers.json.broken-*')
+    assert kept.read_text() == damaged and 'is damaged' in caplog.text
+    store.close(10)
+    assert len(stores().found) == 4 and len(list(list_file().parent.glob('*.broken-*'))) == 1  # not once more
+
+
+def test_a_partly_damaged_file_stays_until_the_rest_is_written(stores, monkeypatch):
+    first = stores()
+    put(first, job(1), job(2))
+    first.close(10)
+    content = json.loads(list_file().read_text())
+    content['items'][0]['mark'] = 'odd'
+    list_file().write_text(json.dumps(content))
+    with monkeypatch.context() as m:
+        tries: list = []
+
+        def full(path, text):
+            tries.append(1)
+            raise OSError('disk full')
+        m.setattr(unfinished, 'write_private', full)
+        store = stores()
+        wait(lambda: tries)
+        store.close(10)
+    assert len(store.found) == 1 and len(stores().found) == 1
+
+
+@pytest.mark.parametrize('change, wanted', [({}, True), ({'tried': None}, True), ({'tried': False}, False)])
+def test_an_item_that_does_not_say_it_was_never_tried_counts_as_tried(change, wanted):
+    item = unfinished.item(job(), 'running')
+    item.pop('tried')
+    assert unfinished._read_item({**item, **change})['tried'] is wanted
+
+
+@pytest.mark.parametrize('icon', [None, 7, 'x' * 41])
+def test_an_odd_icon_is_replaced(icon):
+    assert unfinished._read_item({**unfinished.item(job(), 'running'), 'icon': icon})['icon'] == 'sync'
+
+
+def test_whatever_goes_wrong_with_the_file_the_thread_goes_on(stores, monkeypatch):
+    first = stores()
+    put(first, job(1))
+    first.close(10)
+    with monkeypatch.context() as m:
+        m.setattr(unfinished, '_read_item', lambda raw: {}['nobody thought of this'])
+        store = stores()
+    assert store.found == [] and len(list(list_file().parent.glob('*.broken-*'))) == 1
+    real, tries = unfinished.write_private, []
+
+    def odd(path, text):
+        tries.append(text)
+        raise TypeError('nor of this')
+    monkeypatch.setattr(unfinished, 'write_private', odd)
+    put(store, job(2))
+    wait(lambda: tries)
+    monkeypatch.setattr(unfinished, 'write_private', real)
+    put(store, job(3))
+    wait(lambda: len(saved()) == 2)
+
+
+def test_a_file_without_a_date_can_be_retried():
+    assert unfinished.checked(redo('upload', files=[[HERE, 'a.bin', 1, -11644473600 * 10 ** 9]]))  # 1601, on Windows
 
 
 @pytest.mark.parametrize('parts', [{'dl': ['a']}, {HERE: ['../a']}, {HERE: 'a'}, [HERE], {HERE: [1]}, None])
 def test_unfinished_files_elsewhere_are_not_believed(parts):
     item = {**unfinished.item(job(), 'running'), 'parts': parts}
-    assert unfinished._read_item(item, time.time())['parts'] == {}
+    assert unfinished._read_item(item)['parts'] == {}
 
 
 # ---------------------------------------------------------------- what a job writes, and when
@@ -455,11 +585,34 @@ def test_the_account_is_the_one_of_the_token_the_transfer_ran_with(noted, monkey
     slow = threading.Event()
     monkeypatch.setattr(hub, 'account', lambda token: slow.wait(10) and 'bob' if token == 't1' else 'eve')
     one.runs_as('t1')
+    assert one.account is None and fields[1:] == [{'user': None}]  # at once: it does not run as eve any more
     one.runs_as('t2')  # the token was changed while it waited
-    wait(lambda: len(fields) == 2)
+    wait(lambda: len(fields) == 3)
     slow.set()
     time.sleep(0.1)
-    assert one.account == 'eve' and len(fields) == 2
+    assert one.account == 'eve' and fields[2:] == [{'user': 'eve'}]
+    one.runs_as('t1', first=True)  # what was looked up at the submit comes late
+    assert one.account == 'eve' and one.token_mark == jobs.token_mark('t2') and len(fields) == 3
+
+
+def test_a_name_that_comes_while_the_job_is_saved_is_not_lost(stores, monkeypatch):
+    """The file would say "not known" for as long as the job runs."""
+    m, one = JobManager(store=stores()), job(token_mark=jobs.token_mark('t'))
+    one.save = m._saver(one)
+    monkeypatch.setattr(hub, 'account', lambda token: 'bob')
+    real = unfinished.item
+
+    def slow_item(j, status):
+        made = real(j, status)
+        one.runs_as('t')
+        time.sleep(0.2)
+        return made
+    monkeypatch.setattr(unfinished, 'item', slow_item)
+    asker = threading.Thread(target=lambda: m._keep(one))
+    monkeypatch.setattr(jobs, '_account_lock', threading.RLock())  # (runs_as is called inside it here)
+    asker.start()
+    asker.join(10)
+    wait(lambda: m.store.items[one.mark]['user'] == 'bob')
 
 
 def test_whose_token_it_is_is_asked_once(monkeypatch):
@@ -479,6 +632,22 @@ def test_whose_token_it_is_is_asked_once(monkeypatch):
     assert [hub.account('t') for _ in range(3)] == ['bob'] * 3 and asked == ['t', 't']
 
 
+@pytest.mark.parametrize('own', [None, 'settings'])
+def test_the_name_a_page_asked_for_is_not_asked_again(monkeypatch, own):
+    """With HF_TOKEN or a CLI login the client has no token of its own."""
+    asked: list = []
+
+    def whoami(token=None):
+        asked.append(token)
+        return {'name': 'bob'}
+    monkeypatch.setattr(hub, 'api', lambda: NS(token=own, whoami=whoami))
+    monkeypatch.setattr(hub, 'current_token', lambda: 'cli')
+    monkeypatch.setattr(hub, '_names', {})
+    used = own or 'cli'
+    assert hub._ask_identity().name == 'bob' and asked == [used]
+    assert hub.account(used) == 'bob' and asked == [used] and list(hub._names) == [used]
+
+
 # ---------------------------------------------------------------- after a restart
 
 def earlier(monkeypatch, *items) -> JobManager:
@@ -496,7 +665,83 @@ def test_earlier_jobs_come_after_those_of_this_run(monkeypatch):
     assert [(j.id, j.title, j.status, j.message, j.error) for j in m.jobs[1:]] == [
         (0, 'a', 'interrupted', jobs.INTERRUPTED, ''), (-1, 'b', 'interrupted', jobs.INTERRUPTED_EARLY, ''),
         (-2, 'c', 'error', '', 'why'), (-3, 'd', 'cancelled', 'why', '')]
+    assert all(j.tried is False for j in m.jobs)
     assert m.news == 2 and all(j.can_retry and j.earlier and not j.active for j in m.jobs[1:])
+
+
+def test_an_interruption_is_mentioned_in_one_run_of_the_app_only(stores):
+    def start():
+        m = JobManager(store=stores())
+        m._add_earlier(m.store.found)
+        return m
+    first = stores()
+    put(first, job(1), job(2, 'error'))
+    first.close(10)
+    m = start()
+    m.store.close(10)  # nobody opened a page
+    m = start()
+    assert m.mention() == 1 and m.mention() == 0
+    put(m.store, job(3))  # interrupted by the end of this run
+    m.store.close(10)
+    m = start()
+    assert m.news == 1 and sorted((j.title, j.mentioned) for j in m.jobs if j.status == 'interrupted') == [
+        ('Upload 1', True), ('Upload 3', False)]
+
+
+def test_what_was_seen_in_the_list_is_remembered(stores):
+    m = JobManager(store=stores())
+    m._add_earlier([unfinished.item(job(1, redo=None, no_retry='browser'), 'interrupted'),
+                    unfinished.item(job(2), 'interrupted')])
+    for j in m.jobs:
+        m.store.put(unfinished.item(j, j.status))
+    version = m.version
+    m.saw()
+    m.saw()
+    assert [j.seen for j in m.jobs] == [True, False] and m.version == version + 1
+    m.store.close(10)
+    m = JobManager(store=None)
+    m._add_earlier(stores().found)
+    assert {j.title: j.seen for j in m.jobs} == {'Upload 1': True, 'Upload 2': False}
+
+
+def test_whether_an_earlier_try_has_started_goes_from_job_to_job_and_into_the_file(stores, loop):  # noqa: F811
+    async def scenario(m):
+        m.store = stores()
+        gate = threading.Event()
+        blocker = m.submit('blocker', lambda j: gate.wait(10))
+        await until(lambda: blocker.status == 'running')
+        fresh = m.submit('fresh', lambda j: None, redo=redo())
+        m.cancel(fresh)
+        again = m.submit('fresh again', lambda j: None, redo=redo(), instead_of=fresh)
+        assert not again.was_tried  # nothing of it has ever run
+        old = job(-1, 'interrupted', started=5.0)
+        for n in range(3):  # each one waits for its turn and is cancelled
+            new = m.submit(f'try {n}', lambda j: None, redo=redo(), instead_of=old)
+            assert new.tried and new.started is None
+            m.cancel(new)
+            old = new
+        m.store.close(10)
+        assert {i['title']: i['tried'] for i in saved()} == {'fresh again': False, 'try 2': True}
+        gate.set()
+    loop(scenario)
+    m = JobManager(store=None)
+    m._add_earlier(stores().found)
+    assert {j.title: j.was_tried for j in m.jobs} == {'fresh again': False, 'try 2': True}
+
+
+def test_what_a_crash_left_is_removed_as_soon_as_the_list_is_read(monkeypatch, tmp_path):
+    left = tmp_path / 'a.bin.rulz-0123abcd.part'
+    left.write_bytes(b'x')
+    earlier(monkeypatch, unfinished.item(job(2, mark='0123abcd', parts={str(tmp_path): ['a.bin']}), 'interrupted'))
+    wait(lambda: not left.exists())
+
+
+def test_no_token_gets_into_the_file_with_the_commit_message(stores):
+    store = stores()
+    put(store, *(job(redo=redo(op, message=f'from {TOKEN}')) for op in ('upload', 'push')))
+    store.close(10)
+    assert [i['redo']['message'] for i in saved()] == ['from hf_...'] * 2
+    assert TOKEN not in list_file().read_text()
 
 
 def test_the_unfinished_files_of_a_bucket_download_are_known_before_the_first_one(monkeypatch, tmp_path):

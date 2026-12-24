@@ -24,9 +24,9 @@ from nicegui.elements import markdown as nicegui_markdown
 from .. import alerts, config, hub, space, transfers, unfinished, vast
 from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path
-from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields, confirm,
-                     delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error, notify_ok,
-                     prompt, refresh_repo, run_job, shows_repo, start_early, warning_row)
+from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields,
+                     confirm, delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error,
+                     notify_ok, prompt, refresh_repo, run_job, shows_repo, start_early, warning_row)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
@@ -325,7 +325,7 @@ def card_helpers_note(n: int) -> str:
 async def confirm_upload(fs: hub.RemoteFS, pairs: list[tuple[str | Path, str]], source_label: str,
                          destination: str, public_note: str | None = None,
                          warnings: list[str] | None = None, notes: list[str] | None = None, *,
-                         title: str = 'Upload', cautions: list[str] | None = None, message: str = '',
+                         title: str = 'Upload', cautions: list[Caution] | None = None, message: str = '',
                          create_pr: bool = False) -> tuple[bool, str, bool]:
     """Show a summary of what will be uploaded. Returns (ok, commit message, create_pr).
     ``destination``: text for the Destination line: the folder the paths were made for, not the one open now.
@@ -474,7 +474,7 @@ def run_download(client: Client, room: tuple[int, str], title: str, fn: Callable
     the check before the next one. Without the page (it was left during the check) the job runs all the same."""
     if client.is_deleted:
         job = manager.submit(title, fn, **{k: v for k, v in kw.items() if k in (
-            'icon', 'stoppable', 'dropped', 'redo', 'no_retry', 'instead_of')},
+            'icon', 'stoppable', 'dropped', 'redo', 'no_retry', 'instead_of', 'pinned')},
                              **_refresh_after(kw.get('changes')))
     else:
         with client.content:
@@ -1176,7 +1176,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                      success=f'Uploaded {len(pairs)} file(s) to {repo_id}', after=after_change,
                      after_cancel=after_change,
                      redo=redo('upload', files=files, message=message, create_pr=create_pr,
-                               card=str(card_dir.absolute()) if card_dir else None))
+                               card=str(card_dir.absolute()) if card_dir else None, left_out=[]))
 
     async def upload_from_browser() -> None:
         tmp = Path(tempfile.mkdtemp(prefix='rulz-hf-up-'))
@@ -1361,6 +1361,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             with result_box:
                 ops = show_plan(plan)
             plan_state['need'] = space.planned_need(ops)
+            plan_state['there'] = hub.sync_state(plan) if direction == 'up' else None
             plan_state['file'] = plan_file if ops else None
             if not ops:
                 shutil.rmtree(Path(plan_file).parent, ignore_errors=True)
@@ -1388,8 +1389,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if down or delete.value:
                 again = {'no_retry': 'sync_down' if down else 'sync'}
             else:  # (the boxes still hold what the plan was made of: a change throws the plan away)
+                count, size, digest = plan_state['there']
                 again = {'redo': redo('sync_up', local_dir=plan_state['local'], remote=(remote.value or '').strip('/'),
-                                      include=patterns(include.value), exclude=patterns(exclude.value))}
+                                      include=patterns(include.value), exclude=patterns(exclude.value), count=count,
+                                      size=size, digest=digest)}
             dialog.submit(None)
 
             def clear() -> None:

@@ -62,7 +62,7 @@ def download(n):
 def upload(n):
     pairs = [(ARGS['file'], 'x/new.txt')]
     again = unfinished.make('upload', 'model', 'u/m', None, files=unfinished.files_of(pairs), message='m',
-                            create_pr=False, card=None)
+                            create_pr=False, card=None, left_out=[])
     spec = transfers.make('upload', 'model', 'u/m', None, pairs=pairs, message='m', create_pr=False)
     manager.submit(f'Upload {n}', lambda job: transfers.run(spec, job), stoppable=True, redo=again)
 

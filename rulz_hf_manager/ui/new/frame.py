@@ -268,8 +268,10 @@ class NewFrame:
 
     def _show_running(self) -> None:
         active = [j for j in manager.jobs if j.active]
-        # What did not end well keeps the way to the panel open: its Retry is there.
-        left = 0 if active else sum(j.status in ('error', 'interrupted') or j.can_retry for j in manager.jobs)
+        # What can be tried again keeps the way to the panel open. The rest that failed does so until it was seen there.
+        left = [] if active else [j for j in manager.jobs if j.can_retry or (j.status in ('error', 'interrupted')
+                                                                             and not j.seen)]
+        cancelled = all(j.status == 'cancelled' for j in left)  # the user's own doing: nothing to warn of
         on = bool(active or left)
         if self._run_card is not None and self._run_card.visible != on:
             self._run_card.set_visibility(on)
@@ -280,9 +282,13 @@ class NewFrame:
             return
         self._run_bar.set_visibility(not left)
         for _box, ring, _tip in self._rings:
-            ring.props(f'color={"warning" if left else "primary"}')
+            ring.props(f'color={"primary" if not left else "grey" if cancelled else "warning"}')
         if left:
-            title = '1 job did not finish' if left == 1 else f'{left} jobs did not finish'
+            n = len(left)
+            if cancelled:
+                title = '1 job cancelled' if n == 1 else f'{n} jobs cancelled'
+            else:
+                title = '1 job did not finish' if n == 1 else f'{n} jobs did not finish'
             self._run_title.set_text(title)
             self._run_sub.set_text('Open Activity')
             self._run_sub.set_visibility(True)
