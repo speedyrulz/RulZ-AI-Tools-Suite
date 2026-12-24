@@ -107,8 +107,8 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   agent reads them with its `read_pdf` tool, a few pages at a time, and can search them. It also reads PDFs that are in
   the project. Text only: scanned pages have none. Attached PDFs are copied to the app's data folder and go when their
   message is deleted. Practice tasks don't get the tool.
-- **Pictures**: the same paperclip (or a drop) also takes up to 4 PNG, JPEG or WebP pictures per message, 10 MB each, on
-  this computer only (the phone cannot attach them, but shows them as name chips). A picture is checked by its first
+- **Pictures**: the same paperclip (or a drop) also takes up to 4 PNG, JPEG or WebP pictures per message, 10 MB each.
+  Since 0.35.0 the phone can send them too (a phone's picture must also be named like one). A picture is checked by its first
   bytes, not its name, scaled down to at most 1,536 pixels on its long side and written anew (so camera and place
   data are not kept); a WebP is stored as a PNG or JPEG. The model sees the pictures of the task you send them with.
   Pictures are only accepted when the model in use can see images (a vision projector, `mmproj`, loaded in RulZ LLM
@@ -198,7 +198,7 @@ The **Queue** list above the message box shows each request with its state (wait
   itself). Before each request, and again where the task picks its model, the model is checked: the queue pauses if the
   model went off this computer without that yes, or changed while it was off it.
 - The computer is kept from going to sleep while the queue runs (Windows' "prevent app suspension"); the display may
-  still turn off.
+  still turn off. Since 0.35.0 the same goes for any task, practice batch and coding practice run.
 - Up to 30 requests of up to 4,000 characters, text only (no attachments). The list is saved with the project. If the
   app is closed while the queue runs, it opens paused ("The app was closed while the queue ran."), with the request that
   was running marked stopped; it never carries on by itself.
@@ -336,6 +336,19 @@ and names with secret, credential, token or password) are listed with a lock and
 as `node_modules` aren't opened, and files over 1 MB or that aren't text aren't shown. Since this version the phone's
 view of a task's changes also only shows files that task changed, and never sensitive names. The pairing code is
 still the key to this computer: a paired phone can start tasks and run commands here.
+
+**Awake for the phone** (0.35.0): this computer doesn't go to sleep by itself while a task, a practice batch or a coding
+practice run is going, also while a task waits for your answer, however long that takes. **Settings > Phone access > Stay
+awake while phone access is on** (off at first, and only changed here) keeps it awake the whole time phone access is on, so
+the phone can always connect; that uses more power. The display may still turn off. Neither wakes a computer that is
+already asleep, nor stops a sleep you choose (the Start menu, the power button, closing the lid).
+
+**A picture of your app** (0.35.0): the phone can ask for a picture of the open project's web page, at a phone's width
+(390 x 844) or a computer's (1280 x 800). The page is the one **Run my app** runs or opened, never one the phone names, and the
+project must be one the phone may browse. It is a fresh visit in the hidden window `check_page` uses: not signed in, first
+screen only. A plain HTML page can only show files that are really inside the project and have no sensitive name, and
+runs no web workers there; a running app's page shows whatever the app itself serves. A picture may be taken while a task runs, but the agent's own page checks go first: a
+picture is refused, or dropped, when one is running or starts. Not during coding practice.
 
 ## Approvals
 

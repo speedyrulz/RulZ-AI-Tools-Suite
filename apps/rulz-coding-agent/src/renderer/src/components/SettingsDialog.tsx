@@ -70,6 +70,8 @@ function PhoneAccess() {
   const [pairing, setPairing] = useState<RemotePairing | null>(null)
   const [showCode, setShowCode] = useState(false)
   const [busy, setBusy] = useState(false)
+  const stayAwake = useApp((s) => s.settings?.remoteStayAwake ?? false)
+  const update = useApp((s) => s.updateSettings)
   /** Counts pairing requests, so a slow one can't put an older code back on screen. */
   const pairingRequest = useRef(0)
   useEffect(() => {
@@ -109,6 +111,15 @@ function PhoneAccess() {
       <Field label="Let my phone connect" hint="Only your own devices on Tailscale can reach it, and only with the pairing code" inline>
         <Switch checked={status.enabled} disabled={busy} onCheckedChange={(v) => void toggle(v)} label="Let my phone connect" />
       </Field>
+      {status.enabled && (
+        <Field
+          label="Stay awake while phone access is on"
+          hint="This computer doesn't go to sleep by itself, so your phone can always connect. It uses more power, and can't wake a computer that is already asleep. While I work on a task the computer stays awake anyway."
+          inline
+        >
+          <Switch checked={stayAwake} onCheckedChange={(v) => void update({ remoteStayAwake: v })} label="Stay awake while phone access is on" />
+        </Field>
+      )}
       {status.enabled && status.state === 'starting' && <p className="text-[13px] text-muted">Starting…</p>}
       {status.enabled && status.state === 'no-tailscale' && (
         <p className="text-[13px] text-warn">Tailscale isn't connected on this computer. Start Tailscale and sign in; I'll keep checking.</p>
