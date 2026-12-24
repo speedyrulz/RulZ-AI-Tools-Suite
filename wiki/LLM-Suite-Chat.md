@@ -139,6 +139,24 @@ With **Thinking** set to **Off**, the effort and budget settings are hidden and 
 
 </details>
 
+### Page previews
+
+*(0.106.0)* A finished **HTML** or **SVG** code block has an **Open preview** button. It opens the page in a window of its own, and its scripts run there. Nothing runs until you press it. One preview is open at a time.
+
+The page was written by a model, so it is shut in: it runs in a separate process that can't reach the internet, your network, your files or the app.
+
+<details>
+<summary>What doesn't work in a preview, and when it closes</summary>
+
+- A page that loads files from the internet (a script library, a font, a picture) looks wrong or does nothing. A note under the code says so. Ask the model to put everything in one file.
+- Links to other pages, submitting forms, saved data (`localStorage`), pop-ups, downloads, 3D graphics and drag and drop don't work.
+- Heavy animations are slower than in a browser, because a preview doesn't use the GPU, which holds your models.
+- After a click a page can copy text to the clipboard, as any web page can.
+- The preview closes when its page stops responding, uses more than about 1.5 GB of memory or goes to another address right away. The reason stands above the code. It also closes when the app's window is hidden or closed.
+- Pages over 2 MB are not opened.
+
+</details>
+
 ### Attachments
 
 Attach images (for models loaded with a vision projector), text files, PDFs and Word, Excel or PowerPoint files with the paperclip, by dragging or pasting.

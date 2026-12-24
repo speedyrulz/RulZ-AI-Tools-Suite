@@ -99,6 +99,7 @@ def build_kit(active: str = "", local: bool | None = None) -> SimpleNamespace:
         root=settings.app_dir(),
         output_root=lambda: state.get().settings.effective_output_dir(),  # MT: where the WebUI's run folders are
         version=WEBUI_VERSION,
+        run_estimate=lambda *args: state.get().run_estimate(*args),
         while_connected=_while_connected,
         local=bool(local),
         get_run_on=lambda: state.get().run_on,

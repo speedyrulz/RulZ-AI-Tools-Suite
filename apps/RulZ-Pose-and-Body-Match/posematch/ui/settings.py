@@ -33,6 +33,7 @@ _OMIT_WHEN = {
     "show_facings": [], "legs_in_frame": False, "arms_in_frame": False, "min_limbs": 0,
     "check_new_files": True, "check_everyone": False, "save_flipped": True,
     "group_similar": False, "group_limit": GROUP_LIMIT_DEFAULT,
+    "batch_top_n": 3,
 }
 
 
@@ -63,6 +64,7 @@ class Settings:
     save_flipped: bool = True  # "Save N copies" saves the mirrored matches flipped
     group_similar: bool = False  # nearly equal results share a tile
     group_limit: int = GROUP_LIMIT_DEFAULT
+    batch_top_n: int = 3  # matches kept per image of a batch (1 to 10)
     # Fields of a newer app, kept as they were read. Not a setting.
     extra: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
@@ -166,6 +168,7 @@ _CHECKS = {
     "save_flipped": _bool,
     "group_similar": _bool,
     "group_limit": _int_in(GROUP_LIMIT_MIN, GROUP_LIMIT_MAX),
+    "batch_top_n": _int_in(1, 10),
 }
 
 _KNOWN = tuple(f.name for f in fields(Settings) if f.name != "extra")

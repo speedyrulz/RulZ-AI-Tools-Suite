@@ -37,15 +37,27 @@ def load_settings(path) -> dict:
     return out
 
 
+def card_enabled(path) -> bool:
+    """Is the info card written beside a copy (comfycard.py)? On unless the settings file says false."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(data, dict) and data.get("comfy_card") is False)
+
+
 def save_settings(path, data: dict) -> None:
     """Write the settings whole or not at all (notify.update_settings). Raises OSError on failure.
-    Only this module's keys change: every other key in the file (notify, after_queue, ...) is kept."""
+    Only this module's keys change: every other key in the file (notify, after_queue, ...) is kept; comfy_card too
+    when data does not name it."""
     from .notify import update_settings  # here: RulZ AI Trainer Optimizer's tests load this module without the others
 
+    card = {"comfy_card": bool(data["comfy_card"])} if "comfy_card" in data else {}
     update_settings(path, {
         "version": 1,
         "comfy_loras": str(data.get("comfy_loras") or ""),
         "comfy_subfolders": bool(data.get("comfy_subfolders", True)),
+        **card,
     })
 
 

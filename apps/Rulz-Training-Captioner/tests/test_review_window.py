@@ -1,5 +1,7 @@
 """The review window: which captions it steps through, keep / revert / edit, refused writes and the changed words."""
 import os
+import subprocess
+import sys
 import time
 
 import pytest
@@ -256,6 +258,15 @@ def look(request):
     app.setStyleSheet(was[0])
 
 
+def test_a_refused_save_stays_usable_in_every_look():
+    """In a process of its own: a style sheet on the application is worked out again for every window earlier tests
+    left behind, which takes 20 s each time in a full run."""
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__, "-k", "smallest_size"],
+                       env=dict(os.environ, RULZ_LOOKS="1"), capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and "5 passed" in r.stdout, r.stdout[-3000:] + r.stderr[-1000:]
+
+
+@pytest.mark.skipif("RULZ_LOOKS" not in os.environ, reason="run by the test above")
 def test_a_refused_save_stays_usable_with_a_long_caption_at_the_smallest_size(tmp_path, look):
     long = " ".join(["A woman in a red dress stands near the window, soft light falling on her face."] * 25)
     c = change(tmp_path, "a", after=long)
@@ -421,6 +432,17 @@ def _delete_windows():
             w.close()
             w.deleteLater()
     QApplication.processEvents()
+
+
+def test_zoom_keys_work_from_the_caption_boxes(tmp_path, monkeypatch):
+    w = opened(three(tmp_path))
+    seen = []
+    monkeypatch.setattr(w.view, "zoom_key", lambda e: seen.append(e.key()) or True)
+    for box in (w.now, w.before):
+        key(w, Qt.Key_Plus, Qt.ControlModifier, box)
+        key(w, Qt.Key_0, Qt.ControlModifier, box)
+    assert [k for k in seen if k != Qt.Key_Control] == [Qt.Key_Plus, Qt.Key_0] * 2
+    w.close()
 
 
 @pytest.mark.parametrize("px, stretch", [(14, 100), (19, 100), (23, 100), (14, 260), (19, 260)])

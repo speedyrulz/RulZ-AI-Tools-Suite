@@ -21,7 +21,10 @@ from typing import Any
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 BASE_FORMATS = ("bf16", "int8", "4bit")
 SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
-LONG_SESSIONS = ("cut", "drop", "middle")
+LONG_SESSIONS = ("cut", "drop", "middle", "parts")  # as rulzllm.data.cutting has them
+DETECT_RULES = ("head", "all")
+DUPLICATE_RULES = ("keep", "drop")  # as rulzllm.data.rows has them
+START_DATA = ("all", "new")  # as rulzllm.data.history has them
 SCHEDULES = ("cosine", "linear", "constant")
 LOSSES = ("liger", "chunked")
 GPU_MODES = ("one", "two_copies", "split", "train_helper")
@@ -50,6 +53,9 @@ class SourceConfig:
 class HeldOutConfig:
     every: int = 8
     ids: list[str] = field(default_factory=list)
+    # Hold out whole chats, sessions and texts by what they are instead of by their line in a file, so a newer export
+    # keeps every row on its side. Off is the rule of every run made before 0.14.0; left out of configs like `detect`.
+    stable: bool = False
 
 
 @dataclass
@@ -60,6 +66,13 @@ class DataConfig:
     held_out: HeldOutConfig = field(default_factory=HeldOutConfig)
     text_window: int = 4096
     text_overlap: int = 256
+    # How `kind: auto` tells an RE export (rows with task ids) from plain chat: "head" by a file's first rows, "all" by
+    # searching the whole file for a task id. Runs made before 0.12.0 have no such key, so the default is their rule
+    # and "head" is left out wherever configs are written, hashed or compared; the WebUI writes "all" for new runs.
+    detect: str = "head"
+    # Samples that repeat an earlier one word for word: "keep" trains them all and only reports them, as every version
+    # before 0.14.0 did; "drop" leaves them out. Left out of configs at its default like `detect`.
+    duplicates: str = "keep"
 
 
 @dataclass
@@ -85,6 +98,8 @@ class TrainConfig:
     eval_every: int = 25
     save_every: int = 25
     keep_checkpoints: int = 3
+    keep_best: bool = False  # also keep the checkpoint with the lowest held-out loss
+    early_stop: int = 0  # end the run after this many held-out measurements without a new best (0 = off)
 
 
 @dataclass
@@ -103,6 +118,7 @@ class ExportConfig:
     gguf: bool = True
     llama_cpp_dir: str | None = None
     logits_check: bool = True
+    best: bool = False  # a finished run also exports its best checkpoint, into exports/
 
 
 @dataclass
@@ -135,6 +151,16 @@ class EvalConfig:
 
 
 @dataclass
+class StartConfig:
+    """Start from the LoRA of an earlier run instead of from nothing (rulzllm.starting). The section is only written for
+    such a run, so every other config and its hash stay as they were."""
+    run: str = ""            # the folder of the earlier run; empty: a normal run
+    step: int | None = None  # its checkpoint; empty: its best one (else its newest), set to its number at the start
+    data: str = "all"        # "new" leaves out the samples an earlier run trained
+    unchecked: bool = False  # start although it is not known what the earlier run trained and held out
+
+
+@dataclass
 class RunConfig:
     name: str = "run"
     output_dir: str = ""
@@ -146,6 +172,7 @@ class RunConfig:
     export: ExportConfig = field(default_factory=ExportConfig)
     gpus: GpusConfig = field(default_factory=GpusConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
+    start: StartConfig = field(default_factory=StartConfig)
 
 
 def _number(kind: str, val: Any, key: str):
@@ -192,7 +219,10 @@ def _switch(val: Any, key: str):
 
 # Fields left blank in the YAML (null) that then mean their default. Not every null does: train.max_grad_norm (no
 # clipping), lora.exclude and the switches (off) had a meaning of their own before, which existing runs rely on.
-_BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan")}
+_BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan"),
+                     (TrainConfig, "keep_best"), (ExportConfig, "best"), (DataConfig, "detect"),
+                     (DataConfig, "duplicates"), (HeldOutConfig, "stable"), (StartConfig, "run"),
+                     (StartConfig, "data"), (StartConfig, "unchecked")}
 
 
 def _blank(cls, f, raw: dict):
@@ -245,6 +275,7 @@ _NESTED = {
     (RunConfig, "model"): ModelConfig, (RunConfig, "data"): DataConfig, (RunConfig, "lora"): LoraConfig,
     (RunConfig, "train"): TrainConfig, (RunConfig, "memory"): MemoryConfig, (RunConfig, "export"): ExportConfig,
     (RunConfig, "gpus"): GpusConfig, (RunConfig, "eval"): EvalConfig, (DataConfig, "held_out"): HeldOutConfig,
+    (RunConfig, "start"): StartConfig,
 }
 
 
@@ -282,6 +313,9 @@ def _check(cfg: RunConfig) -> None:
         need(s.kind in SOURCE_KINDS, f"data.sources[{i}].kind must be one of {', '.join(SOURCE_KINDS)}")
     need(int(cfg.data.max_tokens) >= 256, "data.max_tokens must be at least 256")
     need(cfg.data.long_sessions in LONG_SESSIONS, f"data.long_sessions must be one of {', '.join(LONG_SESSIONS)}")
+    need(cfg.data.detect in DETECT_RULES, f"data.detect must be one of {', '.join(DETECT_RULES)}")
+    need(cfg.data.duplicates in DUPLICATE_RULES, f"data.duplicates must be one of {', '.join(DUPLICATE_RULES)}")
+    need(isinstance(cfg.data.held_out.stable, bool), "data.held_out.stable must be true or false")
     need(int(cfg.data.held_out.every) >= 0, "data.held_out.every must be 0 (none) or more")
     need(cfg.data.held_out.ids is None or isinstance(cfg.data.held_out.ids, (list, tuple)),
          "data.held_out.ids must be a list of sample ids, task ids or document names")
@@ -302,6 +336,12 @@ def _check(cfg: RunConfig) -> None:
     need(cfg.train.schedule in SCHEDULES, f"train.schedule must be one of {', '.join(SCHEDULES)}")
     need(int(cfg.train.eval_every) >= 0 and int(cfg.train.save_every) >= 0, "eval_every / save_every must be >= 0")
     need(int(cfg.train.keep_checkpoints) >= 1, "train.keep_checkpoints must be at least 1")
+    need(isinstance(cfg.train.keep_best, bool), "train.keep_best must be true or false")
+    need(isinstance(cfg.train.early_stop, int) and not isinstance(cfg.train.early_stop, bool)
+         and cfg.train.early_stop >= 0, "train.early_stop must be 0 (off) or a whole number of held-out measurements")
+    need(cfg.train.early_stop == 0 or int(cfg.train.eval_every) > 0,
+         "train.early_stop needs the held-out loss: set train.eval_every above 0")
+    need(isinstance(cfg.export.best, bool), "export.best must be true or false")
     need(int(cfg.memory.tile_mlp) >= 0, "memory.tile_mlp must be 0 (off) or more")
     need(cfg.memory.keep_blocks == "auto" or (isinstance(cfg.memory.keep_blocks, int) and cfg.memory.keep_blocks >= 0),
          'memory.keep_blocks must be "auto" or a number >= 0')
@@ -334,6 +374,31 @@ def _check(cfg: RunConfig) -> None:
          "eval.pairs must be a list of pairs.jsonl file paths")
     need(isinstance(e.pairs_every, int) and not isinstance(e.pairs_every, bool) and e.pairs_every >= 0,
          "eval.pairs_every must be 0 (with the held-out loss) or more")
+    s = cfg.start
+    need_text(s.run, "start.run")
+    need(s.step is None or (isinstance(s.step, int) and not isinstance(s.step, bool) and s.step >= 1),
+         "start.step must be empty (the best checkpoint) or the number of a checkpoint")
+    need(s.data in START_DATA, f"start.data must be one of {', '.join(START_DATA)}")
+    need(isinstance(s.unchecked, bool), "start.unchecked must be true or false")
+    need(bool(str(s.run)) or s == StartConfig(run=s.run), "the other start settings need start.run, the folder of the "
+                                                          "run to continue from")
+
+
+def keeps_best(cfg: RunConfig) -> bool:
+    """Whether the run keeps its best measured checkpoint: train.keep_best, or export.best, which needs that checkpoint
+    to be there when the run ends."""
+    return bool(cfg.train.keep_best or cfg.export.best)
+
+
+def held_out_warning(cfg: RunConfig, held_out_samples: int) -> str | None:
+    """What a run without held-out samples cannot do although the config asks for it, or None."""
+    wants = (("train.early_stop", cfg.train.early_stop > 0), ("train.keep_best", cfg.train.keep_best),
+             ("export.best", cfg.export.best))
+    asked = [key for key, on in wants if on]
+    if held_out_samples or not asked:
+        return None
+    return (f"{' and '.join(asked)} can do nothing in this run: there are no held-out samples, so no held-out loss is "
+            f"measured (data.held_out)")
 
 
 def two_copies_warning(cfg: RunConfig) -> str | None:
@@ -365,8 +430,33 @@ def load(path: str | Path) -> RunConfig:
     return from_dict(raw)
 
 
+def task_ids_warning(cfg: RunConfig, sources: list[dict]) -> str | None:
+    """Files of a data report's `sources` whose task ids the "head" rule missed, or None."""
+    missed = [f"{Path(str(s.get('file') or '')).name} (from row {s['first_task_row']})" for s in sources
+              if s.get("first_task_row") and s.get("kind") != "re"]
+    if not missed or cfg.data.detect != "head":
+        return None
+    return (f"The task ids in {', '.join(missed)} are not used, so tasks are not kept together when samples are held "
+            f"out. Start a new run with data.detect: all to use them.")
+
+
+def without_defaults(data: dict) -> dict:
+    """A `data` section as a new dict without the settings that came later (`detect`, `duplicates`, `held_out.stable`)
+    when they are at their default: a config of a run made before them then reads, hashes and compares as it always
+    did, and those versions can still read it."""
+    late = {"detect": DataConfig.detect, "duplicates": DataConfig.duplicates}
+    data = {k: v for k, v in data.items() if k not in late or v != late[k]}
+    if isinstance(data.get("held_out"), dict) and not data["held_out"].get("stable"):
+        data["held_out"] = {k: v for k, v in data["held_out"].items() if k != "stable"}
+    return data
+
+
 def to_dict(cfg: RunConfig) -> dict:
-    return dataclasses.asdict(cfg)
+    d = dataclasses.asdict(cfg)
+    d["data"] = without_defaults(d["data"])
+    if not d["start"]["run"]:
+        del d["start"]
+    return d
 
 
 # Keys that do not change what a training step computes (where files go, how often things are saved or exported).
@@ -376,13 +466,19 @@ def to_dict(cfg: RunConfig) -> dict:
 # model.revision is left out like model.path: a run resolves the hub revision to one commit at its start and records
 # it in the base identity; a resume loads exactly that recorded commit (it does not look a branch up again), so a run
 # whose branch moved on still resumes on its own commit, and a model.revision naming another commit is refused.
+# train.early_stop only ends a run sooner: every step up to there is the one the longer run takes, and the learning rate
+# follows the planned steps either way. train.keep_best only decides which checkpoints stay on disk.
+# start.run, start.step and start.unchecked only say where the run's own copy (<job>/start) came from: a resume reads
+# that copy. start.data stays in: it decides which samples are trained.
 # gpus (M3) is out as a whole: one card, two copies and a split model train the same samples with the same N per step
 # (only the float summation order differs), so a resume may change the mode or the cards; leaving it out keeps every
 # 0.1.0 config's hash as it was (tests/test_scaffold.py pins one).
-_NOT_TRAINING = {"name", "output_dir", "export", "gpus", "eval",("train", "eval_every"), ("train", "save_every"),
-                 ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
+_NOT_TRAINING = {"name", "output_dir", "export", "gpus", "eval", ("train", "eval_every"), ("train", "save_every"),
+                 ("train", "keep_checkpoints"), ("train", "keep_best"), ("train", "early_stop"),
+                 ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
                  ("memory", "block_swap"), ("memory", "keep_blocks"), ("memory", "activation_offload"),
-                 ("memory", "tile_mlp"), ("memory", "vram_limit_gb")}
+                 ("memory", "tile_mlp"), ("memory", "vram_limit_gb"),
+                 ("start", "run"), ("start", "step"), ("start", "unchecked")}
 
 
 def _numbers_as_floats(v):
