@@ -85,6 +85,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 | 5.17.0 | Paint over parts of a photo that training should ignore. |
 | 5.16.0 | Copy to ComfyUI now writes an info card. |
 | 5.15.0 | Notifications can now carry a picture and a link. |
+| 5.13.1 | Nothing changes in the app. Adds a plan and a developer script for trying SaladCloud; training there is not available yet. |
 | 5.13.0 | Security and stability fixes from an audit. |
 | 5.7.0 | Test your LoRA together with others. |
 | 5.6.0 | You are warned when a GPU is already in use. |

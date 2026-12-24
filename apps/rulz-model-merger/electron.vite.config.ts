@@ -11,6 +11,8 @@ const PROD_CSP = [
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
+  // The video clips of a sweep.
+  'media-src blob:',
   "font-src 'self' data:",
   "connect-src 'self'"
 ].join('; ')
