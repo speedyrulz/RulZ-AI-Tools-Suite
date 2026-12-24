@@ -398,10 +398,10 @@ class FineTuner:
             torch.cuda.empty_cache()
         return n
 
-    def extract(self, rank: int, min_norm: float = 1e-6, device=None):
+    def extract(self, rank: int, min_norm: float = 1e-6, device=None, dtype=None):
         """A rank-r LoRA of the deltas: {name: stub} for lora.save_lora (lora_down [r, in], lora_up [out, r],
         alpha = rank, so up @ down reproduces the delta's best rank-r approximation as is). Untouched layers are
-        left out."""
+        left out. dtype: what the file will be saved in, so that a save holds no fp32 factors beside it (None: fp32)."""
         out = {}
         for name, slot in self.slots.items():
             if slot.delta is None and slot.live is None:
@@ -409,7 +409,7 @@ class FineTuner:
             d = self.delta_of(slot, device)
             if float(d.norm()) < min_norm:
                 continue
-            down, up = lowrank_factors(d, rank)
+            down, up = (t.to(dtype or t.dtype) for t in lowrank_factors(d, rank))
             parts = {"lora_down": down, "lora_up": up}
             r = down.shape[0]
             out[name] = SimpleNamespace(kind="lora", alpha=float(r), rank=r, factor=8, trainable=True,
@@ -465,7 +465,7 @@ def extract_file(delta_path, out_path, rank: int, fmt: str, metadata: dict | Non
         d = d.to(device, torch.float32)
         if float(d.norm()) < min_norm:
             continue
-        down, up = lowrank_factors(d, rank)
+        down, up = (t.to(torch.bfloat16) for t in lowrank_factors(d, rank))  # (the file's dtype: no fp32 set beside it)
         parts = {"lora_down": down, "lora_up": up}
         r = down.shape[0]
         stubs[name] = SimpleNamespace(kind="lora", alpha=float(r), rank=r, factor=8, trainable=True,

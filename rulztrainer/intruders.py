@@ -88,7 +88,7 @@ def _calc_intruder_ids(W, W_merged, top_k, threshold_epsilon):
     """PEFT's _calc_intruder_ids: the indices (of the merged weight's top_k singular vectors) whose largest cosine to
     any singular vector of W is below the threshold, and the merged SVD. Only the top_k rows of the cosine matrix are
     computed (PEFT computes all and slices them: the same numbers)."""
-    U_base, _S_base, _V_base = torch.linalg.svd(W, full_matrices=False)
+    U_base = torch.linalg.svd(W, full_matrices=False)[0]  # only U: V (up to the size of W) goes before the second SVD
     U_merged, S_merged, V_merged = torch.linalg.svd(W_merged, full_matrices=False)
     cos_sim = (U_merged[:, :top_k].T @ U_base).abs().max(dim=1).values
     intruder_idcs = torch.where(cos_sim < threshold_epsilon)[0].tolist()
