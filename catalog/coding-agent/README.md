@@ -607,8 +607,8 @@ here.
 
 </details>
 
-**Awake for the phone** (0.37.0): this computer doesn't go to sleep by itself while a task, a practice batch or a coding
-practice run is going, also while a task waits for your answer, however long that takes. **Settings > Phone access > Stay
+**Awake for the phone** (0.37.0): this computer doesn't go to sleep by itself while a task, a **Second look**, a practice
+batch or a coding practice run is going, also while a task waits for your answer, however long that takes. **Settings > Phone access > Stay
 awake while phone access is on** (off at first, and only changed here) keeps it awake the whole time phone access is on, so
 the phone can always connect; that uses more power. The display may still turn off. Neither wakes a computer that is
 already asleep, nor stops a sleep you choose (the Start menu, the power button, closing the lid).
