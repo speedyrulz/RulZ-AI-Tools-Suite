@@ -4,6 +4,7 @@ import { isThisPcUrl } from '@shared/modelsCheck'
 import type { PromptHelperStatus, ServerConfig } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
 import { ModelsCheckSection } from '../components/settings/ModelsCheckSection'
+import { NotificationsSection } from '../components/settings/NotificationsSection'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Card, Field, Input, NumberInput, PageTitle, Segmented, Select, StatusChip, Switch } from '../components/ui'
 import { api } from '../lib/api'
@@ -403,6 +404,7 @@ export function SettingsPage() {
       <MemoryCard />
       <PromptHelperCard />
       <PhoneAccessSection />
+      <NotificationsSection />
       <DefaultsCard />
       <p className="text-xs text-faint tabular-nums">RulZ Render {version}</p>
     </div>

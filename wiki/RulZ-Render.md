@@ -8,6 +8,11 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.20.0**: several takes of a video clip at once (**Clips**, 1 to 8), side by side, with **Keep only this one**. A
+  **Rescan** button finds model files you just copied, and the LoRA list shows the newest first. Windows notifications
+  about a rental: ready, setup failed, about to be stopped or destroyed, stopped, gone. Fixed: the Video page hid the
+  progress once the first clip of a batch was done, and **Edit** in the gallery did not pick the card that made the
+  picture (`RulZ-Render-Setup-0.20.0.exe`).
 - **0.19.0**: sort through the gallery faster. In a picture's detail view the keyboard moves, rates, marks and deletes; Next
   goes on past the loaded pictures; stars and tags can be set for a whole selection; **Show batch** lists what was queued
   together. **Compare** shows an edit before and after with a divider to drag, also on the Edit page. RulZ Image Tournament
@@ -186,6 +191,9 @@ your servers, shows live previews and files every result in a gallery that remem
    goes to the gallery tagged `video`, where **Use these settings** brings it back to the Video page. Clips cannot be
    sent to Image Tournament or Image Grid, or used as an edit input.
 
+   **Takes:** set **Clips** (1 to 8) to get several clips of the same settings with different seeds. They stand side by
+   side while the rest still renders; when all have ended, **Keep only this one** moves the others to the Recycle Bin.
+
    **Extend a clip:** open a clip in the Gallery and choose **Extend**. Describe what happens next, sounds included
    (without them the new part tends to get quieter), and choose how much to add: 0.7 to 13.5 seconds. The model sees the
    last 1.6 seconds of the clip again and goes on from there, in the size of the clip. You get a new clip with both
@@ -315,6 +323,8 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 | It reaches your limit | It stops itself, also when RulZ Render or this PC is off. A job still running then is lost. |
 | The connection drops or RulZ Render closes | It goes on working. The app fetches the results when it is back. If the app stays away for 30 minutes and nothing runs, it stops itself. |
 
+- **Windows notifications** say when the rental is ready, its setup failed, the 30 minutes start, it stopped, or it is gone.
+  Clicking one opens the Rental page. The switch and a **Test** button are under **Settings > Notifications**.
 - **Stopped is not free.** vast.ai charges for the disk until you destroy the rental, and your prompts and LoRAs stay on it.
   **Start** brings it back if its card is still free.
 - **Destroy** deletes everything on the rental. The results already on this PC stay.

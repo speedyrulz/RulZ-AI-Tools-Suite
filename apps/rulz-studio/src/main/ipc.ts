@@ -171,6 +171,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
 
     'models.list': (folder, sid) => d.models.list(modelFolder(folder), sid === undefined ? undefined : serverId(sid)),
     'models.loras': (sid) => d.models.loras(sid === undefined ? undefined : serverId(sid)),
+    'models.rescan': () => d.models.rescan(),
     'models.setTriggers': async (file, words): Promise<LoraInfo> => {
       const info = await d.loras.setTriggers(modelFile(file, 'The LoRA file'), stringList(words, 'The trigger words', 50, 80))
       d.models.forgetLoras()
