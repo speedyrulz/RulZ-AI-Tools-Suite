@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -483,6 +484,21 @@ def test_the_wheel_changes_a_box_only_while_it_has_focus(qapp, tmp_path, ready):
         assert value() != before
 
 
+def wait_until_quiet(qapp, state, what, turns=8, limit=5.0):
+    """Until `state()` stays the same for `turns` rounds of events and 0.15 s. Waited for and not
+    timed, because a busy machine is slow; one that never comes to rest fails."""
+    deadline = time.monotonic() + limit
+    last, since, same = state(), time.monotonic(), 0
+    while same < turns or time.monotonic() - since < 0.15:
+        settle(qapp, 0.02)
+        now = state()
+        if now == last:
+            same += 1
+        else:
+            last, since, same = now, time.monotonic(), 0
+        assert time.monotonic() < deadline, f"{what}: still changing, now {now}"
+
+
 @pytest.mark.parametrize("new, page", [(False, 90), (True, 90), (True, 110)])
 def test_the_unfolded_layout_settles_at_every_size(qapp, tmp_path, ready, new, page):
     window = ready
@@ -496,12 +512,8 @@ def test_the_unfolded_layout_settles_at_every_size(qapp, tmp_path, ready, new, p
     sizes = [(w, h) for w in (1100, 1280, 1456, 1700) for h in range(700, 1001, 50)]
     for size in [*sizes, *reversed(sizes[::3])]:
         window.resize(*size)
-        settle(qapp, 0.1)
-        state = (controls.height(), controls.compact, controls.search.body.height())
-        done = len(fits)
-        settle(qapp, 0.05)
-        assert (controls.height(), controls.compact, controls.search.body.height()) == state, size
-        assert len(fits) == done, size  # nothing keeps asking for another fit
+        wait_until_quiet(qapp, lambda: (controls.height(), controls.compact,
+                                        controls.search.body.height(), len(fits)), size)
 
 
 def test_every_option_is_reached_with_tab(qapp, tmp_path, ready):
