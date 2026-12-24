@@ -24,9 +24,18 @@ So you can change any of these for the next clip without touching the clips alre
 
 Adding a selection that is already in the list does not list it twice. If that clip was already saved, it is put back in line to be exported again.
 
-With Fixed length on, pressing **A** and then **N** (Next clip) adds back-to-back clips of the same length.
+With Fixed length on, pressing **A** and then **N** (Next clip) adds back-to-back clips of the same length. A clip added while a [video model](Clip-Extractor-Fixed-Length-Clips#frames-for-a-video-model) is chosen also keeps its frame rate and count.
 
 To list every scene of a video at once, find its [scene cuts](Clip-Extractor-Scene-Cuts) (X) and press **Ctrl+Shift+X**.
+
+## Fill with clips
+
+**Scenes > Fill with clips** (Ctrl+Shift+F) adds back-to-back clips of the fixed length to the list in one go. It turns [Fixed length](Clip-Extractor-Fixed-Length-Clips) on if it is off; set the length (and a video model) first.
+
+- Choose what to fill: **every scene** (needs [scene cuts](Clip-Extractor-Scene-Cuts), X), the **marked range** (your In/Out marks) or the **whole video**.
+- **Gap between clips** is counted in source frames (0 by default), and **At most per scene/range** limits the number ("no limit" by default).
+- Every clip lies wholly inside its scene or range, so none runs across a cut. The dialog shows how many clips it will add and how many scenes are too short.
+- The clips get the picture settings as they are now, as with Add to list. Clips already listed are not added twice.
 
 ## The list
 
@@ -35,8 +44,8 @@ To list every scene of a video at once, find its [scene cuts](Clip-Extractor-Sce
 | # | The clip's place in the list |
 | In, Out | Where the clip starts and ends, counted from the video's first frame |
 | Length | The clip's length in seconds |
-| Applied | What is applied to the picture: "turned" (rotated or flipped), "crop", "colour", "repair". Empty for a plain cut. Hover over a row for the details. |
-| Status | Empty while the clip waits, "queued", a percentage while it is being written, "saved" or "failed" |
+| Applied | What is applied to the clip: "81f" (a video model's frame count), "turned" (rotated or flipped), "crop", "colour", "repair". Empty for a plain cut. Hover over a row for the details. |
+| Status | Empty while the clip waits, "queued", a percentage while it is being written, "saved", "saved, check" (the file does not have the frame count asked for; hover for the details) or "failed" |
 
 A strip above the timeline bar shows where the clips are: solid red while a clip waits, outlined once it is saved.
 
@@ -55,7 +64,7 @@ The list is only shown while it has clips in it. Its title counts them: "Clip li
 
 **Export list** (Ctrl+Shift+A) exports every clip that is not saved yet, one after another, in the background.
 
-- The encode settings are **Quick export's** (*Preferences > Quick export*): codec, CQ, preset, audio and frame rate. They are read when you press the button and used for every clip queued by that press.
+- The encode settings are **Quick export's** (*Preferences > Quick export*): codec, CQ, preset, audio and frame rate. They are read when you press the button and used for every clip queued by that press. A clip with a video model's frame count keeps its own rate and count, so the frame rate setting does not apply to it.
 - A clip is cut **losslessly** when Quick export is allowed to do that and the clip qualifies (both ends on keyframes, nothing that changes the pixels). Otherwise it is re-encoded with NVENC. See [Exporting](Clip-Extractor-Exporting).
 - Files go to the output folder with the usual names.
 - The status bar shows which clip is being written ("Exporting clip 2 of 5"), a progress bar and **Cancel**.
@@ -71,6 +80,8 @@ Right after opening a large video, Export list may ask you to try again in a mom
 </details>
 
 ### When a clip fails
+
+A saved clip marked "saved, check" is not a failure; the message at the end of the run tells you to check it.
 
 A clip that fails is marked "failed" and the rest still export. A message at the end shows the first failure; hover over a failed row to see its own error. The next **Export list** tries the failed clips again.
 
@@ -90,7 +101,7 @@ The list belongs to the video and is saved as you go. Open the video again, also
 ## Limits
 
 - A listed clip can't be edited; remove it and add it again.
-- Every clip of one Export list press uses the same encode settings. To export some clips with other settings, export those with the [Export dialog](Clip-Extractor-Exporting) instead.
+- Every clip of one Export list press uses the same encode settings (except a video model's frame rate and count). To export some clips with other settings, export those with the [Export dialog](Clip-Extractor-Exporting) instead.
 - Running two copies of the app on the same video at the same time is not supported: each copy saves its own version of the list.
 
 ## See also
