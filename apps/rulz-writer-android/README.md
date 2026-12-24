@@ -33,7 +33,7 @@ and pairing code) is kept in the app's private storage and left out of Android b
 ## What you can do
 
 **Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
-choose a path or type an action, and use the map to return to earlier passages. Export shares the current path.
+choose a path or type an action, and use the map to return to earlier passages. Export shares the current path through Android's share sheet.
 
 - **Projects**: the projects in the computer's Writing folder; open one or start a new one.
 - **Offline** (0.19.0): the phone keeps a copy of the projects you open, so you can read and write with the computer
@@ -55,6 +55,16 @@ choose a path or type an action, and use the map to return to earlier passages. 
 - **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the
   phone's own voice. The bar above the buttons has the speed and **Stop**; reading stops when you leave the scene or
   the app. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
+- **Story bible while writing** (0.21.0): the bookmark button beside the scene title lists who and what is in the scene,
+  with each entry's text and the facts true at that point. Find any other entry by name. It only reads, and it works
+  without the computer too.
+- **Continue where you left off** (0.21.0): **Continue** on the Projects page opens your last scene. Each scene comes
+  back at the same scroll position, and at the same cursor if you had tapped or typed there, unless the text around it
+  changed. The phone keeps the place in up to 200 scenes.
+- **Export** (0.21.0): the button in **Chapters and scenes** makes the whole story or one chapter as a Markdown or plain
+  text file and opens Android's share sheet. It uses text your computer doesn't have yet, and works without the computer
+  from the phone's copy. Before anything is shared it lists what you should know: scenes changed on both sides (the
+  phone's text is used), from an older copy, not written yet, or missing.
 - **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**.
   A shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0).
   Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at
