@@ -465,10 +465,10 @@ VERDICT_ICONS = {race.AHEAD: "trending_up", race.BEHIND: "trending_down", race.C
                  race.LEFT: "logout"}
 
 
-def race_verdict_section(verdict: Any) -> None:
+def race_verdict_section(verdict: Any, both: bool = False) -> None:
     """The "Race verdict" card of a race run (race.race_verdict): each row's second-half mean combined score, its gap
     to the reference row, the ruler and the words ahead / behind / too close to call, then the verdict's own lines
-    (they always say it is one seed and name the second seed)."""
+    (they always say it is one seed and name the second seed, unless both: the other seed is shown below)."""
     with common.section("Race verdict", "compare_arrows",
                         f"The mean combined likeness of each row over the second half of the run (from step "
                         f"{verdict.from_step:g}), against {verdict.reference}.", view="overview"):
@@ -493,7 +493,8 @@ def race_verdict_section(verdict: Any) -> None:
         ui.label(f"Ruler: {verdict.ruler:.1f} points" + (" (set by the twin row)" if verdict.ruler_from_twin else "")
                  + ". A row counts only when it is further than that from the reference.").classes("text-xs rulz-muted")
         for line in verdict.lines:
-            ui.label(line).classes("text-sm")
+            if not (both and line.startswith(race.ONE_SEED)):
+                ui.label(line).classes("text-sm")
 
 
 PAIRS_LOADED = 3  # other-seed runs tried until one can be read as a race
@@ -1325,7 +1326,7 @@ def build(state: AppState) -> None:
             verdict = None
             ui.label(f"Could not read the race verdict: {e}").classes("text-xs rulz-muted rz-v-overview")
         if verdict is not None:
-            race_verdict_section(verdict)
+            race_verdict_section(verdict, both=bool(seeds and seeds["joint"]))
             if seeds is not None:
                 both_seeds_section(seeds)
 
