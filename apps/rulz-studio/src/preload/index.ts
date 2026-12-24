@@ -143,6 +143,12 @@ const api: StudioApi = {
     unfavoriteMachine: call('rental.unfavoriteMachine')
   },
   notifications: { get: call('notifications.get'), set: call('notifications.set'), test: call('notifications.test') },
+  datasets: {
+    preview: call('datasets.preview'),
+    chooseFolder: call('datasets.chooseFolder'),
+    run: call('datasets.run'),
+    openFolder: call('datasets.openFolder')
+  },
   on: {
     jobs: (cb) => subscribe('jobs', cb),
     preview: (cb) => subscribe('preview', cb),

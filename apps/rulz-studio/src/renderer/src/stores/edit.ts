@@ -1,4 +1,4 @@
-import type { GpuChoice, InputInfo, LibraryItem, LoraInfo, LoraPick, ParamKey, RecipeCheck, RecipeSummary, SeedMode } from '@shared/types'
+import type { GpuChoice, InputInfo, LibraryItem, LoraInfo, ParamKey, RecipeCheck, RecipeSummary, SeedMode } from '@shared/types'
 import { create } from 'zustand'
 import { MaskBuffer } from '../components/edit/maskBuffer'
 import { maskToPng } from '../components/edit/maskExport'
@@ -7,9 +7,7 @@ import {
   canGenerate,
   clampCount,
   clampStrength,
-  defaultValues,
   entryFromPick,
-  findVariant,
   newLoraEntry,
   randomSeed,
   replaceTriggers,
@@ -17,23 +15,21 @@ import {
   seedForBatch,
   toLoraPicks,
   toggleTrigger,
-  visibleParams,
   type LoraEntry
 } from '../lib/create'
 import {
-  DEFAULT_UPSCALE_DENOISE,
   DEFAULT_UPSCALE_FACTOR,
   EMPTY_MASK_MESSAGE,
-  MASK_BLEND,
-  MASK_GROW,
   NO_SOURCE_MESSAGE,
   SOURCE_GONE_MESSAGE,
   buildEditRequest,
+  carryFromItem,
   effectiveSecondPass,
   factorFromSizes,
   isEditTab,
+  itemSetup,
   pickRecipe,
-  recipeStem,
+  placeEdit,
   recipesForTab,
   visibleTabs,
   type EditSource,
@@ -46,13 +42,12 @@ import { currentCardView, fallbackCard, lostRental, rentalLost } from './cards'
 import { selectOnlineIds, useServers } from './servers'
 import { useWorkflows } from './workflows'
 
+export { carryFromItem }
+
 type Values = Partial<Record<ParamKey, string | number>>
 
 /** Start found the picture or mask changed while it checked or uploaded: nothing was queued. */
 export const CHANGED_WHILE_SENDING_MESSAGE = 'The picture or mask changed while it was being sent. Press Start again.'
-
-/** Values the Edit page sets itself (from the source picture and the mask), never carried over from a recipe or item. */
-const MANAGED: ParamKey[] = ['image', 'mask', 'width', 'height', 'seed']
 
 type PromptKind = 'scene' | 'instruction'
 const kindOf = (tab: EditTab): PromptKind => (tab === 'edit' ? 'instruction' : 'scene')
@@ -143,39 +138,16 @@ export function editRecipe(recipeId: string): RecipeSummary | undefined {
   return useCatalog.getState().recipes.find((r) => r.id === recipeId)
 }
 
-/** What a recipe's values start as on this page: its defaults without the keys the page fills itself. */
-function startValues(recipe: RecipeSummary, variantId: string, tab: EditTab): Values {
-  const variant = findVariant(recipe, variantId)
-  const out = defaultValues(recipe, variant)
-  for (const k of MANAGED) delete out[k]
-  if (recipe.params.some((p) => p.key === 'denoise')) {
-    const d = out.denoise
-    if (tab === 'upscale' && (d === undefined || d === '')) out.denoise = DEFAULT_UPSCALE_DENOISE
-  }
-  if (tab === 'inpaint') {
-    if (out.maskGrow === undefined || out.maskGrow === '') out.maskGrow = MASK_GROW.default
-    if (out.maskBlend === undefined || out.maskBlend === '') out.maskBlend = MASK_BLEND.default
-  }
-  return out
-}
-
 export const useEdit = create<EditState>()((set, get) => {
   const loadFolders = (recipe: RecipeSummary): void => {
     for (const slot of recipe.modelSlots) void useCatalog.getState().ensureFolder(slot.folder)
   }
 
-  /** Puts a recipe in place: its variant (the same variant id when the old recipe was of this family), models and values. */
+  /** Puts a recipe in place (see placeEdit), asks for its model folders and forgets the last check. */
   const place = (recipe: RecipeSummary, tab: EditTab, keep?: { variantId?: string; models?: Record<string, string>; values?: Values }): Partial<EditState> => {
-    const variantId = findVariant(recipe, keep?.variantId ?? '').id
-    const variant = findVariant(recipe, variantId)
-    const values: Values = { ...startValues(recipe, variantId, tab), ...keep?.values }
-    const shown = new Set(visibleParams(recipe, variant).map((p) => p.key))
-    for (const k of Object.keys(values) as ParamKey[]) if (!shown.has(k)) delete values[k]
-    const slots = new Set(recipe.modelSlots.map((s) => s.slot))
-    const kept: Record<string, string> = {}
-    for (const [slot, file] of Object.entries(keep?.models ?? {})) if (slots.has(slot)) kept[slot] = file
+    const placed = placeEdit(recipe, tab, keep)
     loadFolders(recipe)
-    return { recipeId: recipe.id, variantId, models: { ...variant.models, ...kept }, values, checks: null }
+    return { ...placed, checks: null }
   }
 
   /** The recipe a tab should be on, from what is known about the source picture and the current recipe. */
@@ -348,11 +320,16 @@ export const useEdit = create<EditState>()((set, get) => {
       const gpu = selectOnlineIds(useServers.getState()).includes(item.server.id) ? item.server.id : fallbackCard()
       set({ tab, secondPass, gpu, upscaleFactor: DEFAULT_UPSCALE_FACTOR, seed: randomSeed(), seedMode: 'random', count: 1, batchId: null })
       if (recipe) {
-        const carry = carryFromItem(recipe, item, itemRecipe, tab)
+        const setup = itemSetup(recipe, item, itemRecipe, tab)
         const infoByFile = new Map(useCatalog.getState().loras.map((l) => [l.file, l]))
+        loadFolders(recipe)
         set({
-          ...place(recipe, tab, { variantId: carry.variantId, models: carry.models, values: carry.values }),
-          loras: carry.loras.map((p) => entryFromPick(p, infoByFile.get(p.file)))
+          recipeId: setup.recipeId,
+          variantId: setup.variantId,
+          models: setup.models,
+          values: setup.values,
+          checks: null,
+          loras: setup.loras.map((p) => entryFromPick(p, infoByFile.get(p.file)))
         })
         get().scheduleCheck()
       } else {
@@ -525,42 +502,3 @@ export const useEdit = create<EditState>()((set, get) => {
     }
   }
 })
-
-interface Carry {
-  variantId?: string
-  models: Record<string, string>
-  values: Values
-  loras: LoraPick[]
-}
-
-/**
- * What a gallery picture hands to an edit recipe. Same family: prompt, negative prompt and LoRAs. Same model flavour as
- * well (turbo stays turbo): variant, model files and the other settings. `exact` (reopening an edit) takes everything
- * but the picture, the mask and the size. A prompt that describes a picture is not an instruction, so the Edit with a
- * prompt tab starts empty unless the picture was itself such an edit.
- */
-export function carryFromItem(recipe: RecipeSummary, item: LibraryItem, itemRecipe: RecipeSummary | undefined, tab: EditTab, exact = false): Carry {
-  const s = item.settings
-  const sameFamily = !!itemRecipe && itemRecipe.family === recipe.family
-  const sameFlavour = sameFamily && recipeStem(itemRecipe.id) === recipeStem(recipe.id)
-  const out: Carry = { models: {}, values: {}, loras: [] }
-  if (!sameFamily && !exact) return out
-  const shown = new Set(visibleParams(recipe, findVariant(recipe, s.variantId)).map((p) => p.key))
-  const textOk = exact || tab !== 'edit'
-  if (textOk) {
-    if (typeof s.values.prompt === 'string') out.values.prompt = s.values.prompt
-    if (typeof s.values.negative === 'string') out.values.negative = s.values.negative
-  }
-  out.loras = s.loras.map((l) => ({ ...l, triggers: [...l.triggers] }))
-  if (exact || sameFlavour) {
-    if (recipe.variants.some((v) => v.id === s.variantId)) out.variantId = s.variantId
-    const slots = new Set(recipe.modelSlots.map((m) => m.slot))
-    for (const [slot, file] of Object.entries(s.models)) if (slots.has(slot)) out.models[slot] = file
-    for (const [k, v] of Object.entries(s.values) as [ParamKey, string | number][]) {
-      if (MANAGED.includes(k) || k === 'prompt' || k === 'negative') continue
-      if (!exact && (k === 'denoise' || k === 'maskGrow' || k === 'maskBlend')) continue
-      if (shown.has(k)) out.values[k] = v
-    }
-  }
-  return out
-}
