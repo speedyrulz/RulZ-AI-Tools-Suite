@@ -24,7 +24,7 @@ from . import probes
 from .core.config import DELTA_FILE, LoopConfig, lr_at
 from .runfolder import checkpoint_dir, checkpoints, run_config
 from .runsettings import (FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family, check_resume,
-                          loop_settings, scan_dataset)
+                          loop_settings, run_songs, scan_dataset, song_edits)
 
 APP = Path(__file__).resolve().parents[1]  # the trainer runs in this folder: relative paths in a config start here
 INSTANCE_ROOT = "/workspace/"  # where the app and its data live on a rented machine
@@ -95,6 +95,7 @@ def find(run: str | Path) -> Source:
         raise ValueError(f"The dataset folder {cfg.dataset} is not there any more. Put it back to continue this run.")
     if not scan_dataset(dataset):
         raise ValueError(f"The dataset folder {cfg.dataset} holds no songs any more.")
+    run_songs(dataclasses.replace(cfg, dataset=str(dataset))).check()
     for key in (*FILE_KEYS, "model_dir"):
         path = (cfg.model or {}).get(key)
         if path and key != "hf_cache_dir" and not (APP / str(path)).exists():
@@ -186,10 +187,11 @@ def prepare(source: Source, new_dir: str | Path, **choices: Any) -> dict[str, An
         path = probes.state_path(source.run) if source.finetune else probes.resume_state_path(cfg["resume_from"])
         state = probes.read_state(path) if path is not None else None
         listed = cfg["probes"].get("held_out")
+        exclude, _ = song_edits(source.dataset, cfg.get("exclude"), {})
         named = listed
         if listed is not None and source.finetune and (source.config.finetune or {}).get("resume"):
             named = [*listed, *(probes.dataset_held_out(source.dataset) or [])]
-        held = probes.resume_held_out(source.dataset, named, state)
-        if source.finetune and held != probes.held_out_songs(source.dataset, listed):
+        held = probes.resume_held_out(source.dataset, named, state, exclude)
+        if source.finetune and held != probes.held_out_songs(source.dataset, listed, exclude):
             cfg["probes"] = {**cfg["probes"], "held_out": held}
     return cfg

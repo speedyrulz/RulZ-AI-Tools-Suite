@@ -175,6 +175,33 @@ training.
 
 </details>
 
+### Exclude and trim songs (0.29.0)
+
+Leave a song out of training, or use only a part of it. The audio files are never changed.
+
+<details>
+<summary>More details</summary>
+
+- **Exclude** is a tick in each song's row, at each pair under **Possible duplicates** and at each song in the **Health
+  check**. An excluded song is not encoded, trained on, held out or used for prompts. The last song that is left cannot
+  be excluded.
+- **Trim:** open a song and give a start and an end, as seconds or as minutes and seconds (1:23.5). An empty field keeps that
+  end. **Fill from silence** fills them from the silence at the start and the end; **Trim silence** in the Health check does it
+  in one click, and what your own trim already cuts stays cut. At least 5 s must be left.
+- **The lyrics are not cut**, and the page says so: take out the lines sung in the part you cut. Lyric timings move along.
+- Both are saved in the dataset folder and apply to every run that starts after that, also a queued or continued one. A
+  race fixes its lists when it starts.
+- Only a song whose trim changed is encoded again.
+- **On vast.ai** the lists travel in the run's settings. An instance with an app version before 0.29.0 cannot read them: the
+  app says so before anything is uploaded, as soon as it knows the version. The audio of an excluded song still goes up. On the
+  command line, `rulz_fleet.py queue add --push FOLDER` puts the lists in too; `rulz_remote.py start --config` does not.
+- Prepare, Bulk edit and the Health check still look at every song, and the style and memorization scores compare with the
+  whole file of a trimmed song.
+
+Checked so far with tests on the CPU only, not yet on Windows, on a GPU, on a real dataset or with a real training.
+
+</details>
+
 ### Health check (0.18.0)
 
 The **Health check** card on the Dataset page looks for songs that would train badly, on the CPU, without changing
@@ -741,6 +768,12 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.29.0:** **Exclude and trim songs.** Tick **Exclude** on the Dataset page to leave a song out, also right at a possible
+  duplicate or a health check finding, or give a song a start and an end so only that part is used; a button fills them from
+  the silence. The files are not changed, and only a song whose trim changed is encoded again. It applies to runs, races, the
+  run queue, Continue and vast.ai (the instance needs 0.29.0 too).
+  See [Exclude and trim songs](#exclude-and-trim-songs-0290).
+  - Tested on the CPU only, not yet on Windows, on a GPU, on a real dataset or with a real training.
 - **0.28.0:** **Bulk caption editing and a trigger word.** The **Bulk edit** card on the Dataset page finds and replaces, adds
   or removes text in many captions at once, and sets one trigger word for all songs (in place of a tag they already have).
   Every change shows in a preview first and the last one can be undone. Only songs whose text changed are encoded again.

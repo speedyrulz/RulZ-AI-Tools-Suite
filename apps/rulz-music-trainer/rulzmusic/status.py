@@ -3,6 +3,9 @@
 The file is replaced whole (temporary file, then os.replace), so a reader sees the old or the new status, never half.
 During training it is written at most once a second; a state change and the end always write.
 
+`excluded` and `trim` are the songs the run leaves out and the part it uses of a song, as it read them when it started (the
+run's config names them only when they were fixed there).
+
 Two optional keys are there for a time estimate, which compares runs on the same GPU: `gpu` (torch's name of the GPU
 the run trains on) and `timing`, in seconds: `micro_batch` (one of the grad_accum x batch_size parts of a step: the
 median of the last steps), `render_unit` (one sampler step for one second of one sample song, scoring included: the
