@@ -84,7 +84,7 @@ def _read(path, parser, default):
     try:
         value = parser(path.read_text(encoding='utf-8', errors='replace'))
         return value if isinstance(value, type(default)) else default
-    except (OSError, ValueError, yaml.YAMLError):
+    except (OSError, ValueError, yaml.YAMLError, RecursionError):
         return default
 
 
@@ -305,7 +305,7 @@ def _likeness_points(path: Path) -> list[ProbePoint] | None:
                 for line in chunk.splitlines():  # it also breaks at a few characters that reading by line does not
                     try:
                         row = json.loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     if isinstance(row, dict):
                         any_row = True
@@ -319,12 +319,15 @@ def _likeness_points(path: Path) -> list[ProbePoint] | None:
 def load_run(path: Path) -> Run:
     path = Path(path)
     cfg = _read(path / 'config.yaml', load_yaml, {})
+    if not isinstance(cfg.get('model_arch', ''), str):  # a damaged or hand-edited file: no known model
+        cfg = {k: v for k, v in cfg.items() if k != 'model_arch'}
     status = _read(path / 'status.json', json.loads, {})
     probes = _likeness_points(path / 'likeness.jsonl')
     if probes is None:
         rows = status['probes'] if isinstance(status.get('probes'), list) else []
         probes = [p for r in rows if isinstance(r, dict) and (p := _point(r)) is not None]
     race = status.get('race') if isinstance(status.get('race'), dict) else _read(path / 'race.json', json.loads, {})
+    race = {k: v for k, v in race.items() if k not in ('winner', 'last') or v is None or isinstance(v, str)}
     names = race.get('names') if isinstance(race.get('names'), list) else []
     racers = sorted({str(n) for n in names if n} | {p.racer for p in probes if p.racer})
     job = str(cfg.get('job_name') or path.name)

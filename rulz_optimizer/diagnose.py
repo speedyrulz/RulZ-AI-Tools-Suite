@@ -8,7 +8,7 @@ import re
 from .knowledge import Fix, Knowledge
 from .recommend import Goals, apply_operation, recommend
 from .trainer_keys import DEFAULTS
-from .runs import OOM_LINE, ProbePoint, Run, recorded_best_point
+from .runs import OOM_LINE, ProbePoint, Run, _number, recorded_best_point
 
 # Normalized scores below 20 indicate little likeness.
 NO_LIKENESS = 20.0
@@ -202,7 +202,7 @@ def detect(run: Run) -> list[Finding]:
     signals = ['loss'] if any(not math.isfinite(v) or v > DIVERGED_LOSS for _, v in run.loss_series) else []
     if any(DIVERGED_LINE.search(line) and DIVERGED_NOTICE not in line for line in run.errors):
         signals.append('log')
-    if (run.status.get('skipped_steps') or 0) > 0:
+    if (_number(run.status.get('skipped_steps')) or 0) > 0:
         signals.append('status')
     if signals:
         add('nan_or_diverged', 'The log indicates a non-finite or divergent loss.', {'signals': signals}, 'bad')
