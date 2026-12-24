@@ -91,6 +91,7 @@ class EditorPage(QWidget):
     navigate = Signal(int)  # -1 previous, +1 next
     itemChanged = Signal(object)  # ImageItem whose settings changed
     modeRequested = Signal(str)
+    looked = Signal(object)  # ImageItem that has loaded here, so the user sees it
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -544,7 +545,7 @@ class EditorPage(QWidget):
             self._show_ai_busy()
 
     def _on_loaded(self, key, result):
-        gen, _item = key
+        gen, item = key
         if gen != self._gen:
             return  # a picture left since
         if isinstance(result, Exception):
@@ -555,6 +556,7 @@ class EditorPage(QWidget):
         self.view.set_images(QPixmap.fromImage(image), None)
         self.view.set_busy(True)
         self._request()
+        self.looked.emit(item)
 
     def _on_draft(self, key, result):
         gen, drafted = key

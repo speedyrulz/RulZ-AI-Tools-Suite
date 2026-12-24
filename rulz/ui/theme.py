@@ -15,12 +15,14 @@ DARK = dict(
     text="#f2f2f3", muted="#a3a3ab", accent="#ed000d", accent_hover="#ff2633", accent_pressed="#c8000b",
     on_accent="#ffffff", accent_text="#ff6b72",
     select="#2d0b0e", hover="#1c1c21", danger="#ff5a5f", placeholder="#191919", input="#0c0c0e",
+    warn="#fbbf24", warn_text="#fcd679", warn_bg="#3a2a05",
 )
 LIGHT = dict(
     bg="#ffffff", surface="#f5f5f7", card="#ebebef", border="#d9d9de", border_strong="#c4c4cb",
     text="#111114", muted="#5f6068", accent="#ed000d", accent_hover="#c8000b", accent_pressed="#a8000a",
     on_accent="#ffffff", accent_text="#c8000b",
     select="#f7e5e7", hover="#e2e2e7", danger="#d4161c", placeholder="#ebebeb", input="#f5f5f7",
+    warn="#a16207", warn_text="#8a5300", warn_bg="#fdf1d0",
 )
 
 C: dict = dict(DARK)  # active palette, filled by apply()
@@ -32,7 +34,7 @@ GLYPH = dict(
 )
 
 
-GLYPH.update(sun=chr(0xE706), moon=chr(0xE708), check=chr(0xE73E))
+GLYPH.update(sun=chr(0xE706), moon=chr(0xE708), check=chr(0xE73E), warn=chr(0xE7BA))
 
 
 @lru_cache(maxsize=1)
