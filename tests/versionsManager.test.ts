@@ -142,10 +142,14 @@ describe('Hold', () => {
     await store.setInstalled('image-organizer', installed(join(dir, 'a'), { managed: false, method: 'external' }))
     await expect(m.setHold('image-organizer', true)).rejects.toThrow(/wasn't installed by the launcher/)
     await store.setInstalled('image-organizer', installed(join(dir, 'a')))
+    serve([release('image-organizer-v1.3.0')])
     // A job running (here: held from its first check) would write the record back as it was.
     const reserved = m.update('image-organizer')
     await expect(m.setHold('image-organizer', true)).rejects.toThrow(/Wait for/)
     await reserved.catch(() => undefined)
+    // The update has begun by now: left alone, its download would go on into the tests after this one.
+    await m.cancelAll()
+    expect(m.hasActiveJobs()).toBe(false)
   })
 })
 

@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowRight, BookOpen, FolderOpen, Info, Wand2 } from 'lu
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { refFor, statusFor } from '@shared/requirements'
+import type { SpaceWarning } from '@shared/space'
 import type { AppView, InstallOptions, RequirementStatus } from '@shared/types'
 import { missingNeeded } from '@shared/worksWith'
 import { errorMessage, invoke } from '../lib/api'
@@ -9,6 +10,9 @@ import { formatBytes } from '../lib/format'
 import { act, useApps } from '../stores/apps'
 import { RequirementList } from './Requirements'
 import { Button, Checkbox, Dialog } from './ui'
+
+/** How long the folder must be left alone before its drive is asked about. */
+const SPACE_DELAY_MS = 400
 
 export function InstallDialog({
   view,
@@ -29,9 +33,16 @@ export function InstallDialog({
   const appId = app?.id
   const shownId = useRef(appId)
   shownId.current = appId
+  const [space, setSpace] = useState<{ appId: string; warnings: SpaceWarning[] } | null>(null)
+  /** The app that `opts` were made for, and the one whose drives were asked about since the dialog opened. */
+  const optsFor = useRef<string | undefined>(undefined)
+  const spaceAsked = useRef<string | undefined>(undefined)
 
   // Keyed on the id: every app list update brings new objects, which mustn't reset what the user chose.
   useEffect(() => {
+    optsFor.current = undefined
+    spaceAsked.current = undefined
+    setSpace(null)
     const current = appId ? useApps.getState().apps.find((a) => a.app.id === appId)?.app : undefined
     if (!current) return
     let alive = true
@@ -39,8 +50,9 @@ export function InstallDialog({
     setForce(false)
     setBusy(false)
     void invoke('apps:defaultDir', current.id).then(
-      (dir) =>
-        alive &&
+      (dir) => {
+        if (!alive) return
+        optsFor.current = current.id
         setOpts({
           dir,
           desktopShortcut: true,
@@ -48,7 +60,8 @@ export function InstallDialog({
           components: (current.components ?? []).filter((c) => c.default).map((c) => c.id),
           launchAfter: true,
           installPrerequisites: true
-        }),
+        })
+      },
       (e) => {
         if (!alive) return
         toast.error(errorMessage(e))
@@ -60,7 +73,30 @@ export function InstallDialog({
     }
   }, [appId])
 
+  // Whether the drives have room for the chosen folder: at once when the dialog opens, then when the typing pauses.
+  // The last answer stays until the next one is there, so the dialog does not jump.
+  const dir = opts?.dir
+  useEffect(() => {
+    if (!appId || dir === undefined || optsFor.current !== appId) return
+    let alive = true
+    const timer = setTimeout(
+      () => {
+        spaceAsked.current = appId
+        void invoke('apps:space', [{ appId, dir }]).then(
+          (warnings) => alive && setSpace({ appId, warnings }),
+          () => alive && setSpace(null)
+        )
+      },
+      spaceAsked.current === appId ? SPACE_DELAY_MS : 0
+    )
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [appId, dir])
+
   if (!view || !app) return null
+  const spaceShown = space?.appId === app.id ? space.warnings : []
   // Required prerequisites that aren't installed: winget can do some, the rest need the guide.
   const missing = app.requirements
     .filter((r) => !r.optional)
@@ -157,6 +193,25 @@ export function InstallDialog({
               </Button>
             </div>
             <p className="mt-1.5 text-xs text-faint">The folder must be empty or not exist yet.</p>
+            <div aria-live="polite">
+              {spaceShown.map((w) =>
+                w.level === 'unknown' ? (
+                  <p key={w.drive} className="mt-1.5 text-xs text-faint">
+                    {w.text}
+                  </p>
+                ) : (
+                  <p
+                    key={w.drive}
+                    className={`mt-2 flex gap-2 rounded-lg border px-3 py-2.5 text-[13px] ${
+                      w.level === 'danger' ? 'border-danger/25 bg-danger/[0.07] text-danger-text' : 'border-warn/25 bg-warn/[0.07] text-warn-text'
+                    }`}
+                  >
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                    <span>{w.text}</span>
+                  </p>
+                )
+              )}
+            </div>
           </section>
 
           <section>
