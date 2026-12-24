@@ -22,7 +22,7 @@ MANAGED_OPTIONS = {
     "--cpu": "set in the GPUs section",
     "--auto-launch": "use 'Open the browser when ready' instead",
     "--disable-auto-launch": "use 'Open the browser when ready' instead",
-    "--windows-standalone-build": "not used with WSL",
+    "--windows-standalone-build": "not used from a launcher",
     "--quick-test-for-ci": "not used from a launcher",
     "--list-feature-flags": "prints a list and exits",
 }

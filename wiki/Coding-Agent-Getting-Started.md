@@ -16,7 +16,7 @@ The easiest way is the **RulZ AI Tools Suite** launcher: click **RulZ Coding Age
 
 Or download `RulZ-Coding-Agent-Setup-<version>.exe` from [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) and run it. The installer isn't code-signed, so Windows SmartScreen may warn about an unrecognized app the first time: choose **More info → Run anyway**.
 
-To run from source instead, install [Node.js](https://nodejs.org) 22 or newer, then use `install.bat` and then `run.bat` (`run.bat dev` starts with hot reload, `run.bat build` rebuilds first).
+To run from source instead, install [Node.js](https://nodejs.org) 22.12 or newer, then use `install.bat` and then `run.bat` (`run.bat dev` starts with hot reload, `run.bat build` rebuilds first).
 
 ## 3. The first-run wizard
 

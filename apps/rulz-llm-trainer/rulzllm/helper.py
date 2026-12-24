@@ -10,13 +10,17 @@ job's own `config.yaml` (the trainer's copy: eval settings, LoRA shape, data.max
 the trainer prepared (the pinned commit the trainer passes; the prepared int8 / 4-bit folder the trainer wrote) onto its
 card with no block swap and a LoRA of the same shape, and then:
 
-* answers the probes and scores the pairs for the base model (LoRA off) once, before any checkpoint exists;
+* answers the probes and scores the pairs for step 0 once, before any checkpoint exists: the base model (LoRA off) or,
+  for a run that continues from an earlier one, the adapter it started from (`<job>/start`);
 * watches `checkpoints/step-N`. It takes a checkpoint only once `is_complete`, reads its `lora.safetensors` whole into
   memory and closes it, and loads those tensors into its own LoRA before it uses them, so the trainer's pruning
   (`keep_checkpoints`) can delete the folder at any moment (a read that fails because the folder went is recorded and
   the helper moves on to the newest). When it falls behind (several complete checkpoints it has not done) it skips to
   the newest and records which it skipped (`skipped`). Only when the probes are not due at the newest, it first answers
-  those of the newest one behind it that is due (else a steady lag could miss every due checkpoint);
+  those of the newest one behind it that is due (else a steady lag could miss every due checkpoint). A checkpoint the
+  trainer saved only because of a new best held-out loss (`extra` in its trainer_state.json) is left alone, as in a run
+  on one card: it is looked at again every time, because the trainer makes it an ordinary one when the run ends there.
+  Once the trainer asked for a drain, the newest checkpoint is the run's last and is taken whatever it is marked;
 * for a checkpoint: the probes when `probes_due` says so (eval.probe_every), and the preference pairs always (in helper
   mode eval.pairs_every is ignored: pairs are scored at checkpoints only); writing the same files the trainer would
   (`probes/step-N.jsonl`, `preference/step-N.json`, each whole or not at all);
@@ -59,6 +63,7 @@ import torch
 from . import __version__
 from . import checkpoint as ckptio
 from . import config as rcfg
+from . import starting
 from .evals import EvalStop, Evaluator, scan
 from .evals import probes as eprobes
 
@@ -161,6 +166,7 @@ class Helper:
         self.started = time.time()
         self.current: dict | None = None
         self.finished: set[int] = set()  # checkpoints done, skipped or found gone
+        self.extras: set[int] = set()  # checkpoints saved only because of a new best held-out loss, when last looked at
         self.done: list[int] = []
         self.skipped: list[dict] = []
         self.errors: list[str] = []
@@ -274,7 +280,8 @@ class Helper:
         build = None
         try:  # the run's own split (the trainer's data cache): which requests it trains on, so no such pair is scored
             if cfg.eval.pairs:  # (only the pairs need it, and it is the whole tokenized dataset)
-                build = train.build_data(cfg, self.job, write=False, src=src)
+                build = train.build_data(cfg, self.job, write=False, src=src,
+                                         start=starting.read(self.job) if cfg.start.run else None)
         except Exception as e:  # noqa: BLE001  (pairs beside a training source are then not scored; probes go on)
             self.errors.append(f"the run's data split could not be read: {type(e).__name__}: {e}"[:300])
             log.warning("%s", self.errors[-1])
@@ -298,8 +305,17 @@ class Helper:
             self.current = None
 
     def run_base(self) -> None:
-        """The base model (LoRA off) once: probes and pairs for step 0 (a restarted helper finds them on disk)."""
+        """Probes and pairs for step 0 once (a restarted helper finds them on disk): the base model, or the adapter a
+        continued run started from, which goes into this card's LoRA first."""
         ev = self.evaluator
+        if self.cfg.start.run and not self._outputs_complete(0):
+            try:
+                starting.apply(starting.read(self.job), self.lora)
+            except starting.StartRefused as e:  # (nothing else needs that file once the run has a checkpoint)
+                self.errors.append(f"step 0 is not evaluated: {e}"[:300])
+                log.warning("%s", self.errors[-1])
+                self.write(state="idle")
+                return
         if ev.has_probes and not ev.probes_done(0):
             self.timed("probes", 0, lambda: ev.run_probes(0))
         if ev.has_pairs and not ev.preference_done(0):
@@ -309,6 +325,16 @@ class Helper:
     def _outputs_complete(self, step: int) -> bool:
         ev = self.evaluator
         return (not ev.has_probes or ev.probes_done(step)) and (not ev.has_pairs or ev.preference_done(step))
+
+    def is_extra(self, step: int) -> bool:
+        """Whether checkpoint `step` was saved only because of a new best held-out loss. Read again every time: it is an
+        ordinary one once the run ended there."""
+        try:
+            extra = ckptio.read_state(ckptio.step_dir(self.job, step)).get("extra") is True
+        except Exception:  # noqa: BLE001  (locked, or deleted just now: what it was when last looked at)
+            return step in self.extras
+        (self.extras.add if extra else self.extras.discard)(step)
+        return extra
 
     def read_checkpoint(self, step: int) -> tuple[dict, dict] | str:
         """(trainer_state, LoRA tensors) of checkpoint `step`, copied whole into memory; or the reason it cannot be
@@ -381,6 +407,8 @@ class Helper:
                 self.finished.add(s)
                 if s not in self.done:
                     self.done.append(s)
+                continue
+            if self.is_extra(s) and not (kind == "drain" and s == steps[-1]):
                 continue
             todo.append(s)
         if not todo:

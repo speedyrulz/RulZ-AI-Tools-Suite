@@ -17,7 +17,7 @@ export interface LoopShape {
 }
 
 /** Limits on the loop keys read from a GGUF; anything beyond them is treated as no loop layout. */
-const MAX_LAYERS = 4096
+export const MAX_LAYERS = 4096
 const MAX_LOOP_COUNT = 64
 const MAX_SLOTS = 16384
 

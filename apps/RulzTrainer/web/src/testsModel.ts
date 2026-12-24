@@ -62,20 +62,42 @@ export interface ListedTest { id: string; where: string; instance: string | numb
 
 export interface ViewContestant { id: string; label: string; kind: 'file' | 'soup'; of?: string[]; run_id: string | null }
 export interface ViewPrompt { index: number; text: string; kind: string }
+/** One "Also load" file of a test's results: how much of it the model took. */
+export interface Companion { name: string; strength: number; matched?: number | null; missed?: number | null; unread?: number | null; warning?: string | null }
+export const COMPANION_NOTE = 'These are on in every picture, strength 0 (no tested LoRA) included. The scores include their effect, so they do not compare with the run\'s probes.'
+/** "detail.safetensors at strength 0.60: 120 of 124 layers matched." (the classic page's line) */
+export function companionLine(c: Companion): string {
+  const head = `${c.name} at strength ${c.strength.toFixed(2)}`
+  if (c.matched == null || c.missed == null) return `${head}: how much matched was not recorded.`
+  return `${head}: ${c.matched} of ${c.matched + c.missed} layers matched.`
+}
+
 export interface ViewResults {
   complete: boolean
   scale: 'run' | 'references' | null
   scale_note: string | null
   best_strength: Record<string, number | null>
   winner: { contestant: string; strength: number; combined: number | null; label: string } | null
+  /** The extra measures (framing, clarity, copies) and the advice they give; null or absent for a test of an older Trainer. */
+  measures?: Measures | null
+  suggested?: Suggested | null
+  companions?: Companion[]
   render: { width?: number | null; height?: number | null; steps?: number | null; cfg?: number | null; seconds?: number | null; gpus?: unknown } | null
 }
+export interface MeasureState { ok: boolean; note: string | null; limit?: number | null; baseline?: number | null }
+export interface Measures { clarity: MeasureState; framing: MeasureState; copy: MeasureState }
+export interface Suggested { contestant: string | null; strength: number | null; label?: string | null; why: string; not_checked: string[] }
+export interface Framing { kept: number; counted: number; base_miss: number }
 export interface GridColumn {
   contestant: string; label: string; kind: string; strength: number
   face: number | null; body: number | null; gold: number | null; combined: number | null
   n: number; winner: boolean; best: boolean
+  clarity?: number | null; soft?: boolean | null; framing?: Framing | null; copy?: number | null; copied?: number | null; copy_limit?: number | null
 }
-export interface GridCell { face: number | null; body: number | null; gold: number | null; combined: number | null; img: string }
+export interface GridCell {
+  face: number | null; body: number | null; gold: number | null; combined: number | null; img: string
+  clarity?: number | null; frame?: string | null; kept?: boolean | null; copy?: number | null; copy_of?: string | null
+}
 export interface GridRow { prompt_index: number; prompt: string; kind: string; seed: number | null; cells: (GridCell | null)[] }
 export interface Contact {
   state: 'waiting' | 'checking' | 'ok' | 'no_answer'
@@ -105,9 +127,11 @@ export interface TestView {
   reason: string | null
   can_stop: boolean
   unconfirmed?: boolean
+  /** Warnings the test runs with (a partial "Also load" match). */
+  notes?: string[]
   pulled?: boolean
   contact?: Contact | null
-  spec: { contestants: ViewContestant[]; prompts: ViewPrompt[]; seeds: number[]; strengths: number[]; devices: string[]; pictures: number }
+  spec: { contestants: ViewContestant[]; prompts: ViewPrompt[]; seeds: number[]; strengths: number[]; devices: string[]; pictures: number; companions?: Companion[] }
   results: ViewResults | null
   grid: { columns: GridColumn[]; rows: GridRow[] }
   exports: { grid: string[]; scores: boolean; report: boolean }
@@ -168,6 +192,9 @@ export const scoreText = (v: number | null | undefined): string => (typeof v ===
 export interface PickRow { uid: number; group: string; key: string }
 export interface Group { id: string; label: string; slot: number | null; ok: boolean; reason: string | null; files: OptFile[]; extra: boolean; job?: string; loading?: boolean }
 export interface PromptRow { uid: number; text: string; kind: Kind }
+/** An "Also load" row: another LoRA on at a fixed strength in every picture. The strength is the box's text. */
+export interface CompanionRow { uid: number; path: string; strength: string }
+export const MAX_COMPANIONS = 4
 export interface PanelState {
   target: string
   name: string
@@ -181,6 +208,9 @@ export interface PanelState {
   /** The rows (by `uid`) ticked for the next soup. */
   ticks: number[]
   devices: string[]
+  /** "Also render without the LoRA": one column of the base model alone, to compare against. */
+  base: boolean
+  companions: CompanionRow[]
   uid: number
 }
 
@@ -218,7 +248,7 @@ export function initialState(o: TestOptions): PanelState {
   const b = defaultPrompts(o, a.uid)
   return {
     target: o.target, name: o.defaults.name, seeds: numbersText(o.defaults.seeds), strengths: numbersText(o.defaults.strengths),
-    rows: a.rows, extras: [], prompts: b.prompts, soups: [], ticks: [], devices: [...o.defaults.devices], uid: b.uid
+    rows: a.rows, extras: [], prompts: b.prompts, soups: [], ticks: [], devices: [...o.defaults.devices], base: true, companions: [], uid: b.uid
   }
 }
 
@@ -233,7 +263,7 @@ export function restoreState(saved: PanelState, o: TestOptions): PanelState {
   const live = new Set(rows.map((r) => r.uid))
   const soups = saved.soups.map((x) => x.filter((u) => live.has(u))).filter((x) => x.length >= 2)
   const free = new Set(o.gpus.filter((g) => !g.busy).map((g) => g.id))
-  return { ...saved, target: o.target, extras, rows, soups, ticks: saved.ticks.filter((u) => live.has(u)), devices: saved.devices.filter((d) => free.has(d)) }
+  return { ...saved, target: o.target, extras, rows, soups, base: saved.base ?? true, companions: saved.companions ?? [], ticks: saved.ticks.filter((u) => live.has(u)), devices: saved.devices.filter((d) => free.has(d)) }
 }
 
 export const rowKeys = (s: PanelState): string[] => s.rows.map((r) => r.key)
@@ -289,6 +319,19 @@ export function removePrompt(s: PanelState, uid: number): PanelState {
   return { ...s, prompts: s.prompts.filter((p) => p.uid !== uid) }
 }
 
+export const toggleBase = (s: PanelState): PanelState => ({ ...s, base: !s.base })
+
+export function addCompanion(s: PanelState): PanelState {
+  if (s.companions.length >= MAX_COMPANIONS) return s
+  return { ...s, companions: [...s.companions, { uid: s.uid, path: '', strength: '1.0' }], uid: s.uid + 1 }
+}
+export function setCompanion(s: PanelState, uid: number, patch: Partial<Pick<CompanionRow, 'path' | 'strength'>>): PanelState {
+  return { ...s, companions: s.companions.map((c) => (c.uid === uid ? { ...c, ...patch } : c)) }
+}
+export function removeCompanion(s: PanelState, uid: number): PanelState {
+  return { ...s, companions: s.companions.filter((c) => c.uid !== uid) }
+}
+
 export function toggleDevice(s: PanelState, id: string): PanelState {
   return { ...s, devices: s.devices.includes(id) ? s.devices.filter((d) => d !== id) : [...s.devices, id] }
 }
@@ -322,11 +365,22 @@ export interface Draft {
   seeds: number[]
   strengths: number[]
   devices: string[]
+  base: boolean
+  /** Left out without an "Also load" file. */
+  companions?: { path: string; strength: number }[]
 }
 export function draftOf(s: PanelState): { draft: Draft; problems: string[] } {
   const seeds = parseNumbers(s.seeds, 'Seeds', true)
   const strengths = parseNumbers(s.strengths, 'Strengths', false)
   const problems = [seeds.error, strengths.error].filter((x): x is string => !!x)
+  const companions: { path: string; strength: number }[] = []
+  for (const c of s.companions) {
+    const path = c.path.trim()
+    if (!path) continue
+    const strength = Number(c.strength.trim() || Number.NaN)
+    if (!Number.isFinite(strength)) problems.push(`Also load: '${c.strength}' is not a number`)
+    else companions.push({ path, strength })
+  }
   // the server names a soup's picks by their index in `picks`
   const soups = s.soups
     .map((x) => s.rows.map((r, i) => (x.includes(r.uid) ? i : -1)).filter((i) => i >= 0))
@@ -335,7 +389,8 @@ export function draftOf(s: PanelState): { draft: Draft; problems: string[] } {
     draft: {
       target: s.target, name: s.name.trim() || 'LoRA test', picks: s.rows.map((r) => ({ key: r.key })), soups,
       prompts: s.prompts.filter((p) => p.text.trim()).map((p) => ({ text: p.text.trim(), kind: p.kind })),
-      seeds: seeds.values, strengths: strengths.values, devices: s.devices
+      seeds: seeds.values, strengths: strengths.values, devices: s.devices, base: s.base,
+      ...(companions.length ? { companions } : {})
     },
     problems
   }
@@ -560,6 +615,7 @@ export function headerNotes(v: TestView): string[] {
   if (v.unconfirmed) out.push(`This PC could not tell whether the test started on instance ${v.instance}. It follows the test and says so when the instance answers; do not start it again meanwhile.`)
   if (v.contact?.pull_error) out.push(`The finished test could not be copied here: ${v.contact.pull_error}`)
   if (v.contact?.note) out.push(v.contact.note)
+  if (v.active) for (const n of v.notes ?? []) out.push(`Warning: ${n}`)
   return out
 }
 
@@ -604,6 +660,45 @@ export function rowTitle(r: Pick<GridRow, 'prompt_index' | 'kind' | 'seed'>): st
 }
 export const shortPrompt = (t: string, n = 70): string => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}...` : t)
 
+// ---------- framing, clarity, copies and the suggestion ----------
+
+/** Strength 0 at the two decimals pictures are named with: the base model without any LoRA. */
+export const isBase = (strength: number): boolean => strength.toFixed(2) === '0.00'
+/** A column's LoRA name; the strength 0 column is no LoRA's. `extra`: the test had "Also load" files, which are on in that column too. */
+export const colName = (c: Pick<GridColumn, 'label' | 'strength'>, extra = false): string => (isBase(c.strength) ? (extra ? 'No tested LoRA' : 'No LoRA') : c.label)
+export const framingText = (f: Framing | null | undefined): string => (f && f.counted ? `${f.kept} of ${f.counted}` : '-')
+
+/** The words a picture or a column is marked with. A picture is a copy when its match is over its column's limit. */
+export function columnMarks(c: GridColumn): string[] {
+  const out: string[] = []
+  if (c.soft === true) out.push('Soft')
+  if (c.copied) out.push(c.copied === 1 ? '1 copy' : `${c.copied} copies`)
+  return out
+}
+export function cellMarks(c: GridCell | null, col: GridColumn): string[] {
+  if (!c) return []
+  const out: string[] = []
+  if (c.kept === false) out.push('framing lost')
+  if (c.copy != null && col.copy_limit != null && c.copy > col.copy_limit) out.push('copy')
+  return out
+}
+
+export const isSuggested = (r: ViewResults | null, c: ColRef): boolean =>
+  !!r?.suggested && r.suggested.contestant === c.contestant && r.suggested.strength === c.strength
+
+/** The advice under the winner, then what was not checked and why a measure is missing; [] for a test without them. */
+export function suggestionLines(r: ViewResults | null): string[] {
+  const s = r?.suggested
+  if (!r || !s) return []
+  const out = [s.contestant != null && s.strength != null
+    ? `Suggested (advice): ${s.label ?? s.contestant} at strength ${strengthText(s.strength)}. ${s.why}`
+    : `No suggestion: ${s.why}`]
+  if (s.not_checked.length) out.push(`Not checked: ${s.not_checked.join(', ')}.`)
+  for (const m of [r.measures?.framing, r.measures?.clarity, r.measures?.copy]) if (m?.note) out.push(m.note)
+  return out
+}
+export const ADVICE_NOTE = 'The suggestion is advice from framing, softness and copies; its limits are not yet checked against many real tests. The winner is still the highest likeness.'
+
 /** The cell's score text: "72.4" (combined), with face and body in the viewer. */
 export function cellScores(c: GridCell | null): string {
   if (!c) return ''
@@ -612,6 +707,9 @@ export function cellScores(c: GridCell | null): string {
   if (c.face != null) parts.push(`face ${scoreText(c.face)}`)
   if (c.body != null) parts.push(`body ${scoreText(c.body)}`)
   if (c.gold != null) parts.push(`gold ${scoreText(c.gold)}`)
+  if (c.clarity != null) parts.push(`clarity ${scoreText(c.clarity)}`)
+  if (c.kept != null) parts.push(c.kept ? 'framing kept' : 'framing lost')
+  if (c.copy != null) parts.push(`closest photo ${c.copy.toFixed(2)}${c.copy_of ? ` (${c.copy_of})` : ''}`)
   return parts.join(' | ')
 }
 
@@ -619,13 +717,21 @@ export function cellScores(c: GridCell | null): string {
 export function winnerLine(r: ViewResults | null): string | null {
   if (!r) return null
   if (!r.winner) return 'No winner: nothing was scored.'
+  if (isBase(r.winner.strength)) {
+    // not said of a stopped test: its saves may never have been rendered
+    return `Winner: ${r.companions?.length ? 'no tested LoRA' : 'no LoRA'} (strength 0), combined ${scoreText(r.winner.combined)}${r.complete === false ? '' : '. No save scored higher.'}`
+  }
   return `Winner: ${r.winner.label} at strength ${strengthText(r.winner.strength)}, combined ${scoreText(r.winner.combined)}`
 }
 
 /** "Best strength: <label> 1.0 | <label> 0.8" in the order of the test's LoRAs. */
 export function bestLine(r: ViewResults | null, contestants: ViewContestant[]): string | null {
   if (!r) return null
-  const parts = contestants.filter((c) => typeof r.best_strength[c.id] === 'number').map((c) => `${c.label} ${strengthText(r.best_strength[c.id] as number)}`)
+  const parts = contestants.filter((c) => typeof r.best_strength[c.id] === 'number').map((c) => {
+    const s = r.best_strength[c.id] as number
+    const none = r.complete === false ? 'none' : `none (${r.companions?.length ? 'no tested LoRA' : 'no LoRA'} scored highest)`
+    return `${c.label} ${isBase(s) ? none : strengthText(s)}`
+  })
   return parts.length ? `Best strength: ${parts.join(' | ')}` : null
 }
 
@@ -665,7 +771,7 @@ export const downloading = (d: DownloadState | null): boolean => !!d && d.state 
 export interface ColRef { contestant: string; strength: number }
 /** A column's key: the contestant and the strength as the server sent it (not the 2-decimal text: 0.801 and 0.804 are two columns). */
 export const colKey = (c: ColRef): string => `${c.contestant}@${c.strength}`
-export const colLabel = (c: Pick<GridColumn, 'label' | 'strength'>): string => `${c.label} at ${strengthText(c.strength)}`
+export const colLabel = (c: Pick<GridColumn, 'label' | 'strength'>, extra = false): string => (isBase(c.strength) ? colName(c, extra) : `${c.label} at ${strengthText(c.strength)}`)
 
 /** The two columns the chooser starts with: the winner (else the first) against the next best-looking other contestant, else another strength of the same one. */
 export function blindDefaults(columns: GridColumn[]): [ColRef, ColRef] | null {

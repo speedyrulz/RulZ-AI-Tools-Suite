@@ -6,23 +6,24 @@
 #   python -m rulzllm.train configs/qwen3-8b-re-example.yaml             # train
 #   python -m rulzllm.train configs/qwen3-8b-re-example.yaml --resume    # continue after STOP / Ctrl+C
 #
-# Change output_dir and data.sources to your own paths. M0 estimate for this setup: about 12.6 GiB allocated / 12.9
-# GiB reserved at 16k on one card (int8 base, tiled MLP, activation offload), about 23 s per 16k-token step on an
-# RTX 5060 Ti.
+# Change output_dir and data.sources to your own paths. Measured on an RTX 5060 Ti 16 GB with
+# Qwen3-8B int8 at 16k: a peak of about 11.4 GiB, and 27 to 28 s per 16k-token step.
 name: re-qwen3-8b
 output_dir: D:/llm-runs/re-qwen3-8b       # job dir: status.json, STOP, train.log, checkpoints/, export/
 model:
-  path: Qwen/Qwen3-8B                     # HF repo id or a local folder with config.json + safetensors
+  path: Qwen/Qwen3-8B                     # HF repo id or a local folder with config.json + safetensors; the
+                                          # original weights, not an already quantized model (FP8, GPTQ, AWQ)
   base_format: int8                       # bf16 | int8 | 4bit; int8 is prepared once on the CPU and cached
   prepared_dir: null                      # default <HF cache or folder>/.rulz_prepared/int8
-  revision: null                          # pin a hub repo's branch, tag or commit (quote it); null = main. A pinned
-                                          # commit lets a run resume after the repo gets a new commit
+  revision: null                          # branch, tag or commit for a new run (quote it); null = main. The run
+                                          # records its commit and resumes on it, also after the repo moves on
 data:
   sources:
     - {path: C:/llm-rea-training/train.jsonl, kind: re}   # LLM Suite's RE export
   max_tokens: 16384
-  long_sessions: cut                      # cut at the last assistant turn that fits
+  long_sessions: cut                      # cut at the last turn that fits; parts: train the turns after it too
   held_out: {every: 8, ids: []}           # 1 in 8 RE tasks (meta.task) held out, stable by hash
+  detect: all                             # kind auto: look for task ids in the whole file (head: its first 50 rows)
   text_window: 4096
   text_overlap: 256
 lora:
@@ -43,7 +44,11 @@ train:
   seed: 1234
   eval_every: 25                          # held-out loss (also at step 0 and at the end)
   save_every: 25                          # checkpoint (also at STOP and at the end)
-  keep_checkpoints: 3
+  keep_checkpoints: 3                     # the newest ones; a checkpoint pinned in the WebUI always stays
+  keep_best: false                        # true: the checkpoint with the lowest held-out loss stays too; one is saved
+                                          # for it when no checkpoint is due at that step
+  early_stop: 0                           # end the run after this many held-out measurements in a row without a new
+                                          # best (0 = off); the learning rate still follows the planned steps
 memory:
   tile_mlp: 2048                          # the MLP runs over 2,048-token slices
   activation_offload: true                # checkpointed layer inputs wait in pinned RAM (about 4.5 GiB at 16k)
@@ -56,5 +61,21 @@ memory:
                                           # card; null = whatever the card has free
 export:
   gguf: true                              # GGUF adapter through llama.cpp's convert_lora_to_gguf.py
-  llama_cpp_dir: null                     # export.llama_cpp_dir, then LLM Suite's enginePath, then C:/coding/llama.cpp
-  logits_check: true                      # needs about 32 GB of free RAM for the 8B on the CPU
+  llama_cpp_dir: null                     # null = the app's llama.cpp folder, then LLM Suite's engine folder,
+                                          # then C:/coding/llama.cpp
+  logits_check: true                      # needs about 5 GB of free RAM for the 8B on the CPU
+  best: false                             # true: a finished run also exports its best checkpoint, into exports/
+                                          # (it is kept for that, as with keep_best)
+# Which cards train, and how. These are the defaults: remove the "# " to change them.
+# gpus:
+#   mode: one                             # one | two_copies | split | train_helper (the last three need two cards)
+#   devices: [0]                          # card numbers as nvidia-smi shows them, the primary card first, e.g. [0, 1]
+#   balance: auto                         # two_copies: auto (more samples to the faster card) | even
+#   split_plan: ""                        # split: "cuda:0=0-17;cuda:1=18-39"; empty = by free memory
+# What is measured besides the held-out loss. These are the defaults too.
+# eval:
+#   probes: ""                            # JSONL file with {id, prompt} or {id, messages} per line
+#   probe_every: 1                        # answer the probes at every Nth checkpoint
+#   max_new_tokens: 256                   # answer length of a probe, 1 to 8192
+#   pairs: []                             # preference pairs files (pairs.jsonl of LLM Suite's Writing export)
+#   pairs_every: 0                        # steps between two scorings; 0 = with the held-out loss

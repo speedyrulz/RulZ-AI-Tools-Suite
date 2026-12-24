@@ -94,8 +94,8 @@ static class CaptureImageGrid
             .ThenBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase).ToArray();
         if (files.Length == 0) { Console.Error.WriteLine("No images in " + images); return 2; }
         win.AddFiles(files);
-        var items = (List<ImageItem>)Field(win, "items");
-        WaitFor(() => items.Count == files.Length && (int)Field(win, "loading") == 0, 60000, "images to load");
+        var cells = (List<Cell>)Field(win, "cells");
+        WaitFor(() => cells.Count == files.Length && (int)Field(win, "loading") == 0, 60000, "images to load");
 
         // Four columns, labels filled in from the side panel's own boxes (as if typed).
         var colsBox = (IntBox)Field(win, "columnsBox");
@@ -109,7 +109,7 @@ static class CaptureImageGrid
 
         // The export window (what Ctrl+E opens), shown modeless so the harness keeps control, over the main window.
         var grid = (GridSettings)Field(win, "S");
-        var export = new ExportWindow(win, grid.ForExport(items.Count), items.ToList())
+        var export = new ExportWindow(win, grid.ForExport(cells.Count), (List<ImageItem>)typeof(MainWindow).GetMethod("ItemsToDraw", Any).Invoke(win, null))
         {
             WindowStartupLocation = WindowStartupLocation.Manual,
             ShowActivated = false,
@@ -128,8 +128,8 @@ static class CaptureImageGrid
         export.Close();
         Pump(300);
 
-        // Light look, switched with the toolbar's own checkbox (it saves to the RULZ_IMAGEGRID_DATA folder).
-        ((CheckBox)Field(win, "lightCheck")).IsChecked = true;
+        // Light look, switched with the old look's toolbar checkbox (OldLayout, MainWindow's ui; it saves to the RULZ_IMAGEGRID_DATA folder).
+        ((CheckBox)Field(Field(win, "ui"), "lightCheck")).IsChecked = true;
         Pump(1000);
         Save(Capture(win), Path.Combine(outDir, "02-light.png"));
         if (readme != null) Save(Capture(win), Path.Combine(readme, "02-light.png"));
@@ -149,6 +149,7 @@ static class CaptureImageGrid
         if (readme != null) Save(Capture(look), Path.Combine(readme, "04-choose-your-look.png"));
         look.Close();
 
+        typeof(MainWindow).GetMethod("ClearAllNow", Any).Invoke(win, null); // or closing asks to save the labels
         win.Close();
         Pump(200);
         app.Shutdown();

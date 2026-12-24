@@ -1,8 +1,10 @@
+// First: a preview process (preview/entry.ts) branches off here, before anything of the app.
+import { isPreviewProcess } from './preview/entry'
 import { promises as fs } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell, Tray, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { isLocalInstance, isLocalModel, type CloudIpcInvoke } from '@shared/cloud'
@@ -16,6 +18,7 @@ import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
 import { discoverHandlers } from './discover/ipc'
+import { openFolderPath } from './openFolder'
 import { PromptStore } from './prompts/store'
 import { DatasetService } from './dataset/service'
 import { JudgeService } from './judge/service'
@@ -58,7 +61,7 @@ import { parseLoadConfig } from './settings/schema'
 import { SettingsStore } from './settings/store'
 import { FILE_TOOLS_SERVER, setGrepWorkerPath } from './files/fileTools'
 import { PdfWorkerReader } from './pdf/reader'
-import { readPdfAttachment } from './pdf/tool'
+import { readOfficeAttachment, readPdfAttachment } from './pdf/tool'
 import { API_RE_PREFIX, CLONE_FILE_TOOLS, extractAnswer, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from '@shared/re'
 import { BatchStore } from './re/batches'
 import { loadWithOverride, settleAdapters } from './re/adapterOverride'
@@ -66,6 +69,7 @@ import { ReBatchService } from './re/batchApi'
 import { PracticePool, type PoolHost } from './re/pool'
 import { SkillLibrary } from './re/skills'
 import { poolHandlers } from './re/poolIpc'
+import { quitQuestion } from './remote/quitQuestion'
 import { createRemoteService } from './remote/service'
 import { BenchmarkRunner } from './bench/runner'
 import { BenchStore } from './bench/store'
@@ -78,6 +82,7 @@ import { findPython, type PythonCommand } from './re/python'
 import { exportDataset, TraceStore, type ExportSession } from './re/traces'
 import { registerNovelIpc } from './novel/ipc'
 import { NovelStore, runAs, WINDOW_OWNER } from './novel/store'
+import { JobNotifier, toastShower } from './notify'
 import { createPhoneService, type PhoneService } from './phone/host'
 import { settingsForRenderer, settingsPatchFromRenderer } from './phone/settings'
 import { asPhone, ChatEventTap, chatAdapter, chatBusyReason, modelsAdapter, storeAdapter } from './writing/adapters'
@@ -97,6 +102,7 @@ import { GuidedRuns } from './guided/runs'
 import { SceneBusy } from './guided/scenes'
 import { GuidedStore, guidedSceneFiles, guidedWorkOf } from './guided/store'
 import { GateIpc, isCloudTarget, watchGateOwner, type GateOwnerEvents } from './gateIpc'
+import { PreviewHost } from './preview/host'
 import { writeTextAtomic } from './util/jsonFile'
 
 const MiB = 1024 * 1024
@@ -104,8 +110,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // A second copy only hands over to the first (second-instance shows its window). It must not run
 // main(): its startup cleanup would kill the first copy's models.
-const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
-if (!isPrimaryInstance) app.quit()
+const isPrimaryInstance = !isPreviewProcess && app.requestSingleInstanceLock(backgroundLockData())
+if (!isPrimaryInstance && !isPreviewProcess) app.quit()
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -119,6 +125,11 @@ function showMainWindow(): void {
   mainWindow.show()
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.focus()
+}
+
+/** Whether the user is looking at the window. */
+function windowInFront(): boolean {
+  return !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()
 }
 
 /** The tray icon only exists while the window is hidden to it. */
@@ -204,6 +215,20 @@ async function main(): Promise<void> {
 
   const settings = new SettingsStore(userData)
   await settings.init()
+
+  // One Windows notification when a long job ends by itself while the window is not in front.
+  const notifier = new JobNotifier({
+    enabled: () => settings.get().notifyWhenDone,
+    windowFocused: windowInFront,
+    quitting: () => quitting,
+    background: isBackgroundMode(),
+    show: toastShower((title, body) => (Notification.isSupported() ? new Notification({ title, body }) : null)),
+    open: (target) => {
+      showMainWindow()
+      broadcast('notify:open', target)
+    }
+  })
+  handle('notify:job', (job) => notifier.windowJob(job))
 
   // The device list is shown by position as GPU0, GPU1, ..., so it is asked for only once the app's GPU order is known.
   const engine = new EngineService(
@@ -432,6 +457,7 @@ async function main(): Promise<void> {
     onProgress: (p) => broadcast('quantize:progress', p),
     onLog: (line) => broadcast('quantize:log', line),
     onWritten: () => void library.scan().catch(() => undefined),
+    onEnded: (e) => notifier.quantize(e),
     saveQuality: (m) => qualityStore.save(m)
   })
 
@@ -446,7 +472,10 @@ async function main(): Promise<void> {
     fit: (model, cfg) => fitEstimate(model, cfg, []),
     trash: (path) => shell.trashItem(path),
     onDownloaded: () => void library.scan().catch(() => undefined),
-    onChange: (list) => broadcast('discover:changed', list),
+    onChange: (list) => {
+      broadcast('discover:changed', list)
+      notifier.downloads(list)
+    },
     models: () => library.list(),
     isLoaded: (modelId) => instances.list().some((i) => i.modelId === modelId),
     onUpdates: (report) => broadcast('discover:updatesChanged', report)
@@ -549,7 +578,10 @@ async function main(): Promise<void> {
     instances,
     checkoutLock,
     trash: (path) => shell.trashItem(path),
-    onStatus: (s) => broadcast('engineUpdate:changed', s),
+    onStatus: (s) => {
+      broadcast('engineUpdate:changed', s)
+      notifier.engineUpdate(s)
+    },
     onLog: (entry) => broadcast('engineUpdate:log', entry),
     onEngineChanged: (info) => {
       calibrationBuild = info.version
@@ -582,6 +614,8 @@ async function main(): Promise<void> {
     sampleGpus: async () => (await hardware.refresh()).gpus,
     engineVersion: async () => (calibrationBuild = (await engine.getInfo()).version),
     onChange: (run) => broadcast('bench:changed', run),
+    onActive: (active) => broadcast('bench:activeChanged', active),
+    onEnded: (e) => notifier.bench(e),
     store: benchStore,
     gate: modelGate
   })
@@ -752,6 +786,10 @@ async function main(): Promise<void> {
       const r = await pdfReader.run(await fs.readFile(path), { type: 'pages', pages: null, maxChars: 20_000_000 }, signal)
       return r.pages ?? []
     },
+    readOffice: async (path, signal) => {
+      const r = await pdfReader.run(await fs.readFile(path), { type: 'office', parts: true }, signal)
+      return r.office!
+    },
     onChange: (folders) => broadcast('rag:changed', folders)
   })
   await rag.init()
@@ -856,12 +894,7 @@ async function main(): Promise<void> {
     return { path: r.filePath, count: await prompts.exportFile(r.filePath) }
   })
   handle('shell:showItem', (path) => shell.showItemInFolder(path))
-  handle('shell:openPath', async (path) => {
-    // Every caller opens a folder; opening any other path would run or open a file the window names.
-    const isDir = typeof path === 'string' && (await fs.stat(path).then((s) => s.isDirectory(), () => false))
-    if (!isDir) throw new Error('Only folders can be opened this way.')
-    await shell.openPath(path)
-  })
+  handle('shell:openPath', (path) => openFolderPath(path, (p) => shell.openPath(p)))
 
   const discoverTable = discoverHandlers(discover)
   for (const channel of Object.keys(discoverTable) as (keyof typeof discoverTable)[]) handle(channel, discoverTable[channel] as never)
@@ -1028,6 +1061,7 @@ async function main(): Promise<void> {
   handle('conversations:list', () => conversations.list())
   handle('conversations:get', (id) => conversations.get(id))
   handle('conversations:save', (c) => conversations.save(c))
+  handle('conversations:search', (query) => conversations.search(query))
   // Fast resume: the saved text goes before the chat itself, so the app stopping in between cannot leave text of a chat that is
   // gone. When the delete itself then fails, the chat only has to be processed again.
   const deleteWithSavedText = async (owner: string, remove: () => Promise<void>): Promise<void> => {
@@ -1081,7 +1115,8 @@ async function main(): Promise<void> {
     gate: modelGate,
     onChange: (run) => broadcast('dataset:changed', run),
     onItem: (e) => broadcast('dataset:item', e),
-    onDelta: (d) => broadcast('dataset:delta', d)
+    onDelta: (d) => broadcast('dataset:delta', d),
+    onEnded: (e) => notifier.dataset(e)
   })
   // Judge model (0.76.0).
   const judge = new JudgeService({
@@ -1089,7 +1124,8 @@ async function main(): Promise<void> {
     models: modelsAdapter(catalog, instances, { by: 'window' }),
     gate: modelGate,
     onProgress: (p) => broadcast('judge:progress', p),
-    onVerdict: (v) => broadcast('judge:verdict', v)
+    onVerdict: (v) => broadcast('judge:verdict', v),
+    onEnded: (e) => notifier.judge(e)
   })
   handle('web:hasBraveKey', () => !!webKeys.get())
   handle('web:setBraveKey', async (key) => {
@@ -1113,7 +1149,9 @@ async function main(): Promise<void> {
   handle('dataset:start', (id) => datasets.start(String(id)))
   handle('dataset:stop', (id, now) => datasets.stop(String(id), now === true))
   handle('dataset:mark', (id, itemId, patch) => datasets.mark(String(id), String(itemId), patch ?? {}))
+  handle('dataset:markMany', (id, itemIds, from, to) => datasets.markMany(String(id), itemIds, from, to))
   handle('dataset:retry', (id, itemIds) => datasets.retry(String(id), Array.isArray(itemIds) ? itemIds.map(String).slice(0, 10000) : []))
+  handle('dataset:judge', (id, req) => datasets.judge(String(id), req))
   handle('dataset:delete', (id) => datasets.remove(String(id)))
   handle('dataset:export', async (id, opts) => {
     const run = await datasets.read(String(id))
@@ -1150,6 +1188,8 @@ async function main(): Promise<void> {
   })
   handle('folders:list', () => conversations.listFolders())
   handle('folders:save', (f) => conversations.saveFolders(f))
+  handle('folders:settings', () => conversations.folderSettings())
+  handle('folders:saveSettings', (folder, project) => conversations.saveFolderSettings(folder, project))
 
   handle('mcp:getConfig', () => mcp.config())
   handle('mcp:saveConfig', (text) => mcp.saveConfig(text))
@@ -1175,6 +1215,15 @@ async function main(): Promise<void> {
     pdfReads.set(readKey, ctrl)
     try {
       return await readPdfAttachment(name, bytes, pdfReader, ctrl.signal)
+    } finally {
+      pdfReads.delete(readKey)
+    }
+  })
+  handle('attachments:readOffice', async (name, bytes, readKey) => {
+    const ctrl = new AbortController()
+    pdfReads.set(readKey, ctrl)
+    try {
+      return await readOfficeAttachment(name, bytes, pdfReader, ctrl.signal)
     } finally {
       pdfReads.delete(readKey)
     }
@@ -1365,7 +1414,8 @@ async function main(): Promise<void> {
     grade: practiceGrade,
     modeDefaults: (id) => settings.modeDefaults(id),
     skillsSection: () => skillLibrary.section(),
-    onEnded: (_run, rentalIds) => {
+    onEnded: (run, rentalIds, stopped) => {
+      notifier.batch(run, stopped)
       if (rentalIds.length) remote.rentals.stopAfterRun(rentalIds)
     },
     warn: (message) => console.warn(message)
@@ -1405,15 +1455,23 @@ async function main(): Promise<void> {
   handle('compare:list', () => compareStore.list())
   handle('compare:save', (session) => compareStore.save(session))
   handle('compare:delete', (id) => deleteWithSavedText(`compare:${id}`, () => compareStore.delete(id)))
-  handle('bench:start', (req) => {
+  const benchBlocked = (): void => {
     if (pool.busy) throw new Error('A batch run is in progress. Wait for it or stop it first.')
     // The benchmark unloads every model on this PC; one that is answering something would be killed mid-reply.
     // Another app's mode reload holds the gate while it loads or swaps a model.
     const held = modelGate.busyReason()
     if (held) throw new Error(held)
     if (localModelInUse(instances)) throw new Error('A model on this PC is in use (a chat reply, an API request or a Writing job). Wait for it to finish first.')
+  }
+  handle('bench:start', (req) => {
+    benchBlocked()
     return bench.start(req)
   })
+  handle('bench:startSeries', (req) => {
+    benchBlocked()
+    return bench.startSeries(req)
+  })
+  handle('bench:active', () => bench.activeNow())
   handle('bench:stop', () => bench.stop())
   handle('bench:delete', (id) => benchStore.delete(id))
 
@@ -1692,6 +1750,17 @@ async function main(): Promise<void> {
   handle('presets:save', (p) => settings.savePreset(p))
   handle('presets:delete', (id) => settings.deletePreset(id))
 
+  // HTML and SVG previews, each in a separate process (preview/child.ts). Not for the phone or the API.
+  const preview = new PreviewHost({
+    mainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null),
+    tell: (id, news) => broadcast('preview:news', { id, news }),
+    exe: process.execPath,
+    appPath: process.defaultApp ? app.getAppPath() : undefined,
+    tempDir: app.getPath('temp')
+  })
+  handleFrom('preview:open', (sender, id, page) => preview.open(sender, id, page))
+  void preview.cleanLeftovers()
+
   // ---- Lifecycle ----
   /** Answered once per quit: rentals keep costing money after the app is gone. False = do not quit. */
   let rentalsSettled = false
@@ -1699,22 +1768,24 @@ async function main(): Promise<void> {
   const settleRentals = (): Promise<boolean> => {
     if (rentalsSettled) return Promise.resolve(true)
     asking ??= (async () => {
-      const { running } = remote.rentals.quitSummary()
-      if (!running.length) return true
-      const lines = running.map((r) => `${r.label}: ${r.dollarsPerHour > 0 ? `$${r.dollarsPerHour.toFixed(2)} per hour` : 'price not reported'}. ${r.stopsItself ?? 'It will not stop by itself.'}`)
+      const q = quitQuestion(remote.rentals.quitSummary())
+      if (!q) return true
       const opts = {
         type: 'warning' as const,
         title: 'RulZ LLM Suite',
-        message: running.length === 1 ? 'A vast.ai rental is still running.' : `${running.length} vast.ai rentals are still running.`,
-        detail: `${lines.join('\n')}\n\nStopping ends a batch run or setup on it. A stopped rental still bills its disk.`,
-        buttons: ['Stop and quit', 'Leave running and quit', 'Cancel'],
-        defaultId: 2,
-        cancelId: 2,
+        message: q.message,
+        detail: q.detail,
+        buttons: q.buttons,
+        defaultId: q.actions.indexOf('cancel'),
+        cancelId: q.actions.indexOf('cancel'),
         noLink: true
       }
       const { response } = mainWindow && !mainWindow.isDestroyed() ? await dialog.showMessageBox(mainWindow, opts) : await dialog.showMessageBox(opts)
-      if (response === 2) return false
-      if (response === 1) return true
+      const choice = q.actions[response]
+      if (choice !== 'quit' && choice !== 'stop') return false
+      // The user is quitting: a run that ends because its rental is stopped below is not announced as failed.
+      quitting = true
+      if (choice === 'quit') return true
       const errors = await remote.rentals.stopAllForQuit()
       if (!errors.length) return true
       const again = await dialog.showMessageBox({ type: 'error', title: 'RulZ LLM Suite', message: 'Not every rental was stopped.', detail: errors.join('\n'), buttons: ['Quit anyway', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true })
@@ -1731,7 +1802,7 @@ async function main(): Promise<void> {
       })
     return asking
   }
-  const rentalsRunning = (): boolean => !rentalsSettled && !sessionEnding && remote.rentals.quitSummary().running.length > 0
+  const rentalsRunning = (): boolean => !rentalsSettled && !sessionEnding && quitQuestion(remote.rentals.quitSummary()) !== null
   let sessionEnding = false
   let poolDisposed = false
   let discoverDisposed = false
@@ -1776,6 +1847,8 @@ async function main(): Promise<void> {
     void datasets.flush()
   })
   mainWindow.on('show', destroyTray)
+  mainWindow.on('hide', () => preview.close())
+  mainWindow.on('closed', () => preview.close())
   mainWindow.on('focus', () => hardware.poke())
   hardware.start()
   void remote.load().catch((err) => console.error('Could not read the vast.ai state:', remote.scrub(err)))
@@ -1842,6 +1915,8 @@ async function main(): Promise<void> {
     // Windows logoff, which gives too little time.
     if (!modelsClosed && !sessionEnding) {
       e.preventDefault()
+      // A benchmark ends here: with loads refused from now on, the rest of its queue would be saved as failed runs.
+      void bench.stop()
       void instances
         .closeForQuit()
         .catch(() => undefined)
@@ -1852,6 +1927,7 @@ async function main(): Promise<void> {
       return
     }
     destroyTray()
+    preview.dispose()
     novel.dispose()
     void phone.access.dispose()
     hardware.stop()

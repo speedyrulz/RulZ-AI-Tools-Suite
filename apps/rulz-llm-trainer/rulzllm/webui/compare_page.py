@@ -3,7 +3,8 @@
 Modeled on RulZ Music Trainer's `compare_page.py`. Reads `<job>/probes/step-<N>.jsonl` (base = step 0; each row is
 `{id, step, text, tokens, seconds, finish, prompt_tokens, reason?}`: the evaluation engine does not copy the prompt into
 the rows, so the prompts are read from the probes file the run's config.yaml names), writes blind votes atomically to
-`<job>/votes.json` via `votes.py`, and embeds the Task scores section (`taskscores_page.py`).
+`<job>/votes.json` via `votes.py`, and embeds the Task scores section (`taskscores_page.py`) and the Runs tab that
+overlays several runs (`compare_runs.py`).
 """
 from __future__ import annotations
 
@@ -15,9 +16,9 @@ from typing import Any
 
 from nicegui import ui
 
-from . import state, taskscores_page, votes
+from . import compare_runs, state, taskscores_page, votes
 from .frame import frame, notify_error, notify_ok
-from .jobs import list_runs
+from .jobs import list_runs, read_status
 from .theme import button
 from .widgets import card, page_title
 
@@ -26,8 +27,13 @@ from .widgets import card, page_title
 # Pure helpers: reading probes and prompts
 # ------------------------------------------------------------------------------------------------------------------
 
-def step_label(step: int) -> str:
-    return "Base (step 0)" if int(step) == 0 else f"Step {int(step)}"
+def step_label(step: int, start: dict | None = None) -> str:
+    """`start`: status.json `start` of a continued run, whose step 0 is the earlier run's adapter."""
+    if int(step) != 0:
+        return f"Step {int(step)}"
+    if isinstance(start, dict) and start.get("run"):
+        return f"Step 0 ({start['run']}, step {start.get('step')})"
+    return "Base (step 0)"
 
 
 def probe_steps(job_dir: str | Path) -> list[int]:
@@ -50,7 +56,7 @@ def read_probes(job_dir: str | Path, step: int) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     try:
         # not splitlines(): an answer may hold a raw U+2028, U+2029 or U+0085, which that would cut in two
-        lines = path.read_text(encoding="utf-8").split("\n")
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return out
     for idx, line in enumerate(lines, start=1):
@@ -183,11 +189,12 @@ def common_probe_ids(probes_a: dict[str, dict], probes_b: dict[str, dict]) -> li
     return [pid for pid in probes_a if pid in probes_b]
 
 
-def format_tally_line(pair: tuple[int, int], counts: dict[str, int]) -> str:
+def format_tally_line(pair: tuple[int, int], counts: dict[str, int], start: dict | None = None) -> str:
     lo, hi = pair
     ties = counts["ties"]
     tie_part = f", {ties} {'tie' if ties == 1 else 'ties'}" if ties else ""
-    return f"{step_label(lo)} vs {step_label(hi)}: {counts['a_wins']} – {counts['b_wins']}{tie_part} ({counts['total']} total)"
+    return (f"{step_label(lo, start)} vs {step_label(hi, start)}: {counts['a_wins']} – {counts['b_wins']}{tie_part} "
+            f"({counts['total']} total)")
 
 
 def _meta_line(rec: dict[str, Any]) -> str:
@@ -230,10 +237,11 @@ def build() -> None:
         "slots": (0, 0), "voted": False, "quiet": False,
     }
 
-    with frame("compare"):
-        page_title("Compare", "Read probe answers side by side, vote blind, and run LLM Suite task scores.")
+    with frame("compare") as look:
+        page_title("Compare", "Read probe answers side by side, vote blind, run LLM Suite task scores, and compare "
+                              "runs.")
 
-        with card("Run", "folder_open"):
+        with card("Run", "folder_open") as run_card:
             if not run_names:
                 ui.label("No runs in the output folder yet. Start a run on the Train page.").classes("rz-hint")
             run_sel = ui.select(run_names, label="Run", value=default_run or None) \
@@ -242,11 +250,15 @@ def build() -> None:
         with ui.tabs().classes("rz-tabs w-full") as tabs:
             tab_probes = ui.tab("probes", label="Probe answers", icon="compare")
             tab_scores = ui.tab("taskscores", label="Task scores", icon="leaderboard")
+            tab_runs = ui.tab("runs", label="Runs", icon="stacked_line_chart")
+        # the Runs tab picks its own runs: the one picked above means nothing there
+        run_card.bind_visibility_from(tabs, "value", backward=lambda v: v not in ("runs", tab_runs))
 
         with ui.tab_panels(tabs, value=tab_probes).classes("w-full bg-transparent p-0"):
             with ui.tab_panel(tab_probes).classes("p-0 gap-4 flex flex-col"):
                 with card("Choose two checkpoints", "compare",
-                          "Compare the base model against a checkpoint, or two checkpoints of the same run."):
+                          "Compare step 0 (the base model, or for a continued run the adapter it started from) "
+                          "against a checkpoint, or two checkpoints of the same run."):
                     with ui.row().classes("w-full gap-4 items-start"):
                         with ui.column().classes("flex-1 min-w-[200px]"):
                             step_a_sel = ui.select({}, label="Side A").props("outlined dense").classes("w-full") \
@@ -272,6 +284,9 @@ def build() -> None:
                     st, lambda: Path(run_sel.value) if run_sel.value else None
                 )
 
+            with ui.tab_panel(tab_runs).classes("p-0 gap-4 flex flex-col"):
+                compare_runs.build_section(st, look)
+
         # ----------------------------------------------------------------------------------------------------------
         def current_run_dir() -> Path | None:
             return Path(run_sel.value) if run_sel.value else None
@@ -279,7 +294,8 @@ def build() -> None:
         def fill_steps() -> None:
             job_dir = current_run_dir()
             steps = probe_steps(job_dir) if job_dir else []
-            opts = {s: step_label(s) for s in steps}
+            view["start"] = (read_status(job_dir) or {}).get("start") if job_dir else None
+            opts = {s: step_label(s, view["start"]) for s in steps}
             view["quiet"] = True
             val_a = steps[0] if steps else None
             val_b = steps[-1] if len(steps) >= 2 else (steps[0] if steps else None)
@@ -303,7 +319,8 @@ def build() -> None:
             elif sa is None or sb is None:
                 probe_status.set_text("This run has no probe answers yet. Set a probes file on the Train page.")
             elif int(sa) == int(sb):
-                probe_status.set_text("Pick two different checkpoints (or Base vs a checkpoint).")
+                zero = "step 0" if view.get("start") else "Base"
+                probe_status.set_text(f"Pick two different checkpoints (or {zero} vs a checkpoint).")
             else:
                 view["probes_a"] = read_probes(job_dir, int(sa))
                 view["probes_b"] = read_probes(job_dir, int(sb))
@@ -340,8 +357,8 @@ def build() -> None:
             blind = bool(blind_sw.value)
             left_step, right_step = votes.shuffle_sides(sa, sb) if blind else (sa, sb)
             view["slots"] = (left_step, right_step)
-            left_title = "Answer X" if blind else f"A: {step_label(left_step)}"
-            right_title = "Answer Y" if blind else f"B: {step_label(right_step)}"
+            left_title = "Answer X" if blind else f"A: {step_label(left_step, view.get('start'))}"
+            right_title = "Answer Y" if blind else f"B: {step_label(right_step, view.get('start'))}"
             prompt_text = (view["prompts"].get(pid)
                            or _format_prompt(rec_by_step[sa])
                            or _format_prompt(rec_by_step[sb]))
@@ -388,10 +405,11 @@ def build() -> None:
                 return
             view["voted"] = True
             with view["reveal"]:
-                ui.label(f"X was {step_label(left_step)}; Y was {step_label(right_step)}") \
+                start = view.get("start")
+                ui.label(f"X was {step_label(left_step, start)}; Y was {step_label(right_step, start)}") \
                     .classes("text-sm rulz-mono").mark("vote-reveal")
                 w_step = saved["winner_step"]
-                verdict = "You voted: tie." if w_step is None else f"You voted: {step_label(w_step)} is better."
+                verdict = "You voted: tie." if w_step is None else f"You voted: {step_label(w_step, start)} is better."
                 ui.label(verdict).classes("text-sm rz-ok").mark("vote-verdict")
                 with ui.row().classes("items-center gap-2 pt-1"):
                     if view["index"] + 1 < len(view["probe_ids"]):
@@ -428,7 +446,7 @@ def build() -> None:
                         ui.label("No blind votes yet.").classes("rz-hint").mark("no-votes")
                     else:
                         for pair, counts in sorted(table.items()):
-                            ui.label(format_tally_line(pair, counts)).classes("text-sm rz-num") \
+                            ui.label(format_tally_line(pair, counts, view.get("start"))).classes("text-sm rz-num") \
                                 .mark(f"tally-{pair[0]}-{pair[1]}")
                     with ui.row().classes("items-center gap-2 pt-1"):
                         undo_btn = button("Undo last vote", icon="undo", on_click=do_undo).mark("undo-vote")

@@ -15,12 +15,14 @@ DARK = dict(
     text="#f2f2f3", muted="#a3a3ab", accent="#ed000d", accent_hover="#ff2633", accent_pressed="#c8000b",
     on_accent="#ffffff", accent_text="#ff6b72",
     select="#2d0b0e", hover="#1c1c21", danger="#ff5a5f", placeholder="#191919", input="#0c0c0e",
+    warn="#fbbf24", warn_text="#fcd679", warn_bg="#3a2a05",
 )
 LIGHT = dict(
     bg="#ffffff", surface="#f5f5f7", card="#ebebef", border="#d9d9de", border_strong="#c4c4cb",
     text="#111114", muted="#5f6068", accent="#ed000d", accent_hover="#c8000b", accent_pressed="#a8000a",
     on_accent="#ffffff", accent_text="#c8000b",
     select="#f7e5e7", hover="#e2e2e7", danger="#d4161c", placeholder="#ebebeb", input="#f5f5f7",
+    warn="#a16207", warn_text="#8a5300", warn_bg="#fdf1d0",
 )
 
 C: dict = dict(DARK)  # active palette, filled by apply()
@@ -32,7 +34,7 @@ GLYPH = dict(
 )
 
 
-GLYPH.update(sun=chr(0xE706), moon=chr(0xE708), check=chr(0xE73E))
+GLYPH.update(sun=chr(0xE706), moon=chr(0xE708), check=chr(0xE73E), warn=chr(0xE7BA))
 
 
 @lru_cache(maxsize=1)
@@ -198,6 +200,7 @@ QMainWindow, #Page { background: %(bg)s; }
 #PageTitle { font-family: "%(display)s"; font-size: 18px; font-weight: 600; }
 #H2 { font-family: "%(display)s"; font-size: 14px; font-weight: 600; }
 #Muted { color: %(muted)s; }
+#FieldLabel { color: %(muted)s; font-size: 12px; }
 #Value { font-size: 14px; font-weight: 700; color: %(accent_text)s; min-width: 34px; }
 QSpinBox#Value { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 4px; min-height: 0px; }
 QSpinBox#Value:hover { border-color: %(border)s; background: %(input)s; }
@@ -212,6 +215,7 @@ QPushButton {
 QPushButton:hover { background: %(hover)s; border-color: %(border_strong)s; }
 QPushButton:pressed { background: %(select)s; }
 QPushButton:focus { border: 2px solid %(accent)s; padding: 6px 13px; }
+QPushButton:checked { background: %(select)s; border-color: %(accent)s; }
 QPushButton:disabled { color: %(muted)s; }
 QPushButton[primary="true"] { background: %(accent)s; color: %(on_accent)s; border: 1px solid %(accent)s; }
 QPushButton[primary="true"]:hover { background: %(accent_hover)s; border-color: %(accent_hover)s; }
@@ -221,6 +225,9 @@ QPushButton[primary="true"]:disabled { background: %(placeholder)s; border-color
 QPushButton[flat="true"] { background: transparent; border: none; border-radius: 6px; color: %(muted)s; }
 QPushButton[flat="true"]:hover { background: %(hover)s; color: %(text)s; }
 QPushButton[flat="true"]:focus { border: 2px solid %(accent)s; padding: 5px 12px; }
+
+#TopBar[compact="true"] QPushButton { padding-left: 8px; padding-right: 8px; }
+#TopBar[compact="true"] QPushButton:focus { padding-left: 7px; padding-right: 7px; }
 
 #Segment { background: %(input)s; border: 1px solid %(border)s; border-radius: 10px; }
 #Segment QPushButton { border: 2px solid transparent; border-radius: 8px; padding: 5px 13px; background: transparent; font-weight: 600; }
@@ -278,4 +285,7 @@ QCheckBox::indicator:checked { background: %(accent)s; border-color: %(accent)s;
 QCheckBox::indicator:checked:focus { border: 2px solid %(text)s; width: 14px; height: 14px; }
 #Section { color: %(muted)s; font-weight: 600; padding-top: 10px; }
 #PreviewPanel { background: %(surface)s; border: 1px solid %(border)s; border-radius: 12px; }
+#PreviewPanel[active="true"] { border-color: %(accent)s; }
+#Note { color: %(muted)s; }
+#Note[warn="true"] { color: %(warn_text)s; }
 """ % dict(C, display=display_family(), check_img=_check_image())

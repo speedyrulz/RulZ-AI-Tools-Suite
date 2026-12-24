@@ -3,7 +3,9 @@
 Reads `<job>/taskscores/*.json` written by `python -m rulzllm.taskscores` (fields in that module's docstring: `status`
 starting | running | done | error | stopped, `phase`, `active_batch_id`, `comparable` (None until the file is final),
 `refusal_reason`, `pairs`, and one arm each for `base` and `adapter` with `summary {solved, scored, rate (a fraction),
-perFamily}`), and talks to LLM Suite through `rulzllm.suite.SuiteClient` (models, sets, the active run, stopping a run).
+perFamily}`; with several variants also `variants`, shown as one table), adds what `rulzllm.taskstats` can tell from the
+pairs and the run's data (trained tasks, the verdict) when the file is shown, and talks to LLM Suite through
+`rulzllm.suite.SuiteClient` (models, sets, the active run, stopping a run).
 Every state works cleanly: LLM Suite not running, a run with no export or no scores yet, a file still being written, a
 run that failed or was stopped, two runs that are not comparable.
 """
@@ -14,13 +16,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nicegui import run, ui
+from nicegui import background_tasks, run, ui
 
-from rulzllm.taskscores import MAX_ATTEMPTS, MAX_MINUTES, MAX_PER_FAMILY, clear_stop, stop_marker
+from rulzllm import taskstats
+from rulzllm.suite import MAX_SCALE
+from rulzllm.taskscores import MAX_ATTEMPTS, MAX_MINUTES, MAX_PER_FAMILY, MAX_VARIANTS, clear_stop, stop_marker
 from .export_page import gguf_options
 from .frame import notify_error, notify_ok
 from .jobs import JobError, read_json, tail_lines
 from .theme import button
+from .train_queue import waiting_count
 from .widgets import card
 
 NEW_SET = "__new__"
@@ -157,8 +162,17 @@ def list_taskscores(job_dir: str | Path) -> list[dict[str, Any]]:
     prefix = str(folder)
     for name in [n for n in _parsed if n.startswith(prefix) and n not in seen]:
         del _parsed[name]
-    out.sort(key=lambda d: float(d.get("updated") or d.get("created") or d.get("_mtime") or 0.0), reverse=True)
+    out.sort(key=_when, reverse=True)
     return out
+
+
+def _when(d: dict) -> float:
+    """When a comparison was last written; a value of another kind (a file edited by hand) is passed over."""
+    for key in ("updated", "created", "_mtime"):
+        v = d.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1e300:
+            return float(v)
+    return 0.0
 
 
 def _parse_per_family(raw: Any) -> dict[str, dict[str, Any]]:
@@ -242,6 +256,29 @@ NO_VERDICT_NOTE = ("This file does not say whether the two runs are comparable, 
                    "nothing is concluded from them.")
 
 
+def _summarize_variant(data: dict, finished: bool) -> dict[str, Any]:
+    """One entry of a file's `variants`. `judged`: it has a verdict, which is only so once the file is final (the bar
+    depends on how many variants can be compared, and that is not known before)."""
+    comparable = data.get("comparable") if isinstance(data.get("comparable"), bool) else None
+    scale = data.get("scale") if isinstance(data.get("scale"), (int, float)) else None
+    name = str(data.get("adapter_name") or "")
+    pairs = data.get("pairs") if comparable and isinstance(data.get("pairs"), dict) else {}
+    return {
+        "adapter_name": name,
+        "scale": scale,
+        "label": str(data.get("label") or name),
+        "status": str(data.get("status") or ""),
+        "error": str(data.get("error") or "") or None,
+        "arm": extract_arm(data.get("adapter"), "Base + adapter"),
+        "comparable": comparable,
+        "refusal_reason": str(data.get("refusal_reason") or "The two runs are not comparable.")
+        if comparable is False else None,
+        "judged": bool(finished and comparable),
+        "pairs_line": _pairs_line(pairs) if pairs else None,
+        "pairs_tasks": pairs.get("tasks"),
+    }
+
+
 def summarize_comparison(data: dict[str, Any]) -> dict[str, Any]:
     """Summarize one `<job>/taskscores/<id>.json` file for rendering. Comparability is never inferred: only a file whose
     `status` is done and whose `comparable` is true or false has a verdict (the CLI writes `comparable` null until the
@@ -261,7 +298,15 @@ def summarize_comparison(data: dict[str, Any]) -> dict[str, Any]:
         refusal = str(data.get("reason") or "The two runs are not comparable.")
     note = NO_VERDICT_NOTE if ("comparable" not in data or (status == "done" and verdict is None)) else None
     set_info = data.get("set") if isinstance(data.get("set"), dict) else {}
+    pairs = data.get("pairs") if final and verdict and isinstance(data.get("pairs"), dict) else {}
+    # A file with several variants is final once it is no longer being written, also after a stop: the finished
+    # variants are whole
+    finished = status not in ("", "starting", "running")
+    raw_variants = data.get("variants") if isinstance(data.get("variants"), list) else []
+    variants = [_summarize_variant(v, finished) for v in raw_variants if isinstance(v, dict)]
     return {
+        "variants": variants,
+        "compared": taskstats.compared(raw_variants),
         "id": str(data.get("id") or Path(str(data.get("_file") or "comparison")).stem),
         "status": status,
         "phase": str(data.get("phase") or ""),
@@ -276,6 +321,7 @@ def summarize_comparison(data: dict[str, Any]) -> dict[str, Any]:
         "adapter_name": str(data.get("adapter_name") or ""),
         "active_batch_id": str(data.get("active_batch_id") or "") or None,
         "pairs_line": _pairs_line(data.get("pairs")) if final and verdict else None,
+        "pairs_tasks": pairs.get("tasks"),
         "base": base,
         "adapter": adapter,
     }
@@ -355,11 +401,160 @@ def _render_arm_card(title: str, arm: dict[str, Any], *, marker: str = "") -> No
                     ui.label(f"{row['rate']:.1f}%" if row["rate"] is not None else "-").classes("text-sm rz-num")
 
 
-def render_comparison(box: ui.element, comp: dict[str, Any]) -> None:
-    """Render one summarized comparison: side by side when comparable, apart with the reason when not, as progress while
-    the work goes on, and as far as it got when it failed or was stopped."""
+def _render_assessment(pairs: Any, training: taskstats.TrainingTasks | None, m: int = 1) -> None:
+    """Trained tasks and the verdict, for a comparable comparison. `training` None: still being read. `m`: how many
+    variants are judged together."""
+    if training is None:
+        with ui.row().classes("items-center gap-2 no-wrap").mark("ts-checking"):
+            ui.spinner(size="1.2em")
+            ui.label("Checking which tasks this run was trained on. Reading the data files again can take a few "
+                     "minutes.").classes("rz-hint")
+        return
+    result = taskstats.assess(pairs, training, m)
+    if result is None:
+        return
+    warning = taskstats.warning_line(result)
+    if warning:
+        with ui.row().classes("rz-banner info items-start gap-2 no-wrap w-full").mark("ts-trained"):
+            ui.icon("warning").classes("rz-warn")
+            ui.label(warning).classes("text-sm rz-warn")
+    groups = [g for g in result["groups"] or [] if g["tasks"]]
+    if groups:
+        with ui.element("div").style(
+            "display: grid; grid-template-columns: minmax(100px, 1fr) auto auto auto; gap: 4px 16px;"
+        ).mark("ts-groups"):
+            for hdr in ("Tasks", "Count", "Base solved", "Adapter solved"):
+                ui.label(hdr).classes("rz-hint")
+            for g in groups:
+                ui.label(g["label"]).classes("text-sm")
+                ui.label(str(g["tasks"])).classes("text-sm rz-num")
+                for arm in ("base", "adapter"):
+                    ui.label(f"{g[arm][0]} / {g[arm][1]}").classes("text-sm rz-num")
+    ui.label(taskstats.verdict_line(result)).classes("text-sm font-bold rz-num").mark("ts-verdict")
+    for line in taskstats.note_lines(result):
+        ui.label(line).classes("rz-hint")
+
+
+def _solved_text(arm: dict[str, Any]) -> str:
+    return f"{arm['solved']} / {arm['scored']}" if arm["present"] else "-"
+
+
+def _rate_text(row: dict[str, Any] | None) -> str:
+    return f"{row['rate']:.1f}%" if row and row.get("rate") is not None else "-"
+
+
+def _variant_verdict(v: dict[str, Any], result: dict | None, checking: bool) -> tuple[str, str, str]:
+    """`(verdict in words, its CSS class, p)` for a variant's row in the table."""
+    if v["status"] == "failed":
+        return "failed", "rz-err", "-"
+    if v["status"] == "stopped":
+        return "not finished", "rz-warn", "-"
+    if v["status"] != "done":
+        return v["status"] or "-", "rulz-muted", "-"
+    if v["comparable"] is False:
+        return "not comparable", "rz-warn", "-"
+    if not v["judged"]:
+        return "finished", "rulz-muted", "-"
+    if result is None:
+        return ("checking" if checking else "-"), "rulz-muted", "-"
+    verdict = result["verdict"]
+    p = "-" if not verdict["tasks"] else "< 0.001" if verdict["p"] < 0.001 else f"{verdict['p']:.3f}"
+    css = {taskstats.BETTER: "rz-ok font-bold", taskstats.WORSE: "rz-err font-bold"}.get(verdict["word"], "")
+    return verdict["word"], css, p
+
+
+def _render_table(comp: dict[str, Any], results: list[dict | None], checking: bool) -> None:
+    """One row for the base run and one per variant; a variant that failed or cannot be compared says why below it."""
+    with ui.element("div").style(
+        "display: grid; grid-template-columns: minmax(140px, 1fr) auto auto auto auto auto; gap: 6px 20px; "
+        "align-items: baseline"
+    ).classes("w-full").mark("ts-table"):
+        for hdr in ("Run", "Strength", "Solved / scored", "Rate", "Verdict", "p"):
+            ui.label(hdr).classes("rz-hint")
+        base = comp["base"]
+        ui.label("Base").classes("text-sm font-bold")
+        ui.label("-").classes("text-sm rulz-muted")
+        ui.label(_solved_text(base)).classes("text-sm rz-num")
+        ui.label(_rate_text(base)).classes("text-sm rz-num")
+        ui.label("")
+        ui.label("")
+        for v, result in zip(comp["variants"], results):
+            ui.label(v["adapter_name"]).classes("text-sm break-all")
+            ui.label(f"{v['scale']:g}" if v["scale"] is not None else "-").classes("text-sm rz-num")
+            ui.label(_solved_text(v["arm"])).classes("text-sm rz-num")
+            ui.label(_rate_text(v["arm"])).classes("text-sm rz-num")
+            word, css, p = _variant_verdict(v, result, checking)
+            ui.label(word).classes(f"text-sm {css}").mark("ts-row-verdict")
+            ui.label(p).classes("text-sm rz-num")
+            reason = v["error"] if v["status"] in ("failed", "stopped") else v["refusal_reason"]
+            if reason:
+                ui.label(reason).classes("rz-hint").style("grid-column: 1 / -1; margin-top: -4px").mark("ts-reason")
+
+
+def _render_variant_details(comp: dict[str, Any], v: dict[str, Any], training: taskstats.TrainingTasks | None) -> None:
+    """What the table leaves out of one variant: its run, the family rates, the pairs, the groups and the notes."""
+    arm, base = v["arm"], comp["base"]
+    if arm["run_id"]:
+        ui.label(f"LLM Suite run: {arm['run_id']}" + (f" (base: {base['run_id']})" if base["run_id"] else "")) \
+            .classes("rz-hint rulz-mono")
+    if v["pairs_line"] and v["judged"]:
+        ui.label(v["pairs_line"]).classes("text-sm rz-num")
+    if v["judged"]:
+        _render_assessment(v["pairs_tasks"], training, comp["compared"])
+    families = sorted(set(base["per_family"]) | set(arm["per_family"]))
+    if not families:
+        return
+    ui.label("Per family").classes("rz-hint")
+    with ui.element("div").style(
+        "display: grid; grid-template-columns: minmax(100px, 1fr) auto auto auto auto; gap: 4px 16px"
+    ).classes("w-full"):
+        for hdr in ("Family", "Base solved", "Base rate", "Adapter solved", "Adapter rate"):
+            ui.label(hdr).classes("rz-hint")
+        for family in families:
+            ui.label(family).classes("text-sm rulz-mono")
+            for row in (base["per_family"].get(family), arm["per_family"].get(family)):
+                ui.label(f"{row['solved']} / {row['scored']}" if row else "-").classes("text-sm rz-num")
+                ui.label(_rate_text(row)).classes("text-sm rz-num")
+
+
+def _render_variants(comp: dict[str, Any], training: taskstats.TrainingTasks | None, opened: set[tuple]) -> None:
+    """A comparison of several variants with one base run. `opened`: the detail sections the user has open, kept over
+    the redraws while a run writes its file."""
+    checking = training is None
+    results = [taskstats.assess(v["pairs_tasks"], training, comp["compared"])
+               if v["judged"] and training is not None else None for v in comp["variants"]]
+    _render_table(comp, results, checking)
+    judged = any(v["judged"] for v in comp["variants"])
+    if judged and checking:
+        _render_assessment(None, None)  # the spinner
+    # Every variant ran on the same tasks, so one warning, one note on what was judged and one sentence about the bar
+    # stand for all of them: a verdict in the table must not look firmer than it is
+    for result in [r for r in results if r][:1]:
+        ui.label(taskstats.note_lines(result)[0]).classes("rz-hint").mark("ts-basis")
+    warnings = [w for r in results if r and (w := taskstats.warning_line(r))]
+    if warnings:
+        with ui.row().classes("rz-banner info items-start gap-2 no-wrap w-full").mark("ts-trained"):
+            ui.icon("warning").classes("rz-warn")
+            ui.label(warnings[0]).classes("text-sm rz-warn")
+    if judged and (stricter := taskstats.stricter_line(comp["compared"])):
+        ui.label(stricter).classes("rz-hint").mark("ts-stricter")
+    for index, v in enumerate(comp["variants"]):
+        if not v["arm"]["present"]:
+            continue
+        key = (comp["id"], index)
+        with ui.expansion(v["label"], value=key in opened).classes("w-full rz-song").mark("ts-details") as section:
+            _render_variant_details(comp, v, training)
+        section.on_value_change(lambda e, key=key: opened.add(key) if e.value else opened.discard(key))
+
+
+def render_comparison(box: ui.element, comp: dict[str, Any], training: taskstats.TrainingTasks | None = None,
+                      opened: set[tuple] | None = None) -> None:
+    """Render one summarized comparison: side by side when comparable (with the trained tasks and the verdict), apart
+    with the reason when not, as progress while the work goes on, and as far as it got when it failed or was stopped."""
     with box:
+        many = len(comp["variants"])
         sub = " · ".join(p for p in (f"Task set: {comp['set_label'] or comp['set_id']}" if comp["set_id"] else "",
+                                     f"{many} variants" if many else
                                      f"Adapter: {comp['adapter_name']}" if comp["adapter_name"] else "") if p)
         with card(f"Comparison: {comp['id']}", "leaderboard", sub):
             if comp["error"]:
@@ -369,15 +564,21 @@ def render_comparison(box: ui.element, comp: dict[str, Any]) -> None:
                     ui.icon("error").classes("rz-err")
                     ui.label(comp["error"]).classes("text-sm rz-err")
             if comp["in_progress"]:
-                ui.label(f"In progress: {PHASE_TEXT.get(comp['phase'], comp['phase'] or comp['status'])}."
+                doing = PHASE_TEXT.get(comp['phase'], comp['phase'] or comp['status'])
+                for index, v in enumerate(comp["variants"]):
+                    if v["status"] == "running":
+                        doing = f"Running variant {index + 1} of {many} ({v['label']})"
+                ui.label(f"In progress: {doing}."
                          + (f" LLM Suite run {comp['active_batch_id']}." if comp["active_batch_id"] else "")
                          ).classes("text-sm rz-num").mark("ts-progress")
-            elif not comp["final"] and comp["status"] != "done":
+            elif not many and not comp["final"] and comp["status"] != "done":
                 ui.label("It stopped before both runs finished, so nothing is compared. Here is what each run got to."
                          ).classes("rz-hint")
-            if comp["note"]:
+            if comp["note"] and not many:
                 ui.label(comp["note"]).classes("rz-hint").mark("ts-no-verdict")
-            if not comp["final"]:
+            if many:
+                _render_variants(comp, training, set() if opened is None else opened)
+            elif not comp["final"]:
                 with ui.row().classes("w-full gap-4 items-stretch"):
                     _render_arm_card("Base", comp["base"], marker="arm-base")
                     _render_arm_card("Base + adapter", comp["adapter"], marker="arm-adapter")
@@ -398,6 +599,7 @@ def render_comparison(box: ui.element, comp: dict[str, Any]) -> None:
                     _render_arm_card("Base + adapter", comp["adapter"], marker="arm-adapter")
                 if comp["pairs_line"]:
                     ui.label(comp["pairs_line"]).classes("text-sm rz-num").mark("ts-pairs")
+                _render_assessment(comp["pairs_tasks"], training)
 
 
 def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[], None]:
@@ -405,8 +607,13 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
     run changes."""
     ts_state: dict[str, Any] = {"suite_ok": False, "suite_error": "", "models": [], "sets": [], "sig": None,
                                 "busy": None}
+    trained: dict[str, taskstats.TrainingTasks] = {}  # run folder -> what it was trained on
+    loading: set[str] = set()
+    variants: list[dict[str, Any]] = []  # the rows of the start card: {row, adapter, scale, remove}
+    adapters: dict[str, str] = {}  # the selected run's GGUF files, {path: label}
+    opened: set[tuple] = set()  # (comparison id, variant index) of the open detail sections
 
-    with card("LLM Suite", "hub", "Runs base and base + adapter sequentially on LLM Suite (one batch at a time)."):
+    with card("LLM Suite", "hub", "Runs the base model, then base + each adapter, on LLM Suite (one batch at a time)."):
         with ui.row().classes("w-full items-center gap-3"):
             suite_status_row = ui.row().classes("rz-status items-center gap-1 no-wrap info")
             with suite_status_row:
@@ -417,9 +624,11 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
 
     with card("Start task scores", "play_circle",
               "Pick an exported GGUF adapter, the base model in LLM Suite, and a practice task set."):
-        adapter_sel = ui.select({}, label="Exported GGUF adapter").props("outlined dense").classes("w-full") \
-            .mark("ts-adapter")
+        variant_box = ui.column().classes("w-full gap-2")
         adapter_hint = ui.label("").classes("rz-hint")
+        with ui.row().classes("w-full items-center gap-3"):
+            add_btn = button("Add another", icon="add", kind="ghost").mark("ts-add")
+            ui.label(f"Up to {MAX_VARIANTS} adapters or strengths, all compared with one base run.").classes("rz-hint")
         model_sel = ui.select({}, label="LLM Suite base model").props("outlined dense").classes("w-full") \
             .mark("ts-model")
         set_sel = ui.select({NEW_SET: "Create a new task set"}, value=NEW_SET, label="Task set") \
@@ -444,12 +653,53 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
             stop_btn = button("Stop", icon="stop").mark("ts-stop")
             stop_btn.set_visibility(False)
         job_status = ui.label("").classes("text-sm")
+        queue_hint = ui.label("The run queue waits until Task scores ends.").classes("rz-hint").mark("ts-queue-hint")
+        queue_hint.set_visibility(False)
         log_box = ui.element("div").classes("rz-well w-full").style("max-height: 200px; overflow: auto")
         with log_box:
             log_label = ui.label("").style("white-space: pre-wrap; font-family: monospace; font-size: 12px")
         log_box.set_visibility(False)
 
     results_box = ui.column().classes("w-full gap-3")
+
+    def next_adapter() -> str | None:
+        """The first exported file that no row has yet, else the first one (for another strength of it)."""
+        used = {r["adapter"].value for r in variants}
+        return next((g for g in adapters if g not in used), next(iter(adapters), None))
+
+    def show_variants() -> None:
+        for r in variants:
+            r["remove"].set_visibility(len(variants) > 1)
+        add_btn.set_enabled(len(variants) < MAX_VARIANTS)
+
+    def add_variant() -> None:
+        if len(variants) >= MAX_VARIANTS:
+            return
+        value = next_adapter()
+        with variant_box:
+            with ui.row().classes("w-full items-center gap-2 no-wrap") as row:
+                adapter_sel = ui.select(dict(adapters), value=value, label="Exported GGUF adapter") \
+                    .props("outlined dense").classes("flex-1 min-w-0").mark("ts-adapter")
+                scale_in = ui.number("Strength", value=1.0, min=-MAX_SCALE, max=MAX_SCALE) \
+                    .props("outlined dense step=any").classes("w-28 rz-num").mark("ts-scale")
+                remove_btn = button(icon="close", kind="ghost").props("round dense").mark("ts-remove")
+                with remove_btn:
+                    ui.tooltip("Remove this adapter")
+        entry = {"row": row, "adapter": adapter_sel, "scale": scale_in, "remove": remove_btn}
+        variants.append(entry)
+
+        def remove() -> None:
+            variants.remove(entry)
+            row.delete()
+            show_variants()
+            tick()
+
+        remove_btn.on_click(remove)
+        adapter_sel.on_value_change(lambda _: tick())
+        show_variants()
+
+    def all_chosen() -> bool:
+        return all(r["adapter"].value for r in variants)
 
     def _set_suite_status(ok: bool, text: str) -> None:
         suite_icon.props(f'name="{"check_circle" if ok else "error"}"')
@@ -511,7 +761,11 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
     def refresh_run() -> None:
         job_dir = get_run_dir()
         gg = gguf_options(job_dir) if job_dir else {}
-        adapter_sel.set_options(gg, value=adapter_sel.value if adapter_sel.value in gg else next(iter(gg), None))
+        adapters.clear()
+        adapters.update(gg)
+        for r in variants:
+            sel = r["adapter"]
+            sel.set_options(dict(gg), value=sel.value if sel.value in gg else next_adapter())
         if not job_dir:
             adapter_hint.set_text("Pick a run first.")
         elif not gg:
@@ -526,7 +780,8 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         job_dir = get_run_dir()
         if items is None:
             items = list_taskscores(job_dir) if job_dir else []
-        sig = (str(job_dir), [(i.get("_file"), i.get("_mtime")) for i in items])
+        key = str(job_dir)
+        sig = (key, [(i.get("_file"), i.get("_mtime")) for i in items], trained.get(key))
         if ts_state["sig"] == sig:
             return
         ts_state["sig"] = sig
@@ -536,8 +791,25 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
                 with card("Scoreboards", "leaderboard"):
                     ui.label("No task score comparisons for this run yet.").classes("rz-hint")
             return
-        for raw in items:
-            render_comparison(results_box, summarize_comparison(raw))
+        summaries = [summarize_comparison(raw) for raw in items]
+        for comp in summaries:
+            render_comparison(results_box, comp, trained.get(key), opened)
+        if job_dir and key not in loading and any(
+                c["comparable"] or any(v["judged"] for v in c["variants"]) for c in summaries):
+            loading.add(key)
+            background_tasks.create(load_training(job_dir))
+
+    async def load_training(job_dir: Path) -> None:
+        """Reads the run's training task ids off the event loop and shows the results again when they changed."""
+        key = str(job_dir)
+        try:
+            found = await run.io_bound(taskstats.training_tasks, job_dir)
+        finally:
+            loading.discard(key)
+        if found is None or trained.get(key) == found or results_box.is_deleted:
+            return
+        trained[key] = found
+        fill_results()
 
     def do_start() -> None:
         job_dir = get_run_dir()
@@ -550,10 +822,20 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         if ts_state["busy"]:
             notify_error(f"Another run ({ts_state['busy']}) is going on in LLM Suite. Wait for it or stop it there first.")
             return
-        adapter = adapter_sel.value
         model = model_sel.value
-        if not adapter:
+        if not all_chosen():
             notify_error("Choose an exported GGUF adapter first.")
+            return
+        chosen = [str(r["adapter"].value) for r in variants]
+        try:
+            scales = [float(r["scale"].value) for r in variants]
+        except (TypeError, ValueError):
+            scales = [0.0]
+        if not all(x != 0 and abs(x) <= MAX_SCALE for x in scales):
+            notify_error(f"Every strength must be a number other than 0, within +-{MAX_SCALE:g}.")
+            return
+        if len(set(zip(chosen, scales))) < len(chosen):
+            notify_error("The same adapter with the same strength is listed twice. Change a strength or remove one.")
             return
         if not model:
             notify_error("Choose an LLM Suite base model first.")
@@ -569,7 +851,8 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         set_id = None if set_sel.value == NEW_SET else str(set_sel.value)
         work = job_dir / "taskscores" / f"run-{time.strftime('%Y%m%d-%H%M%S')}"
         try:
-            st.taskscores.start(work, None, run_dir=str(job_dir), adapter=str(adapter), model=str(model),
+            st.taskscores.start(work, None, run_dir=str(job_dir),
+                                adapter=chosen if len(chosen) > 1 else chosen[0], scale=scales, model=str(model),
                                 set_id=set_id, per_family=per_fam, seed=seed, attempts=tries,
                                 minutes_per_task=minutes, out=score_file_of_job(work))
         except (JobError, OSError) as e:
@@ -578,19 +861,33 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         notify_ok("Task scores started.")
         tick()
 
+    def note_stop(file: str | Path) -> None:
+        """No run is under way to ask LLM Suite about: the marker alone keeps the next one from starting."""
+        try:
+            stop_marker(file).touch()
+        except OSError as e:
+            notify_error(f"Stop could not be noted: {e}")
+            return
+        notify_ok("Stop noted: no further run will be started.")
+
     async def do_stop() -> None:
         """Stop the LLM Suite run a comparison is waiting on (the CLI does not watch a STOP file): through the client, the
         tries under way finish first, which ends the CLI with `stopped`. Which run: the one this WebUI's own job writes
         into its own file (whatever run is selected); only when no job of this WebUI is live (the CLI outlived a
         restart) the newest starting or running file of the selected run. LLM Suite is asked what it is running first,
         and nothing is stopped unless that is the file's run: a stale file never stops someone else's batch. The marker
-        beside the file tells the CLI too: a run stopped in its last try ends as `done`."""
-        if st.taskscores.is_running():
+        beside the file tells the CLI too: a run stopped in its last try ends as `done`, and between two runs (or while
+        LLM Suite loads the model) it is all there is."""
+        own = st.taskscores.is_running()
+        if own:
             work = st.taskscores.current_job_dir()
             file = score_file_of_job(work) if work is not None else None
             batch_id = batch_in_file(file) if file is not None else None
             if not batch_id:
-                notify_error("No LLM Suite run is under way yet (the task set may still be generated). Try again in a moment.")
+                if file is not None and str((read_json(file) or {}).get("status") or "") in ("starting", "running"):
+                    note_stop(file)
+                else:
+                    notify_error("No LLM Suite run is under way. Try again in a moment.")
                 return
         else:
             run_dir = get_run_dir()
@@ -603,6 +900,9 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         try:
             cli = get_suite_client()
             current = await run.io_bound(cli.active_batch)
+            if own and not current:  # this WebUI's job: its run has just ended, and the next must not start
+                note_stop(file)
+                return
             if current != batch_id:
                 what = f"it is running {current}" if current else "it is not running any batch"
                 notify_error(f"LLM Suite is not running the comparison's batch {batch_id} ({what}); the file is out of "
@@ -628,12 +928,14 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         items = list_taskscores(job_dir) if job_dir else []  # read once for the whole tick
         running = st.taskscores.is_running()
         start_btn.set_enabled(not running and ts_state["suite_ok"] and not ts_state["busy"]
-                              and bool(adapter_sel.value) and bool(model_sel.value))
+                              and all_chosen() and bool(model_sel.value))
         # Stop shows for this WebUI's own job, and for a run the selected folder's file says is still going (a CLI that
         # outlived a restart)
         stop_btn.set_visibility(running or active_batch_id(job_dir, items) is not None)
+        queue = st.queue.peek() if running and st.runner is not None else None
+        queue_hint.set_visibility(bool(queue) and queue["paused"] is None and waiting_count(queue) > 0)
         if running:
-            job_status.set_text("Running task scores on LLM Suite (base, then base + adapter)...")
+            job_status.set_text("Running task scores on LLM Suite (the base model first, then with each adapter)...")
             log_box.set_visibility(True)
             log_label.set_text(st.taskscores.tail(LOG_LINES))
         else:
@@ -656,9 +958,10 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
     refresh_suite_btn.on_click(refresh_suite)
     start_btn.on_click(do_start)
     stop_btn.on_click(do_stop)
-    adapter_sel.on_value_change(lambda _: tick())
+    add_btn.on_click(lambda: (add_variant(), tick()))
     model_sel.on_value_change(lambda _: tick())
 
+    add_variant()
     refresh_run()
     ui.timer(0.1, refresh_suite, once=True)
     ui.timer(2.0, tick)

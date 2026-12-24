@@ -34,6 +34,7 @@ import {
   type ServerHandle,
   type SystemStats
 } from '../contracts'
+import type { RetryRequest } from '@shared/ipc'
 import { uploadExtraMs, type StudioComfyClient } from '../comfy/client'
 import { jobInputRefs } from '../recipes/build'
 import { isRentalServerId, type RentalJobs, type RentalService } from '../rental/contract'
@@ -75,6 +76,9 @@ export interface SchedulerExtras {
   /** Reads the LoRAs of this PC, so that loraInfo knows them. Asked before a rental's job with a LoRA nobody has listed
    *  in this run is built: the kind of LoRA decides which node loads it. */
   readLoras?: (serverId: string) => Promise<unknown>
+  /** Whether a LoRA test is still in the test list. Its pictures are then not queued again one by one: the test names
+   *  each by its job's id. Without it every test counts as listed. */
+  hasTest?: (testId: string) => boolean
   /** Tries to read a finished job's history before falling back to the file name (default 6). */
   collectAttempts?: number
   /** Wait between those tries, ms (default 2000, so about 10 s in all). */
@@ -165,6 +169,10 @@ interface Built {
   inputs?: (InputRef | ClipRef)[]
 }
 
+/** A retried workflow run keeps the choices its first job made in `{a|b}` texts, which come from that job's id. It is kept
+ *  in jobs.json; types.ts has no place for it. */
+type RetriedJob = Job & { pickId?: string }
+
 /** Everything the queue takes from the recipe of a job. planOf() is the only place that looks a recipe up. */
 interface Plan {
   label: string
@@ -186,7 +194,7 @@ interface Plan {
   /** An extension only: the clip it goes on from and the sizes it was asked for (what the settings and the recipe's
    *  defaults say). Throws like refs() when there is no clip. */
   extend?(): { clip: ClipRef; width: number; height: number; length: number }
-  build(jobId: string): Built & { inputs: (InputRef | ClipRef)[]; sentPrompt: string }
+  build(jobId: string, pickId?: string): Built & { inputs: (InputRef | ClipRef)[]; sentPrompt: string }
 }
 
 type EventWithPrompt = Extract<ComfyEvent, { promptId: string }>
@@ -220,6 +228,7 @@ const uploadedAs = (r: { name: string; subfolder: string }): string => [r.subfol
 const WORKFLOW_LOST = 'This job has lost its workflow. Run it again from the Workflows page.'
 const WORKFLOW_ONLY_FORM = 'A workflow can only be run from its own form on the Workflows page.'
 const ON_OWN_CARD = 'You can run it again on your own card.'
+const RETRY_OF_TEST = 'This picture belongs to a LoRA test. Go on with it on the Test page.'
 const RENTAL_AWAY = 'Waiting for the rental to be connected'
 /** How long an emptied rental gets until its numbers are believed, until it is asked again, and how often. */
 const ROOM_SETTLES_MS = 15_000
@@ -329,6 +338,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const running = new Set<Promise<void>>()
 
   /** What the queue needs to know about a job of this kind; undefined when its recipe is not there. */
+  const pickIdOf = (job: Job): string | undefined => (job as RetriedJob).pickId
+
   function planOf(settings: JobSettings): Plan | undefined {
     if (isWorkflowJob(settings)) {
       const runner = deps.workflows
@@ -344,8 +355,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         output: { node: '', kind: 'image' },
         workflow: true,
         refs: () => runner.build(settings, 'check').inputs,
-        build: (jobId) => {
-          const b = runner.build(settings, jobId)
+        build: (jobId, pickId) => {
+          const b = runner.build(settings, jobId, pickId)
           // a key of its own per job: what a workflow leaves on a server is never taken as held
           return { graph: b.graph, modelKey: `workflow:${jobId}`, inputs: b.inputs, sentPrompt: b.sentPrompt }
         }
@@ -557,9 +568,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   const tracked = (rt: ServerRt): Job[] => jobs.filter((j) => j.serverId === rt.handle.config.id && isTracked(j))
 
+  /** A prompt of a cancelled job that may still be there. The job itself can be gone from the list (cleared, or retried). */
+  const isStopped = (rt: ServerRt, promptId: string): boolean => stops.some((st) => st.serverId === rt.handle.config.id && st.promptId === promptId)
+
   function isStudio(rt: ServerRt, item: { promptId: string; clientId?: string }): boolean {
     if (item.clientId !== undefined && item.clientId === rt.handle.client.clientId) return true
-    return jobs.some((j) => j.serverId === rt.handle.config.id && j.promptId === item.promptId)
+    return jobs.some((j) => j.serverId === rt.handle.config.id && j.promptId === item.promptId) || isStopped(rt, item.promptId)
   }
 
   /** RAM a queued job's models take, from sizes already read (no new reads); the variant's figure otherwise. */
@@ -761,6 +775,11 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (!('promptId' in e)) return
     const job = jobs.find((j) => j.serverId === rt.handle.config.id && j.promptId === e.promptId)
     if (!job) {
+      if (isStopped(rt, e.promptId)) {
+        // its job is not in the list any more, but what it did to the server's models counts as before
+        if (e.type === 'execution_success' || e.type === 'execution_error' || e.type === 'execution_interrupted') clearHeld(rt)
+        return
+      }
       rt.orphans.push(e)
       if (rt.orphans.length > MAX_ORPHANS) rt.orphans.shift()
       return
@@ -987,7 +1006,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const have = builts.get(job.id)
     if (have) return have
     try {
-      const b = planOf(job.settings)?.build(job.id)
+      const b = planOf(job.settings)?.build(job.id, pickIdOf(job))
       if (!b) return undefined
       const made = { graph: b.graph, modelKey: b.modelKey, models: b.models }
       builts.set(job.id, made)
@@ -1911,7 +1930,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     let built = builts.get(job.id)
     if (!built || built.inputs === undefined) {
       try {
-        const b = plan.build(job.id)
+        const b = plan.build(job.id, pickIdOf(job))
         built = { graph: b.graph, modelKey: b.modelKey, models: b.models, inputs: b.inputs }
         builts.set(job.id, built)
         job.sentPrompt = b.sentPrompt
@@ -2154,7 +2173,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
       // no answer: the server may have queued it; the polls look for it by its id
       rt.error = errMsg(e)
-      resends.set(job.id, { n: resends.get(job.id)?.n ?? 0, error: errMsg(e) })
+      if (!TERMINAL.has(job.state)) resends.set(job.id, { n: resends.get(job.id)?.n ?? 0, error: errMsg(e) })
       for (const st of stops) if (st.jobId === job.id) st.since = pollsStarted
       if (!TERMINAL.has(job.state)) setWait(job, `${rt.handle.config.name} did not answer; looking for the job there`)
       requestPoll()
@@ -2566,6 +2585,104 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return { batchId, jobIds }
   }
 
+  /** Why an ended job cannot be queued again, in plain words; undefined when it can. */
+  function retryProblem(job: Job | undefined, gpu: string, listed: (testId: string) => boolean): string | undefined {
+    if (!job) return 'This job is not in the queue any more. It was retried already, or cleared.'
+    if (job.state === 'done') return 'This job is done, so there is nothing to retry.'
+    if (!TERMINAL.has(job.state)) return 'This job has not ended yet.'
+    if (job.testId && listed(job.testId)) return RETRY_OF_TEST
+    const { settings } = job
+    if (isWorkflowJob(settings)) {
+      if (settings.recipeId !== WORKFLOW_RECIPE_ID || !settings.workflow || !deps.workflows) return WORKFLOW_LOST
+      if (isRentalServerId(gpu)) return WORKFLOW_NOT_RENTED
+    } else if (!planOf(settings)?.variant) return `Unknown recipe or variant: ${settings.recipeId} / ${settings.variantId}`
+    try {
+      checkInputs(settings) // for a workflow this also reads its snapshot
+      return undefined
+    } catch (e) {
+      return errMsg(e)
+    }
+  }
+
+  /** Why nothing can be queued for this card, or undefined. One that is only offline is waited for. */
+  function cardProblem(gpu: string): string | undefined {
+    if (gpu === 'both') return undefined
+    if (isRentalServerId(gpu)) {
+      const off = deps.rental ? deps.rental.unavailable(gpu) : { state: 'gone', reason: 'This rental is gone.' }
+      return off?.state === 'gone' ? goneText(off.reason) : undefined
+    }
+    return deps.servers().some((h) => h.config.id === gpu) ? undefined : 'That card is switched off or not in the server list any more. Choose another one.'
+  }
+
+  /** An ended job leaves the list for its retry. A result of it that is still on a rental stays counted there, as in
+   *  clearFinished: with nothing missing the rental may be destroyed, and the result with it. */
+  function keepCounted(job: Job): void {
+    const id = rentalIdOf(job)
+    if (!missing.delete(job.id) || id === undefined) return
+    const before = cleared.get(id) ?? { done: 0, missing: 0 }
+    cleared.set(id, { done: before.done + 1, missing: before.missing + 1 })
+  }
+
+  /**
+   * Failed and cancelled jobs are queued again: each new job takes the place of the old one in the list and in its batch,
+   * with the same settings and seed. All are checked first, so one problem leaves everything as it was. The id is a new
+   * one, because it names the files on the server. The stop of a cancelled prompt is kept apart from its job, and holds.
+   */
+  function retry(req: RetryRequest): { jobIds: string[] } {
+    if (stopped) throw new Error('RulZ Render is closing.')
+    const ids = [...new Set(req.jobIds)]
+    if (ids.length === 0) throw new Error('No job to retry was given.')
+    const card = cardProblem(req.gpu)
+    if (card) throw new Error(card)
+    const tests = new Map<string, boolean>()
+    const listed = (testId: string): boolean => {
+      if (!tests.has(testId)) tests.set(testId, deps.hasTest?.(testId) ?? true)
+      return tests.get(testId) === true
+    }
+    const olds: Job[] = []
+    for (const id of ids) {
+      const job = find(id)
+      const why = retryProblem(job, req.gpu, listed)
+      if (why || !job) throw new Error(ids.length > 1 && job ? `Nothing was retried, because of number ${job.index + 1}: ${why}` : why)
+      olds.push(job)
+    }
+    const t = now()
+    const fresh = new Map<string, RetriedJob>()
+    for (const old of olds) {
+      fresh.set(old.id, {
+        id: makeId(t, random, usedIds),
+        batchId: old.batchId,
+        index: old.index,
+        settings: structuredClone(old.settings),
+        sentPrompt: old.sentPrompt,
+        state: 'waiting',
+        pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+        createdAt: t,
+        resultIds: [],
+        ...(old.settings.workflow ? { pickId: pickIdOf(old) ?? old.id } : {}),
+        // no testId: a test that is still listed was refused above
+        ...(old.tags ? { tags: [...old.tags] } : {}),
+        ...(old.sourceItemId ? { sourceItemId: old.sourceItemId } : {}),
+        ...(old.promptPattern ? { promptPattern: structuredClone(old.promptPattern) } : {})
+      })
+    }
+    for (const old of olds) {
+      keepCounted(old)
+      freeOffers.delete(old.id)
+      for (const rt of rts.values()) rt.misses.delete(old.id)
+    }
+    jobs = jobs.map((j) => fresh.get(j.id) ?? j)
+    // They are queued from here on, so nothing below may make the call fail (as in submitJobs).
+    try {
+      saveNow()
+      syncServers()
+    } catch (e) {
+      console.warn(`RulZ Render: after a retry: ${errMsg(e)}`)
+    }
+    void dispatch().catch(() => undefined)
+    return { jobIds: [...fresh.values()].map((j) => j.id) }
+  }
+
   /** The variant's RAM figure (no file sizes are known yet at start). */
   function ramGiBOf(j: Job): number {
     return planOf(j.settings)?.variant?.ramGiB ?? 0
@@ -2658,6 +2775,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     submit,
     submitJobs,
     submitWorkflow,
+    retry,
     rentalJobs,
     list,
     others,

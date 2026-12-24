@@ -252,6 +252,20 @@ def _read(path: Path) -> dict:
         return {}
 
 
+def _for_write(path: Path, tries: int = 1) -> dict:
+    """_read for a change that is written back: ValueError when the file is there and cannot be read now (writing then
+    would lose every other entry). A damaged file is kept aside first (train_queue.read_for_write)."""
+    from .train_queue import read_for_write  # (standard library only, as this module)
+
+    for left in range(tries - 1, -1, -1):
+        try:
+            return read_for_write(path)[0]
+        except OSError as e:
+            if not left:
+                raise ValueError(f"{path.name} cannot be read now ({e.strerror or type(e).__name__}), so it was not "
+                                 "changed. Try again.") from None
+
+
 def _write(path: Path, data: dict, private: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if private and os.name != "nt":
@@ -287,6 +301,11 @@ def _sources(root: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _sources_for_write(root: Path, tries: int = 1) -> dict:
+    data = _for_write(root / SOURCES_FILE, tries).get("sources")
+    return data if isinstance(data, dict) else {}
+
+
 def _save_sources(root: Path, sources: dict) -> None:
     for entry in sources.values():  # a password can never get in here
         entry.pop("password", None)
@@ -295,6 +314,11 @@ def _save_sources(root: Path, sources: dict) -> None:
 
 def _passwords() -> dict:
     data = _read(PASSWORDS).get("passwords")
+    return data if isinstance(data, dict) else {}
+
+
+def _passwords_for_write() -> dict:
+    data = _for_write(PASSWORDS).get("passwords")
     return data if isinstance(data, dict) else {}
 
 
@@ -454,7 +478,7 @@ def add_source(link: str, name: str, password: str, root: Path | None = None, ch
     info = parse_link(link)
     remote = check_remote(info) if check else {}
     with _lock:
-        sources = _sources(root)
+        sources = _sources_for_write(root)
         old = sources.get(name)
         same = isinstance(old, dict) and (old.get("repo_type"), old.get("repo_id"), old.get("path")) == (
             info["repo_type"], info["repo_id"], info["path"])
@@ -475,9 +499,9 @@ def add_source(link: str, name: str, password: str, root: Path | None = None, ch
             entry.setdefault("sha256", "")
             entry.setdefault("commit", "")
         sources[name] = entry
+        passwords = _passwords_for_write() if password else {}  # (before the first write: a refusal leaves both files)
         _save_sources(root, sources)
         if password:
-            passwords = _passwords()
             passwords[password_key(info["repo_type"], info["repo_id"], info["path"])] = password
             _save_passwords(passwords)
     return _view(name, entry, root, _passwords())
@@ -488,7 +512,7 @@ def set_password(name: str, password: str, root: Path | None = None) -> None:
     root = _root(root)
     with _lock:
         entry = _get(name, root)
-        passwords = _passwords()
+        passwords = _passwords_for_write()
         key = password_key(entry["repo_type"], entry["repo_id"], entry["path"])
         if password:
             passwords[key] = password
@@ -503,15 +527,15 @@ def remove_source(name: str, root: Path | None = None, delete_folder: bool = Fal
     record). Returns whether a folder was deleted."""
     root = _root(root)
     with _lock:
-        sources = _sources(root)
+        sources = _sources_for_write(root)
         entry = sources.pop(name, None)
         if not isinstance(entry, dict):
             raise ValueError(f"There is no Hugging Face zip called {name}.")
+        passwords = _passwords_for_write()
         _save_sources(root, sources)
         key = password_key(entry["repo_type"], entry["repo_id"], entry["path"])
         if not any(password_key(e.get("repo_type"), e.get("repo_id"), e.get("path")) == key
                    for e in sources.values() if isinstance(e, dict)):
-            passwords = _passwords()
             if passwords.pop(key, None) is not None:
                 _save_passwords(passwords)
     folder = root / name
@@ -523,7 +547,7 @@ def remove_source(name: str, root: Path | None = None, delete_folder: bool = Fal
 
 def _update(root: Path, name: str, **fields) -> None:
     with _lock:
-        sources = _sources(root)
+        sources = _sources_for_write(root, tries=4)  # (longer: this also records an unpacking that is done)
         if isinstance(sources.get(name), dict):
             sources[name].update(fields)
             _save_sources(root, sources)
@@ -617,7 +641,7 @@ def set_cache(name: str, info: dict | None, root: Path | None = None) -> dict:
             raise ValueError("That is not a saved cache record.")
         rec.setdefault("saved", time.time())
     with _lock:
-        sources = _sources(root)
+        sources = _sources_for_write(root)
         entry = sources.get(name)
         if not isinstance(entry, dict):
             raise ValueError(f"There is no Hugging Face zip called {name}.")

@@ -78,6 +78,8 @@ export function startEvents(): () => void {
           void useVideo.getState().runCheck()
         })
     }),
+    // A Windows notification was clicked.
+    on.openPage((page) => useApp.getState().setPage(page)),
     on.likeness((records) => useLikeness.getState().setRecords(records)),
     on.tests((tests) => useTests.getState().setTests(tests)),
     // A LoRA another RulZ app handed over (Send to): taken only after the stores are loaded (see SendTo.start)

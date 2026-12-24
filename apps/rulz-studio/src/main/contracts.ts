@@ -14,7 +14,6 @@ import type {
   JobSettings,
   LibraryItem,
   LibraryPage,
-  LibraryQuery,
   LoraInfo,
   OtherJob,
   PreviewFrame,
@@ -28,6 +27,10 @@ import type {
   TestSpec,
   TestStatus
 } from '@shared/types'
+import type { RetryRequest } from '@shared/ipc'
+import type { LoraEntry } from '@shared/loraFiles'
+import type { ExtendPreview } from '@shared/testExtend'
+import type { GalleryQuery, TournamentFolder } from '@shared/gallery'
 
 // ---------------------------------------------------------------------------------------------
 // src/main/comfy/client.ts  -> export function createComfyClient(baseUrl: string, opts?: { fetch?: typeof fetch;
@@ -201,7 +204,8 @@ export interface Library {
   has(jobId: string, outputIndex?: number): boolean
   /** `hideWorkflowText`: a text search passes over pictures made with a workflow. Their prompts stay on this computer, so
    *  a search from the phone must not tell them by matching. Kept out of LibraryQuery, which comes from outside. */
-  query(q: LibraryQuery, opts?: { hideWorkflowText?: boolean }): LibraryPage
+  /** `jobIds`: with a testId, also the pictures of these jobs (those the test reuses carry another test's id). */
+  query(q: GalleryQuery, opts?: { hideWorkflowText?: boolean; jobIds?: string[] }): LibraryPage
   get(id: string): LibraryItem | null
   setRating(id: string, rating: number): Promise<LibraryItem>
   setTags(id: string, tags: string[]): Promise<LibraryItem>
@@ -299,6 +303,9 @@ export interface Scheduler {
   /** One batch of jobs with their own settings (test cells), in the given order; seeds exactly as given; each job
    *  carries req.testId and req.tags. Throws on 0 or more than TEST_MAX_CELLS jobs. */
   submitJobs(req: JobListRequest): { batchId: string; jobIds: string[] }
+  /** Puts a new job in the place of each failed or cancelled one (same batch, number, settings and seed; a new id).
+   *  Throws in plain words, with nothing changed, when one of them cannot be queued again. Window only. */
+  retry(req: RetryRequest): { jobIds: string[] }
   list(): Job[]
   others(): OtherJob[]
   status(): ServerStatus[]
@@ -325,9 +332,9 @@ export type ReadLauncherServers = (appData: string) => ServerConfig[]
  *  for a Windows folder). Trigger words: Studio's
  *  own list (<appDataDir>/triggers.json, by header hash then file name), Model Library (read-only), training notes. */
 export interface LoraCatalog {
-  list(server: ServerHandle): Promise<LoraInfo[]>
-  get(file: string): LoraInfo | undefined // from the last list()
-  setTriggers(file: string, words: string[]): Promise<LoraInfo>
+  list(server: ServerHandle): Promise<LoraEntry[]>
+  get(file: string): LoraEntry | undefined // from the last list()
+  setTriggers(file: string, words: string[]): Promise<LoraEntry>
 }
 
 /** handoff.ts: export function createHandoff(deps: { library: Library; openPath; openExternal; showItemInFolder;
@@ -335,6 +342,8 @@ export interface LoraCatalog {
 export interface Handoff {
   targets(): HandoffTargets
   imageTournament(ids: string[]): Promise<void>
+  tournamentFolder(): Promise<TournamentFolder>
+  openTournamentFolder(): Promise<void>
   imageGrid(ids: string[]): Promise<void>
   openInComfy(item: LibraryItem, serverUrl: string): Promise<void>
 }
@@ -350,8 +359,8 @@ export interface TestServiceDeps {
   recipes: RecipeService
   scheduler: Scheduler
   library: Library
-  /** The LoRA list of a server (online, or the first online one). */
-  loras: (serverId?: string) => Promise<LoraInfo[]>
+  /** The LoRA list of a server (online, or the first online one). `fresh`: read again, not from a cache. */
+  loras: (serverId?: string, fresh?: boolean) => Promise<LoraEntry[]>
   onTests: (tests: TestStatus[]) => void
   /** True while the test's pictures wait for likeness scores: needsGrid stays false so the grid is drawn with them. */
   holdGrid?: (testId: string) => boolean
@@ -363,6 +372,9 @@ export interface TestService {
   /** Reads the LoRA list of the test's server first (trigger words, the rulz-combined check), so it is async. */
   run(spec: TestSpec): Promise<TestStatus>
   preview(spec: TestSpec): { cells: number; cols: string[]; rows: string[] }
+  /** Extending a test: src/shared/testExtend.ts. */
+  previewExtend(testId: string, spec: TestSpec): Promise<ExtendPreview>
+  extend(testId: string, spec: TestSpec, expectRender: number): Promise<TestStatus>
   list(): TestStatus[]
   saveGrid(testId: string, png: Uint8Array): Promise<string>
   cancel(testId: string): Promise<void>

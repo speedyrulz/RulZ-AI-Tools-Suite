@@ -137,9 +137,9 @@ def prompt_text(item: dict) -> str:
     bpm = item.get("bpm")
     try:
         bpm_value = float(bpm) if bpm not in (None, "") else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         bpm_value = None
-    if bpm_value and bpm_value > 0 and not BPM_MENTION.search(caption):
+    if bpm_value and 0 < bpm_value < float("inf") and not BPM_MENTION.search(caption):
         shown = f"{bpm_value:g}" if bpm_value != int(bpm_value) else str(int(bpm_value))
         caption = f"{caption}, {shown} BPM" if caption else f"{shown} BPM"
     return caption

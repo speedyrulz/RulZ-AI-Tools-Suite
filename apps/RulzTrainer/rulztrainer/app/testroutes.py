@@ -27,10 +27,11 @@ from pathlib import Path
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
-from rulztrainer import hfzip, loratest
+from rulztrainer import hfzip, loratest, promptcheck, testmeasures
 
+from .answers import JSONResponse
 from . import actions, blindpairs
 from .blind import BlindError
 from .runs import FolderRun, contained
@@ -182,6 +183,24 @@ def default_file(files: list[dict], want: int | None, final_step: int | None) ->
 # ---------------------------------------------------------------- reading a test (instance data checked here)
 
 
+def _companions(raw, key: str = "name") -> list[dict]:
+    """A test's Also load files as the answers carry them: names (never a folder of this or another computer) and
+    strengths, with how much of each matched when results say so. key: what holds the file in raw (a spec's "path")."""
+    lo, hi = loratest.STRENGTH_RANGE
+    out = []
+    for c in (raw if isinstance(raw, list) else [])[:loratest.MAX_COMPANIONS]:
+        name = _file_name(c.get(key)) if isinstance(c, dict) else None
+        s = _num(c.get("strength")) if isinstance(c, dict) else None
+        if name is None or s is None or not lo <= s <= hi:
+            continue
+        item = {"name": name, "strength": s}
+        if key == "name":
+            item.update({k: _count(c.get(k)) for k in ("matched", "missed", "unread")},
+                        warning=redact(_text(c.get("warning"), 400)) or None)
+        out.append(item)
+    return out
+
+
 def clean_spec(raw) -> dict:
     """A test's spec as the answers use it, checked: contestants [{id, label, kind, run_id?, lora?}], soups [{id,
     label, of}], prompts [text], prompt_kinds, seeds (whole numbers), strengths (in loratest.STRENGTH_RANGE), devices
@@ -220,12 +239,14 @@ def clean_spec(raw) -> dict:
             keys.add(skey(f))
             strengths.append(f)
     devices = list(dict.fromkeys(d for d in items("devices") if _id(d, loratest.DEVICE_RE)))[:LIST_ITEMS_MAX]
-    if len(seen) * len(strengths) * len(prompts) * len(seeds) > loratest.MAX_CELLS:
+    once = loratest.without_once(raw, strengths)
+    if loratest.picture_count(len(seen), strengths, len(prompts), len(seeds), once) > loratest.MAX_CELLS:
         # more pictures than any test may render: a broken or hostile file; shown without its grid
         contestants, soups, prompts, kinds, seeds, strengths = [], [], [], [], [], []
     return {"name": _label(raw.get("name")) or "LoRA test", "contestants": contestants, "soups": soups,
             "prompts": prompts, "prompt_kinds": kinds, "seeds": seeds, "strengths": strengths, "devices": devices,
-            "created": _text(raw.get("created"), 40) or None}
+            "without_once": raw.get("without_once") is True, "created": _text(raw.get("created"), 40) or None,
+            "companions": _companions(raw.get("companions"), "path")}
 
 
 def clean_results(raw, spec: dict) -> dict | None:
@@ -267,7 +288,8 @@ def clean_results(raw, spec: dict) -> dict | None:
             continue
         seen.add(k)
         cells.append({"contestant": cid, "strength": s, "prompt": pi, "seed": seed,
-                      "image": loratest.image_rel(cid, s, pi, seed), **{n: _num(c.get(n)) for n in SCORES}})
+                      "image": loratest.image_rel(cid, s, pi, seed), **{n: _num(c.get(n)) for n in SCORES},
+                      **_measured(c, CELL_MEASURES)})
     columns, col_seen = [], set()
     for c in items("columns", IDS_MAX * LIST_ITEMS_MAX):
         if not isinstance(c, dict) or _id(c.get("contestant")) not in labels or strength(c.get("strength")) is None:
@@ -277,7 +299,8 @@ def clean_results(raw, spec: dict) -> dict | None:
             continue
         col_seen.add(k)
         columns.append({"contestant": c["contestant"], "strength": strength(c.get("strength")),
-                        **{n: _num(c.get(n)) for n in SCORES}, "n": max(0, _int(c.get("n")) or 0)})
+                        **{n: _num(c.get(n)) for n in SCORES}, "n": max(0, _int(c.get("n")) or 0),
+                        **_measured(c, COLUMN_MEASURES)})
     best_raw = raw.get("best_strength") if isinstance(raw.get("best_strength"), dict) else {}
     best = {cid: strength(best_raw.get(cid)) for cid in ids}
     win_raw = raw.get("winner") if isinstance(raw.get("winner"), dict) else None
@@ -291,10 +314,61 @@ def clean_results(raw, spec: dict) -> dict | None:
     for k in ("width", "height", "steps"):
         render[k] = int(render[k]) if render[k] is not None and render[k].is_integer() else render[k]
     render["gpus"] = len(gpus) if isinstance(gpus, list) else None
+    measures = None  # (None: a test without the extra measures, from an older Trainer)
+    if isinstance(raw.get("measures"), dict):
+        measures = {}
+        for name in ("clarity", "framing", "copy"):
+            m = raw["measures"].get(name) if isinstance(raw["measures"].get(name), dict) else {}
+            measures[name] = {"ok": m.get("ok") is True, "note": redact(m.get("note"))}
+            if name == "copy":
+                measures[name].update(limit=_num(m.get("limit")), baseline=_num(m.get("baseline")))
+    suggested = None
+    sug = raw.get("suggested") if isinstance(raw.get("suggested"), dict) else None
+    if sug is not None:
+        cid, s = _id(sug.get("contestant")), strength(sug.get("strength"))
+        picked = cid in labels and s is not None and not testmeasures.is_base(s)
+        left = sug.get("not_checked") if isinstance(sug.get("not_checked"), list) else []
+        suggested = {"contestant": cid if picked else None, "strength": s if picked else None,
+                     "why": redact(sug.get("why")) or "", "not_checked": [_text(x, 80) for x in left[:8]
+                                                                          if isinstance(x, str)]}
     return {"complete": raw.get("complete") is True, "scale": raw.get("scale") if raw.get("scale") in
             ("run", "references") else None, "scale_note": redact(raw.get("scale_note")) or "",
             "contestants": [{"id": i, "label": labels[i], "kind": kinds[i]} for i in ids],
-            "cells": cells, "columns": columns, "best_strength": best, "winner": winner, "render": render}
+            "cells": cells, "columns": columns, "best_strength": best, "winner": winner, "render": render,
+            "measures": measures, "suggested": suggested, "companions": _companions(raw.get("companions"))}
+
+
+def _flag(v):
+    return v if isinstance(v, bool) else None
+
+
+def _count(v) -> int | None:
+    n = _int(v)
+    return None if n is None or n < 0 else n
+
+
+def _framing(v) -> dict | None:
+    if not isinstance(v, dict):
+        return None
+    out = {k: _count(v.get(k)) for k in ("kept", "counted", "base_miss")}
+    return out if None not in out.values() and out["kept"] <= out["counted"] else None
+
+
+def _file_name(v) -> str | None:
+    """A training photo's file name, never a folder of this or another computer."""
+    return (_label(v.replace("\\", "/").rsplit("/", 1)[-1]) or None) if isinstance(v, str) else None
+
+
+# the extra keys a test's measures add to its cells and columns (testmeasures.py), each with how it is checked
+CELL_MEASURES = {"clarity": _num, "frame": lambda v: v if v in promptcheck.EXPECTS else None, "kept": _flag,
+                 "copy": _num, "copy_of": _file_name}
+COLUMN_MEASURES = {"clarity": _num, "soft": _flag, "framing": _framing, "copy": _num, "copied": _count,
+                   "copy_limit": _num}
+
+
+def _measured(entry: dict, keys: dict) -> dict:
+    """An entry's measure keys, checked; only those it has, so an old test's cells and columns stay as they were."""
+    return {k: check(entry[k]) for k, check in keys.items() if k in entry}
 
 
 class TestFolder:
@@ -707,6 +781,10 @@ def status_view(T, t: TestFolder, follower: RemoteFollower | None) -> dict:
            "done": max(0, _int(st.get("done")) or 0), "total": max(0, _int(st.get("total")) or 0),
            "eta_text": eta_text, "current": line("current", TEXT_MAX), "error": line("error"),
            "reason": line("reason")}
+    notes = st.get("notes") if isinstance(st.get("notes"), list) else []
+    notes = [redact(_text(n, 400)) for n in notes[:12] if isinstance(n, str) and n.strip()]
+    if notes:  # warnings the test runs with (a partial Also load match, merged LoRAs that differ)
+        out["notes"] = notes
     if t.instance is not None:
         out["unconfirmed"] = t.mark.get("unconfirmed") is True
         out["pulled"] = t.mark.get("pulled") is True
@@ -743,13 +821,15 @@ def grid_view(T, t: TestFolder) -> dict:
                                for c in t.spec["contestants"] + t.spec["soups"]],
                "cells": disk_cells(t), "columns": [], "best_strength": {}, "winner": None}
     model = T.grid({"strengths": t.spec["strengths"], "prompts": t.spec["prompts"],
-                    "prompt_kinds": t.spec["prompt_kinds"], "seeds": t.spec["seeds"]}, res)
+                    "prompt_kinds": t.spec["prompt_kinds"], "seeds": t.spec["seeds"],
+                    "without_once": t.spec["without_once"]}, res)
     columns = []
     for col in model["columns"]:
         stats = col.get("stats") or {}
         columns.append({"contestant": col["contestant"], "label": col["label"], "kind": col["kind"],
                         "strength": col["strength"], **{n: stats.get(n) for n in SCORES}, "n": stats.get("n") or 0,
-                        "winner": bool(col["winner"]), "best": bool(col["best"])})
+                        "winner": bool(col["winner"]), "best": bool(col["best"]),
+                        **{n: stats[n] for n in COLUMN_MEASURES if n in stats}})
     rows = []
     for row in model["rows"]:
         cells = []
@@ -757,7 +837,8 @@ def grid_view(T, t: TestFolder) -> dict:
             if cell is None:
                 cells.append(None)
                 continue
-            cells.append({**{n: cell.get(n) for n in SCORES}, "img": f"{t.url}/img/{cell['image']}"})
+            cells.append({**{n: cell.get(n) for n in SCORES}, **{n: cell[n] for n in CELL_MEASURES if n in cell},
+                          "img": f"{t.url}/img/{cell['image']}"})
         rows.append({"prompt_index": row["prompt_index"], "prompt": row["prompt"], "kind": row["kind"],
                      "seed": row["seed"], "cells": cells})
     return {"columns": columns, "rows": rows}
@@ -771,7 +852,11 @@ def test_view(T, t: TestFolder, follower) -> dict:
     summary = None
     if res is not None:
         win = res["winner"]
+        sug = res.get("suggested")
         summary = {"complete": res["complete"], "scale": res["scale"], "scale_note": res["scale_note"],
+                   "companions": res.get("companions") or [],
+                   "measures": res.get("measures"),
+                   "suggested": None if sug is None else {**sug, "label": labels.get(sug["contestant"])},
                    "best_strength": res["best_strength"], "render": res["render"],
                    "winner": None if win is None else {**win, "label": labels.get(win["contestant"],
                                                                                   win["contestant"])}}
@@ -794,7 +879,9 @@ def test_view(T, t: TestFolder, follower) -> dict:
                      "prompts": [{"index": i, "text": p, "kind": spec["prompt_kinds"][i]}
                                  for i, p in enumerate(spec["prompts"])],
                      "seeds": spec["seeds"], "strengths": spec["strengths"], "devices": spec["devices"],
-                     "pictures": n * len(spec["strengths"]) * len(spec["prompts"]) * len(spec["seeds"])},
+                     "companions": spec.get("companions") or [],
+                     "pictures": loratest.picture_count(n, spec["strengths"], len(spec["prompts"]), len(spec["seeds"]),
+                                                        loratest.without_once(spec, spec["strengths"]))},
             "results": summary, "grid": grid_view(T, t), "exports": exports,
             "can_stop": status_view(T, t, None)["active"]}
 
@@ -1318,7 +1405,17 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         if not isinstance(seeds, (str, list)) or not isinstance(strengths, (str, list)):
             raise ApiError(400, "bad_request", "seeds and strengths: text (\"1, 2\") or lists of numbers.")
         name = draft.get("name") if isinstance(draft.get("name"), str) else ""
-        spec, why, n = T.form_spec(name[:TEXT_MAX], picks, prompts, seeds, strengths, soups, devices)
+        base = draft.get("base", False)  # "Also render without the LoRA" (the page ticks it for a new test)
+        if not isinstance(base, bool):
+            raise ApiError(400, "bad_request", "base: true or false.")
+        extra = draft.get("companions") or []  # "Also load": [{path, strength}]; lt_form_spec skips empty paths
+        if not isinstance(extra, list) or len(extra) > LIST_ITEMS_MAX or not all(
+                isinstance(c, dict) and isinstance(c.get("path"), str) and isinstance(c.get("strength"), (int, float, str))
+                and not isinstance(c.get("strength"), bool) for c in extra):
+            raise ApiError(400, "bad_request", "companions: [{path, strength}].")
+        extra = [{"path": c["path"][:4000], "strength": c["strength"]} for c in extra]
+        spec, why, n = T.form_spec(name[:TEXT_MAX], picks, prompts, seeds, strengths, soups, devices, no_lora=base,
+                                   **({"companions": extra} if extra else {}))
         return iid, spec, why, n, rows, devices, picks
 
     def pick_reasons(T, picks: list[dict], rows: list[dict]) -> None:
@@ -1598,6 +1695,8 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             raise ApiError(409, "cannot_pick", "Only a LoRA from a saved run can be picked (a loose folder has no "
                                                "run to pick it in).")
         best = (t.results or {}).get("best_strength", {}).get(cid)
+        if best is not None and testmeasures.is_base(best):
+            best = None  # the base model beat every strength: no strength to recommend for the file
         if t.instance is None:
             lora = c.get("lora") or ""
             p = Path(lora) if Path(lora).is_absolute() else Path(T.base()) / lora
@@ -1641,6 +1740,34 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             raise ApiError(400, "bad_request", "This test ran on this PC; its files are here.")
         info = pick_info(T, t, cid)
         return reply(state["downloads"].start(t.instance, info["job"], info["file"]))
+
+    @api.post("/tests/{where}/{tid}/pick/{cid}")
+    def api_test_pick_remember(where: str, tid: str, cid: str, body=Depends(json_body)) -> Response:
+        """{strength}: the file the test used was taken (Copy to ComfyUI or Download in Pick this file). Remembered
+        by the file's SHA-256 for its ComfyUI info card (comfycard.py); refused when the file here is another one."""
+        from rulztrainer import comfycard
+
+        T = tester()
+        b = as_dict(body)
+        t = open_test(T, where, tid)
+        info = pick_info(T, t, cid)
+        strength = _num(b.get("strength"))
+        if strength is None or skey(strength) not in {skey(s) for s in t.spec["strengths"]} \
+                or testmeasures.is_base(strength):
+            raise ApiError(400, "bad_request", "strength: one of the test's strengths above 0.")
+        if not info["local"]:
+            raise ApiError(409, "cannot_pick", "The file the test used is not on this PC.")
+        if t.instance is None:
+            lora = next((c.get("lora") or "" for c in t.spec["contestants"] if c["id"] == cid), "")
+            f = Path(lora) if Path(lora).is_absolute() else Path(T.base()) / lora
+        else:
+            f = Path(T.pulls()) / t.instance / info["job"] / info["file"]
+        try:
+            kept = comfycard.remember_pick(t.dir, cid, strength, tests_root=T.tests_root(None), base=T.base(),
+                                           where=t.where, file=f)
+        except comfycard.PickError as e:
+            raise ApiError(409, "cannot_pick", str(e)) from None
+        return reply({"remembered": True, "strength": kept})
 
     # ---- blind compare of two columns (the sessions of blind.py)
 
@@ -1689,13 +1816,16 @@ def export_data(t: TestFolder) -> tuple[dict, dict]:
                             for c in s["contestants"]],
             "soups": [{"id": x["id"], "label": x["label"], "of": x["of"], "weights": None} for x in s["soups"]],
             "prompts": s["prompts"], "prompt_kinds": s["prompt_kinds"], "seeds": s["seeds"],
-            "strengths": s["strengths"], "devices": s["devices"]}
+            "strengths": s["strengths"], "devices": s["devices"], "without_once": s["without_once"],
+            "companions": s.get("companions") or []}
     r = t.results or {}
     render = {k: v for k, v in (r.get("render") or {}).items() if k != "gpus" and v is not None}
     results = {"test_id": t.id, "complete": r.get("complete", False), "scale": r.get("scale"),
                "scale_note": r.get("scale_note") or "", "contestants": r.get("contestants") or [],
                "cells": r.get("cells") or [], "columns": r.get("columns") or [],
-               "best_strength": r.get("best_strength") or {}, "winner": r.get("winner"), "render": render}
+               "best_strength": r.get("best_strength") or {}, "winner": r.get("winner"), "render": render,
+               "measures": r.get("measures"), "suggested": r.get("suggested"),
+               "companions": r.get("companions") or []}
     return spec, results
 
 

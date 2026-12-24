@@ -24,6 +24,10 @@ The **Settings** menu has shortcuts for the same choice: **Output folder: …** 
 ### Appearance
 Dark or Light.
 
+## Keep crop and length for the next video
+
+**Settings > Keep crop and length for the next video** is a switch in the menu, not in the Preferences window. It is off by default. When it is on, the next video you open gets your crop box, "Scale to" size and Fixed length, but not rotation, flip, colour match or distortion repair. See [Crop, Rotate and Flip](Clip-Extractor-Crop-Rotate-and-Flip#keep-the-crop-for-the-next-video).
+
 ## Built-in defaults
 
 **Restore built-in defaults** resets the Export, Quick export and Crop & clip tabs to:
@@ -48,11 +52,13 @@ It leaves your output folder and theme alone.
 These are not in the Preferences window. They are kept between runs in the same place as the preferences (see [Where settings are stored](#where-settings-are-stored)):
 
 - The mute button and the volume.
+- Whether [Loop](Clip-Extractor-Playback-and-Marks#loop) is on.
+- Whether **Settings > Keep crop and length for the next video** is on.
 - Whether the [sound waveform](Clip-Extractor-Sound-Waveform) is shown, and its zoom.
 - The [scene-cut](Clip-Extractor-Scene-Cuts) sensitivity (**Scenes > Sensitivity**).
 - The last reference photo used for [colour matching](Clip-Extractor-Colour-Matching).
 - The last file you exported, for **Open last export**.
-- In the [Distortion Repair](Clip-Extractor-Distortion-Repair) window: the adjustments you saved last (**Use last saved**), the folder you last saved or loaded a file from, and the colours of the drawing tools.
+- In the [Distortion Repair](Clip-Extractor-Distortion-Repair) window: the adjustments you saved last (**Use last saved**), the folder you last saved or loaded a file from, the colours of the drawing tools, whether **Automatic preview** is ticked, and the crop tool's **Show grid** and **Mask opacity**.
 
 ## Themes
 
@@ -72,6 +78,13 @@ Preferences are stored per user in the Windows registry under:
 HKEY_CURRENT_USER\Software\SimpleCut
 ```
 
-(The app was originally called SimpleCut, so the key keeps that name.) Delete that key to reset everything, including the first-launch prompt.
+(The app was originally called SimpleCut, so the key keeps that name.) Clip lists, scene cuts and waveforms are kept in the folder `%LOCALAPPDATA%\SimpleCut`.
 
-To try the app with a fresh profile **without touching your real settings**, set the environment variable `SIMPLECUT_SETTINGS_INI` to the path of an `.ini` file. That file is used instead of the registry.
+To reset, close the app first, then:
+
+- Delete the registry key to reset the settings and get the first-launch prompt again.
+- To also remove the stored clip lists, scene cuts and waveforms, delete that folder.
+
+Your videos and exported clips are not touched.
+
+To try the app with a fresh profile **without touching your real settings**, set the environment variable `SIMPLECUT_SETTINGS_INI` to the path of an `.ini` file. That file is used instead of the registry, and clip lists, scene cuts and waveforms are then kept beside it too.

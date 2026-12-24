@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -59,6 +60,8 @@ namespace RulZImageGrid
             public readonly int W, H;
             readonly GridSettings s;
             readonly IList<ImageItem> items;
+            readonly int[] number; // which of the grid's images each item is, from 1: empty slots don't count
+            readonly int images;
             readonly double scale;
             readonly bool forceOpaque, useThumbs;
             readonly Action<string> progress;
@@ -84,9 +87,12 @@ namespace RulZImageGrid
                 W = Math.Max(1, (int)Math.Round(Layout.Width * scale));
                 H = Math.Max(1, (int)Math.Round(Layout.Height * scale));
                 textBrush = Ui.Frozen(s.ResolveTextColor());
+                number = new int[items.Count];
                 for (int i = 0; i < items.Count; i++)
                 {
                     var it = items[i];
+                    if (it.IsEmpty) continue;
+                    number[i] = ++images;
                     double width = Layout.ImageRect(i, it.PixelW, it.PixelH).Width * scale;
                     int target = Math.Max(1, (int)Math.Ceiling(width));
                     // The file can't give more pixels than the image has, so a full-size preview is always enough.
@@ -135,7 +141,8 @@ namespace RulZImageGrid
             public void DrawTile(RenderTargetBitmap rtb, int i, int top)
             {
                 cancel.ThrowIfCancellationRequested();
-                progress?.Invoke($"Loading image {i + 1} of {items.Count}…");
+                if (items[i].IsEmpty) return; // the background is all there is to see
+                progress?.Invoke($"Loading image {number[i]} of {images}…");
                 drawn += LoadAndDraw(rtb, i, top);
                 if (drawn <= MaxDrawnBytes) return;
                 // A WPF bitmap's memory goes only with a garbage collection, which the small managed heap seldom asks for.
@@ -163,7 +170,7 @@ namespace RulZImageGrid
                 {
                     dc.PushTransform(Zoom(top));
                     dc.DrawImage(bmp, Layout.ImageRect(i, it.PixelW, it.PixelH));
-                    if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Name, s.CaptionFont, textBrush);
+                    if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Caption, s.CaptionFont, textBrush);
                 }
                 rtb.Render(tile);
                 return bytes;
@@ -222,21 +229,23 @@ namespace RulZImageGrid
             int LineAbove(double y) => (int)Math.Max(0, Math.Min(H, Math.Floor(y * scale) - InkMargin));
             int LineBelow(double y) => (int)Math.Max(0, Math.Min(H, Math.Ceiling(y * scale) + InkMargin));
 
-            /// <summary>The picture lines that the images and file names of a grid row can touch.</summary>
+            /// <summary>The picture lines that the images and file names of a grid row can touch: next to none for a row of empty slots.</summary>
             public (int top, int bottom) RowLines(int row)
             {
                 double top = double.MaxValue, bottom = 0;
                 for (int i = row * Layout.Cols; i < Math.Min(items.Count, (row + 1) * Layout.Cols); i++)
                 {
+                    if (items[i].IsEmpty) continue;
                     var r = Layout.ImageRect(i, items[i].PixelW, items[i].PixelH);
                     top = Math.Min(top, r.Top);
                     bottom = Math.Max(bottom, r.Bottom);
-                    if (!s.ShowCaptions) continue;
+                    if (!s.ShowCaptions || string.IsNullOrEmpty(items[i].Caption)) continue;
                     var cr = Layout.CaptionRect(i); // the same text as TextMetrics.DrawCaption draws
-                    var ink = Ink(TextMetrics.Line(items[i].Name, s.CaptionFont, false, textBrush, cr.Width, TextAlignment.Center), cr.Y);
+                    var ink = Ink(TextMetrics.Caption(items[i].Caption, s.CaptionFont, textBrush, cr.Width, Layout.CaptionLines), cr.Y);
                     top = Math.Min(top, ink.top);
                     bottom = Math.Max(bottom, ink.bottom);
                 }
+                if (top == double.MaxValue) top = bottom = Layout.RowY(row);
                 return (LineAbove(top), LineBelow(bottom));
             }
 
@@ -269,6 +278,7 @@ namespace RulZImageGrid
             for (int i = 0; i < items.Count; i++)
             {
                 var it = items[i];
+                if (it.IsEmpty) continue;
                 var r = layout.ImageRect(i, it.PixelW, it.PixelH);
                 double w = r.Width * scale, h = r.Height * scale;
                 int loadedW = LoadWidth(w, it);
@@ -296,7 +306,7 @@ namespace RulZImageGrid
             double w = Math.Max(1, layout.Width * scale), h = Math.Max(1, layout.Height * scale);
             double lines = CanDrawInBands(layout, items, scale) ? Math.Min(h, Math.Max(layout.RowStride * scale, BandBytes / 4 / w)) : h;
             double tile = layout.CellW * scale * layout.CellH * scale * 4;
-            return w * lines * 4 + Math.Min(items.Count * tile, Painter.MaxDrawnBytes + 6 * tile);
+            return w * lines * 4 + Math.Min(items.Count(it => !it.IsEmpty) * tile, Painter.MaxDrawnBytes + 6 * tile);
         }
 
         /// <summary>
@@ -639,6 +649,17 @@ namespace RulZImageGrid
             using (var pending = Prepare(path)) pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
         }
 
+        /// <summary>The picture as a PNG file in memory, for the clipboard.</summary>
+        internal static MemoryStream EncodePng(BitmapSource bmp, bool keepAlpha, CancellationToken cancel)
+        {
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(bmp, EncodedFormat(false, keepAlpha), null, 0)));
+            var file = new MemoryStream();
+            try { png.Save(new CancelableStream(file, cancel)); }
+            catch (Exception) when (cancel.IsCancellationRequested) { throw new OperationCanceledException(cancel); } // as in PendingSave
+            return file;
+        }
+
         /// <summary>
         /// First half of a save: creates the temporary file next to the target, so a folder that can't be written to
         /// fails at once instead of after a render that may take minutes. Dispose it (the file is removed unless
@@ -699,6 +720,17 @@ namespace RulZImageGrid
                 swapped = true;
             }
 
+            /// <summary>Writes data that is ready (a grid file) and swaps it in.</summary>
+            internal void Complete(byte[] data)
+            {
+                fs.Write(data, 0, data.Length);
+                fs.Flush(true);
+                fs.Dispose();
+                fs = null;
+                SwapIn(tmp, path);
+                swapped = true;
+            }
+
             public void Dispose()
             {
                 try { fs?.Dispose(); }
@@ -734,7 +766,7 @@ namespace RulZImageGrid
         }
 
         /// <summary>A short random name in the target's folder that isn't taken.</summary>
-        static string SiblingName(string path, string ext)
+        internal static string SiblingName(string path, string ext)
         {
             string dir = Path.GetDirectoryName(Path.GetFullPath(path)), name;
             do name = Path.Combine(dir, "~" + Path.GetRandomFileName() + ext);
@@ -781,7 +813,7 @@ namespace RulZImageGrid
         static IOException KeptAs(string bak, Exception ex) =>
             new IOException($"{ex.Message}\n\nThe file that was there before is kept as \"{bak}\".", ex);
 
-        static void TryDelete(string file)
+        internal static void TryDelete(string file)
         {
             try { if (File.Exists(file)) File.Delete(file); }
             catch (IOException) { }

@@ -390,6 +390,7 @@ namespace RulZ.ImageTournament
                 keptAs = MoveAside(path, now);
                 return SavedStateKind.Damaged;
             }
+            saved.SetResults(ResultsFile.Read(Path.GetDirectoryName(path), saved.ResultsNumber, saved.Id, saved.MatchesPlayed));
             return saved.HasMatch ? SavedStateKind.Resumable : SavedStateKind.Finished;
         }
 

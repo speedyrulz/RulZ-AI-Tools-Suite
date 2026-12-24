@@ -17,7 +17,8 @@ receives; the cache is a plain Python object they leave alone).
 
 The base model is the same model with the LoRA switched off (`lora_disabled`: every adapter's alpha, so its scale, is
 0 while the block runs; the weights are never touched and no second model is loaded). The base's answers are
-`probes/step-0.jsonl`; a checkpoint's are `probes/step-<N>.jsonl`, one row per probe:
+`probes/step-0.jsonl` (in a run that continues from an earlier one it is that run's adapter that answers for step 0,
+with the LoRA on); a checkpoint's are `probes/step-<N>.jsonl`, one row per probe:
 
     {"id", "step", "text", "tokens", "seconds", "finish", "prompt_tokens"} (+ "reason" when finish is refused / oom)
 
@@ -102,7 +103,7 @@ def load_probes(path, tokenizer, *, max_tokens: int, default_new: int) -> tuple[
     n}, long: n}): a bad row is refused and counted (never fatal); a probe whose prompt + answer budget exceeds
     `max_tokens` is kept with `refused` set (its row says so every time). Raises ProbeFileError for a missing file or
     one with no usable probe."""
-    from rulzllm.data.formats import REFUSE_SURROGATE, content_hash, fix_tool_calls, plain_messages
+    from rulzllm.data.formats import fix_tool_calls, hash_problem, plain_messages
     from rulzllm.data.template import TemplateError, render_ids
 
     p = Path(path)
@@ -121,10 +122,9 @@ def load_probes(path, tokenizer, *, max_tokens: int, default_new: int) -> tuple[
         if err or not isinstance(obj, dict):
             refuse(err or "not a JSON object")
             continue
-        try:
-            content_hash(obj)
-        except UnicodeEncodeError:  # (in the id or a tool too: the step files could not be written)
-            refuse(REFUSE_SURROGATE)
+        problem = hash_problem(obj)  # (in the id or a tool too: the step files could not be written)
+        if problem:
+            refuse(problem)
             continue
         if isinstance(obj.get("messages"), list):
             messages = obj["messages"]

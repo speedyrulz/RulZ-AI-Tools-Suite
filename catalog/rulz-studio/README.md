@@ -90,7 +90,8 @@ the prompt (other clothes, extra jewellery).
     pass off for the model upscale alone. Output is capped at about 4.2 megapixels.
   - **Edit with a prompt:** describe the change ("make the t-shirt bright red") and Qwen-Image 2.1 edits the picture.
 
-  Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. The Edit page has its own LoRA stack,
+  Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. **Compare**
+  under a result wipes between before and after. The Edit page has its own LoRA stack,
   seed, picture count and card choice; it starts on the card that made the picture.
 - **Video:** make a clip with MiniMax H3. See [Video](#video) below.
 - **Workflows:** run a workflow you saved in ComfyUI as a form. See [Workflows](#workflows) below.
@@ -109,16 +110,49 @@ the prompt (other clothes, extra jewellery).
 
   **Score likeness** gives every picture of a test a face and body score against someone's photos. See
   [Likeness scores](#likeness-scores) below.
+
+  **Use a column** on a finished test takes one column further: **Use on Create** (your prompt and seed there stay),
+  **Save as look**, or **Sweep its strength**. The settings and trigger words come from a picture of that column. The best
+  column is chosen for you only when the likeness scores name a clear one. **Set up again** puts an old test back on the
+  page with its own prompts, seeds and card, and names every file that is not there any more. When two training runs
+  both have a "step 1000" column, the labels also carry the name of the run.
+
+  **Extend** puts a finished test back on the page to add seeds, strengths or prompts, and renders only the pictures it
+  does not have yet. **Fill the gaps** renders only those that failed, were cancelled or were deleted. Both make a new
+  test; the old one stays as it was. Before you start, the page says how many pictures it reuses and renders, and why.
+  A picture is reused only when it would come out the same now, so a replaced LoRA file, other trigger words or a changed
+  recipe means it is rendered again. When a LoRA file's date is not known, the page says so.
 - **Queue:** every job with its server, state, live preview and why it is waiting. Cancel one job, one batch or
-  everything.
+  everything. **Retry** queues a failed or cancelled job again with the same settings and seed, in its old place;
+  **Retry failed** does it for a whole batch. The button next to it chooses another card, and a job that was for a rental
+  always asks first, because a rental costs money. **Whole error** shows the full message, with **Copy**. A failed picture
+  of a LoRA test has **Fill the gaps** instead, which opens the test.
 - **Gallery:** filter by prompt text, recipe, model family, model file, LoRA, tag, rating and date. The detail view
   shows every setting. **Use these settings** puts them back on the Create page; **New seed** does the same with a
   new seed. Rate (stars), tag, move to the Recycle Bin, send pictures to RulZ Image Tournament or RulZ Image Grid,
   or **Open in ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
+  Sort through many pictures with the keyboard: in the detail view **Left** and **Right** go to the picture before and
+  after, **1** to **5** rate, **0** clears the rating, **M** marks the picture (adds it to the selection) and **Delete**
+  moves it to the Recycle Bin and opens the next one. It asks first; you can tell it not to ask again while the window is
+  open. With pictures selected, the bar above the gallery rates them all, or adds or removes a tag. **Show batch** lists
+  the pictures that were queued together. A picture made on the Edit page has **Show original** and **Compare**: both
+  pictures in one frame with a divider to drag, fitted or at 100%.
+  Image Tournament gets copies, because it can move losing pictures to another folder. They are kept in the
+  `Tournament` folder of your library folder and are never deleted by RulZ Render; Settings shows how much they take.
+  Image Grid gets the originals.
   Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
   settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
   filter (**Videos only**; ticking it unticks **Grids only**, and the other way round); see Video below for what the
   detail view does with them.
+- **Upscale** (with pictures selected in the Gallery): up to 64 at a time, each with its own prompt, LoRAs and model. The
+  list shows every new size, or why a picture is skipped (a clip, a grid, a missing file, or it would not get larger). A
+  picture whose model has no upscale recipe, or that was made by an instruction or a workflow, is enlarged without
+  the detail pass. Each picture is its own batch in the queue.
+- **Export for training** (with pictures selected): copies them to a folder as `001.png` with `001.txt`. The caption is
+  the prompt as typed, without trigger words; one more word can be removed from all. Pictures made by an
+  instruction (Edit with a prompt) get no caption, and captions from inpaint are marked to check. Numbers go on after what
+  is in the folder and nothing is replaced. The PNG copies leave out the embedded prompt, model and LoRA names unless you
+  keep them; JPEG and WebP copies keep theirs.
 - **Rental:** rent a card on vast.ai and use it like one of your own; see [below](#rental-a-card-on-vastai).
 - **Settings:** servers (with the ComfyUI folder of each server on this PC), the Models check, library folder, RAM safety
   margin, prompt helper (LLM Suite address and model), default card, theme.
@@ -252,6 +286,11 @@ file. The preview pane shows the latest preview frame, the step and the time lef
 clip is decoded, which is silent for about a minute and shows **Decoding**. The finished clip plays in the pane,
 with its sound.
 
+**Clips** (1 to 8) makes several takes of the same settings. With a random seed each clip gets its own; with **Fixed**
+and **Same as last** the seeds count up. When the gallery has clips of the same length and size from that card, a line
+says about how long it will take. Finished clips stand side by side, labelled by seed, while the others still render.
+Once all have ended, **Keep only this one** moves the others to the Recycle Bin, after asking.
+
 What it needs:
 
 - An **RTX 50 card** (the text encoder is nvfp4). RulZ Render never sends a clip to another card: a job waits, and a job
@@ -269,6 +308,10 @@ small muted player, and shows it only once it scrolls into view. Create, Edit an
 
 RulZ Render reads the servers set up in RulZ ComfyUI Launcher, and you can add others by address. Servers on this PC
 (a Windows ComfyUI or one inside WSL) are treated as sharing one pool of RAM.
+
+**New model files.** The round arrow on the LoRA and model cards of Create, Edit and Video reads the servers' lists again,
+so a file you just copied shows up without a restart. The LoRA list shows the newest first (by when the file came to this
+PC) or goes by name. A server whose ComfyUI folder is not on this PC gives no dates, so its list goes by name.
 
 **The ComfyUI folder.** RulZ Render reads some things from disk: the size of the model files (for the RAM rule), the
 header of each LoRA (its family and type), the LoRAs it can send to a rented card, and the trigger words RulZ Model
@@ -323,6 +366,9 @@ needs are uploaded from this PC. Your own imported workflows do not run on a ren
 - When its work is done, RulZ Render asks: **Destroy**, **Stop** or **Keep 1 more hour**. A rental that never got any work
   asks after 15 minutes. With no answer for 30 minutes it is destroyed if all its results are on this PC and checked,
   and stopped if not.
+- A Windows notification says when the rental is ready, when its setup failed (it still costs money), when the 30 minutes
+  start and what happens after them, when it stopped and when vast.ai no longer has it. Each is shown once, also over a
+  restart; clicking one opens the Rental page. **Settings > Notifications** has the switch and a **Test** button.
 - At its limit the rental stops itself, also when RulZ Render or this PC is off. A job still running then is lost. RulZ Render
   sends no new jobs in the last two minutes.
 - **Stopped** costs less but not nothing: vast.ai charges for the disk until you destroy the rental, and your prompts
