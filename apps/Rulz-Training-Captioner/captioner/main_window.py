@@ -92,6 +92,7 @@ class MainWindow(QMainWindow):
         self.s = config.load_settings()
         self.prompts = config.load_prompts()
         self._set_undo = None  # ({key: value before}, {key: value the pick gave}) of the settings a prompt replaced
+        self._set_live = ""  # the prompt whose remembered settings were picked or saved last
         self.model = ImageModel()
         self.model.marks_problem.connect(self._marks_problem)  # before anything can ask for marks
         self.proxy = FilterProxy()
@@ -522,9 +523,11 @@ class MainWindow(QMainWindow):
         if not 0 <= i < len(self.prompts):
             return
         wanted = self.prompts[i].get("settings") or {}
+        self._set_live = self.prompts[i]["name"] if wanted else ""
         self.current_settings()
         changed = {k: v for k, v in wanted.items() if self.s[k] != v}
         if not changed:
+            self.frame.show_settings(wanted)
             return
         # The way back holds the user's own values: a value an earlier pick put there, untouched since, keeps the
         # one from before that pick (the arrow keys go through several prompts).
@@ -539,6 +542,7 @@ class MainWindow(QMainWindow):
         self._set_undo = (before, after) if before else None
         self.prompt_menu_put_back.setVisible(bool(before))
         self._change_settings(changed, f"Prompt '{self.prompts[i]['name']}'")
+        self.frame.show_settings(wanted)  # an edit not applied yet, of a value the prompt has just as it was, too
 
     def _change_settings(self, values, lead):
         """Set, save and show some settings at once, and say which changed. A job that runs keeps its own copy."""
@@ -578,7 +582,7 @@ class MainWindow(QMainWindow):
                 self, "Put back the settings", f"Changed since the prompt was picked: {', '.join(edited)}. "
                 "Replace with the settings from before?") != QMessageBox.Yes:
             return
-        self._set_undo = None
+        self._set_undo, self._set_live = None, ""
         self.prompt_menu_put_back.setVisible(False)
         values = {k: v for k, v in before.items() if self.s[k] != v}
         if values:
@@ -614,11 +618,22 @@ class MainWindow(QMainWindow):
         if i < 0:
             return self.save_prompt_as()
         p = self.prompts[i]
+        also, now = bool(p.get("settings")), self._settings_now()
+        # selected but not picked (after a start, say): the settings in use have nothing to do with the prompt's own
+        if also and p["name"] != self._set_live and any(now[k] != v for k, v in p["settings"].items()):
+            answer = QMessageBox.question(
+                self, "Save prompt", f"'{p['name']}' remembers other settings than the ones in use now. Replace them too?"
+                "\n\nNo saves only the prompt's text.", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                QMessageBox.No)
+            if answer not in (QMessageBox.Yes, QMessageBox.No):
+                return
+            also = answer == QMessageBox.Yes
         p["system"] = self.sys_edit.toPlainText()
         p["user"] = self.user_edit.toPlainText().strip()
-        also = bool(p.get("settings"))
         if also:
-            p["settings"] = self._settings_now()
+            p["settings"], self._set_live = now, p["name"]
+            self.prompt_combo.setItemData(i, self._set_tip(p), Qt.ToolTipRole)
+            self.prompt_combo.setToolTip(self._set_tip(p))
         if self._save_prompts():
             self.statusBar().showMessage(f"Saved prompt '{p['name']}'" + (" and its settings" if also else ""), 3000)
 
@@ -637,7 +652,7 @@ class MainWindow(QMainWindow):
             return
         entry = {"name": name, "system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip()}
         if remember:
-            entry["settings"] = values
+            entry["settings"], self._set_live = values, name
         for i, p in enumerate(self.prompts):
             if p["name"] == name:
                 self.prompts[i] = entry

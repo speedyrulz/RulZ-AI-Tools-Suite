@@ -393,3 +393,50 @@ def test_the_name_stays_bare_and_a_long_message_fits_the_new_header(make, new_lo
         w.statusBar().showMessage(message)
         assert w.frame.note.text().endswith("…") and w.frame.note_full == message
     w.hide()
+
+
+@pytest.mark.parametrize("answer, text, kept", [(QMessageBox.No, "typo fixed", True),
+                                                (QMessageBox.Yes, "typo fixed", False),
+                                                (QMessageBox.Cancel, None, True)])
+def test_save_asks_before_it_replaces_settings_that_were_not_picked(make, monkeypatch, answer, text, kept):
+    w = make()
+    w._reload_prompt_combo("Mine")  # as at the start: selected, its settings not applied
+    old = saved()[1]["system"]
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or answer)
+    w.sys_edit.setPlainText("typo fixed")
+    w.save_prompt()
+    assert len(asked) == 1 and saved()[1]["system"] == (text or old)
+    assert (saved()[1]["settings"] == SET) == kept
+    pick(w, "Mine")
+    w.save_prompt()  # picked: they belong together
+    assert len(asked) == 1
+
+
+def test_a_pick_wins_over_an_unapplied_edit_of_the_same_setting(make, new_look):
+    if not new_look:
+        pytest.skip("the old look's Settings is a dialog")
+    w = make()
+    w.s["max_tokens"] = SET["max_tokens"]
+    w.frame.open_side("settings")
+    w.frame.settings_form.maxtok.setValue(999)
+    pick(w, "Mine")
+    assert w.frame.settings_form.maxtok.value() == SET["max_tokens"]
+
+
+def test_the_first_and_a_huge_message_fit_the_new_header(make, new_look):
+    if not new_look:
+        pytest.skip("the old look has a status bar")
+    import time
+    w = make()
+    w.resize(1100, 760)
+    w.show()
+    QApplication.processEvents()
+    note = w.frame.note
+    start = time.perf_counter()
+    for text in ("word " * 200, "word " * 10_000):
+        note.setText("")
+        w.statusBar().showMessage(text)
+        assert note.text().endswith("…") and note.heightForWidth(note.width()) <= note.height()
+    assert time.perf_counter() - start < 5
+    w.hide()

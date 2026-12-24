@@ -41,7 +41,7 @@ and required words. Such a prompt shows "+ settings" behind its name.
 
 - **Picking** the prompt sets them all, and the status bar and the log say what changed. Picking it again sets them again.
 - **More** (new look: the **…** button) ▸ **Put back the settings from before** undoes that, until the app closes.
-- **Save** on such a prompt also updates its settings. **Save As…** under the same name with the box unticked removes them.
+- **Save** on such a prompt also updates its settings. If you did not pick it since the app started, it asks first. **Save As…** under the same name with the box unticked removes them.
 - Starting the app, saving or deleting a prompt never changes your settings, and neither does the mouse wheel.
 - The trigger word is not part of it: it belongs to the dataset.
 - **Re-caption flagged** takes only the prompt's max new tokens. **Compare prompts**, **Folder settings** and workflows in
