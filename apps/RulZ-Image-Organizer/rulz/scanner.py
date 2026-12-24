@@ -4,6 +4,7 @@ UI-independent; the Qt worker in ``ui/worker.py`` drives it with callbacks.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -14,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from io import BytesIO
-from typing import Callable
+from typing import Callable, Iterable
 
 import numpy as np
 
@@ -29,6 +30,13 @@ Progress = Callable[[int, int, str], None]
 BATCH = 1000
 # Seconds between the grouping passes that run during a long scan (stretched when grouping is slow).
 GROUP_EVERY = 20
+# The scan guard: when this many photos of a library folder are gone and they are more than this share of it, or when
+# at least HOLD_ALL are gone and they are more than half of it (or not one is there), the scan keeps them until the
+# user says yes (HeldFolder). A folder that is there but empty, or half filled, is what a drive swap, a restore or a
+# copy that still runs looks like: dropping the rows would take the names, albums and favourites along.
+HOLD_COUNT = 50
+HOLD_SHARE = 0.20
+HOLD_ALL = 10
 
 
 class Cancelled(Exception):
@@ -340,6 +348,181 @@ _READ_AGAIN = ("UPDATE photos SET size=?, mtime=?, fp=?, faces_done=0, error=NUL
                "lon=NULL, duration_ms=NULL, meta_done=0 WHERE id=?")
 
 
+# ---- the scan guard ------------------------------------------------------------------------------------------------
+HELD_KEY = "missing_held"  # settings: JSON, folder id -> _Hold
+
+
+@dataclass
+class HeldFolder:
+    """A library folder with photos whose files are gone, and that a scan kept for the user to decide about."""
+    folder_id: int
+    path: str
+    missing: int          # how many are kept
+    total: int            # photos and videos the library has in the folder, these included
+    asked: bool           # the user was asked about them and said "Not now"
+    ids: frozenset = field(default=frozenset(), repr=False)  # which ones: what an answer to this is about
+
+
+@dataclass
+class _Hold:
+    """What is kept for one folder, all photo ids (never used twice, unlike folder ids)."""
+    missing: set[int] = field(default_factory=set)  # kept by the last scan
+    told: set[int] = field(default_factory=set)     # the user was asked about these
+    keep: set[int] = field(default_factory=set)     # kept whatever their number (keep_missing)
+    allowed: set[int] = field(default_factory=set)  # the user said yes: the next scan may remove them
+
+
+_HOLD_SETS = ("missing", "told", "keep", "allowed")
+
+
+def _read_held(db: Database) -> dict[int, _Hold]:
+    """The saved state, as far as it is still true: rows that are gone are left out, and rows that are in another
+    folder now (one was added around theirs) are kept there, whatever their number: that folder is larger, so their
+    share of it says nothing, and the user wasn't asked."""
+    try:
+        raw = json.loads(db.get_setting(HELD_KEY) or "{}")
+        saved = {int(fid): _Hold(**{k: {int(i) for i in h.get(k, ())} for k in _HOLD_SETS})
+                 for fid, h in raw.items()}
+    except (ValueError, TypeError, AttributeError):  # not ours to understand: the next scan judges again
+        return {}
+    if not saved:
+        return {}
+    ids = sorted(set().union(*(h.missing for h in saved.values())))
+    folder_of: dict[int, int] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        folder_of.update(db.q(f"SELECT id, folder_id FROM photos WHERE id IN ({','.join('?' * len(part))})", part))
+    out: dict[int, _Hold] = {}
+    for fid, h in saved.items():
+        for i in h.missing:
+            now = folder_of.get(i)
+            if now is None:
+                continue
+            to = out.setdefault(now, _Hold())
+            to.missing.add(i)
+            for k in ("told", "keep", "allowed"):
+                if i in getattr(h, k):
+                    getattr(to, k).add(i)
+            if now != fid:
+                to.keep.add(i)
+    for fid, h in out.items():
+        if fid in saved:
+            h.told |= saved[fid].told  # also those that are back: gone again, they are no news
+    return out
+
+
+def _save_held(db: Database, held: dict[int, _Hold]) -> None:
+    text = json.dumps({fid: {k: sorted(getattr(h, k)) for k in _HOLD_SETS} for fid, h in held.items() if h.missing})
+    if text != (db.get_setting(HELD_KEY) or "{}"):
+        db.set_setting(HELD_KEY, text)
+
+
+def held_folders(db: Database) -> list[HeldFolder]:
+    """The folders with photos that a scan kept although their files are gone, for the user to decide about."""
+    held = _read_held(db)
+    return [HeldFolder(f["id"], f["path"], len(h.missing), f["n"], h.missing <= h.told, frozenset(h.missing))
+            for f in db.folders() if (h := held.get(f["id"])) is not None]
+
+
+def mark_asked(db: Database, folder_id: int, ids: Iterable[int] | None = None) -> None:
+    """"Not now": the photos stay, and the user isn't asked again until others are missing as well. ``ids``: the ones
+    the question was about (HeldFolder.ids), when a scan may have run since; None: all that are kept now."""
+    _answer(db, folder_id, ids, False)
+
+
+def allow_removal(db: Database, folder_id: int, ids: Iterable[int] | None = None) -> None:
+    """"Remove them": the next scan that gets through the folder may remove exactly these photos (``ids`` as for
+    ``mark_asked``), as far as their files are still gone then. Others that are missing by then are judged by
+    themselves. Nothing is removed here."""
+    _answer(db, folder_id, ids, True)
+
+
+def _answer(db: Database, folder_id: int, ids: Iterable[int] | None, yes: bool) -> None:
+    with db.transaction():  # a scan may be saving its own findings
+        held = _read_held(db)
+        h = held.get(folder_id)
+        if h is None:
+            return
+        about = h.missing if ids is None else h.missing & set(ids)
+        h.told |= about
+        h.allowed = set(about) if yes else set()
+        _save_held(db, held)
+
+
+def keep_missing(db: Database, folder_id: int, photo_ids: Iterable[int]) -> None:
+    """The files of these photos of a folder are gone, and no scan may remove one before the user said yes, however few
+    they are (relocate.py: "nothing is lost without asking"). Replaces what was kept for the folder."""
+    ids = set(photo_ids)
+    with db.transaction():
+        held = _read_held(db)
+        held.pop(folder_id, None)
+        if ids:
+            held[folder_id] = _Hold(set(ids), keep=set(ids))
+        _save_held(db, held)
+
+
+def _forget_yes(db: Database, folder_id: int) -> None:
+    """The folder can't be looked at now. A yes is for one scan: it must not wait for whatever the drive holds when it
+    comes back, so the user is asked again then."""
+    h = _read_held(db).get(folder_id)
+    if h is None or not h.allowed:
+        return
+    with db.transaction():
+        held = _read_held(db)
+        if folder_id in held:
+            held[folder_id].allowed, held[folder_id].told = set(), set()
+            _save_held(db, held)
+
+
+def _large_loss(gone: int, total: int) -> bool:
+    return (gone >= HOLD_COUNT and gone > total * HOLD_SHARE) or (gone >= HOLD_ALL and gone > total / 2)
+
+
+def _swaps_wait(db: Database, folder_id: int, dropped: list[int], total: int) -> bool:
+    """May the rows go whose name another photo of the folder has now (_find_swaps)? Their own photos are gone like any
+    other missing one. If not, all the swaps wait: rows can't move to names that are still taken."""
+    h = _read_held(db).get(folder_id) or _Hold()
+    rest = set(dropped) - h.allowed
+    return bool(rest & h.keep) or _large_loss(len(rest), total - (len(dropped) - len(rest)))
+
+
+def _allowed(db: Database, folder_id: int) -> set[int]:
+    h = _read_held(db).get(folder_id)
+    return h.allowed if h is not None else set()
+
+
+def _remove_missing(db: Database, folder_id: int, gone: set[int], absent: set[int], waiting: set[int], total: int,
+                    dropped: int) -> tuple[list[int], list[int]]:
+    """Delete the rows of photos whose files are ``gone``, unless it is a loss to ask the user about first; returns the
+    deleted (photo ids, face ids). ``absent``: every row whose file wasn't seen, also those that can't be told
+    (``gone`` included); ``waiting``: rows of swaps that wait (_swaps_wait); ``total``: rows of the folder that this
+    scan began with, without the ``dropped`` ones that _write_swaps already deleted without asking.
+
+    The state, a yes that is used up and the deletion are saved together."""
+    with db.transaction():
+        if not db.one("SELECT 1 FROM folders WHERE id=?", (folder_id,)):
+            return [], []  # removed meanwhile, or in a folder that was added around it: that one is judged by itself
+        held = _read_held(db)
+        h = held.pop(folder_id, None) or _Hold()
+        go = gone & h.allowed
+        total -= len(go)
+        # Photos that were kept and can't be checked now (a subfolder that can't be read) are still a part of the loss.
+        rest = (gone - go) | waiting | (h.missing & absent - go)
+        nothing_seen = total >= HOLD_ALL and len((absent - go) | waiting) >= total
+        if nothing_seen or _large_loss(len(rest) + dropped, total + dropped):
+            kept = rest
+        else:
+            # What was kept stays kept until its files are back or the user says yes: while a folder is being copied
+            # back, the last few photos still to come must not go because the loss got small.
+            kept = (rest & (h.keep | h.missing)) | waiting
+        deleted = db.delete_photos(sorted(go | (gone - kept)))
+        if kept:
+            # A yes that couldn't be carried out for all of them is asked again.
+            held[folder_id] = _Hold(kept, set() if h.allowed else h.told, h.keep & kept)
+        _save_held(db, held)  # also without the folders that were removed
+    return deleted
+
+
 def _folder_over(db: Database, root: str) -> int | None:
     """The library folder that ``root`` is, or is inside of, now."""
     norm = os.path.normcase(os.path.abspath(root))
@@ -363,6 +546,7 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
     for folder in db.folders():
         fid, root = folder["id"], folder["path"]
         if not os.path.isdir(root):
+            _forget_yes(db, fid)
             continue  # drive unplugged? keep what we have
         progress(0, 0, f"Looking for photos and videos in {root}")
         known = {r["path"]: r for r in db.q("SELECT id, path, size, mtime, fp, kind, duration_ms FROM photos "
@@ -373,7 +557,13 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
             found[path] = (size, mtime)
             if len(found) % 500 == 0:
                 progress(0, 0, f"Looking for photos and videos… {len(found):,} found")
+        there = known.keys() & found.keys()
         _leave_out(db, root, found, known, unreadable, should_stop)
+        # Clips that aren't shown as videos any more: their files are there, so their rows are no loss.
+        left_out = {known[p]["id"] for p in there if p not in found}
+        # Rows whose file wasn't seen so far, whatever the reason.
+        absent = {r["id"] for p, r in known.items() if p not in found and p not in there}
+        known_now = len(known) - len(left_out)
 
         missing = {p: r for p, r in known.items() if p not in found and r["id"] not in held}
         if unreadable:
@@ -391,12 +581,22 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
             return read[path]
 
         swaps = _find_swaps(known, found, missing, held, fingerprint, lambda old, new: _edit_of(db, old, new))
+        waiting: set[int] = set()  # rows of photos that are gone, whose names other photos have: see _swaps_wait
+        n_dropped = 0
         if swaps.moves and not swaps.waiting.intersection(swaps.moves):
-            deleted = _write_swaps(db, swaps, found)
-            if rewritten is not None and deleted[0]:
-                rewritten(*deleted)
+            dropped = [r["id"] for r in swaps.dropped]
+            if _swaps_wait(db, fid, dropped, known_now):
+                waiting.update(dropped)
+            else:
+                allowed = _allowed(db, fid)
+                deleted = _write_swaps(db, swaps, found)
+                n_dropped = len(set(deleted[0]) - allowed)
+                known_now -= len(deleted[0])
+                if rewritten is not None and deleted[0]:
+                    rewritten(*deleted)
         for r in swaps.moves.values():
             missing.pop(r["path"], None)
+            absent.discard(r["id"])  # it is there, under another name
         settled = swaps.waiting.union(swaps.moves)
         # By kind as well: a photo that got a video's name (or the reverse) is something else now, not a moved photo.
         missing_by_fp: dict[tuple[int, str], list] = {}
@@ -472,6 +672,7 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                 if moved_row is not None:
                     # Same file, new name/location: keep its faces and people.
                     moved.append((path, mtime, moved_row["id"]))
+                    absent.discard(moved_row["id"])
                     missing.pop(moved_row["path"], None)
                 else:
                     new_rows.append((fid, path, size, mtime, fp, mtime, kind))
@@ -480,11 +681,18 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
         flush()
         # A moved file keeps its size: a missing photo the size of an unreadable (new or changed) file may just have
         # moved.
-        gone = [r["id"] for r in missing.values() if r["size"] not in unsure_sizes]
-        if gone:
-            deleted = db.delete_photos(gone)
-            if rewritten is not None:
-                rewritten(*deleted)
+        gone = {r["id"]: p for p, r in missing.items() if r["size"] not in unsure_sizes}
+        clips = [i for i in gone if i in left_out]
+        # Looked at once more: the files above can take minutes to check, and a copy or a drive may have gone on
+        # meanwhile. (A name in other upper and lower case is another file here, which has a row of its own.)
+        spelled = {os.path.normcase(p) for p in found} if gone else set()
+        back = {i for i, p in gone.items() if i not in left_out and os.path.isfile(p)
+                and os.path.normcase(p) not in spelled}
+        deleted = _remove_missing(db, fid, gone.keys() - left_out - back, absent - back, waiting, known_now, n_dropped)
+        if clips:
+            deleted = tuple(a + b for a, b in zip(deleted, db.delete_photos(clips)))
+        if rewritten is not None and deleted[0]:
+            rewritten(*deleted)
     db.cleanup_people()
     return changed
 
@@ -1391,4 +1599,8 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     away = " and ".join(([count(photos, "photo")] if photos else []) + ([count(videos, "video")] if videos else []))
     if away:
         msg += f" · {away} couldn't be opened and will be tried again on the next scan"
+    kept = sum(h.missing for h in held_folders(db))
+    if kept:
+        msg += f" · {count(kept, 'missing photo')} {'was' if kept == 1 else 'were'} kept until you decide about " \
+               f"{'it' if kept == 1 else 'them'}"
     return msg

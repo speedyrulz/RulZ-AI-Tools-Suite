@@ -58,11 +58,12 @@ def _install_busy_handler() -> None:
 ALREADY_OPEN = "RulZ Image Organizer is already open."
 
 
-def single_instance_lock():
+def single_instance_lock(wait_ms: int = 0):
     """One RulZ per library: a lock file in the library's data folder, held until the app exits. Returns
     (the held QLockFile, None), or (None, what to tell the user): ALREADY_OPEN when another RulZ has this
     library open, or why the lock couldn't be made (RulZ doesn't start then: two copies on one library would
-    break undo). A lock left by a RulZ that crashed (its process is gone) is taken over."""
+    break undo). A lock left by a RulZ that crashed (its process is gone) is taken over. ``wait_ms``: how long to
+    wait for another RulZ that is closing."""
     from PySide6.QtCore import QLockFile
 
     from . import config
@@ -75,7 +76,7 @@ def single_instance_lock():
         return None, f"RulZ Image Organizer couldn't lock its library folder ({folder}): {e.strerror or e}"
     lock = QLockFile(str(lock_file))
     lock.setStaleLockTime(0)  # stale only when its process is gone, never by age (RulZ runs for days)
-    if lock.tryLock(0):
+    if lock.tryLock(wait_ms):
         return lock, None
     err = lock.error()
     if err == QLockFile.LockError.LockFailedError:
@@ -83,6 +84,57 @@ def single_instance_lock():
     reason = {QLockFile.LockError.PermissionError: "the folder can't be written to"}.get(
         err, "the lock file couldn't be made")
     return None, f"RulZ Image Organizer couldn't lock its library folder ({folder}): {reason}."
+
+
+def _run_with_note(app, work, name: str, text: str) -> None:
+    """Run ``work`` on a thread, before the window is there; a small window with ``text`` shows after a second."""
+    import threading
+
+    t = threading.Thread(target=work, name=name, daemon=True)
+    t.start()
+    t.join(1.0)
+    if t.is_alive():
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+
+        from . import config
+
+        note = QLabel(text)
+        note.setWindowTitle(config.APP_NAME)
+        note.setAlignment(Qt.AlignCenter)
+        note.setContentsMargins(32, 24, 32, 24)
+        note.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        note.show()
+        while t.is_alive():
+            app.processEvents()
+            t.join(0.05)
+        note.close()
+
+
+def _finish_restore(app):
+    """Put a library that was restored from a backup in its place (see backup.finish_restore), before anything opens the
+    library. Returns ``(go on, outcome or None)``. When it couldn't be restored the user is told, and RulZ goes on with
+    the library from before; it doesn't start only while the library is neither the old nor the new one."""
+    from . import backup, config
+
+    result: list = []
+
+    def work():
+        try:
+            result.append(backup.finish_restore())
+        except Exception as e:  # noqa: BLE001 - it says it never raises; if it does, nothing may open the library
+            import traceback
+
+            traceback.print_exc()
+            result.append(backup.RestoreOutcome("failed", f"RulZ couldn't finish restoring your library ({e}). "
+                                                          "Nothing is lost. Please start RulZ again.", usable=False))
+
+    _run_with_note(app, work, "finish-restore",
+                   "Restoring your library from the backup…\nPlease don't turn off your PC.")
+    outcome = result[0]
+    if outcome is not None and outcome.status != "done":
+        _tell(config.APP_NAME, outcome.message)
+    return outcome is None or outcome.usable, outcome
 
 
 def _upgrade_library(app) -> str:
@@ -93,7 +145,6 @@ def _upgrade_library(app) -> str:
     included, runs off the UI thread; a window says so if it takes more than a second. If another program keeps
     the library locked for more than BUSY_WAIT, nothing is done this time and the user is told. If it fails, the
     app works as before with undo off. Returns "current", "done", "busy", "refused: why" or "failed: why"."""
-    import threading
     import traceback
 
     from . import config
@@ -127,23 +178,8 @@ def _upgrade_library(app) -> str:
             traceback.print_exc()
             result.append(f"failed: {e}")
 
-    t = threading.Thread(target=work, name="upgrade-ids", daemon=True)
-    t.start()
-    t.join(1.0)
-    if t.is_alive():
-        from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QLabel
-
-        note = QLabel("Updating your library for this version of RulZ…\nThis happens once and takes a moment.")
-        note.setWindowTitle(config.APP_NAME)
-        note.setAlignment(Qt.AlignCenter)
-        note.setContentsMargins(32, 24, 32, 24)
-        note.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-        note.show()
-        while t.is_alive():
-            app.processEvents()
-            t.join(0.05)
-        note.close()
+    _run_with_note(app, work, "upgrade-ids",
+                   "Updating your library for this version of RulZ…\nThis happens once and takes a moment.")
     r = result[0] if result else "failed: no result"
     if r == "busy":
         _tell(config.APP_NAME, "RulZ couldn't update your library for undo, because another program is using "
@@ -176,6 +212,37 @@ def _tell(title: str, text: str) -> None:
     from PySide6.QtWidgets import QMessageBox
 
     QMessageBox.information(None, title, text)
+
+
+AFTER_RESTART = "--after-restart"  # RulZ started itself again: the one before may still be closing
+RESTART_WAIT_MS = 60_000
+
+
+def _restart_command() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, AFTER_RESTART]
+    from pathlib import Path
+
+    return [sys.executable, str(Path(__file__).resolve().parent.parent / "run.py"), AFTER_RESTART]
+
+
+def _start_again() -> None:
+    """Start RulZ again, on its own: it must outlive this process, and look for nothing in this one's bundle (see
+    ui.common.run_explorer). Tests replace this function."""
+    import subprocess
+
+    from .ui import common
+
+    flags = 0x00000008 | 0x00000200 if sys.platform == "win32" else 0  # DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP
+    bundle = getattr(sys, "_MEIPASS", None) if getattr(sys, "frozen", False) else None
+    if bundle:
+        common._set_dll_directory(None)
+    try:
+        subprocess.Popen(_restart_command(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags, env=common.launcher_env())
+    finally:
+        if bundle:
+            common._set_dll_directory(bundle)
 
 
 SELF_TEST = "--self-test-recycle"  # a check of the built app, see recycle.self_test
@@ -218,30 +285,42 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_file)))
     # Dark by default; RULZ_THEME=light|dark forces one. The first launch asks (and saves the answer).
     theme.apply(app)
-    lock, problem = single_instance_lock()  # held until main() returns; a crashed RulZ's lock is taken over
+    # Held until main() returns; a crashed RulZ's lock is taken over.
+    lock, problem = single_instance_lock(RESTART_WAIT_MS if AFTER_RESTART in sys.argv[1:] else 0)
     if lock is None:
         _tell(config.APP_NAME, problem)
         return 0 if problem == ALREADY_OPEN else 1
-    if theme.env_override() is None and theme.saved_choice() is None and not config.background_mode():
-        from .ui.dialogs import choose_theme_first_run
-
-        choose_theme_first_run()
-    _install_busy_handler()
+    win = None
     try:
-        _upgrade_library(app)
-    except Exception:  # noqa: BLE001 - the app still starts; undo stays off
-        import traceback
+        go_on, restored = _finish_restore(app)
+        if not go_on:
+            return 1
+        if theme.env_override() is None and theme.saved_choice() is None and not config.background_mode():
+            from .ui.dialogs import choose_theme_first_run
 
-        traceback.print_exc()
-    try:
+            choose_theme_first_run()
+        _install_busy_handler()
+        try:
+            _upgrade_library(app)
+        except Exception:  # noqa: BLE001 - the app still starts; undo stays off
+            import traceback
+
+            traceback.print_exc()
         win = _open_window()
         if win is None:
             return 1
+        win.restore_outcome = restored  # None, or what became of a restore that was waiting
         win.showMinimized() if config.background_mode() else win.show()
-        return app.exec()
+        code = app.exec()
     finally:
         ThumbLoader.shutdown()
         lock.unlock()
+    if getattr(win, "restart_requested", False):  # e.g. to finish a restore
+        try:
+            _start_again()
+        except OSError as e:
+            _tell(config.APP_NAME, f"RulZ couldn't start itself again ({e.strerror or e}). Please start it yourself.")
+    return code
 
 
 if __name__ == "__main__":
