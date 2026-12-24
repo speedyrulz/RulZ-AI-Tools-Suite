@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { GridJob, GridRequest, GridRowKind, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from '@shared/grid'
 import { GRID_ASK_CELLS, GRID_MAX_PROMPTS, GRID_MAX_VALUES, GRID_START_CANCELLED, GRID_UNKNOWN, gridRowCount, gridYCount } from '@shared/grid'
+import type { TestSetContent } from '@shared/testSets'
 import type { ServerState } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
 import {
@@ -53,6 +54,7 @@ import {
   type SweepEstimate,
   type ValuesForm
 } from '../lib/grid'
+import { lostImageKeys } from '../lib/finish'
 import { mergePageWillChange } from '../lib/history'
 import { TWO_GPUS_KEY, TWO_REFERENCES_KEY, buildTwoGpus, keepTwoTicks, parallelImages, recallFlag, rememberFlag, setTick, twoGpuReason } from '../lib/twoGpu'
 import { useApp } from './app'
@@ -157,6 +159,10 @@ interface GridStore {
    *  store, and the workflow is loaded again from its path. Resolves true when the workflow loaded without error; on
    *  failure a toast says so, the workflow is cleared and the rest stays filled. */
   loadRequest: (req: GridRequest) => Promise<boolean>
+  /** Load of a test set: writes only the rows into the form (the setting, its values and the merge stay) and loads the
+   *  workflow as loadRequest does. `templatePath` null: the file is gone, so the workflow is cleared. Resolves true when
+   *  the workflow loaded without error. */
+  loadTestRows: (rows: Pick<TestSetContent, 'rowKind' | 'prompts' | 'seed' | 'seeds'>, templatePath: string | null) => Promise<boolean>
   select: (id: string) => void
   loadList: () => Promise<void>
   /** Asks for a cell image. `wanted` says whether the screen still shows it: an image that is still waiting for a turn when it
@@ -453,27 +459,23 @@ export const useGrid = create<GridStore>((set, get) => ({
       twoCheckedKey: null,
       twoCheckError: null
     })
-    const seq = ++templateSeq
-    set({ loadingTemplate: true })
-    try {
-      const info = await invoke('grid:loadTemplate', req.templatePath)
-      if (seq !== templateSeq) return false
-      if (!info) throw new Error('The file was not found.')
-      set({ template: info })
-      if (info.error) {
-        toast.error(`The workflow ${info.name} has a problem: ${info.error}`)
-        return false
-      }
-      rememberTemplatePath(info.path)
-      return true
-    } catch (e) {
-      if (seq !== templateSeq) return false
-      set({ template: null })
-      toast.error(`The workflow of this grid could not be loaded (${req.templatePath}): ${errText(e)} Choose a workflow again.`)
-      return false
-    } finally {
-      if (seq === templateSeq) set({ loadingTemplate: false })
-    }
+    return openWorkflow(req.templatePath, 'grid')
+  },
+
+  loadTestRows: async (rows, templatePath) => {
+    set({
+      rowKind: rows.rowKind,
+      prompts: rows.prompts.slice(),
+      seed: rows.seed,
+      ...(rows.seeds.length > 0 ? { seeds: rows.seeds.slice() } : {}),
+      pendingStart: null
+    })
+    if (templatePath !== null) return openWorkflow(templatePath, 'test set')
+    // A workflow that is still loading must not arrive now, and the last one must not come back when the page reopens.
+    ++templateSeq
+    rememberTemplatePath(null)
+    set({ template: null, loadingTemplate: false })
+    return false
   },
 
   select: (selectedId) => {
@@ -724,7 +726,10 @@ export const useGrid = create<GridStore>((set, get) => ({
       const failed = get().failedImages
       // A cell that changed may have an image now: its failed mark no longer applies.
       const cleared = changed.some((k) => k in failed)
+      // An image that is made again gets the same file name: the old one must not be shown for it.
+      const lost = new Set(lostImageKeys(prev, job).filter((k) => k in get().images))
       set({
+        ...(lost.size ? { images: Object.fromEntries(Object.entries(get().images).filter(([k]) => !lost.has(k))) } : {}),
         grids: upsertGrid(get().grids, job),
         ...(cleared ? { failedImages: Object.fromEntries(Object.keys(failed).filter((k) => !changed.includes(k)).map((k) => [k, true as const])) } : {})
       })
@@ -887,6 +892,31 @@ async function sendSweep(req: GridRequest): Promise<void> {
 function pruneFailures(failed: Record<string, true>, grids: GridJob[]): Record<string, true> {
   const ids = new Set(grids.map((g) => g.id))
   return Object.fromEntries(Object.keys(failed).filter((k) => ids.has(k.slice(0, k.indexOf('/')))).map((k) => [k, true as const]))
+}
+
+/** Loads the workflow of an earlier sweep or a test set. Unlike a chosen one, it never fills in its own prompt. */
+async function openWorkflow(path: string, of: 'grid' | 'test set'): Promise<boolean> {
+  const seq = ++templateSeq
+  useGrid.setState({ loadingTemplate: true })
+  try {
+    const info = await invoke('grid:loadTemplate', path)
+    if (seq !== templateSeq) return false
+    if (!info) throw new Error('The file was not found.')
+    useGrid.setState({ template: info })
+    if (info.error) {
+      toast.error(`The workflow ${info.name} has a problem: ${info.error}`)
+      return false
+    }
+    rememberTemplatePath(info.path)
+    return true
+  } catch (e) {
+    if (seq !== templateSeq) return false
+    useGrid.setState({ template: null })
+    toast.error(`The workflow of this ${of} could not be loaded (${path}): ${errText(e)} Choose a workflow again.`)
+    return false
+  } finally {
+    if (seq === templateSeq) useGrid.setState({ loadingTemplate: false })
+  }
 }
 
 function applyTemplate(info: GridTemplateInfo): void {

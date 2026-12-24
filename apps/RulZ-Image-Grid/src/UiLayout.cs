@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 
 namespace RulZImageGrid
 {
@@ -52,7 +53,7 @@ namespace RulZImageGrid
     /// <summary>The grid's numbers, for the old look's Output section and the new look's page header.</summary>
     sealed class GridInfo
     {
-        public int Count, Cols, Rows;
+        public int Count, Gaps, Cols, Rows; // Count: the images, without the empty slots (Gaps)
         public double CellW, CellH, SavedW, SavedH;
     }
 
@@ -66,9 +67,14 @@ namespace RulZImageGrid
             MessageBoxImage icon, string okText = null, bool danger = false, string oldTitle = "RulZ Image Grid")
         {
             if (Theme.NewLook) return NewDialog.Show(owner, title, text, buttons, icon, okText, danger);
-            return owner != null
-                ? MessageBox.Show(owner, text, oldTitle, buttons, icon)
-                : MessageBox.Show(text, oldTitle, buttons, icon);
+            ComponentDispatcher.PushModal(); // Windows' box doesn't do this itself, and a question that comes by itself waits for it
+            try
+            {
+                return owner != null
+                    ? MessageBox.Show(owner, text, oldTitle, buttons, icon)
+                    : MessageBox.Show(text, oldTitle, buttons, icon);
+            }
+            finally { ComponentDispatcher.PopModal(); }
         }
     }
 }

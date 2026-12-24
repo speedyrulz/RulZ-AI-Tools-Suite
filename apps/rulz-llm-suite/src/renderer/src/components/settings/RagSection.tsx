@@ -100,7 +100,7 @@ export function RagSection() {
             <FolderPlus size={14} /> Add folder
           </Button>
         </div>
-        {!folders.length && <div className="text-xs text-muted">No folders yet. Notes, Markdown, text, code and PDFs are read (scanned PDFs have no text). Your files are only read, never changed.</div>}
+        {!folders.length && <div className="text-xs text-muted">No folders yet. Notes, Markdown, text, code, PDFs and Word, Excel and PowerPoint files are read (scanned PDFs and pictures have no text). Your files are only read, never changed.</div>}
         {folders.map((f) => (
           <div key={f.id} className="rounded-md border border-border px-3 py-2">
             <div className="flex items-center gap-2">
@@ -113,7 +113,7 @@ export function RagSection() {
                   ? f.progress?.total
                     ? `Indexing ${f.progress.done} of ${f.progress.total} files`
                     : 'Indexing…'
-                  : `${f.files} files · ${f.chunks} parts${f.skipped ? ` · ${f.skipped} skipped` : ''}${f.indexedAt ? ` · ${relativeTime(f.indexedAt)}` : ''}`}
+                  : `${f.files} files · ${f.chunks} parts${f.skipped ? ` · ${f.skipped} skipped` : ''}${f.cut ? ` · ${f.cut} only partly indexed (very long)` : ''}${f.indexedAt ? ` · ${relativeTime(f.indexedAt)}` : ''}`}
               </div>
               <IconButton label="Index again (changed files)" disabled={f.state === 'indexing'} onClick={() => void invoke('rag:reindex', f.id, false)}>
                 <RefreshCw size={14} />
