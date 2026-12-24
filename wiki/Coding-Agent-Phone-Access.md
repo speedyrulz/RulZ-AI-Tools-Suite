@@ -44,7 +44,7 @@ What the phone app can do (projects, the chat with its thinking box, steps, chan
 
 ## Keeping the computer awake
 
-*New in 0.35.0.* The computer doesn't go to sleep by itself while a task, a practice batch or a [Coding practice](Coding-Agent-Coding-Practice) run is going. That includes a task that waits for your answer, so you can still answer it from the phone.
+*New in 0.37.0.* The computer doesn't go to sleep by itself while a task, a practice batch or a [Coding practice](Coding-Agent-Coding-Practice) run is going. That includes a task that waits for your answer, so you can still answer it from the phone.
 
 To let the phone connect at any time, turn on **Settings → Phone access → Stay awake while phone access is on**. It is off at first, and shown while phone access is on.
 
@@ -61,14 +61,14 @@ To let the phone connect at any time, turn on **Settings → Phone access → St
 
 ## Pictures from the phone
 
-*New in 0.35.0.* The computer accepts PNG, JPEG and WebP pictures from the phone, with the same limits as in this window: 4 per message and 10 MB each, and only when the model in use can see images. The phone app needs a version that can send them: see [Android App](Coding-Agent-Android-App). See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures).
+*New in 0.37.0.* The computer accepts PNG, JPEG and WebP pictures from the phone, with the same limits as in this window: 4 per message and 10 MB each, and only when the model in use can see images. The phone app needs a version that can send them: see [Android App](Coding-Agent-Android-App). See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures).
 
 - A picture you attached on the phone but never sent is deleted from the computer when the project closes, like a PDF, if the phone stayed connected. Otherwise it goes when you open the project again after a day.
 - A picture whose name doesn't end like one (`.png`, `.jpg`, `.webp`) is refused.
 
 ## A picture of your app
 
-*New in 0.35.0.* The phone can ask for a picture of the web page **Run my app** runs or opened. See [Run and Share](Coding-Agent-Run-and-Share#a-picture-of-your-app-on-the-phone) for how it works. The project must be one you can [browse from the phone](#browse-from-the-phone), and the phone never chooses which page is opened.
+*New in 0.37.0.* The phone can ask for a picture of the web page **Run my app** runs or opened. See [Run and Share](Coding-Agent-Run-and-Share#a-picture-of-your-app-on-the-phone) for how it works. The project must be one you can [browse from the phone](#browse-from-the-phone), and the phone never chooses which page is opened.
 
 ## Security
 
