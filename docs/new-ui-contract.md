@@ -748,9 +748,9 @@ Model card are phase 4.
 ### Settings (`/app/settings`)
 
 - `GET /api/v1/settings`: `{"local": bool, "history": {"folder", "missing", "moving"}, "notify": {"configured": bool,
-  "channels": n} , "after": After | null, "autostop": Autostop | null, "pc": {"keep_awake": bool, "windows": bool}}`.
-  No notification address is in it. `pc.windows` is true when the settings under `pc` do anything here (Windows, not a
-  vast.ai instance): the page shows its "This PC" card only then.
+  "channels": n} , "after": After | null, "autostop": Autostop | null, "pc": {"keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool}}`.
+  No notification address is in it. `pc.windows` is true when keeping awake does anything here (Windows, not a
+  vast.ai instance): the "This PC" card shows its keep-awake box only then.
 - Notifications, exactly as the classic dialog (`rulztrainer/notify.py`, `.rulz_settings.json` key `notify`), **local
   only**: `GET /api/v1/settings/notify` (the full settings, addresses included), `PUT /api/v1/settings/notify`,
   `POST /api/v1/settings/notify/test` `{"channel"}`.
@@ -759,13 +759,23 @@ Model card are phase 4.
   - While only a download from vast.ai is in the way, the countdown is held (the action stays chosen) and a full one
     starts when the download ends. Runs, sends, LoRA tests and rendering that are still going when it ends call the
     action off.
-- This PC (`rulztrainer/awake.py`, `.rulz_settings.json` key `pc`, the classic Monitor's Queue section), **local only**:
-  `PUT /api/v1/settings/pc` `{"keep_awake": bool}` → `{"ok": true, "keep_awake": bool, "windows": bool}`; anything
-  else answers 400 `bad_request`, a vast.ai instance 409 `state`.
-  - `{"pc": {"keep_awake": true}}` is the default, also for a missing or broken value; other keys of the file, and
-    under `pc`, are kept.
-  - While it is on, the WebUI asks Windows not to go to sleep by itself (the display may) while a run is going, a queue
-    that is not paused has waiting runs, a LoRA test or scoring runs, a Render on this PC helper is switched on (idle or
+- This PC (`rulztrainer/awake.py` and `gpubusy.py`, `.rulz_settings.json` key `pc`, the classic Monitor's Queue
+  section), **local only**: `PUT /api/v1/settings/pc` `{"keep_awake": bool, "gpu_busy_warn_gb": number}`, one or both →
+  `{"ok": true, "keep_awake": bool, "gpu_busy_warn_gb": number, "windows": bool}`. Neither, or a value of the wrong
+  type or range, answers 400 `bad_request` and saves nothing. `windows`: whether `keep_awake` does anything here (the
+  new UI shows its box only then; the card and the GPU warning are always there).
+  - `{"pc": {"keep_awake": true, "gpu_busy_warn_gb": 2.5}}` is the default, also for a missing or broken value; other
+    keys of the file, and under `pc`, are kept.
+  - A vast.ai instance takes `gpu_busy_warn_gb`; a body with `keep_awake` answers 409 `state` there.
+  - `gpu_busy_warn_gb` (0 to 64, 0 = off): a GPU the run uses on which other programs hold that many GB or more (MiB /
+    1024, from `nvidia-smi`, matched to `cuda:N` by PCI bus id) gives a warning, never a refusal. It is a `warning`
+    entry (`blocks: []`) in `GET /api/v1/draft/summary`'s `issues` (from the last GPU sample, none older than 30 s; with
+    none, the summary waits at most 1 s for the reading it starts), and `" Warning: <text>"` after the message of a start (direct or queued, not an
+    out-of-memory restart), whose `train.log` begins with `[gpu] Warning: <text>`. Left out: GPUs the app is using (its
+    run, a LoRA test (every GPU), scoring, an intruder run, Render on this PC) and for 30 s after; the WebUI process's
+    own torch memory is taken off. A send to vast.ai never carries it. No new route, event or run setting.
+  - While `keep_awake` is on, the WebUI asks Windows not to go to sleep by itself (the display may) while a run is
+    going, a queue that is not paused has waiting runs, a LoRA test or scoring runs, a Render on this PC helper is switched on (idle or
     not), the Fleet has active runs, or waiting runs in a queue that is not paused, a send is going, waiting or running
     (not an interrupted one), a download from vast.ai is going, or the after-queue countdown is on (running or held). `rulztrainer.train` holds a request of its own for its run, so a
     run that outlives the WebUI is covered. The request is dropped before the after-queue action.
