@@ -898,6 +898,21 @@ describe('image, saveImage, openFolder, delete', () => {
     expect(trashed).toEqual([join(gridsDir, job.id)])
     await expect(svc.delete('../x')).rejects.toThrow()
   })
+
+  it('drops a sweep of this session whose folder was deleted outside the app', async () => {
+    fake.client.script = () => undefined
+    const svc = service({
+      trashItem: async () => {
+        throw new Error('nothing to move')
+      }
+    })
+    const job = await svc.start(req())
+    await svc.cancel(job.id)
+    await expect(svc.delete(job.id)).rejects.toThrow('nothing to move')
+    await rm(join(gridsDir, job.id), { recursive: true })
+    await svc.delete(job.id)
+    expect((await svc.list()).map((g) => g.id)).not.toContain(job.id)
+  })
 })
 
 describe('seed rows', () => {

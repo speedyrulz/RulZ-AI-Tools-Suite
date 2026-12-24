@@ -23,7 +23,7 @@ from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downl
 from .auto_crop import AutoCropDialog, finish_searches
 from .controls import AdjustRow, ModeSwitch
 from .editor_page import EditorPage
-from .workers import ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key
+from .workers import ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key, problem_list
 
 ITEM_ROLE = Qt.UserRole + 1
 CARD_W, CARD_H, PAD = 220, 250, 10
@@ -951,7 +951,7 @@ class MainWindow(QMainWindow):
                 return
             msg = f"Saved {saved} of {len(jobs)} image(s) to\n{out_dir}"
             if errors:
-                msg += "\n\nProblems:\n" + "\n".join(f"• {n}: {e}" for n, e in errors[:10])
+                msg += problem_list(errors)
             if cancelled["yes"]:
                 msg += "\n\nYou cancelled, so the pictures after the last one saved are not in the folder."
             # Send to: only when something was saved, and only when the suite launcher is there

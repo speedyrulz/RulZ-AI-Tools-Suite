@@ -4,6 +4,9 @@
 // A sweep may vary a second setting (axisY): then every prompt or seed is a page of X across and Y down.
 import type { MergeRecipe } from './merge'
 
+/** The error for a grid whose folder is gone (deleted outside the app, say). */
+export const GRID_UNKNOWN = 'That grid is not known.'
+
 export const GRID_MIN_VALUES = 2
 export const GRID_MAX_VALUES = 8
 export const GRID_MAX_PROMPTS = 4

@@ -165,10 +165,12 @@ def match_probabilities(tokens: Sequence[dict] | None, tag_ids: Sequence[str]) -
     text = ""
     for tok in tokens or ():
         piece = tok.get("token") or ""
-        if _MATCH_KEY_RE.search(text[-40:]):
+        key = _MATCH_KEY_RE.search(text, max(0, len(text) - 40))
+        if key:
+            before = text[: key.start()]  # without the key itself: a tag can have the id "match"
             p = _value_probability(tok, piece)
-            owner = max(tag_ids, key=lambda t: text.rfind(f'"{t}"'), default=None)
-            if owner is not None and p is not None and text.rfind(f'"{owner}"') >= 0 and owner not in out:
+            owner = max(tag_ids, key=lambda t: before.rfind(f'"{t}"'), default=None)
+            if owner is not None and p is not None and before.rfind(f'"{owner}"') >= 0 and owner not in out:
                 out[owner] = p
         text += piece
     return out
