@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
-from rulztrainer import notify
+from rulztrainer import notify, storage
 
 # the messages that can carry them: a run finished, failed or stopped, on this PC and on vast.ai
 MEDIA_EVENTS = ("run_finished", "run_failed", "run_stopped", "fleet_run_done", "fleet_run_failed")
@@ -166,11 +166,12 @@ def picture_for(job_dir, status: dict | None = None, best_step=None, newer_than:
 
 
 def _running(row: dict) -> bool:
-    """That WebUI's process still runs: a killed one, or a power cut, never takes its address back."""
+    """That WebUI's process still runs: a killed one, or a power cut, never takes its address back. The start time alone
+    does not tell on Windows: it can still be read of a process that ended while its parent holds a handle to it."""
     try:
         import psutil
 
-        return abs(psutil.Process(row["pid"]).create_time() - row["created"]) <= 1.0
+        return storage.pid_alive(row["pid"]) and abs(psutil.Process(row["pid"]).create_time() - row["created"]) <= 1.0
     except Exception:  # noqa: BLE001  (gone, a broken row, no psutil: no link rather than a dead one)
         return False
 
