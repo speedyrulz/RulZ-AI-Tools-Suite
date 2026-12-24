@@ -1,7 +1,6 @@
 """The main window: the list of configurations on the left, the selected one on the right."""
 from __future__ import annotations
 
-import html
 import json
 import os
 import socket
@@ -15,7 +14,6 @@ from PySide6.QtCore import (QByteArray, QEvent, QEventLoop, QObject, QProcessEnv
                             Signal)
 from PySide6.QtGui import QWindowStateChangeEvent
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
-from PySide6.QtGui import Qt as QtText   # mightBeRichText is only in QtGui's Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
@@ -57,7 +55,7 @@ from .switch import CANCEL_TIP, SwitchControl
 from . import drive_check
 from .drive_check import DriveReading
 from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, NoWheelComboBox,
-                      NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, fit_button)
+                      NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, fit_button, plain)
 
 
 def _short_gpu(name: str) -> str:
@@ -65,14 +63,6 @@ def _short_gpu(name: str) -> str:
         if name.startswith(prefix):
             return name[len(prefix):]
     return name
-
-
-def plain(text: str) -> str:
-    """``text`` for a tooltip or message box, shown as it is. Qt guesses the format, and a configuration named
-    "Flux <s>old</s>" would lose the tag and every line break. Other text is returned unchanged."""
-    if not QtText.mightBeRichText(text):
-        return text
-    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
 
 
 class _SingleClicks(QObject):
