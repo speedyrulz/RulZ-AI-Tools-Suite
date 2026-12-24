@@ -58,7 +58,10 @@ When you resume, some images aren't where they were. (The new look's title is "N
 You chose *Delete permanently* in an earlier session. The app checks once before it deletes anything in a new session. **No** (**Cancel** in the new look) switches to *Move to Losers folder*.
 
 ### "Couldn't move the image back" on undo
-Something else now uses the original location, for example a file with the same name. Rename or move that file and try undo again.
+Something else now uses the original location, for example a file with the same name. Rename or move that file and try undo again. The message also appears while the drive with the Losers folder isn't connected.
+
+### "Undo the pick without this image?"
+The image that lost is no longer in the Losers folder, for example because you emptied it. **Yes** takes the pick back without that image, **No** keeps the pick.
 
 ### The **Send to Image Preparer** button is missing
 It appears when the tournament is decided, and only if:

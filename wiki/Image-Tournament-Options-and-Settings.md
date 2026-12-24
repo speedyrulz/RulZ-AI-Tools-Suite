@@ -52,13 +52,14 @@ A file is never overwritten. If a file with the same name is already in the Lose
 | **Subfolders** | When adding a folder, also include the images in its subfolders. The Losers folder and hidden folders (such as `$RECYCLE.BIN` at the root of a drive) are skipped, and each folder is scanned only once, even when a link or junction leads back to it. |
 | **Shuffle** | Randomize the order of newly added images instead of using file-name order. |
 | **Keep zoom** | Keep the zoom and position from one match to the next. |
+| **Hide names until there is a champion** (under **More**) | Hide file names and sizes during a match. Images you add are shuffled; turned on before the first pick, it shuffles the ones already there too. |
 | **Light mode** | Switch between the dark look and a light look with a white background. It switches immediately and is remembered. |
 
 ## Where settings are stored
 
 Settings and your tournament progress are saved in `%APPDATA%\RulZ Image Tournament`:
 
-- `settings.ini` holds your options (including the Loser choice, the Losers folder and Side by Side or Split), the window position, the look, the page size and the folder you last added from.
+- `settings.ini` holds your options (including the Loser choice, the Losers folder and the view), the window position, the look, the page size and the folder you last added from.
 - `tournament.txt` holds the tournament in progress, so it can be resumed.
 - `startup.profile` is a note .NET keeps to start the app faster. It is made again if you delete it.
 - `picks.txt` and `launches.txt` appear now and then. They hold picks and images not saved yet, so nothing is lost after a crash.

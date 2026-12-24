@@ -29,7 +29,7 @@ namespace RulZ.ImageTournament
         sealed class UndoEntry
         {
             public Tournament.Snapshot Before;
-            public string Loser;
+            public string Loser; // null: the pair was put off or both were kept (see ChangePair)
             public string MovedTo;
         }
 
@@ -109,7 +109,9 @@ namespace RulZ.ImageTournament
         Task<string> _saving; // tournament.txt is being written on a worker thread (see FlushState)
         PendingPick _pick; // the pick being carried out, while its losing file is handled
         UndoEntry _undoing; // the undo whose image is being moved back by _undoMove
-        Task _undoMove;
+        Task<bool> _undoMove; // false: the image is gone (see MoveBack)
+        // Images that undone picks had to do without, because their files are gone. Older undo steps still list them.
+        readonly HashSet<string> _undoneWithout = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Images that lost while a scan for new images is running (true: the file is no longer there). The scan may have
         // listed them before they lost, so AddFound leaves them out.
         readonly Dictionary<string, bool> _lostInScan = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -135,7 +137,10 @@ namespace RulZ.ImageTournament
         // The options, as the layouts show them and settings.ini keeps them.
         int _loserAction;
         string _losersFolder = "";
-        bool _subfolders, _shuffle, _keepZoom;
+        bool _subfolders, _shuffle, _keepZoom, _blind;
+        ViewMode _twoUp; // the view V goes back to from the flip view
+        ToolStripDropDown _menu; // the open menu of an image
+        bool _reordering; // a change of the order is being saved (see ChangeOrder): adds wait for it
 
         public MainForm(string[] startupPaths)
         {
@@ -184,7 +189,9 @@ namespace RulZ.ImageTournament
             catch (ArgumentException) { }
 
             LoadLogo();
+            KeyPreview = true; // for OnKeyUp
             _view = new CompareView { Dock = DockStyle.Fill, AllowDrop = true, Logo = _logo };
+            _view.MouseUp += (s, e) => { if (e.Button == MouseButtons.Right) ShowImageMenu(e.Location); };
             _view.UseComfortableType(_newUi);
             _sendNoteTimer.Tick += delegate { _sendNoteTimer.Stop(); _sendNote = null; if (!IsDisposed) UpdateStatus(); };
             Activated += delegate { UpdateSendButton(); }; // the launcher may have been set up meanwhile
@@ -302,11 +309,20 @@ namespace RulZ.ImageTournament
 
         internal void SetMode(ViewMode mode)
         {
+            if (mode != ViewMode.Flip) _twoUp = mode;
             _view.Mode = mode;
             _layout.ShowOptions();
             _view.Focus();
             SaveOptions();
         }
+
+        // V and S: between the two views that show both images, also back from the flip view.
+        void ToggleTwoUp()
+        {
+            SetMode(_view.Mode == ViewMode.Flip ? _twoUp : _view.Mode == ViewMode.Split ? ViewMode.SideBySide : ViewMode.Split);
+        }
+
+        internal void LeaveFlip() { SetMode(_twoUp); }
 
         internal void FocusView() { if (!IsDisposed) _view.Focus(); }
 
@@ -326,10 +342,131 @@ namespace RulZ.ImageTournament
         internal bool Subfolders { get { return _subfolders; } }
         internal bool Shuffle { get { return _shuffle; } }
         internal bool KeepZoom { get { return _keepZoom; } }
+        internal bool Blind { get { return _blind; } }
 
         internal void SetSubfolders(bool on) { _subfolders = on; SaveOptions(); }
         internal void SetShuffle(bool on) { _shuffle = on; SaveOptions(); }
         internal void SetKeepZoom(bool on) { _keepZoom = on; SaveOptions(); }
+
+        // Blind mode hides the names until there is a champion. Before the first pick it also shuffles what is there: images
+        // are paired in the order of their names.
+        internal async void SetBlind(bool on)
+        {
+            if (on == _blind) return;
+            if (_busy || AddsWait || Stopping) { _layout.ShowOptions(); return; } // a pick is being carried out: it keeps its match
+            _blind = _view.Blind = on;
+            _layout.ShowOptions();
+            SaveOptions();
+            UpdateStatus();
+            // A pair put off or kept is a choice made too: the shuffle would drop it, and its undo.
+            if (!on || _t.MatchesPlayed > 0 || _history.Count > 0 || !_t.HasMatch) return;
+            // Undo would bring the old order back, and with it the names' order.
+            if (await ChangeOrder(t => t.ShuffleBeforeFirstPick(_random), "The images were not shuffled")) ClearHistory();
+            else if (!Stopping)
+            {
+                // Hidden names in the names' own order would give them away.
+                _blind = _view.Blind = false;
+                _layout.ShowOptions();
+                SaveOptions();
+                UpdateStatus();
+            }
+            if (!IsDisposed && !_closing) ShowCurrent();
+        }
+
+        // ---------- Changing the order ----------
+
+        // Changes the bracket other than by a pick. After a crash, picks are found again by their pair (PickJournal.Reconcile),
+        // so a pick made on an order that tournament.txt doesn't have would be lost, and every pick after it. So the changed
+        // tournament is saved first, and is the current one only once that worked: true. Meanwhile no pick, undo or add
+        // starts. False if it couldn't be saved (the user is told failed) or the window is closing: nothing has changed.
+        async Task<bool> ChangeOrder(Func<Tournament, bool> change, string failed)
+        {
+            if (_busy || AddsWait || Stopping) return false;
+            _busy = _reordering = true;
+            UpdateSendButton();
+            bool changed = false;
+            string error = null;
+            try
+            {
+                Tournament next = _t.Clone();
+                if (!change(next)) return false;
+                if (!_holdState) // while it is held, nothing is journaled either
+                {
+                    while (_saving != null) { await _saving; await Task.Yield(); }
+                    if (_closing || IsDisposed) return false;
+                    Tournament copy = next.CopyToSave();
+                    Task<string> saving = _saving = Task.Run(() => WriteState(copy, null));
+                    try { error = await saving; }
+                    finally { _saving = null; }
+                    if (_closing || IsDisposed) return false; // closing saved the tournament as it was
+                }
+                if (error == null)
+                {
+                    _t = next;
+                    changed = true;
+                    if (!_holdState)
+                    {
+                        _stateDue = false;
+                        _stateFailures.Record(true);
+                        if (_launchesDelete) DeleteLaunches();
+                    }
+                }
+            }
+            finally
+            {
+                _busy = _reordering = false;
+                if (!IsDisposed && !_closing)
+                {
+                    UpdateSendButton();
+                    if (_stateDue && !_saveTimer.Enabled) _saveTimer.Start();
+                }
+                // Also while _closing: another program may have cancelled the shutdown that set it.
+                if (_closeWhenDone && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(Close));
+            }
+            if (error != null && !Stopping)
+                Ask(new Notice
+                {
+                    Title = failed,
+                    Text = failed + ", because your progress couldn't be saved to " + Settings.Folder + ":\n\n" + error,
+                    Body = "Your progress couldn't be saved to " + Settings.Folder + ":\n\n" + error + "\n\nNothing has changed. Try again in a moment.",
+                    Icon = MessageBoxIcon.Warning,
+                });
+            if (!Stopping) AddPendingPaths(); // what was handed in meanwhile
+            return changed;
+        }
+
+        // ---------- An image's menu ----------
+
+        void ShowImageMenu(Point at)
+        {
+            LoadedImage image = _view.ImageAt(at);
+            // Not while a pick moves the file, and not where the names are hidden.
+            if (image == null || _busy || Stopping || _blind && _t.HasMatch) return;
+            if (_menu != null) _menu.Dispose();
+            var menu = new ThemedMenu(_layout is NewLayout);
+            _menu = menu;
+            string path = image.Path;
+            menu.Add("Show in Explorer", null, delegate { if (!_busy) ShowInExplorer(path); });
+            menu.Add("Copy path", null, delegate { CopyToClipboard("the path", () => path); });
+            if (image.Bitmap != null) menu.Add("Copy image", null, delegate { CopyToClipboard("the image", () => _view.CopyOf(image)); });
+            menu.Show(_view, at);
+        }
+
+        void CopyToClipboard(string what, Func<object> get)
+        {
+            string error;
+            try
+            {
+                object data = get();
+                if (data == null) return; // another pair is shown by now
+                using (data as IDisposable) Clipboard.SetDataObject(data, true, 5, 100);
+                return;
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { error = "Another program is using the clipboard. Try again in a moment."; }
+            catch (ArgumentException) { error = "There is not enough memory for a copy of it."; }
+            catch (OutOfMemoryException) { error = "There is not enough memory for a copy of it."; }
+            Ask(new Notice { Title = "Couldn't copy " + what, Text = "Couldn't copy " + what + ".\n\n" + error, Body = error, Icon = MessageBoxIcon.Warning });
+        }
 
         // ---------- Settings & lifecycle ----------
 
@@ -340,7 +477,9 @@ namespace RulZ.ImageTournament
             _subfolders = _settings.GetBool("subfolders", false);
             _shuffle = _settings.GetBool("shuffle", false);
             _keepZoom = _settings.GetBool("keepZoom", false);
-            SetMode(_settings.Get("viewMode", "") == "Split" ? ViewMode.Split : ViewMode.SideBySide); // shows all the options
+            _blind = _view.Blind = _settings.GetBool("blind", false);
+            _twoUp = _settings.Get("viewMode", "") == "Split" ? ViewMode.Split : ViewMode.SideBySide;
+            SetMode(_settings.GetBool("flip", false) ? ViewMode.Flip : _twoUp); // shows all the options
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -518,10 +657,10 @@ namespace RulZ.ImageTournament
         void FinishUndoBeforeClosing()
         {
             UndoEntry last = _undoing;
-            Task move = _undoMove;
+            Task<bool> move = _undoMove;
             if (last == null || move == null) return;
             _undoing = null;
-            try { if (!move.Wait(5000)) return; }
+            try { if (!move.Wait(5000) || !move.Result) return; } // an image that is gone: the user wasn't asked yet, so the pick stands
             catch (AggregateException) { return; } // the move back failed: the pick stands
             if (_history.Count == 0 || _history[_history.Count - 1] != last) return;
             UndoPick(last);
@@ -533,11 +672,19 @@ namespace RulZ.ImageTournament
         {
             _history.RemoveAt(_history.Count - 1);
             Interlocked.Increment(ref _undos);
-            _t.Restore(last.Before); // images added since the pick stay in
-            if (last.MovedTo != null) _t.Remove(last.MovedTo);
+            TakeBack(_t, last);
             _lostInScan.Remove(last.Loser);
             // A scan of the Losers folder may have listed the image there before it moved back.
             if (_collecting && last.MovedTo != null) _lostInScan[last.MovedTo] = true;
+        }
+
+        void TakeBack(Tournament t, UndoEntry last)
+        {
+            t.Restore(last.Before); // images added since stay in
+            if (last.MovedTo != null) t.Remove(last.MovedTo);
+            if (_undoneWithout.Count == 0) return;
+            _undoneWithout.RemoveWhere(File.Exists); // put back by the user meanwhile
+            t.RemoveAll(_undoneWithout);
         }
 
         void StoreOptions()
@@ -547,7 +694,9 @@ namespace RulZ.ImageTournament
             _settings.Set("subfolders", _subfolders);
             _settings.Set("shuffle", _shuffle);
             _settings.Set("keepZoom", _keepZoom);
-            _settings.Set("viewMode", _view.Mode);
+            _settings.Set("viewMode", _twoUp); // the launcher's backup and older versions know these two
+            _settings.Set("flip", _view.Mode == ViewMode.Flip);
+            _settings.Set("blind", _blind);
             if (!_themeUnchosen) _settings.Set("theme", Theme.IsLight ? "light" : "dark");
         }
 
@@ -717,11 +866,7 @@ namespace RulZ.ImageTournament
                 if (IsDisposed || _closing) return; // closed (or logged off) while asking: the file stays for next time
                 if (answer != DialogResult.Yes && answer != DialogResult.No)
                 {
-                    // Esc, the X or Alt+F4 in the new UI: no answer, so nothing is deleted. Kept for later, as after "Not now"
-                    // below.
-                    _resuming = false;
-                    TrimCache(_onScreen);
-                    AddPendingPaths();
+                    KeepSavedForLater(); // the question was only closed: that must not delete anything
                     return;
                 }
                 if (answer != DialogResult.Yes)
@@ -768,11 +913,7 @@ namespace RulZ.ImageTournament
                     if (IsDisposed || _closing) return;
                     if (keepGoing != DialogResult.Yes)
                     {
-                        // Kept for later: _holdState stays set, so images handed in during the questions only start
-                        // a new tournament after AddFound has asked whether to replace the saved one.
-                        _resuming = false;
-                        TrimCache(_onScreen);
-                        AddPendingPaths();
+                        KeepSavedForLater();
                         return;
                     }
                     saved.RemoveAll(missing);
@@ -781,13 +922,22 @@ namespace RulZ.ImageTournament
                 // Adds waited, so normally nothing is in _t yet; anything that did get in joins the resumed tournament.
                 if (!_t.IsEmpty) saved.Add(_t.AliveImages().Where(p => !saved.Contains(p)).ToList());
                 _t = saved;
-                _history.Clear();
+                ClearHistory();
                 _holdState = false;
                 SaveStateSoon();
                 ShowCurrent();
                 AddPendingPaths(); // images handed in during the questions join the resumed tournament
             }
             finally { _resuming = false; } // never left set by an early return, or adds and New Tournament would stay blocked
+        }
+
+        // The saved tournament is offered again at the next start: _holdState stays set, so images handed in during the
+        // questions only start a new tournament after AddFound has asked whether to replace the saved one.
+        void KeepSavedForLater()
+        {
+            _resuming = false;
+            TrimCache(_onScreen);
+            AddPendingPaths();
         }
 
         // The images whose file isn't there, in the same order. Several are asked about at once: each answer is a wait for
@@ -964,7 +1114,7 @@ namespace RulZ.ImageTournament
         }
 
         // A question about which tournament goes on is open: images handed in wait for the answer.
-        bool AddsWait { get { return _resuming || _abandoning; } }
+        bool AddsWait { get { return _resuming || _abandoning || _reordering; } }
 
         // Looks for images off the UI thread (large folders take a while), then adds them.
         // Paths dropped while a search is running, or while a saved tournament is being resumed, are queued
@@ -1045,7 +1195,7 @@ namespace RulZ.ImageTournament
                 });
                 return;
             }
-            if (_shuffle)
+            if (_shuffle || _blind)
                 for (int i = fresh.Count - 1; i > 0; i--)
                 {
                     int j = _random.Next(i + 1);
@@ -1071,7 +1221,7 @@ namespace RulZ.ImageTournament
                     return;
                 // The held save's picks journal stays until the new tournament is written: its lines carry the old
                 // tournament's id, so they never apply to the new one, and the first save of it prunes them.
-                _history.Clear();
+                ClearHistory();
                 _holdState = false;
                 _heldNote = null;
             }
@@ -1387,9 +1537,11 @@ namespace RulZ.ImageTournament
                 s.Round = _t.Round;
                 s.MatchInRound = _t.MatchInRound;
                 s.MatchesInRound = _t.MatchesInRound;
-                s.Bye = _t.ByeThisRound;
+                s.Bye = _blind && _t.ByeThisRound != null ? "name hidden" : _t.ByeThisRound;
                 s.Remaining = _t.Remaining;
                 s.TotalMatches = _t.TotalMatches;
+                s.CanDecideLater = _t.CanDecideLater;
+                s.CanKeepBoth = _t.CanKeepBoth;
                 Text = string.Format("{0} — Round {1}, {2} left", AppName, _t.Round, _t.Remaining);
             }
             else if (s.Champion != null)
@@ -1579,12 +1731,34 @@ namespace RulZ.ImageTournament
             });
         }
 
+        internal void DecideLater() { ChangePair(t => t.DecideLater(), "The match was not put off"); }
+
+        internal void KeepBoth() { ChangePair(t => t.KeepBoth(), "Keeping both was not recorded"); }
+
+        // Goes on without deciding the match. No file is touched, whatever happens to losing images.
+        async void ChangePair(Func<Tournament, bool> change, string failed)
+        {
+            if (!_t.HasMatch) return;
+            _view.Focus();
+            if (!_ready || JustShown) return;
+            var before = new UndoEntry { Before = _t.TakeSnapshot() };
+            if (!await ChangeOrder(change, failed)) return;
+            AddUndo(before);
+            ShowCurrent();
+        }
+
         // A pick that finished after closing (for a Windows shutdown) already saved: recorded and saved at once,
         // without showing anything.
         void RecordWhileClosing(PendingPick pick, LoserFiles files)
         {
             string error;
             if (RecordPick(pick, files)) SaveState(out error);
+        }
+
+        void AddUndo(UndoEntry entry)
+        {
+            _history.Add(entry);
+            if (_history.Count > MaxUndo) _history.RemoveAt(0);
         }
 
         // Records a pick whose file work is done, if the match it was made on is still the current one.
@@ -1594,10 +1768,9 @@ namespace RulZ.ImageTournament
             if (!_t.HasMatch || _t.Left != pick.Left || _t.Right != pick.Right) return false;
             if (files.Action == LoserAction.Move || files.Action == LoserAction.Keep)
             {
-                _history.Add(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo });
-                if (_history.Count > MaxUndo) _history.RemoveAt(0);
+                AddUndo(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo });
             }
-            else _history.Clear(); // recycled or deleted: neither this pick nor any before it can be undone
+            else ClearHistory(); // recycled or deleted: neither this pick nor any before it can be undone
             _t.Choose(pick.KeepLeft);
             if (_collecting)
             {
@@ -1705,6 +1878,14 @@ namespace RulZ.ImageTournament
         {
             if (_history.Count == 0 || _busy || Stopping) return;
             var last = _history[_history.Count - 1];
+            if (last.Loser == null)
+            {
+                if (!await ChangeOrder(t => { TakeBack(t, last); return true; }, "The undo was not done")) return;
+                _history.Remove(last);
+                ShowCurrent();
+                _view.Focus();
+                return;
+            }
             // Like a pick: the move back runs on a worker thread, and nothing else may change the tournament
             // until the undo is recorded.
             _busy = true;
@@ -1725,15 +1906,12 @@ namespace RulZ.ImageTournament
             if (last.MovedTo != null)
             {
                 string from = last.MovedTo, to = last.Loser;
+                bool back;
                 try
                 {
                     _undoing = last;
-                    _undoMove = Task.Run(() =>
-                    {
-                        if (File.Exists(to)) throw new IOException("A file with that name already exists at the original location.");
-                        File.Move(from, to);
-                    });
-                    await _undoMove;
+                    _undoMove = Task.Run(() => MoveBack(from, to));
+                    back = await _undoMove;
                 }
                 catch (Exception ex)
                 {
@@ -1742,7 +1920,7 @@ namespace RulZ.ImageTournament
                     {
                         Title = "Couldn't move the image back",
                         Text = "Couldn't move the image back from the Losers folder:\n" + from + "\n\n" + ex.Message,
-                        Body = "It is still in the Losers folder:\n" + from + "\n\n" + ex.Message,
+                        Body = "It was moved to:\n" + from + "\n\n" + ex.Message,
                         Icon = MessageBoxIcon.Warning,
                     });
                     return;
@@ -1753,7 +1931,7 @@ namespace RulZ.ImageTournament
                     // Windows is shutting down and the close stopped waiting for this move before it was done. The
                     // image is back now, so the undo is recorded and saved; if the close already recorded it, the
                     // entry is no longer the last one and nothing happens twice.
-                    if (_history.Count > 0 && _history[_history.Count - 1] == last)
+                    if (back && _history.Count > 0 && _history[_history.Count - 1] == last)
                     {
                         UndoPick(last);
                         string error;
@@ -1761,11 +1939,61 @@ namespace RulZ.ImageTournament
                     }
                     return;
                 }
+                if (!back)
+                {
+                    if (Stopping) return; // closing: the pick stands, without a question
+                    // It used to stay the next pick to undo, so no pick before it could be undone either.
+                    var without = Ask(new Notice
+                    {
+                        Title = "Undo the pick without this image?",
+                        Text = "The image is no longer in the Losers folder:\n" + from + "\n\nUndo the pick without it?",
+                        Body = "It is no longer in the Losers folder:\n" + from
+                            + "\n\nThe pick is taken back, but this image can't return to the tournament.",
+                        Buttons = MessageBoxButtons.YesNo,
+                        Icon = MessageBoxIcon.Warning,
+                        YesText = "Undo without it",
+                        NoText = "Keep the pick",
+                    });
+                    if (without != DialogResult.Yes || _closing || IsDisposed) return; // asked to close meanwhile: this answer still counts
+                    _undoneWithout.Add(to);
+                }
             }
             UndoPick(last);
             SaveStateSoon();
             ShowCurrent();
             _view.Focus();
+        }
+
+        // Runs on a worker thread. Moves an undone pick's loser back; also true when the user already put it back. False when
+        // the image is gone. Throws when it can't be moved, or when that can't be told (its drive isn't connected).
+        static bool MoveBack(string from, string to)
+        {
+            if (IsDeleted(from))
+            {
+                if (File.Exists(to)) return true;
+                return false;
+            }
+            if (File.Exists(to)) throw new IOException("A file with that name already exists at the original location.");
+            File.Move(from, to);
+            return true;
+        }
+
+        // True only when Windows says there is no such file on a drive that is there; never throws, unlike IsGone. The Losers
+        // folder itself may be gone: the app made it, and deleting all of it is how losers are cleared out.
+        internal static bool IsDeleted(string path)
+        {
+            try { File.GetAttributes(path); return false; }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return Directory.Exists(Path.GetPathRoot(path)); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        // No pick made so far can be undone any more.
+        void ClearHistory()
+        {
+            _history.Clear();
+            _undoneWithout.Clear(); // it is for older undo steps only: the images can be part of another tournament
         }
 
         internal void NewTournament(bool confirm)
@@ -1780,7 +2008,7 @@ namespace RulZ.ImageTournament
             // Images that lost but are still where they were can join the new tournament.
             foreach (var p in _lostInScan.Where(l => !l.Value).Select(l => l.Key).ToList()) _lostInScan.Remove(p);
             _t = new Tournament();
-            _history.Clear();
+            ClearHistory();
             _stateDue = false;
             if (!_settingsUnsaved) _saveTimer.Stop(); // a settings retry keeps the timer going
             // After stopping the timer: a delete that fails restarts it to try again.
@@ -1831,8 +2059,8 @@ namespace RulZ.ImageTournament
                 const string Gone = "It may have been moved or deleted, or its drive isn't connected.\n\n";
                 Ask(new Notice
                 {
-                    Title = "The champion's file could not be found",
-                    Text = "The champion's file could not be found. " + Gone + path,
+                    Title = "The image could not be found",
+                    Text = "The image could not be found. " + Gone + path,
                     Body = Gone + path,
                     Icon = MessageBoxIcon.Warning,
                 });
@@ -1910,6 +2138,19 @@ namespace RulZ.ImageTournament
 
         // ---------- Keyboard ----------
 
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            base.OnKeyUp(e);
+            if (e.KeyCode == Keys.X) _view.ShowOther = false;
+        }
+
+        // The key can be let go in another window.
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            _view.ShowOther = false;
+        }
+
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == Keys.Escape && _layout.HandleEscape()) return true;
@@ -1928,13 +2169,29 @@ namespace RulZ.ImageTournament
                 case Keys.NumPad2:
                     if (_t.HasMatch && !KeyRouting.IsRepeat(msg)) { _layout.PickKeyPressed(false); Choose(false); }
                     return true;
+                case Keys.Down:
+                case Keys.L:
+                    if (!_t.HasMatch) break; // the arrows then move between the buttons
+                    if (!KeyRouting.IsRepeat(msg)) DecideLater();
+                    return true;
+                case Keys.Up:
+                case Keys.B:
+                    if (!_t.HasMatch) break;
+                    if (!KeyRouting.IsRepeat(msg)) KeepBoth();
+                    return true;
                 case Keys.Control | Keys.Z:
                 case Keys.Back:
                     Undo();
                     return true;
                 case Keys.V:
                 case Keys.S:
-                    SetMode(_view.Mode == ViewMode.Split ? ViewMode.SideBySide : ViewMode.Split);
+                    ToggleTwoUp();
+                    return true;
+                case Keys.X:
+                    // Held down it stays with the first press: a new pair starts with its left image.
+                    if (KeyRouting.IsRepeat(msg)) return true;
+                    if (_view.Mode != ViewMode.Flip) SetMode(ViewMode.Flip);
+                    else _view.ShowOther = true;
                     return true;
                 case Keys.F:
                 case Keys.D0:
