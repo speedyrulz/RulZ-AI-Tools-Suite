@@ -2,7 +2,8 @@
 
 The grid is a QListView (icon mode) over a model of ``RankedEntry`` rows, painted by a delegate.
 Thumbnails are read lazily on first paint and cached; a re-score or a filter change only
-reorders rows, it never reloads a thumbnail. The groups of ``posematch.library.rank`` sit in a
+reorders rows, it never reloads a thumbnail. A tile whose match is someone other than the main
+person of the picture outlines that person on the thumbnail. The groups of ``posematch.library.rank`` sit in a
 row of chips above the grid: "Matches" first, then one chip per non-empty group; picking a
 group shows its files instead of the grid.
 """
@@ -61,6 +62,8 @@ def thumb_size() -> tuple[int, int]:
 CACHE_LIMIT = 240  # about 0.3 MB each; "Show top" starts at 200
 MATCHES_KEY = "matches"
 PARTS_TOO_LITTLE = "The parts left out leave too little to compare."
+OUTLINE_WIDTH = 2.0  # the line round the matched person on a thumbnail, with a dark line under it
+OUTLINE_UNDER = 4.0
 # The rank titles name command-line steps ("run index"); the window has its own words for them.
 _CHIP_TITLES = {**GROUP_TITLES, "not_analysed": "Not analysed yet", "engine_error": "Engine error"}
 EntryRole = Qt.ItemDataRole.UserRole
@@ -96,6 +99,35 @@ class ThumbCache:
 
     def __len__(self) -> int:
         return len(self._items)
+
+
+def person_words(entry: RankedEntry) -> str:
+    """'person 2 of 3' for a match by someone other than the main person of the picture, else ''."""
+    return f"person {entry.person + 1} of {entry.people_in_reference}" if entry.person > 0 else ""
+
+
+def person_outline(entry: RankedEntry, picture: QRectF) -> QRectF | None:
+    """Where the matched person is in ``picture`` (where the thumbnail is drawn), kept inside it so
+    that the whole line shows. None for the main person, without a box or picture size, or when
+    nothing of the box is in the picture. Not mirrored: thumbnails are drawn as the file is."""
+    if entry.person <= 0:
+        return None
+    box, size = entry.box, entry.image_size
+    if box is None or size is None:
+        return None
+    sx, sy = picture.width() / size[0], picture.height() / size[1]
+    area = QRectF(picture.left() + box[0] * sx, picture.top() + box[1] * sy,
+                  (box[2] - box[0]) * sx, (box[3] - box[1]) * sy)
+    half = OUTLINE_UNDER / 2
+    area = area.intersected(picture.adjusted(half, half, -half, -half))
+    return None if area.isEmpty() else area
+
+
+def limbs_line(entry: RankedEntry) -> str:
+    """A tile's last line: the limbs compared, after the matched person when that is not the main one."""
+    limbs = f"{entry.limbs_compared} limbs"
+    who = person_words(entry)
+    return f"{who.capitalize()} · {limbs}" if who else limbs
 
 
 class ResultsModel(QAbstractListModel):
@@ -144,13 +176,15 @@ class ResultsModel(QAbstractListModel):
         if role == Qt.ItemDataRole.DisplayRole:
             return os.path.basename(entry.path)
         if role == Qt.ItemDataRole.ToolTipRole:
-            return entry.path
+            who = person_words(entry)
+            return f"{entry.path}\nMatched: {who}" if who else entry.path
         return None
 
 
 class ResultDelegate(QStyledItemDelegate):
     """One match: thumbnail, file name, the total score large, pose and facing, a Mirrored
-    badge when the mirrored pose matched, and the number of limbs compared."""
+    badge when the mirrored pose matched, and the number of limbs compared. A match by someone other
+    than the main person is outlined on the thumbnail and named before the limbs."""
 
     def __init__(self, cache: ThumbCache, parent=None) -> None:
         super().__init__(parent)
@@ -192,6 +226,7 @@ class ResultDelegate(QStyledItemDelegate):
             target = QRectF(0, 0, scaled.width(), scaled.height())
             target.moveCenter(thumb_rect.center())
             painter.drawPixmap(target.toRect(), pixmap)
+            self._outline(painter, entry, QRectF(target.toRect()))
         else:
             painter.drawPixmap(QPoint(int(thumb_rect.center().x() - 8), int(thumb_rect.center().y() - 8)),
                                theme.icon_pixmap("image", "faint", 16))
@@ -225,9 +260,24 @@ class ResultDelegate(QStyledItemDelegate):
                          f"Pose {round(entry.pose)} · Facing {facing}")
         y += theme.pick(17, 22)
         painter.setPen(t("faint"))
+        last = QFontMetrics(small).elidedText(limbs_line(entry), Qt.TextElideMode.ElideRight, int(width))
         painter.drawText(QRectF(x, y, width, line), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-                         f"{entry.limbs_compared} limbs")
+                         last)
         painter.restore()
+
+    @staticmethod
+    def _outline(painter: QPainter, entry: RankedEntry, picture: QRectF) -> None:
+        """The accent line round the matched person, over a dark one so it shows on any picture."""
+        area = person_outline(entry, picture)
+        if area is None:
+            return
+        dark = theme.colour("shadow")  # black in both themes; faint in the light one
+        dark.setAlphaF(0.75)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for colour, width in ((dark, OUTLINE_UNDER), (theme.colour("accent"), OUTLINE_WIDTH)):
+            painter.setPen(QPen(colour, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap,
+                                Qt.PenJoinStyle.MiterJoin))
+            painter.drawRect(area)
 
     @staticmethod
     def _badge(painter: QPainter, area: QRectF) -> None:
@@ -434,7 +484,7 @@ class ResultsPanel(QFrame):
         self._result = result
         self._message = None
         self.cache.forget_missing()
-        self._keeping_current(lambda: self.model.set_entries([] if result is None else result.ranked))
+        self._keeping_current(lambda: self.model.set_entries([] if result is None else result.people))
         if self._group != MATCHES_KEY and (result is None or not result.groups.get(self._group)):
             self._group = MATCHES_KEY
             self._empty_group_table()
@@ -450,6 +500,18 @@ class ResultsPanel(QFrame):
         self.model.set_entries([])
         self._empty_group_table()
         self._refresh()
+
+    def has_result(self) -> bool:
+        return self._result is not None
+
+    def entry_for(self, path: str) -> RankedEntry | None:
+        """The match of a file as the list has it: the one its tile shows, or the file's best when
+        no tile shows it. None when the file is not in the ranking."""
+        for entry in self.model.entries():
+            if entry.path == path:
+                return entry
+        ranked = [] if self._result is None else self._result.ranked
+        return next((e for e in ranked if e.path == path), None)
 
     def show_message(self, message: str | None) -> None:
         self._message = message
@@ -490,7 +552,7 @@ class ResultsPanel(QFrame):
         self._sync_counts()
 
     def _sync_counts(self) -> None:
-        counts = (facing_counts(self._result.ranked, self._filters)
+        counts = (facing_counts(self._result.people, self._filters)
                   if self._counting and self._result is not None else None)
         if counts != self._counts:
             self._counts = counts
@@ -517,7 +579,7 @@ class ResultsPanel(QFrame):
                 text, reset = PARTS_TOO_LITTLE, self._reset_action()
             elif not result.ranked:
                 text = "Not enough of the body is visible to compare. Look at the groups above."
-            elif self._filters.narrows and any(e.total >= self._filters.min_score for e in result.ranked):
+            elif self._filters.narrows and any(e.total >= self._filters.min_score for e in result.people):
                 text = f"No match passes the options: {', '.join(filter_words(self._filters))}."
                 reset = self._reset_action()
             else:

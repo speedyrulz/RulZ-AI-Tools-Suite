@@ -85,7 +85,9 @@ def facing_counts(entries: Sequence[RankedEntry], filters: ViewFilters) -> dict[
     passing = _passing(entries, filters)
     groups = [facing_group(e.reference_yaw_deg) for e in passing]
     if any(map(attrgetter("person"), passing)):  # else every file is there once
-        counted = Counter(group for group, _ in set(zip(groups, (e.path for e in passing))))
-    else:
-        counted = Counter(groups)
+        files: dict[str | None, set[str]] = {group: set() for group in (*FACING_GROUPS, None)}
+        for group, e in zip(groups, passing):
+            files[group].add(e.path)
+        return {group: len(files[group]) for group in FACING_GROUPS}
+    counted = Counter(groups)
     return {group: counted[group] for group in FACING_GROUPS}
