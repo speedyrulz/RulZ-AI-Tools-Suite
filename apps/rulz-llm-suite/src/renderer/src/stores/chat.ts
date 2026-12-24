@@ -56,7 +56,7 @@ import { modeDefaultsOf, readyInstance, useModels } from './models'
 import { describedTools, META_TOOLS, resolveTool } from '@shared/tools'
 import { runLoaderTool, useToolName } from '@shared/toolSession'
 import { isStaleChatError } from '@shared/batch'
-import { activeBenchRun, useBench } from './bench'
+import { benchActive, useBench } from './bench'
 import { useVoice } from './voice'
 
 export const NEW_CHAT_TITLE = 'New Chat'
@@ -72,8 +72,7 @@ let chatOpenSeq = 0
 export function chatBenchRefusal(modelId?: string | null): string | null {
   if (wbenchRunning()) return WBENCH_BUSY
   if (compareRunning()) return COMPARE_BUSY
-  const b = useBench.getState()
-  if ((b.starting || activeBenchRun(b.runs)) && !(modelId && isCloudModelId(modelId))) return 'A hardware benchmark is running.'
+  if (benchActive(useBench.getState()) && !(modelId && isCloudModelId(modelId))) return 'A hardware benchmark is running.'
   return null
 }
 

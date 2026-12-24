@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { clampScale } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
 import type { EngineBuildRecord } from '@shared/engineUpdate'
+import { cleanModelRules, type ModelNameRule } from '@shared/modelRules'
 import { PYTHON_TIMEOUT_MAX, PYTHON_TIMEOUT_MIN } from '@shared/python'
 import { RAG_BUDGET_MAX, RAG_BUDGET_MIN, RAG_TOPK_MAX } from '@shared/rag'
 import { APP_MODES, modeDefaultsEmpty, type AllModeDefaults, type ModeDefaults, type ModelModeDefaults } from '@shared/modes'
@@ -176,6 +177,7 @@ export const settingsSchema = z.object({
   rightPanelOpen: z.boolean().catch(D.rightPanelOpen),
   minimizeToTray: z.boolean().catch(D.minimizeToTray),
   closeToTray: z.boolean().catch(D.closeToTray),
+  notifyWhenDone: z.boolean().catch(D.notifyWhenDone),
   writingRoot: z.string().catch(D.writingRoot),
   guidedModels: z
     .object({ planModelId: z.string().catch(''), writingModelId: z.string().catch('') })
@@ -202,7 +204,8 @@ export const settingsSchema = z.object({
       defaultModelId: z.string().catch(D.apiServer.defaultModelId),
       unknownModelFallback: z.boolean().catch(D.apiServer.unknownModelFallback),
       autoUnloadIdle: z.boolean().optional().catch(false),
-      answerRoom: z.boolean().optional().catch(true)
+      answerRoom: z.boolean().optional().catch(true),
+      modelMap: z.preprocess(cleanModelRules, z.custom<ModelNameRule[]>().optional())
     })
     .catch(D.apiServer),
   promptCache: z

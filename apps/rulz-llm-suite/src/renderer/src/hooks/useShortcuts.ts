@@ -59,7 +59,7 @@ export function onEscape(e: KeyboardEvent): void {
 }
 
 /** Goes to another page. The field with the cursor loses it first, as with a click: many fields save when they lose it. */
-function goTo(page: Page): void {
+export function goTo(page: Page): void {
   const app = useApp.getState()
   if (app.page !== page && document.activeElement instanceof HTMLElement) document.activeElement.blur()
   app.setPage(page)

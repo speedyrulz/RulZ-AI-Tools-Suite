@@ -88,6 +88,18 @@ export function buildImatrixArgs(o: { model: string; calibration: string; output
   return a
 }
 
+export interface QuantizeEnded {
+  /** The files' name before "-<TYPE>.gguf". */
+  name: string
+  /** The user stopped it, the quality measurement included. */
+  stopped: boolean
+  ok: boolean
+  /** Types written, of those asked for. */
+  made: number
+  total: number
+  measureFailed: boolean
+}
+
 export interface QuantizeDeps {
   /** The llama-server the engine uses; throws when there is none. */
   resolveExe: () => Promise<string>
@@ -98,6 +110,8 @@ export interface QuantizeDeps {
   onLog: (line: string) => void
   /** After each file is in place, so the library picks it up. */
   onWritten: () => void
+  /** A job ended, however it ended. For notifications only. */
+  onEnded?: (e: QuantizeEnded) => void
   checkoutLock?: CheckoutLock
   /** Free bytes on the drive of a folder (null = unknown); injectable for tests. */
   freeBytes?: (dir: string) => Promise<number | null>
@@ -335,14 +349,14 @@ export class QuantizeService {
 
   private async run(job: QuantizeJob, plan: Plan, tools: QuantizeToolsStatus, py: PythonCommand | null): Promise<void> {
     let unlock: (() => void) | null = null
+    /** The first file of each type, for the quality measurement. */
+    const made: { type: string; path: string }[] = []
     try {
       this.work = join(plan.outDir, `.rulz-quantize-${randomBytes(4).toString('hex')}`)
       await fs.mkdir(this.work, { recursive: true })
       let input = plan.input
       let imatrix = job.imatrix.kind === 'file' ? job.imatrix.path : null
       let index = 0
-      /** The first file of each type, for the quality measurement. */
-      const made: { type: string; path: string }[] = []
       for (const s of plan.steps) {
         // The measurement comes after everything Quantize itself promised is in place.
         if (s.step === 'measureBase' || s.step === 'measure') break
@@ -418,6 +432,11 @@ export class QuantizeService {
       unlock?.()
       this.proc = null
       this.removeWork()
+      try {
+        this.deps.onEnded?.({ name: plan.base, stopped: this.stopped, ok: this.progress?.state === 'done', made: made.length, total: job.types.length, measureFailed: this.progress?.measure?.state === 'failed' })
+      } catch (e) {
+        console.warn(`After quantizing: ${(e as Error).message}`)
+      }
     }
   }
 

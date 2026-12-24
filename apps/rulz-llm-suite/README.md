@@ -118,7 +118,10 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   than 10% of their median is marked noisy. **Save as defaults** stores a row's settings as the model's defaults. A run
   unloads every loaded model first and leaves nothing loaded; runs are kept in
   `%APPDATA%\RulZ LLM Suite\benchmarks.json` (newest 100), and runs saved before the kinds of text still open, marked
-  as measured with the old repeated-sentence prompt.
+  as measured with the old repeated-sentence prompt. **Several models** (0.101.0): tick up to eight local models and one
+  Start benchmarks them one after another, each from its own saved settings, then shows them in one table (speed per
+  kind of text, prompt speed, time to first token, peak VRAM, context, load time). A failed model does not stop the rest,
+  and Stop ends the whole queue. The table compares speed and memory, not answer quality.
 
   Measured VRAM corrects the load estimate for this PC. The note under **Estimated memory** tells you whether the
   number was measured or corrected from benchmark results. The verdict follows the measurement in both directions.
@@ -254,7 +257,12 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   rejected and failed or cut-off ones, and those can be written again. **Export training data…** writes `train.jsonl`
   (kept outputs, your edited text where you edited), `pairs.jsonl` (each kept output over each rejected one for the same
   input, and your edits over the model's text) and `manifest.json` into a new folder, in the format RulZ LLM Trainer reads;
-  the undecided outputs can be included as training rows. Cut-off outputs are left out and email addresses are replaced.
+  the undecided outputs can be included as training rows. Cut-off outputs are left out on both sides of a pair (0.97.0), the same text for
+  one input is at most one training row, and email addresses are replaced. Outputs that repeat another of the same input, open like a
+  refusal or were cut off are flagged (0.97.0), and the refusals can be rejected together, with Undo.
+  **Judge…** (0.102.0) lets a model read the undecided outputs and suggest Keep or Reject with a reason. A suggestion is
+  never a verdict: you accept them one by one or all at once, with Undo. An OpenRouter judge first shows how many outputs
+  would be sent.
   Runs are kept in `%APPDATA%\RulZ LLM Suite\datasets\`, and a run stopped (or cut short by closing the app) continues
   where it left off.
 - **Chat handoff** — at 85% context (or any time via the header button) the model writes a handoff summary and
@@ -333,6 +341,12 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   OpenRouter models ticked **Allow other apps** are listed as `openrouter/…` with `cloud: {provider, free}` (0.36.0); only
   chat completions, token counting and `/props` work with them, and their answers carry `x-rulz-cloud: 1`. Naming one that
   is not ticked answers 403 with code `cloud_not_allowed`; a used-up limit answers 402 with `cloud_limit`.
+  **Model rules** (0.100.0, Developer page) send names other programs ask for to a local model you choose, for example
+  `claude-haiku*` to a small one, with optional Coding or Reverse engineering load settings and **Only if already loaded**.
+  A model's exact name always wins, rules are tried from top to bottom, and no rule can reach OpenRouter or a rental.
+  A skipped rule (its model is not loaded or is gone) leaves the name to the usual matching, which
+  can pick a model loaded on a rental; send `X-RulZ-Rental: deny` to prevent that. A
+  load a rule asks for never unloads a model that is in use or reserved; the request gets 503 instead.
   Default port 1234 (pick another if LM Studio is running).
 - **Writing mode** (`Ctrl+7`) — write a novel with a local model. A project is a plain folder of Markdown files
   (default `Documents\RulZ Novels`, set in **Settings → Writing**), so Obsidian, VS Code or a sync client can open it
@@ -587,6 +601,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   Switch any time with the sun/moon button in the top bar or in Settings ▸ Appearance (Dark, Light or System).
 - **System tray** — optional minimize-to-tray and close-to-tray (Settings ▸ Appearance), so loaded models and the API
   server keep running with the window hidden.
+- **Notifications** — a Windows notification when a benchmark, dataset, judge or practice run, Quantize, a download or a
+  llama.cpp build ends while you are in another app; a click opens it (0.103.0, Settings ▸ Appearance).
 - GPU/RAM meters (nvidia-smi), keyboard shortcuts (see Settings).
 
 ## Engine

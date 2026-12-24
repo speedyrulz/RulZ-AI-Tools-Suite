@@ -14,6 +14,7 @@ import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { ColorDot, FilterSelect, LabelEditor, TagBadges } from '../components/models/ModelLabels'
 import { ModeDefaultsEditor, type ModeScope } from '../components/models/ModeDefaultsEditor'
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem } from '../components/ui'
+import { usePageTarget } from '../hooks/usePageTarget'
 import { errorMessage, invoke, on } from '../lib/api'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
 import { cn, formatBytes, formatTokens, relativeTime } from '../lib/format'
@@ -52,6 +53,10 @@ export function ModelsPage() {
   const updates = useModelUpdates((s) => s.report)
   const checkUpdates = useModelUpdates((s) => s.check)
   useEffect(() => void useModelUpdates.getState().init(), [])
+  usePageTarget('models', (t) => {
+    setBenchId(t.view === 'benchmark' ? (t.id ?? null) : null)
+    if (t.view === 'quantize') setQuantize({ modelId: null })
+  })
   const updateOf = (id: string) => updates.models.find((u) => u.modelId === id)
   const updateCount = updates.models.filter((u) => u.state === 'updated').length
 
