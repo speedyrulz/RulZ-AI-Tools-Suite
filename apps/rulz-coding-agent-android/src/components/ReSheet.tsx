@@ -139,9 +139,13 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
           <div className="flex items-center gap-2 text-[14px] text-muted">
             <Spinner /> Asking RulZ LLM Suite…
           </div>
-        ) : tab === 'start' ? (
-          <StartForm data={data} busy={busy} onStart={start} />
-        ) : tab === 'practice' ? (
+        ) : (
+          // Only hidden on the other tabs: what is typed there must stay.
+          <div hidden={tab !== 'start'}>
+            <StartForm data={data} busy={busy} onStart={start} />
+          </div>
+        )}
+        {!data || tab === 'start' ? null : tab === 'practice' ? (
           <PracticeList
             data={data}
             busy={busy}

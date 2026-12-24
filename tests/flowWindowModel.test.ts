@@ -1,7 +1,7 @@
 // The window's own rules that need no screen: addresses, the Close anyway rows, the result table, the search.
 import { describe, expect, it } from 'vitest'
 import { hrefOf, parseRoute, placeOf, type Route } from '../src/renderer/src/flow/route'
-import { clock, duration, saveLabel, scoreText, strengthLabel, startedText } from '../src/renderer/src/flow/model'
+import { clock, duration, saveLabel, scoreText, strengthLabel, startedText, reportText } from '../src/renderer/src/flow/model'
 
 const ID = 'a1b2c3d4e5f60001'
 
@@ -94,5 +94,23 @@ describe('what the user did on a review screen', () => {
     dropOldDrafts(store, now)
     expect([...s.map.keys()]).toEqual([fresh, 'other'])
     expect(() => dropOldDrafts(null)).not.toThrow()
+  })
+})
+
+describe('the text of Copy report', () => {
+  const parts = { name: 'anna', number: 6, step: 'Train', app: 'RulZ AI Trainer' }
+  const report = { step: 'train', attempt: 2, error: 'No room left.', log: ['a', 'b'], logCut: false, logState: 'ok' as const, runner: ['r'] }
+  it('has the workflow, the step, the app, the attempt, the error, the log and the runner\'s lines', () => {
+    expect(reportText(parts, report)).toBe(
+      "Workflow: anna\nStep 6: Train\nApp: RulZ AI Trainer\nAttempt: 2\n\nError\nNo room left.\n\nThe step's log\na\nb\n\nThe runner's own lines\nr"
+    )
+  })
+  it('says what is not there', () => {
+    const t = reportText(parts, { ...report, error: null, log: [], logState: 'none', runner: [] })
+    expect(t).toContain('No error was written down.')
+    expect(t).toContain('No log for this step.')
+    expect(t).not.toContain('runner')
+    expect(reportText(parts, { ...report, log: [], logState: 'unreadable' })).toContain('The log cannot be read.')
+    expect(reportText(parts, { ...report, logCut: true })).toContain('earlier lines left out')
   })
 })

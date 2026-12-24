@@ -46,6 +46,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.6.0 | Fixes from a stability and security audit, listed under [What 2.6.0 fixes](#what-260-fixes). |
 | 2.5.6 | Less memory, with the same results. **Scanning** shares the big face models between its threads, and big PNG, TIFF and other see-through, greyscale or turned pictures need less memory to open. **Grouping faces** and **exporting** full-size photos need less too. The face models are let go of two minutes after you last drew a box, and minimizing the window frees most of the thumbnails. **AI with the Training Captioner's server**: RulZ waits when the Captioner is still loading its model instead of loading a second copy onto the graphics card, and its own server closes when you switch AI off or to another server. |
 | 2.5.5 | The photo viewer opens many large JPEGs faster, such as 24 megapixel photos. How faces and look-alikes are found stays the same. |
 | 2.5.4 | Faster on big libraries, from a second audit. **Starting**: the window no longer freezes for about a second when the scan at start finds nothing new, and it opens a little sooner. **Scrolling** the photo and people grids draws only what comes into view. **Naming or correcting a person** no longer makes the Photos page read the whole library again. Searches, opening a place, **Find duplicates**, **Not duplicates** and writing **XMP sidecars** in big folders are faster too. |
@@ -53,6 +54,53 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 | 2.5.2 | A photo that has no thumbnail yet is no longer skipped when you move it to the Recycle Bin while RulZ is drawing it. |
 | 2.5.1 | **Show in folder** opens the right folder when a folder or file name has a comma in it, such as `Paris,2019`. |
 | 2.5.0 | **Apply and regroup** keeps unnamed groups you merged together. Groups merged before 2.5.0 are not recognised: merge them once more if a regroup splits them, or give them a name. See [[People and Corrections|Image-Organizer-People-and-Corrections]]. |
+
+### What 2.6.0 fixes
+
+Damaged files, full disks and mistyped settings now give a clear message instead of a silent failure, and your AI key stays with its own server.
+
+<details>
+<summary>All the fixes</summary>
+
+**Library and scanning**
+
+- RulZ no longer scans its own thumbnails when its data folder is inside a library folder.
+- PNG files with very long texts in them (AI prompts and workflows) open. Ones rejected before are tried once more.
+- A damaged library file or settings file no longer stops RulZ from starting without a word.
+- A lock file left behind by a power cut, or from before the PC was renamed, no longer keeps RulZ closed.
+- A change that can't be saved because the drive is full or read-only says so.
+- **Not duplicates** also holds when a photo has an identical copy.
+
+**Search**
+
+- `june 2018-2019` works, and so do earlier Look for texts with a comma or a date in them.
+- Album and place names with a comma can be completed.
+
+**Exports and sidecars**
+
+- Exported pictures and thumbnails no longer carry a comment that was inside the original.
+- A person named like a Windows device (`Con`, `Aux`) can be exported.
+- A sidecar is no longer mistaken for another program's after a failed save.
+
+**AI**
+
+- The API key is no longer passed on to another server, shown in RulZ's messages or written to the log when it is in the extra llama-server options.
+- A refusal ("I'm sorry, I can't help with that") is no longer saved as tags.
+- Mistyped addresses and errors from the server are explained.
+- Extra llama-server options are read the same way as in the Training Captioner.
+
+**Windows and menus**
+
+- Names with `&` or HTML in them show as you typed them.
+- **Open with default app** says so when the file is gone, and **Show in folder** when its folder is gone too.
+
+</details>
+
+<details>
+<summary>Older versions</summary>
+
+| Version | What changed |
+| --- | --- |
 | 2.4.0 | Fixes from an audit. **Scanning**: renaming photos onto each other's names (renumbering, or swapping two names) keeps favourites, albums and names with the right photo. A full disk or a brief network error no longer marks a good photo as unreadable, and photos with damaged EXIF are read; ones rejected before are tried once more. Rotated TIFFs, HEICs with several pictures and camcorder videos show in the right shape. **People**: **Apply and regroup** leaves hidden groups hidden, a box you draw never takes the face next to it, names match in any language whatever their case (`élodie`, `Élodie`), and **Merge with...** names the person that is really kept. **Search**: `Mom from 2019`, `Frankfurt (Oder)`, `"red sweater" and "blue hat"` and `Mad Max smiling` work. **AI**: the server settings are saved as you type, a mistyped address no longer keeps RulZ from starting, and a job that failed stops sending photos. **Copy, move and export**: a protected folder gives a message instead of hanging, moves work into a folder that is a link to another disk, and very long file names fit. Selections no longer carry over to the next album or person, **Pause** keeps an export you already confirmed, and jumping in a video that is still loading works. |
 | 2.3.0 | **Select photos on a person's page**: the Photos and Timeline tabs now let you pick several photos and copy them, favourite them, add them to an album or delete them. **Move to Recycle Bin...** is new there and on the Photos page. See [[People and Corrections|Image-Organizer-People-and-Corrections#select-photos-of-a-person]]. **Drag photos out**: drag one photo, or all selected ones, into Explorer, a chat or another app to copy them there. |
 | 2.2.0 | The **Filters** panel on the Photos page has a new **People** row. **No people** shows only photos without anyone in them. **Leave out person...** hides every photo of the people you pick, whatever else you search for. See [[Search and Filters|Image-Organizer-Search-and-Filters#people]]. |
@@ -72,12 +120,6 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 | 1.6.0 | New look: the same dark and light colours, fonts, buttons and keyboard focus outline as the launcher. The app has its own icon, a scanned face. |
 | 1.5.0 | Optional [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]: tag photos with a vision model and **Look for** anything you type (`red sweater`) in one, several or all photos, with answers kept for later and found by the search box. Use your own OpenAI-compatible server (Ollama by default) or the Rulz Training Captioner's server settings. The built-in prompts can be changed under **Advanced...**, behind a warning. |
 | 1.4.0 | Your face tags are kept when a photo's file date changes, when another program writes a rating or tags into it, when a folder can't be read during a scan, when duplicate copies are moved, and on faces you tag before the scan reaches a photo; a "No" given while a scan is grouping is kept. Grouping is about 4-5 times faster on big libraries; the timeline builds faster; removing a folder runs in the background; thumbnails update after a photo is edited; the viewer's arrow keys keep working after clicking the info panel. |
-
-<details>
-<summary>Older versions</summary>
-
-| Version | What changed |
-| --- | --- |
 | 1.3.0 | Scanning no longer locks the library (no more "database is locked"); faces are found on several threads; the photo viewer loads in the background; thumbnails load the ones you're looking at first; 16-bit images no longer turn white; closing during a scan finishes cleanly. |
 | 1.2.0 | Light mode. Switch with the button at the bottom of the sidebar, in **Library ▸ Appearance** or with `Ctrl+Shift+L`; the first launch asks **Choose your look**. Your preferences (look and window size) moved into `settings.ini` in the data folder. |
 
@@ -85,8 +127,8 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 ## Links
 
-- [Download the latest release](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)
+- [Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases?q=image-organizer) (the release marked *Latest* on GitHub is the launcher)
 - [Source code](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-Image-Organizer)
 - [Report a problem](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
 
-<sub>The screenshots in this wiki use public-domain NASA photographs. See [[Credits|Image-Organizer-Credits]].</sub>
+<sub>The screenshots in this wiki use public-domain NASA photographs and are from an earlier version: the current window also has Albums, Places and Undo in the sidebar. See [[Credits|Image-Organizer-Credits]].</sub>

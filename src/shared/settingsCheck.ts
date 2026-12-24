@@ -43,7 +43,8 @@ export function hasControl(text: string, lines = false): boolean {
 
 // ---------- What looks like a key ----------
 
-const KEY_FORMS: readonly RegExp[] = [
+/** The keys that are known by how they begin: the form says where one is, so a report can hide just that word. */
+export const TOKEN_FORMS: readonly RegExp[] = [
   // Hugging Face: short bodies only with a digit or a capital in them, so that "hf_transformers" stays a name.
   /(?<![A-Za-z0-9])hf_(?:[A-Za-z0-9]{20,}|(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{10,})/,
   /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}/,
@@ -55,7 +56,11 @@ const KEY_FORMS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{10,}/,
   /(?<![A-Za-z0-9])r8_[A-Za-z0-9]{16,}/,
   /(?<![A-Za-z0-9])(?:npm_|gsk_|pypi-)[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}/,
+  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}/
+]
+
+const KEY_FORMS: readonly RegExp[] = [
+  ...TOKEN_FORMS,
   /PRIVATE KEY/,
   /AGE-SECRET-KEY-/,
   // "Bearer" is also a word in a prompt, so what follows must look made up.

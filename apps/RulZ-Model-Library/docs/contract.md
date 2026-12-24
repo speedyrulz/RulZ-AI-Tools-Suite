@@ -473,7 +473,8 @@ exact path, which must match `*.rulz-partial-[0-9a-f]{12}`) when the action ends
 Name `.rulz-model-trash` (already skipped by scans). Location per file, which must be on the **same filesystem** as
 the file (checked with `st_dev`) and **not inside any root** (checked by real path):
 
-- Windows: `<drive>:\.rulz-model-trash` for a file on drive `<drive>:`. UNC and network paths: delete refused ("no
+- Windows: `<drive>:\.rulz-model-trash` for a file on drive `<drive>:`, or on the local drive a junction in its path leads
+  to (0.13.8). UNC and network paths: delete refused ("no
   holding folder for network paths").
 - WSL: `~/.rulz-model-trash` when the file's real folder is on the home folder's filesystem;
   `/mnt/<x>/.rulz-model-trash` when the file's real folder (links resolved) is under `/mnt/<x>/`; anything else
@@ -706,8 +707,8 @@ Rules:
   the entry folder fails the journal is kept, so the entry stays listed.
 - **Journal updates** (`moving` -> `held`) replace the entry's own journal with `os.replace` (temp file, fsync); model
   files only ever move with `rename_noreplace`.
-- **Holding folders listed by `held()`:** Windows `<drive>:\.rulz-model-trash` for the drive of every Windows root
-  (or `RULZ_ML_HOLDING_WIN`); WSL `~/.rulz-model-trash` plus `/mnt/<x>/.rulz-model-trash` for every WSL root under
+- **Holding folders listed by `held()`:** Windows `<drive>:\.rulz-model-trash` for the drive of every Windows root,
+  by its path or by where a junction leads (or `RULZ_ML_HOLDING_WIN`); WSL `~/.rulz-model-trash` plus `/mnt/<x>/.rulz-model-trash` for every WSL root under
   `/mnt/<x>`, by its path or by where a link leads (or `RULZ_ML_HOLDING_WSL`), and every folder in
   `holding-folders.json` (0.13.2: the holding folders used before, whose drive may have no source now). A mapped network drive on Windows has no holding folder either.
 - **Side files with a case-variant sibling model** (`flux.safetensors` and `FLUX.safetensors` on Linux): the side
@@ -1218,7 +1219,8 @@ What is removed, and every check before it, is unchanged; only the number of hel
   would only fail again, each time after its own timeout. Nothing is removed that was not confirmed: an entry not
   emptied stays held, and the next Empty or auto-empty tries it again. (0.3.0: an Empty by hand of a `held` entry
   with files missing removes what is there, then the journal, so a half-finished Empty can be retried; the
-  auto-empty leaves an entry with files missing alone. An entry stuck in `moving` is never emptied.) An entry the helper removed just before it
+  auto-empty leaves an entry with files missing alone. An entry stuck in `moving` is not emptied, see
+  0.13.8 for the one exception.) An entry the helper removed just before it
   died is reported as not emptied; the Holding tab's next listing shows it gone. Shutdown is checked between batches.
 - **Helper starts** (counted around `wsl.run_agent`) for N entries of one WSL holding folder: plan, confirm and
   removal once each (3) instead of 3N, plus one removal run per further 25 ids or 8,000 characters. Measured: N = 10,
@@ -1438,7 +1440,8 @@ styles (the design guide could not be read).
 ## Pickle check (`picklescan.py`, `index.py`, `service.py`)
 
 - Only `.ckpt`, `.pt`, `.pth`, `.bin`. Opcodes are walked with `pickletools.genops`; nothing is ever unpickled or
-  imported. Zip layouts (every `.pkl` entry) and raw layouts (any protocol, several streams in a row) are read.
+  imported. Zip layouts (every `.pkl` entry), raw layouts (any protocol, several streams in a row) and
+  PyTorch's old tar layout (0.13.8) are read.
 - One byte budget of 64 MiB per file. A file is a pickle when a walk reaches `STOP`, starts with `PROTO`, or met a
   reference or a call before it broke; a failed probe is read again with the full budget before a file is called
   `not-pickle`. Bytes behind the last clean stream are raw storage only when the broken walk recorded nothing at all.
@@ -1479,6 +1482,7 @@ styles (the design guide could not be read).
   raises code `incomplete`, `held()` reports `emptiable` false, `plan_action('empty')` refuses ("The move into the
   holding folder did not finish for this entry, so Empty is switched off for it. Restore puts back the files that are
   there."), and Empty all skips it. *Restore* stays on: it puts back the files present and skips missing ones.
+  (0.13.8: with none of its files present there is nothing to restore, and Empty by hand takes the entry off the list.)
 - **An entry in state `held` with files missing** (or with no files or no entry folder left) can be emptied by hand:
   Empty removes what is there, then the journal. The auto-empty leaves it alone.
 - **The auto-empty binds each file to its journal identity**: size, mtime_ns and inode must match the journal's
@@ -1691,7 +1695,7 @@ raises. A ref is `{'name': str, 'node': str, 'directory': str, 'url': str}`.
   parses inside WSL and prints one line per file (`{"type": "workflow", "path", "size", "mtime", "kind", "refs",
   "error"}`; files known unchanged are passed on stdin as `{"path", "size", "mtime"}` lines and answered with
   `{"type": "same", "path"}`, so they are not parsed again).
-- Workflow folders are scanned at each scan (start-up, **Rescan all**, the automatic rescan) after the model folders,
+- Workflow folders are scanned at each scan (start-up, **Rescan** at the top of the page, the automatic rescan) after the model folders,
   and by their own **Rescan**. A folder that is off or removed has its rows dropped. A scan of workflow folders never
   blocks file actions longer than a model scan does (same scan slot).
 
@@ -2521,3 +2525,37 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
   64 MiB are read. The verdict and `checked_bytes` are those of the whole read.
 - **`action_history`** parses a line again only for the rows it returns. **`records_csv`** encodes while it writes.
 - **Page.** The Library table's rows are held once per browser tab (`_drawn_rows` is the table's own list: never edit it).
+
+# 0.13.7: links from workflows
+
+- `missing_links` accepts a ref's `url` only when its raw text starts with `https://`, one of `LINK_HOSTS` or a subdomain of
+  it, and then `/`, `?`, `#`, `:443` or the end, with no backslash or control character anywhere. Do not go back to
+  `urlsplit` for this: it and a browser can name different hosts for one address. Anything else gets the search links.
+
+# 0.13.8: fixes of an audit
+
+- **Index writes** are `with conn:` or roll back by hand. A write that gives up on a lock must never leave its transaction
+  open: the thread would read old rows and fail every later write.
+- **Index write after a file operation** (`_index_row`): code `index`, and the message says what did happen to the file. A
+  batch adds its own "was moved to the holding folder, but then"; the inbox counts the file as moved.
+  A copy whose original could not be held keeps the hold's own code: `index` always means the whole action worked.
+- **`held()`** still returns the side it could list. `held_problems()` names the sides it could not, and `space()` has them
+  in `holding.unread` (only when there are any). The Holding tab never says "Nothing" while there is one.
+- **An entry in `moving` with none of its files present** is `emptiable`: `fsops.empty` checks that itself, by hand only
+  (never with `older_than`). The entry folder is removed first, so anything in it keeps the journal.
+- **Windows junctions** (`_linked_drive`): the drive a file is really on is used only when its volume differs from the one in
+  its path. A `subst` drive keeps its own letter; a network drive still has no holding folder.
+- **A verified copy's plan** asks the destination's file system whether the partial's longer name fits.
+  Windows says it with error 123, 206 or 3, not ENAMETOOLONG.
+- **Pickle check, `RULES_VERSION` 3:**
+  - Zip: the directory must be where the end record (or the zip64 record its locator names) says. `zipfile` finds it by its
+    size, PyTorch by the offset. Otherwise `unknown`.
+  - Zip: an entry counts by both its names (`filename` can come from extra field 0x7075, which PyTorch ignores).
+  - Tar with the members `storages`, `tensors` or `pickle`: walked for `danger`, never better than `unknown`. The same file
+    is walked as a raw pickle too.
+- **Messages after an await in a dialog** go to the page's layout (`page_slot()`, `in_slot(self.page)`), as the dialog may be
+  deleted by then.
+- **Start scripts:** the environment is looked at only when depcheck failed, and made again only when its Python is gone or
+  too old, or when it has neither NiceGUI nor a working pip. The base Python is checked before anything is removed.
+- **Listening:** an address that cannot be used has its own message. The tray watches 127.0.0.1, so it refuses an IPv6
+  address; `--console` accepts one.

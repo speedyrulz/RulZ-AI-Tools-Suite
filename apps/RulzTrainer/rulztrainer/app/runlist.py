@@ -691,7 +691,7 @@ class RunLister:
             return None
         after = hooks.after_queue()
         left = after.seconds_left()
-        return {"action": after.action, "command": after.command, "counting": left is not None,
+        return {"action": after.action, "command": after.command, "counting": after.counting(), "held": after.held(),
                 "seconds_left": left, "notice": str(getattr(after, "_notice", "") or "")}
 
     def autostop_view(self) -> dict | None:

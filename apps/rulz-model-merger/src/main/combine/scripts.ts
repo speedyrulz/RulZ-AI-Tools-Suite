@@ -74,8 +74,9 @@ export function parseCombineLine(line: string): CombineLine | null {
   return null
 }
 
-/** Hashes of the base model's own data, which are wrong for the result, and what an older run of this app noted in it. */
-const NOT_KEPT = new Set(['modelspec.hash_sha256', 'sshs_model_hash', 'sshs_legacy_hash', 'rulz_model_merger', 'recipe'])
+/** Hashes of the base model's own data, which are wrong for the result, and what an earlier run of this app noted in it
+ *  (modelmerger_recipe: the Merge page's recipe, which would describe the base model's own merge). */
+const NOT_KEPT = new Set(['modelspec.hash_sha256', 'sshs_model_hash', 'sshs_legacy_hash', 'rulz_model_merger', 'modelmerger_recipe', 'recipe'])
 
 /** The metadata of the result: the base model's own, and this app's record. */
 export function combineMetadata(a: Record<string, string>, record: string): Record<string, string> {

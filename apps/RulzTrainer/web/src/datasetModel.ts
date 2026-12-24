@@ -85,7 +85,20 @@ export interface Picture {
   caption: CaptionInfo
   refs: { face: boolean; body: boolean }
   look: PictureLook | null
+  /** The kinds of the saved check's findings this picture is in; absent from an older server. */
+  flags?: string[]
+  /** A set aside picture: its name is its name inside excluded_by_look, and nothing writes to it. */
+  moved?: boolean
 }
+
+/** The Show filter of the pictures: everything, no caption, in a Check finding, or set aside. */
+export type ShowFilter = 'all' | 'no_caption' | 'flagged' | 'moved'
+export const SHOW_FILTERS: { id: ShowFilter; label: string; hint: string }[] = [
+  { id: 'all', label: 'All', hint: 'Every picture that trains.' },
+  { id: 'no_caption', label: 'No caption', hint: 'Pictures with no caption file, or an empty one.' },
+  { id: 'flagged', label: 'Flagged by Check', hint: 'Pictures with a face, size or near-duplicate finding from the last check. Run it on the Check tab.' },
+  { id: 'moved', label: 'Set aside', hint: 'Pictures in excluded_by_look. They never train.' }
+]
 
 export interface PicturePairs {
   control_dir: string
@@ -95,6 +108,8 @@ export interface PicturePairs {
 
 export interface PicturesAnswer {
   total: number
+  /** How many pictures pass the filter (the pages are of these); absent from an older server. */
+  matching?: number
   offset: number
   pictures: Picture[]
   pairs: PicturePairs | null
@@ -203,6 +218,26 @@ export interface CheckReport {
   /** `buckets`: the number of aspect buckets; `sizes`: {"<w>x<h>": count} at the largest resolution. */
   resolutions: { buckets?: number; sizes?: Record<string, number>; target_mp?: number; upscaled?: number | [string, number][] } | null
   near_dups: NearDupGroup[]
+  /** Worked out at every read, saved report or not; absent from an older server. */
+  captions?: CaptionFindings
+}
+
+export interface CaptionFindings {
+  /** How many tokens of a caption the model reads, or null when the model is not known. */
+  limit: number | null
+  repeated: { text: string; pictures: string[] }[]
+  too_long: { name: string; tokens: number }[]
+  common: { word: string; count: number; of: number; pictures: string[] }[]
+}
+
+/** What setting pictures aside answers once applied: `places` is each one's name inside excluded_by_look. */
+export interface AsideAnswer extends MoveAnswer {
+  places: Record<string, string>
+}
+
+/** What bringing set aside pictures back answers: `gone` were not set aside any more. */
+export interface BackAnswer extends MoveAnswer {
+  gone?: string[]
 }
 
 export interface LookData {
@@ -250,8 +285,14 @@ export const dsPath = (id: string, rest = ''): string => `/api/v1/datasets/${enc
 
 /** A picture's name ("sub/a b.png") as a path: each part encoded, the slashes kept. */
 export const nameUrlPart = (name: string): string => name.split('/').map(encodeURIComponent).join('/')
-export const thumbUrl = (id: string, name: string): string => dsPath(id, `/thumb/${nameUrlPart(name)}`)
-export const imageUrl = (id: string, name: string): string => dsPath(id, `/image/${nameUrlPart(name)}`)
+/** `moved`: the name of a set aside picture, inside excluded_by_look. */
+export const thumbUrl = (id: string, name: string, moved?: boolean): string => dsPath(id, `/thumb/${nameUrlPart(name)}${moved ? '?moved=1' : ''}`)
+export const imageUrl = (id: string, name: string, moved?: boolean): string => dsPath(id, `/image/${nameUrlPart(name)}${moved ? '?moved=1' : ''}`)
+
+/** The address of one page of pictures: the filter is left out when there is none. */
+export function picturesPath(id: string, offset: number, limit: number, q = '', show: ShowFilter = 'all'): string {
+  return dsPath(id, `/pictures?offset=${offset}&limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}${show !== 'all' ? `&show=${show}` : ''}`)
+}
 export const hfPath = (name: string, rest = ''): string => `/api/v1/datasets/hf/${encodeURIComponent(name)}${rest}`
 
 export const PAGE_SIZE = 24
@@ -270,6 +311,9 @@ export const SOURCE_LABEL: Record<DatasetSource, string> = {
 export const FINDING_LABEL: Record<string, string> = {
   no_face: 'No face found', ambiguous: 'More than one face', too_small: 'Face too small', cut_off: 'Face cut off', upscaled: 'Upscaled a lot', unreadable: 'Cannot be read', warning: ''
 }
+
+/** The words on a picture card for the check findings it is in. */
+export const flagText = (flags: string[]): string => flags.map((f) => (f === 'near_duplicate' ? 'Near-duplicate' : FINDING_LABEL[f] || f)).join(', ')
 
 /** Does a line of the settings' reference list name this picture? An absolute line matches the dataset's listed (maybe relative) path by its end. */
 export function refLineMatches(line: string, datasetPath: string, name: string): boolean {
