@@ -68,7 +68,8 @@ def dhash(img: Image.Image) -> int:
 
 def fingerprint(data: bytes) -> Fingerprint | None:
     """The image's fingerprint, or None when it can't be made or says nothing (near-flat): such an image
-    is treated as unique. Blocking (decodes the image): call it in a worker thread. Never raises."""
+    is treated as unique. Blocking (decodes the image): call it in a worker thread. Raises nothing but MemoryError:
+    that says nothing about the image, so nobody may keep it as an answer (library.fill_prints)."""
     try:
         with Image.open(io.BytesIO(data)) as im:
             w, h = im.size
@@ -84,6 +85,8 @@ def fingerprint(data: bytes) -> Fingerprint | None:
             if im.size != stored:  # rotated by 90 or 270 degrees
                 w, h = h, w
             value = dhash(im)
+    except MemoryError:
+        raise
     except Exception:  # noqa: BLE001 - any decode problem: unique, never an error
         return None
     if not w or not h:
