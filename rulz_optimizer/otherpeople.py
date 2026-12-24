@@ -12,6 +12,10 @@ folders that name somebody to each other, marked or not. Where in doubt they are
 twice. A run with neither trigger nor folder cannot be told apart and is only counted. The person on the page is left
 out by the same rule.
 
+A run that may hold several people (its datasets have different triggers, or, without per-dataset triggers, its
+folders that name somebody share no name word, as anna_photos and bea_photos) links nothing and is not used. When such
+a run may be of the person on the page, the runs in its folders without a trigger of their own are left out too.
+
 A setting's value is a hint when Good runs of at least MIN_PEOPLE people used it AND the share of people who used it
 in Good runs is higher than the share in Bad runs (share: of the people whose Good, or Bad, runs have that setting).
 A person counts once per value however many runs they have. learning_rate is compared only among runs with the page's
@@ -35,6 +39,7 @@ _BY_TYPE = ('lora_rank', 'lora_alpha', *_TYPE_PART)
 _SHARED_WORDS = frozenset((
     "ohwx sks zwx txcl ukj shs xyz tok token trigger subj "
     "closeups up ups portraits headshot half waist fullbody upperbody shot shots front back side profile angle angles "
+    "women men male female selfie bodyshot background sharp class hires highres lowres hi hd candid pose "
     "smile outfit outfits casual reg regs regularization regularisation val validation heldout holdout eval control "
     "extra extras more mix mixed original originals edited upscaled").split())
 
@@ -51,6 +56,7 @@ class Pool:
     no_settings: int = 0  # marked Good or Bad without saved settings (not used)
     no_person: int = 0  # marked Good or Bad, neither trigger nor folder (not used)
     page_known: bool = True  # False: the page has neither trigger nor folder, so nothing can be told apart
+    several_people: int = 0  # marked Good or Bad, may hold more than one person (not used)
 
     def people(self, mark: str) -> int:
         return len({r.person for r in self.runs if r.run.mark == mark})
@@ -76,10 +82,26 @@ def _plain(name) -> str:
     return re.sub(r'[\s_.\-]+', '', str(name or '').casefold())
 
 
-def _names_somebody(text: str) -> bool:
+def _unnumbered(word: str) -> str:
+    """anna2 is anna, photos01 is photos."""
+    return re.sub(r'(?<=\D{3})\d+$', '', word)
+
+
+def _name_words(text: str) -> set[str]:
+    """The words of `text` that name somebody, lower-case; a simple plural of a word that names nobody does not."""
     nobody = advisor._NOT_NAMES | _SHARED_WORDS
-    return any(w.lower() not in nobody and not re.fullmatch(r'v?\d+(?:px|x\d+|k|mp)?', w, re.I)
-               for w in re.split(r'[\s_.,\-]+', text) if w)
+
+    def names_nobody(word: str) -> bool:
+        word = _unnumbered(word)
+        return bool({word, word.removesuffix('s'), word.removesuffix('es')} & nobody)
+    return {w for w in re.split(r'[\s_.,\-]+', text.lower())
+            if w and not names_nobody(w) and not re.fullmatch(r'v?\d+(?:px|x\d+|k|mp)?', w)}
+
+
+def _clean_folder(path: str) -> str:
+    """A dataset folder's name without its repeat count and version."""
+    name = re.sub(r'^\d+_', '', race.folder_name(path))
+    return re.sub(r'(?i)(?<=[^\s_.\-])[\s_.\-]+v\d+$', '', name)
 
 
 def _identity(trigger, folders) -> tuple[str, frozenset, frozenset, bool]:
@@ -88,24 +110,52 @@ def _identity(trigger, folders) -> tuple[str, frozenset, frozenset, bool]:
     for folder in folders or []:
         if not isinstance(folder, str) or not folder.strip():
             continue
-        name = re.sub(r'^\d+_', '', race.folder_name(folder))
-        name = re.sub(r'(?i)(?<=[^\s_.\-])[\s_.\-]+v\d+$', '', name)
+        name = _clean_folder(folder)
         plain = _plain(name)
         if plain:
             names.add(plain)
-            if _names_somebody(name):
+            if _name_words(name):
                 telling.add(plain)
     trigger = trigger if isinstance(trigger, str) else ''
-    return _plain(trigger), frozenset(names), frozenset(telling), _names_somebody(trigger)
+    return _plain(trigger), frozenset(names), frozenset(telling), bool(_name_words(trigger))
+
+
+def _several_people(folders: list, triggers, main_trigger=None) -> bool:
+    """Whether a run may hold more than one person (several subjects under LoRA Isolation). triggers: each dataset's
+    own trigger word ('' for none)."""
+    if isinstance(triggers, list) and any(triggers):  # the datasets' own triggers decide
+        triggers = [_plain(t or main_trigger) for t in triggers]
+        if len(set(triggers) - {''}) > 1:
+            return True
+        if all(triggers):
+            return False
+    groups: list[set[str]] = []  # the name words of the folders, joined where they share one
+    for folder in folders:
+        if not isinstance(folder, str) or not folder.strip():
+            continue
+        words = {_unnumbered(w) for w in _name_words(_clean_folder(folder))}
+        if not words:
+            continue
+        hits = [g for g in groups if g & words]
+        groups = [g for g in groups if g not in hits] + [words.union(*hits)]
+    return len(groups) > 1
 
 
 def _same_person(a: tuple, b: tuple) -> bool:
     same_trigger = bool(a[0]) and a[0] == b[0]
-    if a[2] & b[2] or (same_trigger and a[3]):
+    if a[2] & b[2] or (same_trigger and a[3] and b[3]):
         return True
     if a[1] & b[1] and not (a[2] and b[2]):
         return a[0] == b[0] or not a[0] or not b[0]
     return same_trigger and not (a[1] and b[1])
+
+
+def _may_be_page(group: list[tuple], page: tuple, doubtful: list[tuple]) -> bool:
+    """Whether a group may be the page's person after all: it shares a folder with a run of several that may be of
+    that person, and no trigger of its own names somebody else."""
+    return any(any(who[2] & joint[2] for who in group)
+               and not any(who[3] and who[0] not in (page[0], joint[0]) for who in group)
+               for joint in doubtful)
 
 
 def collect(history: dict, marks: dict, model_id: str, trigger: str | None, folders: list) -> Pool:
@@ -120,13 +170,18 @@ def collect(history: dict, marks: dict, model_id: str, trigger: str | None, fold
     run_marks = yourruns._run_marks(marks)
     pool = Pool()
     found: list[tuple[yourruns.YourRun, tuple]] = []
-    links: set[tuple] = set()  # every run's folders, of any model and mark: they tie one person's folders together
+    links: list[tuple] = []  # every run's folders, of any model and mark: they tie one person's folders together
+    joint: list[tuple] = []  # the runs that may hold several people: they tie nothing together
     for e in entries:
         try:
             config = dict(e['config']) if isinstance(e.get('config'), dict) else {}
-            who = _identity(e.get('trigger') or config.get('trigger_word'), list(e.get('datasets') or []))
-            if who[2]:
-                links.add(who)
+            folders_of_run = list(e.get('datasets') or [])
+            who = _identity(e.get('trigger') or config.get('trigger_word'), folders_of_run)
+            several = _several_people(folders_of_run, e.get('triggers'), config.get('trigger_word'))
+            if several:
+                joint.append(who)
+            elif who[2]:
+                links.append(who)
             if str(e.get('arch') or '') != model_id or e.get('state') == 'running' or e.get('race'):
                 continue
             mark = yourruns._mark_of(e, marks, records, run_marks)
@@ -138,17 +193,23 @@ def collect(history: dict, marks: dict, model_id: str, trigger: str | None, fold
             if not (who[0] or who[1]):
                 pool.no_person += 1
                 continue
+            if several:
+                pool.several_people += 1
+                continue
             found.append((yourruns.YourRun(str(e['id']), str(e.get('job') or ''), yourruns._number(e.get('started')),
                                            mark, None, config=config), who))
         except Exception:  # noqa: BLE001 - an odd entry is skipped
             continue
     groups: list[list[tuple]] = []  # identities, one list per person
-    for who in links | {who for _, who in found}:
+    for who in dict.fromkeys(links + [who for _, who in found]):  # in the history's order, each once
         hits = [g for g in groups if any(_same_person(who, other) for other in g)]
         merged = [who] + [other for g in hits for other in g]
         groups = [g for g in groups if g not in hits] + [merged]
+    mine = [g for g in groups if any(_same_person(page, who) for who in g)]
+    page_side = [page] + [who for g in mine for who in g]
+    doubtful = [j for j in joint if any(_same_person(j, who) for who in page_side)]
     for number, group in enumerate(groups):
-        if not any(_same_person(page, who) for who in group):
+        if group not in mine and not _may_be_page(group, page, doubtful):
             members = set(group)
             pool.runs += [OtherRun(run, number) for run, who in found if who in members]
     pool.runs.sort(key=lambda r: (-(r.run.started or 0.0), r.run.id))
@@ -232,6 +293,9 @@ def skipped_text(pool: Pool) -> str:
     if pool.no_person:
         parts.append(f'{_count(pool.no_person, "marked run has", "marked runs have")} no trigger word or dataset '
                      f'folder, so the person cannot be told: not counted.')
+    if pool.several_people:
+        parts.append(f'{_count(pool.several_people, "marked run has", "marked runs have")} dataset folders that may '
+                     f'hold more than one person and {"is" if pool.several_people == 1 else "are"} not counted.')
     return ' '.join(parts)
 
 

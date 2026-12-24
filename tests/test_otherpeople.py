@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 from nicegui import ui
 
+from rulz_optimizer import _trainer_helper as helper
 from rulz_optimizer import advisor, bridge, marks, otherpeople, yourruns
 from rulz_optimizer.recommend import Goals, recommend
 from rulz_optimizer.ui import recommend_page
@@ -98,12 +99,104 @@ def test_an_unmarked_run_links_the_folders_of_one_person():
     assert collect(runs, marked('old'), page=('elena', ['C:/d/elena_new'])).runs == []
 
 
-@pytest.mark.parametrize('shared', ['closeups', 'portraits', 'close-up', 'half body', 'reg'])
+@pytest.mark.parametrize('shared', ['closeups', 'portraits', 'close-up', 'half body', 'reg', 'women', 'men',
+                                    'selfies', 'bodyshots', 'hires', 'hi-res', 'backgrounds', 'sharp',
+                                    'regularization', 'class', 'classes', 'females', 'candids', 'poses'])
 def test_a_common_subfolder_name_does_not_join_people(shared):
     names = ('anna', 'bea', 'cora')
     runs = [run(n, trigger=n, datasets=(f'{n}_set', shared), config=cfg()) for n in names]
     assert collect(runs, marked(*names), page=('zed', [])).people('good') == 3
     assert collect(runs, marked(*names), page=('elena', ['C:/d/elena_set', f'C:/d/{shared}'])).people('good') == 3
+
+
+def test_one_trigger_written_two_ways_is_compared_the_same_from_both_sides():
+    spaced, joined = otherpeople._identity('ohwx woman', ['anna']), otherpeople._identity('ohwxwoman', ['bea'])
+    assert otherpeople._same_person(spaced, joined) == otherpeople._same_person(joined, spaced)
+    runs = [run('a', trigger='ohwx woman', datasets=('anna',), config=cfg()),
+            run('b', trigger='ohwxwoman', datasets=('bea',), config=cfg())]
+    assert collect(runs[:1], marked('a'), page=('ohwxwoman', ['C:/d/cora'])).people('good') == 1
+    for ordered in (runs, runs[::-1]):
+        assert collect(ordered, marked('a', 'b'), page=('zed', [])).people('good') == 2
+
+
+def joint(rid, *folders, trigger='ohwx', **kwargs):
+    """A run trained on several folders at once."""
+    return run(rid, trigger=trigger, datasets=folders, **{'config': cfg(), **kwargs})
+
+
+def ids(pool):
+    return sorted(r.run.id for r in pool.runs)
+
+
+def test_a_run_of_two_people_does_not_join_them_and_is_not_used():
+    solo = [person('anna', 'anna', config=cfg()), person('bea', 'bea', config=cfg())]
+    both = joint('both', 'anna_photos', 'bea_photos', trigger='anna')
+    pool = collect(solo + [both], marked('anna', 'bea', 'both'), page=('zed', []))
+    assert ids(pool) == ['anna', 'bea'] and pool.people('good') == 2
+    assert sorted(r.id for r in otherpeople.recipe_runs(pool)) == ['anna', 'bea']
+    assert pool.several_people == 1
+    said = '1 marked run has dataset folders that may hold more than one person and is not counted.'
+    assert said in otherpeople.skipped_text(pool)
+    # unmarked, of another model, and solo runs under a shared trigger
+    g = [run(n, trigger='ohwx', datasets=(f'{n}_photos',), config=cfg()) for n in ('anna', 'bea')]
+    link = joint('link', 'anna_photos', 'bea_photos', config={}, arch='other')
+    pool = collect(g + [link], marked('anna', 'bea'), page=('zed', []))
+    assert pool.people('good') == 2 and pool.several_people == 0
+
+
+@pytest.mark.parametrize('folders', [('anna_face', 'anna_body'), ('anna', '10_anna2'), ('anna_face', 'closeups')])
+def test_several_folders_of_one_person_are_still_joined(folders):
+    runs = [run(n, trigger='ohwx', datasets=(f,), config=cfg()) for n, f in zip('ab', folders)]
+    runs.append(joint('both', *folders))
+    pool = collect(runs, marked('a', 'b', 'both'), page=('zed', []))
+    assert ids(pool) == ['a', 'b', 'both'] and pool.people('good') == 1 and pool.several_people == 0
+
+
+def test_the_triggers_of_the_datasets_tell_people_apart():
+    def with_triggers(folders, triggers):
+        entries = [{'path': f'C:/d/{f}', 'trigger': t} for f, t in zip(folders, triggers)]
+        runs = [run(n, trigger='ohwx', datasets=(f,), config=cfg()) for n, f in zip('ab', folders)]
+        runs.append(joint('both', *folders, trigger=triggers[0]))
+        runs[-1]['triggers'] = helper._dataset_triggers({'datasets': entries})
+        return collect(runs, marked('a', 'b', 'both'), page=('zed', []))
+
+    one = with_triggers(('anna', 'holiday'), ('anna', 'anna'))
+    assert one.people('good') == 1 and one.several_people == 0
+    for folders in (('anna_face', 'anna_body'), ('images', 'photos')):
+        two = with_triggers(folders, ('mia', 'noa'))
+        assert ids(two) == ['a', 'b'] and two.several_people == 1
+
+
+def test_the_trainers_history_carries_the_triggers_of_the_datasets():
+    full = {**cfg(), 'trigger_word': 'mia', 'datasets': [{'path': 'C:/d/anna_beach', 'trigger': 'mia'},
+                                                          {'path': 'C:/d/bea_beach', 'trigger': 'noa'}]}
+    both = helper._run_entry(None, {'id': 'both', 'arch': 'krea2', 'race': True, 'config': {'race': True},
+                                    'config_all': full}, {})
+    assert both['triggers'] == ['mia', 'noa'] and both['datasets'] == ['anna_beach', 'bea_beach']
+    runs = [run(n, trigger='ohwx', datasets=(f'{n}_beach',), config=cfg()) for n in ('anna', 'bea')]
+    assert collect(runs + [both], marked('anna', 'bea'), page=('zed', [])).people('good') == 2
+    assert helper._dataset_triggers({'datasets': [{'path': 'a'}, 'b']}) == helper._dataset_triggers({}) == []
+
+
+@pytest.mark.parametrize('word', ['photos2', 'set1', 'pics01'])
+def test_a_numbered_common_word_names_nobody(word):
+    runs = [run(n, trigger='ohwx', datasets=(f'{n}_{word}',), config=cfg()) for n in ('anna', 'bea')]
+    runs.append(joint('both', f'anna_{word}', f'bea_{word}'))
+    pool = collect(runs, marked('anna', 'bea', 'both'), page=('zed', []))
+    assert pool.people('good') == 2 and pool.several_people == 1
+    alone = collect([joint('one', 'face1', 'body1', trigger='anna')], marked('one'), page=('zed', []))
+    assert ids(alone) == ['one'] and alone.several_people == 0
+
+
+def test_a_folder_that_may_be_the_person_on_the_page_is_left_out():
+    both = joint('both', 'elena_photos', 'holiday', trigger='elena')
+    cora = person('cora', 'cora', config=cfg())
+    for trigger, page in (('ohwx', PAGE), ('elena', ('', ['C:/d/elena_photos'])), ('', PAGE)):
+        runs = [run('h', trigger=trigger, datasets=('holiday',), config=cfg()), both, cora]
+        assert ids(collect(runs, marked('h', 'cora', 'both'), page=page)) == ['cora']
+    # a run with a name of its own as its trigger is that other person
+    runs = [person('bea', 'bea', config=cfg()), joint('both', 'anna_photos', 'bea_photos', trigger='anna'), cora]
+    assert ids(collect(runs, marked('bea', 'cora'), page=('anna', ['C:/d/anna_photos']))) == ['bea', 'cora']
 
 
 def test_runs_that_cannot_be_used_are_counted():
