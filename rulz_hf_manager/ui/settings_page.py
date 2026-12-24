@@ -7,8 +7,8 @@ from pathlib import Path
 from nicegui import run, ui
 
 from .. import __version__, alerts, config, hub
-from ..platform_utils import IS_WINDOWS, open_folder, platform_label, to_local_path
-from .common import frame, masked_hint, notify_error, notify_ok, switch_look
+from ..platform_utils import IS_WINDOWS, open_folder, platform_label, typed_local_path
+from .common import frame, masked_hint, notify_error, notify_ok, save_settings, switch_look
 from .pickers import LatestOnly, pick_local
 
 TOKEN_SOURCES = {
@@ -130,8 +130,8 @@ async def settings_page() -> None:
                                  'renames and deletes will fail.')
 
         async def store_token(value: str, note: str) -> None:
-            s.token = value
-            config.save()
+            if not save_settings(token=value):
+                return  # what was typed stays in the box
             hub.forget_identity()
             token_input.value = ''
             render_source()
@@ -147,7 +147,7 @@ async def settings_page() -> None:
                     notify_error('Paste a token first.')
                 return
             if not value.startswith('hf_'):
-                ui.notify('Hugging Face tokens usually start with "hf_". Saved anyway.', type='warning')
+                ui.notify('Hugging Face tokens usually start with "hf_". Check it if the test fails.', type='warning')
             await store_token(value, 'Token saved')
 
         async def clear_token() -> None:
@@ -183,12 +183,18 @@ async def settings_page() -> None:
                 ui.button(icon='launch', on_click=lambda: open_dl()).props('flat round').tooltip('Open folder')
 
             def save_dl() -> None:
-                new_value = to_local_path(dl_input.value or '')
-                if new_value == s.download_dir:
+                typed = (dl_input.value or '').strip().strip('"').strip("'").strip()
+                if typed == s.download_dir:
                     return
-                s.download_dir = new_value
+                try:  # empty: the default folder. "models" or "D:" would mean a folder inside the app's own
+                    new_value = typed_local_path(typed) if typed else ''
+                except ValueError as e:
+                    dl_input.value = s.download_dir  # not left there: every later click elsewhere would complain again
+                    notify_error(e)
+                    return
+                if new_value != s.download_dir and not save_settings(download_dir=new_value):
+                    return
                 dl_input.value = s.download_dir
-                config.save()
                 notify_ok(f'Downloads go to {s.effective_download_dir()}')
             dl_input.on('blur', save_dl)
             dl_input.on('keydown.enter', save_dl)
@@ -218,8 +224,7 @@ async def settings_page() -> None:
             look.on_change(lambda light: look_toggle.set_value('light' if light else 'dark'))
 
             def set_flag(name: str, value) -> None:
-                setattr(s, name, value)
-                config.save()
+                save_settings(undo=False, **{name: value})  # the switch keeps showing what is in use
             ui.switch('Show hidden files (names starting with ".")', value=s.show_hidden,
                       on_change=lambda e: set_flag('show_hidden', e.value))
             ui.switch('Show when repo files were last updated (filled in after the list; a few seconds for big '
@@ -255,16 +260,16 @@ async def settings_page() -> None:
             with ui.row().classes('items-center gap-3'):
                 port = ui.number('Port', value=s.port, min=1024, max=65535, precision=0) \
                     .props('outlined dense').classes('w-32')
-                host = ui.select({'127.0.0.1': 'This computer only (recommended)',
-                                  '0.0.0.0': 'Whole network (anyone on your LAN can use your token!)'},
-                                 value=s.host if s.host in ('127.0.0.1', '0.0.0.0') else '127.0.0.1',
+                hosts = {'127.0.0.1': 'This computer only (recommended)',
+                         '0.0.0.0': 'Whole network (anyone on your LAN can use your token!)'}
+                if s.host and s.host not in hosts:  # set in the file: shown as it is, and kept when only the port changes
+                    hosts[s.host] = f'{s.host} (from the settings file)'
+                host = ui.select(hosts, value=s.host or '127.0.0.1',
                                  label='Listen on').props('outlined dense').classes('w-96')
 
                 def save_server() -> None:
-                    s.port = int(port.value or 8765)
-                    s.host = host.value
-                    config.save()
-                    notify_ok('Saved. Restart the app to apply.')
+                    if save_settings(port=int(port.value or 8765), host=host.value):
+                        notify_ok('Saved. Restart the app to apply.')
                 ui.button('Save', icon='save', on_click=save_server).props('flat no-caps')
             with ui.column().classes('gap-0 text-sm rulz-muted'):
                 ui.label(f'RulZ Huggingface Manager {__version__}  /  running on {platform_label()}')
