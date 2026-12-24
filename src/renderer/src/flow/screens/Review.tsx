@@ -6,18 +6,21 @@ import { nextStep, type FlowRequest } from '@shared/flow/run'
 import type { ItemView, RunId, RunView } from '@shared/flow/window'
 import { useData, useItems, useRun } from '../data'
 import { go } from '../nav'
-import { corrections, matchOf, problemsOfItem, readDraft, reviewKey, shouldReset, writeDraft, type DraftStore } from '../model'
+import { beganAt, corrections, dropOldDrafts, matchOf, problemsOfItem, readDraft, reviewKey, shouldReset, writeDraft } from '../model'
 import { Badge, Chip, PageHead, StatusLine } from '../ui/parts'
 import * as I from '../ui/icons'
 import { Loading } from './Loading'
 
-const store = (): DraftStore | null => {
+// Kept over a closed window and a closed launcher (localStorage, not sessionStorage): the run waits as long as it takes.
+const store = (): Storage | null => {
   try {
-    return window.sessionStorage
+    return window.localStorage
   } catch {
     return null
   }
 }
+
+dropOldDrafts(store())
 
 type Filter = 'all' | 'left' | 'low' | 'problems'
 const LOW_MATCH = 60
@@ -79,7 +82,7 @@ export function ReviewPictures({ id, step }: { id: RunId; step: string }): React
 
 function Pictures({ view, step, t, items }: { view: RunView; step: string; t: ReturnType<typeof target>; items: ItemView[] }): React.JSX.Element {
   const pictures = useMemo(() => items.filter((i) => i.state === 'done'), [items])
-  const key = reviewKey(view.id, step, t.attempt)
+  const key = reviewKey(view.id, step, t.attempt, beganAt(view))
   const start = (): Set<string> => new Set(readDraft(store(), key).out ?? view.state.corrections[t.itemsOf ?? '']?.leaveOut ?? [])
   const [out, setOut] = useState<Set<string>>(start)
   const shownKey = useRef<string | null>(key)
@@ -180,7 +183,7 @@ export function ReviewCaptions({ id, step }: { id: RunId; step: string }): React
 
 function Captions({ view, step, t, items }: { view: RunView; step: string; t: ReturnType<typeof target>; items: ItemView[] }): React.JSX.Element {
   const pictures = useMemo(() => items.filter((i) => i.state === 'done'), [items])
-  const key = reviewKey(view.id, step, t.attempt)
+  const key = reviewKey(view.id, step, t.attempt, beganAt(view))
   const [typed, setTyped] = useState<Record<string, string>>(() => readDraft(store(), key).typed)
   const [out, setOut] = useState<Set<string>>(() => new Set(readDraft(store(), key).out ?? []))
   const flagged = useMemo(() => pictures.filter((p) => problemsOfItem(p).length > 0), [pictures])
@@ -233,9 +236,10 @@ function Captions({ view, step, t, items }: { view: RunView; step: string; t: Re
                 )}
                 <label htmlFor={`cap-${p.id}`}>Picture {n}</label>
                 <textarea
-                  id={`cap-${p.id}`} className="rz-cap__text" value={typed[p.id] ?? p.caption ?? ''} readOnly={!t.editable || gone}
+                  id={`cap-${p.id}`} className="rz-cap__text" value={(p.captionCut ? undefined : typed[p.id]) ?? p.caption ?? ''} readOnly={!t.editable || gone || p.captionCut}
                   onChange={(e) => setTyped((s) => ({ ...s, [p.id]: e.target.value }))}
                 />
+                {p.captionCut && t.editable && <p className="fl-hint">This caption is too long to correct here: only its beginning is shown. All of it is used.</p>}
                 {check && t.editable && (
                   <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => toggleOut(p.id)}>
                     {gone ? <><I.Undo2 className="rz-icon" aria-hidden />Put this picture back</> : <><I.X className="rz-icon" aria-hidden />Leave this picture out</>}

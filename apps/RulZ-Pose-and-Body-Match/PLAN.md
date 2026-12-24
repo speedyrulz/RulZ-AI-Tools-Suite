@@ -1,6 +1,11 @@
 # RulZ Pose and Body Match: build plan
 
-Status: phase 1 in progress. The scoring rules and the bake-off harness are built. The first
+Status: historical build plan, written 2026-12-06. Phases 1 to 4 were built and the app has been
+released since 0.1.0; the bake-off on your own test set is still open. The current behaviour is in
+[README.md](README.md) and `docs/`.
+
+Earlier status, from the start of phase 2: phase 1 in progress. The scoring rules and the
+bake-off harness are built. The first
 real engine, RTMW3D-x, is installed and has run on this PC's CPU on fifteen public photos: it
 places the joints well, but its depth, and so the body facing, is unreliable when the body is
 turned. The second engine, NLF, has run on the RTX 4060 Ti on thirteen of those photos and

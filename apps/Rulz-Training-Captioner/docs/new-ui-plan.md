@@ -1,5 +1,7 @@
 # Rulz Training Captioner: plan for the new look
 
+> Built in 2.4.0. This is the plan as it was written; [What 2.4.0 built](#what-240-built) lists the differences.
+
 Written 2026-12-19 against the RulZ Design Guide (GitHub copy `speedyrulz/RulZ-Design-Guide`, main of that day, with
 *The new look in PySide6* from Pose and Body Match). The app then: version **2.3.0** (from its tags, as
 `.claude/ship.json` says), Python + PySide6, Windows. Its look is older than the guide's compact look: its own palette
@@ -163,7 +165,7 @@ page header, a command bar over the grid and "More" menus, and every shortcut st
 - **2.5.0…**: your feedback from trying it.
 - **3.0.0**: after your OK. The new UI is the default, the button reads **Use the old UI**, README and screenshots
   show the new look. **Choose your look** shows the new look's dark and light.
-- **3.1.0**: when you say so. Delete `ui/old/`, the old palette and stylesheet, the menu bar, toolbar and docks code,
+- **3.1.0**: when you say so. Delete `captioner/ui/old_frame.py`, the old palette and stylesheet, the menu bar, toolbar and docks code,
   the switch and its settings key, and the old screenshots.
 - **Design guide**, with 2.4.0: add *(new look)* to the app in the PySide6 row, and record what this app adds in Qt:
   moving a menu bar's commands into header buttons, a command bar and a selection bar, and the Activity side panel
@@ -218,3 +220,7 @@ All thirteen proposals, with these differences from the steps above:
   and shortcuts, a home for every menu command, page size, light mode with a panel open, chips, the empty grid,
   the selection bar, Caption all and Stop, side panels and Esc, Settings and Back to the old UI, the log dot,
   status messages, the prompt fold, Activity with no vast.ai call, the Preview header and the cards.
+- **Undo** and **Redo** are in the page header, not in the command bar.
+- The ring says "Captioning, N of M" or "Working"; the instance's own steps (such as the model download) show as the
+  latest message in Activity.
+- No minimum window size is set; the window opens at 1400 x 900.

@@ -18,7 +18,8 @@ rcl --config <file> ...            talks to the launcher that was started with -
 
 `--start` and `--status` start a launcher in the tray when none is running; `--stop` and `--stop-all`
 do not: they end with 0 when nothing runs, and with 5 when the closed launcher left a server running that may still
-be up ([Servers that keep running](ComfyUI-Launcher-Keep-Running)); start the launcher, then stop it again. Exit codes:
+be up ([Servers that keep running](ComfyUI-Launcher-Keep-Running)); start the launcher, then stop it again. `--stop` and `POST /stop` also reach a running server whose
+configuration was deleted ("(configuration deleted)" in the status), by its name or id; `--start` does not. Exit codes:
 
 | Code | Meaning |
 | --- | --- |

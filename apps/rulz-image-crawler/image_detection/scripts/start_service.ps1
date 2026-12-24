@@ -4,4 +4,6 @@ param([int]$Port = 8090)
 
 # Run from the folder that contains the image_detection package so `python -m image_detection` finds it.
 Set-Location (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
-python -m image_detection --host 127.0.0.1 --port $Port
+$python = Join-Path (Get-Location) '.venv\Scripts\python.exe'  # the app's own Python, as start_app.ps1 uses
+if (-not (Test-Path -LiteralPath $python)) { $python = 'python' }
+& $python -m image_detection --host 127.0.0.1 --port $Port

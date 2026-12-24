@@ -1740,6 +1740,7 @@ def w8a8_backward_x(grad2d: torch.Tensor, qw: "QuantWeight", mode: str,
     if mode == "int8":
         g = grad2d * qw.scale.t().to(grad2d.dtype)  # fold the per-output-row weight scale into grad_out
         g_i8, g_scale = quantize_act_int8(g)
+        del g  # [M, N] in the grad dtype: not kept through the GEMM, at the block's backward peak
         gx = None
         if dn is not None and USE_TRITON_INT8_GRAD and USE_TRITON_LORA and _lora_kernel_device(grad2d):
             try:
@@ -2607,11 +2608,13 @@ def quantize_module_linears(model: nn.Module, fmt: str, min_dim: int = 1024, log
     """Replace eligible nn.Linear modules in-place with QuantLinear. Returns count."""
     if fmt in ("none", "auto", None):
         return 0
+    # names only: a list of the modules would keep every float weight in memory until the last one is quantized
+    names = [name for name, module in model.named_modules()
+             if isinstance(module, nn.Linear) and (name_filter is None or name_filter(name))
+             and can_quantize(module.weight, fmt, min_dim)]
     count = 0
-    for name, module in list(model.named_modules()):
-        if (not isinstance(module, nn.Linear) or (name_filter is not None and not name_filter(name))
-                or not can_quantize(module.weight, fmt, min_dim)):
-            continue
+    for name in names:
+        module = model.get_submodule(name)
         qw = quantize_weight(module.weight.data.to(work_device or module.weight.device), fmt)
         ql = QuantLinear(qw, module.bias.data if module.bias is not None else None, module.weight.dtype)
         parent_name, _, child = name.rpartition(".")

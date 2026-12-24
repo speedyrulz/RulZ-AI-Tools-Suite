@@ -59,6 +59,10 @@ export interface RequirementRef {
   note?: string
   /** The oldest version the app works with ("3.11"), when it needs more than the check itself asks for. Python only. */
   minVersion?: string
+  /** The folder of the app's Python environment, when its setup keeps one that is there: an update then uses that Python. */
+  keepsVenv?: string
+  /** The app's setup also finds a Python through the `py` launcher, not only the one on PATH. */
+  viaPy?: boolean
 }
 
 /** Another app of the suite that this app works together with: one row of the "Works with" box on this app's page. */
@@ -169,13 +173,14 @@ export interface LatestInfo {
   downloadSize: number | null
   url: string | null
   /**
-   * Release apps: one line per release from the one after the installed version to the newest, newest first, at most
-   * five (see releaseNotes.ts). Omitted when no release has any notes, and in entries saved by older launchers.
+   * One line per release from the one after the installed version to the newest, newest first, at most five (see
+   * releaseNotes.ts). A source install counts from the release its commit was built from, and has none when that isn't
+   * known. Omitted when no release has any notes, and in entries saved by older launchers.
    */
   notes?: { version: string; line: string }[]
   /** How many more releases than `notes` lists lie between the installed version and the newest. */
   moreNotes?: number
-  /** The installed version (`''` for none) the notes were picked for; they are shown only while it is still installed. */
+  /** The installed version (`''` for none; the commit of a source install) the notes were picked for; they are shown only while it is still installed. */
   notesFor?: string
 }
 
@@ -266,6 +271,8 @@ export interface RequirementStatus {
   detail: string
   /** The version found ("3.12.4"), where an app may need a newer one (Python). */
   version?: string
+  /** The newest Python the `py` launcher finds, which need not be the one on PATH. */
+  pyVersion?: string
   /** winget can install it (whether or not it is missing: an app may need a newer Python than the one found). */
   canInstall: boolean
   helpUrl: string

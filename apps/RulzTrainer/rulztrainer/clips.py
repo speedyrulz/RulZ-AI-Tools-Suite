@@ -26,8 +26,13 @@ def clip_path(still: str | Path) -> Path:
 
 
 def to_uint8(frames) -> np.ndarray:
-    """[F, 3, H, W] in [-1, 1] (a tensor) -> [F, H, W, 3] uint8."""
-    return ((frames.permute(0, 2, 3, 1).float().cpu().numpy() + 1) * 127.5).round().clip(0, 255).astype("uint8")
+    """[F, 3, H, W] in [-1, 1] (a tensor) -> [F, H, W, 3] uint8. One frame at a time: the whole clip at once takes
+    several fp32 copies of it in RAM."""
+    frames = frames.permute(0, 2, 3, 1)
+    out = np.empty(tuple(frames.shape), np.uint8)
+    for i in range(len(out)):
+        out[i] = ((frames[i].float().cpu().numpy() + 1) * 127.5).round().clip(0, 255).astype("uint8")
+    return out
 
 
 def still_index(n_frames: int) -> int:

@@ -12,6 +12,22 @@ export const TITLE_STRIP_HEIGHT = 48
 export const MIN_VISIBLE_WIDTH = 120
 export const MIN_VISIBLE_HEIGHT = 24
 
+/** How often a crashed page is loaded again by itself: a page that crashes while it starts must not go on for ever. */
+export const PAGE_RELOADS = 3
+export const PAGE_RELOAD_WINDOW_MS = 60_000
+
+/** Says whether a crashed page may be loaded again now (and counts it when it may). */
+export function pageReloads(now: () => number = Date.now): () => boolean {
+  let times: number[] = []
+  return () => {
+    const at = now()
+    times = times.filter((t) => at - t < PAGE_RELOAD_WINDOW_MS)
+    if (times.length >= PAGE_RELOADS) return false
+    times.push(at)
+    return true
+  }
+}
+
 const MAX_COORD = 1_000_000
 const MAX_SIZE = 100_000
 

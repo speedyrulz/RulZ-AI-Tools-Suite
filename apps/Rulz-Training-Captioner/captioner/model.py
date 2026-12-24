@@ -479,6 +479,7 @@ class ImageModel(QAbstractListModel):
                 it["unsaved"] = text
             raise
         it.pop("unsaved", None)
+        it.pop("clash", None)
         if saved and disk is not None:
             self.disk_replaced.emit(it["path"])
         return saved
@@ -488,6 +489,7 @@ class ImageModel(QAbstractListModel):
         row = self.index_of.get(path)
         if row is not None:
             self.items[row].pop("unsaved", None)
+            self.items[row].pop("clash", None)
 
     # -- thumbnails
     def drop_queued_thumbs(self):
@@ -695,7 +697,7 @@ class ImageModel(QAbstractListModel):
             raise RuntimeError(f"Could not remove {cp}: {e}")
         self.captioned -= _has_text(it["caption"])
         it["caption"], it["has_file"] = "", False
-        for k in ("cut_off", "ok", "stamp", "unsaved"):
+        for k in ("cut_off", "ok", "stamp", "unsaved", "clash"):
             it.pop(k, None)
         if it["status"] == ERROR:
             it["status"] = IDLE
@@ -731,7 +733,7 @@ class ImageModel(QAbstractListModel):
     def _store(self, it, text):
         self.captioned += _has_text(text) - _has_text(it["caption"])
         it["caption"], it["has_file"] = text, True
-        for k in ("unreadable", "cut_off", "ok", "stamp", "unsaved"):  # those were about the caption it had
+        for k in ("unreadable", "cut_off", "ok", "stamp", "unsaved", "clash"):  # those were about the caption it had
             it.pop(k, None)
         self._stale()
 

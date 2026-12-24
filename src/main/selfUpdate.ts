@@ -7,6 +7,7 @@ import type { SelfUpdate } from '@shared/types'
 import { download, publishedSha256 } from './download'
 import type { Store } from './store'
 import { findAsset, isNewer, latestRelease, type Release } from './github'
+import { psString } from './process'
 
 const execFileAsync = promisify(execFile)
 
@@ -158,7 +159,7 @@ export async function installSelfUpdate(
     [
       '-NoProfile',
       '-Command',
-      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='${commandLine.replace(/'/g, "''")}'}; if ($r.ReturnValue -ne 0) { exit 1 }`
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=${psString(commandLine)}}; if ($r.ReturnValue -ne 0) { exit 1 }`
     ],
     { windowsHide: true }
   ).catch((e: Error) => {

@@ -2,7 +2,7 @@
 // instance's environment (it can hold tokens), an ssh address or a raw vast.ai answer.
 
 /** Which RulZ app's label an instance carries (a label says who named it, not who rented it). */
-export type RentalApp = 'rulz-trainer' | 'music-trainer' | 'training-captioner' | 'llm-suite' | 'model-merger'
+export type RentalApp = 'rulz-trainer' | 'music-trainer' | 'training-captioner' | 'llm-suite' | 'model-merger' | 'quantization-optimizer'
 
 /** The labels the apps give, exactly as each app makes them (the catalog id on the right). */
 const LABELS: Array<[RegExp, RentalApp]> = [
@@ -10,7 +10,9 @@ const LABELS: Array<[RegExp, RentalApp]> = [
   [/^rulz-music-[0-9a-f]{8}$/, 'music-trainer'],
   [/^rulz-cap-[0-9a-f]{10}$/, 'training-captioner'],
   [/^rulz-llm-[0-9a-f]{8}$/, 'llm-suite'],
-  [/^mqo-[A-Za-z0-9._-]{1,40}-[0-9a-f]{8}$/, 'model-merger']
+  // (first: the Model Merger's labels also fit the Optimizer's form)
+  [/^mqo-rmm-[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}$/, 'model-merger'],
+  [/^mqo-[A-Za-z0-9._-]{1,40}-[0-9a-f]{8}$/, 'quantization-optimizer']
 ]
 
 export function rentalApp(label: string): RentalApp | null {

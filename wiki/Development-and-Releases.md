@@ -46,7 +46,10 @@ apps' own source in `apps/`.
 | The launcher updating itself | `src/main/selfUpdate.ts` |
 | READMEs and screenshots fetched from GitHub | `src/main/catalogCache.ts` |
 | UI (React + Tailwind) | `src/renderer/src/` |
-| The phone apps' download QR codes (newest `coding-agent-android-v*` and `writer-android-v*` release) | `src/main/phoneApp.ts`, `src/renderer/src/components/PhoneAppQr.tsx` |
+| Workflows: the window, the launcher's side and the runner | `src/renderer/src/flow/`, `src/main/flow.ts`, `src/runner/`; rules in `docs/workflow-runner.md` and `docs/job-contract.md` |
+| Maintenance checks and Rentals | `src/main/healthCheck.ts`, `src/main/rentals.ts` |
+| Job notifications, Send to, settings backup | `src/main/jobNews.ts`, `src/main/sendTo.ts`, `src/main/settingsBackup.ts`; rules in `docs/job-notes-contract.md`, `docs/send-to-contract.md` and `docs/settings-backup.md` |
+| The phone apps' download QR codes (the newest release of each of the four) | `src/main/phoneApp.ts`, `src/renderer/src/components/PhoneAppQr.tsx` |
 | Logo and icon generation from `assets/logo-source.webp` | `tools/make_logo.py` |
 | How the screenshots were made (demo content only) and how to make them again | `tools/screenshots/` |
 | The apps' source | `apps/` |
@@ -73,8 +76,9 @@ git push origin image-organizer-v1.3.0
 
 The tag prefixes are `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`, `trainer-optimizer-v`, `training-captioner-v`,
 `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`, `image-tournament-v`,
-`rulz-image-crawler-v`, `image-grid-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`, `comfyui-launcher-v`,
-`model-merger-v`, `file-manager-v`, `coding-agent-android-v` and `writer-android-v`. The launcher's own releases use plain `v1.2.3`
+`rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`, `comfyui-launcher-v`,
+`model-merger-v`, `rulz-studio-v` (RulZ Render), `file-manager-v`, `workflow-to-bucket-v`, `quantization-optimizer-v`,
+`coding-agent-android-v`, `writer-android-v`, `studio-android-v` and `comfyui-android-remote-v`. The launcher's own releases use plain `v1.2.3`
 tags and are the only ones marked *Latest*.
 
 - **Push app tags one at a time.** GitHub starts no workflow for any of them when more than three tags arrive in one
@@ -92,16 +96,22 @@ tags and are the only ones marked *Latest*.
 
 ## The Android apps
 
-RulZ Coding Agent for Android and RulZ Writer for Android are released like the other apps, with
-`coding-agent-android-v<version>` and `writer-android-v<version>` tags. The launcher's QR codes switch to the new APK
-by themselves.
+The four phone apps are released like the other apps. The launcher's QR codes switch to the new APK by themselves.
+
+| App | Tag | APK |
+| --- | --- | --- |
+| RulZ Coding Agent for Android | `coding-agent-android-v<version>` | `RulZ-Agent-<version>.apk` |
+| RulZ Writer for Android | `writer-android-v<version>` | `RulZ-Writer-<version>.apk` |
+| RulZ Render for Android | `studio-android-v<version>` | `RulZ-Render-<version>.apk` |
+| RulZ ComfyUI Android Remote | `comfyui-android-remote-v<version>` | `RulZ-ComfyUI-Remote-<version>.apk` |
 
 <details>
 <summary>More details</summary>
 
-- The version is in `package.json` and, as `versionName`, in `android/app/build.gradle`; the build stops if the two
+- The version of the first three is in `package.json` and, as `versionName`, in `android/app/build.gradle`; the build stops if the two
   differ. Raise `versionCode` in the same file by 1 as well.
-- The releases hold `RulZ-Agent-<version>.apk` and `RulZ-Writer-<version>.apk`, signed with the debug key in the
+- RulZ ComfyUI Android Remote has its version only in `app/build.gradle.kts` (`versionName` and `versionCode`).
+- The APKs are signed with the debug key in the
   `ANDROID_DEBUG_KEYSTORE` repository secret so a new APK installs over the copy already on a phone.
 - The launcher looks for the newest release of each when it starts, every 30 minutes and on **Check for updates**,
   and its QR codes point at that release's APK.
@@ -111,8 +121,9 @@ by themselves.
 ## Apps installed from source
 
 RulZ AI Trainer, RulZ Music Trainer, RulZ LLM Trainer, RulZ AI Trainer Optimizer, Rulz Training Captioner, RulZ Image Crawler,
-RulZ Image Preparer, RulZ Huggingface Manager and RulZ Model Library install with `git clone` from a branch that
-holds just their folder, and update with `git pull`.
+RulZ Image Preparer, RulZ Huggingface Manager, RulZ Model Library, RulZ Pose and Body Match, RulZ Workflow to Bucket Helper
+and RulZ Model Quantization Optimizer install with `git clone` from a branch that holds just their folder, and update with
+`git pull`.
 
 <details>
 <summary>More details</summary>

@@ -1698,7 +1698,7 @@ def test_fixH_a_same_stem_pair_to_wsl_compares_side_files_by_the_windows_look(ws
     assert sorted(os.listdir(tmp_path / 'wslfs' / 'loras')) == ['x.gguf', 'x.json', 'x.safetensors']
 
 
-# ---------------------------------------------------------------- 0.13.7: a list that cannot be written
+# ---------------------------------------------------------------- 0.13.8: a list that cannot be written
 
 def _locked(*a, **k):
     raise sqlite3.OperationalError('database is locked')

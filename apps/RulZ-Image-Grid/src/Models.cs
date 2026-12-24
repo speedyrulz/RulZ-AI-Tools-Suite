@@ -199,8 +199,8 @@ namespace RulZImageGrid
             return (results.Where(r => r != null).ToList(), errors.Where(e => e != null).ToList());
         }
 
-        /// <summary>Reads dimensions and EXIF orientation, then loads a small thumbnail.</summary>
-        public static ImageItem ReadInfo(string path)
+        /// <summary>Reads the size as shown (after the EXIF orientation) and the orientation, without decoding the picture.</summary>
+        static (int w, int h, int orientation) ReadHeader(string path)
         {
             int w, h, orient = 1;
             using (var fs = File.OpenRead(path))
@@ -231,8 +231,29 @@ namespace RulZImageGrid
                 catch { }
             }
             if (orient < 1 || orient > 8) orient = 1;
-            if (Rotated90(orient)) { var t = w; w = h; h = t; }
+            return Rotated90(orient) ? (h, w, orient) : (w, h, orient);
+        }
 
+        /// <summary>
+        /// The orientation the image's file has now. An editor that turns the pixels resets the tag, and turning by the
+        /// old one would turn the picture twice. A file that has another shape by now (cropped, replaced) is an error:
+        /// drawn in its old place it would be stretched. The same shape in another size is fine.
+        /// </summary>
+        internal static int CurrentOrientation(ImageItem it)
+        {
+            var (w, h, orientation) = ReadHeader(it.Path);
+            // The same shape: the height that goes with the width (or the other way round) is right to a pixel.
+            double sameH = (double)w * it.PixelH / it.PixelW, sameW = (double)h * it.PixelW / it.PixelH;
+            if (Math.Abs(h - sameH) > 1 && Math.Abs(w - sameW) > 1)
+                throw new IOException($"its shape changed after it was added (from {it.PixelW} × {it.PixelH} to {w} × {h} px). " +
+                    "Remove it from the grid and add it again.");
+            return orientation;
+        }
+
+        /// <summary>Reads dimensions and EXIF orientation, then loads a small thumbnail.</summary>
+        public static ImageItem ReadInfo(string path)
+        {
+            var (w, h, orient) = ReadHeader(path);
             var item = new ImageItem
             {
                 Path = path,

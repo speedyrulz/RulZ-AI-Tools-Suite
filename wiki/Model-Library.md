@@ -96,7 +96,7 @@ the flag **Unsafe pickle**, a red icon and an entry in **Problems**. Unusual ref
 checkpoints) or a check that could not finish give an amber icon. The detail panel lists what was found. Prefer a
 `.safetensors` version where one exists; the check is a warning, not a guarantee.
 
-Since 0.13.7 it also checks PyTorch's very old tar format, and gives amber for a zip that PyTorch and the app could read
+Since 0.13.8 it also checks PyTorch's very old tar format, and gives amber for a zip that PyTorch and the app could read
 differently.
 
 Since 0.4.0 the check is stricter: it reads the whole file the way Python's own loader would, also for files that look
@@ -276,7 +276,7 @@ is there, when it was held and when it will be removed for good.
 - **Entries with a problem** are shown with a note and are never removed automatically:
   - A damaged entry has **Restore** and **Empty** switched off.
   - An entry whose move into Holding did not finish keeps **Restore** but has **Empty** off. When none of its files are in
-    the holding folder there is nothing to restore, and **Empty** takes the entry off the list (since 0.13.7).
+    the holding folder there is nothing to restore, and **Empty** takes the entry off the list (since 0.13.8).
   - An entry with files missing can still be emptied by hand.
 - Holding folders are private to your Windows account (and to your user in WSL).
 - Since 0.3.0 a line says how much space **Empty all** would free, a search box filters the list by name or original
@@ -539,7 +539,7 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
-- **0.13.7:** Fixes from an audit.
+- **0.13.8:** Fixes from an audit.
   - The check for unsafe code no longer passes some specially made `.pt` and `.ckpt` files. Every such file is checked once
     more after updating.
   - The app starts again by itself after a first start that was cut off or a Python that was replaced, and says so when
@@ -549,6 +549,9 @@ The app tells you in these cases, mostly with a message at the top of the page.
   - When a program held the app's index for more than 30 seconds, pages could keep showing old data until a restart. They
     no longer do, and a rename, move or delete that worked now says so.
   - Delete and moves to another drive work for a Windows folder that is a junction to another drive.
+- **0.13.7:** A safety fix for **Check a workflow**. A specially made workflow file could show a link named after
+  huggingface.co, civitai.com or github.com that a browser opens on another site. The app now refuses such an address and
+  shows the two searches instead. Normal download links work as before.
 - **0.13.6:** Uses less memory, with the same results. In our test with 20,000 files the app's file list takes about 84 MB
   instead of 230 MB, and about 100 MB instead of 285 MB at most while it is refreshed. **Hash all** and the check of old
   PyTorch files (`.pt`, `.pth`, `.ckpt`) for unsafe code also need much less, and each open browser tab holds the list
