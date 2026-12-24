@@ -132,6 +132,8 @@ async function isUnreadable(abs: string): Promise<boolean> {
   }
 }
 
+const someOf = (files: string[]): string => files.slice(0, 5).join(', ') + (files.length > 5 ? ` and ${files.length - 5} more` : '')
+
 /**
  * What a restore point did not cover: `leftOut` existed when it was made but isn't in it (files and
  * whole folders), `kept` are folders inside those that were covered after all (a repository of its
@@ -245,9 +247,27 @@ export class GitSnapshots implements Snapshotter {
     private readonly workTree: string
   ) {}
 
-  /** There from the start of an undo until it is done: the next one after it only undoes what was left. */
+  /**
+   * The restore points of undos that began and did not end, one on a line. Until the project is back at one (or at an
+   * earlier one), part of what was undone there is gone already and in no state an undo saves.
+   */
   private get unfinished(): string {
     return join(this.gitDir, 'rulz-unfinished-undo')
+  }
+
+  /** Those of them that going back to `commit` includes, and the others. Anything unclear counts as included. */
+  private async unfinishedAt(commit: string): Promise<{ included: string[]; others: string[] }> {
+    const text = await fs.readFile(this.unfinished, 'utf8').catch((e: unknown) => {
+      if (codeOf(e) === 'ENOENT') return ''
+      return commit
+    })
+    const included: string[] = []
+    const others: string[] = []
+    for (const point of new Set(text.split('\n').filter(Boolean))) {
+      const common = await this.git(['merge-base', commit, point]).then((out) => String(out).trim(), () => commit)
+      ;(common === commit ? included : others).push(point)
+    }
+    return { included, others }
   }
 
   private fullArgs(args: string[], workTree = this.workTree): string[] {
@@ -497,7 +517,6 @@ export class GitSnapshots implements Snapshotter {
     await this.ensure()
     const at = Date.now()
     const { commit, coverage } = await this.commitAll(`Before: ${label}`)
-    await fs.rm(this.unfinished, { force: true }).catch(() => undefined)
     coverage.at = at
     coverage.ids = (await inBatches(coverage.leftOut, (rel) => diskId(join(this.workTree, rel)))).filter((id) => id !== null)
     // Without this file (it couldn't be written, or an older version made the restore point), Undo is only more careful.
@@ -581,21 +600,40 @@ export class GitSnapshots implements Snapshotter {
     if (snapshot.kind !== 'git') throw new Error('This restore point was not made with git.')
     await this.ensure()
     // Keep the current state too, so an undo can itself be recovered by hand.
-    const { commit: current, coverage, unread } = await this.commitAll(`Before undo: ${label}`)
+    // A file the restore point has is written over. One that can't be read now is not saved, so its content would be lost.
+    const had = new Set(splitZ(await this.git(['ls-tree', '-r', '--name-only', '-z', snapshot.commit])))
+    let before = await this.commitAll(`Before undo: ${label}`)
+    // A virus scanner often holds a file open just for a moment.
+    for (const wait of [200, 600]) {
+      if (!before.unread.some((p) => had.has(p))) break
+      await new Promise((r) => setTimeout(r, wait))
+      before = await this.commitAll(`Before undo: ${label}`)
+    }
+    const { commit: current, coverage, unread } = before
+    const open = unread.filter((p) => had.has(p))
+    if (open.length) {
+      throw new Error(`Nothing was undone: I can't read these files, so I can't save how they are now: ${someOf(open)}. Another program may have them open. Close that program and undo again.`)
+    }
     const id = String((lastUndo = Math.max(Date.now(), lastUndo + 1)))
     await this.git(['update-ref', undoneRef(id), current])
     // The reset deletes every file git follows now that the restore point doesn't have. That is right for what
     // the task created, but not for what was there before and was left out: git forgets those first, so the
     // reset leaves them as they are.
     const keep = await this.notKnownAsNew(snapshot.commit, current)
-    const halfway = await fs.access(this.unfinished).then(() => true, () => false)
-    await fs.writeFile(this.unfinished, '').catch(() => undefined)
+    const unfinished = await this.unfinishedAt(snapshot.commit)
+    await fs.writeFile(this.unfinished, [...unfinished.included, ...unfinished.others, snapshot.commit].join('\n')).catch(() => undefined)
     await this.forget(keep)
     await this.git(['reset', '--quiet', '--hard', snapshot.commit])
-    if (unread.length) await this.saySkipped(snapshot, unread)
-    await fs.rm(this.unfinished, { force: true }).catch(() => undefined)
-    // Parts of what this undo took away were not saved, or not with it: they would silently stay behind.
-    if (halfway || unread.length) return null
+    // Files that were left out of the restore point as well are not this undo's business.
+    const restored = await this.coverageOf(snapshot.commit)
+    const wasLeftOut = restored ? leftOutTest(restored) : () => false
+    const still = unread.filter((p) => !wasLeftOut(p))
+    if (still.length) {
+      throw new Error(`The other files were put back, but these new files are still there, because another program has them open: ${someOf(still)}. Close that program and undo again.`)
+    }
+    await (unfinished.others.length ? fs.writeFile(this.unfinished, unfinished.others.join('\n')) : fs.rm(this.unfinished, { force: true })).catch(() => undefined)
+    // Part of what the tasks did was taken away by an earlier try: it would silently stay behind.
+    if (unfinished.included.length) return null
     // The project as it is now, by which "Bring it back" knows later that nothing changed since. The undo itself is
     // done: when this fails, there is only no way to bring it back. (The state before it keeps its ref even then.)
     let dir: string | null = null
@@ -606,7 +644,7 @@ export class GitSnapshots implements Snapshotter {
       const index = join(dir, 'index')
       await this.copyIndex(index)
       const after = await this.commitAll(`After undo: ${label}`, { index })
-      if (after.unread.length) return null
+      if (after.unread.some((p) => had.has(p) || !wasLeftOut(p))) return null
       await this.saveCoverage(current, coverage)
       await this.saveCoverage(after.commit, after.coverage)
       await this.git(['update-ref', afterUndoRef(id), after.commit])
@@ -808,18 +846,6 @@ export class GitSnapshots implements Snapshotter {
   private async newTmp(): Promise<string> {
     await fs.mkdir(join(this.gitDir, TMP_DIR), { recursive: true })
     return fs.mkdtemp(join(this.gitDir, TMP_DIR, 't-'))
-  }
-
-  /** An error when the undo had to leave a file the task created, because it couldn't be read. */
-  private async saySkipped(snapshot: Extract<Snapshot, { kind: 'git' }>, unread: string[]): Promise<void> {
-    // The reset put back (or failed on) the locked files the restore point has. A new one was left alone: say so.
-    const coverage = await this.coverageOf(snapshot.commit)
-    const wasLeftOut = coverage ? leftOutTest(coverage) : () => false
-    const had = new Set(splitZ(await this.git(['ls-tree', '-r', '--name-only', '-z', snapshot.commit])))
-    const still = unread.filter((p) => !had.has(p) && !wasLeftOut(p))
-    if (!still.length) return
-    const names = still.slice(0, 5).join(', ') + (still.length > 5 ? ` and ${still.length - 5} more` : '')
-    throw new Error(`The other files were put back, but these new files are still there, because another program has them open: ${names}. Close that program and undo again.`)
   }
 
   /** Files in `current` but not in the restore point which the task can't be said to have created. */

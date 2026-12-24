@@ -74,15 +74,16 @@ async function idsOfLink(abs: string, like: string): Promise<string[]> {
   return [to, ...(onWindows ? [to.replaceAll('\\', '/')] : [])].map((t) => idOfBytes(Buffer.from(t), like))
 }
 
-/** Whether exactly this file or link is at a path. */
-export async function holds(abs: string, held: Held): Promise<boolean> {
+/** Whether exactly this file or link is at a path. `strict`: an error when it is there but can't be read now. */
+export async function holds(abs: string, held: Held, strict = false): Promise<boolean> {
   try {
     const st = await fs.lstat(abs)
     if (st.isSymbolicLink()) return held.mode === LINK && (await idsOfLink(abs, held.id)).includes(held.id)
     // Where it may not make links, git on Windows writes a small file with the link's target instead.
     if (!st.isFile() || (held.mode === LINK && !onWindows)) return false
     return (await idOfFile(abs, st.size, held.id)) === held.id
-  } catch {
+  } catch (e) {
+    if (strict && LOCKED.has(codeOf(e))) throw e
     // Gone, or it can't be read: nothing says it is the same.
     return false
   }
@@ -155,7 +156,11 @@ export async function inTheWay(root: string, changes: Change[], sizes: Map<strin
 /** The files after the undo that are no longer what they were then (among those that would change or go). */
 export async function notAsAfterUndo(root: string, changes: Change[]): Promise<string[]> {
   const out: string[] = []
-  for (const c of changes) if (c.from && ((await notAFolder(root, c.path).catch(() => c.path)) || !(await holds(join(root, c.path), c.from)))) out.push(c.path)
+  for (const c of changes) {
+    if (!c.from) continue
+    const same = !(await notAFolder(root, c.path).catch(() => c.path)) && (await step(c.path, () => holds(join(root, c.path), c.from!, true), 'read'))
+    if (!same) out.push(c.path)
+  }
   return out
 }
 
@@ -307,14 +312,14 @@ function whyStopped(e: unknown): string {
 const LOCKED = new Set(['EBUSY', 'EPERM', 'EACCES'])
 
 /** A step on one file, tried again for a moment: on Windows a virus scanner often holds a file open just that long. */
-async function step<T>(rel: string, fn: () => Promise<T>): Promise<T> {
+async function step<T>(rel: string, fn: () => Promise<T>, what: 'changed' | 'read' = 'changed'): Promise<T> {
   for (let tries = 0; ; tries++) {
     try {
       return await fn()
     } catch (e) {
       const code = codeOf(e)
       if (LOCKED.has(code) && tries < 4) await new Promise((r) => setTimeout(r, 50 * 2 ** tries))
-      else if (LOCKED.has(code)) throw new Stopped(`"${rel}" can't be changed. It may be open in another program: close that and try again.`)
+      else if (LOCKED.has(code)) throw new Stopped(`"${rel}" can't be ${what} now. It may be open in another program: close that and try again.`)
       else if (code === 'EEXIST') throw new Stopped(`something new appeared at "${rel}" just now.`, rel)
       else if (code === 'ENOENT') throw changedNow(rel)
       else throw e
