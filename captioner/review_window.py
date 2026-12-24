@@ -23,10 +23,12 @@ PROGRESS_EVERY = 25
 CLIP_SIDE = 1280          # the long side of the one frame shown for a video clip
 MARK_DELAY_MS = 150       # the marks in the NOW box follow the typing after this pause
 KEPT, REVERTED = "kept", "reverted"
+ERROR_CHARS = 200         # of a reason, and of one word in it, that are shown (the tooltip has all of it): the
+WORD_CHARS = 40           # caption boxes need the room, and a label can't wrap a long path
 
 HINT = ("Struck out: removed. Underlined: added.\n"
         "K: keep and next.  R: revert, again to undo that.  E: edit.  Left / Right or Page Up / Page Down: "
-        "previous / next.  Ctrl+Enter in the box: save and next.  Esc: leave the box, or close.")
+        "previous / next.  Ctrl+Enter in the box: save and next.  Esc: leave the box, or close.  Mouse wheel: zoom.")
 
 _WORDS = re.compile(r"\w+(?:['’]\w+)*|[^\w\s]")
 
@@ -46,6 +48,15 @@ def changed_words(before, now):
         if j2 > j1:
             added.append((b[j1][0], b[j2 - 1][1]))
     return removed, added
+
+
+def _cut_middle(text, n):
+    return text if len(text) <= n else f"{text[:(n - 1) // 2]}…{text[-(n // 2):]}"
+
+
+def _short(text):
+    """A reason that fits in a few lines, whatever file names and captions are in it."""
+    return _cut_middle(" ".join(_cut_middle(word, WORD_CHARS) for word in text.split()), ERROR_CHARS)
 
 
 def _qt_pos(text, i):
@@ -95,6 +106,7 @@ class ReviewWindow(QDialog):
         self.base = ("", False)   # (caption, has a file) the NOW box was filled from: what a write expects to find
         self.seen = None          # what the file held when typed text was last refused
         self.failed_text = None   # typed text that could not be saved (a second close then asks first)
+        self.showing_file = False  # the upper box shows what the file holds now instead of the caption before
         self.cancelled = False    # the reading on opening was cancelled: the window closes itself
         self.left_out = {restore.SAME: 0, restore.GONE: 0, restore.UNREADABLE: 0}
         self._finished = False
@@ -135,10 +147,10 @@ class ReviewWindow(QDialog):
         self.state_line = QLabel()
         self.state_line.setWordWrap(True)
         self.state_line.setTextFormat(Qt.PlainText)
-        before_head = QLabel("BEFORE")
-        before_head.setObjectName("section")
-        now_head = QLabel("NOW")
-        now_head.setObjectName("section")
+        self.before_head = QLabel("BEFORE")
+        self.before_head.setObjectName("section")
+        self.now_head = QLabel("NOW")
+        self.now_head.setObjectName("section")
         self.before = QPlainTextEdit()
         self.before.setReadOnly(True)
         self.before.setTabChangesFocus(True)
@@ -158,7 +170,7 @@ class ReviewWindow(QDialog):
         self.hint_count = QLabel()
         self.hint_count.setObjectName("hint")
         self.hint_count.setWordWrap(True)
-        hint = QLabel(HINT)
+        hint = self.hint_keys = QLabel(HINT)
         hint.setObjectName("hint")
         hint.setWordWrap(True)
 
@@ -183,7 +195,6 @@ class ReviewWindow(QDialog):
         self.close_btn.clicked.connect(self.close)
 
         side = QWidget()
-        side.setMinimumWidth(430)
         sl = QVBoxLayout(side)
         sl.setContentsMargins(8, 0, 0, 0)
         sl.addWidget(self.name)
@@ -194,14 +205,20 @@ class ReviewWindow(QDialog):
         row.addWidget(self.progress)
         sl.addLayout(row)
         sl.addWidget(self.state_line)
-        sl.addWidget(before_head)
+        sl.addWidget(self.before_head)
         sl.addWidget(self.before, 1)
-        sl.addWidget(now_head)
+        sl.addWidget(self.now_head)
         sl.addWidget(self.now, 1)
         sl.addWidget(self.error)
         sl.addWidget(self.hint_count)
         sl.addWidget(hint)
         sl.addLayout(buttons)
+        # as wide as the buttons need at the largest page size too, with the longest text one of them gets
+        self.revert_btn.setText("Undo revert")
+        for b in (self.prev_btn, self.keep_btn, self.revert_btn, self.next_btn, self.close_btn):
+            b.ensurePolished()
+        side.setMinimumWidth(max(430, buttons.sizeHint().width() + 8))
+        self.revert_btn.setText("Revert")
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.addWidget(self.view)
@@ -288,7 +305,7 @@ class ReviewWindow(QDialog):
         self.name.set_full(os.path.basename(path))
         self.folder.set_full(os.path.dirname(path))
         self.position.setText(f"{index + 1:,} of {len(self.items):,}")
-        self.error.setVisible(False)
+        self._error_visible(False)
         self.failed_text = self.seen = None
         self.prev_btn.setEnabled(index > 0)
         self.next_btn.setEnabled(index < len(self.items) - 1)
@@ -301,10 +318,13 @@ class ReviewWindow(QDialog):
         item = self.items[self.index]
         change = item["change"]
         state, text, exists = restore.state(change)
-        item["state"] = state
+        self._set_state(item, state)
         self.base = (text, exists)
         unusable = state in (restore.GONE, restore.UNREADABLE)
 
+        self.showing_file = False
+        self.before_head.setText("BEFORE")
+        self.now_head.setText("NOW")
         self.before.setPlaceholderText("The caption was empty" if change.had_file else "There was no caption file")
         self.before.setPlainText(change.before if change.had_file else "")
         if state == restore.UNREADABLE:
@@ -325,6 +345,23 @@ class ReviewWindow(QDialog):
         self._mark()
         self._show_state()
         self._show_progress()
+
+    @staticmethod
+    def _set_state(item, state):
+        """What the caption file was found to hold. A revert that something else wrote over is no longer one."""
+        item["state"] = state
+        if item["mark"] == REVERTED and state in (restore.CHANGED, restore.OTHER):
+            item["mark"] = item["undone"] = None
+
+    def _show_file(self, text, exists):
+        """Show what the file holds now in the upper box, in place of the caption before: typed text was refused
+        because of it, and the user decides which of the two stays. A box scrolls, however long the caption is."""
+        self.showing_file = True
+        self.before_head.setText("IN THE FILE NOW")
+        self.now_head.setText("TYPED, NOT SAVED")
+        self.before.setPlaceholderText("The caption is empty now" if exists else "There is no caption file now")
+        self.before.setPlainText(text)
+        self._mark()
 
     def _show_state(self):
         if not self.items:
@@ -465,10 +502,18 @@ class ReviewWindow(QDialog):
         return self._busy
 
     # -- writing
-    def _show_error(self, message):
-        self.error.setText(message)
+    def _error_visible(self, on):
+        """The message takes the place of the hints: in a small window there is no room for both."""
+        self.error.setVisible(on)
+        self.hint_count.setVisible(not on)
+        self.hint_keys.setVisible(not on)
+
+    def _show_error(self, why, then=""):
+        """Show `why`, shortened when it is long, and under it `then`: what the user can do."""
+        self.error.setText(_short(why) + (f"\n{then}" if then else ""))
+        self.error.setToolTip(why)
         self.error.setStyleSheet(f"color: {self._colour('danger')};")
-        self.error.setVisible(True)
+        self._error_visible(True)
 
     def save_typed(self, explicit=False, quiet=False):
         """Save what was typed in NOW. False when it could not be saved: the text stays in the box and the reason is
@@ -485,25 +530,27 @@ class ReviewWindow(QDialog):
         if text == tidy(expect) and (expect_file or not text):  # typed and then put back as it was
             self.now.document().setModified(False)
             self.failed_text = self.seen = None
-            self.error.setVisible(False)
+            self._error_visible(False)
+            if self.showing_file:
+                self._refresh()
             return True
         why = self.host.put(change.path, text, True, expect, expect_file, LABEL)
         if why:
             state, current, exists = restore.state(change)
-            item["state"] = state
+            self._set_state(item, state)
             self.failed_text = self.now.toPlainText()
-            message = f"Not saved: {why}"
-            if state not in (restore.GONE, restore.UNREADABLE) and (current, exists) != (expect, expect_file):
-                if not quiet:
-                    self.seen = (current, exists)  # what the user is shown, and so what Ctrl+Enter may replace
-                message += (f"\nThe file now holds: \"{current}\"" if exists else "\nThere is no caption file now.")
-                message += "\nCtrl+Enter saves what you typed in its place."
             if not quiet:
-                self._show_error(message)
+                then = ""
+                if state not in (restore.GONE, restore.UNREADABLE) and (current, exists) != (expect, expect_file):
+                    self.seen = (current, exists)  # what the user is shown, and so what Ctrl+Enter may replace
+                    self._show_file(current, exists)
+                    then = "The upper box shows what the file holds now. Ctrl+Enter saves what you typed in its place."
+                self._show_error(f"Not saved: {why}", then)
                 self._show_state()
+                self._show_progress()
             return False
         self.failed_text = self.seen = None
-        self.error.setVisible(False)
+        self._error_visible(False)
         item.update(edited=True, mark=None, undone=None)
         self._refresh()
         return True
@@ -540,7 +587,7 @@ class ReviewWindow(QDialog):
             self._refresh()
             self._show_error(why)
             return
-        self.error.setVisible(False)
+        self._error_visible(False)
         item["mark"] = None if undoing else REVERTED
         item["undone"] = None if undoing else (expect, expect_file)
         self._refresh()
@@ -597,7 +644,8 @@ class ReviewWindow(QDialog):
         elif k in (Qt.Key_PageUp, Qt.Key_Left):
             self.step(-1)
         else:
-            super().keyPressEvent(e)  # Esc closes
+            if not self.view.zoom_key(e):  # Ctrl+0 / plus / minus, from the caption boxes too
+                super().keyPressEvent(e)  # Esc closes
 
     # -- closing
     def done(self, result):

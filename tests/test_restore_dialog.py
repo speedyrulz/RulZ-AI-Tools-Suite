@@ -283,6 +283,36 @@ def test_step_through_reviews_the_points_changes_then_reads_again(store, tmp_pat
     assert "changed.png" not in cells(w, 1)
 
 
+def test_ticks_stay_after_step_through_for_what_did_not_change(store, tmp_path, monkeypatch):
+    changes = [change(tmp_path, n) for n in ("off", "on", "edited")] + [
+        change(tmp_path, n, now="by hand") for n in ("since", "since_edited")]
+    store.add(info("a", count=5), changes)
+    store.add(info("b", count=1), changes[:1])
+
+    class Fake:
+        def __init__(self, *a, **k):
+            pass
+
+        def exec(self):
+            write_caption(changes[2].path, "typed there")
+            write_caption(changes[4].path, "typed there")
+
+        deleteLater = exec
+
+    monkeypatch.setattr(restore_dialog, "ReviewWindow", Fake)
+    w = opened()
+    for row, on in ((0, False), (3, True), (4, True)):
+        w.model.setData(w.model.index(row, TICK), Qt.Checked if on else Qt.Unchecked, Qt.CheckStateRole)
+    w.step_btn.click()
+    wait(lambda: not w.busy())
+    assert cells(w, 1) == ["off.png", "on.png", "edited.png", "since.png", "since_edited.png"]
+    assert ticks(w) == [Qt.Unchecked, Qt.Checked, Qt.Unchecked, Qt.Checked, Qt.Unchecked]
+    assert w.restore_btn.text() == "Restore 2 captions" and "3 changed since: 1 ticked by you." in w.status.text()
+    w.list.setCurrentRow(1)  # another point has its own ticks
+    wait(lambda: not w.busy())
+    assert ticks(w) == [Qt.Checked]
+
+
 def test_many_captions_are_rows_of_a_model_not_widgets(store, tmp_path):
     base = change(tmp_path, "a")
     store.add(info("a", count=3000), [base] * 3000)

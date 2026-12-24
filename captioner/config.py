@@ -2,8 +2,10 @@ r"""Settings and saved system prompts, stored as JSON in %APPDATA%\RulzCaptioner
 
 Set the RULZ_CAPTIONER_DIR environment variable to use a different folder (portable installs, testing).
 """
+import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -18,6 +20,8 @@ VIDEO_SYSTEM = ("You caption short video clips for training text-to-video models
                 "You are shown frames from one clip in time order.")
 VIDEO_USER = "Write one caption for the whole clip: the subject, what happens, and how the camera moves."
 
+# llama-server options that hold a secret, in a command line written to a log
+SECRET_ARGS = re.compile(r"((?:--(?:api-key|api-key-file|hf-token)|(?<!\S)-hft)\s+)\S+", re.I)
 APP_DIR = (Path(os.environ["RULZ_CAPTIONER_DIR"]) if os.environ.get("RULZ_CAPTIONER_DIR")
            else Path(os.environ.get("APPDATA", str(Path.home()))) / "RulzCaptioner")
 SETTINGS_FILE = APP_DIR / "settings.json"
@@ -60,7 +64,7 @@ DEFAULT_SETTINGS = {
     "trigger": "",  # fills {trigger} in prompts, prefix, suffix and required words
     "folder_settings": {},  # per folder system/user/prefix/suffix/trigger overrides (folder_settings.py)
     "trainer_dir": "",  # RulZ Trainer's folder (has rulztrainer/config.py); blank = look next to this app
-    "export": {},  # Export dataset: parent folder, metadata, leave_out_flagged, repeats {folder key: N}
+    "export": {},  # Export dataset: parent folder, metadata, leave_out_flagged, leave_out_unchecked, repeats
     "single_line": True,
     "disable_thinking": True,
     "thinking_budget": 1024,  # max thinking tokens when thinking is enabled; -1 = unlimited
@@ -68,6 +72,7 @@ DEFAULT_SETTINGS = {
     "required_words": "",  # caption check: words a caption must have (placeholders allowed), comma separated
     "banned_words": "",    # caption check: words a caption must not have; Edit > Remove banned words, comma separated
     "review_skip": "",  # caption check: the checks switched off (codes from check.CHECKS, comma separated)
+    "token_limit": 0,  # caption check: flag captions over about this many tokens (Training for); 0 = off
     "thumb_size": 180,
     "last_dir": "",
     "last_prompt": "Natural language",
@@ -76,7 +81,7 @@ DEFAULT_SETTINGS = {
     "page_size": 90,  # the new look's page size in percent (75 to 110 in steps of 5); 90 is not written
     "prompt_folded": False,  # the new look's prompt panel is folded to a strip; False is not written
     "vast_api_key": "",  # Caption on vast.ai; blank = VAST_API_KEY or the vastai CLI's key file
-    "hf_token": "",      # optional, sent only into a vast.ai instance's environment (the models need none)
+    "hf_token": "",      # optional: looks up a custom model's size on Hugging Face, and goes into the instance's environment
 }
 
 DEFAULT_PROMPTS = [
@@ -107,7 +112,26 @@ DEFAULT_PROMPTS = [
                   "subject such as hair colour or face shape. No preamble.",
         "user": "Write the training caption for this image.",
     },
+    {
+        "name": "Style LoRA",
+        "system": "You caption images for training a style LoRA. Describe the content: the subjects, what they "
+                  "are doing, the objects, the setting and the composition, in one paragraph. Never describe the "
+                  "style itself: no art style, medium, technique, colour treatment or visual effects. No preamble.",
+        "user": "Write the training caption for this image.",
+    },
+    {
+        "name": "Object LoRA",
+        "system": "You caption images for training an object LoRA. Name the object briefly, then describe its "
+                  "surroundings, its pose and position, the camera angle and the lighting in one paragraph. Do not "
+                  "describe the object's fixed features such as its shape, colour, material or markings. "
+                  "No preamble.",
+        "user": "Write the training caption for this image.",
+    },
 ]
+
+# What a saved prompt can remember besides its texts (never the trigger word: it belongs to the dataset).
+SET_KEYS = ("prefix", "suffix", "max_tokens", "temperature", "single_line", "max_image_side", "required_words")
+SET_RANGES = {"temperature": (0, 2), "max_tokens": (16, 8192), "max_image_side": (256, 4096)}  # as in Settings
 
 
 MISSING = object()  # _load(): there is no file
@@ -265,7 +289,31 @@ def _prompt(x):
         if not isinstance(v, str):
             return None
         out[k] = v
+    settings = prompt_settings(x.get("settings"))
+    if settings:
+        out["settings"] = settings
     return out
+
+
+def prompt_settings(x):
+    """The remembered settings of a prompt: the SET_KEYS of `x` whose value fits (the type, and the range the
+    Settings dialog allows). Anything else is left out."""
+    if not isinstance(x, dict):
+        return {}
+    out = {}
+    for k in SET_KEYS:
+        if k not in x or not _fits(x[k], DEFAULT_SETTINGS[k]):
+            continue
+        low, high = SET_RANGES.get(k, (None, None))
+        if low is None or low <= x[k] <= high:
+            out[k] = x[k]
+    return out
+
+
+def missing_builtins(prompts):
+    """Copies of the built-in prompts whose name is not among `prompts`."""
+    names = {p["name"] for p in prompts}
+    return [copy.deepcopy(p) for p in DEFAULT_PROMPTS if p["name"] not in names]
 
 
 def load_prompts():
@@ -275,16 +323,18 @@ def load_prompts():
     if isinstance(saved, list):
         p = [q for q in map(_prompt, saved) if q]
         if p:
-            # some entries aren't prompts: keep the whole file as a copy, then save the good ones (once,
-            # instead of a new copy at every start)
-            if len(p) < len(saved) and _set_aside(PROMPTS_FILE, copy=True):
+            # some entries aren't prompts, or a remembered setting doesn't fit: keep the whole file as a copy,
+            # then save the good ones (once, instead of a new copy at every start)
+            lost = len(p) < len(saved) or any("settings" in x and x["settings"] != _prompt(x).get("settings", {})
+                                              for x in saved if _prompt(x))
+            if lost and _set_aside(PROMPTS_FILE, copy=True):
                 _save(PROMPTS_FILE, p)
             return p
         if saved:  # entries, none of them a prompt
             _set_aside(PROMPTS_FILE)
     elif saved is not MISSING and saved is not BAD:
         _set_aside(PROMPTS_FILE)  # valid JSON, but not a list
-    p = [dict(x) for x in DEFAULT_PROMPTS]
+    p = copy.deepcopy(DEFAULT_PROMPTS)
     if not PROMPTS_FILE.exists():  # never save over a file that couldn't be set aside
         _save(PROMPTS_FILE, p)
     return p
