@@ -4,7 +4,7 @@ stubs, and the idle clock is a fake one."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import ui_support
@@ -618,7 +618,12 @@ def test_a_restart_picks_again_with_its_own_card_free(make, monkeypatch):
     inst.catalog = window.catalog_for(profile)
     window.manager._instances[profile.id] = inst
     window._on_state_changed(profile.id)
+    # A running server's queue is looked at before a restart: this one is idle.
+    monkeypatch.setattr(window.status_poller, "read_queue",
+                        lambda url, done, timeout_ms: QTimer.singleShot(0, window, lambda: done((0, 0))),
+                        raising=False)
     window._restart_current()
+    QCoreApplication.processEvents()
     assert picked[0].gpus[0].uuid == "GPU-aaaa"     # its own card is not "taken" by itself
 
 
