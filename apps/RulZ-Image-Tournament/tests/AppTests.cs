@@ -374,6 +374,9 @@ static class AppTests
         Add(form, files[3]);
         form.Undo();
         Check(WaitFor(() => T(form).MatchesPlayed == 0 && !(bool)Get(form, "_busy")) && T(form).Contains(files[3]), "an image that is back stays in");
+        ((HashSet<string>)Get(form, "_undoneWithout")).Add(files[5]);
+        form.NewTournament(false);
+        Check(((HashSet<string>)Get(form, "_undoneWithout")).Count == 0, "a new tournament starts without what was undone before");
         Close(form);
     }
 

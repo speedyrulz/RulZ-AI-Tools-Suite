@@ -774,7 +774,7 @@ namespace RulZ.ImageTournament
                 // Adds waited, so normally nothing is in _t yet; anything that did get in joins the resumed tournament.
                 if (!_t.IsEmpty) saved.Add(_t.AliveImages().Where(p => !saved.Contains(p)).ToList());
                 _t = saved;
-                _history.Clear();
+                ClearHistory();
                 _holdState = false;
                 SaveStateSoon();
                 ShowCurrent();
@@ -1072,7 +1072,7 @@ namespace RulZ.ImageTournament
                     return;
                 // The held save's picks journal stays until the new tournament is written: its lines carry the old
                 // tournament's id, so they never apply to the new one, and the first save of it prunes them.
-                _history.Clear();
+                ClearHistory();
                 _holdState = false;
                 _heldNote = null;
             }
@@ -1593,7 +1593,7 @@ namespace RulZ.ImageTournament
                 _history.Add(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo });
                 if (_history.Count > MaxUndo) _history.RemoveAt(0);
             }
-            else _history.Clear(); // recycled or deleted: neither this pick nor any before it can be undone
+            else ClearHistory(); // recycled or deleted: neither this pick nor any before it can be undone
             _t.Choose(pick.KeepLeft);
             if (_collecting)
                 _lostInScan[pick.Loser] = files.Missing || files.MovedTo != null || files.Action == LoserAction.Delete || files.Action == LoserAction.RecycleBin;
@@ -1737,6 +1737,7 @@ namespace RulZ.ImageTournament
                 }
                 if (!back)
                 {
+                    if (Stopping) return; // closing: the pick stands, without a question
                     // It used to stay the next pick to undo, so no pick before it could be undone either.
                     var without = Ask(new Notice
                     {
@@ -1749,7 +1750,7 @@ namespace RulZ.ImageTournament
                         YesText = "Undo without it",
                         NoText = "Keep the pick",
                     });
-                    if (without != DialogResult.Yes || Stopping) return;
+                    if (without != DialogResult.Yes || _closing || IsDisposed) return; // asked to close meanwhile: this answer still counts
                     _undoneWithout.Add(to);
                 }
             }
@@ -1784,6 +1785,13 @@ namespace RulZ.ImageTournament
             catch (UnauthorizedAccessException) { return false; }
         }
 
+        // No pick made so far can be undone any more.
+        void ClearHistory()
+        {
+            _history.Clear();
+            _undoneWithout.Clear(); // it is for older undo steps only: the images can be part of another tournament
+        }
+
         internal void NewTournament(bool confirm)
         {
             // Not in the middle of a pick, nor while a saved tournament is being resumed (it would come back).
@@ -1796,7 +1804,7 @@ namespace RulZ.ImageTournament
             // Images that lost but are still where they were can join the new tournament.
             foreach (var p in _lostInScan.Where(l => !l.Value).Select(l => l.Key).ToList()) _lostInScan.Remove(p);
             _t = new Tournament();
-            _history.Clear();
+            ClearHistory();
             _stateDue = false;
             if (!_settingsUnsaved) _saveTimer.Stop(); // a settings retry keeps the timer going
             // After stopping the timer: a delete that fails restarts it to try again.
