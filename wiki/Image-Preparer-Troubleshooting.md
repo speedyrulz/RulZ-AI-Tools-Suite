@@ -69,14 +69,55 @@ The app doesn't keep retrying the same settings after an error; move a slider or
 ## A card says "Can't read this file", or *Couldn't open: …*
 
 The file is damaged or empty (the message then says *the file is empty*, often from a download or copy that
-didn't finish), or isn't really the picture type its name says (for example a HEIC photo renamed to `.jpg`).
+didn't finish), or isn't really the picture type its name says (for example a video renamed to `.jpg`).
 
 A few unusual kinds of TIFF can't be read either (see the file formats below): save them again as an ordinary
 16-bit TIFF or a PNG. The same goes for a JPG with a side over 65,500 pixels: convert it to PNG.
 
-Files in formats the app doesn't read (for example HEIC, AVIF, GIF or RAW camera files) aren't added to the list
+Files in formats the app doesn't read (for example GIF, JPEG XL or RAW camera files) aren't added to the list
 at all. Convert them to JPG, PNG or TIFF first. See
 [File formats](Image-Preparer-Comparing-and-Saving#file-formats).
+
+## A card says HEIC or AVIF pictures need a package
+
+The message is *HEIC pictures need the package pillow-heif, which is missing or too old: close the app, then start
+it with "Launch RulZ Image Preparer.bat" or press Repair in the RulZ launcher. Both install it.* For AVIF it names the
+package **Pillow**. Other pictures work as before.
+
+- **Installed with the launcher:** close the app, then click **Update** if the card shows it, or use **⋯ ▸ Repair**.
+- **Run from source:** close the app and start it with `Launch RulZ Image Preparer.bat`. You need an internet
+  connection. If the install fails, the app starts without the package.
+
+## A card says **Not found** or **Changed**
+
+- **Not found:** the file isn't at its path now. Put it back or connect its drive, then switch to another window and
+  back. Its settings are kept. To drop it from the list, select it and press **Delete**.
+- **Changed:** the file is not the one you last had here. Open it and check its painted areas; that removes the mark.
+  If it has a crop box, check that in **Auto crop** too.
+
+## The list didn't come back
+
+The app says why in the status bar.
+
+<details>
+<summary>Show the causes</summary>
+
+| Cause | What happens |
+| --- | --- |
+| Another RulZ Image Preparer window is open | This one starts empty and is not remembered. The other window keeps the list. |
+| The list file (`session.json`) is **damaged** | It is renamed to `session.damaged-<date>-<time>.json` in the same folder and the app starts empty. If only some entries are damaged, the rest come back, a copy of the file is kept under such a name, and the message says how many were left out. If the file can't be renamed, nothing is saved in this run. |
+| The file is from a **newer version** of the app | It is left as it is, the app starts empty and saves no list in this run. Update the app to get the list back. |
+| The file can't be read right now (no permission, locked by another program) or is far too big | It is left as it is, the app starts empty and saves no list in this run. |
+| The folder can't be made or written to | The app works as usual but does not remember the list. |
+
+The folder is `%LOCALAPPDATA%\RulZ\Image Preparer`.
+
+</details>
+
+## Pictures are missing from the grid
+
+A **Show** filter is on (the row under the sliders, with a count such as *12 of 40 shown*). Choose **All**. The hidden
+pictures are still in the list.
 
 ## "No new images in what you dropped"
 
@@ -87,6 +128,8 @@ Everything you dropped is already in the list, or it held no supported pictures.
 - **A `.tif` came out as `.png`, or a `.jfif` as `.jpg`.** **File types** is set to **Training-ready** (the
   default), because RulZ Trainer skips those types. Choose **Keep each picture's type** beside **Save all…** to
   keep them. Only the first page of a multi-page TIFF is kept when it's saved as PNG.
+- **A `.heic` or `.avif` came out as `.jpg` or `.png`.** That's how they are saved, with either **File types**
+  choice. See [HEIC and AVIF](Image-Preparer-Comparing-and-Saving#heic-and-avif).
 - **A name ends in `_prepared`.** Another picture in the list, or a picture or video already in the output folder,
   has that name, maybe with another type. See [Saving](Image-Preparer-Comparing-and-Saving#saving).
 
@@ -109,6 +152,7 @@ Fix the cause and save again; the app asks before replacing the ones that did sa
 | *The file can't be written: …* | Close the program that has the file open, or save to another folder. |
 | *Can't encode …: this file type holds at most … pixels a side* | The file is really another type than its name says (for example a very long PNG renamed to `.jpg`). Give it its right name, or convert it to PNG. |
 | *This picture is too big for the memory of this PC.* | Close other programs and save again. |
+| *This file changed, or could not be read, when its new name was chosen, so it was not saved. Save it again.* | Save it again. |
 
 *The picture was saved, but its caption could not be copied* means only the `.txt` file failed. Check the reason
 in the message, then copy that file by hand or save again.
@@ -135,10 +179,13 @@ Problems setting up or using Auto crop, and what to do.
 | --- | --- |
 | *Installing the AI packages failed* in **Set up Auto crop** | Read the last lines of the messages in the window. The causes are the same as for [the Best quality setup](#the-ai-setup-fails); click **Try again**. |
 | *Download failed: …* or *…didn't match the expected file* | The SAM 3.1 download (1.7 GB from huggingface.co) was interrupted or damaged. Check your internet connection and click **Try again**; an interrupted download carries on where it stopped, a damaged file is fetched again. |
-| **"Nothing found for …"** | Try simpler or different words (`face` instead of `the woman's face`), or lower **Confidence**. Pictures where nothing is found are skipped when cropping. |
+| **"Nothing found for …"** | Try simpler or different words (`face` instead of `the woman's face`), or lower **Confidence**. Or [draw the box yourself](Image-Preparer-Auto-Crop#set-the-box-yourself). Pictures where nothing is found and no box is set are skipped when cropping. |
 | **It finds the wrong thing too** | Raise **Confidence**, use more specific words, or pick **Best match only**. |
-| **The crop is too tight or too loose** | Change **Padding** or **Measured against**; lower **Mask threshold** to make the found area bigger. |
-| **The first Preview takes a long time** | Normal: the AI takes up to half a minute to load each time you open Auto crop (it's unloaded when you close it, to free graphics memory). If every Preview is slow, it's running on the processor instead of the graphics card; see [Best quality (AI) is very slow](#best-quality-ai-is-very-slow), which has the same causes. |
+| **The crop is too tight or too loose** | Change **Padding** or **Measured against**; lower **Mask threshold** to make the found area bigger. Or drag the box. |
+| **The settings don't change a picture's box** | You set it by hand (full line). Click **Back to found box** (or **Remove box**). Only **Divisible by** changes such a box. |
+| **A crop box is gone**, or *…now has another size than when its crop box was set* | The file's size changed. Set the box again. |
+| **Without the AI, only pictures with a box set by hand can be cropped** | You cancelled the setup with words typed. Clear the words to crop the pictures with boxes. |
+| **The first Preview takes a long time** | Normal: the AI takes up to half a minute to load on each visit to Auto crop (it's unloaded when you close it, to free graphics memory). If every Preview is slow, it's running on the processor instead of the graphics card; see [Best quality (AI) is very slow](#best-quality-ai-is-very-slow), which has the same causes. |
 | *Couldn't check this picture: …* mentioning *CUDA out of memory* | The graphics card is full. Close games, other AI apps and loaded models, then click **Preview** again. Auto crop needs about 2 GB. |
 
 To install the Auto crop parts yourself, open a command prompt in the app's folder and run these two commands, in

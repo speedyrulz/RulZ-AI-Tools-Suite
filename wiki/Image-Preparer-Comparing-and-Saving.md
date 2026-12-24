@@ -8,8 +8,66 @@
 - To remove pictures from the list, select them (hold **Ctrl** or **Shift** to select several) and press
   **Delete**, or right-click and choose **Remove from list**. **Clear** empties the whole list (it asks first).
   Neither touches the files on your disk.
-- Right-clicking a picture on the main screen offers **Open**, **Auto crop (N)…** for the selected pictures,
-  **Use global settings** (only when a selected picture has its own values) and **Remove from list (N)**.
+- Right-clicking a picture on the main screen offers **Open**, **Copy settings**, **Paste settings (N)**,
+  **Use global settings** (only when a selected picture has its own values), **Auto crop (N)…**,
+  **Save selected (N)…** and **Remove from list (N)**.
+
+## Sizes, filters and look-alikes
+
+Each card shows its picture's size. The row under the sliders picks which pictures you see, and marks the ones too
+small for training.
+
+<details>
+<summary>More details</summary>
+
+- **Training size** (512 to 2048, 1024 until you choose): the size you train at. A picture is marked **Small** when
+  training would have to enlarge it by more than a quarter in area, the same rule as in RulZ Trainer.
+- **Show** has **All**, **Too small**, **Look-alikes**, **Own settings** (own values, painted areas or a crop box set
+  by hand) and
+  **Could not open** (also pictures that are **Not found**). The count beside it says how many are shown.
+- Pictures that don't show are only **hidden**. They stay in the list, in the same order, and **Save all** saves them
+  too. They are not selected, and the arrows, **Ctrl+A**, Remove, **Reset shown to global** and Auto crop leave them
+  alone.
+- A picture that stops matching after a change stays in view until you choose the filter again or come back from the
+  editor. When you add pictures while a filter is on, only those that match it show.
+- The filter is not remembered: the app starts with **All**.
+
+**Look-alikes** shows the pictures that look like another one. Each has a mark such as **Alike 3 · 2 of 4**: group 3,
+number 2 of 4, where number 1 is the largest.
+
+- Resized and re-compressed versions of a picture are found. Turned ones are not, and cropped ones mostly not.
+- Different pictures with the same layout (frames of a series, portraits in one pose, screenshots) can look alike too,
+  as can edited or watermarked ones. **Look before you remove any.**
+- **Select all but the largest** selects the others of every group. Then press **Delete** or choose
+  **Remove from list**. This only takes them off the list: the files stay on the disk.
+
+</details>
+
+## The list is kept
+
+Close the app and start it again: your pictures are still in the list, with their own values, painted areas and crop boxes
+([set in Auto crop](Image-Preparer-Auto-Crop#set-the-box-yourself)).
+
+<details>
+<summary>More details</summary>
+
+- The list is saved as you work, in a file that holds paths and settings, never pictures
+  ([where it is](Image-Preparer-Settings-and-Data#the-list-file)). To start empty, click **Clear**. When painted
+  areas, crop boxes or own values would be lost, the question says how many pictures have them.
+- **Not found** on a card means the file isn't there now, for example because it was moved or its drive isn't
+  connected. Its settings are kept, and it is looked for again when you come back to the window. You can't open it
+  meanwhile, and the arrows skip it. The count at the top says how many are not found.
+- **Changed** on a card means the file changed since you last had it here. Check its painted areas and its crop box.
+  Opening the picture removes the mark.
+- **Crop box** on a card means you set its crop box by hand. **Auto crop** crops the picture to it; **Save all** does
+  not crop. If the file's size changes, the box is removed and the app tells you.
+- A **second window** opened while one is running starts empty and is not remembered. The first window keeps the
+  list, and pictures sent by other RulZ apps go to it while it is open.
+- When **pictures arrive from another RulZ app** while the restored list is showing and you haven't done anything
+  with it yet, the app asks: **Add to the list** (the default, also with Esc) or **Start fresh with these**. It says
+  when painted areas, crop boxes or own values would be lost by starting fresh.
+
+</details>
 
 ## Thumbnails only show color noise and shadows
 
@@ -49,17 +107,24 @@ being worked out, its label says **Processing…** instead of **Processed**.
 
 ## Saving
 
-**Save all…** writes every picture to a folder you pick, each with its own settings. Your originals are never changed.
+**Save all…** writes every picture to a folder you pick, each with its own settings. **Save selected…** (right-click)
+does the same for the selected ones. Your originals are never changed.
 
 <details>
 <summary>More details</summary>
 
 Click **Save all…** and pick a folder. Every picture in the list is written there with its own settings, and a
-progress window lets you **Cancel** part-way. At the end, the app tells you how many it saved, how many caption
-files it copied or kept, lists the first 10 that failed (and says how many more did) and offers **Open folder**.
+progress window lets you **Cancel** part-way. Pictures that are **Not found** are left out. At the end, the app tells you how many it saved, how many caption
+files it copied or kept and how many pictures were left out, lists the first 10 that failed (and says how many more did) and offers **Open folder**.
 
+- **Save selected (N)…** saves only the selected pictures, in the same way. The files of the other pictures in the
+  list are not written over either.
+- **A filter doesn't limit Save all.** It saves the hidden pictures too, and asks or says so first, for example
+  *All 40 pictures are saved, also the 12 the filter hides.*
 - **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked. The type can change: see
   [File formats](#file-formats).
+- Before saving, the app may show **Looking at the pictures…** for a moment: it checks which HEIC and AVIF
+  pictures need to become PNG. **Cancel** there saves nothing.
 - **No picture in the list is ever written over.** If you pick the folder the pictures came from, the copy gets
   `_prepared` added (`beach_prepared.jpg`). Two pictures with the same name from different folders become
   `beach.jpg` and `beach_prepared.jpg` (then `_prepared_2` and so on), and if one of them lives in the folder you
@@ -70,10 +135,10 @@ files it copied or kept, lists the first 10 that failed (and says how many more 
   `beach.jpg`). A `.txt` file alone does not count.
 - **Files already in the output folder:** the app asks before writing over them. Saving the same list into the
   same folder again gives the same names.
-- **Every picture is saved**, including ones with no changes (*No changes* on the card), so the output folder holds
+- **Every picture that is found is saved**, including ones with no changes (*No changes* on the card), so the output folder holds
   the whole set. Those are copied exactly as they are, so they don't lose any quality to being saved again. (A
   photo marked as turned sideways is saved again the right way up, as is a CMYK JPG. A TIFF that's saved as PNG
-  is written anew too.)
+  is written anew too, and so are [HEIC and AVIF](#heic-and-avif) pictures.)
 - On a PC with 16 GB of memory or more, two pictures are saved at the same time, which finishes a batch sooner.
   With **Best quality (AI)**, they're done one at a time when any picture uses JPEG artifact removal.
 - If **Best quality (AI)** is on and any picture uses JPEG artifact removal, the app makes sure the AI is set up
@@ -106,17 +171,18 @@ A caption file that lies beside a picture is copied with the saved picture.
 
 ## File formats
 
-It reads JPG, PNG, WebP, BMP and TIFF. **File types** decides which type each picture is saved as.
+It reads JPG, PNG, WebP, BMP, TIFF, HEIC and AVIF. **File types** decides which type each picture is saved as;
+[HEIC and AVIF](#heic-and-avif) pictures become JPG or PNG.
 
 **Before you publish a dataset:** cleaned and cropped JPG, PNG and WebP pictures keep the camera details, artist and
 copyright, but not the GPS location. Pictures with *No changes* are copied as they are and **keep everything, GPS
-location included**.
+location included** (HEIC and AVIF pictures are never copied: they are written anew, without it).
 
 <details>
 <summary>More details</summary>
 
 **It reads:** JPG (`.jpg`, `.jpeg`, `.jpe`, `.jfif`), PNG, WebP, BMP and TIFF, in 8-bit or 16-bit, color or
-black-and-white. Photos the camera marked as turned sideways are shown and saved the right way up.
+black-and-white, and HEIC, HEIF and AVIF. Photos the camera marked as turned sideways are shown and saved the right way up.
 
 **File types** (beside **Save all…**, and on the Auto crop screen; one setting, remembered) has two choices:
 
@@ -127,6 +193,8 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
   and so is the hidden color under fully transparent areas.
 - **Keep each picture's type:** every picture keeps its own type.
 
+With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency.
+
 **How each type is saved:**
 
 | Format | How it's saved |
@@ -136,6 +204,7 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
 | WebP | Lossless, 8-bit; transparency kept |
 | TIFF | Saved as PNG with **Training-ready**, else as TIFF. 16-bit stays 16-bit; transparency and the color profile are kept (see the limits below) |
 | BMP | 8-bit |
+| HEIC, HEIF, AVIF | Saved as JPG (quality 97), or as PNG when the picture has transparency |
 
 Transparent areas are left exactly as they were; only the visible picture is cleaned.
 
@@ -146,7 +215,7 @@ Transparent areas are left exactly as they were; only the visible picture is cle
 - These TIFFs can't be read: 32-bit whole-number or signed pixels, 16-bit color saved "per channel" (planar), and
   floating-point ones whose values aren't about 0 to 1 (for example 0 to 255).
 - Of a file with several pictures in it (a TIFF with pages, an animated WebP or PNG), only the first is cleaned and
-  saved, or turned into a PNG.
+  saved, or turned into a PNG. Of a HEIC or AVIF file (a burst, a live photo), only the main picture is used.
 - A JPG with a side over 65,500 pixels can't be read. A WebP can't hold more than 16,383 pixels a side.
 
 **Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a
@@ -163,5 +232,30 @@ original. Before 0.5.0 (TIFF: before 0.9.0) it was dropped, and such photos look
 
 A TIFF saved as PNG keeps the same details (a BigTIFF's camera details and color profile are not read). BMP pictures
 and pictures saved as TIFF get none.
+
+</details>
+
+## HEIC and AVIF
+
+Phone photos (`.heic`, `.heif`) and `.avif` pictures open like any other picture. They are saved as JPG at quality
+97, or as PNG when they have transparency. Your originals are never changed. Added in version **0.16.0**.
+
+<details>
+<summary>More details</summary>
+
+- **Always written anew.** Also a picture with *No changes* is saved as a new JPG or PNG, never copied. It keeps the
+  camera details, without the GPS location.
+- **Transparency** decides between JPG and PNG. A picture that can hold transparency but has no see-through parts
+  becomes a JPG.
+- **The content counts, not the name.** A HEIC file named `.jpg`, as some phones and chat apps make them, is saved
+  as a real JPG, or as `.png` when it has transparency. One without
+  transparency that is named like another type, such as `.webp`, is saved as that type.
+- **The new name** is the old one with the new ending. In the picture's own folder, `photo.heic` is saved as
+  `photo_prepared.jpg`, so the original keeps its name and caption.
+- **One picture per file:** of a burst or a live photo, only the main picture is used.
+- **Colors:** HDR photos become normal (sRGB) colors. An HDR gain map is ignored, and so is a crop stored in an
+  AVIF file. 10- and 12-bit pictures are saved as 8-bit. A color profile such as Display P3 is kept.
+- **Packages:** these pictures need `pillow` and `pillow-heif`. If a card says one is missing, see
+  [Troubleshooting](Image-Preparer-Troubleshooting#a-card-says-heic-or-avif-pictures-need-a-package).
 
 </details>
