@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 
 import ui_support
@@ -666,6 +667,40 @@ def test_the_idle_stop_waits_for_the_question_too(rig):
     assert inst.stops == 1
 
 
+@pytest.mark.parametrize("button", ["_stop_current", "_stop_all"])
+def test_the_idle_stop_waits_for_a_quick_look(rig, button):
+    """RG-2, and it still comes when nothing was stopped."""
+    a = cpu("A", 8188, idle_stop_minutes=1)
+    r = rig([a])
+    inst = r.start(a)
+    r.w.idle._clock = r.clock
+    r.w.idle.start(a.id, 1)
+    r.read(a, False)
+    r.clock.now += 60
+    getattr(r.w, button)()
+    r.read(a, False)
+    assert inst.stops == 0
+    r.boxes.answers = [CANCEL]
+    r.looks[0].answer(BUSY)
+    assert inst.stops == 0
+    r.read(a, False)
+    assert inst.stops == 1
+
+
+def test_a_restart_is_not_turned_into_an_idle_stop(rig):
+    a = cpu("A", 8188, idle_stop_minutes=1)
+    r = rig([a])
+    inst = r.start(a)
+    r.w.idle._clock = r.clock
+    r.w.idle.start(a.id, 1)
+    r.read(a, False)
+    r.clock.now += 60
+    r.w._restart_current()
+    r.read(a, False)
+    r.looks[0].answer(IDLE)
+    assert inst.stops == 1 and r.manager.restart_pending(a.id)
+
+
 # ================================================================ a server that is still being checked
 @pytest.mark.parametrize("button", ["_stop_current", "_restart_current"])
 @pytest.mark.parametrize("fresh, answer", [(IDLE, None), (None, None), (BUSY, CANCEL), (BUSY, NOW)])
@@ -1080,6 +1115,112 @@ def test_the_last_line_goes_into_the_log_file(rig):
     assert files and "The new settings were not used." in files[0].read_text(encoding="utf-8")
 
 
+def crash(r, inst, back):
+    """It crashes, and its automatic restart waits ("queued") or has got to STARTING or RUNNING."""
+    inst.end(1)
+    assert r.manager.state(inst.profile_id) == State.QUEUED
+    if back != State.QUEUED:
+        r.manager._queue_timer.stop()
+        r.manager._start_next()
+        assert inst.state == State.STARTING
+    if back == State.RUNNING:
+        inst.run()
+
+
+BACK = [State.QUEUED, State.STARTING, State.RUNNING]
+
+
+@pytest.mark.parametrize("back", BACK)
+@pytest.mark.parametrize("answer", [NOW, LATER, CANCEL])
+def test_a_crash_while_the_stop_box_is_open(rig, back, answer):
+    """RG-1: Stop also ends the automatic restart."""
+    a = cpu("A", 8188, restart_on_crash=True)
+    r = rig([a])
+    inst = r.start(a)
+    r.read(a, True)
+    r.boxes.answers = [lambda: (crash(r, inst, back), answer)[1]]
+    r.w._stop_current()
+    state = r.manager.state(a.id)
+    if answer == CANCEL:
+        assert state == back and inst.stops == 0 and r.pending(a) is None
+    elif answer == LATER and back == State.RUNNING:
+        assert state == State.RUNNING and r.pending(a) == STOP
+    else:
+        assert r.manager._queue == [] and r.pending(a) is None
+        assert state == (State.FAILED if back == State.QUEUED else State.STOPPING)
+        assert "Its automatic restart is stopped too." in log_text(r.w, a)
+
+
+@pytest.mark.parametrize("back", BACK[:2])
+@pytest.mark.parametrize("result", [IDLE, None])
+def test_a_crash_during_the_quick_look_of_a_stop(rig, back, result):
+    a = cpu("A", 8188, restart_on_crash=True)
+    r = rig([a])
+    inst = r.start(a)
+    r.w._stop_current()
+    crash(r, inst, back)
+    r.looks[0].answer(result)
+    assert r.manager._queue == [] and r.boxes.shown == []
+    assert r.manager.state(a.id) == (State.FAILED if back == State.QUEUED else State.STOPPING)
+
+
+@pytest.mark.parametrize("when", ["look", "box"])
+def test_a_server_someone_started_meanwhile_is_not_stopped(rig, when):
+    a = cpu("A", 8188, restart_on_crash=True)
+    r = rig([a])
+    inst = r.start(a)
+    r.read(a, True)
+    crash(r, inst, State.RUNNING)               # this run is an automatic restart itself
+
+    def meanwhile():
+        inst.end(1)
+        r.start(a)
+        return NOW
+    if when == "box":
+        r.read(a, True)
+        r.boxes.answers = [meanwhile]
+        r.w._stop_current()
+    else:
+        r.w._stop_current()
+        meanwhile()
+        r.looks[0].answer(IDLE)
+    assert inst.stops == 0 and inst.state == State.RUNNING
+
+
+def test_a_stop_of_the_new_run_is_not_taken_for_a_second_click(rig):
+    a = cpu("A", 8188)
+    r = rig([a])
+    inst = r.start(a)
+    r.w._stop_current()
+    inst.end(1)
+    r.start(a)
+    r.w._stop_current()
+    assert len(r.looks) == 2 and r.looks[0].cancelled
+    r.looks[1].answer(IDLE)
+    assert inst.stops == 1
+
+
+@pytest.mark.parametrize("when", ["look", "box", "second look"])
+@pytest.mark.parametrize("answer", [NOW, LATER])
+@pytest.mark.parametrize("back", BACK[:2])
+def test_a_crash_during_stop_all_does_not_bring_it_back(rig, when, answer, back):
+    a, b = cpu("A", 8188, restart_on_crash=True), cpu("B", 8189)
+    r = rig([a, b])
+    inst = r.start(a)
+    r.start(b)
+    r.read(b, True)
+    r.boxes.answers = [lambda: (crash(r, inst, back) if when == "box" else None, answer)[1]]
+    r.w._stop_all()
+    if when == "look":
+        crash(r, inst, back)
+    r.looks[0].answer(IDLE)
+    if when == "second look" and answer == LATER:
+        crash(r, inst, back)
+        r.looks[1].answer(IDLE)
+    assert r.manager._queue == [] and inst.state in (State.FAILED, State.STOPPING)
+    assert (r.pending(b) == STOP) == (answer == LATER)
+
+
 # ================================================================ everything that cancels
 @pytest.mark.parametrize("how", ["stop", "force", "rcl", "rcl-all", "restart-now", "stop-all-now", "logoff",
                                  "exit"])
@@ -1210,6 +1351,26 @@ def test_stop_all_looks_at_the_unknown_ones_together(rig):
     assert [i.stops for i in insts] == [0, 0]
     r.looks[0].answer(None)
     assert [i.stops for i in insts] == [1, 1] and r.boxes.shown == []
+
+
+@pytest.mark.parametrize("new_run", [False, True])
+def test_stop_all_remembers_who_was_rendering_at_the_click(rig, new_run):
+    """RG-3: one idle reading that comes while the others are looked at is not a done queue."""
+    a, b = cpu("A", 8188), cpu("B", 8189)
+    r = rig([a, b])
+    first, second = r.start(a), r.start(b)
+    r.read(a, True)
+    r.w._stop_all()
+    if new_run:
+        first.end(0)
+        r.start(a)
+    r.read(a, False)
+    r.boxes.answers = [] if new_run else [LATER]
+    r.looks[0].answer(IDLE)
+    if new_run:
+        assert first.stops == second.stops == 1
+        return
+    assert "'A' (rendering)" in r.boxes.shown[0][2] and first.stops == 0 and r.pending(a) == STOP
 
 
 def test_stop_all_mixed_now(rig):
@@ -1426,6 +1587,25 @@ def test_two_hours_without_an_answer(rig):
     assert r.awake[-1] == ON
 
 
+def test_the_two_hours_hold_without_any_reading(rig, qapp):   # noqa: F811
+    """RG-4: a server that is being checked gets one look and no regular readings."""
+    a = cpu("A", 8188)
+    r = rig([a])
+    r.attach(a)
+    r.boxes.answers = [CANCEL]
+    r.w._stop_current()
+    r.looks[0].answer(BUSY)
+    timer = r.guard._awake_timer
+    assert r.awake == [ON] and timer.isActive() and timer.interval() <= 60_000
+    r.clock.now += 7199
+    timer.timeout.emit()
+    assert r.awake == [ON] and timer.isActive()
+    r.clock.now += 1
+    timer.setInterval(1)
+    QTest.qWait(30)
+    assert r.awake == [ON, ES_CONTINUOUS] and not timer.isActive()
+
+
 def test_the_preference_applies_at_once(rig):
     a = cpu("A", 8188)
     r = rig([a])
@@ -1450,7 +1630,7 @@ def test_it_is_always_let_go_at_the_end(rig, how):
     r.read(a, True)
     r.w.SESSION_STOP_WAIT_MS = r.w.SESSION_KILL_WAIT_MS = 1
     getattr(r.w, how)()
-    assert r.awake == [ON, ES_CONTINUOUS] and not r.guard.awake.on
+    assert r.awake == [ON, ES_CONTINUOUS] and not r.guard.awake.on and not r.guard._awake_timer.isActive()
     r.w._session_ending = False
 
 

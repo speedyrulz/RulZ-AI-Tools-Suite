@@ -2141,8 +2141,8 @@ class MainWindow(QMainWindow):
     def _apply_idle(self, profile_id: str, status, responding: bool):
         if not self.idle.tracked(profile_id):
             return
-        if status is not None and responding and not status.busy and self.guard.asking(profile_id):
-            return   # a question about this server is open: the idle clock runs on, the next reading decides
+        if status is not None and responding and not status.busy and self.guard.holds(profile_id):
+            return   # the user is (about to be) asked about it: the idle clock runs on, the next reading decides
         verdict = self.idle.update(profile_id, status, responding)
         if verdict is None:
             return

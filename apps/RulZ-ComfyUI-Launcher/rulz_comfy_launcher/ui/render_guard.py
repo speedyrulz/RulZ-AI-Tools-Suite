@@ -8,7 +8,7 @@ control service, an exit, the idle stop and a Windows sign-out never do; they ca
 A question runs its own event loop, and a fresh reading takes up to a second, so whatever was true before is
 looked at again after them. ``_run_of`` is the number of a server's current run: when it has changed, the server
 the user was asked about is gone and nothing happens. While a server is looked at for a question or asked about,
-nothing that waits for its queue is carried out (``_held``): it would take the answer away from the user.
+nothing that waits for its queue is carried out (``holds``): it would take the answer away from the user.
 
 A server that kept running while the launcher was closed is "checking" at first (STARTING). It may be rendering, so
 the buttons look at its queue too, but no regular readings come yet.
@@ -18,7 +18,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Callable
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QApplication
 
 from ..afterqueue import RESTART, STOP, AfterQueue, BusyTracker, Deferred
@@ -28,6 +28,7 @@ from . import stop_dialogs
 from .stop_dialogs import CANCEL, LATER, NOW
 
 FRESH_READ_MS = 1000
+AWAKE_CHECK_MS = 60_000
 
 _LOSES = "Stopping it now ends the running job and drops the jobs that wait."
 
@@ -41,10 +42,15 @@ class RenderGuard(QObject):
         self.after = after or AfterQueue()
         self.awake = awake or KeepAwake()
         self._runs: dict[str, int] = {}
-        self._reads: dict[str, tuple[str, object]] = {}   # server id -> (STOP or RESTART, reading in flight)
+        # server id -> (STOP or RESTART, reading in flight, the run it was asked about)
+        self._reads: dict[str, tuple[str, object, int]] = {}
         self._all_reads: list | None = None               # the readings of a Stop all in flight
         self._asked_about: list[str | None] = []   # server ids of the open questions; None: every server
         self._boxes_open = 0   # a quick look at one server may end while the box about another is open
+        # The limit on keeping the PC awake must also hold when no reading comes any more.
+        self._awake_timer = QTimer(self)
+        self._awake_timer.setInterval(AWAKE_CHECK_MS)
+        self._awake_timer.timeout.connect(self.sync_awake)
 
     # -- what is known ------------------------------------------------------
     def _running(self, server_id: str) -> bool:
@@ -80,12 +86,10 @@ class RenderGuard(QObject):
         finally:
             self._asked_about.remove(server_id)
 
-    def asking(self, server_id: str) -> bool:
-        return server_id in self._asked_about or None in self._asked_about
-
-    def _held(self, server_id: str) -> bool:
+    def holds(self, server_id: str) -> bool:
         """The user is being asked about it, or is about to be: nothing happens to it by itself."""
-        return self.asking(server_id) or server_id in self._reads or self._all_reads is not None
+        return (server_id in self._asked_about or None in self._asked_about
+                or server_id in self._reads or self._all_reads is not None)
 
     def on_reading(self, server_id: str, busy: bool) -> None:
         if not self._running(server_id):
@@ -105,7 +109,9 @@ class RenderGuard(QObject):
         if self._live(server_id):
             return
         self._runs[server_id] = self._run_of(server_id) + 1
-        self._drop_read(server_id)
+        read = self._reads.get(server_id)
+        if read is not None and (read[0] != STOP or inst is None or inst.stop_requested):
+            self._drop_read(server_id)   # a Stop is kept: after a crash it also ends the automatic restart
         self.tracker.ended(server_id)
         item = self.after.pop(server_id)
         if item is not None:
@@ -141,6 +147,8 @@ class RenderGuard(QObject):
         for server_id in self.awake.update(enabled, self.tracker):
             self._log(server_id, f"No answer for {SILENT_LIMIT_SECONDS / 3600:.0f} hours. The PC is not kept "
                                  "awake for this server any more.")
+        if self.awake.on != self._awake_timer.isActive():
+            (self._awake_timer.start if self.awake.on else self._awake_timer.stop)()
 
     def _log(self, server_id: str, message: str) -> None:
         self._window._log_launcher(server_id, message)
@@ -220,7 +228,7 @@ class RenderGuard(QObject):
         """Never while the launcher closes or the user is asked about this server; the next idle reading tries
         again. A restart also waits while any question about a start or an exit is open: the answer would be
         about servers that have changed."""
-        return (self._window.control_available() and not self._held(server_id)
+        return (self._window.control_available() and not self.holds(server_id)
                 and not (item.kind == RESTART and self._window._start_questions))
 
     def _fire(self, server_id: str, item: Deferred, gpus) -> None:
@@ -262,6 +270,7 @@ class RenderGuard(QObject):
         this run counts as yes (it may be loading the model of a new job)."""
         if result is not None and self._checking(server_id):
             self.tracker.reading(server_id, sum(result) > 0)   # no regular readings yet: this is the latest
+            self.sync_awake()
         if self.tracker.busy(server_id):
             return True
         if result is None:
@@ -283,18 +292,20 @@ class RenderGuard(QObject):
             self._drop_read(server_id)
             go(True, self._window._responding.get(server_id, True) is False)
             return
+        run = self._run_of(server_id)
         old = self._reads.get(server_id)
-        if old is not None and old[0] == kind:
+        if old is not None and old[0] == kind and old[2] == run:
             return
         self._drop_read(server_id)
-        run = self._run_of(server_id)
 
         def looked(result) -> None:
             self._reads.pop(server_id, None)
             if self._same_run(server_id, run):
                 go(self._doubt(server_id, result), result is None)
+            elif kind == STOP:
+                self._stop_after_crash(server_id, NOW)
 
-        self._reads[server_id] = (kind, self._read(server_id, looked))
+        self._reads[server_id] = (kind, self._read(server_id, looked), run)
 
     # -- the question -------------------------------------------------------
     def _ask(self, server_id: str | None, title: str, text: str, details: str, now_text: str,
@@ -351,7 +362,10 @@ class RenderGuard(QObject):
             if busy:
                 run = self._run_of(server_id)
                 answer = self._ask_one(server_id, silent, STOP)
-                if answer == CANCEL or not self._same_run(server_id, run):
+                if answer == CANCEL:
+                    return
+                if not self._same_run(server_id, run):
+                    self._stop_after_crash(server_id, answer)
                     return
                 if answer == LATER:
                     self._arm(server_id, STOP)
@@ -359,6 +373,17 @@ class RenderGuard(QObject):
             self._stop_now(server_id)
 
         self._when_known(server_id, STOP, go)
+
+    def _stop_after_crash(self, server_id: str, answer: str) -> None:
+        """The server the user wanted to stop has ended meanwhile. When it crashed and comes back by itself,
+        that is not wanted either; a server that someone has started since is left alone."""
+        if not self._open() or not self._window.manager.crash_restarted(server_id):
+            return
+        if answer == LATER and self._running(server_id):
+            self._arm(server_id, STOP)   # back already, and it may have new jobs
+            return
+        self._log(server_id, "The server crashed before it was stopped. Its automatic restart is stopped too.")
+        self._stop_now(server_id)
 
     def _stop_now(self, server_id: str) -> None:
         self.cancel_deferred(server_id, "Stop was pressed, so nothing waits for the queue any more.")
@@ -465,12 +490,17 @@ class RenderGuard(QObject):
             return
         if self._all_reads is not None:
             return
-        self._look_at_all([i for i in self._live_ids() if not self._known_busy(i)], self._stop_all_known)
+        live = self._live_ids()
+        known = {i: self._run_of(i) for i in live if self._known_busy(i)}
+        self._look_at_all([i for i in live if i not in known], lambda results: self._stop_all_known(results, known))
 
-    def _stop_all_known(self, results: dict) -> None:
+    def _stop_all_known(self, results: dict, known: dict[str, int]) -> None:
+        """``known``: the servers that were rendering at the click, with their run. They count as rendering even
+        if a regular reading said idle while the others were looked at: that is one reading, not a done queue."""
         window, manager = self._window, self._window.manager
         busy = [i for i in self._live_ids()
-                if (self._doubt(i, results[i]) if i in results else self.tracker.busy(i))]
+                if known.get(i) == self._run_of(i)
+                or (self._doubt(i, results[i]) if i in results else self.tracker.busy(i))]
         if not busy:
             self._stop_all_now()
             return
@@ -545,3 +575,4 @@ class RenderGuard(QObject):
         """The launcher exits: nothing waits any more and the PC may sleep."""
         self.cancel_deferred(None, "The launcher is closing, so nothing waits for the queue any more.")
         self.awake.release()
+        self._awake_timer.stop()

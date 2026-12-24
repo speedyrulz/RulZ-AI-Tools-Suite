@@ -590,6 +590,15 @@ class InstanceManager(QObject):
         else:
             self._stop_when_done.discard(profile_id)
 
+    def crash_restarted(self, profile_id: str) -> bool:
+        """After a crash: it waits to be started again by itself, or its present run is such a restart. Any
+        start or restart someone asked for forgets the automatic ones (``_forget_auto``), so those say no."""
+        if profile_id in self._auto_ids:
+            return True
+        inst = self._instances.get(profile_id)
+        return (bool(self._auto_times.get(profile_id)) and inst is not None
+                and inst.state in (State.STARTING, State.RUNNING))
+
     def force_stop_all(self, include_detached: bool = True) -> None:
         self._clear_waiting()
         for inst in list(self._instances.values()):
