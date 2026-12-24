@@ -440,7 +440,8 @@ def test_a_scan_of_an_older_version_is_read_again_only_when_asked(window, video,
         dlg.read_btns[BLACK].click()
         assert dlg.radios["scenes"].isEnabled() and w.scene_cuts == cuts
     _fill(monkeypatch, w, act, accept=False)
-    assert w.scene_cuts == cuts and w.b_next_scene.isEnabled() and held[0].runs == 1
+    assert _wait(lambda: held[0].runs == 1)     # (its thread may only be starting)
+    assert w.scene_cuts == cuts and w.b_next_scene.isEnabled()
     w.next_scene()
     assert w.dec.time == pytest.approx(cuts[0], abs=1e-3)
     held[0].go.set()
