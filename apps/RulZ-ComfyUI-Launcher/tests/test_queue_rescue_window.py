@@ -1344,3 +1344,41 @@ def test_the_progress_can_be_cancelled_from_both_places(make, where):
     a.web.release.set()
     rounds.pump(lambda: not a.phase)
     assert len(a.comfy.names()) == 4 and a.inst.stops == 0 and rounds.rescue.store.books == []
+
+
+@pytest.mark.parametrize("details", ["", "Restarting it now ends the running job and drops the jobs that wait. " * 3])
+def test_a_note_too_long_for_the_screen_scrolls_and_the_box_is_at_rest(qapp, details):   # noqa: F811
+    """Fitting it used to change the note's height twice each time, which asked for the next fit, without end."""
+    from PySide6.QtCore import QEvent, QObject
+
+    class Count(QObject):
+        seen = 0
+
+        def eventFilter(self, _target, event):
+            self.seen += event.type() == QEvent.Type.LayoutRequest
+            return False
+
+    box = stop_dialogs._WideBox(QMessageBox.Icon.Question, "Restart", "Restart?", QMessageBox.StandardButton.Cancel, None)
+    box.setInformativeText(details)
+    box.add_note("short")
+    box.show()
+    qapp.processEvents()
+    low = box.height()
+    box.set_note("\n".join(f"line {n}" for n in range(200)))
+    for _ in range(20):
+        qapp.processEvents()
+    count = Count()
+    box.installEventFilter(count)
+    bar = box._area.verticalScrollBar()
+    assert box.height() > low and bar.maximum() > 0
+    bar.setValue(bar.maximum())
+    for _ in range(20):
+        qapp.processEvents()
+    assert count.seen == 0 and bar.value() == bar.maximum() > 0
+    assert box.geometry().bottom() <= box.screen().availableGeometry().bottom()
+    box.set_note("short")                     # and it gets small again
+    for _ in range(20):
+        qapp.processEvents()
+    assert box.height() == low and bar.maximum() == 0
+    box.close()
+    box.deleteLater()

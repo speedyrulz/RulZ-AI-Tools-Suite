@@ -47,6 +47,7 @@ class _WideBox(QMessageBox):
         self._area.setWidgetResizable(True)
         self._area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._area.setWidget(self.note)
+        self._area.setFixedHeight(NOTE_LEAST)      # until it is fitted; always fixed, see ``_fit``
         self._area.viewport().setAutoFillBackground(False)
         self.note.setAutoFillBackground(False)
         grid = self.layout()
@@ -88,11 +89,17 @@ class _WideBox(QMessageBox):
         layout = self.layout()
         margins = layout.contentsMargins()
         need = self.note.heightForWidth(self._width - margins.left() - margins.right())
-        self._area.setFixedHeight(need)
-        rest = layout.totalHeightForWidth(self._width) - need
+        # Its height is set once, to the final value: each change asks for another fit, and one that changes nothing
+        # ends that.
+        rest = self._height() - self._area.minimumHeight()
         room = self.screen().availableGeometry().bottom() - EDGE - self.geometry().top() - rest
         self._area.setFixedHeight(min(need, max(room, NOTE_LEAST)))
-        self.setFixedSize(self._width, layout.totalHeightForWidth(self._width))
+        self.setFixedSize(self._width, self._height())
+
+    def _height(self) -> int:
+        layout = self.layout()
+        return (layout.totalHeightForWidth(self._width) if layout.hasHeightForWidth()
+                else layout.totalMinimumSize().height())
 
 
 def ask_when(parent, title: str, text: str, details: str, now_text: str, can_wait: bool = True,
