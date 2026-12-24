@@ -549,3 +549,43 @@ best first, as `(file_id, person, mirrored)`, with their saved, unmirrored joint
   and emptied by the next run with another one. It holds at most 1,500 different ids (about 20 MB) and starts
   again when a run would not fit.
 - `cancelled()` is asked before each group. A stopped run returns `cancelled=True` and no groups.
+
+## 15. Batch matching
+
+Many input images, each matched against one library. `posematch/batch.py` (no Qt) has the records
+and the matching, `EngineHost.start_batch` runs it, `posematch/ui/batch.py` names the files to save.
+Nothing is written and no image is changed.
+
+- **Settings.** `BatchSettings` is frozen: the weights, the mirror switch, everyone, the query
+  options, the view filters, `top_n` (3, at least 1), and `group` with `group_limit`. It is taken
+  when the batch starts, so a slider moved later changes nothing in it.
+- **One input** (`match_input`) is matched as a search is: its most prominent person, changed by the
+  query options, `rank_references`, then `visible_entries` on `result.people`. With `group` on,
+  everything that passes the filters is grouped (section 14) and each group's best is kept, so
+  `top_n` counts groups. Only the top of the list is grouped, more of it while that gives fewer than
+  `top_n` groups; the result is the same as grouping it all.
+- **Running.** `start_batch(token, library, paths, settings)` loads the reference set once, then
+  takes the images one by one on the engine thread. A search is answered between two images.
+  Ranking runs there too, so the scoring thread stays free for the window's sliders. `stop_batch`
+  and `unload_now` end it (`unload_now` at once when the runner is a worker). It returns False while
+  a batch or an analysis runs, and `start_index` returns False while a batch runs.
+- **Signals.** `batch_row(token, index, BatchRow)` and `batch_progress(token, done, total)` for each
+  image, then `batch_finished(token, BatchSummary)` or `batch_failed(token, HostError)`. After
+  `set_engine` the rows still on their way are dropped, and the batch ends as finished and stopped.
+  `shutdown` emits that end itself.
+- **Rows.** `status` is `ok`, `no_person`, `not_enough_body`, `unreadable` or `engine_error`. A row
+  keeps its people and its `top_n` entries, no image and no full ranking. An `ok` row with no entries
+  has a sentence saying that nothing passes the filters.
+- **Failures** are those of an analysis (section 6). A library that is missing or has nothing that
+  can be scored, a model that cannot load and a full card fail the batch; nothing is noted on a row
+  for them. A bad image stays on its own row. The fifth engine error in a row fails the batch, after
+  its row. An image that reading ahead may have broken is tried once more on its own.
+- **Another person** of a row: `rank_batch_row(token, row, person)` matches it on the scoring thread
+  with the batch's own reference set and settings, without the engine, and emits
+  `batch_ranked(token, index, BatchRow)` or `batch_rank_failed`. Only the latest request of each row
+  is answered. The window's own scoring goes first. The reference set is kept for this until the
+  next batch or `forget_batch`.
+- **Names.** `pick_items(rows, picks, dest_dir, flip=False)` gives the items for `save_several`:
+  `<input name>__<rank>__<reference name>`, the rank being the match's number in its row. A long
+  name is shortened in the reference's part, and in the input's only when the input alone is too
+  long, so the rank always stays. With `flip`, the mirrored matches are saved flipped.
