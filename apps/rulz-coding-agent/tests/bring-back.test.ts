@@ -8,6 +8,17 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { notAsAfterUndo } from '../src/main/project/bringBack'
 import { CopySnapshots, GitSnapshots, gitInstalled, type UndonePoint } from '../src/main/project/snapshots'
 
+/** A file that another program has open: it can't be read. */
+const heldOpen = vi.hoisted(() => ({ path: '' }))
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>()
+  const createReadStream = (path: string, ...rest: []): unknown => {
+    if (path === heldOpen.path) throw Object.assign(new Error('EBUSY: made up'), { code: 'EBUSY' })
+    return real.createReadStream(path, ...rest)
+  }
+  return { ...real, createReadStream }
+})
+
 const base = mkdtempSync(join(tmpdir(), 'rulz-bring-back-'))
 afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
 afterEach(() => void vi.restoreAllMocks())
@@ -1180,16 +1191,53 @@ describe.runIf(await gitInstalled())('Bring it back', { timeout: 120_000 }, () =
       const later = new GitSnapshots(p.gitDir, p.root)
       expect(await later.restore(snap, 't')).toBeNull()
       expect(tree(p.root)).toEqual({ 'a.txt': 'a', 'b.txt': 'b' })
-      // It counts for that one only, and not once a new task has started.
+      // It counts for that one only.
       put(p.root, 'a.txt', 'A')
       expect(await later.restore(snap, 't')).not.toBeNull()
-      vi.spyOn(later as unknown as typeof inside, 'git').mockImplementation(async (args, opts) => (args[0] === 'reset' ? Promise.reject(new Error('made up')) : run(args, opts)))
+    })
+
+    it('also when a new task has run in between, whose own undo can be brought back', async () => {
+      const p = project({ 'a.txt': 'a', 'b.txt': 'b' })
+      const first = await p.snaps.begin('t0', 't0')
+      const snap = await p.snaps.begin('t', 't')
       put(p.root, 'a.txt', 'A')
-      await expect(later.restore(snap, 't')).rejects.toThrow('made up')
-      vi.restoreAllMocks()
-      const next = await later.begin('t2', 't2')
       put(p.root, 'b.txt', 'B')
-      expect(await later.restore(next, 't2')).not.toBeNull()
+      const inside = p.snaps as unknown as { git: (args: string[], opts?: object) => Promise<unknown> }
+      const run = inside.git.bind(p.snaps)
+      const fail = async (): Promise<void> => {
+        vi.spyOn(inside, 'git').mockImplementation(async (args, opts) => {
+          if (args[0] !== 'reset') return run(args, opts)
+          put(p.root, 'a.txt', 'a')
+          throw new Error('git reset failed: made up')
+        })
+        await expect(p.snaps.restore(snap, 't')).rejects.toThrow('made up')
+        vi.restoreAllMocks()
+      }
+      await fail()
+      await p.snaps.begin('checks', 'changes nothing')
+      const next = await p.snaps.begin('t2', 't2')
+      put(p.root, 'c.txt', 'C')
+      expect(await p.snaps.restore(next, 't2')).not.toBeNull()
+      expect(tree(p.root)).toEqual({ 'a.txt': 'a', 'b.txt': 'B' })
+      expect(await p.snaps.restore(snap, 't')).toBeNull()
+      // Going back further than the failed one includes it.
+      put(p.root, 'a.txt', 'A')
+      await fail()
+      expect(await p.snaps.restore(first, 't0')).toBeNull()
+      put(p.root, 'a.txt', 'A')
+      expect(await p.snaps.restore(first, 't0')).not.toBeNull()
+    })
+
+    it('a file another program has open is not said to have changed', async () => {
+      const p = project({ 'a.txt': 'a' })
+      const snap = await p.snaps.begin('t', 't')
+      put(p.root, 'a.txt', 'A')
+      const point = (await p.snaps.restore(snap, 't'))!
+      heldOpen.path = join(p.root, 'a.txt')
+      await expect(p.snaps.bringBack(point)).rejects.toThrow(/^Nothing was brought back: "a\.txt" can't be read now\. It may be open in another program/)
+      heldOpen.path = ''
+      await p.snaps.bringBack(point)
+      expect(tree(p.root)).toEqual({ 'a.txt': 'A' })
     })
 
     it('copied restore points (no git) have none', async () => {
