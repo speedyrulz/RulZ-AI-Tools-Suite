@@ -364,6 +364,7 @@ def test_sync_down_asks_when_run_is_pressed_and_keeps_the_dialog_on_cancel(bucke
 @pytest.mark.parametrize('dest, asks', [('model', True), ('bucket', False)])
 def test_copy_to_a_repo_checks_the_temp_folder(bucket_page, monkeypatch, dest, asks):
     page = bucket_page
+    monkeypatch.setattr(browser.hub, 'copy_to_conflicts', lambda *a: ['big.bin'])
 
     async def main():
         await page.open(browser.browse_page, 'bucket', 'u', 'b')
@@ -374,6 +375,9 @@ def test_copy_to_a_repo_checks_the_temp_folder(bucket_page, monkeypatch, dest, a
         page.find(ui.toggle, lambda e: 'model' in e.options)[0].value = dest
         page.find(ui.input, lambda e: e.props.get('label') == 'Destination id (namespace/name)')[0].value = 'u/other'
         await page.press(page.find(ui.button, lambda e: e.text == 'Copy')[-1])  # the dialog's, not the toolbar's
+        await asyncio.sleep(0.2)
+        assert 'Overwrite files?' in texts(page)  # the first question; the one about the space comes after it
+        await page.press(page.find(ui.button, lambda e: e.text == 'Copy')[-1])
         await asyncio.sleep(0.2)
         assert ('Not enough free space' in texts(page)) is asks
         if asks:
