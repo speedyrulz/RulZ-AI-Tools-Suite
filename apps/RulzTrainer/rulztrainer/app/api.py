@@ -13,9 +13,10 @@ It adds
 A `fleet:` run id (a run on a vast.ai instance) is refused by every route that takes a run id in its path except the
 ones in REMOTE_ROUTES (remote_gate); those answer from the relay (remoterun.py). On a vast.ai instance (VAST_INSTANCE)
 there is no Fleet: no relay, the fleet routes are not added, and the fleet topics answer {"available": false}.
-Every route here checks the Host header (security.HostPolicy), and every non-GET request under /api/v1 needs the
-page's token (X-RulZ-Token). The classic page's routes get none of this. Handlers that read job state or files, or
-the draft, are plain def: FastAPI runs them in its worker pool, off the event loop the classic page shares.
+Every route here checks the Host header (security.HostPolicy), and every non-GET request under /api/v1 needs the page's
+token (X-RulZ-Token). With `classic`, every other route of the app (the classic page's) gets the Host check too
+(security.ClassicGuard), but no token. Handlers that read job state or files, or the draft, are plain def: FastAPI runs
+them in its worker pool, off the event loop the classic page shares.
 """
 from __future__ import annotations
 
@@ -26,10 +27,10 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends
 from starlette.requests import Request
-from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse,
-                                 Response)
+from starlette.responses import (FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response)
 from starlette.websockets import WebSocket
 
+from .answers import JSONResponse
 from . import (blind, cardroutes, colabroutes, compareroutes, fleetroutes, helproutes, keyroutes, linkroutes, live,
                modelroutes, remoterun, runactions, runroutes, runview, schema, scoreroutes, security,
                sendroutes, state, testroutes, trainroutes, vastroutes)
@@ -283,7 +284,8 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     """Add the new UI's routes to `app` (NiceGUI's FastAPI app). tailscale_url: the address `tailscale serve`
     published (webui.tailscale_serve), whose host joins the Host allow-list. names: this machine's names for the
     allow-list (default: from socket.gethostname()). classic: the classic page's path; given, GET / is added and opens
-    the new UI, or the classic page where the new one cannot be shown (not built, or a Host it does not answer to). timing: the live connection's intervals (tests shorten them)."""
+    the new UI, or the classic page where the new one is not built, and the app's other routes get the Host check
+    (security.ClassicGuard). timing: the live connection's intervals (tests shorten them)."""
     if getattr(app.state, "rulz_new_ui", None) is not None:
         raise RuntimeError("the new UI is already mounted on this app")
     inst = state.instance_view(hooks)
@@ -294,11 +296,11 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
 
     def page_host(request: Request) -> None:
         if not ui.policy.allowed(request.headers.get("host")):
-            raise ApiError(403, "host", "Not an address this RulZ AI Trainer answers (Host check).", plain=True)
+            raise ApiError(403, "host", security.HOST_REFUSED, plain=True)
 
     def api_host(request: Request) -> None:
         if not ui.policy.allowed(request.headers.get("host")):
-            raise ApiError(403, "host", "Not an address this RulZ AI Trainer answers (Host check).")
+            raise ApiError(403, "host", security.HOST_REFUSED)
 
     def api_token(request: Request) -> None:
         if request.method not in security.SAFE_METHODS \
@@ -316,9 +318,11 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
             raise ApiError(404, "run", remoterun.REMOTE_NOTE)
 
     if classic is not None:
+        app.add_middleware(security.ClassicGuard, policy=ui.policy)
+
         @app.get("/", include_in_schema=False)
-        def home(request: Request) -> Response:
-            shown = ui.policy.allowed(request.headers.get("host")) and (ui.dist / "index.html").is_file()
+        def home() -> Response:
+            shown = (ui.dist / "index.html").is_file()
             return RedirectResponse("/app/" if shown else classic, status_code=307, headers=NO_STORE)
 
     pages = APIRouter(dependencies=[Depends(page_host)])

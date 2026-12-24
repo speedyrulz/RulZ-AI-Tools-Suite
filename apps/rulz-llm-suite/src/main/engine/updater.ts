@@ -1113,7 +1113,8 @@ export class EngineUpdater {
         record = { ...record, state: 'failed', note: message }
         await this.saveRecord(record).catch(() => undefined)
       }
-      this.outcome = { ok: false, message: record ? `${message} The app keeps using the build it had.` : message, warnings, build: record }
+      // Also when the clean-up after Cancel failed.
+      this.outcome = { ok: false, message: record ? `${message} The app keeps using the build it had.` : message, warnings, build: record, ...(this.cancelled ? { cancelled: true as const } : {}) }
       this.addLog(`!! ${this.outcome.message}`)
     } finally {
       this.running = false
@@ -1170,7 +1171,7 @@ export class EngineUpdater {
     }
     if (trashed) await this.removeRecord(record.dir)
     else await this.saveRecord({ ...record, state: 'cancelled', note: 'Cancelled.' })
-    this.outcome = { ok: false, message: 'The update was cancelled. The app keeps using the build it had.', warnings, build: null }
+    this.outcome = { ok: false, message: 'The update was cancelled. The app keeps using the build it had.', warnings, build: null, cancelled: true }
     this.addLog(`!! ${this.outcome.message}`)
   }
 

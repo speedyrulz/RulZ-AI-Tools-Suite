@@ -2,6 +2,7 @@
 import {
   BENCH_TEXT_KINDS,
   benchRequestProblem,
+  cleanBenchSeries,
   MAX_BENCH_RUNS,
   type BenchGpuPeak,
   type BenchKindResult,
@@ -111,6 +112,8 @@ export function cleanBenchRun(raw: unknown): BenchmarkRun | null {
   if (typeof raw.error === 'string') run.error = raw.error.slice(0, 2000)
   if (typeof raw.engineVersion === 'string') run.engineVersion = raw.engineVersion.slice(0, 200)
   if (raw.chatLayout === 'template' || raw.chatLayout === 'plain') run.chatLayout = raw.chatLayout
+  const series = cleanBenchSeries(raw.series, run.modelId)
+  if (series) run.series = series
   if (isObj(raw.buildLabels)) {
     const labels = Object.entries(raw.buildLabels).flatMap(([dir, label]): [string, string][] => (typeof label === 'string' && dir.length <= 1000 ? [[dir, label.slice(0, 200)]] : []))
     if (labels.length) run.buildLabels = Object.fromEntries(labels.slice(0, 50))

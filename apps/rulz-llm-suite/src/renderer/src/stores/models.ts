@@ -57,6 +57,8 @@ export interface LoadCallOptions {
   quiet?: boolean
   /** Main refuses the load while it would replace an instance something is using (LoadGuard.refuseReloadInUse). */
   refuseReloadInUse?: boolean
+  /** `ensure` asks before it unloads idle models to make room, like the Load button. */
+  askToUnload?: boolean
   /** Aborting it while the unload question is open (or before) closes the question and does not load. */
   signal?: AbortSignal
 }
@@ -221,9 +223,20 @@ export const useModels = create<ModelsState>((set, get) => {
       )
     },
 
-    // Never asks to unload (a chat's or a job's own load goes as it always did), so no choice is passed.
+    // Asks to unload only for a caller that says so: a chat's or a job's own load goes as it always did, with no choice passed.
     ensure: (modelId, mode, gateToken, opts) =>
-      loadWith(modelId, () => (opts?.refuseReloadInUse ? invoke('instances:ensure', modelId, mode, gateToken, undefined, { refuseReloadInUse: true }) : invoke('instances:ensure', modelId, mode, gateToken)), false, opts, !gateToken),
+      loadWith(
+        modelId,
+        (choice) =>
+          opts?.refuseReloadInUse
+            ? invoke('instances:ensure', modelId, mode, gateToken, choice, { refuseReloadInUse: true })
+            : choice
+              ? invoke('instances:ensure', modelId, mode, gateToken, choice)
+              : invoke('instances:ensure', modelId, mode, gateToken),
+        opts?.askToUnload,
+        opts,
+        !gateToken
+      ),
 
     unloadPrompt: null,
 
