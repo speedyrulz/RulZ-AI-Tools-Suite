@@ -288,6 +288,42 @@ export function Field({ label, hint, children, inline }: { label: ReactNode; hin
   )
 }
 
+/**
+ * A text box that saves when it loses focus, and only what was typed since the last save. A value changed elsewhere
+ * (on the phone) shows in the box unless the owner is typing in it.
+ */
+export function SavedText({
+  saved,
+  onSave,
+  children
+}: {
+  saved: string
+  /** Resolves to false when it could not be saved: the text then counts as typed still. */
+  onSave: (text: string) => Promise<boolean>
+  children: (box: { value: string; onChange: (e: { target: { value: string } }) => void; onBlur: () => void }) => ReactNode
+}) {
+  const [text, setText] = useState(saved)
+  const typed = useRef(false)
+  useEffect(() => {
+    if (!typed.current) setText(saved)
+  }, [saved])
+  return children({
+    value: text,
+    onChange: (e) => {
+      typed.current = true
+      setText(e.target.value)
+    },
+    onBlur: () => {
+      if (!typed.current) return
+      typed.current = false
+      if (text.trim() === saved) return
+      void onSave(text.trim()).then((ok) => {
+        if (!ok) typed.current = true
+      })
+    }
+  })
+}
+
 /** Number input that allows an empty value (mapped to null). */
 export function NumberInput({
   value,

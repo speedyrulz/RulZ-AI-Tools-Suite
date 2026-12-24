@@ -46,6 +46,9 @@ async function realExisting(abs: string): Promise<string> {
   }
 }
 
+/** A path without the quotes a model put around it. An apostrophe alone at its start or end can be part of the name. */
+export const unquotePath = (path: string): string => path.trim().replace(/^'(.*)'$/s, '$1').replace(/^"|"$/g, '')
+
 /**
  * Resolves a path the model gave against the project folder and checks it stays inside.
  * An empty path or "." means the project folder itself.
@@ -56,7 +59,7 @@ export async function resolveInProject(
   opts: { write?: boolean } = {}
 ): Promise<ResolvedPath> {
   if (input !== undefined && input !== null && typeof input !== 'string') throw new PathError('The path must be text, like "src/main.js".')
-  const raw = (input ?? '').trim().replace(/^["']|["']$/g, '')
+  const raw = unquotePath(input ?? '')
   const abs = raw === '' || raw === '.' || raw === './' ? resolve(root) : isAbsolute(raw) ? resolve(raw) : resolve(root, raw)
   const outside = `"${raw}" is outside the project folder. Only paths inside the project can be used, like "src/main.js".`
   if (!isInside(root, abs)) throw new PathError(outside)

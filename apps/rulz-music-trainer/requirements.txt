@@ -10,6 +10,8 @@ beat-this
 mutagen
 # audio file reading and writing
 soundfile
+# resampling before the stems (librosa and pyloudnorm need it too)
+scipy
 # loudness (EBU R128 / BS.1770) for the Train page's loudness target
 pyloudnorm>=0.1.1
 # audio and video decoding

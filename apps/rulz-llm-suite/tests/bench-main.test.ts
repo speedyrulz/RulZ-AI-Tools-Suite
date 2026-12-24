@@ -20,20 +20,23 @@ import {
   noisyKinds,
   spreadOf,
   validAxisValue,
+  type BenchActive,
   type BenchAxis,
   type BenchKindResult,
   type BenchmarkRequest,
   type BenchmarkRun,
   type BenchResult,
+  type BenchSeriesRequest,
   type BenchTextKind
 } from '@shared/benchmark'
 import { samplesFromRuns } from '@shared/calibration'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { EngineBuildChoice, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
-import { BenchmarkRunner, leftOutOptions, type BenchDeps } from '../src/main/bench/runner'
+import { BenchmarkRunner, leftOutOptions, type BenchDeps, type BenchEnded } from '../src/main/bench/runner'
 import { BenchStore } from '../src/main/bench/store'
 import { benchPadding, chatMessages, frameFromTemplate, kindFrame, PADDING_MARK, PADDING_UNIQUE_WORDS, plainChatFrame } from '../src/main/bench/text'
 import { ModelGate } from '../src/main/modelGate'
+import { chatBusyReason } from '../src/main/writing/adapters'
 
 const gpu = (index: number, used: number): GpuStat => ({ index, name: `GPU ${index}`, memUsedMiB: used, memTotalMiB: 24000, utilPct: 0 })
 
@@ -703,6 +706,320 @@ describe('BenchmarkRunner', () => {
   })
 })
 
+describe('several models in one queue', () => {
+  const three = (): ModelEntry[] => ['a', 'b', 'c'].map((id) => model({ id, name: `Model ${id}` }))
+  const queue = (ids = ['a', 'b', 'c'], axes: BenchAxis[] = []): BenchSeriesRequest => ({ requests: ids.map((id) => request(axes, { modelId: id })) })
+  /** Counts what the runner does with the gate; a second release would show. */
+  const countingGate = (h: Harness): { takes: string[]; releases: number; held: boolean } => {
+    const g = { takes: [] as string[], releases: 0, held: false }
+    h.deps.gate = {
+      take: (holder) => {
+        g.takes.push(holder)
+        g.held = true
+        return () => {
+          g.releases++
+          g.held = false
+        }
+      }
+    }
+    return g
+  }
+  const loaded = (h: Harness): string[] => h.instances.load.mock.calls.map((c) => c[0] as string)
+  /** The last state of every run, in the order they started. */
+  const ended = (h: Harness): BenchmarkRun[] => [...new Map(h.changes.map((r) => [r.id, r])).values()]
+
+  it('runs the models in order as ordinary runs of one series, each from its own settings, under one hold of the gate', async () => {
+    const h = harness({ models: three() })
+    const g = countingGate(h)
+    const told: (BenchActive | null)[] = []
+    h.deps.onActive = (a) => told.push(a)
+    const req = queue(undefined, [{ key: 'cacheType', values: ['f16', 'q8_0'] }])
+    req.requests[1].base = { ...DEFAULT_LOAD_CONFIG, contextLength: 4096 }
+    const first = await h.runner.startSeries(req)
+    expect(first.series).toEqual({ id: expect.any(String), index: 0, modelIds: ['a', 'b', 'c'] })
+    await finish(h)
+    expect(loaded(h)).toEqual(['a', 'a', 'b', 'b', 'c', 'c'])
+    const own = DEFAULT_LOAD_CONFIG.contextLength
+    expect(h.loads.map((c) => c.contextLength)).toEqual([own, own, 4096, 4096, own, own])
+    const runs = ended(h)
+    expect(runs.map((r) => [r.modelId, r.modelName, r.status, r.series?.index])).toEqual([['a', 'Model a', 'done', 0], ['b', 'Model b', 'done', 1], ['c', 'Model c', 'done', 2]])
+    expect(new Set(runs.map((r) => r.series?.id))).toEqual(new Set([first.series?.id]))
+    expect(new Set(runs.map((r) => r.id)).size).toBe(3)
+    expect(g).toEqual({ takes: ['bench:run'], releases: 1, held: false })
+    expect(told.map((a) => a && a.index)).toEqual([0, 1, 2, null])
+    expect(told[1]).toEqual({ seriesId: first.series?.id, modelIds: ['a', 'b', 'c'], index: 1 })
+  })
+
+  it('tokenizes the prompts again for each model', async () => {
+    const one = harness({ models: three() })
+    await one.runner.startSeries(queue(['a']))
+    await finish(one)
+    const h = harness({ models: three() })
+    await h.runner.startSeries(queue())
+    await finish(h)
+    expect(h.tokenizeBodies).toHaveLength(one.tokenizeBodies.length * 3)
+  })
+
+  it('a benchmark of one model has no series, and says so to the window', async () => {
+    const h = harness()
+    const g = countingGate(h)
+    const told: (BenchActive | null)[] = []
+    h.deps.onActive = (a) => told.push(a)
+    expect(await h.runner.start(request())).not.toHaveProperty('series')
+    await finish(h)
+    expect(last(h)).not.toHaveProperty('series')
+    expect(told).toEqual([{ seriesId: null, modelIds: ['m/model.gguf'], index: 0 }, null])
+    expect(g).toEqual({ takes: ['bench:run'], releases: 1, held: false })
+  })
+
+  it('is active between two models, when no run is running: for main’s busy check and for a second start', async () => {
+    const h = harness({ models: three() })
+    const g = countingGate(h)
+    let release!: () => void
+    const wait = new Promise<void>((r) => (release = r))
+    let versions = 0
+    // The second model is being prepared: the first run is over, and the second is not saved yet.
+    h.deps.engineVersion = async () => {
+      if (++versions === 2) await wait
+      return 'b1'
+    }
+    const busy = chatBusyReason({ busy: false } as never, () => h.runner.isRunning())
+    await h.runner.startSeries(queue(['a', 'b']))
+    await vi.waitFor(() => expect(versions).toBe(2))
+    expect(ended(h).map((r) => r.status)).toEqual(['done'])
+    expect(h.runner.isRunning()).toBe(true)
+    expect(h.runner.activeNow()).toMatchObject({ modelIds: ['a', 'b'], index: 1 })
+    expect(busy()).toBe('LLM Suite is running a benchmark on the computer.')
+    expect(g.held).toBe(true)
+    await expect(h.runner.start(request([], { modelId: 'c' }))).rejects.toThrow(/already running/)
+    await expect(h.runner.startSeries(queue(['c']))).rejects.toThrow(/already running/)
+    release()
+    await finish(h)
+    expect(busy()).toBeNull()
+    expect(ended(h).map((r) => r.status)).toEqual(['done', 'done'])
+  })
+
+  describe('checks everything before anything is unloaded', () => {
+    const refused = async (h: Harness, req: BenchSeriesRequest, why: RegExp): Promise<void> => {
+      const g = countingGate(h)
+      await expect(h.runner.startSeries(req)).rejects.toThrow(why)
+      expect(h.instances.unloadAllLocal).not.toHaveBeenCalled()
+      expect(h.instances.load).not.toHaveBeenCalled()
+      expect(h.changes).toEqual([])
+      expect(g.takes.length).toBe(g.releases)
+      expect(h.runner.isRunning()).toBe(false)
+    }
+    it('a later model that cannot run, by its name', async () => {
+      await refused(harness({ models: [three()[0], model({ id: 'b', name: 'Model b', remote: true })] }), queue(['a', 'b']), /^Model b: A model on a vast\.ai rental/)
+      await refused(harness({ models: three() }), queue(['a', 'gone']), /^gone: Model not found/)
+      const moe = queue(['a', 'b'])
+      moe.requests[1].axes = [{ key: 'cpuMoe', values: ['all'] }]
+      await refused(harness({ models: three() }), moe, /^Model b: MoE offload needs/)
+    })
+    it('a build that only a later model varies', async () => {
+      const h = harness({ models: three() })
+      h.deps.engineBuilds = async () => [{ dir: '', source: 'app', ok: true, version: '1' }]
+      const req = queue(['a', 'b'])
+      req.requests[1].axes = [{ key: 'engineDir', values: ['C:/nowhere'] }]
+      const g = countingGate(h)
+      await expect(h.runner.startSeries(req)).rejects.toThrow(/not one the app offers/)
+      expect(h.instances.unloadAllLocal).not.toHaveBeenCalled()
+      expect(g).toEqual({ takes: ['bench:run'], releases: 1, held: false })
+      expect(h.runner.isRunning()).toBe(false)
+    })
+    it('no models, too many, the same one twice, and a queue the models are not part of', async () => {
+      await refused(harness(), { requests: [] }, /at least one model/)
+      await refused(harness(), null as never, /at least one model/)
+      await refused(harness(), queue(['1', '2', '3', '4', '5', '6', '7', '8', '9']), /at most 8/)
+      await refused(harness({ models: three() }), queue(['a', 'a']), /same model twice/)
+      await refused(harness({ models: three() }), { ...queue(['a']), series: { id: 's', modelIds: ['b', 'c'] } }, /not part of that queue/)
+    })
+  })
+
+  describe('one model’s trouble does not stop the others', () => {
+    it('a model that does not load', async () => {
+      const h = harness({ models: three(), failLoadAt: 2 })
+      await h.runner.startSeries(queue())
+      await finish(h)
+      expect(ended(h).map((r) => [r.status, r.results[0].status])).toEqual([['done', 'ok'], ['done', 'failed'], ['done', 'ok']])
+    })
+
+    it('a model deleted or changed meanwhile gets a failed run', async () => {
+      const models = three()
+      const h = harness({ models })
+      h.deps.onActive = (a) => {
+        if (a?.index !== 1) return
+        models.splice(1, 1)
+        models[1] = { ...models[1], sizeBytes: 5 }
+      }
+      const g = countingGate(h)
+      await h.runner.startSeries(queue())
+      await finish(h)
+      expect(loaded(h)).toEqual(['a'])
+      const [, gone, changed] = ended(h)
+      expect(gone).toMatchObject({ modelId: 'b', modelName: 'Model b', status: 'failed', error: 'Model not found.', series: { index: 1 } })
+      expect(gone.finishedAt).toBeTypeOf('number')
+      expect(changed).toMatchObject({ modelId: 'c', status: 'failed', error: 'The model file changed after the benchmark was started.' })
+      expect(h.saved.filter((r) => r.status === 'failed').map((r) => r.modelId)).toEqual(['b', 'c'])
+      expect(g.releases).toBe(1)
+    })
+
+    it('a throw while the second model is prepared', async () => {
+      const h = harness({ models: three() })
+      const g = countingGate(h)
+      let versions = 0
+      h.deps.engineVersion = () => {
+        if (++versions === 2) throw new Error('engine gone')
+        return Promise.resolve('b1')
+      }
+      await h.runner.startSeries(queue())
+      await finish(h)
+      expect(ended(h).map((r) => [r.modelId, r.status, r.error])).toEqual([['a', 'done', undefined], ['b', 'failed', 'engine gone'], ['c', 'done', undefined]])
+      expect(loaded(h)).toEqual(['a', 'c'])
+      expect(g).toEqual({ takes: ['bench:run'], releases: 1, held: false })
+    })
+
+    it('a run that cannot even be copied for saving: the gate is still released once', async () => {
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const real = globalThis.structuredClone
+      const clone = vi.spyOn(globalThis, 'structuredClone').mockImplementation(((v: BenchmarkRun) => {
+        if (v?.modelId === 'b') throw new Error('cannot copy')
+        return real(v)
+      }) as typeof structuredClone)
+      try {
+        const h = harness({ models: three() })
+        const g = countingGate(h)
+        await h.runner.startSeries(queue())
+        await finish(h)
+        expect(ended(h).map((r) => [r.modelId, r.status])).toEqual([['a', 'done'], ['c', 'done']])
+        expect(g).toEqual({ takes: ['bench:run'], releases: 1, held: false })
+      } finally {
+        clone.mockRestore()
+        spy.mockRestore()
+      }
+    })
+
+    it('a save error is told on its own run only', async () => {
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const h = harness({ models: three() })
+        h.deps.store = { save: async (r) => (r.modelId === 'a' ? Promise.reject(new Error('disk full')) : undefined) }
+        await h.runner.startSeries(queue())
+        await finish(h)
+        expect(ended(h).map((r) => r.error)).toEqual(['The results could not be saved: disk full', undefined, undefined])
+      } finally {
+        spy.mockRestore()
+      }
+    })
+  })
+
+  describe('Stop ends the whole queue', () => {
+    it('during the first model', async () => {
+      let started!: () => void
+      const inFlight = new Promise<void>((r) => (started = r))
+      const h = harness({ models: three(), hangCompletion: true, onCompletion: () => started() })
+      const g = countingGate(h)
+      await h.runner.startSeries(queue())
+      await inFlight
+      await h.runner.stop()
+      expect(loaded(h)).toEqual(['a'])
+      expect(ended(h).map((r) => [r.modelId, r.status])).toEqual([['a', 'stopped']])
+      expect(h.instances.unload).toHaveBeenCalledWith('inst-1')
+      expect(g).toEqual({ takes: ['bench:run'], releases: 1, held: false })
+      expect(h.runner.isRunning()).toBe(false)
+    })
+
+    it('while the first model is being unloaded', async () => {
+      const h = harness({ models: three() })
+      const g = countingGate(h)
+      let release!: () => void
+      const wait = new Promise<void>((r) => (release = r))
+      let calls = 0
+      // 1: before the first model; 2: after it.
+      h.instances.unloadAllLocal.mockImplementation(async () => (++calls === 2 ? wait : undefined))
+      await h.runner.startSeries(queue())
+      await vi.waitFor(() => expect(calls).toBe(2))
+      const stopping = h.runner.stop()
+      expect(g.held).toBe(true)
+      release()
+      await stopping
+      expect(loaded(h)).toEqual(['a'])
+      // The first model was measured in full; the others never got a run.
+      expect(ended(h).map((r) => [r.modelId, r.status])).toEqual([['a', 'done']])
+      expect(g.releases).toBe(1)
+    })
+
+    it('while the next model is prepared, before it has a run', async () => {
+      const h = harness({ models: three() })
+      const g = countingGate(h)
+      let release!: () => void
+      const wait = new Promise<void>((r) => (release = r))
+      let versions = 0
+      h.deps.engineVersion = async () => {
+        if (++versions === 2) await wait
+        return 'b1'
+      }
+      await h.runner.startSeries(queue())
+      await vi.waitFor(() => expect(versions).toBe(2))
+      const stopping = h.runner.stop()
+      release()
+      await stopping
+      expect(loaded(h)).toEqual(['a'])
+      expect(ended(h).map((r) => [r.modelId, r.status])).toEqual([['a', 'done']])
+      expect(g.releases).toBe(1)
+      // Nothing is left over from the stop: a new benchmark runs to its end.
+      await h.runner.start(request([], { modelId: 'c' }))
+      await finish(h)
+      expect(last(h)).toMatchObject({ modelId: 'c', status: 'done' })
+    })
+  })
+
+  it('runs models again as part of the same queue, keeping their place in it', async () => {
+    const h = harness({ models: three() })
+    const again = await h.runner.startSeries({ ...queue(['c']), series: { id: 'old', modelIds: ['a', 'b', 'c'] } })
+    expect(again.series).toEqual({ id: 'old', index: 2, modelIds: ['a', 'b', 'c'] })
+    await finish(h)
+  })
+
+  it('says once that it ended, with every run, also when a model failed and when that throws', async () => {
+    const h = harness({ models: three(), failLoadAt: 2 })
+    const g = countingGate(h)
+    const told: BenchEnded[] = []
+    h.deps.onEnded = (e) => {
+      told.push(e)
+      throw new Error('no notifications')
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await h.runner.startSeries(queue())
+    await finish(h)
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    expect(told[0]).toMatchObject({ models: 3, stopped: false })
+    expect(told[0].runs.map((r) => [r.modelId, r.results.some((x) => x.status === 'ok')])).toEqual([['a', true], ['b', false], ['c', true]])
+    expect(g).toEqual({ takes: ['bench:run'], releases: 1, held: false })
+    // One model: the next start works, and is its own end.
+    await h.runner.start(request([], { modelId: 'a' }))
+    await finish(h)
+    await vi.waitFor(() => expect(told).toHaveLength(2))
+    expect(told[1]).toMatchObject({ models: 1, stopped: false, runs: [{ modelId: 'a', status: 'done' }] })
+    warn.mockRestore()
+  })
+
+  it('ends as stopped after Stop, once', async () => {
+    let started!: () => void
+    const inFlight = new Promise<void>((r) => (started = r))
+    const h = harness({ models: three(), hangCompletion: true, onCompletion: () => started() })
+    const told: BenchEnded[] = []
+    h.deps.onEnded = (e) => void told.push(e)
+    await h.runner.startSeries(queue())
+    await inFlight
+    await h.runner.stop()
+    await finish(h)
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    expect(told[0]).toMatchObject({ models: 3, stopped: true })
+    expect(told[0].runs).toHaveLength(1)
+  })
+})
+
 /** The words of a text as a reader sees them: lower case, no punctuation. */
 const plainWords = (text: string): string[] => text.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(Boolean)
 
@@ -1100,6 +1417,29 @@ describe('BenchStore', () => {
     expect(list[0].modelSize).toBe(100)
     expect(list[0].results[0]).toEqual(fresh.results[0])
     expect(list[1].modelSize).toBeUndefined()
+  })
+
+  it('keeps the queue of a run, drops a damaged one, and reads runs from before queues', async () => {
+    const store = new BenchStore(file)
+    const id = 'm/model.gguf'
+    const series = { id: 's', index: 1, modelIds: ['x', id] }
+    await store.save(run('one', 1))
+    await store.save(run('queued', 2, { series }))
+    const damaged = [{ ...series, index: 0 }, { ...series, index: 7 }, { ...series, id: '' }, { ...series, modelIds: [id, id] }, { ...series, modelIds: 'x' }, 'x']
+    for (const [n, bad] of damaged.entries()) await store.save(run(`bad${n}`, 3 + n, { series: bad as never }))
+    await store.save(run('long', 20, { series: { ...series, modelIds: ['x', id, '3', '4', '5', '6', '7', '8', '9', '10'] } }))
+    const list = await new BenchStore(file).list()
+    const of = (k: string): BenchmarkRun => list.find((r) => r.id === k)!
+    expect(of('queued').series).toEqual(series)
+    expect(of('one')).not.toHaveProperty('series')
+    expect(list.filter((r) => r.id.startsWith('bad')).map((r) => r.series)).toEqual(Array(6).fill(undefined))
+    expect(of('long').series?.modelIds).toHaveLength(8)
+    // The VRAM corrections learn from a queued run as from any other.
+    const est1 = { gpuBytes: 100, totalBytes: 100, verdict: 'fits' as const, cpuExpertBytes: 0 }
+    const plain = run('p', 1)
+    plain.results[0].estimate = est1
+    expect(samplesFromRuns([{ ...plain, series }])).toEqual(samplesFromRuns([plain]))
+    expect(samplesFromRuns([plain]).get(id)).toHaveLength(1)
   })
 
   it('keeps the figures of each kind of text, and how the conversation was laid out', async () => {

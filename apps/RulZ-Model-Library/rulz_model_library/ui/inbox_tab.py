@@ -211,7 +211,8 @@ class InboxMoveDialog(BatchDialog):
             return
         except Exception as exc:
             self._starting = False
-            notify_error(f'Could not start the move: {exc}')
+            with in_slot(self.page):  # the dialog may be closed, and deleted, by now
+                notify_error(f'Could not start the move: {exc}')
             if not self.closed:
                 self.refusal = 'Something went wrong, so this list cannot be used. Close this window and open it again.'
                 self._render()
@@ -515,6 +516,7 @@ class InboxTab:
                     self._render_have(r)
                 else:
                     self._render_destination(r, key, options, dest)
+                self._render_needed(r)
                 side = [str(s) for s in r.get('side_files') or []]
                 if side:
                     ui.label('Moves with it: ' + ', '.join(side)).classes('text-xs rulz-muted break-all inbox-side')
@@ -536,6 +538,22 @@ class InboxTab:
         if base:
             parts.append(str(base))
         return ' · '.join(parts) if parts else 'Unknown kind'
+
+    @staticmethod
+    def _render_needed(r: dict[str, Any]) -> None:
+        """Which workflows name this file (0.14.0): titles and folders come from workflow files, so plain text only."""
+        total = int(r.get('needed_total') or 0)
+        if total:
+            titles = [str(t) for t in r.get('needed_by') or []]
+            rest = total - len(titles)
+            more = f' and {rest:,} more' if rest > 0 else ''
+            ui.label(f'Needed by: {", ".join(titles)}{more}').classes('text-xs break-all inbox-needed')
+        if r.get('needed_note'):
+            ui.label(str(r['needed_note'])).classes('text-xs rz-warn inbox-needed-note')
+        for choice in r.get('needed_folders') or []:
+            titles = ', '.join(str(t) for t in choice.get('workflows') or [])
+            ui.label(f'{choice.get("folder") or ""}: {titles}') \
+                .classes('text-xs rulz-mono rulz-muted break-all inbox-needed-folder')
 
     def _render_have(self, r: dict[str, Any]) -> None:
         have = r.get('already_have') or []

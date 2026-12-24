@@ -128,6 +128,16 @@ body {
   background: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
+/* The words of a search in the open chat (lib/highlight.ts), and those of the match it is at. */
+::highlight(chat-find) {
+  background-color: var(--accent-soft);
+  text-decoration: underline 2px var(--accent);
+}
+::highlight(chat-find-active) {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--scroll) transparent;

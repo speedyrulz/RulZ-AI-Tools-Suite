@@ -21,7 +21,7 @@ async function main(): Promise<void> {
     out =
       e instanceof PdfProblem
         ? { ok: false, code: e.code, message: e.message }
-        : { ok: false, code: 'damaged', message: `This PDF could not be read: ${(e as Error)?.message ?? String(e)}` }
+        : { ok: false, code: 'damaged', message: `This ${input.job.type === 'office' ? 'file' : 'PDF'} could not be read: ${(e as Error)?.message ?? String(e)}` }
   }
   parentPort?.postMessage(out)
 }

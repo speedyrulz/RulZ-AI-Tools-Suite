@@ -113,8 +113,8 @@ function hasJsonComment(source: string): boolean {
 
 // ---------- JavaScript ----------
 
-/** Lines that only a module may have. */
-const MODULE_SYNTAX = /^\s*(import\s*(["'{*]|[\w$]+\s*(,|from\b))|export\s+(default\b|const\b|let\b|var\b|function\b|async\b|class\b|\{|\*))|\bimport\.meta\b|^\s*(const|let|var)\s[^=\n]*=\s*await\b|^\s*await\b/m
+/** Lines that only a module may have. (Only the spaces of the line itself before each: \s would read on through every blank line, again for each of them.) */
+const MODULE_SYNTAX = /^[^\S\r\n\u2028\u2029]*(import\s*(["'{*]|[\w$]+\s*(,|from\b))|export\s+(default\b|const\b|let\b|var\b|function\b|async\b|class\b|\{|\*))|\bimport\.meta\b|^[^\S\r\n\u2028\u2029]*(const|let|var)\s[^=\n]*=\s*await\b|^[^\S\r\n\u2028\u2029]*await\b/m
 
 /** Whether the text reads as a module (import / export lines, import.meta, await outside a function). */
 export const looksLikeModule = (source: string): boolean => MODULE_SYNTAX.test(source)

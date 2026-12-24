@@ -17,6 +17,7 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -86,6 +87,10 @@ class InstanceMoved(VastError):
     """The attached address answered with a changed host key, vast.ai lists the instance at a new address, and that
     one does not answer yet. Not a ``HostKeyChanged``: the old address is probably another rental's now, so no page
     may offer to forget its key; nothing is saved, and the next call looks the instance up again."""
+
+
+class TransferCancelled(VastError):
+    """The transfer was cancelled on the instance: the user's own doing, so no alert reports it as a failure."""
 
 
 # --------------------------------------------------------------------------------------------------
@@ -193,6 +198,9 @@ def to_instance(raw: dict) -> Instance:
 
 def _api_get(path: str, key: str) -> Any:
     """GET ``path`` (from the server root, e.g. /api/v1/instances/) with the API key; the JSON answer."""
+    if not (key.isascii() and key.isprintable()):  # the library's own error would show the whole key, or only a codec
+        raise VastError(f'The vast.ai API key ({key_source() or "not saved"}) has a line break or a character that '
+                        'cannot be in a key. Paste the key again on the vast.ai page.')
     req = urllib.request.Request(f'{vast_root()}{path}', headers={'Authorization': f'Bearer {key}',
                                                                   'Accept': 'application/json',
                                                                   'User-Agent': 'rulz-hf-manager'})
@@ -201,8 +209,8 @@ def _api_get(path: str, key: str) -> Any:
             body = r.read()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise VastError('vast.ai refused the API key. Check it under Settings or at '
-                            'https://cloud.vast.ai/manage-keys/') from e
+            raise VastError('vast.ai refused the API key. Check it on the vast.ai page ("vast.ai API key and ssh key") '
+                            'or at https://cloud.vast.ai/manage-keys/') from e
         raise VastError(f'vast.ai answered {e.code} {e.reason}.') from e
     except urllib.error.URLError as e:
         raise VastError(f'Could not reach vast.ai: {e.reason}') from e
@@ -847,6 +855,9 @@ def split_output(buffer: str) -> tuple[list[tuple[str, str]], str]:
             buffer = buffer[nl + 1:]
 
 
+LONG_LINE = 64 * 1024  # an unfinished line of output longer than this is shown in parts
+
+
 class ShellRun:
     """A command running on the instance. ``events()`` yields ('line'|'cr', text) while it runs and finally
     ('done', ''); afterwards ``code`` and ``cwd`` hold its exit code and the folder it ended in."""
@@ -883,6 +894,15 @@ class ShellRun:
                 yield kind, text
             if not chunk:
                 break
+            if len(rest) > LONG_LINE:
+                # One endless line (a one-line .json, base64 -w0): show what is there. Going through all of it again
+                # with every read took 16 s of CPU for 16 MB. A last \r may be half of \r\n: it waits.
+                part = rest.rstrip('\r')
+                rest = rest[len(part):]
+                for _ in range(blank):
+                    yield 'line', ''
+                blank = 0
+                yield 'line', part
         for _ in range(blank):
             yield 'line', ''
         if rest.strip() and not _MARK_RE.match(rest.strip()):
@@ -1271,7 +1291,9 @@ def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, s
         raise VastError(f'{len(clashes)} file(s) would land on the same name ({", ".join(clashes[:3])}...). '
                         'Pick "Keep the repo\'s folders" or "In a new folder named after the repo".')
     _refuse_if_switched(conn, 'nothing was sent', 'Open Send again.')
-    job = {'title': title, 'dest': dest, 'mode': layout, 'workers': workers or transfer_workers(plan.items),
+    # Named here, not by the instance: when the connection drops after the start and the call is sent again, the helper
+    # sees that this transfer runs already. The time first (the instance lists by name), in UTC as instances use.
+    job = {'id': f'{time.strftime("%Y%m%d-%H%M%S", time.gmtime())}-{secrets.token_hex(4)}', 'title': title, 'dest': dest, 'mode': layout, 'workers': workers or transfer_workers(plan.items),
            'items': [_job_item(i) for i in plan.items]}
     token = hf_token() if send_token is True else ''
     return Remote(conn).call('start', timeout=120, job=job, token=token, source=runner_source())
@@ -1471,7 +1493,7 @@ def describe_outcome(st: dict) -> str:
     if state == 'done':
         return f'{n} file(s), {hub.human_size(st.get("bytes_total") or 0)} on the instance in {st.get("dest")}{extra}'
     if state == 'cancelled':
-        raise VastError('Cancelled on the instance.')
+        raise TransferCancelled('Cancelled on the instance.')
     failed = st.get('failed') or []
     first = f'\nFirst: {failed[0]["file"]}: {failed[0]["error"]}' if failed else ''
     raise VastError((st.get('error') or f'Stopped after {n}/{total} files.') + first)

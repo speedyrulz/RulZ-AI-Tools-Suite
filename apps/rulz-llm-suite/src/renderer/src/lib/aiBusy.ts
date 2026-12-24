@@ -3,7 +3,7 @@
 // The stores are read when the function is called, never at import time, so stores that import this
 // file do not run into import cycles.
 import { isCloudModelId } from '@shared/cloud'
-import { activeBenchRun, useBench } from '../stores/bench'
+import { benchActive, useBench } from '../stores/bench'
 import { useBatch } from '../stores/batch'
 import { isChatBusy, useChat } from '../stores/chat'
 import { useNovel } from '../stores/novel'
@@ -30,8 +30,7 @@ export function aiBusyReason(except?: AiBusySource, opts?: { local?: boolean; cl
     const cloudOnly = !!opts?.local && used.length > 0 && used.every((id) => !!id && isCloudModelId(id))
     if (!cloudOnly) return 'A chat reply is running.'
   }
-  const bench = useBench.getState()
-  if (bench.starting || activeBenchRun(bench.runs)) return 'A hardware benchmark is running.'
+  if (benchActive(useBench.getState())) return 'A hardware benchmark is running.'
   if (except !== 'writing') {
     const n = useNovel.getState() as { gen?: unknown; checkRun?: unknown; interviewRun?: unknown }
     if (n.gen || n.checkRun || n.interviewRun) return 'A Writing action is running.'

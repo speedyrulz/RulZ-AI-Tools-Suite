@@ -21,7 +21,7 @@ from safetensors.torch import load_file, save_file
 
 from ..common.lora import frozen_adapters
 from .cache import atomic_write_bytes
-from .config import FinetuneConfig, LoopConfig, no_resume
+from .config import DELTA_FILE, FinetuneConfig, LoopConfig, lr_at, no_resume
 from .ema import EMA_FILE, EMA_META, ParamEMA
 from .losses import masked_ce, masked_mse
 from .stage import Stage
@@ -35,7 +35,6 @@ StepCallback = Callable[[int, float, float], None]
 SkipCallback = Callable[[int, int], None]
 
 CHECKPOINT_FORMAT = 1
-DELTA_FILE = "finetune-delta.safetensors"  # fine-tune mode: the deltas, replaced at each save (as RulZ AI Trainer's)
 BAD_STEP_LIMIT = 25  # non-finite steps in a row that end a run (as RulZ AI Trainer's)
 
 
@@ -159,19 +158,6 @@ def finetune_optimizer(params: list[torch.nn.Parameter], lr: float, settings: di
     raise ValueError(f"unknown fine-tune optimizer {name!r}")
 
 
-def lr_at(cfg: LoopConfig, step: int) -> float:
-    """Learning rate for 0-based `step`: linear warm-up, then the chosen decay to zero."""
-    if cfg.warmup_steps and step < cfg.warmup_steps:
-        return cfg.lr * (step + 1) / cfg.warmup_steps
-    if cfg.lr_scheduler == "constant":
-        return cfg.lr
-    span = max(1, cfg.steps - cfg.warmup_steps)
-    progress = min(1.0, (step - cfg.warmup_steps) / span)
-    if cfg.lr_scheduler == "linear":
-        return cfg.lr * (1.0 - progress)
-    return cfg.lr * 0.5 * (1.0 + math.cos(math.pi * progress))
-
-
 def trainable_parameters(nets: dict[str, torch.nn.Module]) -> dict[str, torch.nn.Parameter]:
     """Every parameter with requires_grad, keyed "<root>.<name>" in a stable order. Empty placeholder parameters
     (numel 0, such as the unused kinds' tensors of a LoRA wrapper) are left out."""
@@ -246,22 +232,35 @@ def save_checkpoint(path: Path, step: int, params: dict[str, torch.nn.Parameter]
     return path
 
 
+def _readable(file: Path, read: Callable[[], Any]) -> Any:
+    """read(), with the checkpoint file named when it is damaged or missing."""
+    try:
+        return read()
+    except Exception as e:
+        raise ValueError(f"{file} cannot be read ({e}): resume from another checkpoint") from e
+
+
 def load_checkpoint(path: Path, params: dict[str, torch.nn.Parameter], optimizer: torch.optim.Optimizer,
                     gen: torch.Generator, data_rng: np.random.Generator) -> int:
     """Restore a checkpoint written by save_checkpoint; returns the step it was taken at."""
     path = Path(path)
-    meta = json.loads((path / "state.json").read_text(encoding="utf-8"))
+    state = path / "state.json"
+    meta = _readable(state, lambda: json.loads(state.read_text(encoding="utf-8")))
     if meta.get("format") != CHECKPOINT_FORMAT:
         raise ValueError(f"unsupported checkpoint format {meta.get('format')!r}")
-    saved = load_file(str(path / "trainable.safetensors"))
+    saved, opt_tensors, rng = (_readable(path / f, lambda f=f: load_file(str(path / f)))
+                               for f in ("trainable.safetensors", "optimizer.safetensors", "rng.safetensors"))
     if set(saved) != set(params):
         missing, extra = sorted(set(params) - set(saved)), sorted(set(saved) - set(params))
         raise ValueError(f"checkpoint parameters differ from the model (missing {missing[:3]}, unexpected {extra[:3]})")
+    for name, p in params.items():  # copy_ would spread a rank-1 weight over a larger one without a word
+        if saved[name].shape != p.shape:
+            raise ValueError(f"the checkpoint's {name} has shape {tuple(saved[name].shape)}, this run's "
+                             f"{tuple(p.shape)}: it was trained with another rank or adapter (use the same settings)")
     with torch.no_grad():
         for name, p in params.items():
             p.copy_(saved[name].to(p.device, p.dtype))
-    optimizer.load_state_dict(_unpack(meta["optimizer"], load_file(str(path / "optimizer.safetensors"))))
-    rng = load_file(str(path / "rng.safetensors"))
+    optimizer.load_state_dict(_unpack(meta["optimizer"], opt_tensors))
     gen.set_state(rng["torch_generator"])
     if "torch_global" in rng:  # absent from checkpoints written before the global state was kept
         torch.set_rng_state(rng["torch_global"])

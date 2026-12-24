@@ -109,6 +109,8 @@ export interface AfterInfo {
   /** The saved command (kept with every action). */
   command?: string
   counting: boolean
+  /** The countdown waits for a download from vast.ai (counting stays true, seconds_left is null). */
+  held?: boolean
   seconds_left: number | null
   notice: string
 }

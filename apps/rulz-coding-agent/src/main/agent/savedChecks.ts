@@ -6,7 +6,7 @@ import { promises as fs } from 'node:fs'
 import { resolve } from 'node:path'
 import type { CheckResultKind, SavedCheckInfo } from '@shared/types'
 import { clip, describePageAction, LOCAL_HOST, pageTarget, parsePageActions, splitPagePath, type PageAction, type PageReport, type PageTarget } from './pageCheck'
-import { isInside, resolveInProject } from './pathGuard'
+import { isInside, resolveInProject, unquotePath } from './pathGuard'
 
 /** Where a check's page is. A file keeps its query and #route ("index.html#/cart"; versions before that stored only the file). A server page keeps only its path (with query and #fragment): the host and port can change between runs. */
 export type SavedCheckPage = { kind: 'file'; path: string } | { kind: 'server'; path: string }
@@ -118,7 +118,7 @@ export async function parseSaveCheck(root: string, args: Record<string, unknown>
   const name = typeof args.name === 'string' ? args.name.replace(/\s+/g, ' ').trim() : ''
   if (!name) return { error: 'Give the check a "name": a few plain words for the feature it checks, like "Adding an item to the list".' }
   if (name.length > MAX_NAME_CHARS) return { error: `"name" is too long (at most ${MAX_NAME_CHARS} characters).` }
-  const raw = typeof args.page === 'string' ? args.page.trim().replace(/^["']|["']$/g, '') : ''
+  const raw = typeof args.page === 'string' ? unquotePath(args.page) : ''
   if (!raw) return { error: 'Give the "page": a local address like "http://localhost:5173/cart", or an HTML file in the project like "index.html".' }
   let page: SavedCheckPage
   let origin: string | undefined
@@ -275,6 +275,17 @@ export function fixSavedChecksTask(items: { check: SavedCheck; detail: string }[
   )
 }
 
+/** package.json's text and its `scripts` (null when it has none, undefined when it can't be read as JSON). */
+async function readPackageScripts(root: string): Promise<{ text: string; scripts?: unknown }> {
+  // Without the byte-order mark some editors and PowerShell 5.1 put in front: npm accepts it, JSON.parse doesn't.
+  const text = (await fs.readFile(resolve(root, 'package.json'), 'utf8').catch(() => '')).replace(/^\uFEFF/, '')
+  try {
+    return { text, scripts: (JSON.parse(text) as { scripts?: unknown }).scripts ?? null }
+  } catch {
+    return { text }
+  }
+}
+
 /**
  * A fingerprint of what starting the app runs besides the command: package.json's scripts (npm, pnpm, yarn) and every
  * project file the command names (path, size and time). Read when the owner is asked and again right before the start:
@@ -283,13 +294,7 @@ export function fixSavedChecksTask(items: { check: SavedCheck; detail: string }[
 export async function startScriptKey(root: string, command: string): Promise<string> {
   const parts: string[] = []
   if (/\b(?:npm|pnpm|yarn|npx)\b/i.test(command)) {
-    const pkg = await fs.readFile(resolve(root, 'package.json'), 'utf8').catch(() => '')
-    let scripts: unknown = null
-    try {
-      scripts = (JSON.parse(pkg) as { scripts?: unknown }).scripts ?? null
-    } catch {
-      scripts = pkg ? `unreadable:${pkg.length}` : null
-    }
+    const { text, scripts = text ? `unreadable:${text}` : null } = await readPackageScripts(root)
     parts.push(`scripts:${JSON.stringify(scripts)}`)
   }
   for (const m of command.matchAll(/[\w.\\/-]+\.(?:pyw?|m?js|cjs|ts|ps1|bat|cmd)\b/gi)) {
@@ -320,12 +325,6 @@ export async function packageScripts(root: string, command: string): Promise<{ n
   else if (['start', 'test', 't', 'stop', 'restart'].includes(sub)) names = around(sub === 't' ? 'test' : sub)
   else if (tool !== 'npm' && sub && !sub.startsWith('-')) names = around(args[0])
   if (!names.length) return []
-  const text = await fs.readFile(resolve(root, 'package.json'), 'utf8').catch(() => '')
-  let scripts: Record<string, unknown> = {}
-  try {
-    scripts = ((JSON.parse(text) as { scripts?: Record<string, unknown> }).scripts ?? {}) as Record<string, unknown>
-  } catch {
-    scripts = {}
-  }
+  const scripts = ((await readPackageScripts(root)).scripts ?? {}) as Record<string, unknown>
   return names.flatMap((name) => (typeof scripts[name] === 'string' && (scripts[name] as string).trim() ? [{ name, body: scripts[name] as string }] : []))
 }
