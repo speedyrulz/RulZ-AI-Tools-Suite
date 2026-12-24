@@ -1060,10 +1060,23 @@ def test_start_sends_the_plan_and_what_the_hub_has(app):
     (cmd, kw), = app.calls
     job = kw['job']
     assert cmd == 'start' and kw['token'] == 'hf_normal' and kw['token_kind'] == 'normal'
+    assert len(kw['job']['id']) == 24, 'named here: a start that is sent again after a lost answer is known'
     assert 'dest' not in job and job['target'] == {'kind': 'model', 'repo': REPO} and job['folder'] == 'runs'
     assert [(i['dest'], i['seen']) for i in job['items']] == [
         ('runs/out/a', ''), ('runs/b', 'sha256:' + hashlib.sha256(b'\0old').hexdigest())]
     assert job['replace'] is True and job['public_ok'] is False and 'hf_normal' not in json.dumps(job)
+
+
+def test_a_save_that_is_started_twice_runs_once(tmp_path, monkeypatch):
+    """The connection dropped after the start, and the same call is sent again."""
+    save = Save(tmp_path, monkeypatch)
+    save.put('a.bin', b'one')
+    first = save.start('a.bin')
+    commits = len(save.spawned)
+    job = json.loads((save.folder / 'job.json').read_text())
+    again = remote_agent.cmd_start({'job': job, 'token': TOKEN, 'token_kind': 'normal', 'source': ''})
+    assert commits == len(save.spawned) == 1 and again['id'] == first['id'] == 'j1'
+    assert again['state'] == first['state'] == 'done', 'and what it did is still known'
 
 
 @pytest.mark.parametrize('private, word', [(False, 'is public'), ('fails', 'Could not check'), (None, 'Could not')])
