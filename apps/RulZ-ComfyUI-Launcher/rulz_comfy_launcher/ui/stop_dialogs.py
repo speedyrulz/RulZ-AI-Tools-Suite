@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy, QWidget
 
 from . import theme
-from .widgets import ElidedLabel
+from .widgets import ElidedLabel, plain
 
 NOW = "now"
 LATER = "later"
@@ -103,7 +103,7 @@ class PendingLine(QWidget):
         """Show ``text`` ("" hides the line). True when the line appeared or went."""
         changed = bool(text) == self.isHidden()
         self._label.setText(text)
-        self._label.setToolTip(tip or text)
+        self._label.setToolTip(plain(tip or text))
         self.setVisible(bool(text))
         return changed
 
