@@ -1692,6 +1692,8 @@ def test_the_name_keeps_its_room_at_the_smallest_window(rig, qapp):   # noqa: F8
                    - r.w.stop_button.mapTo(r.w, r.w.stop_button.rect().topLeft()).x())
         assert r.w.title.width() >= r.w.title.fontMetrics().horizontalAdvance("Main ComfyUI")
     assert len(widths) == 1 and widths.pop() <= place + 10
+    group = r.w.stop_menu_button.parentWidget()
+    assert group.minimumWidth() == group.maximumWidth()   # with every font, not only the one here
     assert r.w.stop_menu_button.width() >= 32 and r.w.stop_menu_button.height() >= 32
     assert r.w.stop_button.width() >= r.w.stop_button.fontMetrics().horizontalAdvance("Stop") + 30
 
