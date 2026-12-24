@@ -39,6 +39,7 @@ namespace RulZImageGrid
         static int lastId;
 
         public readonly int Id;
+        /// <summary>Null in an empty slot, which keeps its place in the grid without showing anything.</summary>
         public readonly ImageRecord Image;
         /// <summary>The text typed for this image; null shows the file name, and empty shows nothing.</summary>
         public readonly string Text;
@@ -52,14 +53,19 @@ namespace RulZImageGrid
 
         public static Cell New(ImageRecord image, string text = null) => new Cell(Interlocked.Increment(ref lastId), image, text);
 
+        /// <summary>An empty slot.</summary>
+        public static Cell Gap() => New(null);
+
+        public bool IsEmpty => Image == null;
+
         /// <summary>The same cell with another text under it.</summary>
         public Cell WithText(string text) => text == Text ? this : new Cell(Id, Image, text);
 
-        /// <summary>What is written under the image.</summary>
-        public string Caption => Text ?? Image.Name;
+        /// <summary>What is written under the image; nothing in an empty slot.</summary>
+        public string Caption => IsEmpty ? "" : Text ?? Image.Name;
 
         /// <summary>This cell for the renderer, which can use the preview where that is sharp enough (null if there is none).</summary>
-        public ImageItem ToItem(BitmapSource thumb) => new ImageItem
+        public ImageItem ToItem(BitmapSource thumb) => IsEmpty ? ImageItem.Gap() : new ImageItem
         {
             Path = Image.Path,
             Name = Image.Name,
@@ -94,7 +100,8 @@ namespace RulZImageGrid
     }
 
     /// <summary>
-    /// The layout options that come back at the next start, in settings.ini. Labels are left out: they belong to one grid.
+    /// The layout options that come back at the next start, in settings.ini. Labels and Keep rows and columns are left out:
+    /// they belong to one grid.
     /// An option at its default isn't stored.
     /// </summary>
     static class LayoutOptions
@@ -160,7 +167,8 @@ namespace RulZImageGrid
             string Text(double v) => v.ToString(CultureInfo.InvariantCulture);
             string Bit(bool v) => v ? "1" : "0";
 
-            Put("gridColumns", Text(s.Columns), Text(Default.Columns));
+            // The columns of a grid that keeps its rows and columns belong to that grid, as its labels do.
+            if (!s.KeepPlaces) Put("gridColumns", Text(s.Columns), Text(Default.Columns));
             Put("gridTextLines", Text(s.CaptionLines), Text(Default.CaptionLines));
             Put("gridEnlarge", Bit(s.Upscale), Bit(Default.Upscale));
             Put("gridCaptions", Bit(s.ShowCaptions), Bit(Default.ShowCaptions));

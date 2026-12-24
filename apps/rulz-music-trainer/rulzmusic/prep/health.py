@@ -335,9 +335,9 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
             "flagged": sum(1 for r in report.values() if any(x["severity"] != "info" for x in r["issues"]))}
 
 
-def last_report_counts(folder: str | Path) -> dict[str, int] | None:
+def last_report_counts(folder: str | Path, skip: Iterable[str] = ()) -> dict[str, int] | None:
     """{severity: n} of the stored audio results that are still current (no decoding, no text checks), or None when the
-    folder was never checked or a song changed since. For the wizard's quick look."""
+    folder was never checked or a song changed since. For the wizard's quick look. `skip`: songs not counted."""
     from ..runsettings import scan_dataset
 
     root = Path(folder)
@@ -351,7 +351,10 @@ def last_report_counts(folder: str | Path) -> dict[str, int] | None:
     except OSError:
         return None
     for path in paths:
-        res = songs.get(path.relative_to(root).as_posix())
+        rel = path.relative_to(root).as_posix()
+        if rel in skip:
+            continue
+        res = songs.get(rel)
         try:
             if not isinstance(res, dict) or res.get("stamp") != _stamp(path):
                 return None

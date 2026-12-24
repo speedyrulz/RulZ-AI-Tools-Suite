@@ -33,12 +33,14 @@ from pathlib import Path
 import numpy as np
 
 from .gguf import ExportError, base_gguf, find_llama_cpp, own_process_group, safetensors_header, weight_files
+from .streamed import load_streamed
 
 GAP_FACTOR = 2.0       # pass when gap <= GAP_FACTOR * G
 EFFECT_FACTOR = 100.0  # and effect >= EFFECT_FACTOR * G
 TOP_K = 10
 CLAMP_NATS = 16.0      # llama-perplexity clamps log-probs more than this below the maximum (stored as NaN here)
 RAM_HEADROOM = 1.25    # fp32 weights x this: activations, the adapter, Python
+RAM_STREAMED = 2 << 30 # one layer at a time: this on top (Python, activations, the log-probs, a weight being cast)
 
 DEFAULT_PROMPTS = (
     "The quick brown fox jumps over the lazy dog while the farmer counts his sheep in the evening light. ",
@@ -83,13 +85,17 @@ def fp32_param_bytes(base_path: Path) -> int:
                for p in weight_files(base_path) for v in safetensors_header(p).values())
 
 
-def require_ram(base_path: Path) -> int:
-    """Refuse (ExportError) when the free RAM cannot hold the HF base in fp32 on the CPU; return the bytes needed."""
-    need = int(fp32_param_bytes(base_path) * RAM_HEADROOM)
+def require_ram(base_path: Path, held: int | None = None) -> int:
+    """Refuse (ExportError) when the free RAM is too little for the HF side; return the bytes needed. `held`: the most
+    fp32 bytes a streamed base holds at once (streamed.load_streamed); None: the whole base in fp32 on the CPU."""
+    if held is None:
+        need, what = int(fp32_param_bytes(base_path) * RAM_HEADROOM), "the base in fp32 on the CPU"
+    else:
+        need, what = int(held * RAM_HEADROOM) + RAM_STREAMED, "the base in fp32 on the CPU, one layer at a time"
     have = free_ram_bytes()
     if have < need:
-        raise ExportError(f"The logits check needs about {need / 2**30:.1f} GiB of free RAM (the base in fp32 on "
-                          f"the CPU) and only {have / 2**30:.1f} GiB is free. Close other programs, run the check "
+        raise ExportError(f"The logits check needs about {need / 2**30:.1f} GiB of free RAM ({what}) "
+                          f"and only {have / 2**30:.1f} GiB is free. Close other programs, run the check "
                           f"on a machine with more RAM, or skip it (--gguf without --check).")
     return need
 
@@ -141,7 +147,10 @@ def run_llama(binary: Path, model_gguf: Path, lora_gguf: Path | None, text: str,
                "-ngl", "0", "--device", "none"]  # never a GPU, also on Vulkan / HIP / SYCL builds
         if lora_gguf is not None:
             cmd += ["--lora", str(lora_gguf)]
-        env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1")
+        # No repacking: on some CPUs llama.cpp copies the whole model into its own layout, all of it in RAM. Without, it
+        # maps the GGUF, which the system can page out. By environment (the name newer and older builds know), because a
+        # build without the option refuses the flag.
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES="-1", LLAMA_ARG_REPACK="0", LLAMA_ARG_NO_REPACK="1")
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
                                timeout=timeout, **own_process_group())
@@ -234,6 +243,8 @@ def hf_logprobs(model, ll: LlamaLogprobs, bos_id: int | None) -> np.ndarray:
         ids[:, 0] = bos_id
     with torch.no_grad():
         lg = model(input_ids=ids).logits.float()
+    if bool(torch.isnan(lg).any()):
+        raise ExportError("the Hugging Face model gave NaN logits: nothing to compare llama.cpp with")
     n_pos = ll.n_ctx - 1 - ll.first
     return torch.log_softmax(lg[:, ll.first:ll.first + n_pos], dim=-1).numpy()
 
@@ -284,7 +295,7 @@ def logits_check(base_path, peft_dir, gguf_adapter, *, llama_cpp_dir=None, promp
 
     Returns {passed, verdict, g_floor_applied, resolution, gap, G, G_effective, effect, gap_limit, effect_min,
     gap_over_G, effect_over_G, positions, prompts, mode, base_gguf, adapter_gguf, llama_perplexity}. Raises
-    ExportError when llama-perplexity or a converter is missing, or the free RAM cannot hold the HF base in fp32
+    ExportError when llama-perplexity or a converter is missing, or the free RAM is too little for the HF side
     (checked before anything is converted)."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -295,7 +306,8 @@ def logits_check(base_path, peft_dir, gguf_adapter, *, llama_cpp_dir=None, promp
     binary = lc.find_binary("llama-perplexity")
     if binary is None:
         raise ExportError(f"llama-perplexity not found.\n{lc.report()}")
-    need = require_ram(base_path)
+    streamed = load_streamed(base_path)  # (its weights stay in the checkpoint's files until a layer runs)
+    need = require_ram(base_path, None if streamed is None else streamed[1])
     log(f"logits check: needs about {need / 2**30:.2f} GiB RAM, using {binary}")
     threads = threads or max(1, (os.cpu_count() or 2) // 2)
 
@@ -314,7 +326,10 @@ def logits_check(base_path, peft_dir, gguf_adapter, *, llama_cpp_dir=None, promp
     log("logits check: Hugging Face on the CPU (fp32)")
     from peft import PeftModel
 
-    model = AutoModelForCausalLM.from_pretrained(str(base_path), dtype=torch.float32, use_kernels=False).eval()
+    if streamed is not None:
+        model = streamed[0]
+    else:
+        model = AutoModelForCausalLM.from_pretrained(str(base_path), dtype=torch.float32, use_kernels=False).eval()
     hf_base = hf_logprobs(model, ll_base, bos_id)
     model = PeftModel.from_pretrained(model, str(peft_dir)).eval()
     hf_lora = hf_logprobs(model, ll_lora, bos_id)

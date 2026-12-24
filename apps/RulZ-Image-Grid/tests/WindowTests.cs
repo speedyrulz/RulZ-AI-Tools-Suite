@@ -56,6 +56,7 @@ static partial class WindowTests
         ShowMissingFile(dir, files);
         LockedSettings();
         UndoTests(dir, files);
+        SlotTests(dir, files);
     }
 
     // Zooming in on an image that was cropped since it was added keeps its small copy instead of a stretched picture.
