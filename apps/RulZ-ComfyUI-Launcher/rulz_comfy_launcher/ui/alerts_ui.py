@@ -44,31 +44,61 @@ class PhoneAlerts(QObject):
     def not_responding(self, server_id: str, name: str) -> None:
         self._send(A.NOT_RESPONDING, server_id, name)
 
+    # A channel that hears "job failed" may or may not hear "queue finished" too. A queue message gives the
+    # number of failures, so what is held back is kept apart for the two sorts: a queue message drops it only
+    # for the channels that got that message.
+    @staticmethod
+    def _key(server_id: str, hears_queue: bool) -> str:
+        return f"{server_id}\0{int(hears_queue)}"
+
+    def _send_failed(self, server_id: str, name: str, counts: dict, **fields) -> bool:
+        """``counts``: for each sort of channel (hears queue messages or not) how many jobs to tell of."""
+        def event(failed: int = 0, **more) -> A.Event:
+            return A.Event(A.JOB_FAILED, server=name, server_id=server_id, failed=failed, **more)
+
+        def adapt(channel: A.Channel):
+            count = counts.get(A.QUEUE_FINISHED in channel.events)
+            return None if count is None else event(count, **fields)
+        return self.alerts.send(event(), adapt)
+
     def jobs_failed(self, server_id: str, name: str, failed: list) -> bool:
-        """New failed jobs (at least one). True when an alert for the newest was queued."""
-        if not self.alerts.wants(A.JOB_FAILED):
-            return False
-        more = self._failures.take(server_id, len(failed))
-        if more is None:
+        """New failed jobs (at least one). True when the channels that also hear "queue finished" have been
+        told of the newest."""
+        sorts = {A.QUEUE_FINISHED in c.events for c in self.alerts.channels
+                 if c.enabled and A.JOB_FAILED in c.events}
+        counts = {}
+        for sort in sorts:
+            more = self._failures.take(self._key(server_id, sort), len(failed))
+            if more is not None:
+                counts[sort] = 1 + more
+        if not counts:
             return False
         job = failed[-1]
-        return self._send(A.JOB_FAILED, server_id, name, failed=1 + more, node_type=job.node,
-                          error_type=job.error)
+        return self._send_failed(server_id, name, counts, node_type=job.node, error_type=job.error) \
+            and True in counts
 
     def held_failures(self, server_id: str, name: str) -> None:
         """The failures held back for a minute, when it is over."""
-        count = self._failures.due(server_id)
-        if count:
-            self._send(A.JOB_FAILED, server_id, name, failed=count)
+        counts = {sort: self._failures.due(self._key(server_id, sort)) for sort in (False, True)}
+        counts = {sort: count for sort, count in counts.items() if count}
+        if counts:
+            self._send_failed(server_id, name, counts)
 
     def queue_finished(self, server_id: str, name: str, summary) -> None:
-        if summary.worth_telling(summary.phone_told) and self._send(
-                A.QUEUE_FINISHED, server_id, name, jobs=summary.jobs, failed=summary.failed,
-                seconds=summary.seconds):
-            self._failures.forget(server_id)   # the number has been told
+        # 2.4.0's rule, for each channel by what it has been told.
+        told = summary.worth_telling(summary.phone_told)      # it hears "job failed" too
+        untold = summary.worth_telling(False)                 # it does not
+        event = A.Event(A.QUEUE_FINISHED, server=name, server_id=server_id, jobs=summary.jobs,
+                        failed=summary.failed, seconds=summary.seconds)
+
+        def adapt(channel: A.Channel):
+            return event if (told if A.JOB_FAILED in channel.events else untold) else None
+        if (told or untold) and self.alerts.send(event, adapt) and told:
+            self._failures.forget(self._key(server_id, True))   # those channels have the number
 
     def forget(self, server_id: str) -> None:
-        self._failures.forget(server_id)
+        for sort in (False, True):
+            self._failures.forget(self._key(server_id, sort))
 
     # -- the rest -------------------------------------------------------------
     def test(self, channel: A.Channel) -> int:
@@ -94,7 +124,8 @@ _HELP = {
     A.DISCORD: "In Discord: the channel's settings, Integrations, Webhooks, New webhook, Copy webhook URL.",
     A.WEBHOOK: "The launcher sends a POST request with JSON: title, text and event.",
     A.COMMAND: "The message is in the variable RULZ_ALERT_MESSAGE, or write {message}. A script needs its "
-               "program in front, for example: powershell -File C:\\Tools\\alert.ps1",
+               "program in front, for example: powershell -NoProfile "
+               "-ExecutionPolicy RemoteSigned -File C:\\Tools\\alert.ps1",
 }
 _PLACEHOLDERS = {A.NTFY: "https://ntfy.sh/your-topic", A.DISCORD: "https://discord.com/api/webhooks/...",
                  A.WEBHOOK: "https://..."}

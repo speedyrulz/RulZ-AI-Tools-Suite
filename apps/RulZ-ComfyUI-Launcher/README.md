@@ -207,7 +207,7 @@ switch each off without removing it.
 | ntfy | Install the ntfy app on your phone, subscribe to a topic, and enter the address with that topic, for example `https://ntfy.sh/<your topic>`. **On ntfy.sh the topic name works like a password:** anyone who knows it can read your messages and send you their own, so make it long and hard to guess. For your own ntfy server with access control, also enter an access token. |
 | Discord webhook | In Discord, open the channel's settings, **Integrations**, **Webhooks**, make a webhook and copy its URL. |
 | JSON webhook | Any address that accepts a POST. The body is `{"title": ..., "text": ..., "event": {"kind": ..., "server": ..., ...}}`. |
-| Your own command | A program and its arguments; put quotes around a path with spaces. The message is in the variables `RULZ_ALERT_EVENT`, `_SERVER`, `_TITLE`, `_MESSAGE`, `_JOBS`, `_FAILED`, `_SECONDS`, `_NODE_TYPE`, `_ERROR_TYPE`, `_EXIT_CODE` and `_TRIES`, and `{event}`, `{server}`, `{title}` and `{message}` in the arguments are replaced. cmd, `.bat` and `.cmd` files, PowerShell, sh, bash and wsl would read a placeholder as code, so they take the variables only; for cmd and batch files the values also lose the characters cmd acts on. A script needs its program in front, for example `powershell -File C:\Tools\alert.ps1`. The command runs without a window and is ended after 30 seconds. |
+| Your own command | A program and its arguments; put quotes around a path with spaces. The message is in the variables `RULZ_ALERT_EVENT`, `_SERVER`, `_TITLE`, `_MESSAGE`, `_JOBS`, `_FAILED`, `_SECONDS`, `_NODE_TYPE`, `_ERROR_TYPE`, `_EXIT_CODE` and `_TRIES`, and `{event}`, `{server}`, `{title}` and `{message}` in the arguments are replaced. cmd, `.bat` and `.cmd` files, PowerShell, sh, bash and wsl would read a placeholder as code, so they take the variables only; for cmd and batch files the values also lose the characters cmd acts on. A script needs its program in front, for example `powershell -NoProfile -ExecutionPolicy RemoteSigned -File C:\Tools\alert.ps1` (Windows does not run scripts by default; this is enough for a script you wrote yourself). The command runs without a window. What it starts may finish too; after 30 seconds whatever is left is ended. |
 
 An address starts with `https://`. Plain `http://` is accepted only for this PC (`localhost`) and private network
 addresses such as `192.168.1.5`.
@@ -221,6 +221,9 @@ a copy when you save over it.
 - The messages do not depend on the Windows notification settings or on whether the window is open. A server you stop
   yourself sends nothing.
 - Job messages follow the same rules as **Queue finished and job failed**.
+- Each channel is sent to on its own, so a slow or dead one holds no other up, and each hears what it is ticked for.
+- A message is tried again only when it certainly did not arrive (no connection, or the answer 429 or 503). When that
+  is not known, the log says it "may not have been sent".
 - "Not answering" is sent at most once in 15 minutes for each server, and at most 10 messages go out in 10 minutes
   (a server that is given up on gets 3 more). The next message says how many were held back.
 - A message that cannot be sent is noted in that server's log, once in 10 minutes for the same reason.

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from rulz_comfy_launcher import alerts as A
+from rulz_comfy_launcher import winlaunch
 from rulz_comfy_launcher.privatefile import is_user_only
 
 ROOT = Path(A.__file__).resolve().parent.parent
@@ -38,6 +39,9 @@ class Server:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 outer.requests.append((self.path, dict(self.headers), body))
+                if outer.answers[0] == "drop":                 # took it, then the connection broke off
+                    self.close_connection = True
+                    return
                 answer = outer.answers.pop(0) if len(outer.answers) > 1 else outer.answers[0]
                 if answer == "hang":
                     outer.hang.wait(30)
@@ -336,7 +340,8 @@ def test_secrets_never_in_any_text(tmp_path, serve, make_alerts, caplog, capfd):
 
 
 # ---------------------------------------------------------------- retries, redirects, TLS
-@pytest.mark.parametrize("status, tries", [(400, 1), (401, 1), (404, 1), (429, 3), (500, 3), (503, 3)])
+@pytest.mark.parametrize("status, tries", [(400, 1), (401, 1), (404, 1), (429, 3), (500, 1), (502, 1), (503, 3),
+                                           (504, 1)])
 def test_retries(serve, make_alerts, status, tries):
     server = serve((status, {}))
     problems = []
@@ -506,7 +511,9 @@ def test_send_never_blocks_and_the_queue_is_bounded(serve, make_alerts, monkeypa
     start = time.monotonic()
     results = [obj.send(CRASH) for _ in range(200)]
     assert time.monotonic() - start < 2
-    assert A.QUEUE_SIZE <= sum(results) <= A.QUEUE_SIZE + 1 and len(obj._queue) <= A.QUEUE_SIZE
+    lane, = obj._lanes.values()
+    assert A.QUEUE_SIZE <= sum(results) <= A.QUEUE_SIZE + 1 and A.QUEUE_SIZE - 1 <= len(lane.queue) <= A.QUEUE_SIZE
+    assert lane.dropped > 0                      # said with the next one that fits
 
 
 def test_new_settings_drop_what_still_waits(serve, make_alerts):
@@ -650,3 +657,137 @@ def test_batch_file_gets_harmless_variables(tmp_path, make_alerts):
     until(out.exists)
     time.sleep(0.5)
     assert not planted.exists()
+
+
+# ---------------------------------------------------------------- review fixes
+def test_a_dead_channel_holds_no_other_up(serve, make_alerts):
+    dead, live = serve("hang"), serve()
+    obj = make_alerts(ntfy(dead), A.Channel(A.WEBHOOK, url=f"{live.base}/h"), timeout=30)
+    start = time.monotonic()
+    for number in range(3):
+        obj.send(A.Event(A.CRASHED, server=f"s{number}", exit_code=1))
+    until(lambda: len(live.requests) == 3, 5)
+    assert [json.loads(r[2])["event"]["server"] for r in live.requests] == ["s0", "s1", "s2"]    # in order
+    assert len(dead.requests) == 1
+    start = time.monotonic()
+    obj.close()
+    assert time.monotonic() - start < 3.5
+
+
+def test_exit_waits_once_for_all_channels_and_a_logoff_not_at_all(serve, make_alerts):
+    servers = [serve("hang") for _ in range(4)]
+    channels = [ntfy(s) for s in servers]
+    for wait, most in ((A.CLOSE_WAIT, 3.5), (0, 0.5)):
+        obj = make_alerts(*channels, timeout=30)
+        obj.send(CRASH)
+        until(lambda: all(s.requests for s in servers))
+        for server in servers:
+            server.requests.clear()
+        start = time.monotonic()
+        obj.close(wait)
+        assert time.monotonic() - start < most
+
+
+def test_a_channel_can_be_told_something_else_or_nothing(serve, make_alerts):
+    first, second = serve(), serve()
+    a, b = ntfy(first), ntfy(second)
+    obj = make_alerts(a, b)
+    assert obj.send(CRASH, lambda channel: A.Event(A.CRASHED, server="only a", exit_code=1) if channel == a else None)
+    until(lambda: first.requests)
+    assert first.requests[0][2].startswith(b"only a") and second.requests == []
+
+
+@pytest.mark.parametrize("answer", ["late", "broken off"])
+def test_no_second_delivery_when_the_first_may_have_arrived(serve, make_alerts, answer):
+    server = serve("hang" if answer == "late" else "drop")
+    problems = []
+    obj = make_alerts(ntfy(server), timeout=0.3, on_problem=lambda sid, text: problems.append(text))
+    obj.send(CRASH)
+    until(lambda: problems)
+    time.sleep(0.2)
+    assert len(server.requests) == 1 and "may not have been sent" in problems[0]
+    assert "may have arrived" in run_test(obj, ntfy(server))[1]
+
+
+def test_a_connection_that_never_stood_is_tried_again(make_alerts, monkeypatch):
+    tries = []
+    real = A._post
+    monkeypatch.setattr(A, "_post", lambda *args: tries.append(1) or real(*args))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    problems = []
+    obj = make_alerts(A.Channel(A.NTFY, url=f"http://127.0.0.1:{port}/t"),
+                      on_problem=lambda sid, text: problems.append(text))
+    obj.send(CRASH)
+    until(lambda: problems, 30)
+    assert len(tries) == 3 and "was not sent" in problems[0]
+
+
+def test_the_command_gets_no_frozen_or_qt_variables(tmp_path, make_alerts, monkeypatch):
+    for name in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "_PYI_APPLICATION_HOME_DIR", "_MEIPASS2", "PYTHONHOME"):
+        monkeypatch.setenv(name, "bundle")
+    monkeypatch.setenv("MY_OWN", "kept")
+    env = A._command_env(A.build_message(CRASH), False)
+    assert not [k for k in env if k.upper().startswith(("QT_", "QML", "_PYI", "_MEIPASS", "PYTHONHOME"))]
+    assert env["MY_OWN"] == "kept" and env["RULZ_ALERT_SERVER"] == "Flux"
+    assert env.get("PYTHONUNBUFFERED") == os.environ.get("PYTHONUNBUFFERED")     # ComfyUI's additions are not here
+
+
+def test_comfyuis_environment_is_as_before():
+    base = {"Path": "C:\\b;C:\\x", "QT_X": "1", "PYTHONPATH": "p", "A": "1", "_MEIPASS2": "m"}
+    env = winlaunch.child_environment(base, [["B", "2"]], bundle_dir="C:\\b")
+    assert list(env.items()) == [("Path", "C:\\x"), ("A", "1"),
+                                 ("PYTHONIOENCODING", "utf-8"), ("PYTHONUNBUFFERED", "1"), ("B", "2")]
+
+
+def test_a_saved_ntfy_address_loses_its_last_slash(serve, make_alerts):
+    server = serve()
+    obj = make_alerts(A.Channel(A.NTFY, url=f"{server.base}/{SECRET}//"))
+    assert obj.channels[0].url == f"{server.base}/{SECRET}"
+    obj.send(CRASH)
+    until(lambda: server.requests)
+    assert server.requests[0][0] == f"/{SECRET}"
+    other = A.validate(A.Channel(A.WEBHOOK, url="https://example.com/hook/"))
+    assert other.url == "https://example.com/hook/"                  # only ntfy
+
+
+def helper_command(tmp_path, seconds, wait_in_parent=0.0):
+    """A command that starts a helper and ends without waiting for it."""
+    done = tmp_path / "helper-done"
+    helper = tmp_path / "helper.py"
+    helper.write_text(f"import pathlib, time\ntime.sleep({seconds})\npathlib.Path({str(done)!r}).touch()\n",
+                      encoding="utf-8")
+    code = f"import subprocess, sys\nsubprocess.Popen([sys.executable, {str(helper)!r}])\n"
+    return script_channel(tmp_path, code), done
+
+
+def test_what_a_command_started_may_finish(tmp_path, make_alerts):
+    channel, done = helper_command(tmp_path, 1.0)
+    assert run_test(make_alerts(), channel) == (True, "The test message was sent.")
+    assert done.exists()
+
+
+def test_what_a_command_started_is_ended_after_the_limit(tmp_path, make_alerts):
+    channel, done = helper_command(tmp_path, 8)
+    ok, reason = run_test(make_alerts(command_timeout=2), channel)
+    assert not ok and "still ran after 2 seconds" in reason and "may have arrived" in reason
+    time.sleep(7)
+    assert not done.exists()
+
+
+@pytest.mark.parametrize("program, code, hinted", [
+    ("powershell", 1, True), ("pwsh.exe", 1, True), ("powershell", 2, False), ("python", 1, False)])
+def test_the_powershell_hint(make_alerts, monkeypatch, program, code, hinted):
+    monkeypatch.setattr(A.Alerts, "_run",
+                        lambda self, channel, message: A._Outcome(f"The command ended with exit code {code}."))
+    reason = run_test(make_alerts(), A.Channel(A.COMMAND, command=f"{program} -File a.ps1"))[1]
+    assert ("RemoteSigned" in reason) == hinted and "Bypass" not in reason
+
+
+def test_the_help_names_a_policy_that_runs_a_script():
+    from rulz_comfy_launcher.ui.alerts_ui import _HELP
+    texts = [_HELP[A.COMMAND], (ROOT / "README.md").read_text(encoding="utf-8")]
+    for text in texts:
+        assert "powershell -NoProfile -ExecutionPolicy RemoteSigned -File" in text
+        assert "powershell -File" not in text

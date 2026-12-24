@@ -37,12 +37,17 @@ stays inside one argument; a server name starting with "-" may look like an opti
 program that reads its arguments as code again (cmd, .bat and .cmd files, PowerShell, sh, bash, wsl) cannot
 take placeholders: use the variables. For .bat, .cmd and cmd the variables' values also lose the characters
 cmd.exe would act on, so that %RULZ_ALERT_MESSAGE% is harmless there. The command has no window, its output
-is thrown away, and it and everything it started is ended after 30 seconds or when the launcher closes.
+is thrown away. What it started may finish too; after 30 seconds, or when the launcher closes, whatever is
+left is ended.
+
+**Channels** are sent to side by side, each in its own order, so a slow or dead one holds no other up.
+**Retries** happen only for what certainly did not arrive (no connection, 429, 503): never twice.
 """
 from __future__ import annotations
 
 import collections
 import email.utils
+import http.client
 import ipaddress
 import json
 import os
@@ -58,14 +63,15 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from . import APP_NAME, __version__
 from .privatefile import restrict_to_user, write_private_file
 from .winjob import ServerJob, bundle_dlls_cleared, resume_process
+from .winlaunch import scrubbed_environment
 
 NTFY, DISCORD, WEBHOOK, COMMAND = "ntfy", "discord", "webhook", "command"
 KINDS = {NTFY: "ntfy", DISCORD: "Discord webhook", WEBHOOK: "JSON webhook", COMMAND: "Your own command"}
@@ -85,6 +91,7 @@ PROBLEM_GAP = 10 * 60.0
 WINDOW, WINDOW_LIMIT, GAVE_UP_EXTRA = 10 * 60.0, 10, 3
 QUEUE_SIZE = 50
 CLOSE_WAIT = 2.0
+_POLL = 0.05                              # between two looks at what a command started
 DISCORD_LIMIT = 1900                      # Discord refuses a message over 2000 characters
 _NAME_LIMIT = 60
 _FILE_LIMIT = 256 * 1024
@@ -252,6 +259,15 @@ def _refuses_placeholders(program: str, args: list[str]) -> bool:
     return bool(_program_kind(program)) and any(_PLACEHOLDER.search(a) for a in args)
 
 
+_POWERSHELL_HINT = (" PowerShell also ends like this when it may not run the script: put -ExecutionPolicy "
+                    "RemoteSigned before -File.")
+
+
+def _is_powershell(command: str) -> bool:
+    name = split_command(command)[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return os.path.splitext(name)[0] in ("powershell", "pwsh")
+
+
 _PLACEHOLDER_REASON = ("This program would read {server} or {message} as part of a command. Use the "
                        "RULZ_ALERT_... environment variables instead.")
 
@@ -279,6 +295,10 @@ def validate(channel: Channel) -> Channel:
             raise AlertError(_PLACEHOLDER_REASON)
         return clean
     _check_url(clean.kind, url)
+    if clean.kind == NTFY:
+        # ntfy takes a message at /topic only, not at /topic/.
+        parts = urlsplit(url)
+        clean = replace(clean, url=urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", "")))
     if token and (len(token) > 512 or any(not 33 <= ord(c) <= 126 for c in token)):
         raise AlertError("The access token holds a space or another character a token cannot have.")
     return clean
@@ -447,31 +467,74 @@ def _network_reason(error: BaseException) -> tuple[str, bool]:
     return "The address could not be reached.", True
 
 
-def _post(channel: Channel, message: Message, timeout: float) -> tuple[str, bool, float | None]:
-    """One try: ("" when sent, else the reason; whether to try again; the server's Retry-After)."""
+def _noting(base: type, connected: list) -> type:
+    """A connection class that notes when it stands: from then on the message may have arrived."""
+    class Connection(base):
+        def connect(self):
+            super().connect()
+            connected.append(True)
+    return Connection
+
+
+class _Http(urllib.request.HTTPHandler):
+    def __init__(self, connected: list):
+        super().__init__()
+        self.connected = connected
+
+    def http_open(self, request):
+        return self.do_open(_noting(http.client.HTTPConnection, self.connected), request)
+
+
+class _Https(urllib.request.HTTPSHandler):
+    def __init__(self, connected: list):
+        super().__init__()
+        self.connected = connected
+
+    def https_open(self, request):
+        # no context of our own: http.client then verifies the certificate and the name
+        return self.do_open(_noting(http.client.HTTPSConnection, self.connected), request)
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    reason: str = ""                # "" when sent
+    maybe: bool = False             # not known whether it arrived: never sent again
+    again: bool = False             # it certainly did not arrive, and another try can help
+    after: float | None = None      # the server's Retry-After
+
+
+def _post(channel: Channel, message: Message, timeout: float) -> _Outcome:
+    """One try."""
+    connected: list = []
     try:
         parts = urlsplit(channel.url)
         direct = parts.scheme == "http" or _is_local(parts.hostname or "")
-        handlers = [urllib.request.ProxyHandler({} if direct else None), _NoRedirect()]
+        handlers = [urllib.request.ProxyHandler({} if direct else None), _NoRedirect(), _Http(connected)]
         if parts.scheme == "https":
-            handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+            handlers.append(_Https(connected))
         opener = urllib.request.build_opener(*handlers)
         with opener.open(_request(channel, message), timeout=timeout):
-            return "", False, None
+            return _Outcome()
     except urllib.error.HTTPError as error:
         code, after = error.code, _retry_after(error.headers)
         error.close()
-        return _status_reason(code), code == 429 or code >= 500, after
+        # 429 and 503 say the message was not taken. Another server error can come after it was.
+        return _Outcome(_status_reason(code), maybe=code >= 500 and code != 503, again=code in (429, 503),
+                        after=after)
     except Exception as error:  # noqa: BLE001  (whatever it is, its text stays here)
         reason, again = _network_reason(error)
-        return reason, again, None
+        if connected:
+            if not isinstance(getattr(error, "reason", error), TimeoutError):
+                reason = "The connection broke off before an answer came."
+            return _Outcome(reason, maybe=True)
+        return _Outcome(reason, again=again)
 
 
 # ---------------------------------------------------------------------- your own command
 def _command_env(message: Message, for_cmd: bool) -> dict:
     values = {"EVENT": message.kind, "TITLE": message.title, "MESSAGE": message.text,
               **{k.upper(): v for k, v in message.data.items() if k.upper() in _ENV_NAMES and k != "kind"}}
-    env = dict(os.environ)
+    env = scrubbed_environment(os.environ)     # without what the frozen launcher and its Qt set for themselves
     for name in _ENV_NAMES:
         value = values.get(name)
         value = "" if value is None else str(value)
@@ -486,6 +549,7 @@ class _Running:
 
     def __init__(self, args: list[str], env: dict):
         self.job = None
+        self.killed = False
         options: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                          "stderr": subprocess.DEVNULL, "env": env}
         if sys.platform != "win32":
@@ -507,7 +571,25 @@ class _Running:
                 self.kill()
                 raise OSError("The command could not be resumed.")
 
+    def others_running(self) -> bool:
+        """Whether something the command started still runs (asked once its own process has ended)."""
+        if self.killed:
+            return False
+        if sys.platform == "win32":
+            if self.job is None or not self.job.active:
+                return False
+            members = self.job.members()
+            for member in members:
+                member.close()
+            return bool(members)
+        try:
+            os.killpg(self.process.pid, 0)
+        except OSError:
+            return False
+        return True
+
     def kill(self) -> None:
+        self.killed = True
         try:
             if sys.platform == "win32":
                 if self.job is not None and self.job.active:
@@ -524,6 +606,15 @@ class _Running:
 
 
 # ---------------------------------------------------------------------- the object the window owns
+class _Lane:
+    """What waits for one channel; its own thread sends it, in order."""
+
+    def __init__(self):
+        self.queue: collections.deque = collections.deque()
+        self.dropped = 0            # did not fit: said with the next message of this channel
+        self.retired = False        # the settings have changed: the thread ends
+
+
 class Alerts:
     """See the module's text. ``path`` is ``secrets_path(config path)``. ``on_problem`` gets the server's id and
     one safe sentence when a message could not be sent. The other arguments are for tests."""
@@ -539,12 +630,11 @@ class Alerts:
         self._retry_delays, self._max_retry_after = tuple(retry_delays), max_retry_after
         self._lock = threading.Condition()
         self._closing = threading.Event()
-        self._queue: collections.deque = collections.deque()
-        self._worker: threading.Thread | None = None
+        self._lanes: dict[Channel, _Lane] = {}
+        self._workers: list[threading.Thread] = []
         self._tests: list[threading.Thread] = []
         self._running: set = set()
         self._ending = False                                  # close() has waited and ends the commands
-        self._generation = 0
         self._sent: collections.deque = collections.deque()   # times of the messages let through
         self._last: dict[tuple[str, str], float] = {}
         self._held = 0
@@ -617,38 +707,54 @@ class Alerts:
             self.path.unlink(missing_ok=True)
         with self._lock:
             self._channels = tuple(clean)
-            self._generation += 1          # what still waits was meant for the old settings
-            self._queue.clear()
+            for lane in self._lanes.values():    # what still waits was meant for the old settings
+                lane.queue.clear()
+                lane.retired = True
+            self._lanes = {}
             self._problems.clear()
             self.load_problem = ""
+            self._lock.notify_all()
 
     # -- sending -------------------------------------------------------------
     def wants(self, kind: str) -> bool:
         return any(c.enabled and kind in c.events for c in self._channels)
 
-    def send(self, event: Event) -> bool:
-        """Queue a message for every channel that wants this event. True when queued. Never blocks on the
-        network and never raises."""
+    def send(self, event: Event, adapt: Callable[[Channel], Event | None] | None = None) -> bool:
+        """Queue a message for every channel that wants this kind of event. ``adapt(channel)`` gives what that
+        channel is to hear, or None for nothing; the flood limits count one event all the same. True when
+        queued. Never blocks on the network and never raises."""
         try:
             with self._lock:
                 if self._closing.is_set() or event.kind not in EVENTS:
                     return False
-                targets = [c for c in self._channels if c.enabled and event.kind in c.events]
+                targets = [(c, adapt(c) if adapt else event) for c in self._channels
+                           if c.enabled and event.kind in c.events]
+                targets = [(c, told) for c, told in targets if told is not None]
                 if not targets or not self._allow(event):
                     return False
-                message = build_message(event, self._held)
-                if len(self._queue) + len(targets) > QUEUE_SIZE:
-                    self._held += 1
-                    return False
-                self._held = 0
-                self._queue.extend((self._generation, channel, message) for channel in targets)
-                if self._worker is None:
-                    self._worker = threading.Thread(target=self._work, daemon=True, name="rulz-alerts")
-                    self._worker.start()
+                held, self._held = self._held, 0
+                queued = False
+                for channel, told in targets:
+                    lane = self._lane(channel)
+                    if len(lane.queue) >= QUEUE_SIZE:
+                        lane.dropped += 1 + held
+                        continue
+                    lane.queue.append(build_message(told, held + lane.dropped))
+                    lane.dropped, queued = 0, True
                 self._lock.notify_all()
-            return True
+            return queued
         except Exception:  # noqa: BLE001  (an alert must never disturb what it is about)
             return False
+
+    def _lane(self, channel: Channel) -> _Lane:
+        lane = self._lanes.get(channel)
+        if lane is None:
+            lane = _Lane()
+            worker = threading.Thread(target=self._work, args=(channel, lane), daemon=True, name="rulz-alerts")
+            worker.start()
+            self._lanes[channel] = lane
+            self._workers = [t for t in self._workers if t.is_alive()] + [worker]
+        return lane
 
     def _allow(self, event: Event) -> bool:
         """The flood limits. Counts what is held back."""
@@ -666,81 +772,92 @@ class Alerts:
         self._sent.append(now)
         return True
 
-    def _work(self) -> None:
+    def _work(self, channel: Channel, lane: _Lane) -> None:
         while True:
             with self._lock:
-                while not self._queue and not self._closing.is_set():
+                while not lane.queue and not lane.retired and not self._closing.is_set():
                     self._lock.wait()
-                if self._closing.is_set():
+                if self._closing.is_set() or not lane.queue:
                     return
-                generation, channel, message = self._queue.popleft()
-                if generation != self._generation:
-                    continue
-            reason = self._deliver(channel, message, self._retry_delays)
-            if reason:
-                self._report(message.server_id, channel.kind, reason)
+                message = lane.queue.popleft()
+            outcome = self._deliver(channel, message, self._retry_delays)
+            if outcome.reason:
+                self._report(message.server_id, channel.kind, outcome)
 
-    def _report(self, server_id: str, kind: str, reason: str) -> None:
+    def _report(self, server_id: str, kind: str, outcome: _Outcome) -> None:
         now = self._clock()
-        key = (server_id, kind, reason)
+        key = (server_id, kind, outcome.reason)
         with self._lock:
             last = self._problems.get(key)
             if self._on_problem is None or self._closing.is_set() or (last is not None and now - last < PROBLEM_GAP):
                 return
             self._problems[key] = now
+        how = "may not have been" if outcome.maybe else "was not"
         try:
-            self._on_problem(server_id, f"Phone alert ({KINDS[kind]}) was not sent: {reason}")
+            self._on_problem(server_id, f"Phone alert ({KINDS[kind]}) {how} sent: {outcome.reason}")
         except Exception:  # noqa: BLE001
             pass
 
-    def _deliver(self, channel: Channel, message: Message, delays: tuple) -> str:
-        """Send one message; "" or the reason it was not sent. Never raises."""
+    def _deliver(self, channel: Channel, message: Message, delays: tuple) -> _Outcome:
+        """Send one message. Never raises."""
         try:
             if channel.kind == COMMAND:
                 return self._run(channel, message)
             for attempt in range(len(delays) + 1):
-                reason, again, after = _post(channel, message, self._timeout)
-                if not reason or not again or attempt == len(delays):
-                    return reason
+                outcome = _post(channel, message, self._timeout)
+                if not outcome.again or attempt == len(delays):
+                    break
+                after = outcome.after
                 if after is not None and after > self._max_retry_after:
-                    return reason
+                    break
                 if self._closing.wait(delays[attempt] if after is None else after):
-                    return reason
-            return ""
+                    break
+            return outcome
         except Exception:  # noqa: BLE001
-            return "The message could not be sent."
+            return _Outcome("The message could not be sent.", maybe=True)
 
-    def _run(self, channel: Channel, message: Message) -> str:
+    def _run(self, channel: Channel, message: Message) -> _Outcome:
         args = split_command(channel.command)
         program = args[0]
         if not os.path.dirname(program):
             program = shutil.which(program) or ""
             if not os.path.isabs(program):       # never a program that merely lies in the current folder
-                return "The program was not found. Give its full path."
+                return _Outcome("The program was not found. Give its full path.")
         kind = _program_kind(program)
         if _refuses_placeholders(program, args[1:]):
-            return _PLACEHOLDER_REASON
+            return _Outcome(_PLACEHOLDER_REASON)
         values = {"event": message.kind, "server": message.data["server"], "title": message.title,
                   "message": message.text}
         argv = [program] + [_PLACEHOLDER.sub(lambda m: values[m.group(1)], a) for a in args[1:]]
         try:
             running = _Running(argv, _command_env(message, kind == "cmd"))
         except FileNotFoundError:
-            return "The program was not found."
+            return _Outcome("The program was not found.")
         except (OSError, ValueError):
-            return "The command could not be started. A script needs its program in front of it."
+            return _Outcome("The command could not be started. A script needs its program in front of it.")
         with self._lock:
             self._running.add(running)
             if self._ending:
                 running.kill()
         try:
+            end = time.monotonic() + self._command_timeout
+            limit = f"{self._command_timeout:g} seconds"
             try:
                 code = running.process.wait(self._command_timeout)
             except subprocess.TimeoutExpired:
                 running.kill()
                 running.process.wait(5)
-                return f"The command did not end within {self._command_timeout:g} seconds and was ended."
-            return f"The command ended with exit code {code}." if code else ""
+                return _Outcome(f"The command did not end within {limit} and was ended.", maybe=True)
+            # What it started (a helper it did not wait for) gets the rest of the time.
+            while running.others_running():
+                if time.monotonic() >= end:
+                    running.kill()
+                    if not code:
+                        return _Outcome(f"Something the command started still ran after {limit} and was ended.",
+                                        maybe=True)
+                    break
+                time.sleep(_POLL)
+            return _Outcome(f"The command ended with exit code {code}." if code else "")
         finally:
             with self._lock:
                 self._running.discard(running)
@@ -756,7 +873,12 @@ class Alerts:
             except AlertError as error:
                 reason = str(error)
             else:
-                reason = self._deliver(clean, build_message(Event("test", server="Test server")), ())
+                outcome = self._deliver(clean, build_message(Event("test", server="Test server")), ())
+                reason = outcome.reason
+                if reason and outcome.maybe:
+                    reason += " The message may have arrived."
+                if reason.endswith("exit code 1.") and _is_powershell(clean.command):
+                    reason += _POWERSHELL_HINT
             if not self._closing.is_set():
                 try:
                     callback(not reason, reason or "The test message was sent.")
@@ -771,12 +893,14 @@ class Alerts:
             thread.start()
 
     def close(self, wait: float = CLOSE_WAIT) -> None:
-        """For the launcher's exit: drop what waits, give what is being sent ``wait`` seconds, then end running
-        commands. The threads are daemons, so a server that never answers cannot keep the launcher alive."""
+        """For the launcher's exit: drop what waits, give what is being sent ``wait`` seconds (for all channels
+        together), then end running commands. The threads are daemons, so a server that never answers cannot
+        keep the launcher alive."""
         with self._lock:
             self._closing.set()
-            self._queue.clear()
-            threads = ([self._worker] if self._worker is not None else []) + self._tests
+            for lane in self._lanes.values():
+                lane.queue.clear()
+            threads = self._workers + self._tests
             self._lock.notify_all()
         end = time.monotonic() + wait
         for thread in threads:
