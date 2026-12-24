@@ -114,6 +114,28 @@ def test_colliding_looking_files_each_get_their_own_cache_entry(tmp_path):
     assert again.built == []
 
 
+def test_a_stale_cache_clean_up_deletes_only_the_files_the_cache_names(tmp_path):
+    _song(tmp_path / "data", "s0", caption="a")
+    _song(tmp_path / "data", "Loud One", caption="b")
+    (tmp_path / "data" / "Loud One.wav").rename(tmp_path / "data" / "Loud One.WAV")
+    _run(tmp_path, CliFakeStage(), steps=2)
+    cache = tmp_path / "data" / ".rulz_cache" / "fake-v1"
+    ours = sorted(p.name for p in cache.glob("*.pt"))
+    assert len(ours) == 2
+    # files of the user's in the same folder (cache_dir can be any folder), some with names close to the cache's
+    theirs = ["model.pt", "checkpoint-1234567890.pt", "epoch-0000000001.pt", "song.wav-012345678.pt",
+              "my song.wav-0123456789.pt", "song.txt-0123456789.pt"]
+    for name in theirs:
+        (cache / name).write_bytes(b"not ours")
+    (cache / "gone.flac-0123456789.pt").write_bytes(b"an entry of a song that was removed")
+    (cache / "manifest.json").write_text("{broken", encoding="utf-8")  # no readable manifest: the cache is stale
+    again = CliFakeStage()
+    _run(tmp_path, again, steps=2)
+    assert sorted(again.built) == ["Loud One.WAV", "s0.wav"]  # the stale entries are not reused
+    assert sorted(p.name for p in cache.glob("*.pt")) == sorted(ours + theirs)
+    assert all((cache / name).read_bytes() == b"not ours" for name in theirs)
+
+
 # ---- 3. producer fingerprints
 
 def test_fingerprints_cover_config_and_weight_mtime(tmp_path):

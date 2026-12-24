@@ -687,3 +687,22 @@ export function gpuErrorText(missing: boolean, stderr: string): string {
   if (!line) return 'No NVIDIA GPU found'
   return line.length > 120 ? `${line.slice(0, 117)}...` : line
 }
+
+// ---------- An app that closed right after starting ----------
+
+/** A start that ends with an error within this time of its start is told on the app's page. */
+export const EARLY_CLOSE_MS = 60_000
+
+/** STATUS_CONTROL_C_EXIT, as Windows gives it and in its signed form: the user closed the console window. */
+const CONSOLE_CLOSED = [0xc000013a, 0xc000013a - 0x1_0000_0000]
+
+/** The program ended with an error soon after its start. A null code (ended by a signal) says nothing. */
+export function isEarlyFailure({ code, ms }: { code: number | null; ms: number }): boolean {
+  return typeof code === 'number' && code !== 0 && ms <= EARLY_CLOSE_MS && !CONSOLE_CLOSED.includes(code)
+}
+
+/** Windows error codes are large numbers that only read as hex. */
+export function earlyCloseText(name: string, { code, seconds }: { code: number; seconds: number }): string {
+  const shown = code < 0 || code >= 0x80000000 ? `0x${(code >>> 0).toString(16).toUpperCase().padStart(8, '0')}` : String(code)
+  return `${name} closed ${Math.max(1, Math.round(seconds))} s after starting (exit code ${shown}).`
+}

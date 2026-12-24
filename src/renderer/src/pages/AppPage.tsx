@@ -27,6 +27,7 @@ import type { AppView, GpuStatus } from '@shared/types'
 import { worksWithRows } from '@shared/worksWith'
 import { AppActions, jobDetail, useJob } from '../components/AppActions'
 import { knownVersionText, StatusBadge } from '../components/AppCard'
+import { EarlyCloseBanner } from '../components/EarlyCloseBanner'
 import { Gallery } from '../components/Gallery'
 import { LogDialog } from '../components/LogDialog'
 import { PhoneAppQr } from '../components/PhoneAppQr'
@@ -358,6 +359,8 @@ export function AppPage({
         )}
         {installed && !!app.launch.options?.length && <LaunchOptions view={view} />}
 
+        {/* A job clears the notice, so one that shows beside a failed job is the newer of the two: both stay. */}
+        {view.closedEarly && <EarlyCloseBanner view={view} info={view.closedEarly} busy={busy} />}
         {job && (job.phase === 'error' || job.phase === 'cancelled') && (
           <div className="relative flex items-center gap-3 border-t border-accent/30 bg-banner px-7 py-3 text-[13px]">
             <AlertCircle className="size-4 shrink-0 text-danger" />

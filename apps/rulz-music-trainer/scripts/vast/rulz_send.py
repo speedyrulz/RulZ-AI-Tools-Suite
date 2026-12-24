@@ -149,6 +149,15 @@ class _Fatal(Exception):
     """A worker step that can't go on; its message ends the send."""
 
 
+# MT: what Retry does for a send whose instance was interrupted. Short: clean() cuts a send's error at 400, and it has
+# to fit with the sentence before it and the longest one _stop_after_failure adds
+INTERRUPTED_STARTED = ("Retry here does not restart the training. Saved checkpoints stay on the instance's disk until "
+                       "you destroy it: get them with Download files on the Fleet tab (start it first if it is "
+                       "stopped).")
+INTERRUPTED_BEFORE = ("The run had not started: Retry here goes on from the step that failed (start the instance "
+                      "first if it is stopped).")
+
+
 def clean(text) -> str:
     return rulz_files.scrub(str(text)).strip()[:400]
 
@@ -1572,8 +1581,10 @@ class SendManager:
                 self._mut(s["id"], lambda x: x.update(state="going"))
                 return False
             self._mut(s["id"], lambda x: x.update(after="stop" if x["after"] != "leave" else "leave"))
+            # MT: Retry never starts a run that started once; this app cannot continue it from a checkpoint either
+            started = self._run_of(s) is not None or bool(Fleet.found_there(snap, s["job"], entry=s["id"]))
             self._fail(s["id"], "The instance was interrupted (a lost bid or a host reboot) and is back with no run "
-                                "going. Continue it from the saved state with Retry on the instance's own page.")
+                                "going. " + (INTERRUPTED_STARTED if started else INTERRUPTED_BEFORE))
             return True
         if not running and not self._stopping(iid):
             self._warn(s["id"], "interrupted", "The instance was interrupted (a lost bid or a host reboot): the app "

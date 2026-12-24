@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { createServer, type Server } from 'node:http'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import http, { createServer, type Server } from 'node:http'
 import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { connectionSettings } from '../cli/rulz-llm.mjs'
+import { connectionSettings, main } from '../cli/rulz-llm.mjs'
 
 const cli = fileURLToPath(new URL('../cli/rulz-llm.mjs', import.meta.url))
 const servers: Server[] = []
@@ -187,6 +187,34 @@ describe('rulz-llm', () => {
     expect(result.stderr).toContain('server failed')
     expect(() => connectionSettings({ host: 'example.com' }, { apiKey: 'saved-secret' }, {})).toThrow(/requires/)
     expect(connectionSettings({ host: 'example.com', 'api-key': 'explicit' }, { apiKey: 'saved-secret' }, {}).apiKey).toBe('explicit')
+  })
+
+  it('says so and exits with 2 when the computer cannot be reached, whatever the error looks like', async () => {
+    const tryWith = async (error: Error, args = ['list', '--host', 'pc', '--api-key', 'x']): Promise<{ code: number; stderr: string }> => {
+      let stderr = ''
+      const spies = [
+        vi.spyOn(process.stderr, 'write').mockImplementation(((s: string) => ((stderr += s), true)) as never),
+        vi.spyOn(http, 'request').mockImplementation((() => {
+          const req = Object.assign(new EventEmitter(), { end: () => setImmediate(() => req.emit('error', error)) })
+          return req
+        }) as never)
+      ]
+      try {
+        return { code: await main(args), stderr }
+      } finally {
+        spies.forEach((s) => s.mockRestore())
+      }
+    }
+    for (const code of ['ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ENOTFOUND', 'EAI_AGAIN']) {
+      const r = await tryWith(Object.assign(new Error(`connect ${code} 192.168.1.9:1234`), { code }))
+      expect(r.code, code).toBe(2)
+      expect(r.stderr).toContain(`Could not reach pc:1234 (${code})`)
+    }
+    // A name with several addresses gives one error with an empty message.
+    const several = await tryWith(Object.assign(new AggregateError([new Error('a'), new Error('b')]), { code: 'ETIMEDOUT' }))
+    expect(several).toMatchObject({ code: 2, stderr: expect.stringContaining('Could not reach pc:1234') })
+    const unknown = await tryWith(Object.assign(new AggregateError([]), { code: 'EWEIRD' }))
+    expect(unknown).toMatchObject({ code: 3, stderr: 'EWEIRD\n' })
   })
 
   it('does not restart for chat mode without overrides', async () => {

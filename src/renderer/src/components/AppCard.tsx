@@ -47,6 +47,12 @@ export function StatusBadge({ view, showNew = true, cap = 'max-w-[260px]' }: { v
           <Wrench className="size-3" /> Setup incomplete
         </Badge>
       )
+    case 'closed':
+      return (
+        <Badge tone="warn">
+          <AlertTriangle className="size-3" /> Closed early
+        </Badge>
+      )
     case 'update':
       return (
         <Badge tone="accent">
