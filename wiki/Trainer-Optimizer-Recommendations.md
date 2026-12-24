@@ -223,6 +223,15 @@ brings back the recommendation.
 
 </details>
 
+#### Hints from your runs of other people
+
+The same section (0.46.0) shows settings that worked for others: values used by runs you marked **Good** for at least 2 other
+people, more often than in runs you marked **Bad**, always with the counts. They come from your marks only and prove no
+cause.
+
+**Use this recipe** copies the settings of one of those runs. A dialog names the run first, and **Undo** takes it back.
+People are told apart by trigger word and dataset folder names. Runs of several people at once are not used.
+
 ### Race a disputed setting
 
 Where the sources disagree about a setting (**Disputed**) and one of them gives a concrete other value, the row gets

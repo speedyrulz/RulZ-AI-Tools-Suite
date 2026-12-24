@@ -64,6 +64,7 @@ apps/RulZ-AI-Trainer-Optimizer/
     flaws.py                     # the flaws the user ticked per run, and whether they looked at it (flaws.json)
     jsonstore.py                 # safe reading and writing of the app's small JSON files
     yourruns.py                  # the user's runs as evidence: best run per model + subject, its recipe (override layer)
+    otherpeople.py               # hints and recipes from marked runs of other people
     gaps.py                      # where the knowledge of each model is thin
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
     advisor.py                   # run Claude Code / Codex / Grok Build / Antigravity read-only (optionally with images)
@@ -552,6 +553,12 @@ def set_mark(key, mark | None, *, folder='', job='', started=None, path=None, re
     # (marks.unreadable-<time>.json) before the write
 def get_mark(key, path=None) -> str | None
 def load_marks(path=None) -> dict                # {} for a missing, damaged or unreadable file (never moves it)
+
+# otherpeople.py   (from the same history and marks; advice only)
+def collect(history, marks, model_id, trigger, folders) -> Pool  # marked runs of other people, one number per person;
+    # Pool.others: runs yourruns.evidence leaves out although they share a placeholder trigger. When in doubt two runs are
+    # one person; a run of several people (datasets' triggers, else folder words) joins nobody and is not used
+def hints(pool, current) -> list[Hint]           # MIN_PEOPLE = 2 with Good runs, and a larger share than in Bad runs
 
 # yourruns.py   (advice only: recommend() is unchanged; apply_recipe is the override layer the UI calls on a click)
 COPYABLE = ('optimizer', 'learning_rate', 'lr_scheduler', 'lr_min_factor', 'warmup_steps', 'adam_beta2',
