@@ -1,5 +1,7 @@
 # Adventure mode design
 
+Status: built (LLM Suite 0.28.0), on the desktop and in RulZ Writer for Android.
+
 Adventure mode is a choose-your-own-adventure story played with the loaded model. The model writes a passage and
 offers 2 to 4 choices. The reader picks one or types their own action, and the story goes on from there. Every
 step is kept as a tree, so the reader can go back to any earlier passage, take another path and switch between
@@ -11,8 +13,8 @@ contract does not.
 ## Where things run
 
 Generation runs in **main**, as jobs, the same way the phone's Writing runs do (`src/main/writing/runs.ts`). The
-desktop window and the phone call the same `adventure:*` channels (`ADVENTURE_CHANNELS`) and get the same
-`adventure:job` and `adventure:changed` events. Neither of them talks to the model directly for this mode.
+desktop window and the phone call the same `adventure:*` channels (the phone only those in `PHONE_ADVENTURE_CHANNELS`)
+and get the same `adventure:job` and `adventure:changed` events. Neither of them talks to the model directly for this mode.
 
 | Part | Files |
 | --- | --- |
@@ -99,15 +101,18 @@ the branch; `currentId` stays.
 **Playing on from an ending:** an ended node offers no choices, but the reader may type an action; the model then
 continues past the ending.
 
-**One model job at a time, on the whole computer.** Today `chatBusyReason` (`src/main/writing/adapters.ts`) only
-reads `chat.busy`, which is false while a job is preparing (loading the model, counting tokens) and in the gap
-between the passage and the choices request, and `WritingRuns` does not know about adventure jobs. So add one
-**model gate** in main (`src/main/modelGate.ts`): `take(holder: string): (() => void) | string` returns a release
-function, or the sentence saying who holds the model. AdventureRuns takes it for the whole job (queued to end) and
-WritingRuns does the same for its phone jobs (a few lines in `runs.ts`: take it where the job starts, release it
-where the job ends, refuse with the returned sentence). The busy reason both services check is "the gate is held,
-or `chat.busy`, or a benchmark runs". The desktop's own chat and Writing pages are not changed in this version
-(known limit: they can still start while a phone job runs, as today).
+**One model job at a time, on the whole computer.** The **model gate** in main (`src/main/modelGate.ts`) makes sure of
+it: `take(holder: string): (() => void) | string` returns a release function, or the sentence saying who holds the model.
+
+- AdventureRuns takes it for the whole job (queued to end). WritingRuns does the same for its phone jobs: it takes the
+  gate where the job starts, releases it where the job ends, and refuses with the returned sentence.
+- `chat.busy` alone is not enough: it is false while a job is preparing (loading the model, counting tokens) and in the
+  gap between the passage and the choices request.
+- The busy reason both services check (`chatBusyReason`, `src/main/writing/adapters.ts`) is "the gate is held, or
+  `chat.busy`, or a benchmark runs".
+- The first version left the desktop's own chat and Writing pages outside the gate, so they could still start while a
+  phone job ran. Since 0.51.0 they take it too: see
+  [guided-writing-design.md](guided-writing-design.md), section 3.
 
 Jobs are kept in memory per adventure (at most 20 finished ones each) until dismissed, so a phone that slept gets
 the result back with `adventure:jobs`. Events are throttled like Writing runs (`throttleMs`, default 250).

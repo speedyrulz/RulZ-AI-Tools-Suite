@@ -12,6 +12,7 @@ if (!hasSdk) {
 }
 const windows = process.platform === 'win32'
 const r = spawnSync(windows ? '.\\gradlew.bat' : './gradlew', process.argv.slice(2), { cwd: android, stdio: 'inherit', shell: windows })
+if (r.error) console.error(`Couldn't start Gradle: ${r.error.message}`)
 if (r.status === 0 && process.argv.includes('assembleDebug')) {
   console.log(`\nAPK: ${join(android, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')}`)
 }

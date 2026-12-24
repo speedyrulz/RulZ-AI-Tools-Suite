@@ -90,7 +90,8 @@ the prompt (other clothes, extra jewellery).
     pass off for the model upscale alone. Output is capped at about 4.2 megapixels.
   - **Edit with a prompt:** describe the change ("make the t-shirt bright red") and Qwen-Image 2.1 edits the picture.
 
-  Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. The Edit page has its own LoRA stack,
+  Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. **Compare**
+  under a result wipes between before and after. The Edit page has its own LoRA stack,
   seed, picture count and card choice; it starts on the card that made the picture.
 - **Video:** make a clip with MiniMax H3. See [Video](#video) below.
 - **Workflows:** run a workflow you saved in ComfyUI as a form. See [Workflows](#workflows) below.
@@ -115,6 +116,15 @@ the prompt (other clothes, extra jewellery).
   shows every setting. **Use these settings** puts them back on the Create page; **New seed** does the same with a
   new seed. Rate (stars), tag, move to the Recycle Bin, send pictures to RulZ Image Tournament or RulZ Image Grid,
   or **Open in ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
+  Sort through many pictures with the keyboard: in the detail view **Left** and **Right** go to the picture before and
+  after, **1** to **5** rate, **0** clears the rating, **M** marks the picture (adds it to the selection) and **Delete**
+  moves it to the Recycle Bin and opens the next one. It asks first; you can tell it not to ask again while the window is
+  open. With pictures selected, the bar above the gallery rates them all, or adds or removes a tag. **Show batch** lists
+  the pictures that were queued together. A picture made on the Edit page has **Show original** and **Compare**: both
+  pictures in one frame with a divider to drag, fitted or at 100%.
+  Image Tournament gets copies, because it can move losing pictures to another folder. They are kept in the
+  `Tournament` folder of your library folder and are never deleted by RulZ Render; Settings shows how much they take.
+  Image Grid gets the originals.
   Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
   settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
   filter (**Videos only**; ticking it unticks **Grids only**, and the other way round); see Video below for what the

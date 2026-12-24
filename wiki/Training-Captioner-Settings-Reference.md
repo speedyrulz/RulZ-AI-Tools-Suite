@@ -4,6 +4,8 @@ Open with **Server ▸ Settings…** or `Ctrl+,`. Settings are saved to `%APPDAT
 
 ![Settings dialog](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/05-settings-light.png)
 
+The picture is from an earlier version; there are three more tabs now: **Video clips**, **Caption check** and **vast.ai machines**.
+
 ## Backend tab
 
 Whether the app runs llama.cpp itself or uses servers you run, and their settings.
@@ -14,14 +16,14 @@ Whether the app runs llama.cpp itself or uses servers you run, and their setting
 | Setting | Default | Notes |
 | --- | --- | --- |
 | **Managed llama.cpp / External** | Managed | Whether the app starts `llama-server` itself or uses servers you run. See [Models and Backends](Training-Captioner-Models-and-Backends) |
-| **llama-server.exe** | auto-detected | Looked for in `llama.cpp\` next to the app, then on `PATH` |
+| **llama-server.exe** | auto-detected | Looked for in a `llama.cpp\` folder beside the app's folder, then in `llama.cpp\` next to `main.py`, then on `PATH`. The first one found is used |
 | **Model (.gguf)** | – | The vision model |
 | **Vision projector (mmproj)** | – | The matching mmproj file. Leave empty only for text-only models (they cannot see images) |
 | **Context per request** | 4096 | Tokens per request. Multiplied by *Concurrent requests* for the server's total context |
 | **GPU layers (-ngl)** | 99 | Layers placed on the GPU. 99 = all |
 | **First port** | 8090 | First local port. Parallel mode uses this +1, +2 … for further GPUs. If one of them is already in use, the servers don't start and the app says which port |
 | **Extra llama-server args** | – | Passed through unchanged, e.g. `--flash-attn on` |
-| **Endpoint URLs** (external) | `http://127.0.0.1:1234/v1` | One base URL per line. Several URLs = captioned in parallel |
+| **Endpoint URLs** (external) | `http://127.0.0.1:1234/v1` | One base URL per line. Several URLs = captioned in parallel. Without `http://` or `https://`, a hosted address gets https and one on this PC or your network http (since 2.8.4) |
 | **Model name** (external) | – | Needed by LM Studio and Ollama |
 | **API key** (external) | – | Sent as a Bearer token if set |
 
@@ -46,6 +48,19 @@ Whether the app runs llama.cpp itself or uses servers you run, and their setting
 | **Collapse captions to a single line** | on | Joins line breaks and extra spaces in generated captions |
 | **Disable thinking / reasoning** | on | Recommended. See [Thinking models](Training-Captioner-Models-and-Backends#thinking-models) |
 | **Thinking limit** | 1024 tokens | Only active when thinking is enabled. Added on top of *Max new tokens*. `-1` = Unlimited: no token cap at all, only the context size limits the reply. The limit itself is enforced by the managed backend only |
+
+## Video clips tab
+
+Since 2.0.0. Needs ffmpeg and ffprobe on PATH. See [Video clips](Training-Captioner-Using-the-Grid#video-clips-200).
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| **Frames per clip** | 4 | 1 to 8. Evenly spaced still frames sent together in one request |
+| **Frame size (longest side, px)** | 768 | 256 to 4096. The smaller of this and *Resize longest image side to* is used |
+| **Video system prompt** | built in | Used for clips instead of the main prompt and any folder prompt |
+| **Video user message** | built in | As above |
+
+**Use the default video prompt** puts both built-in texts back.
 
 ## Caption check tab
 
@@ -88,17 +103,22 @@ These live in the left panel and toolbar rather than the dialog:
 
 | Menu | Items |
 | --- | --- |
-| **File** | Add Images, Add Folder, Add Folder (with subfolders), Remove Selected, Clear List, Exit |
+| **File** | Add Images, Add Folder, Add Folder (with subfolders), Export dataset, Send folder to RulZ AI Trainer (only with the launcher installed), Remove Selected, Clear List, Exit |
 | **Edit** | Undo, Redo, Find and Replace, Add Text to Captions, Remove banned words (1.11.0), Mark Selected as Checked |
-| **Captions** | Caption All, Caption Selected, Re-caption flagged (1.11.0), Stop |
+| **Captions** | Caption All, Caption Selected, Re-caption flagged (1.11.0), Stop, Compare prompts (1.13.0), Folder settings (1.13.0) |
 | **Server** | Start Servers, Stop Servers, Settings, then (since 1.8.0) Caption on vast.ai and vast.ai runs, and (since 1.9.0) Favorite this vast.ai machine and Ignore this vast.ai machine. See [Caption on vast.ai](Training-Captioner-vast.ai) |
-| **View** | Log, Light mode |
+| **View** | Preview, Tags and words, Log, Light mode |
 
-## Environment variable
+## Environment variables
 
 | Variable | Effect |
 | --- | --- |
-| `RULZ_CAPTIONER_DIR` | Store `settings.json` and `prompts.json` in this folder instead of `%APPDATA%\RulzCaptioner` |
+| `RULZ_CAPTIONER_DIR` | Store settings, prompts and the vast.ai run records in this folder instead of `%APPDATA%\RulzCaptioner` |
+| `VAST_API_KEY` | The vast.ai API key, instead of saving it in the app |
+| `RULZ_SEND_DIR` | Another folder for Send to; blank turns it off |
+| `RULZ_EVENTS_DIR` | Another folder for the job notes the launcher turns into notifications |
+| `RULZ_VAST_MACHINES_FILE` | Another file for the shared favorite and ignored machines |
+| `RULZ_BACKGROUND` | `1`, `true`, `yes` or `on`: the window opens minimized without taking the focus (for tests by a coding agent) |
 
 ## Resetting
 

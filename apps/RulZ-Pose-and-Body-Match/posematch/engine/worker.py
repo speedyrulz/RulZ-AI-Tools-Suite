@@ -154,7 +154,10 @@ def main() -> int:
                 thumbnail=bool(req.get("thumbnail")), ahead=ahead, next_path=req.get("next_path"),
             )
         except ImageReadError as exc:
-            send({"type": "error", "id": rid, "kind": "unreadable", "message": str(exc)})
+            send({
+                "type": "error", "id": rid, "kind": "unreadable", "message": str(exc),
+                "temporary": exc.temporary,
+            })
             return
         except EngineAnalyseError as exc:
             # Only the engine's own failure can be "not enough VRAM", never a thumbnail's. The

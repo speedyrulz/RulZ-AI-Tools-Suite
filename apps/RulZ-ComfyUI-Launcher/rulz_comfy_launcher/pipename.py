@@ -31,3 +31,7 @@ def server_name(config_path: Path) -> str:
 def pipe_path(name: str) -> str:
     """The path a plain ``open()`` uses to reach the launcher's local server."""
     return PIPE_ROOT + name
+
+# What the status adds to the name of a running server whose configuration was deleted (an "orphan").
+# Here so rcl can use it without loading the model.
+ORPHAN_SUFFIX = " (configuration deleted)"

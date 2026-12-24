@@ -49,14 +49,14 @@ being worked out, its label says **Processing…** instead of **Processed**.
 
 ## Saving
 
-**Save all…** writes every picture to a folder you pick, each with its own settings.
+**Save all…** writes every picture to a folder you pick, each with its own settings. Your originals are never changed.
 
 <details>
 <summary>More details</summary>
 
 Click **Save all…** and pick a folder. Every picture in the list is written there with its own settings, and a
-progress window lets you **Cancel** part-way. At the end, the app tells you how many it saved, lists any that
-failed and offers **Open folder**.
+progress window lets you **Cancel** part-way. At the end, the app tells you how many it saved, lists the first
+10 that failed (and says how many more did) and offers **Open folder**.
 
 - **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked.
 - **No picture in the list is ever written over.** If you pick the folder the pictures came from, the copy gets
@@ -78,6 +78,10 @@ failed and offers **Open folder**.
 
 It reads JPG, PNG, WebP, BMP and TIFF, and saves each picture in the format it came in.
 
+**Before you publish a dataset:** cleaned and cropped JPG, PNG and WebP pictures keep the camera details, artist and
+copyright, but not the GPS location. Pictures with *No changes* are copied as they are and **keep everything, GPS
+location included**.
+
 <details>
 <summary>More details</summary>
 
@@ -91,15 +95,33 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
 | JPG | Quality 97 (very high), 8-bit, full color resolution (4:4:4) |
 | PNG | Lossless; 16-bit stays 16-bit; transparency kept |
 | WebP | Lossless, 8-bit; transparency kept |
-| TIFF | 16-bit stays 16-bit; transparency kept (except on a black-and-white TIFF, which loses it when it's cleaned); the color profile is kept. TIFFs with 32-bit whole-number or signed pixels, and 16-bit color ones saved "per channel" (planar), can't be read |
+| TIFF | 16-bit stays 16-bit; transparency and the color profile are kept (see the limits below) |
 | BMP | 8-bit |
 
 Transparent areas are left exactly as they were; only the visible picture is cleaned.
 
-**Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a camera) is copied into the cleaned or cropped JPG, PNG or WebP, so other apps show the same colors as in the original. Before 0.5.0 it was dropped, and such photos looked duller in other apps.
+**Limits:**
 
-Camera information stored inside the file (EXIF: camera model, date taken, location and so on) is **not** copied
-to the pictures the app cleans or crops. For training data that's usually what you want. Pictures with *No
-changes* are copied exactly as they are, so theirs stays.
+- A black-and-white TIFF loses its transparency when it's cleaned or cropped, and a 16-bit one with transparency
+  is then saved as 8-bit.
+- These TIFFs can't be read: 32-bit whole-number or signed pixels, 16-bit color saved "per channel" (planar), and
+  floating-point ones whose values aren't about 0 to 1 (for example 0 to 255).
+- Of a file with several pictures in it (a TIFF with pages, an animated WebP or PNG), only the first is cleaned and
+  saved.
+- A JPG with a side over 65,500 pixels can't be read. A WebP can't hold more than 16,383 pixels a side.
+
+**Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a
+camera) is copied into the cleaned or cropped JPG, PNG, WebP or TIFF, so other apps show the same colors as in the
+original. Before 0.5.0 (TIFF: before 0.9.0) it was dropped, and such photos looked duller in other apps.
+
+**Camera details (EXIF)** in cleaned, shadow-lifted and cropped JPG, PNG and WebP pictures, since 0.9.0:
+
+| Kept | Left out |
+| --- | --- |
+| Camera make and model, lens, software, artist, copyright | GPS location |
+| Dates and times taken | Thumbnails, XMP, comments |
+| Exposure: shutter speed, aperture, ISO, flash, focal length and so on | The camera maker's notes, serial numbers and IDs |
+
+Cleaned BMP and TIFF pictures get none.
 
 </details>

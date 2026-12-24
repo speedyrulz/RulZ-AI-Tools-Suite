@@ -20,6 +20,7 @@ import {
   type WorkflowRunRequest,
   type WorkflowValue
 } from '@shared/workflows'
+import type { GalleryQuery } from '@shared/gallery'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -30,7 +31,6 @@ import {
   type JobSettings,
   type LibraryItem,
   type LibraryPage,
-  type LibraryQuery,
   type LoraInfo,
   type ParamKey,
   type PreviewFrame,
@@ -550,7 +550,7 @@ export interface FakeState {
   /** serverId -> files that server lacks (makes recipes.check fail for it). */
   missing: Record<string, { folder: string; file: string }[]>
   submitted: BatchRequest[]
-  queries: LibraryQuery[]
+  queries: GalleryQuery[]
   trashed: string[]
   calls: string[]
   tests: TestStatus[]
@@ -643,7 +643,7 @@ export type FakeStudio = StudioApi & { fake: FakeControls }
 
 type Listener<T> = (value: T) => void
 
-function matches(item: LibraryItem, q: LibraryQuery): boolean {
+function matches(item: LibraryItem, q: GalleryQuery): boolean {
   if (q.text && !String(item.settings.values.prompt ?? '').toLowerCase().includes(q.text.toLowerCase())) return false
   if (q.family && item.family !== q.family) return false
   if (q.recipeId && item.settings.recipeId !== q.recipeId) return false
@@ -652,6 +652,7 @@ function matches(item: LibraryItem, q: LibraryQuery): boolean {
   if (q.tag && !item.tags.includes(q.tag)) return false
   if (q.kind && item.kind !== q.kind) return false
   if (q.testId && item.testId !== q.testId) return false
+  if (q.batchId && item.batchId !== q.batchId) return false
   if (q.minRating !== undefined && item.rating < q.minRating) return false
   if (q.from !== undefined && item.createdAt < q.from) return false
   if (q.to !== undefined && item.createdAt > q.to) return false
@@ -1538,6 +1539,12 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       },
       async imageTournament(ids) {
         call(`handoff.imageTournament:${ids.join(',')}`)
+      },
+      async tournamentFolder() {
+        return { path: 'D:\\RulZ Studio\\Tournament', files: 12, bytes: 25_600_000 }
+      },
+      async openTournamentFolder() {
+        call('handoff.openTournamentFolder')
       },
       async imageGrid(ids) {
         call(`handoff.imageGrid:${ids.join(',')}`)
