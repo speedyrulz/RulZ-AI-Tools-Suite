@@ -35,6 +35,9 @@ No. Use [Quick cull](Image-Tournament-How-the-Tournament-Works#quick-cull) befor
 ### Can I find my top few, not only the single best?
 Yes. Once there is a champion, [Standings](Image-Tournament-How-the-Tournament-Works#standings) shows how far every image got and copies the best ones to a folder. It isn't a strict ranking: a strong image can go out early against the champion. To rank more carefully, put the champion in a "keepers" folder and run the rest again.
 
+### Can I see which model or LoRA wins most?
+Yes, for PNG files that hold their generation settings. Open **Standings** once there is a champion and choose [Wins by group](Image-Tournament-How-the-Tournament-Works#wins-by-group). For other files, put the images of each model in a folder of their own and look at the wins by folder.
+
 ### Can I compare images from different folders?
 Yes. Drag them all in together, or add them one batch at a time. With the default settings, each loser goes to a `Losers` folder next to its own image. Set the Losers box to a single full path to gather them all in one place.
 

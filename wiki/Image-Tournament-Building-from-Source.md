@@ -24,6 +24,8 @@ What each source file does.
 |---|---|
 | `src\Tournament.cs` | The bracket: pairing, byes, rounds, saving and loading. No UI code. |
 | `src\Results.cs` | The record of the matches, its file, and the standings made from it. No UI code. |
+| `src\Tally.cs` | The settings kept with each match, and the wins per folder, LoRA, model or sampler. No UI code. |
+| `src\TallyList.cs` | The list of wins with its bars, in the standings window. |
 | `src\StandingsWindow.cs`, `src\CullWindow.cs`, `src\ThumbGrid.cs`, `src\LookKit.cs` | The standings and quick cull windows, their thumbnails, and what makes one window fit both looks. |
 | `src\LoadedImage.cs` | Decodes an image fully into memory (ordinary JPG, PNG and BMP files straight through Windows Imaging Component, which takes the least memory and gives the same pixels; everything else through GDI+, then Windows Imaging Component for WebP/HEIC), applies camera rotation, and builds smaller copies for fast drawing. |
 | `src\CompareView.cs` | The custom-drawn view: side-by-side, split and flip modes, synced zoom and pan, the divider. |
@@ -43,6 +45,7 @@ What each source file does.
 | `src\SingleInstance.cs` | Keeps one copy running; a later launch hands its paths to it over a pipe that only your Windows account can open. |
 | `src\Program.cs` | Entry point, long-path support and version number. |
 | `tests\TournamentTests.cs` | Tests for the bracket and everything that needs no window: saving, the picks journal, one running copy, memory limits. |
+| `tests\ResultsTests.cs`, `tests\TallyTests.cs` | Tests for the record of the matches, the standings and the wins per group. |
 | `tests\SendToTests.cs` | The suite's shared Send to cases (`tests\fixtures\send-to.json` in the repository's root). |
 | `tests\GenerationInfoTests.cs` | Tests for reading and comparing generation settings, on made-up PNG files. |
 | `tests\AppTests.cs` | Tests that run the window itself (new look), on a temporary data folder, and the `.bat` files. |
@@ -61,7 +64,7 @@ What each source file does.
 <details>
 <summary>What the tests check</summary>
 
-**Bracket and files** (`TournamentTests.cs`, `SendToTests.cs`, `GenerationInfoTests.cs`), before the build:
+**Bracket and files** (`TournamentTests.cs`, `ResultsTests.cs`, `TallyTests.cs`, `SendToTests.cs`, `GenerationInfoTests.cs`), before the build:
 
 - pairing order, byes, and every image count from 0 to 70 (each image loses exactly once, and there are *n − 1* matches)
 - saving and loading mid-tournament, and refusing a damaged save file
