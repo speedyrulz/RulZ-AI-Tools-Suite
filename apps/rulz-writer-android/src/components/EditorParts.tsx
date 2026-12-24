@@ -1,12 +1,15 @@
 import { CloudOff, FileWarning, History, Smartphone } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { isDirty, isEntryPath, isGone } from '../lib/autosave'
 import { readingStyle } from '../lib/readingPrefs'
+import { applyPlace, placeFor, placeKey, placeNow } from '../lib/resume'
 import { TOO_LARGE } from '../lib/remote'
 import { deletedBanner, goneSheet, THROW_AWAY_QUESTION } from '../lib/waiting'
 import { wordDiff } from '../lib/wordDiff'
 import { useApp } from '../stores/app'
 import type { EditorStore } from '../stores/editor'
+import { useProject } from '../stores/project'
+import { useResume } from '../stores/resume'
 import { cn } from '../lib/format'
 import { copyText } from '../lib/clipboard'
 import { Badge, Button, Sheet, Spinner, Textarea } from './ui'
@@ -293,6 +296,64 @@ function GoneSheet({ store, onClosed }: { store: EditorStore; onClosed?: (path: 
   )
 }
 
+/**
+ * Keeps the place in a scene (lib/resume.ts) and puts it back each time the text box appears or shows another file,
+ * without focusing it, so the keyboard stays down. While unsent text is offered back nothing is saved or restored.
+ */
+function usePlace(store: EditorStore, ref: RefObject<HTMLTextAreaElement | null>, on: boolean, onSelection?: (start: number, end: number) => void) {
+  const file = store((s) => (on && s.buffer ? placeKey(s.computerId, s.buffer.folder, s.buffer.path) : null))
+  const offered = store((s) => !!s.offer)
+  /** The owner tapped or typed in this text: only then is the cursor theirs, and saved. */
+  const touched = useRef(false)
+  const look = (): { size: string; projectId?: string } => {
+    const { textSize, lineSpacing } = useApp.getState()
+    const state = useProject.getState().state
+    const open = state && state.folder === store.getState().buffer?.folder
+    return { size: `${textSize}/${lineSpacing}`, projectId: open ? state.project?.id : undefined }
+  }
+
+  useLayoutEffect(() => {
+    touched.current = false
+    const el = ref.current
+    // (A passage picked by Search or Check wins over the kept place.)
+    if (!file || !el || offered || store.getState().pendingSelection) return
+    const { size, projectId } = look()
+    const place = placeFor(useResume.getState().data, file, projectId)
+    const at = place ? applyPlace(el, place, size) : null
+    if (at === null) {
+      // A new text box has its cursor at the very start: without a place of the owner's, Continue would write there. It goes
+      // to the end, and the text stays where it is on screen.
+      const top = el.scrollTop
+      el.setSelectionRange(el.value.length, el.value.length)
+      el.scrollTop = top
+    }
+    // What is on screen now is what Write with AI and Read aloud go by.
+    onSelection?.(el.selectionStart, el.selectionEnd)
+    // Only when the box appears, shows another file, or an offer was answered: never for typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file, offered])
+
+  return {
+    /** The owner tapped in the text (the caret is placed a moment later). */
+    touch: (): void => {
+      touched.current = true
+    },
+    /** The text is selected by the app: that cursor is not the owner's. */
+    forget: (): void => {
+      touched.current = false
+    },
+    /** Notes the place as it is now; `cursor` with the cursor too, which only the owner's own tap or key does. */
+    save: (cursor: boolean): void => {
+      const el = ref.current
+      const { buffer, offer } = store.getState()
+      if (!file || !el || !buffer || offer || el.value !== buffer.text) return
+      const { size, projectId } = look()
+      const before = placeFor(useResume.getState().data, file, projectId)
+      useResume.getState().setPlace(file, placeNow(el, before, { projectId, size, cursor: cursor && touched.current }, Date.now()))
+    }
+  }
+}
+
 /** A multi-line text box that follows the buffer. Its element is handed out so AI actions can read the selection. */
 export function BufferTextarea({
   store,
@@ -300,7 +361,8 @@ export function BufferTextarea({
   className,
   placeholder,
   onSelection,
-  onRetry
+  onRetry,
+  keepPlace = false
 }: {
   store: EditorStore
   taRef?: RefObject<HTMLTextAreaElement | null>
@@ -310,6 +372,8 @@ export function BufferTextarea({
   onSelection?: (start: number, end: number) => void
   /** Opens the file again after it could not be opened (the message says why, with a button for this). */
   onRetry?: () => void
+  /** The scene editor: scroll and cursor are kept and put back. */
+  keepPlace?: boolean
 }) {
   const buffer = store((s) => s.buffer)
   const loading = store((s) => s.loading)
@@ -320,10 +384,12 @@ export function BufferTextarea({
   const ref = taRef ?? own
   const textSize = useApp((s) => s.textSize)
   const lineSpacing = useApp((s) => s.lineSpacing)
+  const place = usePlace(store, ref, keepPlace, onSelection)
 
   useEffect(() => {
     const el = ref.current
     if (!el || !pending || !buffer) return
+    place.forget()
     el.focus()
     el.setSelectionRange(pending.from, pending.to)
     // Bring the selected passage into view: scroll by how far down it is.
@@ -356,10 +422,29 @@ export function BufferTextarea({
       readOnly={buffer.readOnly || locked}
       placeholder={placeholder}
       spellCheck
-      onChange={(e) => store.getState().edit(e.target.value)}
-      onSelect={(e) => onSelection?.(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
-      onPointerUp={(e) => onSelection?.(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
-      onKeyUp={(e) => onSelection?.(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
+      onChange={(e) => {
+        store.getState().edit(e.target.value)
+        place.touch()
+        place.save(true)
+      }}
+      onSelect={(e) => {
+        onSelection?.(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)
+        place.save(true)
+      }}
+      onPointerUp={(e) => {
+        onSelection?.(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)
+        place.touch()
+      }}
+      onClick={() => {
+        place.touch()
+        place.save(true)
+      }}
+      onKeyUp={(e) => {
+        onSelection?.(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)
+        place.touch()
+        place.save(true)
+      }}
+      onScroll={() => place.save(false)}
       onBlur={(e) => onSelection?.(e.currentTarget.selectionStart, e.currentTarget.selectionEnd)}
     />
   )

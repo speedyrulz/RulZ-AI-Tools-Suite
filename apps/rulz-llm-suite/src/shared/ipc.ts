@@ -9,6 +9,7 @@ import type { EngineUpdateIpcEvents, EngineUpdateIpcInvoke } from './engineUpdat
 import type { DiscoverIpcEvents, DiscoverIpcInvoke } from './discover'
 import type { GuidedIpcEvents, GuidedIpcInvoke } from './guided'
 import type { NovelIpcEvents, NovelIpcInvoke } from './novel'
+import type { OfficeAttachmentResult } from './office'
 import type { PdfAttachmentResult } from './pdf'
 import type { PhoneIpcEvents, PhoneIpcInvoke, WritingIpcEvents, WritingIpcInvoke } from './phone'
 import type { BatchTarget, NinferStats, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
@@ -222,6 +223,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'mcp:cancelTool': (callKey: string) => void
   /** The text of a PDF attached to a chat (read in a worker thread); `ok: false` says why there is none. */
   'attachments:readPdf': (name: string, bytes: Uint8Array, readKey: string) => PdfAttachmentResult
+  /** The text of a Word, Excel or PowerPoint file, read the same way; 'attachments:cancelPdf' stops it too. */
+  'attachments:readOffice': (name: string, bytes: Uint8Array, readKey: string) => OfficeAttachmentResult
   'attachments:cancelPdf': (readKey: string) => void
   /** The tool round asked for by `requestId` is over (next round started, or the turn ended). */
   'chat:releaseTurn': (requestId: string) => void

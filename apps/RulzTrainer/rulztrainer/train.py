@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 
 def _allocator_config() -> None:
@@ -20,8 +21,11 @@ def _allocator_config() -> None:
 
 _allocator_config()
 
+from . import awake  # noqa: E402
 from .config import TrainConfig  # noqa: E402
 from .trainer import Trainer  # noqa: E402
+
+SETTINGS_FILE = Path(__file__).resolve().parents[1] / ".rulz_settings.json"  # the WebUI's
 
 
 def main(argv=None):
@@ -44,7 +48,13 @@ def main(argv=None):
         except json.JSONDecodeError:
             data[key] = value
     cfg = TrainConfig.from_dict(data)
-    Trainer(cfg).run()
+    # a run goes on when the WebUI closes, so it keeps the PC awake itself (main thread: the request is the thread's)
+    hold = awake.Awake()
+    hold.set(awake.load(SETTINGS_FILE)["keep_awake"])
+    try:
+        Trainer(cfg).run()
+    finally:
+        hold.set(False)
 
 
 if __name__ == "__main__":

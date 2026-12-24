@@ -48,7 +48,6 @@ Problems checking or queueing a config, and what to do.
 | Validate shows an error | The trainer's own check refused the config. The message is the trainer's. Change the setting it names, or the model paths in a base config. |
 | **Queue locally** says queued, but nothing starts | The queue only advances while the RulZ AI Trainer WebUI is running. Click **Open RulZ AI Trainer**, or start it yourself. |
 | "Could not add the run to the queue" | The message gives the reason, such as a full disk or a queue file another program holds. Your config is saved; fix the reason and queue it again. |
-| There is a `_queue.json.broken-…` file in the trainer's `output` folder | The trainer's queue file was damaged. The next change to the queue kept the damaged file under that name and started a new queue. Queue the runs that were waiting again. |
 | **Open RulZ AI Trainer** says the file is not found | The trainer folder has no `run_webui.bat` (or `run_webui.sh`). Start the WebUI the way you normally do. |
 | "vast.ai queue refused" | The trainer's fleet turned the job down. Read the message under the buttons. |
 | "vast.ai queue timed out" or "unreachable" | No fleet instance could be reached in time. Check the instances in the trainer's Fleet tab. |

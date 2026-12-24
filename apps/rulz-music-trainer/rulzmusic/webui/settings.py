@@ -54,6 +54,12 @@ _update_lock = threading.Lock()  # held by update() around its read-change-write
 _warnings: list[str] = []  # sentences for the user, shown once by the page frame (take_warning)
 
 
+def warn(text: str) -> None:
+    """A sentence for the user, shown once by the next page."""
+    with _lock:
+        _warnings.append(text)
+
+
 def take_warning() -> str:
     """The pending warning about a damaged settings file (once), or ''."""
     with _lock:

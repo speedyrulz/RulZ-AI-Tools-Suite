@@ -92,6 +92,30 @@ fetches it instead of you uploading the pictures every time. One zip holds one d
 *Not tried yet with a real private repository or a real rental: built and tested against stand-ins, with the
 Hugging Face lookup checked live on a public file.*
 
+## Cleaning up a dataset (new UI)
+
+Find pictures by their caption or by what Check found, set single ones aside and bring them back. Nothing is deleted.
+
+<details>
+<summary>More details</summary>
+
+These are on a dataset's **Pictures** and **Check** tabs under **Datasets** in the new UI.
+
+- **Filter.** **Caption contains** looks in every caption of the dataset, in any case. **Show** picks All, No caption,
+  Flagged by Check (face, size or near-duplicate findings of the last check) or Set aside. Both apply together.
+- **Set aside.** Moves a picture and its caption to `excluded_by_look/` inside the dataset, which never trains. A
+  caption you are still typing is saved first; if it cannot be saved, the picture stays where it is.
+- **Undo and Restore.** **Undo** in the message brings back what you just set aside. **Restore**, under Show > Set
+  aside, brings one picture back later. Nothing is overwritten: if the name was taken meanwhile, the picture gets a
+  numbered one (`a_2.png`). Face ref and Body ref ticks are removed when you set a picture aside; tick them again
+  yourself.
+- **Captions on the Check tab.** Lists captions used on more than one picture, captions that are probably too long for
+  the chosen model (token counts are estimates), and words in nearly every caption (90% or more of at least 10
+  captions, without the trigger word and words like woman, man or person). No check run is needed. There is no
+  missing-trigger warning, because the app adds the trigger itself.
+
+</details>
+
 ## Look consistency filter (face and body outliers)
 
 Finds the pictures that don't look like the rest of your dataset, so you can move them out. Nothing is deleted.
