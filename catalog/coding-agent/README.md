@@ -68,6 +68,10 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 - **Undo last task** puts the project back exactly as it was before the last task (press again to go further back).
   A task that changed nothing, such as **Check my app**, is passed over (this needs Git for Windows; the phone's Undo
   still takes the very last task).
+- **Bring it back**, on the newest Undo notice, returns what that Undo removed: the files, the saved checks and the
+  Second look reports. Several undos come back one at a time, newest first, also after a restart. If you changed files
+  since, or something is in the way, it names them and changes nothing. It is gone once a new task that can change files
+  starts, and after **Run again**. It needs Git for Windows and is only in this window, not on the phone.
 - **History** lists every task in the project, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
