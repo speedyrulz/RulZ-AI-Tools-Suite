@@ -32,14 +32,19 @@ def _local_url(host: str, port: int) -> str:
 
 def _bind_error(host: str, port: int) -> OSError | None:
     """Why the app cannot listen there; None when it can."""
-    try:
-        with socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, socket.SOCK_STREAM) as s:
-            if sys.platform != 'win32':
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind((host, port))
-            return None
-    except OSError as e:  # taken, or no IPv6 on this computer
-        return e
+    def bind(family) -> OSError | None:
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as s:
+                if sys.platform != 'win32':
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((host, port))
+                return None
+        except OSError as e:  # taken, or no IPv6 on this computer
+            return e
+    error = bind(socket.AF_INET6 if ':' in host else socket.AF_INET)
+    if isinstance(error, socket.gaierror) and ':' not in host:  # a name with only an IPv6 address (ip6-localhost)
+        error = bind(socket.AF_INET6)
+    return error
 
 
 def _port_free(host: str, port: int) -> bool:
@@ -52,6 +57,11 @@ def _not_our_address(e: OSError | None) -> bool:
 
 
 def _already_running(port: int, host: str = '127.0.0.1') -> bool:
+    return _running_name(port, host) is not None
+
+
+def _running_name(port: int, host: str) -> str | None:
+    """The name under which a running copy answers on this port, or None."""
     # Never through a proxy: it would answer for this computer, and a second copy would start beside the running one.
     opener = None
     names = ['127.0.0.1', '[::1]'] if ':' in host else ['127.0.0.1']
@@ -65,10 +75,10 @@ def _already_running(port: int, host: str = '127.0.0.1') -> bool:
             opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(f'http://{name}:{port}{PING_PATH}', timeout=1.5) as r:
                 if json.loads(r.read().decode()).get('app') == APP_NAME:
-                    return True
+                    return name.strip('[]')
         except Exception:
             continue
-    return False
+    return None
 
 
 RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
@@ -203,8 +213,8 @@ def main(argv: list[str] | None = None) -> None:
 
     action, chosen = choose_port(port, port_free,
                                  lambda p: _already_running(p, host))
-    if action == 'open':
-        url = _local_url(host, chosen)
+    if action == 'open':  # at the address that answers: a copy on 127.0.0.1 is found from another --host too
+        url = _local_url(_running_name(chosen, host) or host, chosen)
         print(f'{APP_NAME} is already running at {url} - opening it.')
         if not args.no_browser:
             open_url(url)
