@@ -44,7 +44,10 @@ For models that can reason before answering, such as Qwen3 or Gemma 4. Coder mod
 
 Whether that box stays open after the answer starts is not a per-model setting: it's the **Keep thinking open after the answer** switch near the top of **Settings** (since 0.11.0), and it applies to every model.
 
-**Recommended values:** Qwen3-Coder models use Qwen's published settings (temperature 0.7, top P 0.8, top K 20, repeat penalty 1.05). Other models use RulZ LLM Suite's defaults. **Back to recommended** clears your values for that model. Changes apply from the agent's next step. (Summaries of older conversation keep a fixed low temperature.)
+**Recommended values:** Qwen3-Coder models use Qwen's published settings (temperature 0.7, top P 0.8, top K 20, repeat penalty 1.05). Other models use RulZ LLM Suite's defaults. **Back to recommended** clears your values for that model.
+
+- When RulZ LLM Suite has its own Coding values for the model, the button is **Use LLM Suite's Coding values** instead, and it keeps your **Longest answer**.
+- Changes apply from the agent's next step. (Summaries of older conversation keep a fixed low temperature.)
 
 </details>
 
@@ -74,8 +77,13 @@ Shown when you have two or more graphics cards.
 
 - **All, automatically** lets llama.cpp spread the model over every GPU.
 - **One GPU only** puts it all on the GPU you pick.
-- **Fill GPU0 first**, **Fill GPU1 first** and so on (since 0.32.0, Android 0.24.0; needs RulZ LLM Suite 0.83.0 or later) puts as many whole layers as fit on that GPU, the rest on the other GPUs, and what is still left in system RAM. **Most VRAM to use on GPU0 (GB)** sets a limit from 0.5 to 1024 GB; empty means **Auto**, which uses the GPU's free memory minus a 5% margin. Below it you see where the layers would go, for example "28 layers on GPU0, 9 on GPU1, 4 in system RAM".
-- **Custom split** shows a slider per GPU. The sliders always add up to 100%, and moving one rescales the others. Next to each slider, RulZ's estimate shows how much that GPU will hold against its free memory, in red if it won't fit. A new custom split starts in proportion to each card's memory.
+- **Fill GPU0 first**, **Fill GPU1 first** and so on (since 0.32.0, Android 0.24.0; needs RulZ LLM Suite 0.83.0 or later) puts as many whole layers as fit on that GPU, the rest on the other GPUs, and what is still left in system RAM.
+  - **Most VRAM to use on GPU0 (GB)** sets a limit from 0.5 to 1024 GB; empty means **Auto**, which uses the GPU's free memory minus a 5% margin.
+  - Below it you see where the layers would go, for example "28 layers on GPU0, 9 on GPU1, 4 in system RAM".
+- **Custom split** shows a slider per GPU.
+  - The sliders always add up to 100%, and moving one rescales the others.
+  - Next to each slider, RulZ's estimate shows how much that GPU will hold against its free memory, in red if it won't fit.
+  - A new custom split starts in proportion to each card's memory.
 
 ### Draft model (MTP)
 
@@ -119,7 +127,10 @@ Changes wait until you press **Save** (or **Save and restart model** when the mo
 
 The line next to the button shows whether the model is loaded and with how much context. "Using RulZ LLM Suite defaults" means this model has no saved settings of its own yet.
 
-**Requirement:** load settings need **RulZ LLM Suite 0.3.5 or later**, the GPU split, draft tuning and memory estimate need **0.3.7 or later**, expert offload needs **0.14.0 or later**, and **Fill GPU n first** needs **0.83.0 or later**. With 0.3.5 or 0.3.6 those controls are hidden, and only the settings you change are sent. With an older version, this section says to update it. You can still change these settings on RulZ LLM Suite's My Models page. (Technical details: [load-config endpoint](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Local-API-Server#load-settings-from-other-apps).)
+**Requirement:** load settings need **RulZ LLM Suite 0.3.5 or later**, the GPU split, draft tuning and memory estimate need **0.3.7 or later**, expert offload needs **0.14.0 or later**, and **Fill GPU n first** needs **0.83.0 or later**.
+
+- With 0.3.5 or 0.3.6 those controls are hidden, and only the settings you change are sent.
+- With an older version, this section says to update it. You can still change these settings on RulZ LLM Suite's My Models page. (Technical details: [load-config endpoint](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Local-API-Server#load-settings-from-other-apps).)
 
 </details>
 
@@ -135,7 +146,10 @@ Since **0.23.0**, with RulZ LLM Suite 0.35.0 or later, the agent uses the [setti
 - A normal task uses **Coding**; a reverse-engineering, practice or batch task uses **Reverse engineering**.
 - **Sampling**: for Coding, values you set under *How it writes* win over the Suite's. For Reverse engineering the Suite's are used as they are. The longest answer is always this app's.
 - **System prompt**: the mode's prompt is added after the agent's own instructions. The safety rules come first.
-- **Load settings**: **Settings for** (under *How it loads*) shows and changes each mode's. When the model is loaded with other settings than the mode has, a bar above the message box offers **Reload with ... settings**. **Keep as is** hides it until the model is loaded again. Nothing reloads by itself, and not while a task or a batch run goes.
+- **Load settings**: **Settings for** (under *How it loads*) shows and changes each mode's.
+  - When the model is loaded with other settings than the mode has, a bar above the message box offers **Reload with ... settings**.
+  - **Keep as is** hides it until the model is loaded again.
+  - Nothing reloads by itself, and not while a task or a batch run goes.
 
 The settings are read once when a task starts, and the conversation says in one line what was used.
 
@@ -153,7 +167,9 @@ Models that RulZ LLM Suite runs on [vast.ai](LLM-Suite-vast-ai) are marked **on 
 
 ## OpenRouter models
 
-Since 0.24.0, with RulZ LLM Suite 0.36.0 or later, the model list also shows [OpenRouter](LLM-Suite-OpenRouter) models, the ones you allowed for other apps in the Suite. They are marked **OpenRouter, Free** or **OpenRouter, Paid**, and a warning says that your messages, the PDFs you attach, the files the agent reads and what its tools return are sent to OpenRouter and may cost money.
+Since 0.24.0, with RulZ LLM Suite 0.36.0 or later, the model list also shows [OpenRouter](LLM-Suite-OpenRouter) models, the ones you allowed for other apps in the Suite.
+
+They are marked **OpenRouter, Free** or **OpenRouter, Paid**, and a warning says that your messages, the PDFs you attach, the files the agent reads and what its tools return are sent to OpenRouter and may cost money.
 
 - An OpenRouter model is used only when you choose it yourself, never as a stand-in. If it is no longer listed (for example the key was removed), the app says so and waits until you choose.
 - It has no load settings here. Its context limit is set on RulZ LLM Suite's OpenRouter page, and the app points you there when a task needs a bigger context.
@@ -164,4 +180,8 @@ Since 0.24.0, with RulZ LLM Suite 0.36.0 or later, the model list also shows [Op
 
 ## From the phone
 
-Since [RulZ Coding Agent for Android](Coding-Agent-Android-App#model-and-settings) 0.3.0, the phone has the same Model settings (**Settings → AI model → Model settings**), except **Expert offload (MoE)**, which is only here; a value set here is kept when the phone saves other changes. Tapping the model under the project name opens a quick switch. Changes made there are saved on the computer, so both stay in sync. Older phone versions can only pick the model; their tasks still use the settings saved here.
+Since [RulZ Coding Agent for Android](Coding-Agent-Android-App#model-and-settings) 0.3.0, the phone has the same Model settings (**Settings → AI model → Model settings**), except **Expert offload (MoE)**, which is only here; a value set here is kept when the phone saves other changes.
+
+- Tapping the model under the project name opens a quick switch.
+- Changes made there are saved on the computer, so both stay in sync.
+- Older phone versions can only pick the model; their tasks still use the settings saved here.

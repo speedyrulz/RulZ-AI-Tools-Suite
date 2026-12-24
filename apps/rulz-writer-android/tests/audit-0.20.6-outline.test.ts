@@ -10,7 +10,7 @@ vi.mock('react', async (orig) => {
     return [h.cells[i], (v: unknown) => (h.cells[i] = typeof v === 'function' ? (v as (x: unknown) => unknown)(h.cells[i]) : v)]
   }
   const useRef = (v: unknown) => useState(() => ({ current: v }))[0]
-  return { ...real, useState, useRef, useCallback: (f: unknown) => f }
+  return { ...real, useState, useRef, useCallback: (f: unknown) => f, useMemo: (f: () => unknown) => f(), useDeferredValue: (v: unknown) => v, useEffect: () => undefined }
 })
 vi.mock('zustand', async () => {
   const { createStore } = await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
@@ -68,6 +68,6 @@ it('says the trash is empty only when the computer said so', async () => {
   expect(trashLine('failed', 0)).toMatch(/could not be read/)
   expect(trashLine('failed', 2)).toMatch(/list from before/)
   const { useProject } = await import('../src/stores/project')
-  useProject.setState({ state: { folder: 'F' } as never })
+  useProject.setState({ state: { folder: 'F', project: { id: 'p', title: 'T' } } as never })
   expect(await useProject.getState().loadTrash()).toBe(false)
 })
