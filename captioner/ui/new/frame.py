@@ -876,14 +876,20 @@ class NewFrame(QObject):
         """A message too long for the header's height ends in "…" after a whole word (the tooltip and, for what
         matters, the log have all of it)."""
         label = self.note
-        if not label.isVisible() or label.heightForWidth(label.width()) < 0:
+        if not label.isVisible() or not text:
             return text
-        words = text.split(" ")
-        label.setText(text)
-        while len(words) > 1 and label.heightForWidth(label.width()) > label.height():
-            words.pop()
-            label.setText(" ".join(words) + "…")
-        return label.text()
+
+        def fits(shown):
+            label.setText(shown)
+            return label.heightForWidth(label.width()) <= label.height()
+        if fits(text):
+            return text
+        words = text[:2000].split(" ")  # far more than there is room for
+        low, high = 1, len(words)  # low words fit, or are all there is
+        while high - low > 1:
+            mid = (low + high) // 2
+            low, high = (mid, high) if fits(" ".join(words[:mid]) + "…") else (low, mid)
+        return " ".join(words[:low]) + "…"
 
     def show_note(self, text, ms=2500):
         self.note.setText(text)
