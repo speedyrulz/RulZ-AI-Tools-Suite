@@ -1,8 +1,14 @@
 package com.rulz.writer.android;
 
+import android.app.Activity;
+import android.content.Context;
+import android.media.AudioManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
+import android.view.WindowManager;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -20,6 +26,9 @@ import org.json.JSONException;
  * the last chunk has been spoken, "error" { generation, message } when the engine fails (the rest of the queue is then
  * cancelled). speak() resolves with { generation }. Events from a reading that was stopped or replaced are dropped
  * (each speak call has its own number in the utterance ids).
+ *
+ * While it is speaking, and only then, the screen is kept on and audio focus is held. When the focus is lost (a call,
+ * another player) or the app is stopped, the voice is silenced and "interrupted" { generation } tells the app to pause.
  */
 @CapacitorPlugin(name = "Tts")
 public class TtsPlugin extends Plugin {
@@ -36,11 +45,109 @@ public class TtsPlugin extends Plugin {
     /** Which speak call is current; chunks of older ones are ignored. */
     private int generation = 0;
     private int chunkCount = 0;
+    /** How many times stop (or destroy) was called: a speak that waited for the engine across one does not start. */
+    private int stops = 0;
+    /** The queue of the current generation is being spoken. */
+    private boolean speaking = false;
+
+    /** After the last chunk, a moment for the next part of the reading before the screen and the sound are let go. */
+    private static final long NEXT_PART_MS = 3000;
+    /** After a stop, so that a skip or a change of speed does not hand the sound back and take it again. */
+    private static final long FOCUS_AFTER_STOP_MS = 1000;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    /** Runs on the UI thread and follows `speaking` as it is then, so the order of the posts does not matter. */
+    private final Runnable applyScreen = () -> {
+        boolean on;
+        synchronized (lock) {
+            on = speaking;
+        }
+        keepScreenOn(on);
+    };
+    private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
+        // A short sound that only asks others to be quieter (LOSS_TRANSIENT_CAN_DUCK) does not pause the reading.
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) interrupt();
+    };
+    private final Runnable releaseFocus = () -> {
+        synchronized (lock) {
+            if (!speaking) abandonFocus();
+        }
+    };
+
+    private void keepScreenOn(boolean on) {
+        Activity activity = getActivity();
+        if (activity == null) return;
+        if (on) activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private AudioManager audio() {
+        return (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+    }
+
+    /** The form for every Android the app runs on (the newer request needs Android 8). */
+    @SuppressWarnings("deprecation")
+    private boolean takeFocus() {
+        AudioManager manager = audio();
+        return manager == null
+            || manager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void abandonFocus() {
+        AudioManager manager = audio();
+        if (manager != null) manager.abandonAudioFocus(focusListener);
+    }
+
+    /** The queue was just given to the engine. Call with the lock held. */
+    private void started() {
+        speaking = true;
+        main.removeCallbacks(applyScreen);
+        main.removeCallbacks(releaseFocus);
+        main.post(applyScreen);
+    }
+
+    /** Nothing is being spoken any more. Call with the lock held. */
+    private void ended(long screenMs, long focusMs) {
+        speaking = false;
+        main.removeCallbacks(applyScreen);
+        main.removeCallbacks(releaseFocus);
+        main.postDelayed(applyScreen, screenMs);
+        main.postDelayed(releaseFocus, focusMs);
+    }
+
+    /** Silences the voice and tells the app, which pauses and keeps the place. */
+    private void interrupt() {
+        final int was;
+        synchronized (lock) {
+            if (!speaking) return;
+            was = generation++;
+            if (tts != null) tts.stop();
+            ended(0, 0);
+        }
+        JSObject e = new JSObject();
+        e.put("generation", was);
+        notifyListeners("interrupted", e);
+    }
+
+    /** The app is no longer on screen (another app, the phone locked). */
+    @Override
+    protected void handleOnStop() {
+        interrupt();
+        super.handleOnStop();
+    }
 
     @Override
     protected void handleOnDestroy() {
         synchronized (lock) {
             generation++;
+            stops++;
+            speaking = false;
+            main.removeCallbacks(applyScreen);
+            main.removeCallbacks(releaseFocus);
+            // handleOnDestroy is on the UI thread.
+            keepScreenOn(false);
+            abandonFocus();
             if (tts != null) {
                 tts.stop();
                 tts.shutdown();
@@ -124,7 +231,8 @@ public class TtsPlugin extends Plugin {
             if (id == null) return;
             boolean last;
             synchronized (lock) {
-                last = id[1] == chunkCount - 1;
+                last = id[0] == generation && id[1] == chunkCount - 1;
+                if (last) ended(NEXT_PART_MS, NEXT_PART_MS);
             }
             if (last) {
                 JSObject e = new JSObject();
@@ -152,6 +260,7 @@ public class TtsPlugin extends Plugin {
                 if (id[0] != generation) return;
                 generation++;
                 if (tts != null) tts.stop();
+                ended(0, 0);
             }
             JSObject e = new JSObject();
             e.put("generation", id[0]);
@@ -207,26 +316,31 @@ public class TtsPlugin extends Plugin {
             return;
         }
         final float rate = call.getFloat("rate", 1.0f);
-        whenReady(ok -> speakNow(call, chunks, rate, ok, null));
+        final int asked;
+        synchronized (lock) {
+            asked = stops;
+        }
+        whenReady(ok -> speakNow(call, chunks, rate, ok, null, asked));
     }
 
     /**
      * Queues the chunks. An engine that was updated or closed by the phone refuses them, and the connection to it never
      * comes back: it is given up and a new one is tried, once. `retryOf`: the generation the first try left behind.
      */
-    private void speakNow(PluginCall call, List<String> chunks, float rate, boolean ok, Integer retryOf) {
+    private void speakNow(PluginCall call, List<String> chunks, float rate, boolean ok, Integer retryOf, int asked) {
         if (!ok) {
             call.reject("no-voice");
             return;
         }
         final int mine;
         boolean refused = false;
+        boolean denied = false;
         synchronized (lock) {
             if (tts == null) {
                 call.reject("no-voice");
                 return;
             }
-            if (retryOf != null && retryOf != generation) {
+            if (asked != stops || (retryOf != null && retryOf != generation)) {
                 // Stopped or replaced while the new engine was starting.
                 call.reject("The reading was stopped.");
                 return;
@@ -235,9 +349,11 @@ public class TtsPlugin extends Plugin {
             mine = generation;
             tts.stop();
             chunkCount = chunks.size();
+            // Refused during a call, for one: nothing is queued, and the app pauses.
+            denied = !takeFocus();
             tts.setSpeechRate(rate > 0 ? rate : 1.0f);
             int max = Math.min(TextToSpeech.getMaxSpeechInputLength(), 4000);
-            for (int i = 0; i < chunks.size() && !refused; i++) {
+            for (int i = 0; i < chunks.size() && !refused && !denied; i++) {
                 String text = chunks.get(i);
                 if (text.length() >= max) text = text.substring(0, max - 1);
                 int r = tts.speak(text, i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, generation + ":" + i);
@@ -249,16 +365,26 @@ public class TtsPlugin extends Plugin {
                 tts = null;
                 usable = false;
                 generation++;
+                ended(0, 0);
+            } else if (denied) {
+                ended(0, 0);
+            } else {
+                started();
             }
         }
         if (refused) {
-            if (retryOf == null) whenReady(again -> speakNow(call, chunks, rate, again, mine + 1));
+            if (retryOf == null) whenReady(again -> speakNow(call, chunks, rate, again, mine + 1, asked));
             else call.reject("Couldn't start the voice.");
             return;
         }
         JSObject result = new JSObject();
         result.put("generation", mine);
         call.resolve(result);
+        if (denied) {
+            JSObject e = new JSObject();
+            e.put("generation", mine);
+            notifyListeners("interrupted", e);
+        }
     }
 
     /** Stops reading now. */
@@ -266,7 +392,9 @@ public class TtsPlugin extends Plugin {
     public void stop(PluginCall call) {
         synchronized (lock) {
             generation++;
+            stops++;
             if (tts != null && usable) tts.stop();
+            ended(0, FOCUS_AFTER_STOP_MS);
         }
         call.resolve();
     }

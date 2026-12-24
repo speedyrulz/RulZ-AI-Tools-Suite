@@ -10,6 +10,7 @@ import { InterviewTab } from '../components/InterviewTab'
 import { JobsSheet } from '../components/JobCards'
 import { NeedsComputer } from '../components/NeedsComputer'
 import { OutlineSheet } from '../components/OutlineSheet'
+import { ReadingBar } from '../components/ReadAloud'
 import { SearchSheet } from '../components/SearchSheet'
 import { StateTab } from '../components/StateTab'
 import { WriteTab } from '../components/WriteTab'
@@ -218,6 +219,7 @@ export function Workspace() {
           </>
         )}
       </div>
+      <ReadingBar />
       {!focused && (
         <nav className="pb-safe px-safe shrink-0 border-t border-border bg-panel">
           <div className="grid grid-cols-6">

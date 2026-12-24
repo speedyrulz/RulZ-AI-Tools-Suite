@@ -28,6 +28,7 @@ import { useLink } from './stores/link'
 import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
 import { useResume } from './stores/resume'
+import { listenForLeaving } from './lib/speech'
 import { useUi } from './stores/ui'
 
 let started = false
@@ -47,6 +48,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useOffline.getState().init()
   void useResume.getState().ready()
   initDraftSync()
+  // Switching apps or locking the phone pauses reading aloud.
+  listenForLeaving()
   listenForProjectChanges()
   listenForFileChanges()
   listenForAdventureChanges()
