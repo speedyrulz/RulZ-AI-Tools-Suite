@@ -56,7 +56,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, SettingsAreRead, SettingsKey, SettingsBoxes, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
@@ -754,6 +754,155 @@ static class AppTests
         Call(form, "ShowImageMenu", new Point(5, view.Height / 2));
         Check(Get(form, "_menu") == null, "not while names are hidden");
         Close(form);
+    }
+
+    static uint Crc(byte[] data)
+    {
+        uint crc = 0xFFFFFFFF;
+        foreach (byte b in data)
+        {
+            crc ^= b;
+            for (int i = 0; i < 8; i++) crc = (crc & 1) != 0 ? crc >> 1 ^ 0xEDB88320 : crc >> 1;
+        }
+        return ~crc;
+    }
+
+    static byte[] BigEndianBytes(uint n) { return new[] { (byte)(n >> 24), (byte)(n >> 16), (byte)(n >> 8), (byte)n }; }
+
+    // A picture of dots saved as PNG, with a text chunk (keyword and text) put after its header.
+    static string PngWithText(string folder, string name, string keyword, string text)
+    {
+        byte[] png;
+        using (var b = Dots(900, 700, 255)) png = Saved(b, ImageFormat.Png);
+        string path = Path.Combine(folder, name);
+        if (keyword != null)
+        {
+            var chunk = System.Text.Encoding.UTF8.GetBytes("tEXt" + keyword + "\0" + text);
+            png = png.Take(33).Concat(BigEndianBytes((uint)chunk.Length - 4)).Concat(chunk).Concat(BigEndianBytes(Crc(chunk))).Concat(png.Skip(33)).ToArray();
+        }
+        File.WriteAllBytes(path, png);
+        return path;
+    }
+
+    static string A1111(int seed, string prompt)
+    {
+        return prompt + "\nSteps: 20, Sampler: Euler a, CFG scale: 7, Seed: " + seed + ", Size: 900x700, Model: orchard_v2";
+    }
+
+    static void SettingsAreRead()
+    {
+        string p = Folder("geninfo read");
+        string comfy = ("{'1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': 'orchard.safetensors'}},"
+            + "'2': {'class_type': 'KSampler', 'inputs': {'model': ['1', 0], 'seed': 42, 'steps': 30, 'cfg': 6.5, 'sampler_name': 'euler', 'scheduler': 'normal'}},"
+            + "'3': {'class_type': 'SaveImage', 'inputs': {'images': ['2', 0]}}}").Replace('\'', '"');
+        using (var plain = LoadedImage.Load(PngWithText(p, "plain.png", null, null)))
+        using (var a = LoadedImage.Load(PngWithText(p, "a.png", "parameters", A1111(123, "a red apple"))))
+        using (var c = LoadedImage.Load(PngWithText(p, "c.png", "prompt", comfy)))
+        using (var damaged = LoadedImage.Load(PngWithText(p, "d.png", "prompt", "{'1': {".Replace('\'', '"'))))
+        {
+            Check(plain.IsPngFile && plain.Generation == null, "a PNG without text has no settings");
+            Check(a.Generation != null && a.Generation.Seed == "123" && a.Generation.Model == "orchard_v2" && a.Generation.Prompt == "a red apple", "A1111 settings are read");
+            Check(c.Generation != null && c.Generation.Seed == "42" && c.Generation.Model == "orchard", "ComfyUI settings are read");
+            Check(damaged.Error == null && damaged.Generation == null, "a damaged text chunk still opens, without settings: " + damaged.Error);
+            var pixels = Bytes(plain.Bitmap);
+            Check(Bytes(a.Bitmap).SequenceEqual(pixels) && Bytes(c.Bitmap).SequenceEqual(pixels) && Bytes(damaged.Bitmap).SequenceEqual(pixels), "the text changes no pixel");
+            Check(MainForm.SettingsText(a.Generation).Contains("Seed: 123") && MainForm.SettingsText(a.Generation).Contains("Prompt: a red apple"), "Copy settings has every value");
+        }
+        string jpeg = Path.Combine(p, "j.jpg");
+        using (var b = Dots(300, 200, 255)) b.Save(jpeg, ImageFormat.Jpeg);
+        using (var j = LoadedImage.Load(jpeg)) Check(j.Error == null && !j.IsPngFile && j.Generation == null, "a JPEG has no settings");
+    }
+
+    static void SettingsKey()
+    {
+        string p = Folder("geninfo key");
+        var files = new[] { 1, 2, 3, 4 }.Select(n => PngWithText(p, n + ".png", "parameters", A1111(n, "a red apple"))).ToArray();
+        var form = Open("loserAction=3");
+        Add(form, files);
+        var view = (CompareView)Get(form, "_view");
+        form.FocusView();
+        Check(!form.GenerationSettings && !view.ShowGeneration, "off at first");
+        Key(form, Keys.I, false);
+        Key(form, Keys.I, true);
+        Check(form.GenerationSettings && view.ShowGeneration && File.ReadAllText(DataFile("settings.ini")).Contains("geninfo=True"), "I shows the settings, once per press, and it is saved");
+        Painted(view);
+        Check(Get(view, "_infoBoxes") != null, "the boxes are there");
+        var menuAt = new Point(5, view.Height / 2);
+        Call(form, "ShowImageMenu", menuAt);
+        var menu = (ContextMenuStrip)Get(form, "_menu");
+        Check(menu != null && menu.Items.Count == 4, "an image with settings can copy them");
+        if (menu != null) menu.Close();
+        form.SetBlind(true);
+        WaitFor(() => !(bool)Get(form, "_busy") && (bool)Get(form, "_ready"));
+        Painted(view);
+        Check(Get(view, "_infoBoxes") == null && form.GenerationSettings, "hidden with the names, and still on");
+        Key(form, Keys.I, false);
+        Check(form.GenerationSettings && (string)Get(view, "_note") == CompareView.NamesHiddenNote, "I says why, and leaves it on");
+        Pick(form, true);
+        Pick(form, true);
+        Pick(form, true);
+        Painted(view);
+        Check(!T(form).HasMatch && Get(view, "_infoBoxes") != null, "the champion's settings show");
+        Close(form);
+
+        form = Open("geninfo=True");
+        Check(form.GenerationSettings && ((CompareView)Get(form, "_view")).ShowGeneration, "remembered");
+        form.SwitchUi(false);
+        form.ActiveControl = (Control)Get(form.CurrentLayout, "_txtLosers");
+        Check(!Key(form, Keys.I, false) && form.GenerationSettings, "I typed in a text box is only text");
+        form.FocusView();
+        Call(form.CurrentLayout, "ShowMore");
+        var more = (ContextMenuStrip)Get(form.CurrentLayout, "_moreMenu");
+        var item = more.Items.OfType<ToolStripMenuItem>().First(m => m.Text == "Show generation settings");
+        Check(item.Checked, "the old look's More menu shows it");
+        item.PerformClick();
+        Check(!form.GenerationSettings, "and turns it off");
+        more.Close();
+        Close(form);
+    }
+
+    // The texts in box n of a view's settings boxes.
+    static List<string> BoxTexts(CompareView view, int n)
+    {
+        object box = ((System.Collections.IList)Get(view, "_infoBoxes"))[n];
+        return ((System.Collections.IList)Get(box, "Runs")).Cast<object>().Select(r => (string)Get(r, "Text")).ToList();
+    }
+
+    static void SettingsBoxes()
+    {
+        string p = Folder("geninfo boxes");
+        var a = LoadedImage.Load(PngWithText(p, "a.png", "parameters", A1111(1, "a red apple")));
+        var b = LoadedImage.Load(PngWithText(p, "b.png", "parameters", A1111(2, "a red apple")));
+        var none = LoadedImage.Load(PngWithText(p, "n.png", null, null));
+        using (var view = new CompareView { Size = new Size(1200, 800), BackColor = Color.Black })
+            foreach (bool comfortable in new[] { false, true })
+            {
+                view.UseComfortableType(comfortable);
+                view.ShowPair(a, b, true);
+                Set(view, "_fast", false);
+                byte[] without = Painted(view);
+                view.ShowGeneration = true;
+                Check(!Painted(view).SequenceEqual(without), "the boxes are drawn");
+                List<string> left = BoxTexts(view, 0), right = BoxTexts(view, 1);
+                Check(left.Count == right.Count && left.Count(t => t == "≠") == 1 && left[left.IndexOf("≠") + 1] == "Seed", "only the line that differs is marked");
+                object boxes = Get(view, "_infoBoxes");
+                view.ZoomBy(2f);
+                Set(view, "_center", new PointF(0.3f, 0.6f));
+                Painted(view);
+                Check(ReferenceEquals(boxes, Get(view, "_infoBoxes")), "zooming and panning don't lay the boxes out again");
+                view.ShowPair(a, none, true);
+                Painted(view);
+                Check(!BoxTexts(view, 0).Contains("≠") && BoxTexts(view, 1).SequenceEqual(new[] { "No generation settings in this file" }), "an image without settings says so");
+                view.ShowSingle(a, "Champion", true);
+                Painted(view);
+                Check(((System.Collections.IList)Get(view, "_infoBoxes")).Count == 1 && !BoxTexts(view, 0).Contains("≠"), "one box, nothing marked, for the champion");
+                view.ShowGeneration = false;
+                Painted(view);
+                Check(Get(view, "_infoBoxes") == null, "off, no boxes");
+            }
+        a.Dispose();
+        b.Dispose();
+        none.Dispose();
     }
 
     static void AbandonWhileAdding()

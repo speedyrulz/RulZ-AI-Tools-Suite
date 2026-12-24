@@ -134,7 +134,7 @@ namespace RulZ.ImageTournament
                     Anchor = AnchorStyles.Left,
                     Margin = new Padding(2, 3, 8, 3),
                 });
-            _btnMore = MakeButton("More ▾", "Decide later, keep both, standings, flip view and hidden names");
+            _btnMore = MakeButton("More ▾", "Decide later, keep both, standings, flip view, hidden names and generation settings");
             _btnMore.Click += delegate { ShowMore(); };
             bar.Controls.AddRange(new Control[]
             {
@@ -197,6 +197,7 @@ namespace RulZ.ImageTournament
             _moreMenu.AddOption("Flip view (hold X for the other image)", "X", Form.Mode == ViewMode.Flip,
                 delegate { if (Form.Mode == ViewMode.Flip) Form.LeaveFlip(); else Form.SetMode(ViewMode.Flip); });
             _moreMenu.AddOption("Hide names until there is a champion", null, Form.Blind, delegate { Form.SetBlind(!Form.Blind); });
+            _moreMenu.AddOption("Show generation settings", "I", Form.GenerationSettings, delegate { Form.SetGenerationSettings(!Form.GenerationSettings); });
             _moreMenu.AddLine();
             _moreMenu.Add("Decide later in this round", "Down or L", delegate { Form.DecideLater(); }).Enabled = _canLater;
             _moreMenu.Add("Keep both for the next round", "Up or B", delegate { Form.KeepBoth(); }).Enabled = _canBoth;

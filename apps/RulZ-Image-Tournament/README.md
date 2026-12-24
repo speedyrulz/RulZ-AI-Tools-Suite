@@ -121,7 +121,8 @@ Images you add during a tournament join the end of the current round. Images you
 | Side by side / split | **Side by Side**, **Split** | `V` or `S` toggles |
 | Move the split line | Drag the red divider | |
 | Flip view: one image at a time in the same spot | **More > Flip view** | `X`, then hold `X` to see the other image |
-| Show in Explorer, copy path, copy image | Right-click an image | |
+| Show the settings each image was made with | **More > Show generation settings** (a checkbox in the new look's Settings) | `I` |
+| Show in Explorer, copy path, copy image, copy settings | Right-click an image | |
 | Add images / folder | **Add Images…**, **Add Folder…**, or drag and drop | `Ctrl+O`, `Ctrl+Shift+O` |
 
 Zoom and pan stay in sync. Both images show the same spot measured as a fraction of each image's size from its center, so images of different resolutions still line up. From 300% zoom up, true pixels are shown without smoothing.
@@ -147,6 +148,7 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
 - **Shuffle** randomizes the order of newly added images.
 - **Keep zoom** keeps the zoom and position from one match to the next. This is handy for comparing the same detail across a burst of similar shots.
 - **Hide names until there is a champion** (under **More**) hides the file names and sizes during a match, so they can't sway you. Images you add are then shuffled. Turned on before the first pick, it also shuffles the images already there. The right-click menu is off while names are hidden.
+- **Show generation settings** (under **More**, or in the new look's Settings; key `I`) shows a box at the bottom of each image with what it was made with: model, LoRAs, seed, steps, CFG, sampler, scheduler and prompt. See [Generation settings](#generation-settings).
 - **Light mode** (at the right end of the toolbar) switches between the dark look and a light one with a white background. It switches immediately and is remembered.
 
 The first time the app starts, it asks you to choose a look, Dark or Light. Closing that window without choosing keeps Dark. You can change it any time with **Light mode**.
@@ -176,6 +178,12 @@ To keep settings and progress somewhere else, set the `RULZ_TOURNAMENT_DATA` env
 set RULZ_TOURNAMENT_DATA=D:\Portable\TournamentData
 "RulZ Image Tournament.exe"
 ```
+
+## Generation settings
+
+Press `I` to see how the images were made. The settings are read from PNG files made with ComfyUI or A1111/Forge. Lines that differ between the two images are marked with `≠`, in bold and in the accent colour. A long prompt is cut to the part where the two differ. Right-click an image and choose **Copy settings** to copy its values in full.
+
+Custom ComfyUI nodes may leave a line empty. JPEG and WebP files are not read. While names are hidden, the settings are hidden too until there is a champion.
 
 ## The new look (preview)
 

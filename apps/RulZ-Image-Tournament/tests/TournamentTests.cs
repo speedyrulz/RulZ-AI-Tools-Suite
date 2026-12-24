@@ -384,6 +384,7 @@ static class TournamentTests
         InboxFlagTests();
         OldCopyTests();
         SendToTests.Run(Check);
+        GenerationInfoTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;

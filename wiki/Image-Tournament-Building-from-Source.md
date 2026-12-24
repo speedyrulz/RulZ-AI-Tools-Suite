@@ -36,6 +36,7 @@ What each source file does.
 | `src\ThemedMenu.cs` | The drop-down menus in the RulZ look: an image's menu and **More**. |
 | `src\ThemedControls.cs` | The rounded buttons, toggles and check boxes in the RulZ look, with a 2 px ring for keyboard focus. |
 | `src\SendTo.cs` | Hands the champion to RulZ Image Preparer through the launcher. |
+| `src\GenerationInfo.cs` | Reads the generation settings from a PNG's text (ComfyUI and A1111/Forge) and compares two images'. No UI code. |
 | `src\Scene.cs` | Works out where both images go and draws them, on the screen or ahead of time. |
 | `src\Support.cs` | Color palettes (dark and light), settings storage, and small Windows helpers such as the folder picker and the same-file check. |
 | `src\RecycleBin.cs` | Sends a loser to the Recycle Bin, and only there: a file Windows can't recycle is left alone instead of deleted for good. |
@@ -43,6 +44,7 @@ What each source file does.
 | `src\Program.cs` | Entry point, long-path support and version number. |
 | `tests\TournamentTests.cs` | Tests for the bracket and everything that needs no window: saving, the picks journal, one running copy, memory limits. |
 | `tests\SendToTests.cs` | The suite's shared Send to cases (`tests\fixtures\send-to.json` in the repository's root). |
+| `tests\GenerationInfoTests.cs` | Tests for reading and comparing generation settings, on made-up PNG files. |
 | `tests\AppTests.cs` | Tests that run the window itself (new look), on a temporary data folder, and the `.bat` files. |
 | `tests\WindowTests.cs` | Tests for the standings window and its grid, in both looks. |
 | `tools\make_logo.py` | Builds the logo files from `assets\logo-source.webp` (needs Pillow). |
@@ -59,7 +61,7 @@ What each source file does.
 <details>
 <summary>What the tests check</summary>
 
-**Bracket and files** (`TournamentTests.cs`, `SendToTests.cs`), before the build:
+**Bracket and files** (`TournamentTests.cs`, `SendToTests.cs`, `GenerationInfoTests.cs`), before the build:
 
 - pairing order, byes, and every image count from 0 to 70 (each image loses exactly once, and there are *n − 1* matches)
 - saving and loading mid-tournament, and refusing a damaged save file
@@ -69,6 +71,7 @@ What each source file does.
 - that adding 20,000 images and taking 2,000 undo snapshots stay fast
 - which controls keep the arrow keys for themselves, and that a held-down key is recognised
 - the suite's shared Send to cases
+- reading and comparing generation settings
 
 **The built `.exe`:** that it says it targets .NET Framework 4.8. The compiler doesn't add that by itself, and without it .NET falls back to older behaviour (long paths blocked, accessibility improvements off).
 

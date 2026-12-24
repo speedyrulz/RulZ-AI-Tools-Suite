@@ -137,7 +137,7 @@ namespace RulZ.ImageTournament
         // The options, as the layouts show them and settings.ini keeps them.
         int _loserAction;
         string _losersFolder = "";
-        bool _subfolders, _shuffle, _keepZoom, _blind;
+        bool _subfolders, _shuffle, _keepZoom, _blind, _genInfo;
         ViewMode _twoUp; // the view V goes back to from the flip view
         ToolStripDropDown _menu; // the open menu of an image
         bool _reordering; // a change of the order is being saved (see ChangeOrder): adds wait for it
@@ -343,10 +343,28 @@ namespace RulZ.ImageTournament
         internal bool Shuffle { get { return _shuffle; } }
         internal bool KeepZoom { get { return _keepZoom; } }
         internal bool Blind { get { return _blind; } }
+        internal bool GenerationSettings { get { return _genInfo; } }
 
         internal void SetSubfolders(bool on) { _subfolders = on; SaveOptions(); }
         internal void SetShuffle(bool on) { _shuffle = on; SaveOptions(); }
         internal void SetKeepZoom(bool on) { _keepZoom = on; SaveOptions(); }
+
+        internal void SetGenerationSettings(bool on)
+        {
+            _genInfo = _view.ShowGeneration = on;
+            if (!on) _view.ShowNote(null);
+            _layout.ShowOptions();
+            SaveOptions();
+        }
+
+        // I. While names are hidden during a match there is nothing to see, so it never turns the setting off then: it
+        // turns it on and says why no boxes show.
+        void ToggleGenerationSettings()
+        {
+            bool hidden = _blind && _t.HasMatch;
+            SetGenerationSettings(hidden || !_genInfo);
+            if (hidden) _view.ShowNote(CompareView.NamesHiddenNote);
+        }
 
         // Blind mode hides the names until there is a champion. Before the first pick it also shuffles what is there: images
         // are paired in the order of their names.
@@ -355,6 +373,7 @@ namespace RulZ.ImageTournament
             if (on == _blind) return;
             if (_busy || AddsWait || Stopping) { _layout.ShowOptions(); return; } // a pick is being carried out: it keeps its match
             _blind = _view.Blind = on;
+            _view.ShowNote(null);
             _layout.ShowOptions();
             SaveOptions();
             UpdateStatus();
@@ -449,7 +468,18 @@ namespace RulZ.ImageTournament
             menu.Add("Show in Explorer", null, delegate { if (!_busy) ShowInExplorer(path); });
             menu.Add("Copy path", null, delegate { CopyToClipboard("the path", () => path); });
             if (image.Bitmap != null) menu.Add("Copy image", null, delegate { CopyToClipboard("the image", () => _view.CopyOf(image)); });
+            GenerationInfo made = image.Generation;
+            if (made != null && made.Problem == null) menu.Add("Copy settings", null, delegate { CopyToClipboard("the settings", () => SettingsText(made)); });
             menu.Show(_view, at);
+        }
+
+        // Every value in full, one "Label: value" line each (a prompt may have several lines of its own).
+        internal static string SettingsText(GenerationInfo info)
+        {
+            var lines = new List<string>();
+            foreach (var row in GenerationInfo.Compare(info, null))
+                lines.Add(row.Key + ": " + row.Value[0].Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n"));
+            return string.Join("\r\n", lines.ToArray());
         }
 
         void CopyToClipboard(string what, Func<object> get)
@@ -478,6 +508,7 @@ namespace RulZ.ImageTournament
             _shuffle = _settings.GetBool("shuffle", false);
             _keepZoom = _settings.GetBool("keepZoom", false);
             _blind = _view.Blind = _settings.GetBool("blind", false);
+            _genInfo = _view.ShowGeneration = _settings.GetBool("geninfo", false);
             _twoUp = _settings.Get("viewMode", "") == "Split" ? ViewMode.Split : ViewMode.SideBySide;
             SetMode(_settings.GetBool("flip", false) ? ViewMode.Flip : _twoUp); // shows all the options
         }
@@ -697,6 +728,7 @@ namespace RulZ.ImageTournament
             _settings.Set("viewMode", _twoUp); // the launcher's backup and older versions know these two
             _settings.Set("flip", _view.Mode == ViewMode.Flip);
             _settings.Set("blind", _blind);
+            _settings.Set("geninfo", _genInfo);
             if (!_themeUnchosen) _settings.Set("theme", Theme.IsLight ? "light" : "dark");
         }
 
@@ -2224,6 +2256,9 @@ namespace RulZ.ImageTournament
                     if (KeyRouting.IsRepeat(msg)) return true;
                     if (_view.Mode != ViewMode.Flip) SetMode(ViewMode.Flip);
                     else _view.ShowOther = true;
+                    return true;
+                case Keys.I:
+                    if (!KeyRouting.IsRepeat(msg)) ToggleGenerationSettings();
                     return true;
                 case Keys.F:
                 case Keys.D0:

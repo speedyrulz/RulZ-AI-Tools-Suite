@@ -31,6 +31,7 @@
 
 | Version | What changed |
 | --- | --- |
+| 1.12.0 | **Generation settings:** press `I` to see the model, LoRAs, seed, steps, CFG, sampler, scheduler and prompt of each image, with the lines that differ marked. Read from PNG files made with ComfyUI or A1111/Forge ([how](Image-Tournament-Comparing-Images#generation-settings)). |
 | 1.11.0 | **Standings:** see how far every image got once there is a champion. Copy the best ones to a folder, down to the group you choose, or save the list as CSV. |
 | 1.10.0 | Can't choose? **Decide later** (`↓` or `L`) puts the pair at the end of the round, and **Keep both** (`↑` or `B`) sends both images to the next round. No file is touched, and Undo takes both back. |
 | 1.9.0 | **Flip view:** press `X` to see one image at a time and hold `X` for the other one in exactly the same spot. **Hide names until there is a champion** takes file names and sizes out of the decision and shuffles the images. **Right-click** an image to show it in Explorer or copy it or its path. In the old look the new options are under **More**. |

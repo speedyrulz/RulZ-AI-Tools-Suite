@@ -39,7 +39,7 @@ namespace RulZ.ImageTournament
         NText _folderLabel, _folderHint;
         NField _folder;
         NButton _browse;
-        NCheck _subfolders, _shuffle, _keepZoom, _blind;
+        NCheck _subfolders, _shuffle, _keepZoom, _blind, _genInfo;
         NSegmented _themeSwitch;
         NSlider _pageSlider;
         NText _pageHint;
@@ -372,6 +372,8 @@ namespace RulZ.ImageTournament
 
             _blind = s.Add(new NCheck { Text = "Hide names until there is a champion", Hint = "Hides the file names and sizes during a match, so they can't sway you. Images you add are shuffled; turned on before the first pick, it shuffles the ones already here too." }, 8);
             _blind.CheckedChanged += delegate { if (!_syncing) Form.SetBlind(_blind.Checked); };
+            _genInfo = s.Add(new NCheck { Text = "Show generation settings", Hint = "Shows the model, LoRAs, seed, prompt and more on each image, from PNG files made with ComfyUI or A1111/Forge. Lines that differ are marked. Key I." }, 8);
+            _genInfo.CheckedChanged += delegate { if (!_syncing) Form.SetGenerationSettings(_genInfo.Checked); };
 
             Section(s, "Look", null, 28);
             s.Add(new NText { Text = "Theme", Font = NM.Text(16), Tone = NTone.Text }, 8);
@@ -423,6 +425,7 @@ namespace RulZ.ImageTournament
                 new[] { "Side by side or split", "V or S" },
                 new[] { "Move the split line", "Drag the red divider" },
                 new[] { "Flip view", "X, then hold X for the other image" },
+                new[] { "Show generation settings", "I" },
                 new[] { "An image's menu", "Right-click it" },
                 new[] { "Add images", "Ctrl+O, or drop them on the window" },
                 new[] { "Add a folder", "Ctrl+Shift+O" },
@@ -556,6 +559,7 @@ namespace RulZ.ImageTournament
                 _shuffle.Checked = Form.Shuffle;
                 _keepZoom.Checked = Form.KeepZoom;
                 _blind.Checked = Form.Blind;
+                _genInfo.Checked = Form.GenerationSettings;
                 _viewSwitch.SelectedIndex = Form.Mode == ViewMode.Flip ? 2 : Form.Mode == ViewMode.Split ? 1 : 0;
                 _themeSwitch.SelectedIndex = Theme.IsLight ? 1 : 0;
                 _pageSlider.Value = PagePercent;
