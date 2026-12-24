@@ -31,6 +31,8 @@ export interface AppSettings {
   remotePort: number
   /** Secret the phone sends to connect; made the first time phone access is turned on. */
   remoteToken: string
+  /** Keep this computer awake the whole time phone access is on, so the phone can always connect. Only this computer changes it. */
+  remoteStayAwake: boolean
   /** Leave the thought-process box open once the answer starts, instead of folding it away. */
   keepThinkingOpen: boolean
   /**
@@ -292,6 +294,8 @@ export type TimelineItem =
       taskId: string
       /** Sent while the task ran; `cut` when it cut the model's reply short. */
       note?: 'queued' | 'cut'
+      /** The owner's answer to a question of the running task, not a request of its own (missing in older files). */
+      answer?: boolean
       /** PDFs attached to this request (older app versions and the older phone app ignore the field). */
       attachments?: PdfAttachment[]
     }
@@ -542,6 +546,19 @@ export interface RunState {
   stoppedByOwner?: boolean
   /** "Run my app" was clicked but no way to run the project was found. */
   unknown?: boolean
+}
+
+/** The width of the page in run:screenshot: a phone's (390 x 844) or a computer's (1280 x 800). */
+export type AppShotView = 'phone' | 'computer'
+
+/** A picture of the open project's web page, as a fresh visit shows it: not signed in, first screen only. */
+export interface AppShot {
+  jpegBase64: string
+  /** Size of the picture in pixels. */
+  width: number
+  height: number
+  view: AppShotView
+  takenAt: number
 }
 
 export type RunEvent =

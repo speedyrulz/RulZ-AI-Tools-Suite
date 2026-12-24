@@ -158,7 +158,7 @@ class CardDelegate(QStyledItemDelegate):
         p.setFont(f)
         fm = QFontMetrics(f)
         if review:  # why it needs review, at the right of the name where there is room for it
-            room = min(fm.horizontalAdvance(review), nr.width() * 3 // 5)
+            room = min(fm.horizontalAdvance(review) + 2, nr.width() * 2 // 3)  # "doesn't match" fits in the new look
             p.save()
             p.setPen(QColor("#f59e0b" if pal.base().color().lightness() < 128 else "#b45309"))
             p.drawText(QRect(nr.right() - room + 1, nr.top(), room, self.name_h), Qt.AlignVCenter | Qt.AlignRight,

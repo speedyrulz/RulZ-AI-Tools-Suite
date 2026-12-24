@@ -40,7 +40,7 @@ vi.mock('@capacitor/core', () => ({
       h.pending = null
       return { item }
     },
-    readChunk: async (o: { length: number }) => ({ data: btoa('x'.repeat(o.length)), bytes: o.length }),
+    readChunk: async (o: { length: number }) => ({ data: btoa('%PDF-'.padEnd(o.length, 'x').slice(0, o.length)), bytes: o.length }),
     release: async (o: { ids: string[] }) => void h.released.push(...o.ids)
   })
 }))
@@ -223,12 +223,18 @@ describe('19 and 21: a share that could not be read says so', () => {
   })
 
   it('refuses a PDF the phone cannot open as unreadable, not as empty, and takes the others', async () => {
-    const { checkShared, parseShared } = await import('../src/lib/share')
+    const { parseShared } = await import('../src/lib/share')
+    const s = await boot()
+    await connect(s)
+    const { addSharedFiles } = await import('../src/stores/pdf')
     const item = parseShared({ kind: 'pdfs', files: [pdf('gone', { size: 0, unreadable: true }), pdf('ok'), pdf('empty', { size: 0 })] })
     if (item?.kind !== 'pdfs') throw new Error('not PDFs')
-    const r = checkShared(item.files, 0)
-    expect(r.accepted.map((f) => f.id)).toEqual(['ok'])
-    expect(r.problems).toEqual(['gone.pdf could not be read from this phone. Share it again.', 'empty.pdf is empty.'])
+    const problems = addSharedFiles(item.files)
+    expect(s.usePdf.getState().chips.map((c) => c.name)).toEqual(['ok.pdf'])
+    expect(h.released).toEqual(['gone', 'empty'])
+    expect(problems).toEqual(['gone.pdf could not be read from this phone. Share it again.', 'empty.pdf is empty.'])
+    // Its upload ends here, not in the next test.
+    await vi.waitFor(() => expect(s.usePdf.getState().chips[0].state).toBe('ready'))
   })
 })
 
@@ -264,7 +270,7 @@ describe('31: a computer too old for PDFs', () => {
     s.usePdf.getState().markOlder()
     s.usePdf.getState().add([])
     expect(h.toasts).toEqual([])
-    s.usePdf.getState().add([{ name: 'a.pdf', size: 5, slice: async () => new Uint8Array(5) }])
+    s.usePdf.getState().add([{ name: 'a.pdf', size: 5, slice: async () => new TextEncoder().encode('%PDF-') }])
     expect(h.toasts).toEqual([OLD])
     expect(s.usePdf.getState().chips).toEqual([])
   })

@@ -1,12 +1,12 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Obj } from '@shared/flow/contract'
-import { loadRun, RunCache, type LoadedRun } from '../src/main/flowFiles'
+import { loadRun, RunCache, SETTLED_AFTER_MS, type LoadedRun } from '../src/main/flowFiles'
 import { FlowService, type FlowPort } from '../src/main/flowService'
 import { FlowSettingsStore } from '../src/main/flowSettings'
 import { listsWanted, windowShown } from '../src/renderer/src/flow/model'
-import { makeRun, tempDir } from './flowMainRun'
+import { makeRun, tempDir, type TestRun } from './flowMainRun'
 
 // The speed audit of the Workflows window (2026-12-22): runs are read again only when their files changed, the PC's cards
 // and the apps' saved lists are asked for only when somebody looks at them.
@@ -26,6 +26,9 @@ const counting = async (folder: string): Promise<LoadedRun | null> => {
   reads.push(folder)
   return loadRun(folder)
 }
+
+/** A clock by which the files these tests just wrote have rested long enough to be kept. */
+const later = (): number => Date.now() + 60_000
 
 function service(loaded: RunCache): FlowService {
   const flow: FlowPort = {
@@ -61,7 +64,7 @@ describe('F1 the overview, a run and its items read a run again only when its fi
     a.result([])
     b.result([])
     folders = [a.folder, b.folder]
-    const s = service(new RunCache(500, counting))
+    const s = service(new RunCache(500, counting, later))
     const first = await s.overview()
     expect(first.runs).toHaveLength(2)
     expect(reads).toHaveLength(2)
@@ -88,7 +91,7 @@ describe('F1 the overview, a run and its items read a run again only when its fi
     const gone = join(dir, 'runs', 'gone')
     writeFileSync(join(hurt.folder, 'state.json'), '{ not json')
     folders = [good.folder, hurt.folder, gone]
-    const s = service(new RunCache(500, counting))
+    const s = service(new RunCache(500, counting, later))
     const rows = (await s.overview()).runs
     const plain = (await service(new RunCache(0, loadRun)).overview()).runs
     expect(rows).toEqual(plain)
@@ -116,7 +119,7 @@ describe('RunCache keeps its most recent runs', () => {
       for (const [n, text] of files) writeFileSync(join(f, n), text)
       folders.push(f)
     }
-    const s = service(new RunCache(500, counting))
+    const s = service(new RunCache(500, counting, later))
     await s.overview()
     expect(reads).toHaveLength(105)
     await s.overview()
@@ -125,7 +128,7 @@ describe('RunCache keeps its most recent runs', () => {
 
   it('drops the run used longest ago when it is full, and never grows past its limit', async () => {
     const fs = ['a', 'b', 'c'].map((n) => makeRun(join(dir, 'runs'), n).folder)
-    const cache = new RunCache(2, counting)
+    const cache = new RunCache(2, counting, later)
     for (const f of fs) await cache.get(f)
     expect(reads).toHaveLength(3)
     // a was dropped for c: b and c hit, a is read again
@@ -137,6 +140,65 @@ describe('RunCache keeps its most recent runs', () => {
     // that read dropped b (the oldest): c still hits
     await cache.get(fs[2])
     expect(reads).toHaveLength(4)
+  })
+})
+
+describe('RunCache and a change its key might not show', () => {
+  /** Saves the state with another attempt: the same size, and the mtime it had before. */
+  function saveUnseen(run: TestRun, attempt: number): void {
+    const file = join(run.folder, 'state.json')
+    const was = statSync(file)
+    run.state.steps['4-caption'].attempt = attempt
+    run.save()
+    utimesSync(file, was.atime, was.mtime)
+    const is = statSync(file)
+    expect([is.size, is.mtime.getTime()]).toEqual([was.size, was.mtime.getTime()])
+  }
+  const attemptIn = async (cache: RunCache, run: TestRun): Promise<number | undefined> => (await cache.get(run.folder))?.state?.steps['4-caption'].attempt
+
+  it('sees a save of the same size with the same mtime, just after the one before', async () => {
+    const run = makeRun(join(dir, 'runs'))
+    const file = join(run.folder, 'state.json')
+    // (a whole number of ms, which utimes can give back exactly)
+    const at = new Date(Math.floor(Date.now() / 1000) * 1000)
+    utimesSync(file, at, at)
+    const cache = new RunCache()
+    expect(await attemptIn(cache, run)).toBe(1)
+    for (const attempt of [2, 3, 4, 5]) {
+      saveUnseen(run, attempt)
+      expect(await attemptIn(cache, run)).toBe(attempt)
+    }
+  })
+
+  it('sees one with an old mtime too, also when the run was kept', async () => {
+    const run = makeRun(join(dir, 'runs'))
+    const old = new Date('2026-01-01T00:00:00Z')
+    utimesSync(join(run.folder, 'state.json'), old, old)
+    const cache = new RunCache(500, counting, later)
+    expect(await attemptIn(cache, run)).toBe(1)
+    expect(await attemptIn(cache, run)).toBe(1)
+    expect(reads).toHaveLength(1)
+    // (longer than a step of the clock: only the ctime tells)
+    await new Promise((r) => setTimeout(r, 50))
+    saveUnseen(run, 2)
+    expect(await attemptIn(cache, run)).toBe(2)
+  })
+
+  it('reads a run each time until its files have rested, then keeps it', async () => {
+    const run = makeRun(join(dir, 'runs'))
+    const times = ['workflow.json', 'state.json'].map((n) => statSync(join(run.folder, n)))
+    const changed = Math.max(...times.flatMap((t) => [t.mtimeMs, t.ctimeMs]))
+    let now = changed
+    const cache = new RunCache(500, counting, () => now)
+    await cache.get(run.folder)
+    now = changed + SETTLED_AFTER_MS - 1
+    await cache.get(run.folder)
+    expect(reads).toHaveLength(2)
+    // rested: this read is kept
+    now = changed + SETTLED_AFTER_MS + 1
+    await cache.get(run.folder)
+    await cache.get(run.folder)
+    expect(reads).toHaveLength(3)
   })
 })
 
