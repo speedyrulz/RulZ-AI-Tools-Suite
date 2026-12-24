@@ -49,13 +49,19 @@ The marked range is shaded red on the timeline, with a white IN marker (black in
 
 ## Saving a single frame
 
-Press **S** (or the **Save frame PNG** button). The current frame is written at full resolution straight to your output folder, with no dialog. The name is `<video>_<timecode>_f<frame>.png` (plus `_repair` with distortion repair on and `_crop` with a crop), and an existing name gets `_1`, `_2`... rather than being overwritten. The PNG is written in the background, so the app stays responsive on 4K frames; the status bar shows where it went once it is saved.
+Press **S** (or the **Save frame PNG** button) to save the current frame at full resolution, with no dialog.
+
+- **Where:** straight to your output folder.
+- **Name:** `<video>_<timecode>_f<frame>.png`, plus `_repair` with distortion repair on and `_crop` with a crop.
+- **Name already taken:** it gets `_1`, `_2`... rather than being overwritten.
+- **In the background:** the app stays responsive on 4K frames, and the status bar shows where the PNG went once it is saved.
 
 Rotation, flip, crop, scale, colour matching and distortion repair are all applied to the PNG, so it matches what you see.
 
 ## Opening and closing
 
 - **Ctrl+O** or drag-and-drop opens a video.
+- A new video starts without your crop and Fixed length, unless **Settings > Keep crop and length for the next video** is on. See [Crop, Rotate and Flip](Clip-Extractor-Crop-Rotate-and-Flip#keep-the-crop-for-the-next-video).
 - **File > Close video** (Ctrl+W) unloads it and clears marks, crop, selection, rotation, flip, colour match and distortion repair.
 - **File > Open last export** (Ctrl+Shift+O) closes the current video and opens the most recent file you exported. It is remembered between runs. The menu item and the **Open last export** button are greyed out when there is no export yet or the file has been moved or deleted.
 

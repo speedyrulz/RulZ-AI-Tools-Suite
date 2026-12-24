@@ -558,7 +558,8 @@ def _select(win, count):
 class FakeDialog:
     seen = None
 
-    def __init__(self, items, selected, trainer_dir, state, save_state, save_trainer, selected_only, busy, parent=None):
+    def __init__(self, items, selected, trainer_dir, state, save_state, save_trainer, selected_only, busy, parent=None,
+                 trigger_of=None):
         FakeDialog.seen = (items, selected, trainer_dir, state, selected_only, busy)
         self.save_state, self.save_trainer = save_state, save_trainer
 

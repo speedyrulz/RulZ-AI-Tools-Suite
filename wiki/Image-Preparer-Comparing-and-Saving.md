@@ -49,24 +49,31 @@ being worked out, its label says **Processing…** instead of **Processed**.
 
 ## Saving
 
-**Save all…** writes every picture to a folder you pick, each with its own settings.
+**Save all…** writes every picture to a folder you pick, each with its own settings. Your originals are never changed.
 
 <details>
 <summary>More details</summary>
 
 Click **Save all…** and pick a folder. Every picture in the list is written there with its own settings, and a
-progress window lets you **Cancel** part-way. At the end, the app tells you how many it saved, lists any that
-failed and offers **Open folder**.
+progress window lets you **Cancel** part-way. At the end, the app tells you how many it saved, how many caption
+files it copied or kept, lists the first 10 that failed (and says how many more did) and offers **Open folder**.
 
-- **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked.
+- **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked. The type can change: see
+  [File formats](#file-formats).
 - **No picture in the list is ever written over.** If you pick the folder the pictures came from, the copy gets
   `_prepared` added (`beach_prepared.jpg`). Two pictures with the same name from different folders become
   `beach.jpg` and `beach_prepared.jpg` (then `_prepared_2` and so on), and if one of them lives in the folder you
   picked, neither takes its place.
-- **Files already in the output folder:** the app asks *Replace files?* before writing over them.
+- **No two pictures share a name**, even with different types, because their caption files would have the same
+  name: `a.jpg` and `a.png` become `a.jpg` and `a_prepared.png`. `_prepared` is also added when the output folder
+  already holds another picture or video of that name (for example `beach.png` or `beach.mp4` when you save
+  `beach.jpg`). A `.txt` file alone does not count.
+- **Files already in the output folder:** the app asks before writing over them. Saving the same list into the
+  same folder again gives the same names.
 - **Every picture is saved**, including ones with no changes (*No changes* on the card), so the output folder holds
   the whole set. Those are copied exactly as they are, so they don't lose any quality to being saved again. (A
-  photo marked as turned sideways is saved again the right way up, as is a CMYK JPG.)
+  photo marked as turned sideways is saved again the right way up, as is a CMYK JPG. A TIFF that's saved as PNG
+  is written anew too.)
 - On a PC with 16 GB of memory or more, two pictures are saved at the same time, which finishes a batch sooner.
   With **Best quality (AI)**, they're done one at a time when any picture uses JPEG artifact removal.
 - If **Best quality (AI)** is on and any picture uses JPEG artifact removal, the app makes sure the AI is set up
@@ -74,9 +81,36 @@ failed and offers **Open folder**.
 
 </details>
 
+## Captions
+
+A caption file that lies beside a picture is copied with the saved picture.
+
+<details>
+<summary>More details</summary>
+
+- A caption is a `.txt` file with the picture's name, in the picture's own folder: `photo.txt` for `photo.jpg`.
+- **Save all** and **Auto crop** copy it, unchanged, beside the saved picture. It gets the same name as the
+  picture, so `a_prepared.png` comes with `a_prepared.txt`. A picture that failed, was cancelled or had nothing
+  found gets no caption.
+- **When the output folder already has captions with other text**, the app says how many picture and caption
+  files are there and asks:
+  - **Replace both**: the pictures and the captions there are replaced. Text you edited in that folder is lost.
+  - **Keep the captions there** (the default): the pictures are saved and those captions are left alone. Missing
+    captions are still copied.
+  - **Cancel** (or Esc): nothing is saved.
+- If a caption can't be copied, the picture still counts as saved, and **Problems** lists it.
+- If a picture has no caption of its own but the output folder already has a `.txt` with its name, that file is
+  left as it is, and the closing message says so.
+
+</details>
+
 ## File formats
 
-It reads JPG, PNG, WebP, BMP and TIFF, and saves each picture in the format it came in.
+It reads JPG, PNG, WebP, BMP and TIFF. **File types** decides which type each picture is saved as.
+
+**Before you publish a dataset:** cleaned and cropped JPG, PNG and WebP pictures keep the camera details, artist and
+copyright, but not the GPS location. Pictures with *No changes* are copied as they are and **keep everything, GPS
+location included**.
 
 <details>
 <summary>More details</summary>
@@ -84,22 +118,50 @@ It reads JPG, PNG, WebP, BMP and TIFF, and saves each picture in the format it c
 **It reads:** JPG (`.jpg`, `.jpeg`, `.jpe`, `.jfif`), PNG, WebP, BMP and TIFF, in 8-bit or 16-bit, color or
 black-and-white. Photos the camera marked as turned sideways are shown and saved the right way up.
 
-**It saves in the same format as the original:**
+**File types** (beside **Save all…**, and on the Auto crop screen; one setting, remembered) has two choices:
+
+- **Training-ready** (the default): TIFF (`.tif`, `.tiff`) is saved as PNG, and `.jpe` and `.jfif` become `.jpg`,
+  because RulZ Trainer skips those types. Every other type stays as it is. A converted picture stays upright, keeps
+  16-bit, transparency and the color profile, and keeps the camera details without the GPS location. Only the
+  **first page** of a multi-page TIFF is kept. A mask saved as an extra channel, as Photoshop can do, is left out,
+  and so is the hidden color under fully transparent areas.
+- **Keep each picture's type:** every picture keeps its own type.
+
+**How each type is saved:**
 
 | Format | How it's saved |
 | --- | --- |
 | JPG | Quality 97 (very high), 8-bit, full color resolution (4:4:4) |
 | PNG | Lossless; 16-bit stays 16-bit; transparency kept |
 | WebP | Lossless, 8-bit; transparency kept |
-| TIFF | 16-bit stays 16-bit; transparency kept (except on a black-and-white TIFF, which loses it when it's cleaned); the color profile is kept. TIFFs with 32-bit whole-number or signed pixels, and 16-bit color ones saved "per channel" (planar), can't be read |
+| TIFF | Saved as PNG with **Training-ready**, else as TIFF. 16-bit stays 16-bit; transparency and the color profile are kept (see the limits below) |
 | BMP | 8-bit |
 
 Transparent areas are left exactly as they were; only the visible picture is cleaned.
 
-**Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a camera) is copied into the cleaned or cropped JPG, PNG or WebP, so other apps show the same colors as in the original. Before 0.5.0 it was dropped, and such photos looked duller in other apps.
+**Limits:**
 
-Camera information stored inside the file (EXIF: camera model, date taken, location and so on) is **not** copied
-to the pictures the app cleans or crops. For training data that's usually what you want. Pictures with *No
-changes* are copied exactly as they are, so theirs stays.
+- A black-and-white TIFF loses its transparency when it's cleaned, cropped or saved as PNG, and a 16-bit
+  one with transparency is then saved as 8-bit.
+- These TIFFs can't be read: 32-bit whole-number or signed pixels, 16-bit color saved "per channel" (planar), and
+  floating-point ones whose values aren't about 0 to 1 (for example 0 to 255).
+- Of a file with several pictures in it (a TIFF with pages, an animated WebP or PNG), only the first is cleaned and
+  saved, or turned into a PNG.
+- A JPG with a side over 65,500 pixels can't be read. A WebP can't hold more than 16,383 pixels a side.
+
+**Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a
+camera) is copied into the cleaned or cropped JPG, PNG, WebP or TIFF, so other apps show the same colors as in the
+original. Before 0.5.0 (TIFF: before 0.9.0) it was dropped, and such photos looked duller in other apps.
+
+**Camera details (EXIF)** in cleaned, shadow-lifted and cropped JPG, PNG and WebP pictures, since 0.9.0:
+
+| Kept | Left out |
+| --- | --- |
+| Camera make and model, lens, software, artist, copyright | GPS location |
+| Dates and times taken | Thumbnails, XMP, comments |
+| Exposure: shutter speed, aperture, ISO, flash, focal length and so on | The camera maker's notes, serial numbers and IDs |
+
+A TIFF saved as PNG keeps the same details (a BigTIFF's camera details and color profile are not read). BMP pictures
+and pictures saved as TIFF get none.
 
 </details>

@@ -716,6 +716,19 @@ class CountingWriter:
         self.stream.close()
 
 
+class LinksAsFiles(tarfile.TarFile):
+    """Sends what a link points at (a linked song, a Hugging Face cache snapshot): the link itself would point nowhere
+    on the instance. A linked folder below an item is left out, as the count of its files leaves it out (it may also
+    lead back to its own parent), and so is a hidden link that points nowhere."""
+    tops: frozenset[str] = frozenset()
+
+    def gettarinfo(self, name=None, arcname=None, fileobj=None):
+        if name is not None and os.fspath(name) not in self.tops and os.path.islink(name):
+            if os.path.isdir(name) or (os.path.basename(name).startswith(".") and not os.path.exists(name)):
+                return None
+        return super().gettarinfo(name, arcname, fileobj)
+
+
 def send(remote: Remote, items: list[tuple[Path, str]], target: str, hidden: bool = True, *, staged: bool = False,
          marks: dict[str, str] | None = None, progress=None) -> None:
     """Stream local paths, each with its name in the archive, into a folder on the instance; hidden=False leaves
@@ -751,7 +764,8 @@ def send(remote: Remote, items: list[tuple[Path, str]], target: str, hidden: boo
     keep = tar_info_for_instance if hidden else without_hidden
     counter = CountingWriter(proc.stdin, progress) if progress else None
     try:
-        with tarfile.open(fileobj=counter or proc.stdin, mode="w|") as tar:
+        with LinksAsFiles.open(fileobj=counter or proc.stdin, mode="w|", dereference=True) as tar:
+            tar.tops = frozenset(os.fspath(path) for path, _ in items)
             for path, name in items:
                 tar.add(path, arcname=name, filter=keep)
                 if progress:
@@ -781,6 +795,20 @@ def send(remote: Remote, items: list[tuple[Path, str]], target: str, hidden: boo
 # MT: removed cmd_test_start (LoRA tests)
 
 
+def song_lists_in(folder: Path) -> bool:
+    """MT 0.29.0: whether a dataset folder's .rulz_dataset.json names excluded or trimmed songs. A file that cannot be
+    read counts when it speaks of them: the trainer refuses it too."""
+    try:
+        text = (folder / ".rulz_dataset.json").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return '"exclude"' in text or '"trim"' in text
+    return isinstance(data, dict) and bool(data.get("exclude") or data.get("trim"))
+
+
 def cmd_push(args) -> int:
     """Copy a local file or folder to a folder on the instance, relative to the install: a dataset, say. Hidden files
     and folders inside it (its .rulz_cache) stay here unless --with-cache."""
@@ -790,6 +818,10 @@ def cmd_push(args) -> int:
         return 1
     send(args.remote, [(source, source.resolve().name)], args.target, hidden=args.with_cache)
     print(f"{source} -> {args.target}/{source.resolve().name}")
+    if not args.with_cache and song_lists_in(source):  # MT 0.29.0
+        print("Note: this folder's excluded and trimmed songs are saved in .rulz_dataset.json, which stays here. start "
+              "--config sends a config as it is: write exclude and trim into it, or queue the run with rulz_fleet.py "
+              "queue add --push, which does that.", file=sys.stderr)
     return 0
 
 
@@ -868,7 +900,13 @@ def agent_args(argv: list[str]) -> tuple[list[str], bytes | None]:
     out, config, items = [], None, iter(argv)
     for item in items:
         if item == "--config":
-            config = Path(next(items)).read_bytes()
+            name = next(items, None)
+            if name is None:
+                raise SystemExit("--config needs a file")
+            try:
+                config = Path(name).read_bytes()
+            except OSError as e:
+                raise SystemExit(f"Could not read the config {name}: {e.strerror or e}") from e
         else:
             out.append(item)
     return out, config

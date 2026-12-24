@@ -12,7 +12,18 @@ The size and position, in source pixels, are shown above the box and in the crop
 
 ### Aspect ratio
 
-The **Aspect** menu locks the shape of the box: Free, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9, 2.39:1, 3:2, 2:3, or **Custom** (type `W:H`, such as `5:4`, or a decimal). Picking another aspect grows the box to the largest one of that shape that fits the frame, as close as the frame allows to where the box was: a 9:16 box at the left edge becomes the 1:1 box at the left edge. **Free** keeps the box as it is.
+The **Aspect** menu locks the shape of the box:
+
+- **Free**
+- **Wide:** 16:9, 4:3, 3:2, 21:9, 2.39:1
+- **Tall:** 9:16, 3:4, 2:3
+- **Square:** 1:1
+- **Custom:** type `W:H`, such as `5:4`, or a decimal
+
+What happens to the box when you pick one:
+
+- **Another aspect** grows the box to the largest one of that shape that fits the frame, as close as the frame allows to where the box was. A 9:16 box at the left edge becomes the 1:1 box at the left edge.
+- **Free** keeps the box as it is.
 
 ### Output size
 
@@ -29,6 +40,24 @@ Use **Reset box** to return to the full frame.
 - Crop works together with fixed-length clips.
 - The order applied on export is: rotate, flip, crop, colour match, scale, then frame rate. (A lower frame rate is applied right after the crop instead, which is faster and gives the same pictures.) With [distortion repair](Clip-Extractor-Distortion-Repair) on, each frame is corrected before the crop, colour match and scale.
 - With distortion repair on, the crop box works on the corrected picture. If the repair crops away empty corners, the frame gets a little smaller and the box is fitted inside it.
+- **Known limit:** in a recording that changes picture size half-way, the crop in an exported clip can sit elsewhere after the change. The frame PNG saved with **S** follows the preview.
+
+## Keep the crop for the next video
+
+New in 1.16.0. Turn on **Settings > Keep crop and length for the next video** to carry your setup to the next video you open, also after **Close video**. It is off by default, and the app remembers the choice.
+
+It carries:
+
+- the crop box, with its **Aspect** choice
+- the "Scale to" size
+- [Fixed length](Clip-Extractor-Fixed-Length-Clips) on or off
+
+It does **not** carry rotation, flip, colour match or distortion repair.
+
+- A video with the same frame size gets the same box.
+- Another frame size gets a box of the same shape, about as large for that frame and at the same place in it. A Free box over the whole frame covers the whole new frame, unless "Scale to" is on: then the box keeps the shape of that size, so the picture is not stretched.
+- The crop is not carried if the picture was rotated, flipped or repaired, because the box was drawn on that picture. The status bar says so.
+- Nothing is kept when you quit the app: only the menu choice is.
 
 ## Rotate
 

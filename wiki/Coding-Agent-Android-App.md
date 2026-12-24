@@ -23,7 +23,7 @@ Press **Coding Agent for Android** on the launcher's home page and scan the QR c
 
 The code always points at the newest release. **Copy link** copies the same download link, and **Release notes** opens the release. The APKs are also on the suite's [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) page as `RulZ-Agent-<version>.apk`, in releases tagged `coding-agent-android-v<version>` (versions before 0.5.0 are in the archived [old repository](https://github.com/speedyrulz/rulz-coding-agent-android/releases)).
 
-The app doesn't update itself. To update, download and install the newest APK the same way. If the phone's app and the computer's app are too far apart to work together, the phone says which one needs updating.
+The app doesn't update itself. Since 0.25.0 it tells you when a newer version is out: at most once a day, when you open it, it asks GitHub, and a card on the Projects and Computers pages offers **Open download page** (your browser) or **Not now**, which hides it for that version. **Settings → This phone** keeps showing it and turns it off with **Tell me about new versions**. It sends nothing about your computers or projects. To update, download and install the newest APK the same way. If the phone's app and the computer's app are too far apart to work together, the phone says which one needs updating.
 
 </details>
 
@@ -36,9 +36,14 @@ Turn on **Let my phone connect** in the computer's Settings, then scan the QR co
 
 1. On the computer, open **Settings → Phone access** and turn on **Let my phone connect**. The first time, Windows may ask whether RulZ Coding Agent may use your networks. Allow it, or the phone can't connect.
 2. Settings shows a QR code with the computer's Tailscale address, the port (7420) and a pairing code (the eye button shows the code).
-3. In the app tap **Add computer**, then **Scan QR code** and point the camera at the code (since 0.20.0; the app asks for camera access the first time, and the picture never leaves the phone). Or scan it with the phone's own camera app and tap the link. Either way the app saves the computer and connects.
+3. In the app tap **Add computer**, then **Scan QR code** and point the camera at the code (since 0.20.0; the app asks for camera access the first time, and the picture never leaves the phone). The app saves the computer and connects. Or scan it with the phone's own camera app, tap the link, and tap **Connect** when the app asks whether to connect. Since 0.24.6 that question also shows the computer's second address (its Tailscale name), when the code has one.
 
-No camera, or scanning doesn't work? In the app tap **Add computer**, then **No camera? Type it in instead**. Paste the pairing link if you copied it, or type the **Address**, **Port** and **Pairing code** shown on the computer, give it a **Name** if you like, and tap **Connect**. The address must be the computer's Tailscale address (IPv4 or IPv6) or its Tailscale name; anything else is refused with a message (since 0.14.0).
+No camera, or scanning doesn't work? In the app tap **Add computer**, then **No camera? Type it in instead**. Then either:
+
+- Paste the pairing link if you copied it, and tap **Use**.
+- Or type the **Address**, **Port** and **Pairing code** shown on the computer, give it a **Name** if you like, and tap **Connect**.
+
+Use the computer's Tailscale address (100.x.y.z, as shown in its Settings) or its Tailscale name. The computer listens only there, so a home-network address or an IPv6 address can't connect. Something that isn't an address at all is refused with a message (since 0.14.0).
 
 The app remembers the computers you paired. The start screen lists them under **Your computers**: tap one to connect, or the bin button to forget it. **Forget this computer** in Settings asks first, too (since 0.14.0).
 
@@ -50,6 +55,7 @@ The app remembers the computers you paired. The start screen lists them under **
 - After a wrong pairing code it does **not** try again by itself, because every try counts: after 10 wrong codes the computer stops listening to that phone for 10 minutes. Check the code and tap **Try again**.
 - **Make a new code** on the computer disconnects every phone using the old one. Scan the new QR code to connect again.
 - The computer's address and pairing code are kept in the app's private storage and left out of Android backups.
+- Unsent drafts (since 0.25.0) are kept there too, and go when you forget their computer.
 
 If it can't connect at all, see [Troubleshooting](Coding-Agent-Troubleshooting#the-phone-cant-connect).
 
@@ -60,18 +66,18 @@ If it can't connect at all, see [Troubleshooting](Coding-Agent-Troubleshooting#t
 - **Your computers** shows each one's state: working, waiting for you, paused, idle (with its project), connecting, offline, or why it turned the phone away.
 - [Notifications](#notifications) come from every computer, with the computer's name in the title when you have more than one. Their buttons answer on that computer, with the same unlock rules; tapping one opens that computer's project.
 - The ongoing notification, the widget and the tile show the computer that needs you most (waiting, then paused, then working) and open that one.
-- With the app closed, the other computers stay connected only while **Stay connected in the background** is on.
+- While the app isn't on screen, the other computers stay connected only while **Stay connected in the background** is on.
 - A computer that turned the phone away (wrong code, locked) is only tried again when you open it or tap **Try again**, also after the app restarts. Tapping the same notification twice does nothing the second time.
 
 ## Projects
 
-The project open on the computer is shown at the top of the project list. Below it you can make a **New project** (type a name and tap **Create**; **Change** picks another folder for it), open one of **Your projects**, or use **Open folder** to browse the computer's folders. The bin button only removes a project from the list; its folder is kept.
+The project open on the computer is shown at the top of the project list. Below it you can make a **New project** (type a name and tap **Create**; **Change** picks another folder for it), open one of **Your projects**, or use **Open folder** to browse the computer's folders. The X button only removes a project from the list; its folder is kept.
 
 The computer has one open project at a time, so opening a project on the phone opens it on the computer too, and the computer's window follows.
 
 ## Working on a project
 
-Four tabs follow the agent live: **Chat**, **Steps**, **Files** and **App**. Tap the model's name to switch models.
+The tabs **Chat**, **Steps**, **Files** and **App** follow the agent live, and **Browse** shows the project's files (needs RulZ Coding Agent 0.30.0). Tap the model's name to switch models.
 
 <details>
 <summary>More details</summary>
@@ -83,8 +89,14 @@ The project's name is at the top, with the model in use underneath it. Tap the m
 | **Chat** | What you asked and what the agent says, live. Type the next task and tap the arrow; the red square stops the task. When the agent asks a question, the box answers it. When it is stuck, choose **Keep going**, **Try another way** or **Stop**; with RulZ Coding Agent 0.29.0 on the computer there is also **Get help from another model**. The model's thinking shows in a **Thinking…** box that folds into **Thought process** when it answers; tap it to open or close it. |
 | **Steps** | Each step the agent took, with its command and output. When the agent keeps a checklist for the task, **Plan** at the top shows it with "N of M done": a tick for done, a spinner for the step it is on, a dot for one started but not finished, an empty circle for one not started (since 0.7.0). When the task used a draft model (MTP), **Drafts** at the top shows how many drafted tokens were accepted and about how much time that saved; tap it for the counts. |
 | **Files** | Every file the task created, changed or deleted, as a diff. Long diffs show the first 2,000 lines. |
-| **Browse** | (0.21.0, needs RulZ Coding Agent 0.30.0; the tab only shows then) The project's folders and files, read-only. The list is read again when you open the tab and when a task starts or ends (since 0.24.1). Tap a folder to open it, a file to read it with colours (the first 5000 lines); back closes the file or goes up a folder. Only projects opened or created on the computer at least once; never a whole drive, your user folder or its Desktop, Documents, Downloads and similar folders. Sensitive files (`.env`, keys, `.ssh`, `.git`, names with secret, credential, token or password) show a lock and don't open, installed folders such as `node_modules` are dimmed, and files over 1 MB or that aren't text say so. See [Browse from the phone](Coding-Agent-Phone-Access#browse-from-the-phone). |
+| **Browse** | (0.21.0, needs RulZ Coding Agent 0.30.0; the tab only shows then) The project's folders and files, read-only. The list is read again when you open the tab and when a task starts or ends (since 0.24.1). Tap a folder to open it, a file to read it with colours (the first 5000 lines); back closes the file or goes up a folder. Only projects opened or created on the computer at least once; never a whole drive, your user folder or its Desktop, Documents, Downloads and similar folders. Sensitive files (`.env`, keys and key stores, `.ssh`, `.git`, names with secret, credential, token or password) show a lock and don't open, installed folders such as `node_modules` are dimmed, and files over 1 MB or that aren't text say so. See [Browse from the phone](Coding-Agent-Phone-Access#browse-from-the-phone). |
 | **App** | **Run my app** on the computer and watch what it prints. **Fix this** hands an error to the agent. For a web app, **Open on this phone** opens it in the phone's browser through the computer's Tailscale address; the app's server must accept visits from other devices (for Vite, start it with `--host`). If the agent doesn't know how to start the app yet, **Ask the AI to work it out** or type the command yourself. |
+
+**Drafts are kept** (0.25.0): text typed in the message box and not sent is still there after the app is closed, Android stops it or the phone restarts, separately for each computer and project. It goes once it is sent, queued, added as a note or cleared, and a half-typed answer is only kept for its own question. Attached PDFs are not kept.
+
+**Review the changes** (0.25.0): after a task that changed files, the end of the chat shows "N files changed" with **Review**, also for a stopped or failed task (not once it is undone or its messages are deleted). A file's diff has **Previous**, "2 of 5" and **Next** to step through the task's files, and a button that wraps long lines.
+
+**Ask about this file** (0.25.0): the question-mark button on a diff, and on a file in **Browse**, adds the file's path to your message and goes to the chat. Nothing is sent. While the agent is asking a question it becomes part of your answer.
 
 **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs of 50 MB each to the next task. They are sent to the computer in pieces; each shows its progress and can be cancelled or tried again. See [PDFs](Coding-Agent-Projects-and-Tasks#pdfs).
 
@@ -108,7 +120,12 @@ Above the message box a bar offers a [reload](Coding-Agent-Model-Settings#settin
 
 ### Is this OK?
 
-When the agent wants your OK, an **Is this OK?** sheet comes up over whatever you're looking at, with what it wants to do, any risks, its reason and **Show details**. Choose **Allow**, **Allow for this task** or **Don't allow**, as on the computer (see [Approvals and Safety](Coding-Agent-Approvals-and-Safety)). The back button or a swipe doesn't refuse by accident: the question stays open, here and on the computer, until someone answers it (the back button puts the app in the background instead). Since 0.12.0 the buttons are dimmed for a moment when a question comes up, as on the computer, so a tap meant for something else (or a double tap that would answer the next question) can't approve anything. Since 0.14.0 the first line of the real command (or file) shows under what it wants to do, with how many more lines there are, so you can see what will run before you tap **Allow**.
+When the agent wants your OK, an **Is this OK?** sheet comes up over whatever you're looking at. Choose **Allow**, **Allow for this task** or **Don't allow**, as on the computer (see [Approvals and Safety](Coding-Agent-Approvals-and-Safety)).
+
+- It shows what the agent wants to do, any risks and its reason. The first line of the real command (or file) is under it, with how many more lines there are (since 0.14.0); **Show details** shows all of it.
+- A question that is asked every time has no **Allow for this task** (since 0.23.2, needs RulZ Coding Agent 0.31.2).
+- The back button or a swipe doesn't refuse by accident: the question stays open, here and on the computer, until someone answers it (the back button puts the app in the background instead).
+- The buttons are dimmed for a moment when a question comes up, as on the computer (since 0.12.0). So a tap meant for something else, or a double tap that would answer the next question, can't approve anything.
 
 ### The ⋮ menu
 
@@ -123,17 +140,28 @@ Run or share your app, undo the last task, reverse engineering and more.
 - **Undo last task**
 - **Reverse engineering** (also on a card on a new project's first screen): the same **Start**, **Practice** and **Done** tabs as [on the computer](Coding-Agent-Extra-Tools-MCP#reverse-engineering-tasks). Type the target's path on the computer, or browse its folders. **Record for training in RulZ LLM Suite** is on by default. Since phone app 0.9.0, **Practice** also has the kit folder, family tiles, **Start next task**, [batch runs](Coding-Agent-Extra-Tools-MCP#practice-tasks-and-batch-runs) with live progress and Stop, and the scoreboard. A batch run keeps going on the computer when the phone disconnects. Since 0.13.0 practice tasks and batch runs have a **Skills** switch, off by default (see [Skills](Coding-Agent-Extra-Tools-MCP#skills)).
 - **Coding practice** (since phone app 0.22.0): the computer's [Coding practice](Coding-Agent-Coding-Practice#on-the-phone) scoreboard and runs, read only. Runs are started and stopped on the computer.
-- **History**: every task, with **Go back to before this**
+- **History**: the project's latest 60 tasks, with **Go back to before this**
 - **Notes**: [Things to always remember](Coding-Agent-Notes-and-Instructions) for this project
 - **Settings**
 
 </details>
 
-**Share into the agent** (0.20.0): RulZ Agent is in Android's share menu for text, links, text files (since 0.24.1, the first 100,000 characters) and PDFs. Shared text goes on a new line in the open project's message box and is not sent until you press the arrow. Shared PDFs are attached like ones from the paperclip (up to 10, 50 MB each) once no task is running. If no computer is added or connected, or no project is open, a strip says what the shared item is waiting for, with an X to drop it.
+### Share into the agent
+
+*Since 0.20.0.* Send text, links, text files and PDFs to the agent from Android's share menu. Shared text is never sent by itself.
+
+<details>
+<summary>More details</summary>
+
+RulZ Agent is in Android's share menu for text, links, text files (since 0.24.1, the first 100,000 characters) and PDFs. Shared text goes on a new line in the open project's message box and is not sent until you press the arrow. Shared PDFs are attached like ones from the paperclip (up to 10, 50 MB each) once no task is running. If no computer is added or connected, or no project is open, a strip says what the shared item is waiting for, with an X to drop it.
+
+</details>
 
 ## Notifications
 
 The phone can tell you when a task is finished or when the agent is waiting for your answer.
+
+**Leave the app with the Home button.** Swiping it out of the recent apps list ends the background connection, and notifications stop until you open the app again.
 
 <details>
 <summary>More details</summary>
@@ -145,7 +173,7 @@ Under **Settings → Notifications**:
 
 Tap a notification to go to the project. Notifications only come while the app isn't on screen.
 
-To get them while the app is closed, turn on **Stay connected in the background**. Android then shows a small ongoing notification that says what the agent is doing (working, waiting for your OK, a question, paused), and while a task runs the phone stays awake so messages arrive right away. If notifications stop after the phone has been locked a while, use **Battery settings** to let the app run without battery limits. Settings also says when Android has turned notifications off for the app (**Open notification settings**), has **Send a test notification**, and shows the last notification sent.
+To get them while you use other apps, turn on **Stay connected in the background**. Android then shows a small ongoing notification that says what the agent is doing (working, waiting for your OK, a question, paused), and while a task runs the phone stays awake so messages arrive right away. If notifications stop after the phone has been locked a while, use **Battery settings** to let the app run without battery limits. Settings also says when Android has turned notifications off for the app (**Open notification settings**), has **Send a test notification**, and shows the last notification sent.
 
 **Answer from the notification** (0.18.0): while **Stay connected in the background** is on, the waiting notification has buttons, so you can answer without opening the app. Without it, tapping the notification opens the app as before.
 
@@ -154,11 +182,20 @@ To get them while the app is closed, turn on **Stay connected in the background*
 - **Pause**: **Keep going** or **Stop**.
 - **Reply** and **Keep going** also ask you to unlock first (Android 12 and later; on Android 7 to 11 they open the app). **Don't allow** and **Stop** are one tap on every version.
 - On the lock screen, the buttons and the command only show when your lock screen shows notification content. When it hides sensitive content, you see only the title and unlock first.
-- After a press the notification says "Sending your answer…" and goes away once the computer has it. If it can't be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to open the app.
+- After a press the notification says "Sending your answer…" and goes away once the computer has it. If it can't be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to open the app. When the connection dropped before the computer confirmed it, it says **Answer sent, not confirmed**, and once connected again it goes away or asks you again (since 0.24.6).
 
 </details>
 
-**Widget and Quick Settings tile** (0.20.0): add the RulZ Agent widget to the home screen, or the RulZ Agent tile to the pull-down panel (edit the tiles with the pencil). Both show what the agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect". When Android closed the app by itself that can take up to about half an hour (since 0.24.1; before, they stayed as they were). On Android 7 to 9 the tile shows the state only, without the project.
+### Widget and Quick Settings tile
+
+*Since 0.20.0.* See what the agent is doing from the home screen or the pull-down panel. They stay current only while **Stay connected in the background** is on.
+
+<details>
+<summary>More details</summary>
+
+Add the RulZ Agent widget to the home screen, or the RulZ Agent tile to the pull-down panel (edit the tiles with the pencil). Both show what the agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect". When Android closed the app by itself that can take up to about half an hour (since 0.24.1; before, they stayed as they were). On Android 7 to 9 the tile shows the state only, without the project.
+
+</details>
 
 ## Model and settings
 
@@ -173,7 +210,7 @@ Tap the model under the project name to pick another one (not while a task runs)
 
 - **On *your computer***: these change RulZ Coding Agent on the computer too. **AI model**, with **Model settings** underneath: [How it writes and How it loads](Coding-Agent-Model-Settings), the same as on the computer except **Expert offload (MoE)**, which is only on the computer. Also **Keep thinking open after the answer**, **When should I ask you first?**, **Instructions for every project**, **Extra tools**, and under **Show details** the folder new projects go in, **Most steps per task** and **Time limit for one command**.
 - **Notifications**: see above.
-- **This phone**: the **Look** (Dark, Light or Same as phone), **This phone's name** (shown on the computer while it is connected), **Switch computer** and **Forget this computer**.
+- **This phone**: the **Look** (Dark, Light or Same as phone), **This phone's name** (shown on the computer while it is connected), **Switch computer**, **Forget this computer** and **Tell me about new versions** (since 0.25.0).
 
 </details>
 
@@ -185,7 +222,7 @@ The phone can't change phone access, the RulZ LLM Suite address or its API key (
 - Attaching **pictures** (the phone only shows the ones sent from the computer, as name chips).
 - **[Save to GitHub](Coding-Agent-Run-and-Share#save-to-github)**: the phone can't start a save or see its dialog.
 - Starting or stopping a [Coding practice](Coding-Agent-Coding-Practice) run (the phone only shows the scoreboard and runs).
-- **Expert offload (MoE)** in Model settings,
+- **Expert offload (MoE)** in Model settings.
 - **Record tasks for reverse-engineering training**.
 
 ## Features and versions
@@ -194,8 +231,6 @@ Most of the app works with RulZ Coding Agent 0.6.0 or later; this table says whi
 
 <details>
 <summary>More details</summary>
-
-Most of the app works with RulZ Coding Agent 0.6.0 or later on the computer. These need newer versions:
 
 | Feature | Needs on the computer |
 | --- | --- |
@@ -219,6 +254,7 @@ Most of the app works with RulZ Coding Agent 0.6.0 or later on the computer. The
 | Picture chips (phone app 0.19.0) | RulZ Coding Agent 0.29.0 |
 | **Browse** tab (phone app 0.21.0) | RulZ Coding Agent 0.30.0 |
 | **Coding practice** sheet, read only (phone app 0.22.0) | RulZ Coding Agent 0.31.0 |
+| No **Allow for this task** on questions that are asked every time (phone app 0.23.2) | RulZ Coding Agent 0.31.2 |
 
 What changed in each version of the phone app is listed under [What's new](Coding-Agent#whats-new), in the rows marked *Android*.
 

@@ -26,6 +26,7 @@ import {
 } from '@shared/remote'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import type { ProbeResult, RentalDirectory, RentalInfo, RentalOps, Secrets, SshRoute, TransferProgress } from './contract'
+import type { QuitSummary } from './quitQuestion'
 import { SshError } from './ssh'
 import { VastApiError, cleanOfferFilter, num, type VastApiClient, type VastInstanceDetail } from './vastApi'
 
@@ -74,7 +75,8 @@ export interface RentalManagerDeps {
   api: VastApiClient
   ops: RentalOps
   secrets: Secrets
-  models: { list(): RemoteModelDef[] }
+  /** `error`: why the saved models could not be read; null = they were. */
+  models: { list(): RemoteModelDef[]; error?(): string | null }
   /** remote.json */
   statePath: string
   localEngineBuild: () => Promise<number | null>
@@ -173,6 +175,8 @@ interface Rec {
   /** Arming is done one at a time, each with the limits as they are then. */
   arming: Promise<void>
   armSeq: number
+  /** The limits did not reach the instance (ssh failed): they are sent again after the next probe that works. */
+  armFailed: boolean
   setup: { abort: AbortController; modelId: string | null } | null
   bringingUp: boolean
   nextProbeAt: number
@@ -350,6 +354,9 @@ export class RentalManager implements RentalDirectory {
   private disposed = false
   private lastProgressEmit = 0
   private readonly jobs = new Set<Promise<void>>()
+  /** Set while remote.json is being read and after that failed: nothing is written then, or the list on disk would be lost. */
+  private unread: string | null = null
+  private readFailed = false
 
   constructor(private readonly deps: RentalManagerDeps) {}
 
@@ -359,9 +366,25 @@ export class RentalManager implements RentalDirectory {
 
   // ---------- loading, saving, state ----------
 
-  /** Reads remote.json. A rent that was being sent when the app died is settled like a lost answer. */
+  /**
+   * Reads remote.json. A rent that was being sent when the app died is settled like a lost answer. A file that cannot be
+   * read (locked by another program) is shown as an error and read again on every tick; until then nothing is saved.
+   */
   async load(): Promise<void> {
-    const raw = await readJson<unknown>(this.deps.statePath, null)
+    this.unread ??= 'The list of rentals is still being read. Try again in a moment.'
+    let raw: unknown
+    try {
+      raw = await readJson<unknown>(this.deps.statePath, null)
+    } catch (e) {
+      console.error('Could not read remote.json:', this.msg(e))
+      this.readFailed = true
+      this.unread = `The list of rentals (${this.deps.statePath}) could not be read, maybe because another program has it open. The app tries again every few seconds. Until then it does not watch your rentals: check them on vast.ai.`
+      await this.refreshLocalFacts()
+      this.emit()
+      return
+    }
+    this.unread = null
+    this.readFailed = false
     const d = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
     try {
       this.settings = cleanSettings(d.settings)
@@ -447,6 +470,7 @@ export class RentalManager implements RentalDirectory {
       destroySent: false,
       arming: Promise.resolve(),
       armSeq: 0,
+      armFailed: false,
       setup: null,
       bringingUp: false,
       nextProbeAt: 0,
@@ -482,11 +506,18 @@ export class RentalManager implements RentalDirectory {
   }
 
   /** Awaited before anything that bills (the rent intent); the write is fsynced by writeJsonAtomic. */
-  private saveNow(): Promise<void> {
+  private async saveNow(): Promise<void> {
+    this.needRead()
     return writeJsonAtomic(this.deps.statePath, this.toDisk())
   }
 
+  /** Throws while the list on disk is not known. */
+  private needRead(): void {
+    if (this.unread) throw new Error(this.unread)
+  }
+
   private save(): void {
+    if (this.unread) return
     // Tracked as a job so idle() waits for the write.
     this.spawn(() => this.saveNow())
   }
@@ -551,7 +582,7 @@ export class RentalManager implements RentalDirectory {
       credit: this.credit,
       ssh: { ...this.sshInfo },
       resolvedEngineTag: this.tag(),
-      error: this.listError ?? (errs.length ? this.scrub(errs.join(' ')) : null)
+      error: (this.readFailed ? this.unread : null) ?? this.listError ?? (errs.length ? this.scrub(errs.join(' ')) : (this.deps.models.error?.() ?? null))
     }
   }
 
@@ -736,13 +767,16 @@ export class RentalManager implements RentalDirectory {
     if ('routes' in d) rec.routes = d.routes
     const now = this.now()
     let stopDone = false
+    let stopIgnored = false
     if (rec.stopRequestedAt !== null) {
       if (status === 'exited' || status === 'stopped') {
         rec.stopRequestedAt = null
         stopDone = true
       } else if (status === 'running' && now - rec.stopRequestedAt > STOP_IGNORED_MS) {
         rec.stopRequestedAt = null
-        rec.error = 'It is still running although a stop was sent.'
+        stopIgnored = true
+        rec.error = 'It is still running although a stop was sent, so it still costs money. Stop it again, or stop it on vast.ai.'
+        this.note(id, rec.error)
       }
     }
     let next = this.mapStatus(rec, d)
@@ -763,8 +797,10 @@ export class RentalManager implements RentalDirectory {
       rec.unseenSince ??= now
       rec.restartTaken = false
       rec.watchdog = { state: 'unknown' }
-      if (rec.error.startsWith('vast.ai reports') || rec.error.startsWith('It is still running')) rec.error = ''
+      if (rec.error.startsWith('vast.ai reports') || (rec.error.startsWith('It is still running') && !stopIgnored)) rec.error = ''
     }
+    // It stopped after all.
+    if (!isBilling(next) && next !== 'unknown' && rec.error.startsWith('It is still running')) rec.error = ''
     if (next !== 'running' && prev === 'running') this.leftRunning(rec)
     // The keepalive was dropped when it left running (or a stop was sent); uses that go on need it again.
     if (next === 'running' && prev !== 'running') {
@@ -953,7 +989,9 @@ export class RentalManager implements RentalDirectory {
   }
 
   async saveSettings(raw: RemoteSettings): Promise<RemoteState> {
-    this.settings = cleanSettings(raw)
+    const next = cleanSettings(raw)
+    this.needRead()
+    this.settings = next
     await this.saveNow()
     this.emit()
     return this.state()
@@ -983,6 +1021,7 @@ export class RentalManager implements RentalDirectory {
     const autoStop = cleanAutoStop(req.autoStop, { enabled: true, idleMinutes: 30, capHours: 12, apiCountsAsUse: false })
     const modelId = typeof req.modelId === 'string' ? req.modelId : ''
     if (modelId && !this.deps.models.list().some((m) => m.id === modelId)) throw new Error('That remote model is not saved any more.')
+    this.needRead()
     // No second rent while one is being sent or settled: the app cannot tell the two apart on vast.ai's side.
     if (this.renting || this.intents.length) {
       throw new Error('Another rent is still open. Wait until it is settled (or dismiss it once you have checked vast.ai) before renting again.')
@@ -1167,6 +1206,7 @@ export class RentalManager implements RentalDirectory {
 
   async attach(instanceId: number): Promise<RemoteState> {
     if (!Number.isSafeInteger(instanceId) || instanceId <= 0) throw new Error('That instance id is not valid.')
+    this.needRead()
     if (this.recs.has(instanceId)) throw new Error('That instance is already in the list.')
     const list = await this.deps.api.listInstances()
     const inst = list.find((i) => i.id === instanceId)
@@ -1416,16 +1456,19 @@ export class RentalManager implements RentalDirectory {
     const wanted = rec.origin === 'app' || a.enabled || a.capHours !== null || rec.armedByProbe
     if (!wanted) {
       rec.watchdog = { state: 'not-armed' }
+      rec.armFailed = false
       this.emit()
       return
     }
     try {
       const res = await this.deps.ops.armWatchdog(id, { autoStop: { ...a }, capAt: a.capHours !== null ? rec.capAt : null, origin: rec.origin })
+      rec.armFailed = false
       // Newer limits are waiting to be sent: these are not the ones that count.
       if (seq !== rec.armSeq) return
       rec.watchdog = res.armed ? { state: 'armed' } : { state: 'not-armed', ...(res.error ? { error: this.scrub(res.error) } : {}) }
     } catch (e) {
       rec.watchdog = { state: 'not-armed', error: this.msg(e) }
+      rec.armFailed = true
     }
     this.emit()
   }
@@ -1462,7 +1505,8 @@ export class RentalManager implements RentalDirectory {
       if (rec.pendingModelId && rec.rentalStatus === 'running' && !rec.setup) {
         const def = this.deps.models.list().find((m) => m.id === rec.pendingModelId)
         if (def) this.startSetup(rec, def)
-        else rec.pendingModelId = ''
+        // Saved models that could not be read yet say nothing about this one.
+        else if (!this.deps.models.error?.()) rec.pendingModelId = ''
       }
     } finally {
       rec.bringingUp = false
@@ -1537,7 +1581,7 @@ export class RentalManager implements RentalDirectory {
       }
       // applyProbe leaves engine and model states alone while a setup runs, so read the engine from the probe itself.
       const installed = probe.engines.includes(tag)
-      const missing = def ? await this.deps.ops.missingBytes(id, def) : 0
+      const missing = def ? await this.deps.ops.missingBytes(id, def, abort.signal) : 0
       const free = rec.diskFreeBytes
       if (free !== null && missing !== null) {
         const need = missing + KEEP_FREE_BYTES + (installed ? 0 : ENGINE_BYTES)
@@ -1638,6 +1682,8 @@ export class RentalManager implements RentalDirectory {
 
   private async tickBody(): Promise<void> {
     if (this.disposed) return
+    if (this.unread) await this.load()
+    if (this.unread) return
     await this.settleIntents()
     if (this.listDue()) await this.refreshList()
     const now = this.now()
@@ -1658,7 +1704,13 @@ export class RentalManager implements RentalDirectory {
               rec.ssh = this.sshFailed(e)
             }
             this.emit()
+            // The watchdog would still stop it at the old limits.
+            if (rec.armFailed && rec.rentalStatus === 'running' && rec.ssh.state === 'ok') await this.armWatchdog(rec)
           })
+        } else if (rec.ssh.state === 'ok' && rec.setup && rec.armFailed && !rec.bringingUp && now - rec.lastProbeAt >= PROBE_EVERY_MS) {
+          // No probes while a setup runs, and an upload can outlast the old limits.
+          rec.lastProbeAt = now
+          this.spawn(() => this.armWatchdog(rec))
         }
         await this.checkLimits(rec)
       }
@@ -1765,7 +1817,8 @@ export class RentalManager implements RentalDirectory {
 
   // ---------- quit ----------
 
-  quitSummary(): { running: { label: string; dollarsPerHour: number; stopsItself: string | null }[] } {
+  /** `unsure`: what may be running without the app knowing it; the app stops none of these. */
+  quitSummary(): QuitSummary {
     const at = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     const running = [...this.recs.values()]
       .filter((r) => r.rentalStatus === 'running' || r.rentalStatus === 'starting')
@@ -1781,7 +1834,15 @@ export class RentalManager implements RentalDirectory {
         }
         return { label: r.inst.label || `Instance ${r.inst.id}`, dollarsPerHour: r.inst.dollarsPerHour, stopsItself: stops }
       })
-    return { running }
+    const unsure: string[] = []
+    if (this.readFailed) unsure.push('The list of rentals could not be read.')
+    for (const i of this.intents) {
+      if (i.state !== 'unresolved') unsure.push(`The rent request ${i.label} got no clear answer yet. It may have been rented at $${i.dollarsPerHour.toFixed(2)} per hour.`)
+    }
+    for (const r of this.recs.values()) {
+      if (r.origin === 'app' && r.rentalStatus === 'unknown' && r.inst.status !== 'offline') unsure.push(`${r.inst.label || `Instance ${r.inst.id}`}: vast.ai does not say whether it is running.`)
+    }
+    return { running, unsure }
   }
 
   /** "Stop and quit": stops every running rental. Returns what could not be stopped. */

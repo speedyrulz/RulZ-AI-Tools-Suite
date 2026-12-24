@@ -1,12 +1,13 @@
 import { Check, Copy } from 'lucide-react'
-import { Children, createContext, isValidElement, memo, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { Children, Component, createContext, isValidElement, memo, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { toast } from 'sonner'
 import { copyToClipboard } from '../lib/clipboard'
 import { cn } from '../lib/format'
 import { highlightBlock, isKnownLanguage } from '../lib/highlight'
-import { openInBrowser } from '../lib/native'
+import { nestsTooDeep } from '../lib/nesting'
+import { openLink } from '../lib/openLink'
 
 /** Whether the text still streams in. A context, not other components: those would make React build every code block again when the reply ends. */
 const Streaming = createContext(false)
@@ -108,7 +109,7 @@ const components: Components = {
         href={href}
         onClick={(e) => {
           e.preventDefault()
-          if (href && /^https?:\/\//i.test(href)) void openInBrowser(href)
+          if (href && /^https?:\/\//i.test(href)) openLink(href)
         }}
       >
         {children}
@@ -121,14 +122,52 @@ const components: Components = {
   }
 }
 
+interface PlainState {
+  broken: boolean
+  /** The text that could not be drawn. */
+  failed: string | null
+}
+
+const plain = (text: string): ReactNode => <div className="break-words whitespace-pre-wrap">{text}</div>
+
+/**
+ * Shows a text as it is when it can't be drawn as Markdown, for what nestsTooDeep misses: drawing very deep text
+ * overflows the stack, and without this the whole app would go blank. While more of the same text streams
+ * in it stays plain, because every failed try takes long; another text is tried again.
+ */
+export class PlainOnError extends Component<{ text: string; children: ReactNode }, PlainState> {
+  state: PlainState = { broken: false, failed: null }
+
+  static getDerivedStateFromError(): Partial<PlainState> {
+    return { broken: true }
+  }
+
+  static getDerivedStateFromProps({ text }: { text: string }, { broken, failed }: PlainState): PlainState | null {
+    if (!broken) return null
+    if (failed === null) return { broken, failed: text }
+    return text.startsWith(failed) ? null : { broken: false, failed: null }
+  }
+
+  render(): ReactNode {
+    return this.state.broken ? plain(this.props.text) : this.props.children
+  }
+}
+
 export const Markdown = memo(function Markdown({ text, className, streaming = false }: { text: string; className?: string; streaming?: boolean }) {
   return (
     <div className={cn('md', className)}>
-      <Streaming value={streaming}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-          {text}
-        </ReactMarkdown>
-      </Streaming>
+      {/* Checked before parsing: drawing very deep text (a model stuck repeating "1. 1. 1. …") first freezes the app for seconds. */}
+      {nestsTooDeep(text) ? (
+        plain(text)
+      ) : (
+        <Streaming value={streaming}>
+          <PlainOnError text={text}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+              {text}
+            </ReactMarkdown>
+          </PlainOnError>
+        </Streaming>
+      )}
     </div>
   )
 })

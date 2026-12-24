@@ -5,6 +5,7 @@ import { LORA_JOB_STATUS, energyText, formatRankRange, formatSize, jobFraction, 
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import { useLoraMerge } from '../../stores/loraMerge'
 import { copyText, useNow } from '../jobs'
+import { TryLoraButton } from '../tryLora/TryLora'
 import { CancelButton, Card, IconButton, StatusChip } from '../ui'
 
 function JobRow({ job, now }: { job: LoraMergeJob; now: number }) {
@@ -67,6 +68,7 @@ function JobRow({ job, now }: { job: LoraMergeJob; now: number }) {
           </p>
           {out.energyKept && <p className="text-[13px] text-muted">{energyText(out.energyKept)}</p>}
           {verify && <p className={cn('text-[13px]', verify.tone === 'ok' ? 'text-ok' : 'text-warn-text')}>{verify.text}</p>}
+          <TryLoraButton entry={{ kind: 'loraMerge', job }} />
         </div>
       )}
     </li>

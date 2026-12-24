@@ -28,7 +28,7 @@ const api: StudioApi = {
   },
   modelsCheck: { run: call('modelsCheck.run'), openFolder: call('modelsCheck.openFolder') },
   recipes: { list: call('recipes.list'), check: call('recipes.check') },
-  models: { list: call('models.list'), loras: call('models.loras'), setTriggers: call('models.setTriggers') },
+  models: { list: call('models.list'), loras: call('models.loras'), rescan: call('models.rescan'), setTriggers: call('models.setTriggers') },
   queue: {
     submit: call('queue.submit'),
     submitList: call('queue.submitList'),
@@ -37,6 +37,7 @@ const api: StudioApi = {
     cancel: call('queue.cancel'),
     cancelBatch: call('queue.cancelBatch'),
     cancelAll: call('queue.cancelAll'),
+    retry: call('queue.retry'),
     freeMemory: call('queue.freeMemory'),
     clearFinished: call('queue.clearFinished')
   },
@@ -65,12 +66,16 @@ const api: StudioApi = {
   handoff: {
     targets: call('handoff.targets'),
     imageTournament: call('handoff.imageTournament'),
+    tournamentFolder: call('handoff.tournamentFolder'),
+    openTournamentFolder: call('handoff.openTournamentFolder'),
     imageGrid: call('handoff.imageGrid'),
     openInComfy: call('handoff.openInComfy')
   },
   tests: {
     run: call('tests.run'),
     preview: call('tests.preview'),
+    previewExtend: call('tests.previewExtend'),
+    extend: call('tests.extend'),
     list: call('tests.list'),
     saveGrid: call('tests.saveGrid'),
     cancel: call('tests.cancel'),
@@ -140,6 +145,13 @@ const api: StudioApi = {
     favoriteMachine: call('rental.favoriteMachine'),
     unfavoriteMachine: call('rental.unfavoriteMachine')
   },
+  notifications: { get: call('notifications.get'), set: call('notifications.set'), test: call('notifications.test') },
+  datasets: {
+    preview: call('datasets.preview'),
+    chooseFolder: call('datasets.chooseFolder'),
+    run: call('datasets.run'),
+    openFolder: call('datasets.openFolder')
+  },
   on: {
     jobs: (cb) => subscribe('jobs', cb),
     preview: (cb) => subscribe('preview', cb),
@@ -149,7 +161,8 @@ const api: StudioApi = {
     likeness: (cb) => subscribe('likeness', cb),
     phoneStatus: (cb) => subscribe('phoneStatus', cb),
     sendTo: (cb) => subscribe('sendTo', () => cb()),
-    rental: (cb) => subscribe('rental', cb)
+    rental: (cb) => subscribe('rental', cb),
+    openPage: (cb) => subscribe('openPage', cb)
   }
 }
 

@@ -1,12 +1,17 @@
 // The renderer's API: exposed by the preload as `window.studio`. Every call is an ipcRenderer.invoke on the
 // channel `studio:<group>.<name>` (e.g. 'studio:queue.submit') with the arguments in order; events are sent on
 // `studio:event.<name>`. The orchestrator owns this file.
+import type { GalleryQuery, TournamentFolder } from './gallery'
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
+import type { DatasetsApi } from './datasetExport'
+import type { LoraEntry } from './loraFiles'
 import type { ComfyFolderResult, ModelsCheckApi } from './modelsCheck'
+import type { NotificationPage, NotificationsApi } from './notifications'
 import type { PhonePairing, PhoneStatus } from './phone'
 import type { RentalApi, RentalState } from './rental'
 import type { SendArrival } from './sendTo'
+import type { ExtendTestsApi } from './testExtend'
 import type { WildcardList } from './wildcards'
 import type { WorkflowsApi } from './workflows'
 import type {
@@ -20,7 +25,6 @@ import type {
   JobSettings,
   LibraryItem,
   LibraryPage,
-  LibraryQuery,
   LoraInfo,
   OtherJob,
   PreviewFrame,
@@ -37,6 +41,13 @@ import type {
   TestSpec,
   TestStatus
 } from './types'
+
+/** Jobs to queue again with their own settings and seeds, on this card ('both': either own card, never a rental). */
+export interface RetryRequest {
+  /** 1 to TEST_MAX_CELLS ids, each once. */
+  jobIds: string[]
+  gpu: GpuChoice
+}
 
 export interface StudioApi {
   servers: {
@@ -62,7 +73,10 @@ export interface StudioApi {
   models: {
     /** Files of a model folder, from the first online server (or the one given). */
     list(folder: string, serverId?: string): Promise<string[]>
-    loras(serverId?: string): Promise<LoraInfo[]>
+    loras(serverId?: string): Promise<LoraEntry[]>
+    /** Forgets every cached model and LoRA list and what the servers said about their nodes, so the next reads see files
+     *  that were added just now. Window only. */
+    rescan(): Promise<void>
     /** Studio's own trigger words for a LoRA (kept by header hash, falling back to file name). */
     setTriggers(file: string, words: string[]): Promise<LoraInfo>
   }
@@ -80,13 +94,16 @@ export interface StudioApi {
     cancel(jobId: string): Promise<void>
     cancelBatch(batchId: string): Promise<void>
     cancelAll(): Promise<void>
+    /** Queues failed or cancelled jobs again, each in the place of the old one. Refused as a whole, in plain words, when
+     *  one of them cannot be. Window only. */
+    retry(req: RetryRequest): Promise<{ jobIds: string[] }>
     /** The user's own click: ComfyUI unloads the models it keeps, so a job that waits for RAM can start. */
     freeMemory(jobId: string): Promise<void>
     /** Removes finished, failed and cancelled jobs from the list. */
     clearFinished(): Promise<void>
   }
   library: {
-    query(q: LibraryQuery): Promise<LibraryPage>
+    query(q: GalleryQuery): Promise<LibraryPage>
     get(id: string): Promise<LibraryItem | null>
     setRating(id: string, rating: number): Promise<LibraryItem>
     setTags(id: string, tags: string[]): Promise<LibraryItem>
@@ -100,12 +117,18 @@ export interface StudioApi {
   }
   handoff: {
     targets(): Promise<HandoffTargets>
+    /** Hands over copies (see TournamentFolder): Image Tournament moves the losing pictures away. */
     imageTournament(ids: string[]): Promise<void>
+    /** Where those copies are and what they take up; zeros while there are none. Window only. */
+    tournamentFolder(): Promise<TournamentFolder>
+    /** Opens that folder in Explorer (made first when it is not there). Window only. */
+    openTournamentFolder(): Promise<void>
     imageGrid(ids: string[]): Promise<void>
     /** Opens the item's server page in the browser and shows the picture in Explorer to drop on it. */
     openInComfy(id: string): Promise<void>
   }
-  tests: {
+  /** With "Extend" and "Fill the gaps" (src/shared/testExtend.ts); those two are window only. */
+  tests: ExtendTestsApi & {
     /** Checks, expands and queues a test (at most TEST_MAX_CELLS pictures; the page asks above TEST_CONFIRM_CELLS).
      *  Throws with a plain message when the spec is invalid (unknown LoRA index, variant, empty axis...).
      *  With a person, the pictures are scored when they are done, and the grid is drawn after that. */
@@ -208,6 +231,8 @@ export interface StudioApi {
   }
   /** The rented vast.ai card (src/shared/rental.ts). Window only: none of these is open to the phone. */
   rental: RentalApi
+  notifications: NotificationsApi
+  datasets: DatasetsApi
   on: {
     jobs(cb: (jobs: Job[]) => void): () => void // full list, throttled to at most 5 per second
     preview(cb: (frame: PreviewFrame) => void): () => void
@@ -223,6 +248,8 @@ export interface StudioApi {
     sendTo(cb: () => void): () => void
     /** The rental changed (sent every few seconds while there is one: its cost goes on). */
     rental(cb: (state: RentalState) => void): () => void
+    /** A notification was clicked: show this page. The window also came forward. */
+    openPage(cb: (page: NotificationPage) => void): () => void
   }
 }
 

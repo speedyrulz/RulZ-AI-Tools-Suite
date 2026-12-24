@@ -24,7 +24,7 @@ From then on the preview (also while playing), frame PNGs, the Export dialog and
 | Perspective | **Auto** (verticals and horizontals, verticals only, or horizontals only), or draw 2 verticals, 2 horizontals, a rectangle or 8 points. Then fine-tune intensity, up/down, left/right and the H/V ratio. |
 | Reshape | Mesh warp on a 4×4 to 32×32 grid: free transform, perspective and anamorphosis modes |
 | Horizon | **Auto**, or draw a line that should be level (or upright); angle −90° to 90° |
-| Crop | Automatic crop to the largest area without empty corners (on by default), or a manual crop with an aspect ratio |
+| Crop | Automatic crop to the largest area without empty corners (on by default), or a manual crop with an aspect ratio. A custom ratio is one number (`2.39`), `W/H` or `W:H`, between 0.01 and 100. |
 | Miniature effect | Tilt-shift blur with a draggable sharp band, blur intensity and bokeh shape |
 
 The switch in a panel's header turns it on or off, and ↺ resets it. **Reset all** clears everything. Double-click a slider to restore its default.
@@ -61,7 +61,11 @@ How the repair works with the crop box, rotate and flip, and the other tools.
 - **Crop box:** the main window's crop box works on the corrected picture. When the repair crops away empty corners, the frame gets a little smaller and the crop box is fitted inside it.
 - **Rotate and flip afterwards:** the adjustments stay on the picture they were drawn on. Rotating or flipping later turns the corrected picture as a whole. Reopening the window shows the frame the way it was turned when you made the adjustments.
 - **Exports are re-encodes:** Lossless is greyed out while the repair is on, because every pixel changes. Each frame is corrected on the CPU between two ffmpeg steps and then encoded with NVENC. Cuts, audio, crop, scale, colour match and frame rate work as in any NVENC export.
-- **Speed:** repaired exports are slower than plain ones. 4K runs at about 28 frames a second on a fast PC (12 cores), or about 16 with the Miniature effect on or a rotation or flip made after the adjustments; smaller video is quicker. (Before 1.9.0 it was about 10.) The frames go through as YUV 4:2:0, the form most video already has, with no conversion to RGB and back, and reading, correcting and writing run at the same time.
+- **Speed:** repaired exports are slower than plain ones. On a fast PC (12 cores):
+  - 4K runs at about 28 frames a second. (Before 1.9.0 it was about 8.)
+  - With the Miniature effect on, or a rotation or flip made after the adjustments, it is about 16.
+  - Smaller video is quicker.
+  - The frames go through as YUV 4:2:0, the form most video already has, with no conversion to RGB and back. Reading, correcting and writing run at the same time.
 - **Variable frame rate:** phone video with a variable frame rate comes out at a constant rate (the average rate when the frame rate is "Same as source").
 - **File names** gain `_repair`: `<video>_clip_1_00-3_00_repair.mp4`, `<video>_<time>_f123_repair.png`.
 

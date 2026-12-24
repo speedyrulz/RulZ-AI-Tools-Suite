@@ -12,9 +12,10 @@ page-size switch. The focus ring stays 2 px at every page size.
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -781,6 +782,46 @@ class ElidedLabel(Label):
         flags = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextSingleLine
         p.drawText(self.contentsRect(), int(flags), self.shown_text())
         p.end()
+
+
+class CutLabel(Label):
+    """One line that never makes its panel wider: a longer text is cut at the edge, and the tooltip
+    then has all of it."""
+
+    def __init__(self, text: str = "", style: str = "ui", token: str = "text", parent: QWidget | None = None, **font_options) -> None:
+        super().__init__(text, style, token, parent, **font_options)
+        self.setMinimumWidth(1)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self._tip()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._tip()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._tip()
+
+    def _tip(self) -> None:
+        cut = QFontMetrics(self.font()).horizontalAdvance(self.text()) > self.contentsRect().width()
+        self.setToolTip(f"<qt>{html.escape(self.text())}</qt>" if cut else "")
+
+
+class WrappedLabel(Label):
+    """Text over several lines that never makes its panel wider: a word too long for the panel (a path,
+    a file name) is cut at the edge, and the tooltip has the whole text."""
+
+    def __init__(self, text: str = "", style: str = "ui", token: str = "text", parent: QWidget | None = None, **font_options) -> None:
+        super().__init__(text, style, token, parent, **font_options)
+        self.setWordWrap(True)
+        self.setMinimumWidth(1)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self.setToolTip(f"<qt>{html.escape(text)}</qt>" if text else "")  # (rich text: a tooltip that wraps)
 
 
 class FlowLayout(QLayout):

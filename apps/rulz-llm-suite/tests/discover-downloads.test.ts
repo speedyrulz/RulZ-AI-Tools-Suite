@@ -625,9 +625,54 @@ describe('the token', () => {
     expect(l[0].error).toMatch(/refused access with the saved token/)
     expect(l[0].error).not.toContain('hf_wrong_one')
   })
+
+  it('with a line break in it is named as the problem and never shown or saved', async () => {
+    const e = env()
+    const data = bytesOf(2000)
+    const hub = fakeHub({ files: { 'm-Q4_K_M.gguf': data }, gated: true, token: 'hf_right' })
+    // Node's fetch refuses such a header with an error that quotes it.
+    const strict = { ...hub, fetch: (async (u: string, init?: RequestInit) => (new Headers(init?.headers), hub.fetch(u, init))) as typeof fetch }
+    const m = e.make(strict, { token: async () => 'hf_SECRETTOKEN\nsecondline' })
+    await m.enqueue([file(data)])
+    const l = await until(m, settled)
+    await m.flush()
+    expect(l[0].error).toMatch(/Hugging Face token has characters that are not allowed/)
+    expect(readFileSync(e.statePath, 'utf8')).not.toContain('SECRETTOKEN')
+    // The list of an older version may hold the error that quotes it: it is taken out at the next start.
+    const old = JSON.parse(readFileSync(e.statePath, 'utf8')) as { items: { error: string }[] }
+    old.items[0].error = 'Headers.append: "Bearer hf_SECRETTOKEN secondline" is an invalid header value.'
+    writeFileSync(e.statePath, JSON.stringify(old))
+    const m2 = e.make(strict)
+    await m2.init()
+    await m2.flush()
+    expect(m2.list()[0].error).toMatch(/Hugging Face token has characters that are not allowed/)
+    expect(readFileSync(e.statePath, 'utf8')).not.toContain('SECRETTOKEN')
+  })
 })
 
 describe('the saved list', () => {
+  it('is not written over when it was locked at the start, and comes back with the next save', async () => {
+    const e = env()
+    const saved = {
+      id: 'old1', repo: REPO, revision: REV, path: 'old.gguf', name: 'old.gguf', role: 'model', group: 'old.gguf',
+      target: join(e.models, 'acme', 'model-GGUF', 'old.gguf'), size: 100, sha256: 'a'.repeat(64), state: 'paused',
+      chunks: [{ start: 0, end: 100, done: 10 }], createdAt: 5
+    }
+    // A folder in the file's place cannot be read as a file, like one that stays locked.
+    mkdirSync(e.statePath, { recursive: true })
+    const data = bytesOf(2000)
+    const m = e.make(fakeHub({ files: { 'm-Q4_K_M.gguf': data } }))
+    await m.init()
+    expect(m.list()).toEqual([])
+    rmSync(e.statePath, { recursive: true })
+    writeFileSync(e.statePath, JSON.stringify({ version: 1, items: [saved] }))
+    await m.enqueue([file(data)])
+    await until(m, (l) => l.some((i) => i.state === 'done'))
+    await m.flush()
+    expect(m.list().map((i) => i.id)).toContain('old1')
+    expect(JSON.parse(readFileSync(e.statePath, 'utf8')).items.map((i: { id: string }) => i.id)).toEqual(['old1'])
+  })
+
   it('brings running and waiting downloads back paused, and a failed one as failed', async () => {
     const e = env()
     const good = {

@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { HomeFilter } from '@shared/arrange'
 import { appendLogLines } from '@shared/log'
 import { refFor } from '@shared/requirements'
+import type { SpaceWarning } from '@shared/space'
 import { updatable as updatableView } from '@shared/versions'
 import type { AppView, JobState, SelfUpdate, RequirementRef, RequirementStatus, Settings, ThemeName } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -12,7 +13,11 @@ const LOG_LIMIT = 3000
 /** As in the main process (LOG_SLACK in apps.ts there). */
 const LOG_SLACK = 500
 const FINISHED = new Set(['done', 'error', 'cancelled'])
+/** How long Update all waits to hear about free space before it starts anyway. */
+const SPACE_WAIT_MS = 2000
 let initialized = false
+/** The drives that the running Update all has warned about; null while none runs. */
+let spaceWarned: Set<string> | null = null
 
 export function isActive(job: JobState | null | undefined): job is JobState {
   return !!job && !FINISHED.has(job.phase)
@@ -80,6 +85,7 @@ export const useApps = create<AppsState>((set, get) => ({
     if (initialized) return
     initialized = true
     on('apps:changed', (apps) => set({ apps }))
+    on('apps:spaceWarning', warnSpace)
     // A batch of lines (pip can print hundreds a second) is one store update.
     on('job:log', (lines) => set((s) => ({ logs: appendLogLines(s.logs, lines, LOG_LIMIT, LOG_SLACK) })))
     on('job:update', (job) => {
@@ -159,6 +165,8 @@ export const useApps = create<AppsState>((set, get) => ({
     let updated = 0
     let failed = 0
     try {
+      spaceWarned = new Set()
+      await warnBeforeUpdates(get().apps.filter((v) => updatable(v) && !isActive(get().jobs[v.app.id] ?? v.job)))
       // One at a time: several setup programs running at once tend to get in each other's way.
       for (;;) {
         const next = get().apps.find((v) => updatable(v) && !tried.has(v.app.id) && !isActive(get().jobs[v.app.id] ?? v.job))
@@ -180,6 +188,7 @@ export const useApps = create<AppsState>((set, get) => ({
         if (phase === 'cancelled') break
       }
     } finally {
+      spaceWarned = null
       set({ updatingAll: false })
     }
     if (failed) toast.warning(`Updated ${updated} of ${updated + failed} apps`)
@@ -201,6 +210,35 @@ export const useApps = create<AppsState>((set, get) => ({
 /** Installed, set up, behind its latest release and not held: what Update all updates. */
 export function updatable(view: AppView): boolean {
   return updatableView(view)
+}
+
+/** One toast per drive: the drive's id keeps a later warning from stacking on an earlier one. */
+function warnSpace(warnings: SpaceWarning[]): void {
+  for (const w of warnings) {
+    if (spaceWarned?.has(w.drive)) continue
+    spaceWarned?.add(w.drive)
+    toast.warning(w.text, { id: `space-${w.drive}` })
+  }
+}
+
+/** Warns once for all of Update all. A slow or failed check does not hold the updates up. */
+async function warnBeforeUpdates(views: AppView[]): Promise<void> {
+  if (!views.length) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const warnings = await Promise.race([
+      invoke(
+        'apps:space',
+        views.map((v) => ({ appId: v.app.id }))
+      ),
+      new Promise<SpaceWarning[]>((resolve) => (timer = setTimeout(() => resolve([]), SPACE_WAIT_MS)))
+    ])
+    warnSpace(warnings)
+  } catch (e) {
+    console.warn('Free space not checked:', errorMessage(e))
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Resolves with the final phase once the app's job ends. */

@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from posematch import gpu
 from posematch.library import LibraryError, add_sources
 from posematch.library.datadir import DB_NAME
-from posematch.library.store import classify_source
+from posematch.library.store import classify_source, connect
 
 from . import theme
 from .errors import HostError
@@ -133,6 +133,7 @@ class LibraryDialog(BaseDialog):
     def __init__(self, data_dir: str | Path, name: str | None = None, parent: QWidget | None = None) -> None:
         super().__init__("Add to the library" if name else "New library", parent, 520)
         self._data_dir = Path(data_dir)
+        self._new = not name
         self.picker: QFileDialog | None = None
         self.name_edit = QLineEdit(name or "")
         self.name_edit.setPlaceholderText("Library name")
@@ -235,6 +236,17 @@ class LibraryDialog(BaseDialog):
         problems = [self.error_label.text() for f in files if not self._add_path(f, listed)]
         self.show_error("\n".join(problems))
 
+    def _existing_name(self, name: str) -> str | None:
+        """The saved library with this name by the store's rule (letters A-Z match in either case), or None."""
+        if not (self._data_dir / DB_NAME).exists():
+            return None
+        conn = connect(self._data_dir)
+        try:
+            row = conn.execute("SELECT name FROM libraries WHERE name = ?", (name,)).fetchone()
+        finally:
+            conn.close()
+        return None if row is None else row["name"]
+
     def save(self) -> None:
         name = self.name_edit.text().strip()
         if not name:
@@ -244,6 +256,11 @@ class LibraryDialog(BaseDialog):
             self.show_error("Add at least one folder or image file.")
             return
         try:
+            existing = self._existing_name(name) if self._new else None
+            if existing is not None:
+                self.show_error(f"There is already a library named \"{existing}\". Choose another name, "
+                                "or select it and press Add.")
+                return
             add_sources(self._data_dir, name, self.paths(), self.subfolders_switch.isChecked())
         except (LibraryError, OSError) as exc:
             self.show_error(str(exc))
@@ -339,14 +356,18 @@ def _lookup_cards(lister: Callable[[], list], token: object, relay: _CardRelay) 
 
 CLEAR_NOT_ANALYSING = "Not while an analysis is running"
 CLEAR_NOT_REMOVING = "Not while a library is being removed"
+NEW_FILES_LABEL = "Look for new images"
+NEW_FILES_HINT = ("Counts new and changed images when you choose a library or come back to the window. "
+                  "Nothing is analysed by itself.")
 
 
 class SettingsDialog(BaseDialog):
-    """Engine, card, idle-unload minutes and theme.
+    """Engine, card, idle-unload minutes, theme and the new-files check.
 
     The fields start from what is running (``running``: ``engine``, ``device``, ``idle_minutes``,
-    ``theme``), not from the saved file, so pressing Apply changes nothing that was not touched.
-    ``applied(changed)`` carries only the fields the user changed; ``values()`` has all four."""
+    ``theme``, ``check_new_files``), not from the saved file, so pressing Apply changes nothing that
+    was not touched.
+    ``applied(changed)`` carries only the fields the user changed; ``values()`` has all of them."""
 
     applied = Signal(dict)
     clear_results_requested = Signal()  # the "Clear saved results" button; the dialog stays open
@@ -361,7 +382,8 @@ class SettingsDialog(BaseDialog):
     ) -> None:
         super().__init__("Settings", parent, 500)
         run = {"engine": settings.engine, "device": settings.device,
-               "idle_minutes": settings.idle_minutes, "theme": settings.theme}
+               "idle_minutes": settings.idle_minutes, "theme": settings.theme,
+               "check_new_files": settings.check_new_files}
         run.update(running or {})
         self._settings = settings
         self._running = run
@@ -400,6 +422,16 @@ class SettingsDialog(BaseDialog):
         self.theme_combo.setCurrentIndex(self.theme_combo.findData(run["theme"]))
         self.body.addWidget(self.theme_combo)
 
+        new_files_row = QHBoxLayout()
+        new_files_row.addWidget(Label(NEW_FILES_LABEL, "ui", "text"))
+        new_files_row.addStretch(1)
+        self.new_files_switch = Switch(NEW_FILES_LABEL, bool(run["check_new_files"]))
+        new_files_row.addWidget(self.new_files_switch)
+        self.body.addLayout(new_files_row)
+        hint = Label(NEW_FILES_HINT, "caption", "faint")
+        hint.setWordWrap(True)
+        self.body.addWidget(hint)
+
         self.body.addWidget(Label("Saved results", "caption", "faint"))
         self.add_text(
             "The poses and thumbnails saved when libraries were analysed. "
@@ -428,6 +460,16 @@ class SettingsDialog(BaseDialog):
         self.engine_combo.currentIndexChanged.connect(self._engine_changed)
         self._engine_changed()
         self._initial = self.values()  # what the dialog showed when it opened
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """Qt opens a dialog no taller than two thirds of the screen, which would cut the wrapped
+        texts: keep it as tall as they need. (Not in the side panel, which scrolls.)"""
+        if self.isWindow():
+            self.setMinimumHeight(self.outer.totalHeightForWidth(self.width()))
 
     def set_clear_enabled(self, enabled: bool, why_not: str = CLEAR_NOT_ANALYSING) -> None:
         """An analysis or a removal started or ended while the dialog is open."""
@@ -513,6 +555,8 @@ class SettingsDialog(BaseDialog):
             self.card_note.setVisible(True)
         elif not self._cards_pending:
             self.card_note.setVisible(False)  # the "looking up" note is done
+        if self.isVisible():
+            self._fit_height()
 
     def selected_engine(self) -> str:
         return self.engine_combo.currentData()
@@ -532,6 +576,7 @@ class SettingsDialog(BaseDialog):
             "device": device,
             "idle_minutes": self.idle_spin.value(),
             "theme": self.theme_combo.currentData(),
+            "check_new_files": self.new_files_switch.isChecked(),
         }
 
     def changed(self) -> dict:

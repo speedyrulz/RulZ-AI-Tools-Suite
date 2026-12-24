@@ -36,7 +36,7 @@ Video clips (`.mp4 .mov .webm .mkv .avi .m4v`, the types RulZ Trainer reads) are
 <summary>More details</summary>
 
 - **Needs ffmpeg and ffprobe on PATH** (for example `winget install Gyan.FFmpeg`, then restart the app). Without them clips are still listed, with a plain "no preview" card, and captioning a clip fails with a message saying so; images are still captioned.
-- **What the model sees:** captioning models read pictures, so the app cuts evenly spaced still frames from the clip and sends them in time order, **in one request**. **Settings ▸ Video clips** sets the number of frames (1-8, default 4) and their size (long side, default 768 px, never above *Max image side*). A model that reads only one picture per request needs *Frames per clip* = 1; the error message says so.
+- **What the model sees:** captioning models read pictures, so the app cuts evenly spaced still frames from the clip and sends them in time order, **in one request**. **Settings ▸ Video clips** sets the number of frames (1-8, default 4) and their size (long side, default 768 px, never above *Resize longest image side to*). A model that reads only one picture per request needs *Frames per clip* = 1; the error message says so.
 - **Video prompt:** clips use the video system prompt and user message from **Settings ▸ Video clips**, instead of the main prompt and any folder prompt. The caption prefix, suffix and trigger word (also a folder's own) still apply, and `{folder}` `{filename}` `{trigger}` work in the video prompt.
 - **Grid:** a clip's thumbnail is its middle frame, with a red **clip** mark. The status bar counts clips: "5 files (4 clips)".
 - **Large preview** (Space): shows the frames the model gets, no playback.
@@ -104,11 +104,17 @@ captioning runs.
 - `Page Down` / `Page Up`: next / previous image, in the order and filter the grid shows. `Right` / `Left` do the
   same when the caption box is not selected.
 - `Ctrl+Enter`: save and go to the next image. `Tab`: switch between the image and the caption box. `Esc`: close.
+- **Zoom** (since 2.10.0): the mouse wheel zooms in and out, dragging moves the image, a double-click switches between
+  the whole image and 100%. `Ctrl+0` shows the whole image, `Ctrl` with `+` or `-` zooms. The zoom stays when you go to
+  the next image. It works in **Review changes** too.
+- With a [length limit](#needs-review-caption-check) set, a line under the caption shows its estimated length.
 - Only text you type is saved, when you move on or close, the same way as in a card's caption box (undo and the
   caption check included). A caption that arrives from a run while you type does not replace your text; what
   you typed counts as your edit.
 - If a caption file can't be written, the window stays on that image with your text. Closing again asks before
   the text is dropped.
+- Since 2.8.4, quitting the app, clearing the list or removing an image also tries to save such text again, and asks
+  before it is dropped.
 
 ## Tags and words (1.12.0)
 
@@ -147,7 +153,21 @@ The toolbar has:
 
 **Caption All** works on what is currently **shown**. Filter to *Missing captions* first if you only want to fill gaps (or just leave *Skip images that already have a caption* ticked).
 
-**Revise existing captions** (since 2.6.0) corrects the captions you have instead of writing new ones. The model is shown each image's caption as well as the image: what is wrong for the image is changed, and what is right stays in the same words, names and style words included. Use it when the old captions name things the model can't tell apart by itself. The caption prefix and suffix are taken off first and put back on the reply. A trigger word in the prefix or suffix goes with them; any other stays in the caption, and the model is told to keep it. An image with no caption yet is captioned from scratch. While it is ticked, *Caption All* takes every image shown (*Skip* is greyed out), except a caption file that couldn't be read. It works the same with **Caption on vast.ai**, and **Undo** brings the old captions back.
+**Revise existing captions** (since 2.6.0) corrects the captions you have instead of writing new ones. Use it when the old captions name things the model can't tell apart by itself.
+
+<details>
+<summary>How revising works</summary>
+
+- The model is shown each image's caption as well as the image: what is wrong for the image is changed, and what is right stays in the same words, names and style words included.
+- The caption prefix and suffix are taken off first and put back on the reply. A trigger word in the prefix or suffix goes with them; any other stays in the caption, and the model is told to keep it.
+- An image with no caption yet is captioned from scratch.
+- While it is ticked, *Caption All* takes every image shown (*Skip* is greyed out), except a caption file that couldn't be read.
+- It works the same with **Caption on vast.ai**, and **Undo** brings the old captions back.
+
+</details>
+
+While captions come in, the status bar (new look: next to the title, and **Activity**) also shows the speed and the time
+left, such as "12 a minute, about 38 min left" (since 2.10.0). It appears after a few captions, and on vast.ai too.
 
 The status bar shows totals: images, captioned and missing, how many are flagged to review, and how many the grid shows when a filter or search hides some.
 
@@ -174,6 +194,7 @@ Since 1.6.0 every caption is checked for signs that the model got it wrong. The 
 | Flagged word | *flagged word* | One of the words you list in Settings |
 | Missing word | *missing word* | Lacks one of your **Required words** (since 1.11.0) |
 | Banned word | *banned word* | Has one of your **Banned words** (since 1.11.0) |
+| Too long | *too long* | Longer than the model you train can read (since 2.10.0). Off until you set **Training for** in Settings |
 
 - **Show ▸ Needs review** lists the flagged images, plus the ones whose captioning failed.
 - Your caption prefix and suffix are left out when the check looks at how a caption starts and ends, so a
@@ -181,8 +202,12 @@ Since 1.6.0 every caption is checked for signs that the model got it wrong. The 
 - **Captions ▸ Re-caption flagged** (since 1.11.0) captions again just the marked images the grid shows (not the
   ones marked as checked). A small window picks the prompt (the current one or a saved one) and *Max new
   tokens* for that run only; your settings stay as they are. The run is one undo step.
+- **Too long** counts tokens by an estimate, usually within about 10%, so look at captions close to the limit yourself.
+  The trigger word is counted when the caption lacks it, because RulZ Trainer adds it. Some trainers can use longer
+  captions with SDXL; pick **Custom** then. A caption that is only too long is still exported, and **Re-caption
+  flagged** takes it only when you tick that box.
 - A caption that is fine after all: select it and use **Edit ▸ Mark Selected as Checked**. The mark stays away
-  until the caption changes.
+  until the caption changes or the app closes.
 - Each check can be switched off in [Settings ▸ Caption check](Training-Captioner-Settings-Reference#caption-check-tab).
 - A card whose caption box is open stays in the list while you type, even if the filter would drop it now.
 
@@ -200,7 +225,7 @@ Find and replace, or add text to the start or end, across many captions at once.
 - **Action**: find and replace, add to the start, or add to the end.
 - **Find** / **Replace with**: leave *Replace with* empty to remove what is found. Options: *Match case*,
   *Whole words* ("cat" in "a cat sits", not in "category"), *Regular expression* (Python syntax; the
-  replacement may use `\1`, `\2`… for groups).
+  replacement may use `\1`, `\2`… for groups). An image without a caption never gets one this way (since 2.8.4).
 - **Apply to**: the selected images, or all images the grid shows (so a filter or search narrows it).
 - Before you press **Apply** the dialog says how many matches and captions would change.
 - Adding text skips empty captions and ones that already start (or end) with it, whatever its case or spacing.
@@ -220,16 +245,26 @@ the new list. Each **Remove** is one undo step.
 into a **new dataset folder**, ready for training. Your original images and caption files are only read, never
 moved or changed.
 
+<details>
+<summary>Step by step</summary>
+
 1. **Dataset name** and **In folder**: by default the new folder goes in RulZ Trainer's datasets folder, so it
-   shows up in the Trainer's dataset list. **Trainer datasets** switches back to it, **Browse…** picks any other
+   shows up in the Trainer's dataset list. The name takes up to 64 letters, digits, spaces and `- _ .`; a folder you
+   type needs its full path. **Trainer datasets** switches back to it, **Browse…** picks any other
    folder. The Captioner finds RulZ Trainer next to itself in the suite; if it can't, **Find RulZ Trainer…** lets
    you point to it once.
 2. **All listed images** or **Only the selected images**. Images without a caption are always left out. Tick
    **Leave out flagged images** to also leave out the ones the [caption check](#needs-review-caption-check) flags.
+   **Leave the trigger word out** (since 2.10.0, off by default): RulZ Trainer puts the trigger word in front of every
+   caption itself, so a caption that already starts with "ohwx," would have it twice. Ticked, the exported copies leave
+   it out; your own captions stay as they are. It needs one trigger word for all exported images. Leave it off for
+   trainers that don't add the word.
 3. **Repeats** per folder: each source folder keeps its name in the dataset; a count above 1 exports it as
    `N_name` (for example `10_anna`). RulZ Trainer reads these names only when its **Folder repeats** setting is
    on (off by default); Kohya and OneTrainer read the same names. A subfolder set to 1 inside a repeated folder
-   is exported as `1_name`, so it is not repeated too.
+   is exported as `1_name`, so it is not repeated too. A folder whose own name starts with a number
+   (`5_anna`) counts as that many repeats, and the window says so. A year or a date is part of the name: `2024_trip`
+   is exported as `1_2024_trip` when another folder has a repeat count (since 2.8.4).
 4. **Also write metadata.jsonl** (off by default) adds one line per image (`file_name`, `text`) for trainers that
    use that format. RulZ Trainer doesn't need it: it reads the `.txt` next to each image.
 5. **Export**. The copy goes into a temporary `<name>.rulz-partial` folder that is renamed when everything is
@@ -237,6 +272,8 @@ moved or changed.
    folder inside one of the folders the images come from.
 
 The captions exported are the ones the list shows at that moment, also while captioning is running.
+
+</details>
 
 ## Undo and redo
 
@@ -247,7 +284,38 @@ menu names the step and how many captions it holds.
 - The last 30 steps are kept (at most 200,000 captions in all).
 - A caption file another program changed since is left alone; the status bar says how many were.
 - Undo and redo are off while captioning runs.
-- Undo forgets everything when the app closes or the list is cleared.
+- Undo forgets everything when the app closes or the list is cleared. Restore points (below) don't.
+
+## Restore points and run review (2.9.0)
+
+Before a captioning run or a bulk change writes a caption file, its old text is saved to disk. This covers local and
+vast.ai runs, captions recovered from vast.ai, find and replace, adding text, renaming or deleting a tag, **Clear
+captions**, **Remove banned words** and saving in **Compare prompts**. Typing in a single caption box makes no restore
+point.
+
+**Review what a run changed:** when a run ends, a **Review changes** button appears with the number of captions it
+changed. Later, also after a restart, use **Captions ▸ Review last run…** (new look: the **Edit** menu). It shows only the changed
+captions: the image, the caption before and the caption now. Removed words are struck out, added words underlined.
+
+| Key | Action |
+| --- | --- |
+| `K` | Keep, go to the next |
+| `R` | Revert to the caption before; again undoes that |
+| `E` | Edit the caption |
+| `Left` / `Right`, `Page Up` / `Page Down` | Previous / next |
+| `Ctrl+Enter` in the box | Save and go to the next |
+| `Esc` | Leave the box, or close |
+
+**Bring captions back:** **Captions ▸ Restore points…** (new look: the **Edit** menu) lists the points by date, action
+and number of captions. Pick one, compare before and now, tick what to bring back, then **Restore**. **Step through…** opens
+the same window as the review.
+
+- A caption that was changed after the run, by you or by another program, is marked "Changed since" and not ticked.
+- A caption file that did not exist before is removed again when you restore it. Images are never touched.
+- Restoring makes its own restore point, and `Ctrl+Z` takes it back.
+- Points are kept for 30 days, and always the last 10. **Delete all…** removes them; your captions stay as they are.
+- If a restore point can't be saved (a full disk, for example), the app asks before it goes on.
+- Both are off while captioning runs.
 
 ## Shortcuts
 
@@ -263,7 +331,7 @@ menu names the step and how many captions it holds.
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo a caption change |
 | `Ctrl+H` | Find and replace in captions |
 | `Ctrl+,` | Settings |
-| `F6` | New look: move between the prompt panel, the command bar and the grid |
+| `F6` / `Shift+F6` | New look: move between the prompt panel, the command bar and the grid, forwards or back |
 
 ## Themes
 
@@ -278,11 +346,14 @@ servers stay.
 
 ![The caption grid in the new look](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/06-new-look.png)
 
+<details>
+<summary>Where everything moved to</summary>
+
 | Old look | New look |
 | --- | --- |
 | **File** menu | **Add** (images, folder, folder with subfolders) and **Export** (Export dataset, Send folder to RulZ AI Trainer) in the header; Remove in the selection bar, Clear list in the **Edit** menu |
 | **Edit** menu | The **Edit** menu at the end of the command bar; Undo and Redo are buttons in the header |
-| **Captions** menu | **Caption all** in the header; its arrow has Caption selected and Re-caption flagged; Stop replaces it while a job runs |
+| **Captions** menu | **Caption all** in the header; its arrow has Caption selected and Re-caption flagged; Stop replaces it while a job runs. Review last run and Restore points are in the **Edit** menu |
 | **Server** menu | **vast.ai** in the header; Start and Stop servers in **Activity** (click the ring at the top of the rail); Settings on the rail |
 | **View** menu | Tags and words, Log and light or dark on the rail; Preview with Space |
 | Show: (filter) | Chips with counts under the title: All, Missing, Captioned, Review, Failed |
@@ -296,5 +367,7 @@ servers stay.
 - **Esc** closes a side panel when the focus is in it; otherwise it stops a running job, as before.
 - **F6** moves between the prompt panel, the command bar and the grid.
 - **Page size** (Settings > Look) is 75 to 110 %, 90 % at first.
+
+</details>
 
 ![Caption grid, light theme](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/02-main-light.png)

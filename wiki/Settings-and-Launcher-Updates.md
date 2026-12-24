@@ -125,7 +125,7 @@ button in the top bar. Click the notification or the line to open the app's page
 | RulZ LLM Trainer (0.8.0) | A training run |
 | Rulz Training Captioner (2.1.0) | A captioning job, on this PC or on vast.ai |
 | RulZ Render (0.8.0) | The render queue running empty: one message, not one per picture |
-| RulZ Model Merger (0.20.0) | A merge, a LoRA merge, a quantize, a measuring run or a check |
+| RulZ Model Merger (0.20.0) | A merge, a LoRA merge, an extract, a combine, a quantize, a measuring run or a check |
 
 - Jobs under a minute and jobs you stopped yourself are not reported.
 - The launcher has to be running; its window can be closed while it sits in the tray. What ended while it was not running
@@ -183,15 +183,20 @@ apps in one file, and puts them back on this PC or another one.
 | LLM Suite presets and load settings per model | Conversations, projects and histories |
 | Image Organizer settings | Photo libraries, named people, tags |
 | ComfyUI Launcher profiles | Commands, extra arguments and environment values |
+| A list of your installed apps: version, optional parts, shortcuts, and whether an app is held | Where the apps are installed |
 | | Models, LoRAs, datasets and outputs, the launcher's own settings, the shared vast.ai machine lists |
 
 - **These need a tick:** what belongs to one PC (ports, graphics cards, program folders), addresses outside this PC, and
   switches that let an app act by itself, open it to other devices, or ask you less. Each shows the value now and the value
   in the backup.
+- The list of installed apps is only a note for now: the launcher does not install from it. A backup with only that list
+  has nothing to restore.
 - Only the listed settings change. Everything else in an app's settings stays, and nothing is deleted.
 - A folder that is not on this PC is left out, and the list says so. Network folders (`\\server\share`) are left out too.
 - A setting you changed after the restore stays as you have it when you press **Undo**.
 - The Image Tournament's **Delete permanently** and the Model Library's holding time are never restored.
+- For Image Tournament, Image Grid and Pose and Body Match, the choice of old or new UI and the page size of the new UI are
+  not in the backup either.
 - Enter your keys again on a new PC: **Settings**, then **Keys**, and in the apps that have their own.
 
 ## Launcher updates
@@ -218,6 +223,18 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.60.0 | A [settings backup](#settings-backup) now also holds three options of [RulZ Image Tournament](Image-Tournament): **Flip view**, **Hide names until there is a champion** and **Show generation settings**. Backups made before still work; they just don't have these three. |
+| 1.59.5 | New pictures on RulZ Image Grid's page. They show the app as it looks now, with its new icon and the **Try the new UI** button at the right end of the status bar. The launcher itself works as before. |
+| 1.59.4 | Only corrects the notes in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Grid](Image-Grid) and [RulZ Pose and Body Match](Pose-Match): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |
+| 1.59.2 | **Settings backup**: for RulZ Pose and Body Match, the folder that **Save copy** uses is now called *Folder for saved copies*. It was called *Folder for saved results*, but saved results are the app's saved poses and thumbnails. What is saved and restored stays the same |
+| 1.59.0 | **[Workflows (preview)](Workflows)**: the page of a failed run has a new part, **Why it stopped**, with the error and the end of the step's log. **Copy report** copies it for a bug report; your user folder, logins and what looks like a key are hidden. |
+| 1.58.0 | **Settings backup**: the file now also lists your installed apps with their version, optional parts, shortcuts and whether they are held, but not where they are installed. **Back up settings** says how many were noted, and works too when no app has settings yet. The launcher does not install from the list yet. Older backups still work. |
+| 1.57.0 | **Free space.** The install dialog says when the drive you picked, or the one downloads go to first, is short of space, for example "D: has 3.1 GB free. Installing RulZ AI Trainer will probably run out of space." An update and **Update all** say it with a message and in the log. It is only a warning: **Install** still works, and an update is never held back. |
+| 1.56.0 | **Closed right after starting.** When an app you started from the launcher ends with an error within 60 seconds, its card says **Closed early** and its page says, for example, "RulZ Training Captioner closed 4 s after starting (exit code 1)". **Check** looks at that app's files, setup and free space, **Repair** runs its setup again, and **Reinstall latest** (portable and setup apps) installs the newest release. When the launcher's window is hidden or covered you get a Windows notification instead. Nothing is said when the launcher can't tell whether the app still runs, or when you closed or stopped it yourself. |
+| 1.55.7 | The page of [RulZ ComfyUI Launcher](ComfyUI-Launcher) now says what happens when you close it: it asks first, then stops the servers it started. A server in WSL can keep running (**Keep running when the launcher closes**), and **Preferences** can keep the launcher in the tray instead. Nothing else changed. |
+| 1.55.5 | Nothing new to see: the script in the source code that builds RulZ Image Tournament for its screenshots works with the current app again, and a test now keeps it that way. The launcher itself works as before. |
+| 1.55.2 | Only corrects a note in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Tournament](Image-Tournament): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |
+| 1.55.0 | **Updates** list: apps installed from source, such as RulZ AI Trainer and Rulz Training Captioner, now show one line from the notes of each release you are about to get, as the other apps already did (newest first, up to five, then *and N more releases*). **New commits** is still there for the full list. No extra requests are made to GitHub. A copy installed in the minutes before its release was published may list that release although you already have it. |
 | 1.54.10 | Fixes from a check of the whole launcher. **Start**: the launcher also starts when Windows can't reach your Documents folder, or when its settings file holds a look or folder it doesn't know, and the first question (dark or light) closes also when the choice can't be saved. **Window**: when the page of the launcher or of the quick-launch box crashes, it is loaded again instead of staying empty. **Install and update**: cancelling one app no longer fails another that waits for the same Python, Git or FFmpeg; RulZ Model Library, LLM Trainer and Pose and Body Match ask for the Python they really need (3.11 or 3.12); a zip that holds a link is refused; the launcher can update itself from a folder with a curly quote in its name; a shortcut that could not be renewed is still removed by **Uninstall**. **Workflows (preview)**: what you untick or type on a review screen is kept when the window closes, a very long caption can no longer lose its end, and a workflow that could not be saved can be tried again under the same name. **Rentals** names RulZ Model Quantization Optimizer for its own machines. Clearer messages when a link, a git folder or a workflow folder can't be opened. |
 | 1.54.9 | Less memory, with everything looking and working the same. **App pages**: after a very long guide, such as the one of RulZ AI Trainer, the part that reads guides is ended after a second instead of half a minute. **Workflows (preview)**: closing the window lets go of its small pictures and results (up to about 64 MB) while the launcher stays open, a step with thousands of captions no longer opens them all at once, and checking the finished pictures of a step takes less memory. |
 | 1.54.8 | The launcher's own setup no longer crashes now and then right after its start, before it installed anything. If a setup of an older version ends without the launcher being there, start it again. The launcher itself works as before. |

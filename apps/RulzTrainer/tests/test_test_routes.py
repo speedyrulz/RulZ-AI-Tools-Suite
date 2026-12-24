@@ -4,6 +4,7 @@ classic tab shares). On the fake runs and tests of scripts/demo_runs.py in a tem
 download, blind compare of test columns (the very votes the classic tab writes), exports, and that the classic tab and
 the routes go through the same functions with the same refusals. No GPU, no tester process, no instance contacted."""
 import contextlib
+import io
 import json
 import os
 import sys
@@ -1036,6 +1037,31 @@ def test_exports_of_an_instance_test_use_the_checked_data(world):
     assert get(world, f"/tests/4242/{tid}").json()["exports"]["grid"] == ["grid.jpg"]  # (export-checked/'s)
 
 
+def test_the_exports_of_an_instance_test_keep_the_measures_and_its_one_column_without_a_lora(world):
+    from openpyxl import load_workbook
+
+    tid = "t20261201-000000-e1e1"
+    spec = demo_runs.demo_test_spec(tid, "pulled", [
+        {"id": c, "label": c, "lora": f"output/vast-run/{c}.safetensors", "config": "c"} for c in ("c1", "c2")])
+    spec.update(strengths=[0.0, 1.0], without_once=True)
+    said = {"ok": True, "note": None}
+    _pulled(world, tid=tid, spec=spec, results={
+        "complete": True, "cells": [],
+        "columns": [{"contestant": c, "strength": s, "combined": 50, "n": 4, "clarity": 12.0, "soft": False,
+                     "framing": {"kept": 3, "counted": 4, "base_miss": 0}, "copy": 0.2, "copied": 0}
+                    for c, s in (("c1", 0.0), ("c1", 1.0), ("c2", 1.0))],
+        "measures": {"clarity": said, "framing": said, "copy": said},
+        "suggested": {"contestant": "c2", "strength": 1.0, "why": "Framing kept 3 of 4.", "not_checked": []}})
+    r = get(world, f"/tests/4242/{tid}/file/scores")
+    assert r.status_code == 200, r.text
+    wb = load_workbook(io.BytesIO(r.content))
+    head, *rows = [[c.value for c in row] for row in wb["Columns"]]
+    assert [(x[head.index("Contestant")], x[head.index("Strength")]) for x in rows] == [("c1", 0), ("c1", 1), ("c2", 1)]
+    assert rows[2][head.index("Framing kept")] == "3 of 4" and rows[2][head.index("Suggested")] == "suggested"
+    settings = {row[0].value: row[1].value for row in wb["Test"].iter_rows()}
+    assert settings["suggested"] == "Advice only: c2 (c2) at strength 1.00. Framing kept 3 of 4."
+
+
 def test_a_pull_never_writes_into_export_checked(tmp_path):
     dest = tmp_path / "pulls" / "42" / "_tests" / "t1"
     dest.mkdir(parents=True)
@@ -1199,3 +1225,27 @@ def test_a_start_whose_folder_writes_fail_after_the_send_is_kept_and_never_sent_
     r2 = start(w, d, key="disk-key-0001")
     assert r2.status_code == 502 and r2.json()["repeat"] is True and r2.json()["test_id"] == r.json()["test_id"]
     assert sum(c[0][0] == "test-start" for c in ok_remote.calls) == 1
+
+
+def test_also_load_files_go_through_the_check_and_start(world):
+    """ "Also load": the draft's companions reach the classic validation; an instance and a bad shape are refused."""
+    from test_loratest import lora_file
+
+    path = world.root / "extra" / "detail.safetensors"
+    lora_file(path, seed=9)
+    extra = [{"path": str(path), "strength": 0.6}]
+    ok = no_tmp(world, post(world, "/tests/check", {"draft": draft_of(world, companions=extra)}))
+    assert ok["ok"], ok
+    gone = post(world, "/tests/check", {"draft": draft_of(world, companions=[{"path": "no.safetensors",
+                                                                            "strength": 1}])}).json()
+    assert not gone["ok"] and "no.safetensors does not exist" in gone["refusal"]
+    far = post(world, "/tests/check", {"draft": draft_of(world, keys=["job:vast-run::vast-run.safetensors"],
+                                                         target="4242", companions=extra)}).json()
+    assert not far["ok"] and "this PC only" in far["refusal"]
+    bad = post(world, "/tests/check", {"draft": draft_of(world, companions=[{"path": 3, "strength": 1}])})
+    assert bad.status_code == 400
+    got = start(world, draft_of(world, companions=extra)).json()
+    spec = json.loads((world.root / "output" / "_tests" / got["test_id"] / "spec.json").read_text(encoding="utf-8"))
+    assert [c["strength"] for c in spec["companions"]] == [0.6]
+    view = no_tmp(world, get(world, f"/tests/pc/{got['test_id']}"))
+    assert view["spec"]["companions"] == [{"name": "detail.safetensors", "strength": 0.6}]

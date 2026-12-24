@@ -8,8 +8,10 @@ from bisect import bisect_left
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
+import av
 from PySide6.QtCore import QObject, QProcess, Signal
 
+from .framegrid import same_rate
 from .mp4edit import hide_last_frame, last_frame_is_hidden
 from .probe import VideoInfo
 
@@ -78,6 +80,22 @@ class ExportSettings:
     # Distortion repair (simplecut.repair.export.RepairExport), re-encode only. With it the export
     # runs through Python (make_export_job), and crop is in the corrected frame.
     repair: object | None = None
+    # Exactly this many frames in the finished clip, whatever the range's own length rounds to
+    # (re-encodes with fps set only, see exact_frames).
+    frames: int | None = None
+
+
+def exact_frames(s: ExportSettings) -> int | None:
+    """The frame count a re-encode has to give, or None. A lossless cut keeps the source's frames."""
+    return s.frames if s.mode != "lossless" and s.frames and s.fps else None
+
+
+def reencode_end(start: float, end: float, s: ExportSettings) -> float:
+    """Where a re-encode stops reading. For an exact count that is half an output frame after its end: the
+    frame-rate filter lays the frames on a grid counted from the keyframe, so the last one can come up to a
+    frame after start + (frames - 1) / fps. That can let one more through, which -frames:v stops."""
+    n = exact_frames(s)
+    return end if n is None else start + float((n + Fraction(1, 2)) / Fraction(s.fps))
 
 
 def gop_frames(info: VideoInfo, s: ExportSettings) -> int:
@@ -164,7 +182,8 @@ def lossless_can_rotate(info: VideoInfo) -> bool:
     display matrix, and files whose container has none are cut to MKV instead; but an AVI with
     B-frames stores no presentation timestamps, and ffmpeg can't write its packets to MKV
     ("unknown timestamp"). -fflags +genpts rebuilds them for MPEG-4 Part 2 but puts H.264's
-    B-pyramid frames out of order, so rotating such a file needs a re-encode."""
+    B-pyramid frames out of order, so rotating such a file needs a re-encode. (MPEG-1/2 in an MPEG-PS
+    does take +genpts, see build_command.)"""
     return keeps_rotation_flag(info.container) or not (
         "avi" in info.container.split(",") and info.has_b_frames)
 
@@ -232,6 +251,19 @@ def has_extra_frame(info: VideoInfo, end: float) -> bool:
 
 # Output types whose extra last frame is hidden with an edit list (mp4edit.py)
 HIDES_FRAME_EXTS = (".mp4", ".m4v", ".mov", ".qt", ".3gp")
+
+
+def exact_lossless_ok(info: VideoInfo, start: float, end: float, fps: str) -> bool:
+    """Whether a lossless cut of this range also has the frame count asked for at `fps`. That the cut itself is
+    possible is for lossless_start_ok and lossless_end_ok to tell. Not with an extra last frame, even a hidden
+    one (it is still in the file's frame count), nor where the video ends first or its frame rate varies. Nor for
+    a single frame, which some containers' cuts leave out. A frame missing from the source doesn't show here: the
+    finished file is counted for that."""
+    fd = info.frame_duration
+    return ((end - start) * float(Fraction(fps)) >= 1.5
+            and same_rate(info.fps, fps, end - start) and end <= info.end_time + fd / 2
+            and (info.min_gap is None or info.min_gap >= 0.75 * fd)
+            and not has_extra_frame(info, end))
 
 
 def can_hide_frame(out_path: str) -> bool:
@@ -398,6 +430,10 @@ def build_command(info: VideoInfo, start: float, end: float,
         # Pixels are copied untouched; store the rotation in the container's
         # display matrix (negative = clockwise), replacing the source's flag.
         cmd += ["-display_rotation", str(-total_rot)]
+        if "mpeg" in info.container.split(",") and info.codec in ("mpeg1video", "mpeg2video"):
+            # The clip becomes an MKV, which needs a pts on every picture; an MPEG-PS leaves some out
+            # (several small pictures in one packet).
+            cmd += ["-fflags", "+genpts"]
     # ffmpeg's input -ss counts from the container's start time, while our
     # marks are absolute pts, so subtract it.
     fmt0 = info.fmt_start_time
@@ -433,7 +469,7 @@ def build_command(info: VideoInfo, start: float, end: float,
         # keep every audio packet from the keyframe onward and hide them with an
         # edit list, which some players (MPC-HC, Explorer) report as extra length.
         start = picture_start(info, start)
-        duration = max(end - start, 0.0)
+        duration = max(reencode_end(start, end, s) - start, 0.0)
         k = seek_keyframe(info, start)
         if hwaccel:
             cmd += gpu_decoding(info)
@@ -450,7 +486,8 @@ def build_command(info: VideoInfo, start: float, end: float,
         if muxer:
             cmd += ["-f", muxer]
     else:
-        cmd += ["-map", "0:v:0", "-c:v", s.codec, "-preset", s.preset,
+        n = exact_frames(s)
+        cmd += ["-map", "0:v:0", *(["-frames:v", str(n)] if n else []), "-c:v", s.codec, "-preset", s.preset,
                 "-rc", "vbr", "-cq", str(s.cq), "-b:v", "0", "-pix_fmt", "yuv420p",
                 "-g", str(gop_frames(info, s))]
         if s.codec == "hevc_nvenc":
@@ -578,7 +615,7 @@ def frames_file_re(stem: str) -> "re.Pattern[str]":
 
 def frames_settings(s: ExportSettings) -> ExportSettings:
     """The settings of a frames export: the picture options as they are, no rate change, no audio."""
-    return replace(s, mode="nvenc", fps=None, audio="none")   # (mode: command_cwd and the repair route)
+    return replace(s, mode="nvenc", fps=None, audio="none", frames=None)   # (mode: command_cwd and the repair route)
 
 
 def is_rgb_source(info: VideoInfo) -> bool:
@@ -784,7 +821,8 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     src = os.path.abspath(info.path)
     out_path = out_path if frames else os.path.abspath(out_path)   # (a frames pattern is made absolute already)
     start = picture_start(info, start)
-    duration = max(end - start, 0.0)
+    exact = None if frames else exact_frames(s)
+    duration = max((reencode_end(start, end, s) if exact else end) - start, 0.0)
     k = seek_keyframe(info, start)
     offset = max(start - k, 0.0)
     rate = output_rate(info, s)
@@ -848,7 +886,7 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     enc += ["-i", "pipe:0"]
     if audio:
         enc += [*reencode_input(info, start, video=False, audio=True), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
-    enc += ["-map", "0:v:0", "-c:v", s.codec, "-preset", s.preset,
+    enc += ["-map", "0:v:0", *(["-frames:v", str(exact)] if exact else []), "-c:v", s.codec, "-preset", s.preset,
             "-rc", "vbr", "-cq", str(s.cq), "-b:v", "0", "-pix_fmt", "yuv420p",
             "-g", str(gop_frames(info, s))]
     if s.codec == "hevc_nvenc":
@@ -874,16 +912,51 @@ def make_export_job(info: VideoInfo, start: float, end: float, out_path: str, s:
         from .repair.export import PipedExportJob
         return PipedExportJob(info, start, end, out_path, s, parent)
     if s.mode == "lossless":
-        extra = has_extra_frame(info, end)
+        if s.frames and s.fps:   # (exact_lossless_ok let it through: there is no extra frame to hide)
+            finish = lambda: lossless_frames_off(out_path, s.frames)  # noqa: E731
+        else:
+            finish = (lambda: hide_extra_frame(out_path)) if has_extra_frame(info, end) else None
         return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent,
-                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED,
-                         finish=(lambda: hide_extra_frame(out_path)) if extra else None)
-    return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent, cwd=command_cwd(s))
+                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED, finish=finish)
+    n = exact_frames(s)
+    return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent, cwd=command_cwd(s),
+                     finish=(lambda: frames_off(out_path, n)) if n else None)
+
+
+# What the warning about a clip without the exact frame count it should have starts with: the clip list and
+# the batch look for it (one about dropped tracks can stand before it).
+FRAMES_OFF_PREFIX = "The clip has "
+
+
+def count_frames(path: str) -> int:
+    """The video frames in a file: as its header says, else (Matroska has no count) its packets."""
+    with av.open(path) as c:
+        st = c.streams.video[0]
+        return st.frames or sum(1 for p in c.demux(st) if p.size)
+
+
+def frames_off(out_path: str, wanted: int) -> str:
+    """The warning for a finished clip that doesn't have the frames it should ('' when it does)."""
+    try:
+        n = count_frames(out_path)
+    except Exception:  # noqa: BLE001 - whatever stops the check, the export itself went well
+        return f"{FRAMES_OFF_PREFIX}been saved, but its frames could not be counted ({wanted} expected)."
+    return "" if n == wanted else f"{FRAMES_OFF_PREFIX}{n} frame{'s' if n != 1 else ''} instead of {wanted}."
+
+
+def lossless_frames_off(out_path: str, wanted: int) -> str:
+    """The same for a lossless cut, which can only have the frames that the source has there."""
+    text = frames_off(out_path, wanted)
+    return f"{text} A re-encode gives the exact count." if text else ""
 
 
 def hide_extra_frame(out_path: str) -> str:
     """Hide a finished lossless cut's extra last frame; the warning to show when that can't be done."""
     return "" if can_hide_frame(out_path) and hide_last_frame(out_path) else EXTRA_FRAME
+
+
+NO_PICTURE = ("No picture was written: the video holds none between In and Out. It may be damaged or cut short, "
+              "or it was changed since it was opened.")
 
 
 class ExportJob(QObject):
@@ -907,6 +980,8 @@ class ExportJob(QObject):
         self.fallback_warning = fallback_warning
         self.finish = finish
         self.warning = ""  # something the user should know about a successful export
+        self.reason = ""   # why the export failed, when it isn't an error of ffmpeg's own
+        self._frames: int | None = None   # pictures written so far; None: ffmpeg hasn't said
         self.duration = max(duration, 1e-6)
         self.proc = QProcess(self)
         if cwd:
@@ -933,6 +1008,7 @@ class ExportJob(QObject):
         self.cmd = self.cmds[self._attempt]
         self._err_tail = []
         self._out = b""
+        self._frames = None
         self._started = True
         self.proc.start(self.cmd[0], self.cmd[1:])
 
@@ -964,6 +1040,8 @@ class ExportJob(QObject):
             us = int(m.group(1))
             if us < 2 ** 62:     # (with -copyts ffmpeg writes "no time yet" as a huge number)
                 self.progress.emit(min(us / 1e6 / self.duration, 1.0))
+        for m in re.finditer(r"^frame=\s*(\d+)", data, re.M):
+            self._frames = int(m.group(1))
         if "progress=end" in data:
             self.progress.emit(1.0)
 
@@ -973,7 +1051,14 @@ class ExportJob(QObject):
         self._err_tail = self._err_tail[-40:]
 
     def _on_finished(self, code: int, status):
-        self._end(code == 0 and status == QProcess.NormalExit)
+        ok = code == 0 and status == QProcess.NormalExit
+        self.reason = ""
+        if ok and self._frames == 0:
+            # ffmpeg calls an empty file a success, and it would replace a good clip of that name
+            self.reason = NO_PICTURE
+            self._err_tail.append(NO_PICTURE)
+            ok = False
+        self._end(ok)
 
     def _end(self, ok: bool):
         if self.done:
@@ -1016,7 +1101,9 @@ def default_output_path(info: VideoInfo, start: float, end: float, mode: str,
         tag += "_crop"
     if mode == "lossless":
         # keep the source container so any codec can be copied as-is
-        if not ext or (rotation and not keeps_rotation_flag(info.container)):
+        # (the name counts too: ffmpeg picks the format by it, and an MP4 can be named .avi)
+        if not ext or (rotation and not (keeps_rotation_flag(info.container)
+                                         and keeps_rotation_flag(info.container, "x" + ext))):
             ext = ".mkv"
         return f"{base}_clip_{tag}{ext}"
     return f"{base}_clip_{tag}.mp4"

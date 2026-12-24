@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import os
@@ -15,28 +16,58 @@ try:  # the route of POST /_rulz/quit reads its annotation from here
 except ImportError:  # (NiceGUI, and with it Starlette, is not installed: the start says so)
     Request = None  # type: ignore[assignment,misc]
 
-from . import APP_NAME, __version__, config
+from . import APP_NAME, __version__, alerts, config
 from .hostcheck import LocalHostOnly, extra_hosts_from_env, is_loopback_bind
 from .platform_utils import background_mode, is_wsl, open_url, platform_label
 
 PING_PATH = '/api/rulz-ping'
 
 
+def _local_url(host: str, port: int) -> str:
+    """Where this computer reaches the app: "localhost", or the one address it listens on when that is another one."""
+    if host in ('', '0.0.0.0', '::', '127.0.0.1', 'localhost', '::1'):
+        host = 'localhost'
+    return f'http://[{host}]:{port}' if ':' in host else f'http://{host}:{port}'
+
+
+def _bind_error(host: str, port: int) -> OSError | None:
+    """Why the app cannot listen there; None when it can."""
+    def bind(family) -> OSError | None:
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as s:
+                if sys.platform != 'win32':
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((host, port))
+                return None
+        except OSError as e:  # taken, or no IPv6 on this computer
+            return e
+    error = bind(socket.AF_INET6 if ':' in host else socket.AF_INET)
+    if isinstance(error, socket.gaierror) and ':' not in host:  # a name with only an IPv6 address (ip6-localhost)
+        error = bind(socket.AF_INET6)
+    return error
+
+
 def _port_free(host: str, port: int) -> bool:
-    try:
-        with socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, socket.SOCK_STREAM) as s:
-            if sys.platform != 'win32':
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind((host, port))
-            return True
-    except OSError:  # taken, or no IPv6 on this computer
-        return False
+    return _bind_error(host, port) is None
+
+
+def _not_our_address(e: OSError | None) -> bool:
+    """It is the address that is wrong (a name nobody has, an address this computer no longer has), not the port."""
+    return isinstance(e, socket.gaierror) or (e is not None and e.errno in (errno.EADDRNOTAVAIL, 10049))
 
 
 def _already_running(port: int, host: str = '127.0.0.1') -> bool:
+    return _running_name(port, host) is not None
+
+
+def _running_name(port: int, host: str) -> str | None:
+    """The name under which a running copy answers on this port, or None."""
     # Never through a proxy: it would answer for this computer, and a second copy would start beside the running one.
     opener = None
-    for name in ('127.0.0.1', '[::1]') if ':' in host else ('127.0.0.1',):
+    names = ['127.0.0.1', '[::1]'] if ':' in host else ['127.0.0.1']
+    if '//localhost:' not in _local_url(host, port):  # a copy that listens on this address answers on no other
+        names.insert(0, f'[{host}]' if ':' in host else host)
+    for name in names:
         try:
             # A plain connect first: 30 free ports asked over HTTP took 0.2 s, and seconds each where a closed port
             # gives no quick refusal.
@@ -44,16 +75,18 @@ def _already_running(port: int, host: str = '127.0.0.1') -> bool:
             opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(f'http://{name}:{port}{PING_PATH}', timeout=1.5) as r:
                 if json.loads(r.read().decode()).get('app') == APP_NAME:
-                    return True
+                    return name.strip('[]')
         except Exception:
             continue
-    return False
+    return None
 
 
 RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
 # taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
 # another app among them) do not get it: only this server answers to it
 _RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+if _RULZ_TRAY_TOKEN:
+    alerts.mark_started_by_tray()
 _QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 # a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
@@ -62,10 +95,10 @@ _QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "
 
 
 def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
-    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
-    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
-    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
-    instance): never."""
+    """POST /_rulz/quit (and the alerts in GET /_rulz/status) is for the tray program (rulz_tray.py) that started
+    this server, only: it put a random token in the server's environment (RULZ_TRAY_TOKEN) and sends it back as
+    X-RulZ-Tray-Token. Also from this computer only (a loopback address and Host name, no proxy headers). No token in
+    the environment (a console start, a vast.ai instance): never."""
     import os
     import secrets
 
@@ -130,6 +163,18 @@ def rulz_status() -> dict:
     return {'busy': bool(titles), 'what': what, 'urls': []}
 
 
+def rulz_status_answer(request) -> dict:
+    """The answer to GET /_rulz/status: rulz_status(), plus "alerts" for the tray alone (the same proof as for quit):
+    the server can be open to the LAN, and alerts hold file and repo names. Never raises."""
+    answer = rulz_status()
+    try:
+        if rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+            answer['alerts'] = alerts.recent()
+    except Exception:  # noqa: BLE001  (the tray's Quit depends on this answer)
+        pass
+    return answer
+
+
 def strict_port_message(port: int, environ=None) -> str | None:
     """Set RULZ_STRICT_PORT=1 (the tray launcher does) and a busy port is an error, not a move to the next free one:
     the tray icon watches one port. The message to print, or None when the app may move on."""
@@ -170,7 +215,11 @@ def main(argv: list[str] | None = None) -> None:
     if not 1 <= port <= 65535:
         where = '--port' if args.port else f'the port in {config.settings_path()}'
         parser.error(f'{where} is {port}: a port must be from 1 to 65535.')
-    url = f'http://localhost:{port}'
+    url = _local_url(host, port)
+    if _not_our_address(_bind_error(host, port)):
+        print(f'Cannot listen on {host}: it is not an address of this computer. Start with --host 127.0.0.1, or change '
+              f'"host" in {config.settings_path()}.', file=sys.stderr, flush=True)
+        sys.exit(1)
 
     def port_free(p: int) -> bool:
         # An IPv6 address can be free beside a copy that listens on 127.0.0.1: that copy is opened, not doubled.
@@ -178,8 +227,8 @@ def main(argv: list[str] | None = None) -> None:
 
     action, chosen = choose_port(port, port_free,
                                  lambda p: _already_running(p, host))
-    if action == 'open':
-        url = f'http://localhost:{chosen}'
+    if action == 'open':  # at the address that answers: a copy on 127.0.0.1 is found from another --host too
+        url = _local_url(_running_name(chosen, host) or host, chosen)
         print(f'{APP_NAME} is already running at {url} - opening it.')
         if not args.no_browser:
             open_url(url)
@@ -191,14 +240,16 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
     if chosen != port:
         print(f'Port {port} is busy, using {chosen} instead.')
-        port, url = chosen, f'http://localhost:{chosen}'
+        port, url = chosen, _local_url(host, chosen)
 
     from nicegui import app, ui
 
-    from . import hub
+    from . import hub, power
     from .ui import browser, dashboard, settings_page, theme, vast_page  # noqa: F401  (registers the pages)
 
     theme.setup()
+    app.on_startup(power.start)
+    app.on_shutdown(power.stop)
 
     # Only this computer's own names may reach a server that listens on this computer only (DNS rebinding:
     # see hostcheck.py). Listening on the network is the user's explicit choice and is left open.
@@ -210,8 +261,8 @@ def main(argv: list[str] | None = None) -> None:
         return {'app': APP_NAME, 'version': __version__}
 
     @app.get('/_rulz/status')
-    def status() -> dict:
-        return rulz_status()
+    def status(request: Request) -> dict:
+        return rulz_status_answer(request)
 
     @app.post('/_rulz/quit')
     def quit_route(request: Request):

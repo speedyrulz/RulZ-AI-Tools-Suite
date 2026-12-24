@@ -207,7 +207,7 @@ def from_json(text: str) -> Corrections:
     """Corrections from a preset file's text. Raises ValueError when it isn't one."""
     try:
         d = json.loads(text)
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as e:
         raise ValueError(f"not a settings file ({e})") from e
     if not isinstance(d, dict) or d.get("kind") != PRESET_KIND or not isinstance(d.get("corrections"), dict):
         raise ValueError("not a distortion repair settings file")

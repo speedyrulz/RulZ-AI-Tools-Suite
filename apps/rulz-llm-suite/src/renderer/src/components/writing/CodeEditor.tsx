@@ -1,19 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { useIsDark } from '../../hooks/useIsDark'
 import { createEditor, type EditorHandle, type FindingSpec, type PendingView } from '../../lib/novelEditor'
 import { registerEditor } from '../../stores/novel'
 import { MicButton } from '../voice/MicButton'
 import { cn } from '../../lib/format'
-
-/** True while the app is in its dark theme (the root element carries the `dark` class). */
-export function useIsDark(): boolean {
-  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'))
-  useEffect(() => {
-    const obs = new MutationObserver(() => setDark(document.documentElement.classList.contains('dark')))
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-    return () => obs.disconnect()
-  }, [])
-  return dark
-}
 
 export interface PendingProps extends PendingView {
   /** Changes with the pending change and the alternative shown; a new key restarts the view. */
