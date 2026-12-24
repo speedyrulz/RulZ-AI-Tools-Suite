@@ -17,7 +17,8 @@ three more Settings tabs (Video clips, Caption check, vast.ai machines).
 
 - Add images or folders (or drag and drop them). A thumbnail grid shows an editable caption box under every image.
 - Captions live in `image.txt` next to `image.png`. Editing a box writes the file, and creates it if needed.
-- Save, edit and delete your own system prompts.
+- Save, edit and delete your own system prompts. A prompt can remember its settings (prefix, max new tokens, temperature
+  and more): tick **Also remember these settings** in **Save As**, and picking the prompt sets them.
 - **Multi-GPU**: **Parallel** (one model copy per GPU, images shared out) or **Split** (one model over several GPUs).
 - Works with any OpenAI-compatible server too (LM Studio, Ollama, vLLM…). List several addresses to caption in parallel.
 - A run shows its speed and the time left.
