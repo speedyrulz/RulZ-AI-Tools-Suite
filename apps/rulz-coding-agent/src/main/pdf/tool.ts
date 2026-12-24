@@ -95,7 +95,7 @@ export async function readPdfTool(full: string, args: { pages?: unknown; query?:
   try {
     real = await localFile(full)
     const st = await fs.stat(real)
-    if (st.isDirectory()) return fail(`"${full}" is a folder, not a PDF; use list_directory.`)
+    if (st.isDirectory()) return fail(`"${full}" is a folder, not a PDF; use list_files.`)
     if (!st.isFile()) return fail(`"${full}" is not a regular file.`)
     size = st.size
   } catch (e) {

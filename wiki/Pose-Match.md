@@ -16,6 +16,9 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.3.10**: the license notices of the Lucide icons are complete, with the right years and the MIT notice for the parts
+from Feather. The app itself is unchanged.
+
 **0.3.9**: after a graphics driver reset or another CUDA failure, the next image or **Analyse** starts the engine
 again. Before, every image failed until you pressed **Unload** or restarted the app.
 
