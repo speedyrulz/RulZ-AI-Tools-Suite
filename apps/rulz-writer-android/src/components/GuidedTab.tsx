@@ -3,10 +3,10 @@ import { useEffect, useMemo, useState } from 'react'
 import type { GuidedJob, GuidedLength, GuidedPlanning, GuidedSizeKey, GuidedTemplateId } from '@shared/guided'
 import { GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE, GUIDED_PHONE_UPDATE_MESSAGE, GUIDED_SIZE_KEYS, GUIDED_SIZE_LABELS, GUIDED_SIZE_LIMITS, guidedChecklist, type GuidedChecklistItem } from '@shared/guided'
 import { GUIDED_TEMPLATES, type GuidedEndingChoice, type GuidedField } from '@shared/guidedTemplates'
-import { emptyFieldIds, endingParts, endingValue, isFormDirty, LONG_SCENE_NOTE, longScenes, sceneProblem, sceneShown, sizeShown } from '../lib/guidedForm'
+import { emptyFieldIds, endingParts, endingSuggestion, endingValue, isFormDirty, LONG_SCENE_NOTE, longScenes, sceneProblem, sceneShown, sizeShown } from '../lib/guidedForm'
 import { lengthDefaults } from '@shared/guidedPlan'
 import { cn } from '../lib/format'
-import { isJobRunning, useGuided } from '../stores/guided'
+import { isJobRunning, suggestionsJob, useGuided } from '../stores/guided'
 import { checklistCaption, PLAN_UPDATE_MESSAGE } from '../lib/guidedPlan'
 import { useGuidedPlan } from '../stores/guidedPlan'
 import { useProject } from '../stores/project'
@@ -229,6 +229,8 @@ function ListScreen({ template }: { template: GuidedTemplateId }) {
   const openNew = useGuided((s) => s.openNew)
   const suggestFor = useGuided((s) => s.suggestFor)
   const running = useGuided((s) => isAnyRunning(s.jobs, s.ownJobs))
+  const suggested = useGuided((s) => suggestionsJob(s, template) !== null)
+  const showSuggestions = useGuided((s) => s.showSuggestions)
   const list = useMemo(() => guidedChecklist(state, docs, story), [state, docs, story])
   const item = list.items.find((i) => i.template === template)
   return (
@@ -254,6 +256,11 @@ function ListScreen({ template }: { template: GuidedTemplateId }) {
         <Button variant="primary" className="w-full" onClick={() => openNew(template)}>
           <Plus size={17} /> New {SINGULAR[template]}
         </Button>
+        {suggested && (
+          <Button className="w-full" onClick={() => showSuggestions(template)}>
+            Show the suggestions
+          </Button>
+        )}
         {CAN_SUGGEST.includes(template) && (
           <Button className="w-full" disabled={running} onClick={() => void suggestFor(template)}>
             <Sparkles size={17} /> Suggest {PLURAL[template].toLowerCase()}
@@ -424,7 +431,7 @@ function FieldRow({ field }: { field: GuidedField }) {
   const useChip = (text: string): void => {
     if (!job) return
     // A used option hides all of its siblings (they were for the same field); a value suggestion only itself.
-    use(job.id, field.id, field.id, field.id === 'ending' && form.template === 'overview' ? endingValue(endingParts(value).choice, text) : text)
+    use(job.id, field.id, field.id, field.id === 'ending' && form.template === 'overview' ? endingSuggestion(value, text) : text)
   }
   const ending = form.template === 'overview' && field.id === 'ending'
   const shown = ending ? endingParts(value).text : value

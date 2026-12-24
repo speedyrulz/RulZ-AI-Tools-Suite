@@ -1,5 +1,5 @@
 import type { LoraInfo } from '@shared/types'
-import { AlertTriangle, Pencil, Plus, Search, X } from 'lucide-react'
+import { AlertTriangle, Pencil, Plus, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import {
   STRENGTH_MAX,
@@ -7,7 +7,6 @@ import {
   STRENGTH_STEP,
   enabledTriggers,
   familyLabel,
-  filterLoras,
   loraNote,
   parseWords,
   type LoraEntry
@@ -15,6 +14,8 @@ import {
 import { splitFile } from '../../lib/format'
 import { useCatalog } from '../../stores/catalog'
 import { useCreate } from '../../stores/create'
+import { LoraPicker } from '../LoraPicker'
+import { RescanButton } from '../RescanButton'
 import { Badge, Button, Card, Chip, IconButton, Input, NumberInput } from '../ui'
 import { useRecipe } from './useRecipe'
 
@@ -133,73 +134,28 @@ function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | u
   )
 }
 
-function AddPanel({ onDone }: { onDone: () => void }) {
-  const loras = useCatalog((s) => s.loras)
-  const stack = useCreate((s) => s.loras)
-  const add = useCreate((s) => s.addLora)
-  const [search, setSearch] = useState('')
-  const list = useMemo(
-    () => filterLoras(loras, search, stack.map((l) => l.file)),
-    [loras, search, stack]
-  )
-  return (
-    <div className="space-y-2 rounded-lg border border-border bg-sunken p-2" onKeyDown={onEscape(onDone)}>
-      <div className="relative">
-        <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
-        <Input
-          aria-label="Search LoRAs"
-          placeholder="Search LoRAs"
-          className="pl-9"
-          value={search}
-          autoFocus
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </div>
-      <ul className="max-h-56 space-y-0.5 overflow-y-auto">
-        {list.slice(0, 80).map((l) => {
-          const { dir, name } = splitFile(l.file)
-          return (
-            <li key={l.file}>
-              <button
-                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover"
-                onClick={() => {
-                  add(l)
-                  onDone()
-                }}
-              >
-                <span className="min-w-0 truncate">
-                  <span className="text-faint">{dir}</span>
-                  {name}
-                </span>
-                <span className="shrink-0 text-xs text-faint">{l.family ? familyLabel(l.family) : 'family unknown'}</span>
-              </button>
-            </li>
-          )
-        })}
-        {list.length === 0 && <li className="px-2 py-2 text-xs text-faint">No LoRA matches.</li>}
-      </ul>
-    </div>
-  )
-}
-
 export function LoraStack() {
   const cur = useRecipe()
   const stack = useCreate((s) => s.loras)
   const catalog = useCatalog((s) => s.loras)
+  const add = useCreate((s) => s.addLora)
   const [adding, setAdding] = useState(false)
   const infoByFile = useMemo(() => new Map(catalog.map((l) => [l.file, l])), [catalog])
   return (
     <Card
       title="LoRAs"
       actions={
-        <Button size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
-          <Plus size={14} />
-          Add LoRA
-        </Button>
+        <div className="flex items-center gap-1">
+          <RescanButton onRescanned={() => useCreate.getState().scheduleCheck()} />
+          <Button size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+            <Plus size={14} />
+            Add LoRA
+          </Button>
+        </div>
       }
     >
       <div className="space-y-3">
-        {adding && <AddPanel onDone={() => setAdding(false)} />}
+        {adding && <LoraPicker loras={catalog} taken={stack.map((l) => l.file)} onPick={add} onClose={() => setAdding(false)} />}
         {stack.length === 0 ? (
           <p className="text-[13px] text-muted">No LoRAs. Add one to apply it to every picture of this batch.</p>
         ) : (

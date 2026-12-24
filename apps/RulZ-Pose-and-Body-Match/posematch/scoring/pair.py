@@ -49,8 +49,8 @@ AngleFn = Callable[[str, np.ndarray, np.ndarray, str | None], "float | None"]
 
 def _check_weights(w: ScoreWeights) -> None:
     """Raise ValueError for negative, non-finite or all-zero weights or an unknown combine."""
-    if not (math.isfinite(w.pose) and math.isfinite(w.facing)):
-        raise ValueError("score weights must be finite numbers")
+    if not math.isfinite(w.pose + w.facing):  # also when either is NaN or infinite
+        raise ValueError("score weights must be finite numbers of a sensible size")
     if not (w.pose >= 0.0 and w.facing >= 0.0):
         raise ValueError("score weights must not be negative")
     if w.pose + w.facing <= 0.0:

@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
@@ -141,9 +141,8 @@ class MainWindow(QMainWindow):
         geo = config.settings().value("geometry")
         if geo is None and not os.environ.get("RULZ_DATA_DIR"):
             geo = QSettings("RulZ", config.APP_NAME).value("geometry")  # where v1.1 kept it (read only)
-        if geo is not None:
-            self.restoreGeometry(geo)
-        else:
+        # A damaged settings file gives something else than bytes, which raises: RulZ then never started again.
+        if not (isinstance(geo, QByteArray) and self.restoreGeometry(geo)):
             self.resize(1360, 860)
 
         self._refresh_visible()
@@ -1082,7 +1081,10 @@ class MainWindow(QMainWindow):
             ThumbLoader.instance().trim()
 
     def closeEvent(self, e):
-        self.library.flush_settings()
+        try:
+            self.library.flush_settings()
+        except sqlite3.Error:
+            pass  # a busy library: the steps below must still run, or a running scan crashes the app as it ends
         self.viewer.shutdown()  # a playing video stops and its file is let go of
         # Stop AI work and the llama-server RulZ started (its threads end with the app; nothing to wait for).
         self.ai.shutdown()

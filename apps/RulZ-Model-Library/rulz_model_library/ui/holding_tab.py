@@ -99,6 +99,7 @@ class HoldingTab:
         self._drawn_sig: Any = None  # what the list shows now: it is only rebuilt when this changes
         self._token = 0
         self._was_read = False
+        self.problems: list[str] = []  # the sides the last read could not list, with the reason
         self.search = ''  # the applied filter of the list (name or original path)
         self._search_input: Any = None
         self._search_handle: Any = None  # the wait before a typed search is applied
@@ -169,6 +170,8 @@ class HoldingTab:
         if token != self._token:
             return
         self.entries = list(entries or [])
+        problems = getattr(self.library, 'held_problems', None)
+        self.problems = list(problems()) if callable(problems) else []
         self._was_read = True
         if self.on_count is not None:
             self.on_count(len(self.entries))
@@ -189,7 +192,7 @@ class HoldingTab:
                     f'{len(entries):,} held · {fmt_size(total)} in total' + (f' · Holding folders: {where}' if where else '')
                     + (f' · Showing {len(shown):,} of {len(entries):,}' if len(shown) != len(entries) else ''))
             else:
-                self._summary.set_text('Nothing is held.')
+                self._summary.set_text('The list is not complete.' if self.problems else 'Nothing is held.')
         if self._free_label is not None:
             # always the whole holding list: the search only filters what is drawn, Empty all still takes everything
             self._free_label.set_text(f'Emptying all would free {fmt_size(empty_all_size(entries))} of all held files')
@@ -202,13 +205,21 @@ class HoldingTab:
                 self._empty_all_btn.enable()
 
         days = holding_days(self.library)
-        sig = (entries, self.search, days)
+        sig = (entries, self.search, days, self.problems)
         if sig == self._drawn_sig:
             return
         self._drawn_sig = copy.deepcopy(sig)
         self._busy_btns = []
         self._list_box.clear()
         with self._list_box:
+            for text in self.problems:
+                with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap'):
+                    ui.icon('error_outline')
+                    ui.label(f'These holding folders could not be read, so files held there are not shown. {text}. '
+                             'The files were not removed: open this tab again to try again.') \
+                        .classes('text-sm')
+            if not entries and self.problems:
+                return
             if not entries:
                 with ui.card().classes('w-full rulz-card p-6 items-center gap-2'):
                     ui.icon('inventory', size='lg').classes('rulz-muted')

@@ -2,11 +2,14 @@ import type { AppSettings, SamplingSettings } from '@shared/types'
 
 export type SamplingMap = AppSettings['modelSampling']
 
+/** The settings that only take whole numbers: a value like 40.5 would be thrown away when it is saved. */
+const WHOLE = new Set<keyof SamplingSettings>(['topK', 'maxOutputTokens', 'thinkingBudget'])
+
 /** `all` with one model's setting changed; undefined or empty takes the setting out, and a model with none left goes too. */
 export function withSampling<K extends keyof SamplingSettings>(all: SamplingMap, model: string, key: K, v: SamplingSettings[K] | undefined): SamplingMap {
   const own: SamplingSettings = { ...all[model] }
   if (v === undefined || v === '') delete own[key]
-  else own[key] = v
+  else own[key] = typeof v === 'number' && WHOLE.has(key) ? (Math.round(v) as typeof v) : v
   const { [model]: _old, ...rest } = all
   return Object.keys(own).length ? { ...rest, [model]: own } : rest
 }
