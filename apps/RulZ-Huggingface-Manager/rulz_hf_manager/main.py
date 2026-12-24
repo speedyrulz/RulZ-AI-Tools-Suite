@@ -16,7 +16,7 @@ try:  # the route of POST /_rulz/quit reads its annotation from here
 except ImportError:  # (NiceGUI, and with it Starlette, is not installed: the start says so)
     Request = None  # type: ignore[assignment,misc]
 
-from . import APP_NAME, __version__, config
+from . import APP_NAME, __version__, alerts, config
 from .hostcheck import LocalHostOnly, extra_hosts_from_env, is_loopback_bind
 from .platform_utils import background_mode, is_wsl, open_url, platform_label
 
@@ -85,6 +85,8 @@ RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
 # taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
 # another app among them) do not get it: only this server answers to it
 _RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+if _RULZ_TRAY_TOKEN:
+    alerts.mark_started_by_tray()
 _QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 # a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
@@ -93,10 +95,10 @@ _QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "
 
 
 def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
-    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
-    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
-    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
-    instance): never."""
+    """POST /_rulz/quit (and the alerts in GET /_rulz/status) is for the tray program (rulz_tray.py) that started
+    this server, only: it put a random token in the server's environment (RULZ_TRAY_TOKEN) and sends it back as
+    X-RulZ-Tray-Token. Also from this computer only (a loopback address and Host name, no proxy headers). No token in
+    the environment (a console start, a vast.ai instance): never."""
     import os
     import secrets
 
@@ -159,6 +161,18 @@ def rulz_status() -> dict:
     else:
         what = f'{len(titles)} Hugging Face jobs ({titles[0]} and more)'
     return {'busy': bool(titles), 'what': what, 'urls': []}
+
+
+def rulz_status_answer(request) -> dict:
+    """The answer to GET /_rulz/status: rulz_status(), plus "alerts" for the tray alone (the same proof as for quit):
+    the server can be open to the LAN, and alerts hold file and repo names. Never raises."""
+    answer = rulz_status()
+    try:
+        if rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+            answer['alerts'] = alerts.recent()
+    except Exception:  # noqa: BLE001  (the tray's Quit depends on this answer)
+        pass
+    return answer
 
 
 def strict_port_message(port: int, environ=None) -> str | None:
@@ -230,10 +244,12 @@ def main(argv: list[str] | None = None) -> None:
 
     from nicegui import app, ui
 
-    from . import hub
+    from . import hub, power
     from .ui import browser, dashboard, settings_page, theme, vast_page  # noqa: F401  (registers the pages)
 
     theme.setup()
+    app.on_startup(power.start)
+    app.on_shutdown(power.stop)
 
     # Only this computer's own names may reach a server that listens on this computer only (DNS rebinding:
     # see hostcheck.py). Listening on the network is the user's explicit choice and is left open.
@@ -245,8 +261,8 @@ def main(argv: list[str] | None = None) -> None:
         return {'app': APP_NAME, 'version': __version__}
 
     @app.get('/_rulz/status')
-    def status() -> dict:
-        return rulz_status()
+    def status(request: Request) -> dict:
+        return rulz_status_answer(request)
 
     @app.post('/_rulz/quit')
     def quit_route(request: Request):
