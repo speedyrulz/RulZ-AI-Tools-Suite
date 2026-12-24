@@ -61,6 +61,8 @@ class Fake:
         self.problems: list[str] = []
         self.look_later = False
         self.pending_looks: list = []
+        self.prepare_later = False
+        self.pending_prepare: list = []
         self.on_stop = None
         self.questions: list = []
         self.stops: list[str] = []
@@ -128,6 +130,12 @@ class Fake:
 
     def port_in_use(self, port):
         return self.port_held
+
+    def prepare(self, payload, done):
+        if self.prepare_later:
+            self.pending_prepare.append(done)
+        else:
+            done()
 
     def start(self, payload):
         self.starts.append((payload, sorted(self.recs)))
@@ -597,6 +605,45 @@ def test_the_target_is_a_snapshot(fake, sw):
     assert only_result(fake).kind == STARTED
 
 
+@pytest.mark.parametrize("meanwhile, words", [
+    (lambda f, s: f.add("n", 8003), "'N' started meanwhile"),
+    (lambda f, s: f.add("t", 8000, STARTING), "'T' was started meanwhile"),
+    (lambda f, s: s.cancel("You chose Cancel."), "You chose Cancel.")])
+def test_everything_is_checked_again_after_the_reading_before_the_start(fake, sw, meanwhile, words):
+    fake.add("a", 8001)
+    fake.prepare_later = True
+    begin(sw)
+    fake.advance(sw, 3)
+    assert sw.status().text == "Starting" and not fake.starts and len(fake.pending_prepare) == 1
+    meanwhile(fake, sw)
+    fake.pending_prepare.pop()()
+    sw.tick()
+    assert words in only_result(fake).message and not fake.starts
+
+
+def test_the_port_is_looked_at_again_after_that_reading(fake, sw):
+    fake.add("a", 8000)
+    fake.prepare_later = True
+    begin(sw)
+    fake.advance(sw, 3)
+    fake.port_held = True
+    fake.pending_prepare.pop()()
+    assert not fake.starts
+    fake.port_held = False
+    sw.tick()
+    assert only_result(fake).kind == STARTED
+
+
+def test_a_reading_before_the_start_that_never_answers(fake, sw):
+    fake.add("a", 8001)
+    fake.prepare_later = True
+    begin(sw)
+    fake.advance(sw, 25)
+    assert only_result(fake).kind == FAILED and not fake.starts
+    fake.pending_prepare.pop()()
+    assert not fake.starts
+
+
 # ---------------------------------------------------------------- random walks
 def _walk(seed):
     rnd = random.Random(seed)
@@ -673,12 +720,15 @@ def _walk(seed):
     fake.stop, fake.start = checked_stop, checked_start
     fake.answer = rnd.choice([NOW, LATER, LATER, CANCEL])
     fake.look_later = rnd.random() < 0.5
+    fake.prepare_later = rnd.random() < 0.5
     fake.during_question = lambda: [chaos(True) for _ in range(rnd.randrange(4))]
     assert sw.begin(target, PAYLOAD) == ""
 
     def turn():
         if fake.pending_looks and rnd.random() < 0.8:
             fake.pending_looks.pop(0)()
+        if fake.pending_prepare and rnd.random() < 0.5:
+            fake.pending_prepare.pop(0)()
         fake.advance(sw, 0.5, readings=rnd.random() < 0.7)
 
     for _ in range(rnd.randrange(150)):

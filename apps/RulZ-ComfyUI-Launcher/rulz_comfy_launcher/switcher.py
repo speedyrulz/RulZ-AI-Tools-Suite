@@ -138,6 +138,10 @@ class Host(Protocol):
     def port_in_use(self, port: int) -> bool:
         """Something accepts connections on this port now."""
 
+    def prepare(self, payload: Any, done: Callable[[], None]) -> None:
+        """Everything has stopped: read what ``start`` needs and takes a while, then ``done()``. ``done`` may
+        be called at once."""
+
     def start(self, payload: Any) -> list[str]:
         """Check and start the target with the settings from the click, without any question. Returns why it
         was not started (empty: started)."""
@@ -213,6 +217,8 @@ class _Switch:
         self.serial = 0
         self.fresh = True                               # nothing has happened since the first look
         self.port_deadline: float | None = None
+        self.prepared: bool | None = None               # None: not asked for yet
+        self.prepare_since = 0.0
 
 
 class Switcher:
@@ -541,6 +547,14 @@ class Switcher:
                 self._end(sw, FAILED, f"Port {sw.target.port} is still in use, probably by a program that was "
                                       "not started from this launcher.")
             return
+        if sw.prepared is None:
+            sw.prepared, sw.prepare_since = False, now
+            self._prepare(sw)
+            return
+        if not sw.prepared:
+            if now - sw.prepare_since > LOOK_LIMIT:
+                self._end(sw, FAILED, f"'{sw.target.name}' could not be checked.")
+            return
         if self._switch is not sw:
             return
         self._switch = None   # before the start: what it sets off must not be taken for someone else's
@@ -552,6 +566,14 @@ class Switcher:
         message = f"The switch to '{sw.target.name}' is done. It is starting."
         self._host.log(sw.target.id, message)
         self._host.ended(Result(STARTED, sw.target.id, sw.target.name, message, stopped))
+
+    def _prepare(self, sw: _Switch) -> None:
+        def done() -> None:
+            if self._switch is sw:
+                sw.prepared = True
+                self.tick()   # everything is checked again before the start
+
+        self._host.prepare(sw.payload, done)
 
     # -- the end ------------------------------------------------------------
     @staticmethod

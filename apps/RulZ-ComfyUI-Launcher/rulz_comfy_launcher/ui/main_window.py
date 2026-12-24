@@ -52,6 +52,8 @@ from .ram_bar import RamBar
 from .render_guard import RenderGuard
 from .report_ui import StartReports
 from .stop_dialogs import PendingLine
+from . import server_menu
+from .switch import CANCEL_TIP, SwitchControl
 from . import drive_check
 from .drive_check import DriveReading
 from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, NoWheelComboBox, NoWheelDoubleSpinBox,
@@ -590,6 +592,7 @@ class MainWindow(QMainWindow):
         self.status_poller = StatusPoller(STATUS_INTERVAL_MS, STATUS_TIMEOUT_MS, STATUS_FAIL_LIMIT, self)
         self.idle = IdleTracker()
         self.guard = RenderGuard(self)   # asks before a render is stopped, waits for queues, keeps the PC awake
+        self.switch = SwitchControl(self)   # "Switch to this server"
         self._jobs: dict[str, JobTracker] = {}         # profile id -> the finished jobs of its run
         self._job_failures = FailureLimiter()
         # profile id -> (ready lines of this run so far, the end of the last output): a second one is a restart
@@ -794,6 +797,7 @@ class MainWindow(QMainWindow):
         self.list = QListWidget()
         self.list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.list.currentItemChanged.connect(self._on_list_selection)
+        self.row_menu = server_menu.RowMenu(self, self.list)   # right click, menu key, Shift+F10
         side.addWidget(self.list, 1)
 
         bottom = QVBoxLayout()
@@ -1223,6 +1227,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction(to_tray)
         menu.addAction(leave)
+        server_menu.add_to_tray(menu, self, to_tray)   # a submenu for each configuration
         return menu
 
     # ======================================================================
@@ -1245,7 +1250,7 @@ class MainWindow(QMainWindow):
         row = ProfileRow(profile.id)
         row.check_toggled.connect(self._on_row_checked)
         row.action_clicked.connect(self._on_row_action)
-        row.cancel_clicked.connect(self.guard.cancel_by_user)
+        row.cancel_clicked.connect(self._cancel_waiting)
         if index is None:
             self.list.addItem(item)
         else:
@@ -1317,8 +1322,10 @@ class MainWindow(QMainWindow):
         else:
             action = "Stop"
         waits = self.guard.pending(profile.id)
+        switching = self.switch.line_for(profile.id)
+        row.pending.set_cancel_tip(CANCEL_TIP if switching else "")
         if row.update_row(profile.name, sub, tone, profile.checked, action,
-                          waits.short_text() if waits else "", waits.text() if waits else ""):
+                          waits.short_text() if waits else switching, waits.text() if waits else switching):
             self._fit_row(self._items[profile.id], row)
         row.button.setToolTip({"Start": "Start this configuration", "Stop": "Stop this instance",
                                "Force": "It is still stopping. End it now."}[action])
@@ -1366,10 +1373,14 @@ class MainWindow(QMainWindow):
         profile = self.store.find(profile_id)
         if profile is None:
             return
-        state = self.manager.state(profile_id)
-        if state in (State.STOPPED, State.FAILED):
+        if self.manager.state(profile_id) in (State.STOPPED, State.FAILED):
             self._start_profiles([profile])
-        elif state == State.STOPPING:
+        else:
+            self._on_row_stop(profile_id)
+
+    def _on_row_stop(self, profile_id: str) -> None:
+        """Stop, or Force stop for one that is still stopping: the row's button and its menus."""
+        if self.manager.state(profile_id) == State.STOPPING:
             self._force_stop(profile_id)
         else:
             self.guard.stop(profile_id)   # asks when it is rendering
@@ -1504,7 +1515,9 @@ class MainWindow(QMainWindow):
         waits = self.guard.pending(profile.id)
         self.stop_menu_button.setVisible(state == State.RUNNING)
         self.stop_menu_button.setEnabled(state == State.RUNNING and (waits is None or waits.kind != STOP_LATER))
-        self.pending_line.set_pending(waits.text() if waits else "")
+        switching = self.switch.line_for(profile.id)
+        self.pending_line.set_cancel_tip(CANCEL_TIP if switching else "")
+        self.pending_line.set_pending(waits.text() if waits else switching)
         self.restart_button.setEnabled(state in (State.STARTING, State.RUNNING))
         self.open_button.setEnabled(state == State.RUNNING or external)
         self.open_logs_button.setEnabled(bool(profile.log_to_file))
@@ -1602,15 +1615,26 @@ class MainWindow(QMainWindow):
 
     def _cancel_pending_current(self) -> None:
         if self._current is not None:
-            self.guard.cancel_by_user(self._current.id)
+            self._cancel_waiting(self._current.id)
+
+    def _cancel_waiting(self, profile_id: str) -> None:
+        """Cancel on a row or in the header: the switch to it, or what waits for its queue."""
+        if self.switch.line_for(profile_id):
+            self.switch.cancel_by_user()
+        else:
+            self.guard.cancel_by_user(profile_id)
 
     def cancel_deferred(self, profile_id: str | None = None, reason: str = "") -> None:
         """The one way to drop a stop or restart that waits for a queue: of one server, or of all (None)."""
         self.guard.cancel_deferred(profile_id, reason)
 
     def _restart_current(self):
-        if self._current is not None and not self._quitting:
-            self.guard.restart(self._current)   # asks when it is rendering
+        if self._current is not None:
+            self._restart_profile(self._current)
+
+    def _restart_profile(self, profile: Profile) -> None:
+        if not self._quitting:
+            self.guard.restart(profile)   # asks when it is rendering
 
     def _restart_check(self, profile: Profile, catalog: Catalog, gpus: list | None = None,
                        look_at_port: bool = False):
@@ -1669,9 +1693,10 @@ class MainWindow(QMainWindow):
         self.manager.restart(resolved, catalog, self.store.settings.stop_timeout)
 
     def _open_current(self):
-        profile = self._current
-        if profile is None:
-            return
+        if self._current is not None:
+            self._open_profile(self._current)
+
+    def _open_profile(self, profile: Profile) -> None:
         inst = self.manager.instance(profile.id)
         url = inst.url if inst is not None and inst.active else instance_url(profile)
         self._open_page(profile.id, profile, inst if inst is not None and inst.active else None, url)
@@ -1969,6 +1994,9 @@ class MainWindow(QMainWindow):
         a crash restart waiting in the queue and a restart waiting for the old process (manager.stop
         cancels all three). Returns "stopping", "cancelled" (it had not started) or "not running"."""
         if not self.manager.is_busy(profile_id):
+            if self.switch.target_id == profile_id:
+                self.switch.cancel("A stop was asked for from outside the window.")
+                return "cancelled"   # it was going to be started
             return "not running"
         self.cancel_deferred(profile_id, "A stop was asked for from outside the window, so nothing waits for "
                                          "the queue any more.")
@@ -2035,6 +2063,9 @@ class MainWindow(QMainWindow):
             errors, warnings, payload = check()
             if payload is None or self._quitting:
                 return None
+            if ((errors or not all(key in accepted for key, _text in warnings))
+                    and (self._in_tray or self.isMinimized())):
+                self.show_and_raise()   # from the tray menu: a question nobody sees would block the window
             if errors:
                 QMessageBox.warning(self, cannot_title, "\n\n".join(errors))
                 return None
@@ -2203,6 +2234,7 @@ class MainWindow(QMainWindow):
     def _on_state_changed(self, profile_id: str):
         inst = self.manager.instance(profile_id)
         self.guard.on_state(profile_id, inst)   # first: its line still goes into the run's log file
+        self.switch.tick_later()   # from the event loop: the manager may still have a crash to handle
         self._sync_log_writer(profile_id, inst)
         # Who started it (rcl, the control service, sign-in), then why this card: in the log of this run.
         for pending in (self._pending_sources, self._pending_reasons):
@@ -2306,6 +2338,7 @@ class MainWindow(QMainWindow):
         self._follow_jobs(profile_id, status)   # before anything here can stop the server
         self._apply_idle(profile_id, status, True)
         self.guard.on_reading(profile_id, status.busy)   # may stop or restart it, when that waits for the queue
+        self.switch.reading(profile_id, status.busy)
         self._refresh_status_views(profile_id)
 
     def _on_round_failed(self, profile_id: str):
@@ -2313,6 +2346,7 @@ class MainWindow(QMainWindow):
         if self._is_running(profile_id):
             self._apply_idle(profile_id, None, self._responding.get(profile_id, True))
             self.guard.on_no_answer(profile_id)
+            self.switch.reading(profile_id, None)
             if profile_id in self._jobs:
                 self._jobs[profile_id].no_answer()
 
@@ -3023,6 +3057,11 @@ class MainWindow(QMainWindow):
             if self._tray is not None else None
         cancel = box.addButton(QMessageBox.StandardButton.Cancel)
         costs = self.guard.closing_details()
+        switching = self.switch.status()
+        if switching is not None:
+            line = (f"A switch to '{switching.target_name}' is under way: {switching.text}. It needs the launcher "
+                    "and is cancelled on exit.")
+            costs = f"{costs}\n\n{line}" if costs else line
         if costs:
             box.setInformativeText(f"{costs}\n\n{box.informativeText()}")
             # Something would be lost: staying is the default, and the one red button.

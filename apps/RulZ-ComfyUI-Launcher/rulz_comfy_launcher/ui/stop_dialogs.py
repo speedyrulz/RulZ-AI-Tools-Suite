@@ -53,6 +53,21 @@ def stop_all_details(rendering: list[str], stopping: list[str], waiting: list[st
     return "\n\n".join(lines)
 
 
+def switch_details(target: str, rendering: list[str], idle: list[str], waiting: list[str], silent: bool) -> str:
+    """For the question before a switch. ``rendering`` has the reason with each name; the others are names."""
+    lines = ["Rendering:\n" + "\n".join(f"  {entry}" for entry in rendering)]
+    if silent:
+        lines.append("A server that does not answer may be busy loading a model.")
+    if idle:
+        lines.append(f"Not rendering, will be stopped too: {name_list(idle)}.")
+    if waiting:
+        lines.append(f"Not started yet, will not start: {name_list(waiting)}.")
+    lines.append("Stopping a server now ends its running job and drops the jobs that wait. When the queue is "
+                 f"done, each rendering server stops after its own queue. '{target}' starts once all have "
+                 "stopped, with its settings as they are now.")
+    return "\n\n".join(lines)
+
+
 def closing_details(lost: list[str], kept: list[str], dropped: list[tuple[str, str]]) -> str:
     """For the question when the launcher closes. ``lost``: rendering, and they end with the launcher.
     ``kept``: rendering, but they keep running after a plain Exit. ``dropped``: (name, "stop" or "restart")
@@ -98,6 +113,9 @@ class PendingLine(QWidget):
 
     def text(self) -> str:
         return self._label.text()
+
+    def set_cancel_tip(self, tip: str = "") -> None:
+        self.cancel.setToolTip(tip or "Do not wait for the queue any more. The server keeps running.")
 
     def set_pending(self, text: str, tip: str = "") -> bool:
         """Show ``text`` ("" hides the line). True when the line appeared or went."""

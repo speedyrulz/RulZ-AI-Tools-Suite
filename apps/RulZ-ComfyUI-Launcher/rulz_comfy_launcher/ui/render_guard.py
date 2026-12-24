@@ -45,6 +45,7 @@ class RenderGuard(QObject):
         # server id -> (STOP or RESTART, reading in flight, the run it was asked about)
         self._reads: dict[str, tuple[str, object, int]] = {}
         self._all_reads: list | None = None               # the readings of a Stop all in flight
+        self._switch_reads: list = []                     # the readings of a switch in flight
         self._asked_about: list[str | None] = []   # server ids of the open questions; None: every server
         self._boxes_open = 0   # a quick look at one server may end while the box about another is open
         # The limit on keeping the PC awake must also hold when no reading comes any more.
@@ -134,7 +135,9 @@ class RenderGuard(QObject):
 
     def forget(self, server_id: str) -> None:
         """Its configuration was deleted."""
-        self.cancel_deferred(server_id)
+        if self._window.switch.target_id == server_id:
+            self._window.switch.cancel(f"'{self._window._profile_name(server_id)}' was deleted.")
+        self._drop(server_id, "")
         self.tracker.ended(server_id)
         self._runs.pop(server_id, None)
 
@@ -158,20 +161,33 @@ class RenderGuard(QObject):
 
     # -- waiting for the queue ----------------------------------------------
     def cancel_deferred(self, server_id: str | None = None, reason: str = "") -> None:
-        """Drop what waits for the queue of one server, or of every server (None), and the quick looks
-        before a question. ``reason`` is written in the log of each server that had something waiting."""
+        """Drop what waits for the queue of one server, or of every server (None), the quick looks before a
+        question, and a switch that involves it. ``reason`` is written in the log of each server that had
+        something waiting."""
+        switch = self._window.switch
+        if server_id is None or switch.concerns(server_id):
+            switch.cancel(reason)
         if server_id is None:
             for reading in self._all_reads or ():
                 reading.cancel()
             self._all_reads = None
         for one in (list(set(self._reads) | set(self.after.ids())) if server_id is None else [server_id]):
-            self._drop_read(one)
-            item = self.after.pop(one)
-            self._window.manager.set_stop_when_done(one, False)
-            if item is not None:
-                if reason:
-                    self._log(one, reason)
-                self._window._refresh_status_views(one)
+            self._drop(one, reason)
+
+    def _drop(self, server_id: str, reason: str) -> None:
+        self._drop_read(server_id)
+        item = self.after.pop(server_id)
+        self._window.manager.set_stop_when_done(server_id, False)
+        if item is not None:
+            if reason:
+                self._log(server_id, reason)
+            self._window._refresh_status_views(server_id)
+
+    def drop_restart(self, server_id: str, reason: str) -> None:
+        """For a switch: drop a restart that waits for this server's queue, without ending the switch."""
+        item = self.after.get(server_id)
+        if item is not None and item.kind == RESTART:
+            self._drop(server_id, reason)
 
     def cancel_by_user(self, server_id: str) -> None:
         item = self.after.get(server_id)
@@ -481,6 +497,60 @@ class RenderGuard(QObject):
         else:
             restart_now(settled)
 
+    # -- for a switch to another server (ui/switch.py) ------------------------
+    def may_ask(self) -> bool:
+        """The launcher is not closing, and no question or Stop all is under way."""
+        return (self._open() and not self._boxes_open and not self._window._start_questions
+                and self._all_reads is None)
+
+    def look(self, server_ids: list[str], done: Callable[[set[str]], None]) -> None:
+        """Which of these servers may be rendering: at once for those known to be busy, after one quick look
+        for the others, then ``done(ids)``."""
+        for reading in self._switch_reads:
+            reading.cancel()
+        self._switch_reads = []
+        busy = {i for i in server_ids if self._known_busy(i)}
+        rest = [i for i in server_ids if i not in busy and self._live(i)]
+        if not rest:
+            done(busy)
+            return
+        results: dict[str, object] = {}
+
+        def looked(server_id: str, result) -> None:
+            results[server_id] = result
+            if len(results) == len(rest) and self._open():
+                self._switch_reads = []
+                done({i for i in busy if self._live(i)}
+                     | {i for i in rest if self._live(i) and self._doubt(i, results[i])})
+
+        for server_id in rest:
+            self._switch_reads.append(self._read(server_id, lambda r, i=server_id: looked(i, r)))
+
+    def ask_switch(self, question) -> str:
+        """The question before a switch (switcher.Question): now, when the queue is done, or not at all."""
+        window = self._window
+        entries, silent = [], False
+        for server in question.rendering:
+            status = window._statuses.get(server.id)
+            if window._responding.get(server.id, True) is False:
+                how, silent = "does not answer now", True
+            elif status and status.busy:
+                how = f"{status.running} running, {status.pending} waiting"
+            else:
+                how = "still being checked" if self._checking(server.id) else "rendering"
+            entries.append((server.name, how))
+        if len(entries) == 1:
+            name, how = entries[0]
+            text = (f"'{name}' is rendering ({how})." if "running" in how or how == "rendering"
+                    else f"'{name}' {how}." if how == "does not answer now"
+                    else f"'{name}' is {how}.")
+        else:
+            text = f"{len(entries)} servers in the way are rendering."
+        details = stop_dialogs.switch_details(
+            question.target_name, [f"'{name}' ({how})" for name, how in entries],
+            [s.name for s in question.idle], [s.name for s in question.waiting], silent)
+        return self._ask(None, f"Switch to '{question.target_name}'?", text, details, "Switch now")
+
     # -- Stop all -----------------------------------------------------------
     def _live_ids(self) -> list[str]:
         return [i for i in self._window.manager.active_ids() if self._live(i)]
@@ -567,6 +637,7 @@ class RenderGuard(QObject):
         stopped. Whatever has not started never does, from this moment. One that is still being checked can wait
         too: its readings begin when the check says that it runs, and until then nothing can stop it."""
         manager = self._window.manager
+        self._window.switch.cancel("Stop all was pressed.")
         running = set(self._live_ids())
         for server_id in running:
             if server_id in asked or self.tracker.busy(server_id):
