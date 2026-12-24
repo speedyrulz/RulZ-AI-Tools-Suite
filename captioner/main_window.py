@@ -27,7 +27,7 @@ from .restore_dialog import RestoreDialog
 from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
-from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, caption_clashes,
+from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, WriteFailed, caption_clashes,
                     _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
                     write_caption)
 from .settings_dialog import SettingsDialog
@@ -40,6 +40,7 @@ MANAGED_KEYS = ("llama_server", "model", "mmproj", "gpus", "gpu_mode", "tensor_s
 SEARCH_DELAY_MS = 200
 IN_USE = ("{} in use by another open window of this app: go on there. If you see no other window, the app is still closing "
           "or left a process behind: try again in a moment, or end that process.")
+OLD_CAPTION_KEPT = ". The file may be empty or cut short now: Restore points has the old caption"
 MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all asks again next time."
 BIG_SELECTION = 500   # more selected images than this are put back by hand after a new filter (see _refilter)
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
@@ -111,6 +112,7 @@ class MainWindow(QMainWindow):
         self.job_started = False  # the engine took the job: its end is _on_finished (else the server start's end)
         self.job_wrote = 0  # captions the job changed
         self._last_run = None  # restore.Info of the run "Review last run" shows
+        self._unlogged_run = 0  # when a run without a restore point ended: an older one is not "the last run" then
         self._review_new = 0  # captions the run that just ended changed: "Review changes (12)"
         self._put_point = self._put_group = None  # of the review window that is open (see put)
         self._row_keys = (None, 0, {})  # see _row_of
@@ -1004,7 +1006,7 @@ class MainWindow(QMainWindow):
         # with the caption each new text was planned from: one that changes during the loop (a job's
         # caption arriving while the progress dialog lets events in) is not written over
         items = self.model.items
-        todo = [(items[r]["path"], text, items[r]["caption"]) for r, text in changes]
+        todo = [(items[r]["path"], text, items[r]["caption"], items[r]["has_file"]) for r, text in changes]
         go, point = self._open_point(restore.EDIT, label, len(todo), changes=[
             (items[r]["path"], items[r]["caption"], items[r]["has_file"], tidy(text), True) for r, text in changes])
         if not go:
@@ -1017,7 +1019,7 @@ class MainWindow(QMainWindow):
         try:
             if len(todo) > PROGRESS_FROM:
                 progress = self._saving_box(len(todo), label)
-            for n, (path, text, planned_from) in enumerate(todo):
+            for n, (path, text, planned_from, had_file) in enumerate(todo):
                 if progress and n % PROGRESS_EVERY == 0:
                     progress.setValue(n)
                 row = self.model.index_of.get(path)
@@ -1044,9 +1046,13 @@ class MainWindow(QMainWindow):
                     else:
                         skip(path)  # it was so already
                 except (RuntimeError, UnicodeEncodeError) as e:  # the second: a character no file can hold
-                    skip(path)
-                    failed.append(str(e))
-                    self._log(str(e))
+                    why = str(e)
+                    if isinstance(e, WriteFailed):
+                        why += self._write_failed(point, path, planned_from, had_file)
+                    else:  # nothing was written
+                        skip(path)
+                    failed.append(why)
+                    self._log(why)
         finally:
             if point:
                 point.close()
@@ -1158,6 +1164,18 @@ class MainWindow(QMainWindow):
         box.deleteLater()
         return box.clickedButton() is go, None
 
+    @staticmethod
+    def _write_failed(point, path, before, had_file):
+        """Writing the caption of `path` failed after `before` was logged to `point` (None: there is none). The write may
+        have emptied the file or cut it short, so the logged line is only taken off when the file still holds `before`.
+        Returns what to add to the error: where the old caption is, or ""."""
+        if point is None:
+            return ""
+        if restore.holds(path, before, had_file):
+            point.skip(path)
+            return ""
+        return OLD_CAPTION_KEPT
+
     def _open_job_point(self, kind, label, rows, run_id=None):
         """The restore point of a job that is about to begin. Returns the job's rows as they are now, or None when the
         job must not begin."""
@@ -1189,6 +1207,7 @@ class MainWindow(QMainWindow):
             self._points_gen += 1  # newer than what a look that is still going will find
             self._last_run = point.info if point is not None else None
             self._review_new = point.count if point is not None else 0
+            self._unlogged_run = time.time() if point is None else 0
 
     def _look_for_points(self, prune=False):
         """Find the newest run that can be reviewed (after a start, or when points were deleted), and with `prune`
@@ -1215,6 +1234,8 @@ class MainWindow(QMainWindow):
         gen, info = result
         if gen != self._points_gen:
             return
+        if info is not None and info.created <= self._unlogged_run:
+            info = None  # older than the last run, which has no restore point
         if info is None or self._last_run is None or info.id != self._last_run.id:
             self._review_new = 0  # that run's point was deleted
         self._last_run = info
@@ -1275,7 +1296,8 @@ class MainWindow(QMainWindow):
     def put(self, path, text, has_file, expect, expect_file, label):
         """Make `text` the caption of `path` (has_file=False: take its caption file away), but only while the caption is
         still `expect`. Returns "" when done, else why not. All that one review window writes is one undo step (a step
-        for each would push the run out of what can be undone) and one restore point, until put_done()."""
+        for each would push the run out of what can be undone), until put_done(). It is one restore point too, but a
+        caption changed a second time starts a new one."""
         why = self._put_refused()
         if why:
             return why
@@ -1285,20 +1307,34 @@ class MainWindow(QMainWindow):
             if not go:
                 return "Nothing was changed, because the restore point can't be saved"
             self._put_point, self._put_group = point, self.model.history.group(label)
+        elif self._put_point is not None and self._put_point.holds_change(path):
+            # A second change of the same caption: load() joins the lines of one point, so should this write cut the
+            # file, the caption it holds now would be hidden behind the older one. It gets a point of its own.
+            go, point = self._open_point(restore.RESTORE, label, 0)
+            if not go:
+                return "Nothing was changed, because the restore point can't be saved"
+            if self._put_point is not None:
+                self._put_point.close()
+            self._put_point = point
         if self._put_point is not None:
             try:
                 self._put_point.log([(path, expect, expect_file, text, bool(has_file or tidy(text)))])
             except OSError as e:
                 return f"Nothing was changed, because the restore point can't be written ({e.strerror or e})"
-        why = self._put_one(path, text, has_file, expect, expect_file, self._put_group)
-        if why and self._put_point is not None:
+        why, tried = self._put_one(path, text, has_file, expect, expect_file, self._put_group)
+        if tried:
+            kept = self._write_failed(self._put_point, path, expect, expect_file)
+            why += kept
+            if kept:  # trying again logs what is left of the file: in this point that would hide the old caption
+                self.put_done()
+        elif why and self._put_point is not None:
             self._put_point.skip(path)
         self.model.stats_changed.emit()
         self._update_undo()
         return why
 
     def put_done(self):
-        """The window that used put() is closed."""
+        """The window that used put() is closed (or its next put() is to start a new restore point)."""
         point, self._put_point, self._put_group = self._put_point, None, None
         if point is not None:
             point.close()
@@ -1325,9 +1361,11 @@ class MainWindow(QMainWindow):
             for n, (path, *change) in enumerate(items):
                 if progress and n % PROGRESS_EVERY == 0:
                     progress.setValue(n)
-                why = self._put_one(path, *change, group)
+                why, tried = self._put_one(path, *change, group)
                 if why:
-                    if point:
+                    if tried:
+                        why += self._write_failed(point, path, *change[2:])
+                    elif point:
                         point.skip(path)
                     problems.append(why)
                     self._log(why)
@@ -1353,21 +1391,26 @@ class MainWindow(QMainWindow):
         return "Nothing was changed: other captions are being saved" if self.writing else ""
 
     def _put_one(self, path, text, has_file, expect, expect_file, group):
+        """Returns ("" when done, else why not; whether it failed while writing, not before)."""
         row = self._row_of(path)
         if row is not None:
-            return self.model.put_back(row, text, has_file, expect, expect_file, group)
+            why = self.model.check_put_back(row, expect, expect_file)
+            if why:
+                return why, False
+            why = self.model.put_back(row, text, has_file, expect, expect_file, group, checked=True)
+            return why, bool(why)
         # not in the list: straight to its file, when that still holds `expect` (as the "before" of a change: SAME)
         name = os.path.basename(caption_path(path))
         state = restore.state(restore.Change(path, expect, expect_file, text, has_file))[0]
         if state != restore.SAME:
             return f"{name} was left as it is: " + {
                 restore.GONE: "its image is no longer there",
-                restore.UNREADABLE: "it couldn't be read"}.get(state, "its caption was changed since")
+                restore.UNREADABLE: "it couldn't be read"}.get(state, "its caption was changed since"), False
         try:
             restore.put_file(path, text, has_file)
         except OSError as e:
-            return f"{name} couldn't be written: {e}"
-        return ""
+            return f"{name} couldn't be written: {e}", True
+        return "", False
 
     def _row_of(self, path):
         """The row of the image, also when the list has its path in another case (one file on Windows), or None."""
@@ -1377,6 +1420,7 @@ class MainWindow(QMainWindow):
         if self._row_keys[0] is not index or self._row_keys[1] != len(index):  # the list changed since
             self._row_keys = (index, len(index), {os.path.normcase(p): p for p in index})
         return index.get(self._row_keys[2].get(os.path.normcase(path)))
+
     def _apply_review_options(self):
         self.model.set_review_options(check.flag_words(self.s["flag_words"]),
                                       [c for c in self.s["review_skip"].split(",") if c],
@@ -1890,7 +1934,7 @@ class MainWindow(QMainWindow):
         workers = sum(e["slots"] for e in eps)
         self._log(f"Captioning {len(paths)} image(s) with {workers} worker(s) on {len(eps)} endpoint(s)")
         self.engine.start(paths, eps, system, user, s)
-        if not self.engine.active:  # no endpoints: nothing ran
+        if not eps:  # nothing ran. (Not engine.active: a very short job may be over already, its signals still to come)
             self._on_finished()
             return
         self.job_started = True
@@ -1959,11 +2003,12 @@ class MainWindow(QMainWindow):
         """Save a job's caption `text` with write(), after what the file holds now went into the job's restore point.
         Raises RuntimeError when it is not saved, also when that can't be logged: nothing is written then."""
         text = tidy(text)
-        # a caption that comes back as it was has nothing to restore or review (undo doesn't count it either)
+        # A caption that comes back as it was has nothing to restore or review (undo doesn't count it either). It is
+        # logged all the same until it is written: its file is written anew, and that can fail half way too.
         changes = not (had_file and tidy(before) == text)
         logged = made = False
         try:
-            if changes and not self.job_no_point:
+            if not self.job_no_point:
                 try:
                     if self.job_point is None:  # a caption outside a job begun here: never written unlogged
                         remote = self.job_engine is self.vast
@@ -1980,11 +2025,17 @@ class MainWindow(QMainWindow):
             try:
                 write()
             except (RuntimeError, OSError, UnicodeEncodeError) as e:
-                if logged:
+                kept = ""
+                if logged and isinstance(e, (WriteFailed, OSError)):
+                    kept = self._write_failed(self.job_point, path, before, had_file)
+                    self.job_wrote += bool(kept)  # the run did change the file: Review shows it too
+                elif logged:  # nothing was written
                     self.job_point.skip(path)
-                if isinstance(e, UnicodeEncodeError):  # a character no file can hold: nothing was written
+                if isinstance(e, UnicodeEncodeError):  # a character no file can hold
                     self.model.set_status(path, ERROR)
-                raise RuntimeError(str(e)) from None
+                raise RuntimeError(f"{e}{kept}") from None
+            if logged and not changes:
+                self.job_point.skip(path)
             self.job_wrote += changes
         finally:
             if made and not self.a_stop.isEnabled():  # no job runs whose end would close it

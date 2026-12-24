@@ -12,15 +12,15 @@ import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox, QPlainTextEdit
 
-from captioner import compare_dialog, config, edits, main_window, restore, theme, vast
+from captioner import compare_dialog, config, edits, main_window, model, restore, theme, vast
 from captioner.bulk_dialog import BulkEditDialog
 from captioner.compare_dialog import CompareDialog
 from captioner.model import ERROR, IDLE, QUEUED
-from captioner.restore_dialog import RestoreDialog
+from captioner.restore_dialog import NOTE, TICK, RestoreDialog
 from captioner.review_window import ReviewWindow
 from captioner.rules_dialog import RemoveBannedDialog
 
@@ -130,6 +130,53 @@ def full(monkeypatch):
     def begin(*a, **k):
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(restore, "begin", begin)
+
+
+@pytest.fixture
+def cut(monkeypatch):
+    """Caption files are held open by another program, so they are written in place, and the disk is full: writing one
+    leaves only the first cut.left bytes of the new text (None: it fails before the file is touched). cut.on = False:
+    the disk has room again."""
+    class Cut:
+        left, on = 0, True
+    replace, in_place = os.replace, model._write_in_place
+
+    def held(a, b):
+        if Cut.on and str(b).endswith(".txt"):
+            raise PermissionError(13, "in use")
+        return replace(a, b)
+
+    def write(path, data):
+        if not Cut.on:
+            return in_place(path, data)
+        if Cut.left is not None:
+            in_place(path, data[:Cut.left])
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(model.os, "replace", held)
+    monkeypatch.setattr(model, "_write_in_place", write)
+    monkeypatch.setattr(model, "REPLACE_WAIT", 0)
+    return Cut
+
+
+def bring_back(w, monkeypatch, id):
+    """Restore everything of the point `id` in the Restore points window, "Changed since" too. Returns the notes."""
+    notes = []
+
+    def use(d):
+        d.show()
+        pump(lambda: not d.busy())
+        d.list.setCurrentRow([i.id for i in d.infos].index(id))
+        pump(lambda: not d.busy())
+        for r in range(d.model.rowCount()):
+            notes.append(d.model.index(r, NOTE).data())
+            d.model.setData(d.model.index(r, TICK), Qt.Checked, Qt.CheckStateRole)
+        d.restore_ticked()
+        pump(lambda: not d.busy())
+        d.close()
+    with monkeypatch.context() as m:
+        m.setattr(RestoreDialog, "exec", use)
+        w.open_restore_points()
+    return notes
 
 
 def add(w, tmp_path, captions):
@@ -334,7 +381,6 @@ def test_a_log_that_fails_during_a_run_fails_that_caption_only(w, tmp_path, serv
 
 
 def test_a_caption_that_can_not_be_written_is_taken_off_the_log(w, tmp_path, server, monkeypatch):
-    from captioner import model
     p = add(w, tmp_path, {"a": "old a", "b": "old b"})
     real = model.write_caption
 
@@ -347,6 +393,137 @@ def test_a_caption_that_can_not_be_written_is_taken_off_the_log(w, tmp_path, ser
     w.caption("all")
     pump(lambda: ended(w))
     assert w.failures == 1 and [c.path for c in restore.load(points()[0].id)] == [p["b"]]
+
+
+# --------------------------------------------------------------------------- a write that fails half way
+@pytest.mark.parametrize("left", [0, 3])
+def test_a_bulk_write_that_cuts_the_file_keeps_the_old_caption(w, tmp_path, cut, monkeypatch, boxes, left):
+    p = add(w, tmp_path, {"a": "the only copy"})
+    cut.left = left
+    changed, failed, skipped = w._apply_changes([(0, "replaced")], "find and replace")
+    assert (changed, skipped) == (0, []) and text(p["a"]) == "replaced"[:left]
+    assert "No space left" in failed[0] and "Restore points has the old caption" in failed[0]
+    (info,) = points()
+    assert info.count == 1
+    cut.on = False
+    assert bring_back(w, monkeypatch, info.id) == ["Changed since"]
+    assert text(p["a"]) == "the only copy" == w.model.items[0]["caption"]
+
+
+def test_a_bulk_write_that_fails_before_the_file_is_touched_leaves_no_point(w, tmp_path, cut):
+    p = add(w, tmp_path, {"a": "still here", "b": None})
+    cut.left = None
+    _, failed, _ = w._apply_changes([(0, "replaced"), (1, "new")], "find and replace")
+    assert len(failed) == 2 and "Restore points" not in "".join(failed)
+    assert text(p["a"]) == "still here" and points() == []
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("new", ["model text", "by hand"])  # the second: it comes back as it was
+def test_a_job_write_that_cuts_the_file_keeps_the_old_caption(w, tmp_path, cut, monkeypatch, boxes, listed, new):
+    p = add(w, tmp_path, {"a": "by hand", "b": "old b"})
+    _, point = w._open_point(restore.RUN, "captioning", 2)
+    w._set_job_point(point)
+    w._begin_job([0, 1], w.engine, "captioning")
+    if listed:
+        assert w._on_captioned(p["a"], new) is False
+    else:  # as _on_recovered writes one that is not in the list
+        w.model.remove_rows([0])
+        with pytest.raises(RuntimeError, match="Restore points has the old caption"):
+            w._write_logged(p["a"], "by hand", True, new, lambda: main_window.write_caption(p["a"], new))
+    w._on_finished()
+    assert text(p["a"]) == ""
+    (info,) = points()
+    assert info.count == 1 and w.a_review.text() == "Review changes (1)…"
+    cut.on = False
+    assert bring_back(w, monkeypatch, info.id) == ["Changed since"] and text(p["a"]) == "by hand"
+
+
+def test_captions_that_come_back_as_they_were_are_not_counted(w, tmp_path):
+    p = add(w, tmp_path, {"a": "same", "b": "old b"})
+    _, point = w._open_point(restore.RUN, "captioning", 2)
+    w._set_job_point(point)
+    w._begin_job([0, 1], w.engine, "captioning")
+    assert w._on_captioned(p["a"], "same") and w._on_captioned(p["b"], "new b")
+    assert point.count == 1
+    w._on_finished()
+    assert w.a_review.text() == "Review changes (1)…" and [c.path for c in restore.load(points()[0].id)] == [p["b"]]
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_putting_many_back_keeps_what_a_failed_write_cut(w, tmp_path, cut, monkeypatch, boxes, listed):
+    p = add(w, tmp_path, {"a": "typed later"})
+    if not listed:
+        w.model.clear()
+    done, problems = w.put_many([(p["a"], "old", True, "typed later", True)], "restore captions")
+    assert done == 0 and "Restore points has the old caption" in problems[0] and text(p["a"]) == ""
+    (info,) = points()
+    cut.on = False
+    assert bring_back(w, monkeypatch, info.id) == ["Changed since"] and text(p["a"]) == "typed later"
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_review_write_that_is_tried_again_does_not_hide_what_the_first_try_cut(w, tmp_path, cut, monkeypatch, boxes,
+                                                                                 listed):
+    p = add(w, tmp_path, {"a": "typed later"})
+    if not listed:
+        w.model.clear()
+    assert "Restore points has" in w.put(p["a"], "old", True, "typed later", True, "review changes")
+    (info,) = points()
+    cut.on = False
+    assert w.put(p["a"], "old", True, "", True, "review changes") == "" and text(p["a"]) == "old"
+    w.put_done()
+    assert len(points()) == 2 and [c.before for c in restore.load(info.id)] == ["typed later"]
+    bring_back(w, monkeypatch, info.id)
+    assert text(p["a"]) == "typed later"
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_second_change_that_cuts_the_file_does_not_lose_the_first(w, tmp_path, cut, monkeypatch, boxes, listed):
+    p = add(w, tmp_path, {"a": "model text"})
+    if not listed:
+        w.model.clear()
+    cut.on = False
+    assert w.put(p["a"], "my hand fix", True, "model text", True, "review changes") == ""
+    cut.on = True
+    assert "Restore points has" in w.put(p["a"], "more", True, "my hand fix", True, "review changes")
+    w.put_done()
+    cut.on = False
+    assert text(p["a"]) == ""
+    assert sorted(c.before for i in points() for c in restore.load(i.id)) == ["model text", "my hand fix"]
+    (hit,) = [i.id for i in points() if restore.load(i.id)[0].before == "my hand fix"]
+    bring_back(w, monkeypatch, hit)
+    assert text(p["a"]) == "my hand fix"
+
+
+def test_a_job_that_is_over_at_once_keeps_its_point_until_its_captions_came(w, tmp_path, monkeypatch):
+    """The engine may be done before start() returns to the window; its signals are still waiting then."""
+    add(w, tmp_path, {"a": "old a"})
+    _, point = w._open_point(restore.RUN, "captioning", 1)
+    w._set_job_point(point)
+    w._begin_job([0], w.engine, "captioning")
+    monkeypatch.setattr(w.engine, "start", lambda *a: None)  # not active any more
+    w._run_engine([{"name": "s", "url": "", "slots": 1, "model": ""}], [], "", "", {})
+    assert w.job_point is point and w.job_started
+    w._on_finished()
+    assert w.job_point is None
+
+
+def test_a_refused_write_is_taken_off_the_log(w, tmp_path, cut):
+    """Nothing was written, so the file holding something else is no reason to keep the line."""
+    p = add(w, tmp_path, {"a": "new", "b": "new", "c": "new"})
+    (tmp_path / "a.txt").write_text("changed elsewhere", encoding="utf-8")
+    w.model.items[1]["unsaved"] = "typed"
+    w.model.remove_rows([2])
+    (tmp_path / "c.txt").write_text("changed elsewhere", encoding="utf-8")
+    items = [(p[n], "old", True, "new", True) for n in "abc"]
+    assert w.put_many(items, "restore captions")[0] == 0 and points() == []
+    assert all(w.put(*i, "review changes") for i in items)
+    w.put_done()
+    assert points() == []
+    (tmp_path / "b.txt").write_text("a caption", encoding="utf-8")
+    w.model.items[1].update(caption="", unreadable="locked")  # it could not be read when it was added
+    assert len(w._apply_changes([(1, "x")], "edit")[1]) == 1 and points() == [] and text(p["b"]) == "a caption"
 
 
 def test_a_character_no_file_can_hold_fails_that_caption(w, tmp_path):
@@ -371,6 +548,36 @@ def test_going_on_without_a_point_writes_and_offers_no_review(w, tmp_path, app_d
                          "only be undone while the app is open."]
     assert text(p["a"]) == "ID=a new." and folders(app_dir) == [] and not w.job_no_point
     assert not w.a_review.isEnabled() and not shown(w)  # not the older run, as if it were this one
+
+
+def test_closing_restore_points_does_not_offer_a_run_older_than_one_without_a_point(w, tmp_path, monkeypatch):
+    p = add(w, tmp_path, {"a": "old a"})
+    settled(w)
+    monkeypatch.setattr(RestoreDialog, "exec", lambda d: d.close())
+
+    def run(new, logged):
+        w._set_job_point(w._open_point(restore.RUN, "captioning", 1)[1] if logged else None)
+        w._begin_job([0], w.engine, "captioning")
+        w._on_captioned(p["a"], new)
+        w._on_finished()
+
+    found = []
+    w._points_bridge.found.connect(found.append)  # before the look begins: its answer can come at once
+
+    def look():
+        found.clear()
+        w.open_restore_points()
+        pump(lambda: found)
+        return w._last_run and w._last_run.id
+    run("first", True)
+    first = points()[0].id
+    assert look() == first
+    run("second", False)  # "Go on without it"
+    assert look() is None and not w.a_review.isEnabled() and points()[0].id == first
+    time.sleep(0.01)  # (the clock of Windows goes in steps)
+    run("third", True)
+    third = w._last_run.id
+    assert third != first and look() == third and w.a_review.isEnabled()
 
 
 def test_what_changed_while_the_box_was_open_counts(w, tmp_path, ask, full, monkeypatch):
@@ -797,15 +1004,26 @@ def test_put_finds_an_image_listed_in_another_case(w, tmp_path, monkeypatch):
     assert w._row_of(str(tmp_path / "B.png")) == 1
 
 
-def test_put_is_refused_while_a_job_runs(w, tmp_path):
-    p = add(w, tmp_path, {"a": "new"})
+def test_put_is_refused_while_a_job_runs(w, tmp_path, monkeypatch):
+    p = add(w, tmp_path, {"a": "old"})
+    w._begin_job([0], w.engine, "captioning")
+    w._on_captioned(p["a"], "new")
+    w._on_finished()
+    opened, made = [], points()
+    monkeypatch.setattr(ReviewWindow, "exec", lambda d: opened.append("review"))
+    monkeypatch.setattr(RestoreDialog, "exec", lambda d: opened.append("restore"))
+    assert w._last_run is not None  # there is a run to review
     w._begin_job([0], w.engine, "captioning")
     assert "captioning is running" in w.put(p["a"], "old", True, "new", True, "review changes")
     assert w.put_many([(p["a"], "old", True, "new", True)], "restore captions")[0] == 0
     w.review_last_run()
-    w.open_restore_points()  # neither opens a window (it would wait here)
+    w.open_restore_points()
+    assert opened == []
     w._on_finished()
-    assert text(p["a"]) == "new" and points() == []
+    assert text(p["a"]) == "new" and points() == made
+    w.review_last_run()
+    w.open_restore_points()
+    assert opened == ["review", "restore"]  # it was the job that kept them shut
 
 
 def test_put_saves_what_is_typed_in_the_preview_first(w, tmp_path):
