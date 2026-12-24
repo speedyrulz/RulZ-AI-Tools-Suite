@@ -180,6 +180,30 @@ in it is off at the start, and your choices are remembered. **Reset options** pu
 
 </details>
 
+### Group similar poses
+
+Photos of a burst fill the results with nearly the same pose. Switch on **Group similar poses** in
+**Search options** to see each of them once: the best one, with a **+4** badge when it stands for four
+more. Click the badge, or press Space, to see them all, and **Back** or Esc to return.
+
+![Similar poses grouped](docs/images/similar-poses.png)
+*Similar poses grouped, taken with the built-in test engine and drawn stick figures.*
+
+<details>
+<summary>How grouping works</summary>
+
+- Two pictures share a tile when the pose is nearly the same, no arm, leg or the head is far off, and
+  both face the same way.
+- **Similar** (50 to 100, 85 at the start) sets how alike they must be. Higher asks for more.
+- **Show top** counts tiles, and only the first 500 results are grouped.
+- Copy, save, drag, pin and hide act only on the tiles you selected, never on the ones behind a badge.
+  Hide a group's tile and the next best takes its place. **Select all similar** (right-click) opens a
+  group with everything in it selected.
+- A picture that shows both hips never shares a tile with one that does not. A turned head or a wrist
+  that cannot be seen may still be grouped with a different one.
+
+</details>
+
 ### Pin, hide and save several
 
 Right-click a result to **Pin** or **Hide** it, or press P or H. Select several with Ctrl+click or
@@ -201,6 +225,35 @@ Shift+click to pin, hide or save copies of all of them at once.
 - Marks belong to the picture, in every library, and stay when you clear the saved results or remove a
   library. A picture that was moved or renamed has none. They are kept in `marks.json` in the data
   folder; the pictures themselves are never changed.
+
+</details>
+
+### Match many images at once
+
+Click **Batch** on the input, or drop several images on the app. Choose how many matches each image gets
+and press **Start**. Each image gets a row with its best matches.
+
+![The Batch window](docs/images/batch-window.png)
+*A finished batch with one match left out, taken with the built-in test engine and drawn stick figures.*
+
+Every match starts picked. Click the ones you do not want, then press **Save picks**.
+
+<details>
+<summary>How a batch works</summary>
+
+- It uses the main window's library, sliders and options as they are when you press **Start**, also
+  **Group similar poses** and hidden pictures. Later changes do not reach a batch that is running.
+- When an image shows several people, **Person 1 of 2** under it chooses who is matched. That row is then
+  matched again and all of its matches are picked.
+- Double-click a match, or press Enter, to compare it.
+- An image without a person, or one that cannot be read, says so in its row; the others go on. **Stop**
+  ends the batch after the image it is at and keeps the finished rows.
+- You can close the Batch window and search as usual meanwhile. Analysing, clearing saved results and
+  changing libraries are off until the batch ends.
+- **Save picks** names each copy after its input, the match's number and the reference, for example
+  `portrait__1__pose_04.png`. Nothing is overwritten. Mirrored matches are saved flipped, unless you
+  switch that off.
+- **Start again** matches every image anew and picks every match.
 
 </details>
 
