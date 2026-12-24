@@ -1689,7 +1689,7 @@ namespace RulZ.ImageTournament
             List<string> rejects;
             _culling = true;
             try { rejects = CullWindow.Show(this, _layout is NewLayout, _t.AliveImages().ToList(), _blind, DecodeSlots); }
-            finally { _culling = false; }
+            finally { _culling = false; UpdateSendButton(); } // this window became active before that, and turned the button off
             if (Stopping) return;
             if (rejects == null) AddPendingPaths();
             else
@@ -2181,7 +2181,7 @@ namespace RulZ.ImageTournament
                     NoText = "Keep playing",
                 }) == DialogResult.Yes;
             }
-            finally { _abandoning = false; }
+            finally { _abandoning = false; UpdateSendButton(); } // see QuickCull
         }
 
         void ShowInExplorer(string path)

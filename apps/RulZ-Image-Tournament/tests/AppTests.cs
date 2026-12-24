@@ -864,7 +864,9 @@ static class AppTests
         var form = Open("loserAction=2"); // Delete permanently: a cull still touches no file
         Add(form, files);
         Idle(form);
-        Cull(form, new[] { 0, 3 }, w => w.CancelCull.PerformClick());
+        // The window becomes active again before the quick cull is over.
+        Cull(form, new[] { 0, 3 }, w => { w.FormClosed += delegate { Call(form, "OnActivated", EventArgs.Empty); }; w.CancelCull.PerformClick(); });
+        Check(((Control)Get(form.CurrentLayout, "_cull")).Enabled, "the button is on again after cancel");
         Check(T(form).Remaining == 7 && ((System.Collections.ICollection)Get(form, "_history")).Count == 0, "cancel changes nothing");
         Cull(form, new[] { 0, 3 }, w => w.RemoveButton.PerformClick());
         Check(Settled(form) && T(form).AliveImages().SequenceEqual(new[] { files[1], files[2], files[4], files[5], files[6] }), "the marked images leave the tournament");
