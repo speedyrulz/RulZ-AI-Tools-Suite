@@ -128,7 +128,7 @@ def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
     None: no export record. ("missing", record). ("error", record, text). ("ok", record, Comparison)."""
     from .. import lineage
 
-    record = lineage.find_parent(run.job)
+    record = lineage.find_parent(run.job, run=run)
     if record is None:
         return None
     try:
@@ -549,6 +549,9 @@ def lineage_section(info: tuple, knowledge: Any) -> None:
             return
         cmp = info[2]
         ui.label(f"Compared with {record.parent_job}, the run this config was made from.").classes("rz-tagline")
+        if record.differs:
+            status_line("This run's settings differ from the export, so the fixes below may not be what it used.",
+                        "warning", "rz-warn")
         verdict = cmp.verdict
         if verdict.startswith("Better"):
             status_line(verdict, "trending_up", "rz-ok")
@@ -1216,8 +1219,11 @@ def build(state: AppState) -> None:
             async def note_export(job: str, path: Path, proposals: list, chosen: list[int]) -> None:
                 """Log which run this config came from. A failure only shows a small line: the export is done."""
                 from .. import lineage
+                def log() -> None:
+                    lineage.record_export(job, run, proposals, chosen, path, cfg=export.load_trainer_config(path))
+
                 try:
-                    await common.io(lineage.record_export, job, run, proposals, chosen, path)
+                    await common.io(log)
                     lineage_note.set_visibility(False)
                 except Exception as e:  # noqa: BLE001
                     lineage_note.set_text(f"Could not note where this config came from: {e}")
@@ -1235,6 +1241,7 @@ def build(state: AppState) -> None:
                 gen = opened["n"]  # what this export is for: the run and its ticked fixes, as they are now
                 proposals = list(cur["proposals"])
                 chosen = [i for i, on in enumerate(cur["checks"]) if on]
+                queueing, final, saved = kind in ("local", "vast"), job, None
                 try:
                     path = await common.io(target, job)
                     path = await common.write_config(
@@ -1242,7 +1249,10 @@ def build(state: AppState) -> None:
                     if path is None:
                         out.show("Not saved: the existing file was kept.", None)
                         return
-                    await note_export(job, path, proposals, chosen)
+                    if queueing:
+                        saved = path  # noted below: the queue may give the run another name
+                    else:
+                        await note_export(job, path, proposals, chosen)
                     if opened["n"] != gen:
                         out.show("The run changed; export again.", False)
                         return
@@ -1256,7 +1266,7 @@ def build(state: AppState) -> None:
                     if kind == "validate":
                         ok, msg = await common.io(bridge.validate, trainer, path)
                     elif kind == "local":
-                        ok, msg = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
+                        result = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
                     else:
                         folders, missing = await common.io(datasets_of, path, trainer.root)
                         if not folders:
@@ -1267,13 +1277,18 @@ def build(state: AppState) -> None:
                             out.show(f"Saved {path}\nNot queued: these dataset folders of the config are not on this PC, "
                                      "so the run could not train on them:\n" + "\n".join(map(str, missing)), False)
                             return
-                        ok, msg = await common.queue_vast(trainer, path, job, folders, lambda: opened["n"] == gen)
+                        result = await common.queue_vast(trainer, path, job, folders, lambda: opened["n"] == gen)
+                    if kind != "validate":
+                        ok, msg = result
+                        final = (getattr(result, "job", None) if ok else None) or job
                     out.show(f"{path}\n{msg}", ok)
                 except RunChanged:
                     out.show("The run changed; export again.", False)
                 except Exception as e:  # noqa: BLE001
                     out.show(f"Failed: {e}", False)
                 finally:
+                    if saved is not None:
+                        await note_export(final, saved, proposals, chosen)
                     for b in buttons:
                         b.enable()
 

@@ -382,7 +382,9 @@ def find_trainer(hint: Path | None) -> TrainerInstall | None   # settings path, 
     # ../RulzTrainer of this app, then ask); python = <root>/venv/Scripts/python.exe or venv/bin/python
 def validate(inst: TrainerInstall, cfg_path: Path) -> tuple[bool, str]   # TrainConfig.load(path).validate() in the
     # trainer's python; returns (ok, message)
-def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> tuple[bool, str]  # TrainQueue(output).add(...)
+class QueueResult(tuple)       # (ok, message) with .job: the name the run was queued under, None when not known
+def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> QueueResult  # TrainQueue(output).add(...) under the
+    # queue's lock; a taken job name is settled as the WebUI does (runplan.settle_job_name; older trainers: refused)
 def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path],
                upload_files: bool = False) -> tuple[bool, str]
 def needs_upload_ok(text) -> str | None   # the fleet's refusal that asks for --upload-local-files; the UI then confirms
@@ -435,7 +437,9 @@ def available() -> dict[str, Path | None]        # shutil.which per CLI (claude,
     # 30 s while PATH stays the same (ask() looks for itself); forget_available() makes it look again
 def build_context(k, model_id, *, scan=None, rec=None, run=None, findings=None, proposals=None, question="") -> str
     # Markdown: the model's knowledge (summary, facts, base, flaws, open questions with confidence), dataset summary,
-    # recommendation table, run analysis; no folder paths (a folder is "(local folder)", a file keeps its name)
+    # recommendation table, run analysis. The user's own data goes without folder paths (a folder is "(local folder)", a
+    # file keeps its name) and with <trigger> for the trigger word and the dataset folder names (_Private); knowledge
+    # and question as they are
 def ask(provider: str, context: str, question: str, model: str | None = None, timeout: int = 600) -> AdvisorResult
     # writes context to a fresh temp folder as advisor_context.md and runs the CLI there, read-only:
     #   claude: claude -p "<instruction>" --permission-mode plan --output-format text [--model m]
@@ -462,7 +466,9 @@ EXPORTS_NAME = "exports.jsonl"; CLOSE_POINTS = 4.0; DIFF_IGNORE = ("job_name",);
 def exports_path() -> Path
 def record_export(job, parent: Run, proposals, chosen: list[int], config_path, now=None, path=None) -> ExportRecord
     # appends one line for the ticked proposals; raises OSError when the log cannot be written
-def find_parent(job, path=None) -> ExportRecord | None   # newest line for the job; reads the last 5 MiB; bad lines skipped
+def find_parent(job, path=None, run=None) -> ExportRecord | None   # newest line for the job; reads the last 5 MiB; bad lines
+    # skipped. With run: lines newer than its config.yaml or of another arch are skipped; one whose logged `values` are
+    # the run's settings wins, then one without values, else the newest with differs=True (the UI says so)
 def locate_parent_run(record, candidates=()) -> Path | None   # record.parent_path while it holds a run, else the first
     # candidate folder named like, or with job_name equal to, the parent job (a config that does not hold a plain job
     # name anywhere in its text is not parsed)
