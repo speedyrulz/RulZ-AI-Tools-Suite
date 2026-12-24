@@ -195,8 +195,6 @@ apps in one file, and puts them back on this PC or another one.
 - A folder that is not on this PC is left out, and the list says so. Network folders (`\\server\share`) are left out too.
 - A setting you changed after the restore stays as you have it when you press **Undo**.
 - The Image Tournament's **Delete permanently** and the Model Library's holding time are never restored.
-- Image Tournament's **Flip view**, **Hide names until there is a champion** and **Show generation settings** are not in the
-  backup.
 - For Image Tournament, Image Grid and Pose and Body Match, the choice of old or new UI and the page size of the new UI are
   not in the backup either.
 - Enter your keys again on a new PC: **Settings**, then **Keys**, and in the apps that have their own.
@@ -225,7 +223,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
-| 1.59.6 | Only corrects the note in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Tournament](Image-Tournament): also the flip view, hidden names and whether generation settings show, which came with its newer versions. The launcher works as before. |
+| 1.60.0 | A [settings backup](#settings-backup) now also holds three options of [RulZ Image Tournament](Image-Tournament): **Flip view**, **Hide names until there is a champion** and **Show generation settings**. Backups made before still work; they just don't have these three. |
 | 1.59.4 | Only corrects the notes in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Grid](Image-Grid) and [RulZ Pose and Body Match](Pose-Match): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |
 | 1.59.2 | **Settings backup**: for RulZ Pose and Body Match, the folder that **Save copy** uses is now called *Folder for saved copies*. It was called *Folder for saved results*, but saved results are the app's saved poses and thumbnails. What is saved and restored stays the same |
 | 1.59.0 | **[Workflows (preview)](Workflows)**: the page of a failed run has a new part, **Why it stopped**, with the error and the end of the step's log. **Copy report** copies it for a bug report; your user folder, logins and what looks like a key are hidden. |

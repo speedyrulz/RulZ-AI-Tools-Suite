@@ -892,12 +892,15 @@ const imageTournament: AppSpec = {
         auto('subfolders', BOOL, 'Include subfolders'),
         auto('shuffle', BOOL, 'Shuffle the pictures'),
         auto('keepZoom', BOOL, 'Keep the zoom between pictures'),
-        auto('viewMode', pick('SideBySide', 'Split'), 'How two pictures are shown')
+        auto('viewMode', pick('SideBySide', 'Split'), 'How two pictures are shown'),
+        auto('flip', BOOL, 'Flip view'),
+        auto('blind', BOOL, 'Hide names until there is a champion'),
+        auto('geninfo', BOOL, 'Show generation settings')
       ],
       secrets: []
     }
   ],
-  notIncluded: 'The delete-permanently choice, the flip view, hidden names, whether generation settings show, which UI opens (old or new), the page size of the new UI, the last folder, the window place and the saved tournament are not in a backup.'
+  notIncluded: 'The delete-permanently choice, which UI opens (old or new), the page size of the new UI, the last folder, the window place and the saved tournament are not in a backup.'
 }
 
 // ---------- RulZ Image Grid ----------
