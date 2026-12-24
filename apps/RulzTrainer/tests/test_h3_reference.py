@@ -413,7 +413,7 @@ def test_vision_tower_loads_from_a_text_encoder_file(tmp_path):
     assert not any(p.device.type == "meta" for p in list(tower.parameters()) + list(tower.buffers()))
     for k, v in src.state_dict().items():
         assert torch.equal(tower.state_dict()[k], v.to(torch.bfloat16).float())
-    assert torch.equal(tower.rotary_pos_emb.inv_freq, src.rotary_pos_emb.inv_freq)
+    assert torch.equal(getattr(tower, R._rotary_name(tower)).inv_freq, getattr(src, R._rotary_name(src)).inv_freq)
     pix = R.picture_pixels(pictures()[0])
     patches, grid = R.vision_patches(pix)
     with torch.no_grad():
@@ -449,7 +449,7 @@ def test_the_rotary_rebuild_does_not_depend_on_its_constructor(tmp_path, monkeyp
     monkeypatch.setattr(M, "Qwen3VLVisionRotaryEmbedding", ConfigOnly)
     f, src = _tower_file(tmp_path)
     tower = R.build_vision_tower(R.read_vision_file(f), TINY_TOWER)
-    assert torch.equal(tower.rotary_pos_emb.inv_freq, src.rotary_pos_emb.inv_freq)
+    assert torch.equal(getattr(tower, R._rotary_name(tower)).inv_freq, getattr(src, R._rotary_name(src)).inv_freq)
     assert calls and all(len(a) == len(calls[0]) for a in calls)  # (always the model's own call)
 
 

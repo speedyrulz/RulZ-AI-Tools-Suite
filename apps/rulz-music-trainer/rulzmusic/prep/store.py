@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -32,6 +33,10 @@ _held = threading.local()  # lock path -> how deep this thread holds it (the loc
 # ----------------------------------------------------------------------------------------------------------------
 # The lock
 # ----------------------------------------------------------------------------------------------------------------
+
+LOCK_STALE = 600.0  # seconds: a hold lasts well under a second, so an older lock is left over even when another
+#                    program has its owner's process number now
+
 
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
@@ -66,6 +71,12 @@ def _read_owner(path: Path) -> int | None:
         return None
 
 
+def _folder_clock(folder: Path) -> float:
+    """The time a file written there now gets: a network drive's clock can differ from this computer's."""
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=".clock-") as f:
+        return os.stat(f.name).st_mtime
+
+
 def _take_over_if_stale(path: Path) -> bool:
     """Remove a lock whose owner is gone; True when it was removed (or already gone)."""
     owner = _read_owner(path)
@@ -78,7 +89,14 @@ def _take_over_if_stale(path: Path) -> bool:
         except OSError:
             return False
     elif _pid_alive(owner):
-        return False
+        try:
+            made = path.stat().st_mtime
+            if time.time() - made < LOCK_STALE or _folder_clock(path.parent) - made < LOCK_STALE:
+                return False
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
     if _read_owner(path) != owner:  # replaced while we looked
         return False
     try:
@@ -107,7 +125,8 @@ def _acquire(path: Path, timeout: float) -> None:
                 continue
             if late:
                 owner = _read_owner(path)
-                raise TimeoutError(f"the dataset is busy (locked by process {owner or '?'}): try again in a moment")
+                raise TimeoutError(f"the dataset is busy (locked by process {owner or '?'}): try again in a moment, "
+                                   f"or delete {path} when nothing else works on this dataset")
             time.sleep(0.02)
             continue
         try:
