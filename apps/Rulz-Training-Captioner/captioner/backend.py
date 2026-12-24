@@ -657,12 +657,13 @@ class CaptionEngine(QObject):
         self._cancel = threading.Event()
         self._threads = []
         self._lock = threading.Lock()
-        self._done = 0
+        self._done, self._skipped = 0, 0
         self._total = 0
         self._running = 0
         self._names = set()   # every endpoint of the job
         self._down = set()    # endpoints that stopped responding
         self._dropped = set()  # paths taken off the list during the job: not worth the GPU time
+        self._waste = 0       # how many of those are still in the queue
         self._held = 0        # images workers took off the queue and are not done with (current and prefetched)
         self._in_flight = 0   # requests sent and not answered yet (Stop can't call one back)
         self.active = False
@@ -678,9 +679,9 @@ class CaptionEngine(QObject):
         self._q = queue.Queue()
         for p in paths:
             self._q.put(p)
-        self._done, self._total = 0, len(paths)
+        self._done, self._total, self._skipped = 0, len(paths), 0
         self._names, self._down, self._dropped = {ep["name"] for ep in endpoints}, set(), set()
-        self._held = 0
+        self._held = self._waste = 0
         self.active = True
         self.progress.emit(0, self._total)
         self._threads = []
@@ -712,12 +713,20 @@ class CaptionEngine(QObject):
         """Skip `paths` if they are still waiting (they were removed from the list); requests already
         on their way finish, and the window ignores their results."""
         with self._lock:
-            self._dropped.update(paths)
+            new = set(paths) - self._dropped
+            self._waste += sum(p in new for p in self._q.queue)
+            self._dropped |= new
 
     def is_dropped(self, path):
         """True when `path` was removed from the list during this job (its result is unwanted, even if
         the image was added again since)."""
         return path in self._dropped
+
+    def skips(self):
+        """(images counted as done that were skipped because they were removed, removed ones still waiting): the
+        window's time left counts neither."""
+        with self._lock:
+            return self._skipped, self._waste
 
     def _take(self, pool, max_side, s=None):
         """Next queued path and a future encoding it (a base64 string, or for a clip a list of them), or None
@@ -731,6 +740,8 @@ class CaptionEngine(QObject):
                 dropped = path in self._dropped
                 if dropped:
                     self._done += 1
+                    self._skipped += 1
+                    self._waste -= 1
                     done = self._done
                 else:
                     self._held += 1
@@ -848,6 +859,7 @@ class CaptionEngine(QObject):
                 return False
             for p in paths:
                 self._q.put(p)
+                self._waste += p in self._dropped
             self._held -= len(paths)
             self._running -= 1
             return True

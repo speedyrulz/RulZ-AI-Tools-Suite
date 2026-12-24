@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass, field, replace
 
 from .knowledge import RACE_REFUSED, Knowledge, RaceSide
+from .lineage import _same
 from .diagnose import REMOVED_OPTIMIZERS
 from .race_keys import ALLOWED, NAME_PATTERN
 from .recommend import Recommendation, recommend
@@ -205,6 +206,9 @@ def race_config(cfg: dict, rows: list[dict], seed: int | None = None) -> tuple[d
     return out, notes
 
 
+ONE_SEED = 'This is one race on'
+
+
 def second_seed(seed) -> int:
     """The seed of the repeat race: 1234 after 42, else 42."""
     return SEEDS[1] if seed == SEEDS[0] else SEEDS[0]
@@ -222,6 +226,7 @@ class RacerResult:
     probes: int  # how many probes that mean is over
     gap: float | None  # mean minus the reference row's mean
     verdict: str  # reference, noise ruler, ahead, behind, too close to call, not enough probes yet
+    last: int | None = None  # the step of its newest probe
 
 
 @dataclass
@@ -240,6 +245,187 @@ class RaceVerdict:
     @property
     def text(self) -> str:
         return ' '.join(self.lines)
+
+
+# The two seeds of a race: the words of the joint verdict (AHEAD, BEHIND, CLOSE and NO_VERDICT are shared)
+DISAGREE = 'seeds disagree'
+# settings that say where a run was trained or kept, never what it trained
+_PAIR_IGNORE = frozenset((
+    'seed', 'job_name', 'race_configs', 'output_dir', 'cache_dir', 'recache', 'compile_cache', 'models_dir', 'device',
+    'devices', 'multi_gpu', 'text_encoder_device', 'body_device', 'probe_device', 'run_report',
+    'nvfp4_backward_cache'))
+_PATH_KEYS = frozenset((
+    'datasets', 'dataset_dir', 'face_refs', 'body_refs', 'reg_dir', 'merge_loras', 'sample_reference_images',
+    'soup_files', 'noise_files', 'resume_state', 'resume_from', 'finetune_resume'))
+
+
+def folder_name(path: str) -> str:
+    """The last part of a path, without the "_<8 hex>" the vast.ai fleet adds to a changed folder it sends again (only
+    one with a letter in it, so a date is never cut off)."""
+    name = re.split(r'[\\/]', str(path).strip().rstrip('\\/'))[-1]
+    return re.sub(r'_(?=[0-9]*[a-f])[0-9a-f]{8}$', '', name) or name
+
+
+def norm_path(path) -> str:
+    """A path as it is compared: case, the kind of slash and a trailing slash do not count."""
+    return re.sub(r'(?<!^)/{2,}', '/', str(path).strip().replace('\\', '/')).rstrip('/').casefold()
+
+
+def dataset_folders(cfg: dict) -> list[str]:
+    """The dataset folders of a config, as written."""
+    entries = cfg.get('datasets') if isinstance(cfg.get('datasets'), list) else []
+    paths = [d.get('path') for d in entries if isinstance(d, dict)] or [cfg.get('dataset_dir')]
+    return [p for p in paths if isinstance(p, str) and p.strip()]
+
+
+def on_vast(folders: list) -> bool:
+    """Folders as a run on a rented machine holds them: datasets/<name>, where the fleet tool put the sent copy."""
+    return bool(folders) and all(norm_path(p).startswith('datasets/') for p in folders)
+
+
+def same_folders(a: list, b: list) -> bool:
+    """The same datasets: the same full paths; between a folder of this PC and its copy on a rented machine only the
+    names can be compared (the caller has to know the two belong together)."""
+    if not a or not b:
+        return False
+    key = norm_path if on_vast(a) == on_vast(b) else lambda p: folder_name(p).casefold()
+    return sorted(map(key, a)) == sorted(map(key, b))
+
+
+def _mapped(value, change):
+    """value with change() applied to every path in it."""
+    if isinstance(value, dict):
+        return {k: _mapped(v, change) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_mapped(v, change) for v in value]
+    if isinstance(value, str) and re.search(r'[\\/]', value):
+        return change(value)
+    return value
+
+
+def _rows_of(cfg: dict) -> list | None:
+    rows = cfg.get('race_configs')
+    return rows if isinstance(rows, list) and len(rows) >= 2 and all(isinstance(r, dict) for r in rows) else None
+
+
+def _seed_of(cfg: dict) -> int | None:
+    seed = cfg.get('seed', DEFAULTS.get('seed'))
+    return seed if isinstance(seed, int) and not isinstance(seed, bool) else None
+
+
+def _same_setup(a: dict, b: dict, linked: bool = False) -> bool:
+    """Two race configs that differ in the seed and in where they ran, and in nothing else. One run of this PC and one
+    of a rented machine only when linked (races.json lists both job names)."""
+    rows = _rows_of(a)
+    if rows is None or _rows_of(b) is None or not _same(rows, _rows_of(b)):
+        return False
+    if not a.get('model_arch') or a.get('model_arch') != b.get('model_arch'):
+        return False
+    folders_a, folders_b = dataset_folders(a), dataset_folders(b)
+    mixed = on_vast(folders_a) != on_vast(folders_b)
+    if (mixed and not linked) or not same_folders(folders_a, folders_b):
+        return False
+    change = (lambda p: folder_name(p).casefold()) if mixed else norm_path
+    for key in (set(a) | set(b)) - _PAIR_IGNORE:
+        x, y = _effective(a, key), _effective(b, key)
+        if key in _PATH_KEYS or str(key).endswith(('_path', '_file', '_file_2', '_files', '_dir')):
+            x, y = _mapped(x, change), _mapped(y, change)
+        if not _same(x, y):
+            return False
+    return True
+
+
+def pair_candidates(run, others, linked=None) -> list:
+    """The runs among others (each with .path, .config and maybe .time) that are the other seed of this race, the one
+    made nearest in time first (then the usual second seed). Never the run itself. linked(other): races.json lists both
+    job names."""
+    seed = _seed_of(run.config)
+    if seed is None:
+        return []
+    found = [o for o in others if str(o.path) != str(run.path) and _seed_of(o.config) not in (None, seed)
+             and _same_setup(run.config, o.config, bool(linked and linked(o)))]
+    made = getattr(run, 'time', None)
+
+    def nearest(o):
+        when = getattr(o, 'time', None)
+        away = abs(when - made) if made is not None and when is not None else 0
+        return away, _seed_of(o.config) != second_seed(seed)
+
+    return sorted(found, key=nearest)
+
+
+def pair_of(run, others, linked=None):
+    """The other seed's run of this race, or None."""
+    return next(iter(pair_candidates(run, others, linked)), None)
+
+
+@dataclass
+class JointRow:
+    name: str
+    gap_a: float | None
+    gap_b: float | None
+    word: str  # ahead, behind, too close to call, seeds disagree, no verdict
+
+
+@dataclass
+class JointVerdict:
+    reference: str
+    final: bool  # both runs finished
+    rows: list[JointRow] = field(default_factory=list)
+
+
+def joint_verdict(a: RaceVerdict, b: RaceVerdict) -> JointVerdict:
+    """The two seeds as one answer: a row is ahead or behind only when it is so on both; a row that left either race or
+    has too few probes on either gets no verdict."""
+    joint = JointVerdict(a.reference, a.finished and b.finished)
+    other = {r.name: r for r in b.racers}
+    for r in a.racers:
+        if r.name in (a.reference, TWIN):
+            continue
+        s = other.get(r.name)
+        words = (r.verdict, s.verdict if s else None)
+        if a.reference != b.reference or any(w not in (AHEAD, BEHIND, CLOSE) for w in words):
+            word = NO_VERDICT
+        elif words == (AHEAD, AHEAD):
+            word = AHEAD
+        elif words == (BEHIND, BEHIND):
+            word = BEHIND
+        elif set(words) == {AHEAD, BEHIND}:
+            word = DISAGREE
+        else:
+            word = CLOSE
+        joint.rows.append(JointRow(r.name, r.gap, s.gap if s else None, word))
+    return joint
+
+
+def unfinished_reason(run, verdict: RaceVerdict, error: str) -> str:
+    """Why this seed's race cannot count yet, '' when it can. The trainer writes done for a stopped run too, so the
+    probes of the compared rows have to reach the last step (within one probe interval)."""
+    seed = f'seed {verdict.seed}'
+    if error:
+        return f'{seed} stopped with an error'
+    if not verdict.finished:
+        return f'{seed} has not finished'
+    steps, every = (_effective(run.config, key) for key in ('steps', 'probe_every'))
+    if not isinstance(steps, (int, float)) or steps <= 0:
+        return f'{seed} does not say how many steps it had to train'
+    every = every if isinstance(every, (int, float)) and every > 0 else 1
+    compared = [r.last or 0 for r in verdict.racers if r.verdict in (REFERENCE, AHEAD, BEHIND, CLOSE)]
+    newest = max((r.last or 0 for r in verdict.racers), default=0)
+    reached = min([*compared, newest])
+    if reached <= steps - every:
+        return f'{seed} only reached step {reached} of {int(steps)}'
+    return ''
+
+
+def no_verdict_reason(a: RaceVerdict, b: RaceVerdict, joint: JointVerdict) -> str:
+    """Why no row of the two seeds can be judged."""
+    if not joint.rows:
+        return f'there is no row to compare with {joint.reference}'
+    for v in (a, b):
+        if not any(r.name == v.reference and r.verdict == REFERENCE for r in v.racers):
+            return f'the {v.reference} row has no score to compare with on seed {v.seed}'
+    return 'every row left a race or has too few probes on one seed'
 
 
 def _race_names(run) -> list[str]:
@@ -331,7 +517,8 @@ def race_verdict(run) -> RaceVerdict | None:
             label = NOISE_RULER
         else:
             label = AHEAD if gap >= ruler else BEHIND if gap <= -ruler else CLOSE
-        verdict.racers.append(RacerResult(name, mean, count, gap, label))
+        newest = max((p.step for p in probes if p.racer == name), default=None)
+        verdict.racers.append(RacerResult(name, mean, count, gap, label, newest))
     lines = verdict.lines
     if not verdict.finished:
         lines.append('The race is still running: this reads the probes so far.')
@@ -374,6 +561,6 @@ def race_verdict(run) -> RaceVerdict | None:
                 lines.append(f"{', '.join(gone)} left the race before {when}: no "
                              f"verdict for {'it' if len(gone) == 1 else 'them'}.")
     seed_text = f'seed {seed}' if seed is not None else 'one seed'
-    lines.append(f'This is one race on {seed_text}: race again on seed {verdict.next_seed} and trust a row only if it '
+    lines.append(f'{ONE_SEED} {seed_text}: race again on seed {verdict.next_seed} and trust a row only if it '
                  f'is ahead (or behind) on both seeds.')
     return verdict

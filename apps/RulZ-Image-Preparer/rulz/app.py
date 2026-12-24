@@ -32,6 +32,7 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_file)))
     theme.apply(app)
     win = MainWindow()
+    win.open_session()  # the list from last time; only here, never by the constructor
     win.add_paths(sys.argv[1:])
     win.showMinimized() if config.background_mode() else win.show()
     win.start_receiving()  # pictures other RulZ apps hand over (Send to); only here, once the window is up

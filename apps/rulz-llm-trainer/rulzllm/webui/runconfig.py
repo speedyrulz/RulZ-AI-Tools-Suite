@@ -10,6 +10,7 @@ next to that field.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,7 +27,8 @@ BASE_FORMAT_CHOICES = {"bf16": "bf16 (full precision, 2 bytes a weight)", "int8"
                        "4bit": "4 bit (smallest, prepared once on the CPU)"}
 SCHEDULE_CHOICES = {"cosine": "Cosine", "linear": "Linear", "constant": "Constant"}
 LONG_SESSION_CHOICES = {"cut": "Cut at the last answer that fits", "drop": "Drop the session",
-                        "middle": "Drop middle turns (loses context)"}
+                        "middle": "Drop middle turns (loses context)",
+                        "parts": "Split into parts (trains the later turns too)"}
 LOSS_CHOICES = {"liger": "Liger (fused, fastest)", "chunked": "Chunked (fallback)"}
 KIND_CHOICES = {k: k for k in rcfg.SOURCE_KINDS}
 GPU_MODE_CHOICES = {"one": "One card", "two_copies": "Two copies", "split": "Split model",
@@ -75,6 +77,7 @@ FIELD_OF = {
     "train.lr": "lr", "train.warmup_steps": "warmup_steps", "train.schedule": "schedule",
     "train.weight_decay": "weight_decay", "train.max_grad_norm": "max_grad_norm", "train.seed": "seed",
     "train.eval_every": "eval_every", "train.save_every": "save_every", "train.keep_checkpoints": "keep_checkpoints",
+    "train.keep_best": "keep_best", "train.early_stop": "early_stop", "export.best": "export_best",
     "memory.tile_mlp": "tile_mlp", "memory.activation_offload": "activation_offload",
     "memory.keep_blocks": "keep_blocks", "memory.block_swap": "block_swap", "memory.loss": "loss",
     "memory.ce_chunk": "ce_chunk", "memory.vram_limit_gb": "vram_limit_gb",
@@ -113,7 +116,8 @@ def _defaults() -> rcfg.RunConfig:
 
 
 def form_defaults(output_root: str = "", name: str = "") -> dict[str, Any]:
-    """The form's starting values: the trainer's own config defaults, plus vram_limit_gb 14.8."""
+    """The form's starting values: the trainer's own config defaults, plus vram_limit_gb 14.8 and keep_best on (the
+    config's default is off so that old configs keep behaving as they did; a new run should keep its best)."""
     d = _defaults()
     return {
         "name": name, "output_root": output_root,
@@ -128,6 +132,7 @@ def form_defaults(output_root: str = "", name: str = "") -> dict[str, Any]:
         "warmup_steps": d.train.warmup_steps, "schedule": d.train.schedule, "weight_decay": d.train.weight_decay,
         "max_grad_norm": d.train.max_grad_norm, "seed": d.train.seed, "eval_every": d.train.eval_every,
         "save_every": d.train.save_every, "keep_checkpoints": d.train.keep_checkpoints,
+        "keep_best": True, "early_stop": d.train.early_stop, "export_best": d.export.best,
         "vram_limit_gb": DEFAULT_VRAM_LIMIT_GB, "tile_mlp": d.memory.tile_mlp,
         "activation_offload": d.memory.activation_offload, "keep_blocks": "auto", "keep_blocks_n": 0,
         "block_swap": d.memory.block_swap, "loss": d.memory.loss, "ce_chunk": d.memory.ce_chunk,
@@ -209,7 +214,8 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
     model: dict[str, Any] = {"path": str(form.get("model_path") or "").strip(), "base_format": form.get("base_format")}
     if str(form.get("model_revision") or "").strip():
         model["revision"] = str(form["model_revision"]).strip()  # a pinned hub revision (refused if unsupported)
-    export: dict[str, Any] = {"gguf": bool(form.get("export_gguf")), "logits_check": bool(form.get("logits_check"))}
+    export: dict[str, Any] = {"gguf": bool(form.get("export_gguf")), "logits_check": bool(form.get("logits_check")),
+                              "best": bool(form.get("export_best"))}
     if llama_cpp_dir:
         export["llama_cpp_dir"] = str(llama_cpp_dir)
     limit = _num(form, "vram_limit_gb", "The memory limit", optional=True)
@@ -225,6 +231,9 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
             "held_out": {"every": _num(form, "held_out_every", "Hold out one in", integer=True), "ids": held_ids},
             "text_window": _num(form, "text_window", "Text window", integer=True),
             "text_overlap": _num(form, "text_overlap", "Text overlap", integer=True),
+            # Not a form field: every new run searches a whole file for task ids. A resume never comes through here (it
+            # uses the run's own config.yaml), so a run made with the older rule keeps it.
+            "detect": "all",
         },
         "lora": {"rank": _num(form, "rank", "LoRA rank", integer=True), "alpha": _num(form, "alpha", "LoRA alpha"),
                  "rslora": bool(form.get("rslora")), "targets": targets, "exclude": _list(form.get("exclude"))},
@@ -241,6 +250,8 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
             "eval_every": _num(form, "eval_every", "Held-out loss every", integer=True),
             "save_every": _num(form, "save_every", "Save every", integer=True),
             "keep_checkpoints": _num(form, "keep_checkpoints", "Checkpoints kept", integer=True),
+            "keep_best": bool(form.get("keep_best")),
+            "early_stop": _num(form, "early_stop", "Stop early after", integer=True, optional=True) or 0,  # empty: off
         },
         "memory": {
             "tile_mlp": _num(form, "tile_mlp", "MLP tile", integer=True),
@@ -299,6 +310,11 @@ def to_yaml(raw: dict) -> str:
     return yaml.safe_dump(raw, sort_keys=False, allow_unicode=True, default_flow_style=False)
 
 
+def _no_clipping(cfg) -> bool:
+    """Whether a run's gradient clipping is off in a way the form's number field cannot say (null or .inf)."""
+    return cfg.train.max_grad_norm is None or math.isinf(cfg.train.max_grad_norm)
+
+
 def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     """The reverse: a config dict (a run's config.yaml) -> form values, so an earlier run's settings can be reused. Keys
     the form has no field for are ignored. `output_root` is the folder above the run folder."""
@@ -310,20 +326,26 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     form["sources"] = [{"path": s.path, "kind": s.kind} for s in cfg.data.sources] or form["sources"]
     d = cfg.data
     form.update(max_tokens=d.max_tokens, long_sessions=d.long_sessions, held_out_every=d.held_out.every,
-                held_out_ids=", ".join(d.held_out.ids), text_window=d.text_window, text_overlap=d.text_overlap)
+                held_out_ids=", ".join(str(i) for i in d.held_out.ids or []), text_window=d.text_window,
+                text_overlap=d.text_overlap)
     lo = cfg.lora
-    form.update(rank=lo.rank, alpha=lo.alpha, rslora=lo.rslora, exclude=", ".join(lo.exclude),
+    form.update(rank=lo.rank, alpha=lo.alpha, rslora=lo.rslora, exclude=", ".join(lo.exclude or []),
                 targets="all-linear" if lo.targets == "all-linear" else "custom",
                 target_list="" if lo.targets == "all-linear" else ", ".join(lo.targets))
     form.update({k: getattr(cfg.train, k) for k in (
         "epochs", "max_steps", "tokens_per_step", "lr", "warmup_steps", "schedule", "weight_decay", "max_grad_norm",
-        "seed", "eval_every", "save_every", "keep_checkpoints")})
+        "seed", "eval_every", "save_every", "keep_checkpoints", "early_stop")})
+    # a config from before the switch (or with the key left blank) gets the form's default; one that says false stays so
+    if (raw.get("train") or {}).get("keep_best") is not None:
+        form["keep_best"] = cfg.train.keep_best
+    if _no_clipping(cfg):  # the field needs a number (see dropped_settings)
+        form["max_grad_norm"] = _defaults().train.max_grad_norm
     m = cfg.memory
     form.update(vram_limit_gb=m.vram_limit_gb, tile_mlp=m.tile_mlp, activation_offload=m.activation_offload,
                 block_swap=m.block_swap, loss=m.loss, ce_chunk=m.ce_chunk,
                 keep_blocks="auto" if m.keep_blocks == "auto" else "n",
                 keep_blocks_n=0 if m.keep_blocks == "auto" else int(m.keep_blocks))
-    form.update(export_gguf=cfg.export.gguf, logits_check=cfg.export.logits_check)
+    form.update(export_gguf=cfg.export.gguf, logits_check=cfg.export.logits_check, export_best=cfg.export.best)
     g = cfg.gpus
     form.update(gpu_mode=g.mode, gpu_primary=g.devices[0], gpu_second=g.devices[1] if len(g.devices) > 1 else None,
                 gpu_balance=g.balance, gpu_split_plan=g.split_plan)
@@ -331,6 +353,27 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     form.update(eval_probes=ev.probes, eval_probe_every=ev.probe_every, eval_max_new_tokens=ev.max_new_tokens,
                 eval_pairs=list(ev.pairs), eval_pairs_every=ev.pairs_every)
     return form
+
+
+def dropped_settings(cfg: rcfg.RunConfig, *, llama_cpp_dir: str | None = None) -> list[str]:
+    """What `cfg` sets that the form cannot carry, so `form_from_dict` leaves it behind, as sentences for the user.
+    `llama_cpp_dir` is what a new run gets from Settings: the same folder is no loss."""
+    out = []
+    if cfg.model.prepared_dir:
+        out.append(f"Not carried over: its prepared base folder (model.prepared_dir: {cfg.model.prepared_dir}). "
+                   "The new run uses the default folder.")
+    used = cfg.export.llama_cpp_dir
+    if used and (not llama_cpp_dir or Path(used) != Path(llama_cpp_dir)):
+        out.append(f"Not carried over: its llama.cpp folder (export.llama_cpp_dir: {used}). The new run uses the one "
+                   "from Settings.")
+    if _no_clipping(cfg):
+        out.append("Not carried over: gradient clipping was off (train.max_grad_norm: null or .inf). The form has it "
+                   f"at {_defaults().train.max_grad_norm}.")
+    ids = [str(i) for i in cfg.data.held_out.ids or []]
+    if _list(", ".join(ids)) != ids:
+        out.append("Some held-out ids hold a comma, semicolon, line break or outer spaces: check them on the Data "
+                   "page.")
+    return out
 
 
 def check_config_text(form: dict[str, Any], work_dir: str | Path, *, llama_cpp_dir: str | None = None) \
@@ -342,5 +385,6 @@ def check_config_text(form: dict[str, Any], work_dir: str | Path, *, llama_cpp_d
 
 
 __all__ = ["BALANCE_CHOICES", "BASE_FORMAT_CHOICES", "ConfigProblem", "ConfigResult", "DEFAULT_VRAM_LIMIT_GB", "FIELD_OF", "FormError",
-           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "VRAM_LIMIT_NOTE", "build", "check_config_text", "eval_file_problem", "form_defaults", "form_from_dict", "problem_field",
+           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "VRAM_LIMIT_NOTE", "build", "check_config_text",
+           "dropped_settings", "eval_file_problem", "form_defaults", "form_from_dict", "problem_field",
            "to_raw", "to_yaml"]

@@ -16,7 +16,10 @@ card with no block swap and a LoRA of the same shape, and then:
   (`keep_checkpoints`) can delete the folder at any moment (a read that fails because the folder went is recorded and
   the helper moves on to the newest). When it falls behind (several complete checkpoints it has not done) it skips to
   the newest and records which it skipped (`skipped`). Only when the probes are not due at the newest, it first answers
-  those of the newest one behind it that is due (else a steady lag could miss every due checkpoint);
+  those of the newest one behind it that is due (else a steady lag could miss every due checkpoint). A checkpoint the
+  trainer saved only because of a new best held-out loss (`extra` in its trainer_state.json) is left alone, as in a run
+  on one card: it is looked at again every time, because the trainer makes it an ordinary one when the run ends there.
+  Once the trainer asked for a drain, the newest checkpoint is the run's last and is taken whatever it is marked;
 * for a checkpoint: the probes when `probes_due` says so (eval.probe_every), and the preference pairs always (in helper
   mode eval.pairs_every is ignored: pairs are scored at checkpoints only); writing the same files the trainer would
   (`probes/step-N.jsonl`, `preference/step-N.json`, each whole or not at all);
@@ -161,6 +164,7 @@ class Helper:
         self.started = time.time()
         self.current: dict | None = None
         self.finished: set[int] = set()  # checkpoints done, skipped or found gone
+        self.extras: set[int] = set()  # checkpoints saved only because of a new best held-out loss, when last looked at
         self.done: list[int] = []
         self.skipped: list[dict] = []
         self.errors: list[str] = []
@@ -310,6 +314,16 @@ class Helper:
         ev = self.evaluator
         return (not ev.has_probes or ev.probes_done(step)) and (not ev.has_pairs or ev.preference_done(step))
 
+    def is_extra(self, step: int) -> bool:
+        """Whether checkpoint `step` was saved only because of a new best held-out loss. Read again every time: it is an
+        ordinary one once the run ended there."""
+        try:
+            extra = ckptio.read_state(ckptio.step_dir(self.job, step)).get("extra") is True
+        except Exception:  # noqa: BLE001  (locked, or deleted just now: what it was when last looked at)
+            return step in self.extras
+        (self.extras.add if extra else self.extras.discard)(step)
+        return extra
+
     def read_checkpoint(self, step: int) -> tuple[dict, dict] | str:
         """(trainer_state, LoRA tensors) of checkpoint `step`, copied whole into memory; or the reason it cannot be
         read (a folder the trainer pruned meanwhile)."""
@@ -381,6 +395,8 @@ class Helper:
                 self.finished.add(s)
                 if s not in self.done:
                     self.done.append(s)
+                continue
+            if self.is_extra(s) and not (kind == "drain" and s == steps[-1]):
                 continue
             todo.append(s)
         if not todo:

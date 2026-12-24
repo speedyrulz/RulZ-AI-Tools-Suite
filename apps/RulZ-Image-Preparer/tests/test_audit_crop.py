@@ -26,6 +26,7 @@ from rulz.ui.workers import ImageItem  # noqa: E402
 from rulz.crop import CropSettings  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
+auto_crop.ensure_crop_ready = lambda _parent: True  # SAM is not set up here: the tests put their own search in its place
 theme.apply(app)
 G = {"color": 0, "jpeg": 0, "detail": 0}
 

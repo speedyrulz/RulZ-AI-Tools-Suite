@@ -16,6 +16,13 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.9.0**: the **Batch** window matches many images at once.
+
+- Click **Batch** on the input, or drop several images. Before, only the first of several dropped images was used.
+- Each image gets a row with its best matches (1 to 10, 3 at the start). Click a match to leave it out.
+- **Save picks** copies the picked matches into a folder, named after their input image.
+- You can go on searching in the main window while a batch runs.
+
 **0.8.0**: **Group similar poses**, a switch in **Search options**. It is off at the start, and the results are then the
 same as before.
 
@@ -222,7 +229,8 @@ You need **Python 3.12, 3.13 or 3.14** (3.15 does not work yet) and, for the def
 4. **Review the results:** the best matches come first.
 5. **Use a match:** double-click it for the compare view, or drag it onto ComfyUI.
 
-To search for something else than the input shows, click **Search options** by the sliders.
+To search for something else than the input shows, click **Search options** by the sliders. To match many images at once,
+click **Batch**.
 
 <details>
 <summary>More about analysing, sorting and copying</summary>
@@ -280,6 +288,19 @@ To search for something else than the input shows, click **Search options** by t
 - **Clear used mark** and **Clear all used marks** take away the check on pictures you have copied, saved or dragged out.
 - **Stop saving** ends a long save after the file it is writing.
 - A picture that was moved or renamed has no marks.
+
+</details>
+
+<details>
+<summary>Match many images at once (Batch)</summary>
+
+- Click **Batch**, or drop several images on the app. Set **Matches per image** and press **Start**.
+- The batch uses the main window's library, sliders and options as they are at that moment.
+- When an image shows several people, **Person 1 of 2** under it chooses who is matched.
+- Every match starts picked. Click one to leave it out, or double-click it to compare.
+- **Save picks** names each copy after its input, the match's number and the reference. Nothing is overwritten.
+- **Stop** keeps the finished rows. Closing the Batch window does not stop the batch.
+- Analysing, clearing saved results and changing libraries are off until the batch ends.
 
 </details>
 

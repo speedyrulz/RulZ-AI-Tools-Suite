@@ -32,6 +32,23 @@ def _no_job_notes(monkeypatch):
     monkeypatch.setenv("RULZ_EVENTS_DIR", "")
 
 
+@pytest.fixture(autouse=True)
+def _no_real_saved_form(monkeypatch, tmp_path):
+    """A test that leaves the app folder alone neither reads nor writes the saved form and presets of this install."""
+    try:
+        from rulzllm.webui import presets, settings
+    except ImportError:
+        return
+
+    def folder(given):
+        if given is not None:
+            return Path(given)
+        app = settings.app_dir()
+        return tmp_path / "_saved_form" if app == settings.package_root() else app
+
+    monkeypatch.setattr(presets, "_folder", folder)
+
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SPECIALS = ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>",
             "<tool_response>", "</tool_response>"]

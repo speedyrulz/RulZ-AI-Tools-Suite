@@ -20,6 +20,7 @@ three more Settings tabs (Video clips, Caption check, vast.ai machines).
 - Save, edit and delete your own system prompts.
 - **Multi-GPU**: **Parallel** (one model copy per GPU, images shared out) or **Split** (one model over several GPUs).
 - Works with any OpenAI-compatible server too (LM Studio, Ollama, vLLM…). List several addresses to caption in parallel.
+- A run shows its speed and the time left.
 - Dark (default) or light theme: the first launch asks, and **View ▸ Light mode** switches any time.
 
 | Feature | Where | In short |
@@ -52,6 +53,7 @@ It finds:
 - markdown or leftover model tokens
 - repeated phrases, and duplicates
 - captions much shorter or longer than the rest
+- captions too long for the model you train, once you set **Training for** in **Settings ▸ Caption check** (an estimate)
 - words you flag yourself
 
 Two more checks look for words you name in **Settings ▸ Caption check**:
@@ -162,6 +164,8 @@ a **new dataset folder**. Your own images and caption files are never changed.
 - A folder whose own name starts with a number (`5_anna`) counts as that many repeats; the dialog says so. A year or a
   date is part of the name (`2024_trip`). When another folder has a repeat count it is exported as `1_2024_trip`, so a
   trainer does not repeat it 2024 times.
+- **Leave the trigger word out** takes "ohwx," off the start of the exported copies, because RulZ Trainer adds the trigger
+  word itself. Off at first; your own captions stay as they are.
 - **Also write metadata.jsonl** adds a Hugging Face image-folder file for other trainers.
 - The captions are the ones in the list now. Everything is copied into `<name>.rulz-partial`, which is renamed only when
   all of it is copied, and removed when you cancel or a file can't be read.
@@ -229,6 +233,8 @@ menu) to see the image at full size next to its caption.
 | **Page Down / Page Up** | Next / previous image (so do **Right / Left** when the caption box is not selected) |
 | **Ctrl+Enter** | Saves and goes to the next one |
 | **Tab** | Switches between the image and the caption box |
+| **Mouse wheel, drag** | Zooms, moves the image |
+| **Double-click, Ctrl+0** | Whole image or 100%; whole image |
 | **Esc** | Closes |
 
 Only text you typed is saved. The preview steps through the images in the order and filter the grid shows, and the

@@ -53,6 +53,57 @@ def test_a_failing_probe_counts_as_not_busy(idle, monkeypatch):
     assert webui_app.rulz_status()["busy"] is False
 
 
+@pytest.fixture()
+def queued(idle):
+    """A state whose runner owns a queue of `queued.fill(n)` waiting runs, not paused."""
+    from rulzllm.webui import train_queue
+
+    def fill(n, state_="waiting"):
+        entry = {"output_root": "x", "config": {}, "state": state_}
+        with idle.queue._edit() as data:
+            data["entries"] = [{**entry, "id": str(i), "name": f"run-{i}"} for i in range(n)]
+        return idle
+
+    idle.runner = train_queue.QueueRunner(idle, idle.queue, cards=lambda: [], scan=lambda roots: "x")
+    idle.runner.tick()
+    assert idle.runner.view["owner"]
+    idle.fill = fill
+    yield idle
+    idle.runner.close()
+
+
+def test_a_queue_that_would_go_on_by_itself_is_busy(queued):
+    assert webui_app.rulz_status()["busy"] is False  # empty
+    queued.fill(2)
+    assert webui_app.rulz_status() == {"busy": True, "what": "The run queue (2 runs waiting)", "urls": []}
+    queued.fill(1)
+    assert webui_app.rulz_status()["what"] == "The run queue (1 run waiting)"
+    queued.jobs._proc = Proc(True)
+    assert webui_app.rulz_status()["what"] == "A training run and The run queue (1 run waiting)"
+
+
+def test_a_queue_that_starts_nothing_is_not_busy(queued):
+    queued.fill(2, "held")
+    assert webui_app.rulz_status()["busy"] is False
+    queued.fill(2)
+    queued.queue.pause()
+    assert webui_app.rulz_status()["busy"] is False
+    queued.queue.resume()
+    assert webui_app.rulz_status()["busy"] is True
+    queued.runner.close()  # another copy of the app runs the queue now
+    assert webui_app.rulz_status()["busy"] is False
+
+
+def test_a_failing_runner_counts_as_not_busy(idle):
+    class Broken:
+        def busy_text(self):
+            raise RuntimeError("no queue")
+
+    idle.runner = Broken()
+    idle.fit._proc = Proc(True)
+    assert webui_app.rulz_status()["what"] == "A fit check"
+
+
 def test_route_serves_it(idle):
     from fastapi.testclient import TestClient
     from nicegui import app
