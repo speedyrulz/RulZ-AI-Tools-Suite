@@ -1,10 +1,123 @@
-"""Two small dialogs of the prompt dock: the placeholder preview, and the options of Re-caption flagged."""
+"""The small dialogs of the prompt panel: the placeholder preview, Save as, and the options of Re-caption flagged."""
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
-                               QPlainTextEdit, QSpinBox, QVBoxLayout)
+                               QLineEdit, QPlainTextEdit, QSpinBox, QStyle, QStyleOptionComboBox, QStylePainter,
+                               QVBoxLayout)
+
+from .wheel import guard_combo
 
 CURRENT = "Current prompt"
+# what a prompt can remember, in the words of the window (config.SET_KEYS, in its order)
+SET_LABELS = {"prefix": "Caption prefix", "suffix": "Caption suffix", "max_tokens": "Max new tokens",
+              "temperature": "Temperature", "single_line": "One line", "max_image_side": "Image size",
+              "required_words": "Required words"}
+VALUE_SHOWN = 60  # characters of a text value the Save as window shows (the tooltip has all of it)
+
+
+def value_text(key, value):
+    if key == "single_line":
+        return "on" if value else "off"
+    if key == "max_image_side":
+        return f"{value} px"
+    if isinstance(value, str):
+        return value or "(none)"
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
+class PromptCombo(QComboBox):
+    """The saved prompts: each entry's data is the prompt's name, its text may say more after it. When the box is
+    too narrow, the name is shortened and what follows it stays readable."""
+
+    def paintEvent(self, e):
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        painter.drawComplexControl(QStyle.CC_ComboBox, option)
+        name, text = self.currentData() or "", option.currentText
+        room = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self).width() - 4
+        metrics = self.fontMetrics()
+        if text != name and metrics.horizontalAdvance(text) > room:
+            tail = text[len(name):]
+            option.currentText = metrics.elidedText(name, Qt.ElideRight, room - metrics.horizontalAdvance(tail)) + tail
+        painter.drawControl(QStyle.CE_ComboBoxLabel, option)
+
+
+class SaveAsDialog(QDialog):
+    """Save as: the name, and whether the prompt also remembers the settings in `values`."""
+
+    def __init__(self, prompts, current, values, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Save prompt")
+        self.setMinimumWidth(460)
+        self.with_set = {p["name"] for p in prompts if p.get("settings")}
+        self.current = current
+        self._chosen = False  # the user clicked the box: typing a name no longer changes it
+        self._ticking = False  # the window ticks the box itself
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.name = QLineEdit(current)
+        self.name.selectAll()
+        form.addRow("Name", self.name)
+        lay.addLayout(form)
+        self.remember = QCheckBox("Also remember these settings")
+        lay.addWidget(self.remember)
+        listed = QFormLayout()
+        listed.setContentsMargins(28, 0, 0, 0)
+        listed.setVerticalSpacing(2)
+        self.values = {}
+        for key, value in values.items():
+            full = value_text(key, value)
+            short = " ".join(full.split()) if len(full) <= VALUE_SHOWN else " ".join(full[:VALUE_SHOWN].split()) + "…"
+            label, shown = QLabel(SET_LABELS[key]), QLabel(short)
+            for lbl in (label, shown):
+                lbl.setObjectName("hint")
+            shown.setTextFormat(Qt.PlainText)
+            shown.setWordWrap(True)
+            if short != full:
+                shown.setToolTip(full)
+            listed.addRow(label, shown)
+            self.values[key] = shown
+        lay.addLayout(listed)
+        note = QLabel("Picking the prompt sets them. The trigger word is never part of them.")
+        note.setObjectName("hint")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        self.warning = QLabel("This prompt has remembered settings. Saving without them removes them.")
+        self.warning.setWordWrap(True)
+        lay.addWidget(self.warning)
+        lay.addStretch(1)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        ok = self.buttons.button(QDialogButtonBox.Ok)
+        ok.setText("Save")
+        ok.setObjectName("primary")
+        ok.setDefault(True)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        lay.addWidget(self.buttons)
+        self.name.textChanged.connect(self._update)
+        self.remember.toggled.connect(self._toggled)
+        self._update()
+
+    def _toggled(self, *_):
+        if not self._ticking:
+            self._chosen = True
+            self._update()
+
+    def _update(self, *_):
+        name = self.name.text().strip()
+        if not self._chosen:
+            want = name in self.with_set or self.current in self.with_set
+            self._ticking = True
+            self.remember.setChecked(want)
+            self._ticking = False
+        self.warning.setVisible(name in self.with_set and not self.remember.isChecked())
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(bool(name))
+
+    def choice(self):
+        """(name, remember the settings)."""
+        return self.name.text().strip(), self.remember.isChecked()
 
 
 class PreviewDialog(QDialog):
@@ -65,6 +178,7 @@ class RecaptionDialog(QDialog):
         lay.addWidget(note)
         form = QFormLayout()
         self.prompt = QComboBox()
+        guard_combo(self.prompt)
         self.prompt.addItem(CURRENT, None)
         for i, p in enumerate(prompts):
             self.prompt.addItem(p["name"], i)
@@ -74,6 +188,14 @@ class RecaptionDialog(QDialog):
         form.addRow("Prompt", self.prompt)
         form.addRow("Max new tokens", self.tokens)
         lay.addLayout(form)
+        self.set_note = QLabel("Only the max new tokens of this prompt's settings are used here. The prefix, suffix "
+                               "and the rest keep the main settings.")
+        self.set_note.setObjectName("hint")
+        self.set_note.setWordWrap(True)
+        self.set_note.hide()
+        lay.addWidget(self.set_note)
+        self._main_tokens = self._filled = self.tokens.value()
+        self.prompt.currentIndexChanged.connect(self._prompt_picked)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         ok = self.buttons.button(QDialogButtonBox.Ok)
         ok.setText("Re-caption")
@@ -85,6 +207,20 @@ class RecaptionDialog(QDialog):
         if self.long_box is not None:
             self.long_box.toggled.connect(self._update_head)
         self._update_head()
+
+    def _prompt_picked(self, *_):
+        """A prompt with remembered settings fills in its max new tokens, nothing else; another one gives the main
+        value back, unless a number was typed in the meantime."""
+        i = self.prompt.currentData()
+        settings = (self.prompts[i].get("settings") or {}) if i is not None else {}
+        self.set_note.setVisible(bool(settings))
+        if "max_tokens" in settings:
+            self.tokens.setValue(settings["max_tokens"])
+        elif self.tokens.value() == self._filled:
+            self.tokens.setValue(self._main_tokens)
+        else:
+            return
+        self._filled = self.tokens.value()
 
     def _update_head(self, *_):
         n = self.count + (self.too_long if self.include_too_long else 0)

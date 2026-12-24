@@ -317,9 +317,11 @@ class NewFrame(QObject):
         h.addSpacing(px(16))
         # the status bar's messages (the new look shows no status bar), on two lines in a narrow window
         self.note = _label("", "pageNote", True)
+        self.note_full = ""
         self.note.setTextFormat(Qt.PlainText)  # part of it can come from a rented machine: never read as HTML
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.note, 1)
+        self.note.installEventFilter(self)  # its width decides how much of a message fits
         self.review_btn = _button("", w.a_review.trigger, None, "Step through the captions the run wrote: keep, "
                                   "revert or edit each")
         self.review_btn.hide()  # only after a run (see review_changed)
@@ -713,6 +715,11 @@ class NewFrame(QObject):
         self.w.apply_settings(self.settings_form.result_settings())
         self.show_note("Settings applied")
 
+    def show_settings(self, values):
+        """Settings that changed elsewhere (a prompt was picked): the open panel shows them, so Apply keeps them."""
+        if self.side_name == "settings" and not self.side.isHidden():
+            self.settings_form.set_values(values)
+
     def _page_size(self, percent):
         self.w._side_after = "settings"
         QTimer.singleShot(0, lambda: self.w.set_page_size(percent))
@@ -861,12 +868,33 @@ class NewFrame(QObject):
             self.rail_btn["log"].set_dot(True)
 
     def _status(self, text):
-        self.note.setText(text)
+        self.note.setText(self._shortened(text))
+        self.note_full = text
         self.note.setToolTip(f"<p>{html.escape(text)}</p>" if "<" in text else text)
+
+    def _shortened(self, text):
+        """A message too long for the header's height ends in "…" after a whole word (the tooltip and, for what
+        matters, the log have all of it)."""
+        label = self.note
+        if not label.isVisible() or not text:
+            return text
+
+        def fits(shown):
+            label.setText(shown)
+            return label.heightForWidth(label.width()) <= label.height()
+        if fits(text):
+            return text
+        words = text[:2000].split(" ")  # far more than there is room for
+        low, high = 1, len(words)  # low words fit, or are all there is
+        while high - low > 1:
+            mid = (low + high) // 2
+            low, high = (mid, high) if fits(" ".join(words[:mid]) + "…") else (low, mid)
+        return " ".join(words[:low]) + "…"
 
     def show_note(self, text, ms=2500):
         self.note.setText(text)
-        QTimer.singleShot(ms, lambda: self.w.frame is self and self.note.text() == text and self.note.setText(""))
+        self.note_full = text
+        QTimer.singleShot(ms, lambda: self.w.frame is self and self.note_full == text and self.note.setText(""))
 
     def _servers_alive(self):
         """How many local servers run. ServerManager.running() is about all of them: one that died leaves the others
@@ -905,7 +933,7 @@ class NewFrame(QObject):
         self.act_bar.setRange(0, max(0, maximum))
         if maximum > 0:
             self.act_bar.setValue(max(0, value))
-        note = self.note.text()
+        note = self.note_full if self.note.text() else ""
         self.act_now.setText(note)
         self.act_now.setVisible(bool(note) and note != w.progress_line)  # the line above says that already
         fails = []
@@ -957,6 +985,8 @@ class NewFrame(QObject):
         if obj is self.root and ev.type() == QEvent.Resize:
             self._place_side()
             self._fit()
+        elif obj is self.note and ev.type() == QEvent.Resize and self.note.text():
+            self.note.setText(self._shortened(self.note_full))
         elif obj is self.root and ev.type() == QEvent.Show:
             QTimer.singleShot(0, self._start_focus)
         return False
@@ -979,6 +1009,7 @@ class NewFrame(QObject):
             w.removeAction(a)
         QApplication.instance().removeEventFilter(self.keys)
         self.root.removeEventFilter(self)
+        self.note.removeEventFilter(self)
         for sig, slot in ((w.filter_box.currentIndexChanged, self._chip_from_filter),
                           (self.sel_model.selectionChanged, self._selection_moved),
                           (w.proxy.modelReset, self._selection_moved),

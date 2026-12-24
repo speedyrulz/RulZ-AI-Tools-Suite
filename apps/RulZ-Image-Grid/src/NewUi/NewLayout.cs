@@ -193,7 +193,7 @@ namespace RulZImageGrid
             addButton = ActionButton("image-plus", "Add images", "Add images (Ctrl+O)", null, (s, e) => W.BrowseForImages());
             removeButton = ActionButton("image-minus", "Remove", "Remove the selected image (Del)", "GhostButton", (s, e) => W.RemoveSelected());
             clearButton = ActionButton("trash-2", "Clear all", "Remove every image from the grid", "GhostButton", (s, e) => W.ClearAll());
-            arrangeButton = ActionButton("move", "Arrange", "Make a grid from folders, swap rows and columns, line up by the names, or sort", "GhostButton", (s, e) => W.ShowArrangeMenu(arrangeButton));
+            arrangeButton = ActionButton("move", "Arrange", "Make a grid from folders, swap rows and columns, line up by the names, write the generation settings under the images, or sort", "GhostButton", (s, e) => W.ShowArrangeMenu(arrangeButton));
             gridButton = ActionButton("grid-3x3", "Grid", "Undo and redo, copy and paste, save the grid and open it again", "GhostButton", (s, e) => W.ShowGridMenu(gridButton));
             exportButton = ActionButton("download", "Export image", "Save the grid as one image (Ctrl+E)", "PrimaryButton", (s, e) => W.ShowExport());
             headerButtons = new[] { addButton, removeButton, clearButton, arrangeButton, gridButton, exportButton };
@@ -653,6 +653,7 @@ namespace RulZImageGrid
                 "From folders…", "Lines up the images of several folders by file name, with the folder names as labels. A missing image leaves an empty slot.",
                 "Swap rows and columns", "Turns the grid on its side, labels included.",
                 "By numbers in the names…", "Lines up the images by what changes in their file names, such as step and sample number. You choose what goes across and down.",
+                "Text from generation settings…", "Writes the seed, steps, CFG, sampler, scheduler, model and LoRAs under the images, as far as RulZ Studio, ComfyUI or Automatic1111 stored them. Settings that are the same in a whole row or column can become its label.",
                 "Sort A–Z", "Sorts by file name (img2 before img10) and closes the gaps.",
                 "Keep rows and columns", "In the Layout panel, and on for a grid from folders. Removing leaves a gap, dragging swaps two images, and dropped files fill the empty slots or start a new row.");
             Group("Keys",

@@ -168,6 +168,9 @@ class OldFrame:
     def show_log(self):
         self.log_dock.show()
 
+    def show_settings(self, values):
+        pass  # Settings is a dialog here: it can't be open while a prompt is picked
+
     def stats_changed(self):
         pass
 

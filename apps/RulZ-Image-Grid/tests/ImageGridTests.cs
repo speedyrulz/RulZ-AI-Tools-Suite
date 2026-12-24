@@ -65,6 +65,7 @@ static class ImageGridTests
             WrappedText(dir);
             SlotTests.Run(dir, Check);
             NamePartsTests.Run(Check);
+            GenerationTests.Run(dir, Check);
             GridFileTests.Run(dir, Check);
             ClipboardTests.Run(dir, Check);
             WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
