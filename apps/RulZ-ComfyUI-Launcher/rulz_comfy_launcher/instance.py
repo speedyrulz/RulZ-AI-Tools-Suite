@@ -358,9 +358,16 @@ class InstanceManager(QObject):
         # start them again. Kept here because state_changed, on which the window drops its waiting stop, comes
         # before the crash is handled. Forgotten when the run ends.
         self._stop_when_done: set[str] = set()
+        # The same mark for a server that a switch to another server is about to stop (ui/switch.py).
+        self._held_for_switch: set[str] = set()
+        self._runs: dict[str, int] = {}     # profile id -> how many processes were started for it
         # Queued starts nobody is watching: each is checked again right before it really starts.
         self._unattended_ids: set[str] = set()
         self._unattended_check: Callable[[Profile], str | None] | None = None
+        # What the check needs that takes a while is read first, in the background; the head of the queue
+        # waits for it (``_preparing``) and can be stopped meanwhile like any queued start.
+        self._unattended_prepare: Callable[[Profile, Catalog, Callable[[], None]], None] | None = None
+        self._preparing: tuple | None = None
         self._stagger_ms = 0
         self._queue_timer = QTimer(self)
         self._queue_timer.setSingleShot(True)
@@ -397,6 +404,29 @@ class InstanceManager(QObject):
         profiles = [waiting.pop(p.id, p) for p in profiles]
         return profiles + list(waiting.values())
 
+    def busy_ids(self) -> list[str]:
+        """Everything that is running, starting, stopping, queued or waiting to restart."""
+        ids = self.active_ids() + [p.id for p, _c, _t in self._queue] + list(self._restart)
+        return list(dict.fromkeys(ids))
+
+    def settings_of(self, profile_id: str) -> tuple[tuple[Profile, ...], int]:
+        """The settings of its process and those a queued start or a waiting restart will use (each may be
+        missing), and its stop timeout."""
+        inst = self._instances.get(profile_id)
+        found, timeout = [], 10
+        if inst is not None and inst.active and inst.profile is not None:
+            found.append(inst.profile)
+            timeout = inst.stop_timeout
+        for profile, _catalog, stop_timeout in self._queue + list(self._restart.values()):
+            if profile.id == profile_id:
+                found.append(profile)
+                timeout = stop_timeout
+        return tuple(found), timeout
+
+    def run_number(self, profile_id: str) -> int:
+        """Changes each time a process is started for this profile, and at no other time."""
+        return self._runs.get(profile_id, 0)
+
     def active_ids(self) -> list[str]:
         return [pid for pid, inst in self._instances.items() if inst.active]
 
@@ -416,6 +446,11 @@ class InstanceManager(QObject):
         """Set the check run before an automatic restart and before each queued unattended start (see
         ``start_many``): it returns a reason to refuse, or None."""
         self._unattended_check = fn
+
+    def set_unattended_prepare(self, fn) -> None:
+        """``fn(profile, catalog, then)`` runs before each unattended check of the queue and calls ``then()``
+        (now or later) when the check can run."""
+        self._unattended_prepare = fn
 
     def set_detached_records(self, records) -> None:
         """The record file of the servers that keep running when the launcher closes."""
@@ -482,6 +517,8 @@ class InstanceManager(QObject):
             inst = None
         if inst is None:
             inst = self._make_instance(profile.id, detached, windows)
+        if not inst.active:
+            self._runs[profile.id] = self.run_number(profile.id) + 1
         return inst.start(profile, catalog, stop_timeout)
 
     def _make_instance(self, profile_id: str, detached: bool, windows: bool = False):
@@ -590,6 +627,15 @@ class InstanceManager(QObject):
         else:
             self._stop_when_done.discard(profile_id)
 
+    def hold_for_switch(self, profile_id: str, on: bool) -> None:
+        """Whether this server, running now, is about to be stopped to switch to another one: it is not started
+        again if it crashes before that."""
+        inst = self._instances.get(profile_id)
+        if on and inst is not None and inst.active:
+            self._held_for_switch.add(profile_id)
+        else:
+            self._held_for_switch.discard(profile_id)
+
     def crash_restarted(self, profile_id: str) -> bool:
         """After a crash: it waits to be started again by itself, or its present run is such a restart. Any
         start or restart someone asked for forgets the automatic ones (``_forget_auto``), so those say no."""
@@ -626,6 +672,7 @@ class InstanceManager(QObject):
         self._restart.clear()
         self._auto_ids.clear()
         self._unattended_ids.clear()
+        self._preparing = None
         self._queue_timer.stop()
         for profile_id in waiting:
             self.state_changed.emit(profile_id)
@@ -645,6 +692,10 @@ class InstanceManager(QObject):
         before = len(self._queue)
         self._queue = [item for item in self._queue if item[0].id != profile_id]
         if len(self._queue) != before:
+            if self._preparing is not None and self._preparing[0].id == profile_id:
+                self._preparing = None      # its answer is not waited for any more
+                if self._queue and not self._queue_timer.isActive():
+                    self._queue_timer.start(self._stagger_ms)
             self.state_changed.emit(profile_id)
             return True
         return False
@@ -661,8 +712,26 @@ class InstanceManager(QObject):
     def _start_next(self, checked_now: bool = False):
         """Start the first queued profile. ``checked_now``: the caller checked it a moment ago (the first
         of an unattended batch), so the unattended check is not run twice for it."""
-        if not self._queue:
+        if not self._queue or self._preparing is not None:
             return
+        item = self._queue[0]
+        profile = item[0]
+        checked = profile.id in self._auto_ids or (profile.id in self._unattended_ids and not checked_now)
+        if checked and self._unattended_prepare is not None:
+            self._preparing = item
+            self._unattended_prepare(profile, item[1], lambda: self._prepared(item))
+        else:
+            self._start_head(checked_now)
+
+    def _prepared(self, item: tuple) -> None:
+        """The answer for a queued start is here. One that was stopped or replaced meanwhile gets nothing."""
+        if self._preparing is not item:
+            return
+        self._preparing = None
+        if self._queue and self._queue[0] is item:
+            self._start_head()
+
+    def _start_head(self, checked_now: bool = False):
         profile, catalog, stop_timeout = self._queue.pop(0)
         unattended = profile.id in self._unattended_ids
         self._unattended_ids.discard(profile.id)
@@ -720,6 +789,9 @@ class InstanceManager(QObject):
             return
         if profile_id in self._stop_when_done:
             self._log(profile_id, "Not restarted: it was going to stop when its queue is done.")
+            return
+        if profile_id in self._held_for_switch:
+            self._log(profile_id, "Not restarted: it was going to be stopped to switch to another server.")
             return
         if not restart:
             self._log(profile_id, "Not restarted: it would fail the same way again.")
@@ -790,6 +862,7 @@ class InstanceManager(QObject):
             self._handle_crash(inst, restart=not unknown)
         if inst is None or not inst.active:
             self._stop_when_done.discard(profile_id)   # that run has ended
+            self._held_for_switch.discard(profile_id)
 
 
 class PortWatcher(QObject):
