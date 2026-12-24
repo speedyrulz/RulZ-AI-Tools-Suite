@@ -9,9 +9,16 @@
 - **Closing the window keeps the launcher in the tray:** the close button hides the window, and **Exit** in the tray
   menu quits. While the window is in the tray, the GPU readings pause and ports are checked less often; both pick up
   again when you open the window.
+- **Keep the PC awake while a queue is running** (on by default): Windows does not go to sleep by itself while a server
+  renders or has jobs waiting. The screen can still turn off. It works only while the launcher runs, and a server that
+  was rendering but has not answered for 2 hours no longer counts.
 - **Notifications:** when a server is ready, crashes or is restarted (on by default), stops, or when WSL RAM runs low.
   The crash setting also covers "is not answering" and "is not running any more" (a server that keeps running); the
   stopped setting also covers the warning before an idle stop. They need a notification area.
+- **Notify when a queue has finished** and **Notify when a job fails** (both on by default): "Queue finished: 6 jobs,
+  1 failed, 2 h 10 min" when a queue is empty for at least 15 seconds, and a message with the node and the reason when
+  a job fails (at most one a minute for each server). A queue under a minute gives no message unless a job failed.
+  Cancelled jobs do not count. Jobs from RulZ Render count too, so both apps may show a message.
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
   start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
 - **Start the launcher when I sign in to Windows** and **Then start the checked configurations**: a shortcut
@@ -51,6 +58,14 @@
   forced stop after a few seconds) and closes without asking.
 - **Stop** sends Ctrl+C to ComfyUI. After the waiting time from **Preferences** it sends a stronger stop, and the button
   reads **Force stop** while it waits.
+- **Stop**, **Restart** and **Stop all** ask first when a server is rendering or has jobs waiting. **When the queue is
+  done** waits until the queue has been empty for at least 15 seconds. The list and the header show that it waits, with
+  **Cancel**. **Stop when the queue is done** in the small menu next to **Stop** does the same without a question.
+- A restart that waits for the queue uses the settings of the moment you clicked, not later edits; click **Restart**
+  again to use newer ones. If a check fails when it is due, the old server keeps running, and the log and a tray message
+  say why.
+- Waiting for a queue needs the launcher: exiting it or signing out of Windows drops what waits. If a server crashes
+  while a stop waits, it is not restarted.
 - ComfyUI on Windows (**Runs in**: **Windows**) has not been tried yet against a real install with a GPU. A Windows
   server always stops when the launcher closes or crashes.
 - All WSL distros share one set of network ports, so two servers cannot use the same port, even in different distros.
@@ -82,6 +97,9 @@
 | "A config file that was not there when the launcher started is there now" | The drive or folder of the config file came back late. Close the launcher and start it again to use that file. |
 | "The launcher could not be loaded" (from source) | PySide6 is missing in the Python that started it. Run the command the box shows. |
 | A server shows **Not responding** | Check its **Log** tab. A large model load can take a while; if it stays like that, **Stop** it. |
+| A server does not stop although its queue is done | The queue must be empty for at least 15 seconds, and every new job or missed answer starts that again. While the window is in the tray the launcher looks every 15 seconds, so it takes a little longer. To stop it now, press **Stop**. |
+| There is no **Queue finished** message | The queue ran for less than a minute without a failed job, its only job failed and that message was already shown, every job was cancelled, or the server ended first. Jobs that had finished before the launcher first looked are not counted. |
+| The PC still goes to sleep during a render | Check **Keep the PC awake while a queue is running** in **Preferences**. It does not stop you, a closed laptop lid or a low battery from putting the PC to sleep. |
 | Nothing started at sign-in | Read the tray message and the configuration's **Log** tab. "WSL did not answer" means a distro did not answer within 2 minutes (only the WSL configurations are then left out); otherwise the log says which check refused it. |
 | `rcl` exits with 5 | The launcher could not be reached, is closing, or has a question open in its window. Answer it, or check that `rcl.exe` is from the same version. |
 | A server that should keep running shows as gone | Its log and a tray message say "was not running any more when the launcher started". It ended while the launcher was closed (a crash, `wsl --shutdown`, a restart of Windows, or WSL stopping a distro nobody else used). Its own log is `comfyui.log` (and `comfyui.log.1`) in its folder under `~/.cache/rulz-comfy-launcher/` inside WSL. |

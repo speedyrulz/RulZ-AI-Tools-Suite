@@ -9,6 +9,7 @@ applies from the next start. New in 2.0.0.
 - **While the launcher is closed nothing looks after the server:** no crash restart, no idle stop, no notifications. Its
   log in WSL keeps growing; it is moved to `comfyui.log.1` at each start.
 - **Closing** the window says how many servers keep running. **Exit** leaves them on, **Stop all and exit** stops them.
+  A stop or restart that waits for a server's queue is dropped then, and the question says so.
 - **These stop them too:** **Stop all**, `rcl --stop-all`, `POST /stop-all`, and signing out of or shutting down Windows.
 - **Not tested:** a distro in which no other WSL session is open. WSL may stop such a distro a while after the launcher
   has closed; the next launcher then reports the server as gone.
@@ -61,6 +62,9 @@ RAM reading, no status, no log file).
 - **Stop** or **Force stop** pressed while the server is "Checking" is carried out once the check says it runs. Force
   stop also sends SIGKILL at once (the process is checked first, as for every signal). If the launcher closes before
   that, the server keeps its entry and its log says so.
+- Such a server may be rendering while it is "Checking", so Stop, Restart and Stop all look at its queue first and
+  ask when it is busy. Stop and Restart can only wait for the queue once the check is done; with Stop all it can wait
+  at once.
 - If a stop finds the process still there after every step, the launcher sends SIGKILL again and checks again later,
   each time a little later. Force stop stays possible.
 - After **Exit**, the servers left running get no crash restart or idle stop from that moment on, also while the others

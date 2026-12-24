@@ -26,6 +26,9 @@ When no launcher is running:
 `--stop` and `POST /stop` also reach a running server whose configuration was deleted ("(configuration deleted)" in the
 status), by its name or id. `--start` does not.
 
+A stop from `rcl` or the control service is carried out at once: it never asks, also when the server is rendering, and it
+drops a stop or restart that waits for the queue.
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Done (with `--wait`: the configuration is running). |

@@ -1,7 +1,6 @@
 """The main window: the list of configurations on the left, the selected one on the right."""
 from __future__ import annotations
 
-import html
 import json
 import os
 import socket
@@ -15,15 +14,15 @@ from PySide6.QtCore import (QByteArray, QEvent, QEventLoop, QObject, QProcessEnv
                             Signal)
 from PySide6.QtGui import QWindowStateChangeEvent
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
-from PySide6.QtGui import Qt as QtText   # mightBeRichText is only in QtGui's Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, control, httpcontrol, startup, winlaunch, winmem, wsl, wslmem
+from ..afterqueue import STOP as STOP_LATER
 from ..comfyapi import ServerStatus, StatusPoller
-from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
+from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, READY_PATTERN, build_introspection_script, diff_shell_env, instance_url,
                        launch_signature, merge_env, page_url, parse_env_dump, preview_command, resolve_least_gpu,
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
@@ -33,6 +32,8 @@ from ..gpus import read_once as read_gpus_once
 from ..httpcontrol import HttpControlService
 from ..idle import IdleTracker
 from ..instance import InstanceManager, PortWatcher, State
+from ..jobs import FAILED as JOB_FAILED
+from ..jobs import FailureLimiter, JobTracker, failed_message, job_lines, more_failed_message
 from ..logfile import LogFileWriter, open_folder_path, safe_folder_name
 from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, ConfigStore, Profile,
                      default_config_dir)
@@ -44,8 +45,10 @@ from . import theme
 from .profile_editor import ProfileEditor
 from .page_opener import PageOpener
 from .ram_bar import RamBar
+from .render_guard import RenderGuard
+from .stop_dialogs import PendingLine
 from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, NoWheelComboBox,
-                      NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, fit_button)
+                      NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, fit_button, plain)
 
 
 def _short_gpu(name: str) -> str:
@@ -53,14 +56,6 @@ def _short_gpu(name: str) -> str:
         if name.startswith(prefix):
             return name[len(prefix):]
     return name
-
-
-def plain(text: str) -> str:
-    """``text`` for a tooltip or message box, shown as it is. Qt guesses the format, and a configuration named
-    "Flux <s>old</s>" would lose the tag and every line break. Other text is returned unchanged."""
-    if not QtText.mightBeRichText(text):
-        return text
-    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
 
 
 class _SingleClicks(QObject):
@@ -188,13 +183,17 @@ class ProfileRow(QWidget):
     """One line in the configuration list."""
     check_toggled = Signal(str, bool)
     action_clicked = Signal(str)
+    cancel_clicked = Signal(str)   # do not wait for the queue any more
 
     def __init__(self, profile_id: str, parent=None):
         super().__init__(parent)
         self.profile_id = profile_id
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 7, 8, 7)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(10, 7, 8, 7)
+        column.setSpacing(2)
+        layout = QHBoxLayout()
         layout.setSpacing(9)
+        column.addLayout(layout)
         self.check = QCheckBox()
         self.check.setToolTip("Tick the configurations that 'Start checked' should start together.")
         self.check.toggled.connect(lambda on: self.check_toggled.emit(self.profile_id, on))
@@ -220,13 +219,19 @@ class ProfileRow(QWidget):
         layout.addWidget(self.dot)
         layout.addLayout(text, 1)
         layout.addWidget(self.button)
+        # A stop or restart that waits for the queue: a line of its own, only while there is one.
+        self.pending = PendingLine()
+        self.pending.cancel_clicked.connect(lambda: self.cancel_clicked.emit(self.profile_id))
+        column.addWidget(self.pending)
 
     def polish_children(self):
-        for widget in (self, self.name, self.sub, self.check, self.button):
+        for widget in (self, self.name, self.sub, self.check, self.button, *self.pending.findChildren(QWidget)):
             widget.ensurePolished()
         self.layout().invalidate()
 
-    def update_row(self, name: str, sub: str, tone: str, checked: bool, action: str):
+    def update_row(self, name: str, sub: str, tone: str, checked: bool, action: str, pending: str = "",
+                   pending_tip: str = "") -> bool:
+        """True when the row has become higher or lower."""
         self.name.setText(name or "(no name)")
         self.sub.setText(sub)
         self.setToolTip(plain(f"{name}\n{sub}"))
@@ -236,6 +241,7 @@ class ProfileRow(QWidget):
             self.check.setChecked(checked)
             self.check.blockSignals(False)
         self.button.setText(action)
+        return self.pending.set_pending(pending, pending_tip)
 
 
 class _WslWaiter(QObject):
@@ -315,6 +321,19 @@ class PreferencesDialog(QDialog):
             self.close_to_tray.setEnabled(False)
             self.close_to_tray.setToolTip("No notification area is available on this system.")
         form.addRow(self.close_to_tray)
+        self.keep_awake = QCheckBox("Keep the PC awake while a queue is running")
+        self.keep_awake.setChecked(settings.keep_awake)
+        self.keep_awake.setToolTip("Windows does not go to sleep by itself while a server renders or has jobs "
+                                   "waiting.")
+        hint = QLabel("Works only while the launcher runs. The screen can still turn off.")
+        hint.setObjectName("hint")
+        hint.setContentsMargins(30, 0, 0, 0)   # under the text, not under the tick box
+        hint.setWordWrap(True)
+        awake = QVBoxLayout()
+        awake.setSpacing(2)
+        awake.addWidget(self.keep_awake)
+        awake.addWidget(hint)
+        form.addRow(awake)
 
         form.addRow(self._heading("Notifications"))
         no_tray = not QSystemTrayIcon.isSystemTrayAvailable()
@@ -326,7 +345,12 @@ class PreferencesDialog(QDialog):
         self.notify_stopped.setChecked(settings.notify_stopped)
         self.ram_notify = QCheckBox("Notify when WSL RAM runs low")
         self.ram_notify.setChecked(settings.ram_notify)
-        for box in (self.notify_ready, self.notify_crash, self.notify_stopped, self.ram_notify):
+        self.notify_queue_done = QCheckBox("Notify when a queue has finished")
+        self.notify_queue_done.setChecked(settings.notify_queue_done)
+        self.notify_job_failed = QCheckBox("Notify when a job fails")
+        self.notify_job_failed.setChecked(settings.notify_job_failed)
+        for box in (self.notify_ready, self.notify_crash, self.notify_stopped, self.notify_queue_done,
+                    self.notify_job_failed, self.ram_notify):
             if no_tray:
                 box.setEnabled(False)
                 box.setToolTip("No notification area is available on this system.")
@@ -337,6 +361,13 @@ class PreferencesDialog(QDialog):
                                      "error, and when the launcher restarts it or gives up.")
         self.notify_stopped.setToolTip(self.notify_stopped.toolTip() or "A message when a server ends "
                                        "after you pressed Stop.")
+        self.notify_queue_done.setToolTip(self.notify_queue_done.toolTip() or "A message with the number "
+                                          "of jobs when a server's queue is empty again. A queue that ran "
+                                          "for less than a minute gives no message, unless a job in it "
+                                          "failed.")
+        self.notify_job_failed.setToolTip(self.notify_job_failed.toolTip() or "A message with the node and "
+                                          "the reason when a job ends with an error. At most one a minute "
+                                          "for each server.")
         self.ram_notify.setToolTip(self.ram_notify.toolTip() or "A message when the free RAM of WSL drops "
                                    "below the limit set here.")
 
@@ -551,6 +582,11 @@ class MainWindow(QMainWindow):
         # Server status (queue and GPU memory), "not responding", and the idle stop.
         self.status_poller = StatusPoller(STATUS_INTERVAL_MS, STATUS_TIMEOUT_MS, STATUS_FAIL_LIMIT, self)
         self.idle = IdleTracker()
+        self.guard = RenderGuard(self)   # asks before a render is stopped, waits for queues, keeps the PC awake
+        self._jobs: dict[str, JobTracker] = {}         # profile id -> the finished jobs of its run
+        self._job_failures = FailureLimiter()
+        # profile id -> (ready lines of this run so far, the end of the last output): a second one is a restart
+        self._ready_lines: dict[str, tuple[int, str]] = {}
         self._status_interval_ms = STATUS_INTERVAL_MS
         self._statuses: dict[str, ServerStatus] = {}   # profile id -> last reading of a running server
         self._responding: dict[str, bool] = {}         # profile id -> False while it does not answer
@@ -652,6 +688,7 @@ class MainWindow(QMainWindow):
         self.status_poller.status.connect(self._on_status)
         self.status_poller.responding.connect(self._on_responding)
         self.status_poller.round_failed.connect(self._on_round_failed)
+        self.status_poller.jobs.connect(self._on_jobs)
         self.watcher.changed.connect(self._on_port_changed)
         # Logoff / shutdown: must run before the app quits, so a direct connection.
         QGuiApplication.instance().commitDataRequest.connect(
@@ -807,9 +844,17 @@ class MainWindow(QMainWindow):
         name_row.addWidget(self.pill)
         name_row.addStretch(0)
         heading.addLayout(name_row)
-        heading.addWidget(self.notice)
-        heading.addWidget(self.server_line)
         header.addLayout(heading, 1)
+        self.stop_menu_button = QToolButton()
+        self.stop_menu_button.setProperty("iconOnly", True)
+        theme.set_icon(self.stop_menu_button, "chevron-down", "muted", 16)
+        self.stop_menu_button.setToolTip("Stop later")
+        self.stop_menu_button.setAccessibleName("Stop later")
+        self.stop_menu_button.clicked.connect(self._show_stop_menu)
+        self.stop_menu = QMenu(self)
+        self.stop_later_action = QAction("Stop when the queue is done", self.stop_menu)
+        self.stop_later_action.triggered.connect(self._stop_current_when_done)
+        self.stop_menu.addAction(self.stop_later_action)
         self.start_button = QPushButton("Start")
         self.start_button.clicked.connect(self._start_current)
         self.stop_button = QPushButton("Stop")
@@ -821,10 +866,33 @@ class MainWindow(QMainWindow):
         self.open_button = QPushButton("Open in browser")
         self.open_button.clicked.connect(self._open_current)
         for button in (self.start_button, self.stop_button, self.restart_button, self.open_button):
-            fit_button(button, *(("Stop", "Force stop") if button is self.stop_button else (button.text(),)))
-            header.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+            fit_button(button)
+            if button is self.stop_button:
+                # Stop shares its place with the small menu button, which is only there while the server runs:
+                # together as wide as "Force stop", so nothing moves and the name keeps its room.
+                group = QWidget()
+                row = QHBoxLayout(group)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(2)
+                row.addWidget(button, 1)
+                row.addWidget(self.stop_menu_button)
+                force = button.fontMetrics().horizontalAdvance("Force stop") + 30
+                # The theme limits its width; its size hint does not know that and is some pixels wider.
+                self.stop_menu_button.ensurePolished()
+                small = min(self.stop_menu_button.sizeHint().width(), self.stop_menu_button.maximumWidth())
+                both = button.minimumWidth() + 2 + small
+                group.setFixedWidth(max(force, both))   # not only at least: its size hint can be a pixel wider
+                header.addWidget(group, 0, Qt.AlignmentFlag.AlignTop)
+            else:
+                header.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
         header.setContentsMargins(0, 0, 10, 0)
         column.addLayout(header)
+        # Under the header, over the whole width: beside the buttons there is no room for them in a small window.
+        column.addWidget(self.notice)
+        column.addWidget(self.server_line)
+        self.pending_line = PendingLine()
+        self.pending_line.cancel_clicked.connect(self._cancel_pending_current)
+        column.addWidget(self.pending_line)
 
         self.tabs = QTabWidget()
         column.addWidget(self.tabs, 1)
@@ -1159,6 +1227,7 @@ class MainWindow(QMainWindow):
         row = ProfileRow(profile.id)
         row.check_toggled.connect(self._on_row_checked)
         row.action_clicked.connect(self._on_row_action)
+        row.cancel_clicked.connect(self.guard.cancel_by_user)
         if index is None:
             self.list.addItem(item)
         else:
@@ -1167,8 +1236,14 @@ class MainWindow(QMainWindow):
         self._rows[profile.id] = row
         self._items[profile.id] = item
         self._refresh_row(profile)
+        self._fit_row(item, row)
+
+    @staticmethod
+    def _fit_row(item: QListWidgetItem, row: ProfileRow) -> None:
         row.polish_children()   # the theme fonts decide the height
-        item.setSizeHint(row.sizeHint())
+        hint = row.sizeHint()
+        hint.setHeight(hint.height() + 4)   # the style sheet's 2 px margin above and below an item
+        item.setSizeHint(hint)
 
     def _insert_list_row(self, profile: Profile):
         self.list.blockSignals(True)
@@ -1223,7 +1298,10 @@ class MainWindow(QMainWindow):
             action = "Force"
         else:
             action = "Stop"
-        row.update_row(profile.name, sub, tone, profile.checked, action)
+        waits = self.guard.pending(profile.id)
+        if row.update_row(profile.name, sub, tone, profile.checked, action,
+                          waits.short_text() if waits else "", waits.text() if waits else ""):
+            self._fit_row(self._items[profile.id], row)
         row.button.setToolTip({"Start": "Start this configuration", "Stop": "Stop this instance",
                                "Force": "It is still stopping. End it now."}[action])
 
@@ -1274,9 +1352,9 @@ class MainWindow(QMainWindow):
         if state in (State.STOPPED, State.FAILED):
             self._start_profiles([profile])
         elif state == State.STOPPING:
-            self.manager.force_stop(profile_id)
+            self._force_stop(profile_id)
         else:
-            self.manager.stop(profile_id)
+            self.guard.stop(profile_id)   # asks when it is rendering
 
     def _new_profile(self):
         base = self._current
@@ -1328,6 +1406,7 @@ class MainWindow(QMainWindow):
                                     plain(f"'{profile.name}' is running. Stop it before deleting it."))
             return
         index = self.store.profiles.index(profile)
+        self.guard.forget(profile.id)
         self.store.remove(profile)
         self.manager.forget(profile.id)
         log = self._logs.pop(profile.id, None)
@@ -1407,6 +1486,10 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(idle and not external)
         self.stop_button.setEnabled(not idle)
         self.stop_button.setText("Force stop" if state == State.STOPPING else "Stop")
+        waits = self.guard.pending(profile.id)
+        self.stop_menu_button.setVisible(state == State.RUNNING)
+        self.stop_menu_button.setEnabled(state == State.RUNNING and (waits is None or waits.kind != STOP_LATER))
+        self.pending_line.set_pending(waits.text() if waits else "")
         self.restart_button.setEnabled(state in (State.STARTING, State.RUNNING))
         self.open_button.setEnabled(state == State.RUNNING or external)
         self.open_logs_button.setEnabled(bool(profile.log_to_file))
@@ -1470,41 +1553,64 @@ class MainWindow(QMainWindow):
         if profile is None:
             return
         if self.manager.state(profile.id) == State.STOPPING:
-            self.manager.force_stop(profile.id)
+            self._force_stop(profile.id)
         else:
-            self.manager.stop(profile.id)
+            self.guard.stop(profile.id)   # asks when it is rendering
+
+    def _force_stop(self, profile_id: str) -> None:
+        self.cancel_deferred(profile_id, "Force stop was pressed, so nothing waits for the queue any more.")
+        self.manager.force_stop(profile_id)
+
+    def _show_stop_menu(self) -> None:
+        self.stop_menu.popup(self.stop_button.mapToGlobal(self.stop_button.rect().bottomLeft()))
+
+    def _stop_current_when_done(self) -> None:
+        if self._current is not None:
+            self.guard.stop_when_done(self._current.id)
+
+    def _cancel_pending_current(self) -> None:
+        if self._current is not None:
+            self.guard.cancel_by_user(self._current.id)
+
+    def cancel_deferred(self, profile_id: str | None = None, reason: str = "") -> None:
+        """The one way to drop a stop or restart that waits for a queue: of one server, or of all (None)."""
+        self.guard.cancel_deferred(profile_id, reason)
 
     def _restart_current(self):
-        profile = self._current
-        if profile is None or self._quitting:
-            return
-        catalog = self.catalog_for(profile)
+        if self._current is not None and not self._quitting:
+            self.guard.restart(self._current)   # asks when it is rendering
 
-        def check():
-            # The same checks as for a start, made before the running instance is stopped.
-            others = [p for p in self.manager.active_profiles() if p.id != profile.id]
-            # "Least used GPU" is picked again for the new run, with this server's own card free again.
-            resolved, reasons, least_errors = self._resolve_least_gpu([profile], others)
-            issues = (validate(profile, catalog, self.gpu_monitor.gpus())
-                      + validate_together(resolved, others))
-            problems = least_errors + [i.message for i in issues if i.level == "error"]
-            inst = self.manager.instance(profile.id)
-            old_port = inst.profile.port if inst is not None and inst.profile is not None else None
-            if profile.port != old_port and self.watcher.is_open(profile.port) \
-                    and all(p.port != profile.port for p in others):
-                problems.append(f"Port {profile.port} is already in use by a program that was not started "
-                                "from this launcher.")
-            notes = [(i.message, i.message) for i in issues if i.level == "warning"]
-            return problems, notes, (resolved, reasons)
+    def _restart_check(self, profile: Profile, catalog: Catalog, gpus: list | None = None,
+                       look_at_port: bool = False):
+        """(errors, warnings, (profiles to start, why each card)) for ``_settle_start``: the same checks as for
+        a start, made before the running instance is stopped. No RAM check: the old server still holds its
+        memory. ``gpus`` replaces the monitor's readings. ``look_at_port``: the settings are from a while ago and
+        the watcher may not watch their port any more, so a changed port is looked at now (at most 0.3 s)."""
+        if gpus is None:
+            gpus = self.gpu_monitor.gpus()
+        others = [p for p in self.manager.active_profiles() if p.id != profile.id]
+        # "Least used GPU" is picked again for the new run, with this server's own card free again.
+        resolved, reasons, least_errors = self._resolve_least_gpu([profile], others, gpus)
+        issues = validate(profile, catalog, gpus) + validate_together(resolved, others)
+        problems = least_errors + [i.message for i in issues if i.level == "error"]
+        inst = self.manager.instance(profile.id)
+        old_port = inst.profile.port if inst is not None and inst.profile is not None else None
+        if profile.port != old_port and all(p.port != profile.port for p in others) \
+                and (self.watcher.is_open(profile.port) or (look_at_port and probe_port(profile.port))):
+            problems.append(f"Port {profile.port} is already in use by a program that was not started "
+                            "from this launcher.")
+        notes = [(i.message, i.message) for i in issues if i.level == "warning"]
+        return problems, notes, (resolved, reasons)
 
-        settled = self._settle_start(check, "Cannot restart", "Restart anyway?", "Restart anyway")
-        if settled is None:
-            return
-        resolved, reasons = settled
+    def _settle_restart(self, profile: Profile, catalog: Catalog, accepted: set[str]):
+        return self._settle_start(lambda: self._restart_check(profile, catalog), "Cannot restart",
+                                  "Restart anyway?", "Restart anyway", accepted)
+
+    def _restart_now(self, resolved: Profile, catalog: Catalog, reasons: dict[str, str]) -> None:
         self._save_now()
-        if profile.id in reasons:
-            self._pending_reasons[profile.id] = reasons[profile.id]
-        self.manager.restart(resolved[0], catalog, self.store.settings.stop_timeout)
+        if resolved.id in reasons:
+            self._pending_reasons[resolved.id] = reasons[resolved.id]
+        self.manager.restart(resolved, catalog, self.store.settings.stop_timeout)
 
     def _open_current(self):
         profile = self._current
@@ -1787,6 +1893,8 @@ class MainWindow(QMainWindow):
         cancels all three). Returns "stopping", "cancelled" (it had not started) or "not running"."""
         if not self.manager.is_busy(profile_id):
             return "not running"
+        self.cancel_deferred(profile_id, "A stop was asked for from outside the window, so nothing waits for "
+                                         "the queue any more.")
         self.manager.stop(profile_id)
         state = self.manager.state(profile_id)
         if state in (State.STOPPED, State.FAILED):
@@ -1794,6 +1902,8 @@ class MainWindow(QMainWindow):
         return "stopping" if state == State.STOPPING else state.value.lower()
 
     def stop_all_by_command(self) -> None:
+        self.cancel_deferred(None, "A stop was asked for from outside the window, so nothing waits for the "
+                                   "queue any more.")
         self.manager.stop_all()
 
     def control_status(self) -> list[dict]:
@@ -1830,7 +1940,8 @@ class MainWindow(QMainWindow):
             "checked": checked,
         }
 
-    def _settle_start(self, check, cannot_title: str, ask_title: str, ok_text: str):
+    def _settle_start(self, check, cannot_title: str, ask_title: str, ok_text: str,
+                      accepted: set[str] | None = None):
         """Run ``check`` and ask about its warnings until the answer still holds. Returns its payload, or
         None when the start must not happen.
 
@@ -1839,8 +1950,8 @@ class MainWindow(QMainWindow):
         open, commands from rcl or the control service still run (Qt's nested event loop): their starts
         are refused (``_start_questions``), but a crash restart or a queued start can still begin. So the
         checks run again after "yes": a new error shows "Cannot start" and nothing starts, a new warning is
-        asked about again."""
-        accepted: set[str] = set()
+        asked about again. ``accepted``: the keys already said yes to; new ones are added to it."""
+        accepted = set() if accepted is None else accepted
         while True:
             if self._quitting:
                 return None
@@ -1916,7 +2027,7 @@ class MainWindow(QMainWindow):
         self._start_profiles([p for p in self.store.profiles if p.checked])
 
     def _stop_all(self):
-        self.manager.stop_all()
+        self.guard.stop_all()   # asks when a server is rendering
 
     def _ensure_log(self, profile_id: str) -> LogView:
         log = self._logs.get(profile_id)
@@ -1930,7 +2041,19 @@ class MainWindow(QMainWindow):
                 self.log_stack.setCurrentWidget(log)   # e.g. a re-attached server selected at start
         return log
 
+    def _watch_ready_line(self, profile_id: str, text: str):
+        """ComfyUI prints its ready line once for each start. Again in the same run, it has restarted itself
+        (ComfyUI-Manager does that), and the jobs that waited are gone."""
+        needle = READY_PATTERN.pattern
+        count, tail = self._ready_lines.get(profile_id, (0, ""))
+        text = tail + text
+        found = len(READY_PATTERN.findall(text))
+        self._ready_lines[profile_id] = (count + found, text[1 - len(needle):])
+        if found and count + found > 1 and profile_id in self._jobs:
+            self._jobs[profile_id].restarted()
+
     def _on_output(self, profile_id: str, text: str):
+        self._watch_ready_line(profile_id, text)
         log = self._ensure_log(profile_id)
         log.feed(text)
         writer = self._writers.get(profile_id)
@@ -1992,6 +2115,7 @@ class MainWindow(QMainWindow):
 
     def _on_state_changed(self, profile_id: str):
         inst = self.manager.instance(profile_id)
+        self.guard.on_state(profile_id, inst)   # first: its line still goes into the run's log file
         self._sync_log_writer(profile_id, inst)
         # Who started it (rcl, the control service, sign-in), then why this card: in the log of this run.
         for pending in (self._pending_sources, self._pending_reasons):
@@ -2048,12 +2172,18 @@ class MainWindow(QMainWindow):
         with the idle time it was started with (a later edit applies from the next start)."""
         if inst is not None and inst.active and inst.state == State.RUNNING:
             self.status_poller.watch(profile_id, inst.url)
+            if profile_id not in self._jobs:
+                self._jobs[profile_id] = JobTracker()
             minutes = inst.profile.idle_stop_minutes if inst.profile is not None else 0
             if minutes > 0 and not self.idle.tracked(profile_id):
                 self.idle.start(profile_id, minutes)
             return
         self.status_poller.unwatch(profile_id)
         self.idle.stop(profile_id)
+        self._jobs.pop(profile_id, None)   # its open queue ends without a "Queue finished"
+        self._job_failures.forget(profile_id)
+        if inst is None or not inst.active:
+            self._ready_lines.pop(profile_id, None)
         self._statuses.pop(profile_id, None)
         self._responding.pop(profile_id, None)
 
@@ -2074,13 +2204,18 @@ class MainWindow(QMainWindow):
             return   # a late reading of a server that has stopped meanwhile
         self._statuses[profile_id] = status
         self._responding[profile_id] = True
+        self._follow_jobs(profile_id, status)   # before anything here can stop the server
         self._apply_idle(profile_id, status, True)
+        self.guard.on_reading(profile_id, status.busy)   # may stop or restart it, when that waits for the queue
         self._refresh_status_views(profile_id)
 
     def _on_round_failed(self, profile_id: str):
         # A missed reading: the queue was unknown for that time, so it does not count as idle.
         if self._is_running(profile_id):
             self._apply_idle(profile_id, None, self._responding.get(profile_id, True))
+            self.guard.on_no_answer(profile_id)
+            if profile_id in self._jobs:
+                self._jobs[profile_id].no_answer()
 
     def _on_responding(self, profile_id: str, responding: bool):
         if not self._is_running(profile_id):
@@ -2098,9 +2233,51 @@ class MainWindow(QMainWindow):
         self._apply_idle(profile_id, None, responding)
         self._refresh_status_views(profile_id)
 
+    # -- finished jobs -------------------------------------------------------
+    def _follow_jobs(self, profile_id: str, status):
+        tracker = self._jobs.get(profile_id)
+        if tracker is None:
+            return
+        read = tracker.reading(status.running, status.pending)
+        self._tell_queue_done(profile_id, tracker.finished())
+        held = self._job_failures.due(profile_id)
+        if held and self.notifier is not None:
+            self.notifier.job_failed(self._profile_name(profile_id), more_failed_message(held))
+        if read and self.status_poller.read_jobs(profile_id):
+            tracker.sent()
+
+    def _on_jobs(self, profile_id: str, jobs, server_ms: int | None = None):
+        tracker = self._jobs.get(profile_id)
+        if tracker is None or not self._is_running(profile_id):
+            return
+        new = tracker.answer(jobs, server_ms)
+        for line in job_lines(new):
+            self._log_launcher(profile_id, line)
+        failed = [job for job in new if job.outcome == JOB_FAILED]
+        if failed and self.notifier is not None and self.notifier.wants_job_failed():
+            more = self._job_failures.take(profile_id, len(failed))
+            if more is not None and self.notifier.job_failed(self._profile_name(profile_id),
+                                                             failed_message(failed[-1], more)):
+                tracker.failure_told(failed[-1].id)
+        self._tell_queue_done(profile_id, tracker.finished())
+
+    def _tell_queue_done(self, profile_id: str, summary):
+        if summary is None or not summary.worth_telling() or self.notifier is None:
+            return
+        if self.notifier.queue_finished(self._profile_name(profile_id), summary.text()):
+            self._job_failures.forget(profile_id)
+
+    def _flush_queue_done(self, profile_id: str):
+        """The launcher is about to stop a server because its queue is done: its message goes first."""
+        tracker = self._jobs.get(profile_id)
+        if tracker is not None:
+            self._tell_queue_done(profile_id, tracker.flush())
+
     def _apply_idle(self, profile_id: str, status, responding: bool):
         if not self.idle.tracked(profile_id):
             return
+        if status is not None and responding and not status.busy and self.guard.holds(profile_id):
+            return   # the user is (about to be) asked about it: the idle clock runs on, the next reading decides
         verdict = self.idle.update(profile_id, status, responding)
         if verdict is None:
             return
@@ -2119,6 +2296,7 @@ class MainWindow(QMainWindow):
             plural = "s" if minutes != 1 else ""
             self._log_launcher(profile_id, f"Idle for {minutes} minute{plural}: stopping the server "
                                            "(Ctrl+C).")
+            self._flush_queue_done(profile_id)
             self.manager.stop(profile_id)
 
     def _sync_watched_ports(self):
@@ -2541,6 +2719,10 @@ class MainWindow(QMainWindow):
         settings.notify_crash = dialog.notify_crash.isChecked()
         settings.notify_stopped = dialog.notify_stopped.isChecked()
         settings.ram_notify = dialog.ram_notify.isChecked()
+        settings.notify_queue_done = dialog.notify_queue_done.isChecked()
+        settings.notify_job_failed = dialog.notify_job_failed.isChecked()
+        settings.keep_awake = dialog.keep_awake.isChecked()
+        self.guard.sync_awake()
         settings.ram_warn_percent = dialog.ram_warn.value()
         settings.log_file_max_mb = dialog.log_file_max_mb.value()
         settings.log_files_keep = dialog.log_files_keep.value()
@@ -2724,6 +2906,7 @@ class MainWindow(QMainWindow):
             self._finish_quit()
             return
         box = QMessageBox(self)
+        box.setTextFormat(Qt.TextFormat.PlainText)   # a configuration's name is never read as HTML
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle(APP_NAME)
         count = len(self.manager.active_profiles())
@@ -2744,7 +2927,16 @@ class MainWindow(QMainWindow):
         theme.set_role(stop, primary=False, danger=True)
         keep = box.addButton("Keep running in the tray", QMessageBox.ButtonRole.AcceptRole) \
             if self._tray is not None else None
-        box.addButton(QMessageBox.StandardButton.Cancel)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        costs = self.guard.closing_details()
+        if costs:
+            box.setInformativeText(f"{costs}\n\n{box.informativeText()}")
+            # Something would be lost: staying is the default, and the one red button.
+            if leave is not None:
+                theme.set_role(leave, primary=False)
+            if keep is not None:
+                theme.set_role(keep, primary=True)
+            box.setDefaultButton(keep if keep is not None else cancel)
         # While this is open, commands still run (its event loop): a start now would be stopped at once or
         # left running behind a "Keep running" the user chose without it. Refused like during "Start anyway?".
         self._start_questions += 1
@@ -2778,6 +2970,7 @@ class MainWindow(QMainWindow):
         self._save_timer.stop()
         self._page_opener.stop()
         self._save_now()
+        self.guard.release()
         self.manager.stop_all()
         self._wait_until_idle(self.SESSION_STOP_WAIT_MS)
         if self.manager.any_active():
@@ -2805,6 +2998,7 @@ class MainWindow(QMainWindow):
     def _session_end_cancelled(self):
         if not self._closing_for_real:
             self._session_ending = False
+            self.guard.sync_awake()
             if not self._quitting:
                 self._page_opener.resume()
 
@@ -2814,6 +3008,7 @@ class MainWindow(QMainWindow):
         self._quitting = True
         self._quit_keeps_detached = bool(keep_detached)
         self._page_opener.stop()
+        self.guard.release()
         self.setEnabled(False)
         self.statusBar().showMessage("Stopping all instances ...")
         if keep_detached:
@@ -2855,6 +3050,7 @@ class MainWindow(QMainWindow):
         # Closing from here on, before any quit-time box: commands from rcl and the control service run
         # inside that box's event loop, and a server they started now would never be stopped.
         self._quitting = True
+        self.guard.release()
         self.control_http.stop()
         self._page_opener.stop()
         self.editor.env.commit_edit()   # the title bar's X does not take the focus from an open cell

@@ -1,12 +1,14 @@
 """Small reusable widgets."""
 from __future__ import annotations
 
+import html
 import re
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QPainter, QPen, QPolygonF, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
                            QTextDocument, QTextOption)
+from PySide6.QtGui import Qt as QtText   # mightBeRichText is only in QtGui's Qt
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QProgressBar, QPushButton, QRadioButton, QSizePolicy, QSpinBox,
@@ -16,6 +18,14 @@ from ..gpus import GpuInfo
 from ..model import GPU_AUTO, GPU_CPU, GPU_LEAST, GPU_SELECT, GpuRef, Profile
 from ..textstream import TextStream
 from . import theme
+
+
+def plain(text: str) -> str:
+    """``text`` for a tooltip or message box, shown as it is. Qt guesses the format, and a configuration named
+    "Flux <s>old</s>" would lose the tag and every line break. Other text is returned unchanged."""
+    if not QtText.mightBeRichText(text):
+        return text
+    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
 
 
 class NoWheelComboBox(QComboBox):
