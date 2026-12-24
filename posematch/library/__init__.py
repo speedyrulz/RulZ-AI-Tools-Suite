@@ -5,6 +5,14 @@ folder is `posematch.library.datadir.default_data_dir()`, called only by the com
 """
 
 from .check import CheckResult, check_library
+from .grouping import (
+    GROUP_LIMIT,
+    MAX_GROUPED,
+    GroupingCache,
+    GroupingResult,
+    ResultId,
+    group_similar,
+)
 from .index import IndexSummary, ProgressStatus, index_library
 from .lock import DataLock, LockHeldError
 from .maintenance import (
@@ -54,4 +62,5 @@ __all__ = [
     "list_libraries", "load_people", "load_reference_set", "prune", "rank_library",
     "rank_references", "remove_library", "remove_source",
     "require_library", "thumbnail_for_file",
+    "GROUP_LIMIT", "MAX_GROUPED", "GroupingCache", "GroupingResult", "ResultId", "group_similar",
 ]
