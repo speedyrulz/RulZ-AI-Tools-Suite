@@ -1,34 +1,63 @@
 # Caption on vast.ai
 
 **Server ▸ Caption on vast.ai…** rents a GPU on [vast.ai](https://vast.ai), has it download an uncensored vision
-model from Hugging Face, uploads your images, captions them there and brings the captions back: they are written
-next to the images exactly as in a local run (the same prefix, suffix, caption check, "kept your edit" rules, and
-the whole run is one undo step). At the end the instance is destroyed or stopped, as you chose before renting.
-Since 1.11.0 the [placeholders](Training-Captioner-Prompts#placeholders-1110) `{folder}`, `{filename}` and
-`{trigger}` work here too: each image gets its own prompt, prefix and suffix.
+model from Hugging Face, uploads your images, captions them there and brings the captions back. They are written next
+to the images exactly as in a local run: the same prefix, suffix, [placeholders](Training-Captioner-Prompts#placeholders-1110), caption check and "kept your edit"
+rules, and the whole run is one undo step. At the end the instance is destroyed or stopped, as you chose before renting.
 
-**Tested live with the 16 GB model only.** A full run (one RTX A4000, 10 images) rented, installed llama.cpp `b12407`
-(the Linux CUDA 12.8 release packages, no checksum pinned), downloaded the model, captioned every image, wrote the
-captions and destroyed the instance in about 8 minutes. The instance's own stop request (the safety stop) was also
-checked on a real instance. The 24-96 GB models, multi-GPU instances, **Stop when finished** and recovery after a
-restart have not been run live yet: try a few images first.
+> **This costs money.** You pay vast.ai while the instance runs, and for its disk while it is stopped. Destroy a stopped
+> instance when you no longer need it.
+
+**Tested live with the 16 GB model only.** The 24-96 GB models, multi-GPU instances, **Stop when finished** and recovery
+after a restart have not been run live yet: try a few images first.
+
+<details>
+<summary>What was tested</summary>
+
+- A full run (one RTX A4000, 10 images) rented, installed llama.cpp `b12407` (the Linux CUDA 12.8 release packages, no
+  checksum pinned), downloaded the model, captioned every image, wrote the captions and destroyed the instance in about
+  8 minutes.
+- The instance's own stop request (the safety stop) was also checked on a real instance.
+- Placeholders are filled per image: each image is sent its own prompt, and the prefix and suffix are filled when its
+  caption is written (also when the captions are downloaded after a restart).
+
+</details>
 
 What you need:
 - A vast.ai API key: pasted in the dialog (**Save key** keeps it in Settings, shown masked), or `VAST_API_KEY`,
   or the key `vastai set api-key` saved.
-- Your SSH key added to your vast.ai account; the app uses the system `ssh` and `scp` (Windows' OpenSSH).
-- A Hugging Face token only for a custom model that needs one. It goes into the instance's environment only.
+- Your SSH key added to your vast.ai account; the app uses the system `ssh` and `scp` (Windows' OpenSSH), and
+  says so before renting when they are missing.
+- A Hugging Face token only for a custom model that needs one. It is saved in `settings.json`, used to look up the
+  model's size on Hugging Face, and passed to the instance in its environment.
 
-The dialog: which images (all shown, or the selected ones; *Skip images that already have a caption* applies as
-for **Caption All**), the model, parallel requests (4 for the 16–48 GB models, 2 for the larger ones and for a custom model), context per
-request (4096), the hour cap (1 to 72 hours, 6 by default), and what happens at the end. **Search offers** lists only offers that can hold the
-whole model on GPU, cheapest first (at the same price one GPU before several), with an estimated cost. Since 1.9.1
-only machines with an x64 CPU are listed: the llama.cpp build it installs does not run on ARM hosts such as GH200.
-Offers must also come from verified, rentable machines with a reliability of 95% or more, a download speed of at
-least 500 Mbps, CUDA 12.8 or newer, and traffic prices of $0.02/GB or less; machines in China are left out because
-Hugging Face is blocked there. Each offer row shows the GPU, count, VRAM, $/h, location, reliability, download speed and the
-estimated cost.
-**Rent and caption** shows the GPU, $/h, the hour cap and the estimate once more before anything is rented.
+| In the dialog | Default | Notes |
+| --- | --- | --- |
+| Images | | All shown, or the selected ones. *Skip images that already have a caption* applies as for **Caption All**. Video clips are left out and counted |
+| Model | | One per VRAM size (below), or a custom one |
+| Parallel requests | 4 | 2 for the models above 48 GB and for a custom model |
+| Context per request | 4096 | |
+| Hour cap | 6 | 1 to 72 hours |
+| When finished | Destroy | Or stop |
+
+**Search offers** lists only offers that can hold the whole model on GPU, cheapest first (at the same price one GPU
+before several), with an estimated cost. Each row shows the GPU, count, VRAM, $/h, location, reliability, download speed
+and the estimated cost. **Rent and caption** shows the GPU, $/h, the hour cap and the estimate once more before anything
+is rented.
+
+<details>
+<summary>Which offers are listed</summary>
+
+| Must have | Why |
+| --- | --- |
+| Verified and rentable machine, reliability 95% or more | |
+| An x64 CPU (since 1.9.1) | The llama.cpp build it installs does not run on ARM hosts such as GH200 |
+| Download speed of 500 Mbps or more | The model is 10 to 86 GB |
+| CUDA 12.8 or newer | For the llama.cpp build |
+| Traffic at $0.02/GB or less | The download is billed |
+| Not in China | Hugging Face is blocked there |
+
+</details>
 
 | Recommended for | Model (Hugging Face) | File | Size |
 | --- | --- | --- | --- |
@@ -56,13 +85,23 @@ Mark a vast.ai machine as a favorite or ignore it. The lists are shared with eve
 
 ## How the VRAM fit works
 
-Offers with 1 to 4 GPUs of one kind are considered. llama.cpp spreads a model over several GPUs by whole layers
-(`--split-mode layer`), and the vision projector, the context (KV cache) and the working buffers sit on the first
-GPU, so the app checks each GPU, not the total: every GPU needs its share of the model (plus 6% because layers
-don't divide evenly) and 0.8 GB, and the first one also the mmproj, the context for all parallel requests and 2 GB
-more. That has to fit in 97% of the card. So 60 GB on 3x24 GB does not fit, even though 72 GB is more than 60, and
-85.3 GB on one 96 GB card does. More parallel requests or a longer context need more room. The server is started
-with every layer on the GPU; if its log shows any layer on the CPU, the run fails instead of running slowly.
+Only offers that hold the whole model on GPU are listed; the app checks each GPU, not the total. If a layer ends up on
+the CPU after all, the run fails instead of running slowly.
+
+<details>
+<summary>The calculation</summary>
+
+- Offers with 1 to 4 GPUs of one kind are considered. llama.cpp spreads a model over several GPUs by whole layers
+  (`--split-mode layer`).
+- The vision projector, the context (KV cache) and the working buffers sit on the first GPU.
+- Every GPU needs its share of the model (plus 6% because layers don't divide evenly) and 0.8 GB.
+- The first one also needs the mmproj, the context for all parallel requests and 2 GB more.
+- That has to fit in 97% of the card. So 60 GB on 3x24 GB does not fit, even though 72 GB is more than 60, and 85.3 GB
+  on one 96 GB card does.
+- More parallel requests or a longer context need more room.
+- The server is started with every layer on the GPU, and its log is checked for layers on the CPU.
+
+</details>
 
 ## Destroy or stop when finished
 
@@ -76,26 +115,31 @@ with every layer on the GPU; if its log shows any layer on the CPU, the run fail
 
 ## Safety stop and hour cap
 
-The rented instance stops itself when the hour cap passes (6 hours by default) or 30 minutes after captioning ends, so it can't keep billing.
+The instance stops itself when the hour cap passes (6 h by default), or 30 minutes after captioning ended without
+contact from the app. That ends the GPU billing; **a stopped instance keeps billing for its disk until you destroy it**.
 
 <details>
-<summary>More details</summary>
+<summary>How the safety stop works</summary>
 
 The instance watches itself: it stops itself (the disk, with the captions, is kept) when the hour cap (6 h by
 default, set before renting, counted by the instance's own clock from its start) passes, or 30 minutes after
 captioning ended (finished or failed) without contact from the app, or 30 minutes after it started if the app
 never uploaded the images. Captioning goes on when the app closes or your PC goes offline.
 
-The first thing the instance does is check, a few times over about three minutes, that it can stop itself with
-its own vast.ai key (`CONTAINER_API_KEY`). If it can't, it asks vast.ai to stop it right away and doesn't go on.
-Only when the app sees that watchdog running does it start the setup (llama.cpp and the model download) and
-upload the images. Until then a small helper on this PC destroys the instance if the app closes or crashes:
-nothing of yours is on it yet. The app goes on only after that helper has confirmed it is watching, and later
-that it has stood down; if either answer doesn't come, the instance is destroyed and nothing is uploaded. (The
-few seconds between the rental and the helper's start are covered by the run record only: if the app dies
-exactly then, **Server ▸ vast.ai runs…** finds the instance by its label at the next start.)
+**Before anything of yours is uploaded:**
 
-**Destroy** happens only when every uploaded image has a good caption on this PC and the window has written (or
+- The first thing the instance does is check, a few times over about three minutes, that it can stop itself with its own
+  vast.ai key (`CONTAINER_API_KEY`). If it can't, it asks vast.ai to stop it right away and doesn't go on.
+- Only when the app sees that watchdog running does it start the setup (llama.cpp and the model download) and upload the
+  images.
+- Until then a small helper on this PC destroys the instance if the app closes or crashes: nothing of yours is on it
+  yet. The app goes on only after that helper has confirmed it is watching, and later that it has stood down. If either
+  answer doesn't come, the instance is destroyed and nothing is uploaded.
+- The few seconds between the rental and the helper's start are covered by the run record only: if the app dies exactly
+  then, **Server ▸ vast.ai runs…** finds the instance by its label at the next start.
+- A model download that stalls is ended after a minute and goes on where it was.
+
+**Destroying** happens only when every uploaded image has a good caption on this PC and the window has written (or
 deliberately kept) each one. Images that got an error instead of a caption are listed in the log, and the
 instance is then stopped, not destroyed, so the run stays open until you decide. The same goes for a caption the
 app could not write (a read-only or locked caption file): it is offered again by **Server ▸ vast.ai runs…**.
@@ -104,22 +148,39 @@ app could not write (a read-only or locked caption file): it is offered again by
 
 ## Recovery
 
-Open runs are kept in `%APPDATA%\RulzCaptioner\vast_runs.json`, written before the rental is made. When the app
-starts with an open run (or from **Server ▸ vast.ai runs…**) it offers to **Download remaining captions now**
-(starting the instance if it was stopped and still has captions to fetch), **Destroy** it, or **Leave it**, which goes on to the next open run. A run another open window of the app is using is not offered; the log says so. Captions that arrive this way are
-written only where the caption file is still as it was when the run started; changed ones are kept and listed in
-the log, and so are captions whose text in the window was changed but not saved yet. Images no longer in the
-list are still written by path when their caption file is unchanged, and listed in the log. Each caption the
-window has handled is noted (`vast_runs\<run>\applied.txt`), so a later recovery never writes it twice. An
-instance restarted this way stops itself again 2 hours after it started, or 30 minutes after the last contact. A
-run whose rental answer was unclear stays listed with its label until the instance is found; **Forget this run**
-removes it, after you have checked the vast.ai console for that label yourself.
+When the app starts with an open run (or from **Server ▸ vast.ai runs…**) it offers:
+
+- **Download remaining captions now** (starts the instance if it was stopped and still has captions to fetch)
+- **Destroy** it
+- **Leave it**, which goes on to the next open run; **Leave all** stops asking
+
+<details>
+<summary>Details of a recovery</summary>
+
+- Open runs are kept in `%APPDATA%\RulzCaptioner\vast_runs.json`, written before the rental is made. A run another open
+  window of the app is using is not offered; the log says so.
+- Captions that arrive this way are written only where the caption file is still as it was when the run started.
+  Changed ones are kept and listed in the log, and so are captions whose text in the window was changed but not saved
+  yet. Images no longer in the list are still written by path when their caption file is unchanged, and listed in the
+  log.
+- Each caption the window has handled is noted (`vast_runs\<run>\applied.txt`), so a later recovery never writes it
+  twice.
+- An instance restarted this way stops itself again 2 hours after it started, or 30 minutes after the last contact.
+- A run whose rental answer was unclear stays listed with its label until the instance is found with **Look for it
+  again**. **Forget this run** removes it, after you have checked the vast.ai console for that label yourself.
+
+</details>
 
 ## Costs
 
-What you pay vast.ai: the offer's $/h (the GPU plus the disk the app asks for: model + mmproj + twice the upload
-+ 20 GB) for as long as the instance runs; traffic, billed per GB (offers over $0.02/GB are not listed), mostly
-the model download; and the disk of a stopped instance until it is destroyed. The estimate in the list is rough:
-download and load time from the offer's speed, plus a seconds-per-image figure per model.
+What you pay vast.ai:
+
+- the offer's $/h (the GPU plus the disk the app asks for: model + mmproj + twice the upload + 20 GB) for as long as the
+  instance runs
+- traffic, billed per GB (offers over $0.02/GB are not listed), mostly the model download
+- the disk of a stopped instance until it is destroyed
+
+The estimate in the list is rough: download and load time from the offer's speed, plus a seconds-per-image figure per
+model.
 
 New in 1.8.0. Back to [Rulz Training Captioner](Training-Captioner).

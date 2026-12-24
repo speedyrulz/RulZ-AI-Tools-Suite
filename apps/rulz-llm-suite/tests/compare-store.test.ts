@@ -27,6 +27,8 @@ let onChatStart: (req: ChatRequest) => void = () => undefined
 let onEnsure: ((args: unknown[]) => unknown) | null = null
 /** compare:save waits for this promise while set. */
 let saveHold: Promise<void> | null = null
+/** compare:save fails with this while set. */
+let saveError: string | null = null
 /** instances:unload never answers while set. */
 let unloadNever = false
 /** Answers instances:load when set. */
@@ -50,6 +52,7 @@ vi.stubGlobal('window', {
       if (channel === 'compare:list') return []
       if (channel === 'compare:save') {
         if (saveHold) await saveHold
+        if (saveError) throw new Error(saveError)
         return args[0]
       }
       if (channel === 'conversations:save') {
@@ -109,6 +112,7 @@ beforeEach(async () => {
   onEnsure = null
   onLoad = null
   saveHold = null
+  saveError = null
   store = await import('../src/renderer/src/stores/compare')
   models = await import('../src/renderer/src/stores/models')
   chat = await import('../src/renderer/src/stores/chat')
@@ -579,5 +583,34 @@ describe('the compare store', () => {
     expect(st.refusedSetup?.message).toMatch(/Wait for it to finish first/)
     st.dismissRefusal()
     expect(store.useCompare.getState().refusedSetup).toBeNull()
+  })
+})
+
+describe('a compare that could not be saved', () => {
+  it('is saved again as it is by then, and a later failure is reported again', async () => {
+    const failed = (): string[] => toastError.mock.calls.map((c) => String(c[0])).filter((t) => t.startsWith('Could not save the compare'))
+    const a = cand('cold', 'm.gguf', 0.1), b = cand('hot', 'm.gguf', 1.4)
+    saveError = 'ENOSPC: no space left on device'
+    await store.useCompare.getState().create({ blind: false, a, b }, 'one')
+    await store.useCompare.getState().create({ blind: false, a, b }, 'two')
+    expect(failed()).toEqual(['Could not save the compare: ENOSPC: no space left on device It is tried again.'])
+    const ids = store.sessionsOf(store.useCompare.getState().entries).map((s) => s.id)
+    expect(ids).toHaveLength(2)
+
+    // The disk is fine again: both are written without a further change, as they are in memory now.
+    saveError = null
+    calls = []
+    await new Promise((r) => setTimeout(r, 5500))
+    expect(saves().map((s) => s.id).sort()).toEqual([...ids].sort())
+    for (const s of saves()) expect(s).toBe(store.sessionsOf(store.useCompare.getState().entries).find((x) => x.id === s.id))
+    // Nothing waits any more, so nothing is written again.
+    calls = []
+    await new Promise((r) => setTimeout(r, 5500))
+    expect(saves()).toHaveLength(0)
+
+    // A new failure is a new message.
+    saveError = 'EBUSY'
+    await store.useCompare.getState().create({ blind: false, a, b }, 'three')
+    expect(failed()).toHaveLength(2)
   })
 })

@@ -1090,7 +1090,8 @@ left in the queue, the instance stops itself. The GPU's billing ends, but **the 
 
 - "Ends" means finished, stopped or failed. *Start* on vast.ai brings the instance back with every file.
 - The run strip counts the three minutes down; switching it off or starting a run cancels, **Kill** switches it off,
-  and runs waiting in a paused queue keep the instance running.
+  and runs waiting in a paused queue keep the instance running. So does a LoRA test or a *Score sample folders* run: the
+  three minutes start when it ends.
 - It waits for a run to have run since you switched it on, so it never stops an instance you have only just opened.
 - *Stop the instance now* does the same at once, after a confirmation.
 - Both use `CONTAINER_API_KEY`, the key vast.ai gives every instance for itself (start, stop and destroy of that one

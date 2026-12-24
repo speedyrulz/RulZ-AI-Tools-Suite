@@ -83,6 +83,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 | Version | What changed |
 | --- | --- |
 | 5.3.0 | Security and stability fixes from an audit. |
+| 5.2.3 | A rented instance no longer stops in the middle of a LoRA test. |
 | 5.2.2 | Less graphics memory and RAM at the peaks, with the same results. |
 | 5.2.1 | Google Colab: a tampered run package can no longer delete other folders. |
 | 5.2.0 | FLUX.2 Klein 9B samples as Fizgig does. |
@@ -108,6 +109,7 @@ The newest versions in short. The boxes under the table hold the details and eve
   - *Render helper:* **update the app on this PC and on the instance together**, as both must agree on what a render job holds.
   - The web build tools are newer (Vite 7.3.8, Tailwind CSS 4.1.18), which closes two security notices. The README, the docs and this wiki were checked against the code.
   - Tested on Linux and Windows with small stand-in models, not in a training run on a real model or on a real instance.
+- **5.2.3: A rented instance no longer stops in the middle of a LoRA test.** With *Stop this vast.ai instance when the runs are done* on, the instance looked only at training runs, so a LoRA test or a *Score sample folders* run longer than three minutes could be cut off. Both now hold the stop off, and the three minutes start when they end. The Fleet also no longer sends the next queued run to an instance whose GPU a LoRA test is using. Not yet tried on a real instance.
 - **5.2.2: Less graphics memory and RAM at the peaks, with the same results.**
   - *Before training:* reading captions keeps only the layers a model uses (FLUX.2 Klein, FLUX.3, Z-Image, Krea 2, FIBO, P-H3), and a still picture through the Wan and Qwen-Image 2.1 VAEs keeps no video cache.
   - *Loading:* a Wan 2.2 file is converted one layer at a time instead of whole, which matters most for the two A14B experts.

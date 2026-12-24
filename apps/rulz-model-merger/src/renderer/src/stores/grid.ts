@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { GridJob, GridRequest, GridRowKind, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from '@shared/grid'
-import { GRID_ASK_CELLS, GRID_MAX_PROMPTS, GRID_MAX_VALUES, GRID_START_CANCELLED, gridRowCount, gridYCount } from '@shared/grid'
+import { GRID_ASK_CELLS, GRID_MAX_PROMPTS, GRID_MAX_VALUES, GRID_START_CANCELLED, GRID_UNKNOWN, gridRowCount, gridYCount } from '@shared/grid'
 import type { ServerState } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
 import {
@@ -702,8 +702,11 @@ export const useGrid = create<GridStore>((set, get) => ({
     try {
       await invoke('grid:delete', id)
     } catch (e) {
-      toast.error(errText(e))
-      return
+      // Its folder is gone already (deleted in Explorer, say): then it only has to leave the list.
+      if (errText(e) !== GRID_UNKNOWN) {
+        toast.error(errText(e))
+        return
+      }
     }
     const grids = removeGrid(get().grids, id)
     set({
