@@ -40,6 +40,7 @@ from posematch.engine.errors import (
     WorkerStopped,
     WorkerTimeout,
     build_vram_error,
+    is_cuda_failure,
 )
 from posematch.engine.registry import create_engine
 from posematch.engine.runner import FileAnalysis, _notify
@@ -545,12 +546,15 @@ class EngineWorker:
                 raise ImageReadError(
                     str(reply.get("message")), temporary=bool(reply.get("temporary")))
             if kind == "engine_error":
-                raise EngineAnalyseError(
+                failed = EngineAnalyseError(
                     str(reply.get("type_name")), str(reply.get("message")),
                     width=reply.get("width"), height=reply.get("height"),
                     thumbnail_jpeg=wire.bytes_from_b64(reply.get("thumbnail_b64")),
                     stage=str(reply.get("stage") or "engine"),
                 )
+                if failed.stage == "engine" and is_cuda_failure(failed.message):
+                    self._kill(child)  # CUDA stays broken in that process: the next call starts a new one
+                raise failed
             if kind == "load_failed":
                 error: EngineWorkerError = EngineLoadError(
                     str(reply.get("type_name")), str(reply.get("message")), self.engine_id)
