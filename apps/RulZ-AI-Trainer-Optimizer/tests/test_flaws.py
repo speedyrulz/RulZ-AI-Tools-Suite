@@ -309,3 +309,9 @@ def test_a_run_the_user_stopped_early_never_claims_gone(tmp_path):
     assert child(stop + 'step 800/2000 loss 0.5 avg 0.5 lr 1e-4\n', 800).status == GONE
     # a stop at the last step leaves nothing out
     assert child('INFO Stop requested at step 2000\n', 2000).status == GONE
+
+
+def test_a_file_nested_without_end_has_no_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(flaws, 'flaws_path', lambda: tmp_path / 'flaws.json')
+    (tmp_path / 'flaws.json').write_text('[' * 200_000, encoding='utf-8')
+    assert flaws.get('any run') is None
