@@ -43,6 +43,58 @@ namespace RulZImageGrid
     }
 
     /// <summary>
+    /// The area that is shown enlarged as a detail. It is kept as shares of the whole image, as displayed and before any crop:
+    /// x, y, width and height from 0 to 1. So it is the same spot in the same picture at another size.
+    /// </summary>
+    static class DetailArea
+    {
+        /// <summary>The shares for an area of an image, in its pixels.</summary>
+        public static Rect Share(Int32Rect area, int w, int h) =>
+            new Rect((double)area.X / w, (double)area.Y / h, (double)area.Width / w, (double)area.Height / h);
+
+        /// <summary>
+        /// The area in an image of this size: its edges on the nearest whole pixels, inside the image and at least one pixel. For
+        /// the image it was marked on these are the marked pixels. Everything that shows a detail starts here.
+        /// </summary>
+        public static Int32Rect In(Rect share, int w, int h)
+        {
+            var (x, width) = Along(share.X, share.Width, w);
+            var (y, height) = Along(share.Y, share.Height, h);
+            return new Int32Rect(x, y, width, height);
+        }
+
+        static (int start, int length) Along(double start, double length, int side)
+        {
+            // The far edge is rounded by itself, not the length: then two areas that touch in one image do so in every size.
+            int Edge(double share, int min, int max) => (int)Math.Max(min, Math.Min(max, Math.Floor(share * side + 0.5)));
+            int first = Edge(start, 0, side - 1);
+            return (first, Edge(start + length, first + 1, side) - first);
+        }
+
+        /// <summary>These numbers are an area inside an image, but for the last digits of a sum.</summary>
+        public static bool IsValid(double x, double y, double width, double height)
+        {
+            bool Side(double start, double length) => start >= 0 && start < 1 && length > 0 && start + length <= 1 + 1e-9; // false for NaN
+            return Side(x, width) && Side(y, height);
+        }
+
+        /// <summary>
+        /// Draws the line around the area on the image in slot <paramref name="i"/>, if there is one to draw. For the editor and the
+        /// export alike. It is part of the picture, so its color is the same in every theme.
+        /// </summary>
+        public static void DrawOutline(DrawingContext dc, GridLayout layout, int i, int w, int h)
+        {
+            if (!(layout.Outline(i, w, h) is (Rect outer, Rect inner))) return;
+            // One shape rather than four lines, which would show where they meet.
+            var ring = new GeometryGroup { FillRule = FillRule.EvenOdd };
+            ring.Children.Add(new RectangleGeometry(outer));
+            ring.Children.Add(new RectangleGeometry(inner));
+            ring.Freeze();
+            dc.DrawGeometry(Ui.Red, null, ring);
+        }
+    }
+
+    /// <summary>
     /// One piece of a tile's picture: which area of the image it shows, and where that goes. The editor and the export both
     /// take their pieces from <see cref="GridLayout.Parts"/> and their pixels from <see cref="From"/>, so they match.
     /// </summary>

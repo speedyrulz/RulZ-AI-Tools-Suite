@@ -30,6 +30,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - **Layout**: columns, padding, text sizes, background (white, gray, black or transparent) and text color.
 - **Images of different shapes**: rows that are only as high as their own images, and *Crop to shape* to show every
   image in one shape.
+- **Details**: right-click an image > *Mark a detail…* and draw a box, to show the same area of every image enlarged,
+  under each image or instead of it.
 - **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*.
 - **Export** (Ctrl+E): one PNG or JPG (with a quality setting) at 1–200% of full resolution, with a live preview and the
   exact size in pixels.
@@ -42,11 +44,12 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
   under *Grids from folders and empty slots* below.
 - Dropping onto the grid inserts the images at the slot marked in red.
 - Big batches load several images at once, with progress in the status bar.
-- Right-click a tile to edit its text, remove it, *Remove and leave a gap* or show it in File Explorer.
+- Right-click a tile to edit its text, remove it, *Remove and leave a gap*, show it in File Explorer, *Mark a detail…* or
+  (while there is one) *Clear detail*.
 - **Arrange**, in both looks, has *From folders…*, *Swap rows and columns*, *By numbers in the names…*,
   *Text from generation settings…* and *Sort A–Z* (img2 before img10 too).
 - Undo (Ctrl+Z) and redo (Ctrl+Y or Ctrl+Shift+Z) are also in the **Grid** menu, in both looks. They cover the images, their
-  text, the labels and the layout options. While you type in a box, Ctrl+Z stays with that box.
+  text, the labels, the layout options and the detail. While you type in a box, Ctrl+Z stays with that box.
 - Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
 
 </details>
@@ -136,10 +139,11 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 
 - The **Grid** menu has *Save grid* (Ctrl+S), *Save grid as…*, *Open grid…* and *Find missing images…*. A grid file
   dropped by itself on the window or the .exe opens too.
-- A `.rulzgrid` file holds the layout options, labels, texts, empty slots and *where* the images are, not the images.
+- A `.rulzgrid` file holds the layout options, labels, texts, empty slots, the detail and *where* the images are, not the images.
   They are looked for from the grid file's folder first, then by their full path, so you can move the file together with
   its images.
 - A grid saved with 1.13.0 or newer needs 1.13.0 or newer to open. Older grid files still open, and look as before.
+  A grid saved with 1.14.0 or newer needs 1.14.0 or newer.
 - The one exception is pasted pictures: saving copies them to a `<name> pictures` folder beside the grid file. Move that
   folder together with the file.
 - Images that aren't found say *File not found*. *Find missing images…* looks for them by file name in a folder you
@@ -147,7 +151,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - Opening a grid replaces the one on screen (Undo brings it back). A `*` after the file name in the title bar marks
   changes that aren't saved.
 - The app asks whether to save before closing, clearing, opening or a grid from folders would lose something: changes
-  to a grid that has a file, or texts, labels or gaps you made in one that doesn't.
+  to a grid that has a file, or texts, labels, gaps or a detail you made in one that doesn't.
 - Images on a network share (other than the one the grid file is on) are only looked for after you say yes, because
   looking there can send your Windows sign-in details to that computer. With more than 15 shares in one file, none is
   looked at.
@@ -180,6 +184,25 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 </details>
 
 <details>
+<summary>Details: the same area of every image, enlarged</summary>
+
+- Right-click an image > *Mark a detail…* and drag a box over it. The box can be moved and resized; the arrow keys move
+  it, with Shift they resize it, and with Ctrl they take bigger steps.
+- The same area of every image is shown, fitted to the tile size (also where *Enlarge smaller images to fill tiles* is
+  off), **Under each image** (at first) or **Instead of the image**.
+- **Red outline on the whole image** (on at first, only with the detail under the image) shows where the area is. It is
+  in the exported and copied picture too.
+- The area is kept in proportion to the image, so the same picture at other sizes lines up. Images of different shapes
+  may not show the same spot, and the window says so.
+- With *Crop to shape*, the area still counts from the whole image, so it can show a part that the crop leaves out.
+- *Clear detail* (right-click an image, or the Layout panel; the side panel in the old look) goes back to the grid as it
+  was. *Clear All*, a new grid from folders and removing the last image drop the detail too.
+- Marking and clearing are one undo step each. A detail is saved in grid files. Where it goes and the red outline are
+  remembered for the next start; the area isn't. Your files are never changed.
+
+</details>
+
+<details>
 <summary>Dark or light look, and what is remembered</summary>
 
 - Black and red (the default) or white and red, matching the other RulZ apps.
@@ -187,7 +210,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`, with the layout options. Padding and text sizes are saved
   only if you set them by hand; *Auto-size text & padding* forgets them. Labels, the text under images and *Keep rows
   and columns* aren't kept there (a grid file keeps them), nor is the column count of a grid that keeps its rows and
-  columns. The options of a grid you open aren't remembered unless you change them.
+  columns. The area of a detail isn't kept there either. The options of a grid you open aren't remembered unless you change them.
 
 </details>
 
@@ -209,6 +232,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - When they all go in whole and at the exact size they are loaded in (images of one size at 100% or 50%, for example),
   the picture is drawn a few rows at a time while it is saved, so it is never in memory as a whole either.
   An image that *Crop to shape* cuts doesn't go in whole.
+- With a detail, the finished picture is always held in memory as a whole, so a very large one needs much more.
 - Otherwise saving needs memory for the finished picture plus a few source images.
 - The memory shown in the Export window takes this into account.
 
@@ -253,7 +277,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, undo, grid files, copy and paste, arranging by file names, reading generation settings, row heights and crop, and the main window shown off screen). The release workflow does this.
+  background threads, undo, grid files, copy and paste, arranging by file names, reading generation settings, row heights and crop, details, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -275,8 +299,11 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/PngText.cs` | Reads the texts stored in a PNG |
 | `src/SettingsPlan.cs` | Which settings differ, which can be labels, and what goes under each image |
 | `src/SettingsTextWindow.cs` | The *Text from generation settings* window |
+| `src/DetailWindow.cs` | The *Mark a detail* window |
+| `src/DetailBox.cs` | The box drawn there: drawing, moving and resizing it, in image pixels |
+| `src/MainWindow.Detail.cs` | Marking and clearing a detail, and the state of its options |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
-| `src/PictureParts.cs` | The shapes of *Crop to shape*, and which part of an image a tile shows |
+| `src/PictureParts.cs` | The shapes of *Crop to shape*, the area of a detail and its outline, and which parts of an image a tile shows |
 | `src/Cells.cs` | The grid's cells, a whole grid as one undo step, which file it is in, and the layout options kept between starts |
 | `src/MainWindow.GridFile.cs` | Saving and opening a grid, asking before changes are lost, and *Find missing images* |
 | `src/GridFile.cs` | The `.rulzgrid` format (JSON): writes it, checks all of it when reading, and finds its images |
@@ -300,6 +327,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/NamePartsTests.cs`, `tests/WindowTests.Numbers.cs` | Tests for arranging by numbers in the names |
 | `tests/GenerationTests.cs`, `tests/GenerationGraphs.cs`, `tests/WindowTests.SettingsText.cs` | Tests for text from generation settings |
 | `tests/FitTests.cs`, `tests/FitTests.Pixels.cs`, `tests/WindowTests.Fit.cs` | Tests for *Row height* and *Crop to shape* |
+| `tests/DetailTests.cs`, `tests/DetailTests.Pixels.cs`, `tests/WindowTests.Detail.cs` | Tests for details |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |

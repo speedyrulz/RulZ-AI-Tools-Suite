@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
+using System.Windows;
 using System.Windows.Media;
 
 namespace RulZImageGrid
@@ -44,8 +45,9 @@ namespace RulZImageGrid
         /// Goes up when a file can hold something that an older app would lose. Files with a lower number must always open;
         /// one with a higher number is refused.
         /// 2 (1.13.0): the settings have "rowHeight" and "crop".
+        /// 3 (1.14.0): and "detail", "detailPlace" and "detailOutline".
         /// </summary>
-        public const int Format = 2;
+        public const int Format = 3;
 
         internal const int MaxBytes = 16 << 20, MaxCells = 10000, MaxText = 10000, MaxSide = 1000000;
         const int MaxDepth = 100;
@@ -72,6 +74,7 @@ namespace RulZImageGrid
             string at = GridPaths.Normalize(path), folder = at == null ? null : GridPaths.Folder(at);
             var s = grid.CopySettings();
             string Number(double v) => v.ToString("R", CultureInfo.InvariantCulture);
+            string Exact(double v) => v.ToString("G17", CultureInfo.InvariantCulture); // "R" can be a last digit off in a 64-bit app
             string Bit(bool v) => v ? "true" : "false";
             string Lines(List<string> list) => "[" + string.Join(", ", list.Select(Quote)) + "]";
 
@@ -91,6 +94,9 @@ namespace RulZImageGrid
                 ("enlarge", Bit(s.Upscale)),
                 ("rowHeight", Quote(LayoutOptions.RowHeightName(s.FitRows))),
                 ("crop", Quote(CropShapes.NameOf(s.CropShape))),
+                ("detail", s.Detail is Rect d ? $"{{ \"x\": {Exact(d.X)}, \"y\": {Exact(d.Y)}, \"width\": {Exact(d.Width)}, \"height\": {Exact(d.Height)} }}" : "null"),
+                ("detailPlace", Quote(LayoutOptions.DetailPlaceName(s.DetailInstead))),
+                ("detailOutline", Bit(s.DetailOutline)),
                 ("showText", Bit(s.ShowCaptions)),
                 ("textSize", Number(s.CaptionFont)),
                 ("textLines", Number(s.CaptionLines)),
@@ -216,19 +222,27 @@ namespace RulZImageGrid
                 TextColorMode = Array.IndexOf(LayoutOptions.TextColors, Get<string>(options, "textColor")),
             };
             if (s.TextColorMode < 0) throw Damaged("\"textColor\" isn't one of the text colors");
-            // Files of before 1.13.0 have neither, and their grids look as they did then.
-            bool Has(string name) => format >= 2 || options.ContainsKey(name);
-            if (Has("rowHeight"))
+            // Files of before these options have none of them, and their grids look as they did then.
+            bool Has(string name, int since) => format >= since || options.ContainsKey(name);
+            if (Has("rowHeight", 2))
             {
                 int rows = Array.IndexOf(LayoutOptions.RowHeights, Get<string>(options, "rowHeight"));
                 if (rows < 0) throw Damaged("\"rowHeight\" isn't one of the row heights");
                 s.FitRows = rows == 1;
             }
-            if (Has("crop"))
+            if (Has("crop", 2))
             {
                 s.CropShape = CropShapes.Find(Get<string>(options, "crop"));
                 if (s.CropShape < 0) throw Damaged("\"crop\" isn't one of the shapes");
             }
+            if (Has("detail", 3)) s.Detail = ReadDetail(options);
+            if (Has("detailPlace", 3))
+            {
+                int place = Array.IndexOf(LayoutOptions.DetailPlaces, Get<string>(options, "detailPlace"));
+                if (place < 0) throw Damaged("\"detailPlace\" isn't one of the places for a detail");
+                s.DetailInstead = place == 1;
+            }
+            if (Has("detailOutline", 3)) s.DetailOutline = Get<bool>(options, "detailOutline");
             string back = Get<string>(options, "background");
             int known = Array.FindIndex(MainWindow.Backgrounds, b => string.Equals(LayoutOptions.BackgroundName(b.Color, b.Transparent), back, StringComparison.OrdinalIgnoreCase));
             if (known < 0) throw Damaged("\"background\" isn't one of the backgrounds");
@@ -238,6 +252,15 @@ namespace RulZImageGrid
             var slots = Get<object[]>(file, "cells");
             if (slots.Length > MaxCells) throw Damaged($"it has {slots.Length:N0} slots, and {MaxCells:N0} is the most there can be");
             return new SavedGrid { Settings = s, Cells = slots.Select(ReadCell).ToList() };
+        }
+
+        static Rect? ReadDetail(Dictionary<string, object> options)
+        {
+            if (options.TryGetValue("detail", out object none) && none == null) return null;
+            var d = Get<Dictionary<string, object>>(options, "detail");
+            double Share(string name) => Number(d, name, 0, 1);
+            double x = Share("x"), y = Share("y"), width = Share("width"), height = Share("height");
+            return DetailArea.IsValid(x, y, width, height) ? new Rect(x, y, width, height) : throw Damaged("\"detail\" isn't an area inside the image");
         }
 
         static SavedCell ReadCell(object value)
@@ -301,7 +324,9 @@ namespace RulZImageGrid
         static bool AsNumber(object v, out double number)
         {
             bool ok = v is int || v is long || v is decimal || v is double;
-            number = ok ? Convert.ToDouble(v, CultureInfo.InvariantCulture) : 0;
+            // The reader makes a decimal of most numbers, and converting one to a double can be a last digit off. Its text isn't.
+            number = v is decimal d ? double.Parse(d.ToString(CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture)
+                : ok ? Convert.ToDouble(v, CultureInfo.InvariantCulture) : 0;
             return ok;
         }
 

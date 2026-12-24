@@ -17,7 +17,7 @@ namespace RulZImageGrid
     public partial class MainWindow
     {
         const string AppName = "RulZ Image Grid", GridFilter = "Image grids (*" + GridFile.Extension + ")|*" + GridFile.Extension;
-        const string NotFound = "File not found", NetworkImage = "Network image, not opened"; // on the tiles
+        const string NotFound = "File not found", ShapeChanged = "Its shape changed", NetworkImage = "Network image, not opened"; // on the tiles
 
         GridDocument document; // the grid on screen: its file, and what is in that
         int saves;             // the ones running or waiting for the one before them
@@ -157,7 +157,7 @@ namespace RulZImageGrid
                 if (first != null) first += " ";
                 return document.Path != null
                     ? AskSave(this, "Save the changes?", $"{first}\"{Path.GetFileName(document.Path)}\" has changes that aren't saved. {string.Format(lost, "they")}\n\nSave the changes?")
-                    : AskSave(this, "Save this grid?", $"{first}This grid isn't saved yet. {string.Format(lost, "its texts, labels and gaps")}\n\nSave this grid?");
+                    : AskSave(this, "Save this grid?", $"{first}This grid isn't saved yet. {string.Format(lost, S.Detail == null ? "its texts, labels and gaps" : "its texts, labels, gaps and marked detail")}\n\nSave this grid?");
             }
             finally { asking = false; }
         }

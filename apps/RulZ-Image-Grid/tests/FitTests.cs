@@ -23,7 +23,7 @@ static partial class FitTests
         ExportMemory();
     }
 
-    static GridSettings Plain(int columns, int padding) =>
+    internal static GridSettings Plain(int columns, int padding) =>
         new GridSettings { Columns = columns, Padding = padding, ShowCaptions = false, ShowColLabels = false, ShowRowLabels = false };
 
     static int Shape(string name)
@@ -33,7 +33,7 @@ static partial class FitTests
         return i;
     }
 
-    static ImageItem Item(int w, int h, string text = null) => new ImageItem { PixelW = w, PixelH = h, Name = "x", Text = text };
+    internal static ImageItem Item(int w, int h, string text = null) => new ImageItem { PixelW = w, PixelH = h, Name = "x", Text = text };
 
     static void Defaults()
     {
@@ -246,7 +246,7 @@ static partial class FitTests
                     }
     }
 
-    static int SlowHit(GridLayout L, Point p)
+    internal static int SlowHit(GridLayout L, Point p)
     {
         if (p.X < L.X0 || p.Y < L.Y0) return -1;
         int hit = -1;
@@ -261,7 +261,7 @@ static partial class FitTests
         return hit;
     }
 
-    static int SlowDrop(GridLayout L, Point p, int max)
+    internal static int SlowDrop(GridLayout L, Point p, int max)
     {
         int c = 0, r = 0;
         while (c < L.Cols - 1 && p.X >= L.ColX(c + 1) - L.P / 2) c++;

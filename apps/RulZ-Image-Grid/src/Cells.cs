@@ -118,7 +118,7 @@ namespace RulZImageGrid
 
         /// <summary>
         /// True when closing <paramref name="now"/> would lose something: changes since it was saved or, when it never
-        /// was, texts, labels or gaps made by hand. Images that were only dropped are quickly dropped again.
+        /// was, texts, labels, gaps or a detail made by hand. Images that were only dropped are quickly dropped again.
         /// </summary>
         public bool Unsaved(GridState now)
         {
@@ -128,6 +128,7 @@ namespace RulZImageGrid
             while (last >= 0 && now.Cells[last].IsEmpty) last--; // the ones at the end only fill the last row
             var began = new HashSet<int>(Start.Cells.Select(c => c.Id));
             if (now.Cells.Take(last + 1).Any(c => c.IsEmpty && !began.Contains(c.Id))) return true;
+            if (now.HasDetail) return true;
             // Labels that were there at the start count once there are images under them: they came from a grid before this one.
             return now.HasLabels && (!now.SameLabels(Start) || (now.Cells.Count > 0 && Start.Cells.Count == 0));
         }
@@ -167,13 +168,14 @@ namespace RulZImageGrid
             && Cells.Count == other.Cells.Count && Cells.Zip(other.Cells, (a, b) => a.SameAs(b)).All(same => same);
 
         internal bool HasLabels => settings.ColLabels.Concat(settings.RowLabels).Any(l => l.Trim().Length > 0);
+        internal bool HasDetail => settings.Detail != null;
         internal bool SameLabels(GridState other) =>
             settings.ColLabels.SequenceEqual(other.settings.ColLabels) && settings.RowLabels.SequenceEqual(other.settings.RowLabels);
     }
 
     /// <summary>
-    /// The layout options that come back at the next start, in settings.ini. Labels and Keep rows and columns are left out:
-    /// they belong to one grid.
+    /// The layout options that come back at the next start, in settings.ini. Labels, Keep rows and columns and the area of a
+    /// detail are left out: they belong to one grid.
     /// An option at its default isn't stored.
     /// </summary>
     static class LayoutOptions
@@ -202,6 +204,8 @@ namespace RulZImageGrid
             s.Upscale = Switch("gridEnlarge", Default.Upscale);
             s.FitRows = string.Equals(from.Get("gridRowHeight", "").Trim(), RowHeightName(true), StringComparison.OrdinalIgnoreCase);
             s.CropShape = Math.Max(0, CropShapes.Find(from.Get("gridCrop", "").Trim()));
+            s.DetailInstead = string.Equals(from.Get("gridDetail", "").Trim(), DetailPlaceName(true), StringComparison.OrdinalIgnoreCase);
+            s.DetailOutline = Switch("gridDetailOutline", Default.DetailOutline);
             s.ShowCaptions = Switch("gridCaptions", Default.ShowCaptions);
             s.ShowColLabels = Switch("gridColumnLabels", Default.ShowColLabels);
             s.ShowRowLabels = Switch("gridRowLabels", Default.ShowRowLabels);
@@ -247,6 +251,8 @@ namespace RulZImageGrid
             Put("gridEnlarge", Bit(s.Upscale), Bit(Default.Upscale));
             Put("gridRowHeight", RowHeightName(s.FitRows), RowHeightName(Default.FitRows));
             Put("gridCrop", CropShapes.NameOf(s.CropShape), CropShapes.NameOf(Default.CropShape));
+            Put("gridDetail", DetailPlaceName(s.DetailInstead), DetailPlaceName(Default.DetailInstead));
+            Put("gridDetailOutline", Bit(s.DetailOutline), Bit(Default.DetailOutline));
             Put("gridCaptions", Bit(s.ShowCaptions), Bit(Default.ShowCaptions));
             Put("gridColumnLabels", Bit(s.ShowColLabels), Bit(Default.ShowColLabels));
             Put("gridRowLabels", Bit(s.ShowRowLabels), Bit(Default.ShowRowLabels));
@@ -266,6 +272,10 @@ namespace RulZImageGrid
 
         internal static string RowHeightName(bool fit) => RowHeights[fit ? 1 : 0];
 
+        internal static readonly string[] DetailPlaces = { "under", "instead" }; // GridSettings.DetailInstead off and on
+
+        internal static string DetailPlaceName(bool instead) => DetailPlaces[instead ? 1 : 0];
+
         internal static string BackgroundName(Color c, bool transparent) => transparent ? "transparent" : $"#{c.R:X2}{c.G:X2}{c.B:X2}";
 
         /// <summary>
@@ -280,6 +290,8 @@ namespace RulZImageGrid
             if (now.Upscale == fromFile.Upscale) own.Upscale = usual.Upscale;
             if (now.FitRows == fromFile.FitRows) own.FitRows = usual.FitRows;
             if (now.CropShape == fromFile.CropShape) own.CropShape = usual.CropShape;
+            if (now.DetailInstead == fromFile.DetailInstead) own.DetailInstead = usual.DetailInstead;
+            if (now.DetailOutline == fromFile.DetailOutline) own.DetailOutline = usual.DetailOutline;
             if (now.ShowCaptions == fromFile.ShowCaptions) own.ShowCaptions = usual.ShowCaptions;
             if (now.ShowColLabels == fromFile.ShowColLabels) own.ShowColLabels = usual.ShowColLabels;
             if (now.ShowRowLabels == fromFile.ShowRowLabels) own.ShowRowLabels = usual.ShowRowLabels;

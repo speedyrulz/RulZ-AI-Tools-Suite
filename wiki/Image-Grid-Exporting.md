@@ -13,6 +13,9 @@ Export makes a picture. To keep the grid itself and change it later, use
 - **Full resolution (100%)** is the size where no picture is shrunk (each tile is as wide as the widest picture and
   as tall as the tallest), so the largest pictures keep their original resolution. With
   [Crop to shape](Image-Grid-Building-a-Grid#pictures-of-different-shapes), it's the cropped pictures that count.
+- A [detail](Image-Grid-Building-a-Grid#details) under each picture makes the image taller; **Instead of the image** shows
+  only the details. The red outline is in the file. With **Crop to shape**, a detail larger than the cropped
+  pictures is shrunk to fit the tile.
 - **Scale (% of original)** goes from 1% to 200%. The slider covers 1% to 100%; to go higher, type the number
   (up to 200; anything higher counts as 200, and the box changes to say so) in the box next to it.
 - The **100%**, **75%**, **50%**, **25%** and **10%** buttons jump straight to those sizes.
@@ -28,6 +31,8 @@ Export makes a picture. To keep the grid itself and change it later, use
   50%, for example), the finished image is also made a few rows at a time, which needs far less memory.
 - Otherwise (pictures cut by **Crop to shape**, smaller pictures enlarged to fill their tiles, a scale above 100%, or one that gives a fraction of a pixel)
   the whole finished image has to fit in memory.
+- With a [detail](Image-Grid-Building-a-Grid#details), the whole finished image always has to fit in memory, so a very large
+  one needs much more.
 
 </details>
 

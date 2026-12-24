@@ -29,6 +29,8 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
   and the text color. These options come back at the next start.
 - **Pictures of different shapes:** **Row height** can make each row only as high as its own pictures, and **Crop to
   shape** shows every picture in the same shape.
+- **Details:** right-click a picture > **Mark a detail…** and draw a box, to show the same area of every picture
+  enlarged, under each picture or instead of it.
 - **Export:** save the grid as a PNG or JPG at any size from 1% to 200% of full resolution, with the exact size in
   pixels shown before you save, and a preview.
 - **Dark or light:** black and red, or white and red, like the other RulZ apps.
@@ -61,6 +63,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.14.0** | **Mark a detail…** shows the same area of every picture enlarged. |
 | **1.13.0** | Rows that are only as high as their own pictures, and **Crop to shape**. |
 | **1.12.0** | **Arrange** > **Text from generation settings…** writes the seed, steps, model and more under each picture. |
 | **1.11.0** | **Arrange** > **By numbers in the names…** lines pictures up by what changes in their file names, such as the training step. |
@@ -74,6 +77,13 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 <details>
 <summary>Every version in detail</summary>
+
+**1.14.0**
+
+- **Mark a detail…** (right-click a picture): draw a box, and the same area of every picture is shown enlarged, under each
+  picture or instead of it. A red outline on the whole picture can show where it is, and is in the saved picture too.
+- **Clear detail** goes back. Marking and clearing can be undone, and the detail is saved in grid files.
+- **A grid saved with 1.14.0 or newer** needs 1.14.0 or newer to open. Older grid files still open.
 
 **1.13.0**
 

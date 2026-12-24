@@ -82,8 +82,9 @@ more, choose the other.
 - Click a picture to select it. The bar at the bottom shows its name, size and where it is on your PC. Click an
   empty spot to deselect.
 - **Remove** (or **Delete**) takes the selected picture out of the grid. **Delete** does nothing while you're
-  holding a picture to drag it. **Right-click** a picture for *Edit text*, *Remove from grid*, *Remove and leave a gap*
-  and *Show in File Explorer* (which tells you if the file has gone).
+  holding a picture to drag it. **Right-click** a picture for *Edit text*, *Remove from grid*, *Remove and leave a gap*,
+  *Show in File Explorer* (which tells you if the file has gone), [Mark a detail…](#details) and, while there is one,
+  *Clear detail*.
 - Adding pictures in front of the selected one keeps the same picture selected.
 - **Clear All** empties the grid (it asks first, and offers to save if
   [something would be lost](#saving-and-opening-a-grid)). Pictures that were still loading are dropped too. **Undo** brings the grid back.
@@ -194,8 +195,8 @@ menu (**Grid ▾** in the toolbar, or **Grid** in the new look's header), which 
 The same menu [copies and pastes](#copy-and-paste), and [saves and opens grids](#saving-and-opening-a-grid).
 
 - It covers adding, moving, removing, sorting, swapping rows and columns, arranging by numbers, text from generation
-  settings, grids from folders, clearing, opening a grid, finding missing pictures, the text under pictures, labels and
-  layout options.
+  settings, grids from folders, clearing, opening a grid, finding missing pictures, the text under pictures, labels,
+  layout options and marking or clearing a [detail](#details).
 - It keeps up to 50 steps, until you close the app. Typing a label, or holding a number button, counts as one step.
 - While you're typing in a box, **Ctrl+Z** undoes your typing in that box instead.
 - A picture that undo brings back is read from its file again. If the file is gone, its tile says *File not found*.
@@ -213,10 +214,11 @@ You can also drop a grid file on the window or on `RulZ Image Grid.exe`. Drop it
 pictures are added and the grid file is left out. Double-clicking it in File Explorer doesn't open the app.
 
 A grid file ends in `.rulzgrid`. It holds the layout options, row and column labels, the text under pictures, empty slots,
-**Keep rows and columns**, and **where your pictures are**. It does **not** hold the pictures themselves, so keep them.
+**Keep rows and columns**, the [detail](#details), and **where your pictures are**. It does **not** hold the pictures themselves, so keep them.
 You can move the grid file **together with its pictures** (the whole folder, for example) and it still finds them.
 
 A grid saved with 1.13.0 or newer needs 1.13.0 or newer to open. Older grid files still open, and look as before.
+A grid saved with 1.14.0 or newer needs 1.14.0 or newer.
 
 [Pasted pictures](#copy-and-paste) are copied when you save, to a folder beside the grid file named after it:
 `my grid pictures` for `my grid.rulzgrid`. **Move the folder together with the grid file.**
@@ -228,7 +230,7 @@ The title bar shows the file's name, with a `*` while there are changes that are
 something:
 
 - a grid with a file: any change since you saved it;
-- a grid without a file: text you wrote under pictures, labels or gaps you made. Pictures you only dropped in are not
+- a grid without a file: text you wrote under pictures, labels, gaps or a detail you made. Pictures you only dropped in are not
   asked about.
 
 ### Missing pictures
@@ -268,6 +270,9 @@ screen load a sharper copy in the background, so they may look soft for a moment
 | Enlarge smaller images to fill tiles | Tiles are as wide as the widest picture and as tall as the tallest (rows can be lower with **Fit each row**). On: smaller pictures are enlarged to fit the tile, keeping their shape. Off: they stay at their own size. Either way a picture sits centered at the bottom of its tile, on its label. | On |
 | Row height | **Same for every row**, or **Fit each row** (see [below](#pictures-of-different-shapes)). | Same for every row |
 | Crop to shape | **Off**, 1:1, 4:5, 3:4, 2:3, 3:2, 4:3, 16:9 or 9:16 (see [below](#pictures-of-different-shapes)). | Off |
+| Detail | **Under each image** or **Instead of the image** (see [below](#details)). Greyed out until you mark a detail. | Under each image |
+| Red outline on the whole image | Shows where the detail is. Greyed out without a detail, or with **Instead of the image**. | On |
+| Clear detail | A button that removes the detail. | |
 
 Type a number in a box, click its small arrows, or press the Up and Down arrow keys.
 
@@ -284,6 +289,26 @@ Grids look as before until you change them.
   whole pictures again.
 
 Both can be undone, come back at the next start and are saved in grid files.
+
+### Details
+
+To compare the same spot, such as a face or some text, in every picture:
+
+1. **Right-click** a picture and pick **Mark a detail…**.
+2. **Drag a box** over the part you want. Drag the box to move it, or its edges and corners to resize it. With the
+   keyboard, the **arrow keys** move it, with **Shift** they resize it, and with **Ctrl** they take bigger steps.
+3. Pick **Under each image** or **Instead of the image**, then click **Show detail**.
+
+The same area of every picture is now shown, made to fit the tile (also where **Enlarge smaller images to fill tiles** is
+off). With **Red outline on the whole image** on, a line on each whole picture shows where the detail is; it is in the
+saved and copied picture too.
+
+- The same picture at another size shows the same spot. **Pictures of different shapes may not**, and the window says so.
+- With **Crop to shape**, the area still counts from the whole picture, so it can show a part that the crop leaves out.
+- **Clear detail** (right-click a picture, or in the side panel) goes back to the grid as it was. **Clear All**, a new grid
+  from folders and removing the last picture drop the detail too; **Undo** brings it back.
+- The detail is saved in grid files. Where it goes and the red outline come back at the next start, but the area doesn't.
+- **Your files are never changed.**
 
 ### File names
 
@@ -317,6 +342,7 @@ set, so later grids get sizes of their own again.
 
 Shows how many pictures (and empty slots) there are and the grid's columns × rows, then the tile size and the size of
 the saved image at 100%, in pixels. When rows differ in height, the tile size gives their lowest and highest height.
+With a [detail](#details), the tile height is that of the picture and its detail together, or of the detail alone.
 
 > Sizes (padding and text) are in pixels of the **exported** image at 100%. On screen you usually see the grid
 > scaled down, so the text may look smaller than it will be in the file.
