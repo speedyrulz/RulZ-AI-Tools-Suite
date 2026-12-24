@@ -20,7 +20,7 @@ import { CodingSheet } from '../components/CodingSheet'
 import { HistorySheet, NotesSheet } from '../components/ProjectSheets'
 import { ReSheet, useReOverview, type ReTab } from '../components/ReSheet'
 import { RunView } from '../components/RunView'
-import { CostReadout, DraftReadout, FileCount, FileList, PlanList, StepList, TaskPicker } from '../components/TaskViews'
+import { CostReadout, DraftReadout, FileCount, FileList, PlanList, ReviewCard, StepList, TaskPicker } from '../components/TaskViews'
 import { Badge, Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
 import { cn, formatTokens } from '../lib/format'
 import { composerMode, visibleNotes } from '../lib/composerLogic'
@@ -424,6 +424,7 @@ function Conversation() {
             {status.text}
           </div>
         )}
+        <ReviewCard />
       </div>
     </div>
   )
@@ -751,7 +752,8 @@ function Composer() {
     window.addEventListener('rulz:fill', fill)
     return () => window.removeEventListener('rulz:fill', fill)
   }, [projectPath])
-  useEffect(() => {
+  // Before the screen is drawn: a saved answer to an earlier question never shows under this one.
+  useLayoutEffect(() => {
     if (questionId) useComposer.getState().dropOldAnswer(projectPath, questionId)
   }, [projectPath, questionId])
   // Grows with the text, up to about six lines.

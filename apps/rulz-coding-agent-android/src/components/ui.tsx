@@ -120,6 +120,7 @@ export function Sheet({
   onOpenChange,
   title,
   description,
+  actions,
   children,
   footer,
   full,
@@ -129,6 +130,8 @@ export function Sheet({
   onOpenChange: (open: boolean) => void
   title: ReactNode
   description?: ReactNode
+  /** Buttons to the right of the title. */
+  actions?: ReactNode
   children?: ReactNode
   footer?: ReactNode
   /** Takes the whole screen (diffs, long lists). */
@@ -163,6 +166,7 @@ export function Sheet({
                 <DialogPrimitive.Description className="sr-only">{typeof title === 'string' ? title : 'Dialog'}</DialogPrimitive.Description>
               )}
             </div>
+            {actions && <div className="flex shrink-0 items-center">{actions}</div>}
             {!full && dismissable && (
               <DialogPrimitive.Close className="-mr-2 inline-flex size-11 shrink-0 items-center justify-center rounded-full text-muted active:bg-hover" aria-label="Close">
                 <X size={18} />
