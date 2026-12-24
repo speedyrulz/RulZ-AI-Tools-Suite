@@ -54,9 +54,9 @@ def _cut_middle(text, n):
     return text if len(text) <= n else f"{text[:(n - 1) // 2]}…{text[-(n // 2):]}"
 
 
-def _short(text):
+def _short(text, chars=ERROR_CHARS):
     """A reason that fits in a few lines, whatever file names and captions are in it."""
-    return _cut_middle(" ".join(_cut_middle(word, WORD_CHARS) for word in text.split()), ERROR_CHARS)
+    return _cut_middle(" ".join(_cut_middle(word, WORD_CHARS) for word in text.split()), chars)
 
 
 def _qt_pos(text, i):
@@ -110,6 +110,7 @@ class ReviewWindow(QDialog):
         self.cancelled = False    # the reading on opening was cancelled: the window closes itself
         self.left_out = {restore.SAME: 0, restore.GONE: 0, restore.UNREADABLE: 0}
         self._finished = False
+        self._reason = "", ""     # what the message is about, in full, and what the user can do
         self._gen = 0             # number of the latest picture asked for: older answers are ignored
         self._want = None         # (number, path) still to be read
         self._busy = False        # a thread is reading a picture
@@ -226,6 +227,7 @@ class ReviewWindow(QDialog):
         self.splitter.setStretchFactor(0, 60)
         self.splitter.setStretchFactor(1, 40)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.splitterMoved.connect(self._fit_error)
         lay = QVBoxLayout(self)
         lay.addWidget(self.splitter, 1)
         self.setTabOrder(self.view, self.now)
@@ -510,10 +512,27 @@ class ReviewWindow(QDialog):
 
     def _show_error(self, why, then=""):
         """Show `why`, shortened when it is long, and under it `then`: what the user can do."""
-        self.error.setText(_short(why) + (f"\n{then}" if then else ""))
+        self._reason = why, then
         self.error.setToolTip(why)
         self.error.setStyleSheet(f"color: {self._colour('danger')};")
         self._error_visible(True)
+        self._fit_error()
+
+    def _fit_error(self):
+        """Shorten the reason until the message is not cut off: how much room it gets depends on the font, the page
+        size and the window."""
+        if self.error.isHidden():
+            return
+        why, then = self._reason
+        for chars in range(ERROR_CHARS, 0, -20):
+            self.error.setText(_short(why, chars) + (f"\n{then}" if then else ""))
+            self.error.parentWidget().layout().activate()
+            if not self.isVisible() or self.error.heightForWidth(self.error.width()) <= self.error.height():
+                break
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        QTimer.singleShot(0, self, self._fit_error)
 
     def save_typed(self, explicit=False, quiet=False):
         """Save what was typed in NOW. False when it could not be saved: the text stays in the box and the reason is
