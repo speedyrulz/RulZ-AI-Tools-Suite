@@ -37,6 +37,9 @@ HELP = (
                    "as a .txt file next to its image. A caption you type in a card is saved when you leave the box."),
     ("Filters", "The chips under the title show all images, those missing a caption, the captioned ones, the ones the "
                 "caption check flags for review and the ones that failed. Search finds names and caption text."),
+    ("Review and restore", "After a run, Review changes steps through the captions it wrote: keep, revert or edit "
+                           "each. Edit, Restore points brings back the captions of earlier runs and bulk changes, also after "
+                           "the app was closed."),
     ("Side panels", "The rail opens Tags and words (count, filter, rename or delete tags), the Log, Help, the light or "
                     "dark theme and Settings. The ring at the top opens Activity: the run, the local servers and open "
                     "vast.ai runs."),
@@ -312,6 +315,11 @@ class NewFrame(QObject):
         self.note.setTextFormat(Qt.PlainText)  # part of it can come from a rented machine: never read as HTML
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.note, 1)
+        self.review_btn = _button("", w.a_review.trigger, None, "Step through the captions the run wrote: keep, "
+                                  "revert or edit each")
+        self.review_btn.hide()  # only after a run (see review_changed)
+        self.review_count = 0
+        h.addWidget(self.review_btn)
         self.undo = _icon_button("Undo (Ctrl+Z)", w.a_undo.trigger)
         self.redo = _icon_button("Redo (Ctrl+Y)", w.a_redo.trigger)
         self.icons += [[self.undo, "undo-2", "MUTED"], [self.redo, "redo-2", "MUTED"]]
@@ -377,8 +385,8 @@ class NewFrame(QObject):
         h.addWidget(_label("Thumbnails", "hint"))
         h.addWidget(w.thumb_slider)
         self._taken.append(w.thumb_slider)
-        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_folders,
-                                              w.a_compare, None, w.a_clear))
+        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_review,
+                                              w.a_restore, None, w.a_folders, w.a_compare, None, w.a_clear))
         h.addWidget(self.edit_btn)
         w.search.show()
         w.thumb_slider.show()
@@ -582,6 +590,12 @@ class NewFrame(QObject):
         row.addWidget(self.act_log)
         row.addStretch(1)
         v.addLayout(row)
+        row = QHBoxLayout()
+        self.act_review = _button("", w.a_review.trigger)
+        self.act_review.hide()
+        row.addWidget(self.act_review)
+        row.addStretch(1)
+        v.addLayout(row)
         v.addSpacing(style.px(8))
         v.addWidget(_label("Local servers", "cardTitle"))
         self.act_servers = _label("", None, True)
@@ -751,6 +765,7 @@ class NewFrame(QObject):
         self._fit()
 
     def _fit(self):
+        self._fit_review()
         if self.folded:
             self.left.setFixedWidth(style.px(FOLDED_W))
         else:
@@ -772,6 +787,19 @@ class NewFrame(QObject):
 
         if not w.a_stop.isEnabled():  # a run's end looks at it too (_poll), not each of its captions
             self._show_checked()
+
+    def review_changed(self, count):
+        """The run that just ended wrote `count` captions (0: none, or a run goes on now)."""
+        self.review_count = count
+        for b in (self.review_btn, self.act_review):
+            b.setText(self.w.a_review.text())
+        self.act_review.setVisible(count > 0)
+        self._fit_review()
+
+    def _fit_review(self):
+        """In a narrow window the header has no room for the button, which would push the window wider when a run ends:
+        Activity and the Edit menu have it then."""
+        self.review_btn.setVisible(self.review_count > 0 and self.w.width() >= style.px(NARROW_BELOW))
 
     def _show_checked(self):
         w = self.w

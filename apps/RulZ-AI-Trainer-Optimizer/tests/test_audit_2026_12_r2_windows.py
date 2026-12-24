@@ -31,6 +31,8 @@ os.replace("tray.tmp", "tray.json")
 '''
 PIP = '''import os, pathlib, shutil, sys
 here = pathlib.Path(__file__).resolve().parents[1]
+if sys.argv[1:] == ["--version"]:  # the start file only looks whether pip is there
+    sys.exit(0)
 with open(here / "pip-calls.txt", "a", encoding="utf-8") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
 if (here / "offline").exists():
@@ -212,6 +214,59 @@ def test_another_address_runs_in_the_console(copy, args, host):
     text = copy.run(f'{args} --version')
     assert STARTED in text, text  # the app itself ran here, and not behind the tray
     assert copy.tray_args(0) is None
+
+
+@pytest.mark.parametrize('port', ['abc', '87x5', '-1'])
+def test_a_port_that_is_no_number_is_said_in_the_console(copy, port):
+    copy.add_venv()
+    text = copy.run(f'--port {port}')
+    assert 'port' in text and 'usage:' in text, text  # the app's own message, and not a tray that ends without a word
+    assert copy.tray_args(0) is None
+
+
+def test_a_venv_left_without_pip_gets_one(copy):
+    """A first start closed while the environment was being made. No libraries are borrowed: pip would come with them."""
+    site = make_venv(copy.venv)
+    assert not (site / 'pip').exists()
+    text = copy.run('--console --version')
+    assert (site / 'pip' / '__init__.py').is_file(), text
+    # there is no package index here, so the install itself fails, and says so
+    assert 'Dependency install failed' in text and 'No module named pip' not in text, text
+
+
+def test_the_trainer_opened_from_here_outlives_this_app(tmp_path):
+    """Quit in the tray icon menu ends everything this app started: the trainer's WebUI must not be part of that."""
+    root = tmp_path / 'my trainer & co'
+    root.mkdir()
+    (root / 'webui.py').write_text('import os, time\nopen("pid.tmp", "w").write(str(os.getpid()))\n'
+                                   'os.replace("pid.tmp", "pid.txt")\ntime.sleep(60)\n', encoding='utf-8')
+    (root / 'run_webui.bat').write_text(f'@echo off\r\n"{sys.executable}" webui.py\r\n', encoding='ascii')
+    app = subprocess.Popen([sys.executable, '-c', f"""
+import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(APP)!r})
+from rulz_optimizer import bridge
+bridge.webui_running = lambda port=0: False
+print(bridge.open_webui(bridge.TrainerInstall(Path({str(root)!r}), Path(sys.executable), None)), flush=True)
+time.sleep(60)
+"""], stdout=subprocess.PIPE, text=True, encoding='utf-8')
+    pid = None
+    try:
+        assert 'Starting' in app.stdout.readline()
+        end = time.monotonic() + 30
+        while not (root / 'pid.txt').exists():
+            assert time.monotonic() < end, 'run_webui.bat was not started'
+            time.sleep(0.1)
+        pid = (root / 'pid.txt').read_text()
+        time.sleep(1)
+        kill_tree(app)
+        time.sleep(1)
+        found = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/NH'], capture_output=True, text=True).stdout
+        assert pid in found, 'the WebUI ended with this app'
+    finally:
+        kill_tree(app)
+        if pid:
+            subprocess.run(['taskkill', '/F', '/T', '/PID', pid], capture_output=True, timeout=20)
 
 
 def test_the_app_answers_when_started_by_the_bat(copy):

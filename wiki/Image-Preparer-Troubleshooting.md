@@ -82,6 +82,20 @@ at all. Convert them to JPG, PNG or TIFF first. See
 
 Everything you dropped is already in the list, or it held no supported pictures.
 
+## A saved picture has another type or name
+
+- **A `.tif` came out as `.png`, or a `.jfif` as `.jpg`.** **File types** is set to **Training-ready** (the
+  default), because RulZ Trainer skips those types. Choose **Keep each picture's type** beside **Save all…** to
+  keep them. Only the first page of a multi-page TIFF is kept when it's saved as PNG.
+- **A name ends in `_prepared`.** Another picture in the list, or a picture or video already in the output folder,
+  has that name, maybe with another type. See [Saving](Image-Preparer-Comparing-and-Saving#saving).
+
+## A caption is missing or has old text
+
+The caption must be a `.txt` with the picture's name, in the picture's own folder (`photo.txt` for `photo.jpg`).
+If you chose **Keep the captions there**, the text already in the output folder was left alone. See
+[Captions](Image-Preparer-Comparing-and-Saving#captions).
+
 ## Some pictures failed to save
 
 The message after **Save all** (or **Crop…**) lists the first 10 with the reason, and says how many more there were.
@@ -95,6 +109,9 @@ Fix the cause and save again; the app asks before replacing the ones that did sa
 | *The file can't be written: …* | Close the program that has the file open, or save to another folder. |
 | *Can't encode …: this file type holds at most … pixels a side* | The file is really another type than its name says (for example a very long PNG renamed to `.jpg`). Give it its right name, or convert it to PNG. |
 | *This picture is too big for the memory of this PC.* | Close other programs and save again. |
+
+*The picture was saved, but its caption could not be copied* means only the `.txt` file failed. Check the reason
+in the message, then copy that file by hand or save again.
 
 ## The thumbnails don't change when I move the JPEG or Detail slider
 

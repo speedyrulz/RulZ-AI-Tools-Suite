@@ -8,8 +8,10 @@
 import { promises as fs, realpath as realpathCb } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { FileDiff, ProjectFileContent, ProjectFileEntry, ProjectFileListing } from '@shared/types'
 import { SKIP_DIRS } from '../agent/fileTools'
+import { fileUrlInside } from '../agent/pageCheck'
 import { isInside, PathError, resolveInProject } from '../agent/pathGuard'
 
 /** Files larger than this are not read. */
@@ -57,6 +59,9 @@ const plain = (name: string): string => {
 
 const BLOCKED_NAMES = new Set(['.env', '.ssh', '.aws', '.gnupg', '.git', '.npmrc', '.netrc'])
 
+/** More names of key and secret files, as in Save to GitHub's own list. */
+const BLOCKED_FILES = /\.(env|jks|keystore|ppk|p8|kdbx|tfvars)$|\.tfstate(\.|$)|^service-account.*\.json$|^\.(envrc|dev\.vars|pypirc|yarnrc\.yml)$/
+
 /** The exact sensitive names (.ssh, .aws, .env.local, ...), without the word rules ("token", "secret", ...). */
 const isSensitiveFolderName = (name: string): boolean => {
   const n = plain(name)
@@ -70,6 +75,7 @@ export function isBlockedName(name: string): boolean {
     BLOCKED_NAMES.has(n) ||
     n.startsWith('.env.') ||
     /\.(pem|key|pfx|p12)$/.test(n) ||
+    BLOCKED_FILES.test(n) ||
     n.startsWith('id_') ||
     /secret|credential|token|password/.test(n)
   )
@@ -167,6 +173,29 @@ async function locate(root: string, input: unknown, what: 'folder' | 'file'): Pr
   const realDirParts = what === 'folder' ? realParts : realParts.slice(0, -1)
   if (realDirParts.some(isSkippedName)) throw new PathError(`"${rel}" is inside an installed or generated folder, which isn't shown.`)
   return { rel, real, realRoot, blocked: false }
+}
+
+/**
+ * Whether a page whose picture goes to the phone (run:screenshot) may load this file: address: only a file that is really
+ * inside the project, with no sensitive name on the way, as given and as Windows really names it. Folders are refused (the
+ * browser would show a list of their files) and Windows shortcuts too (it would open what they point at). Installed and
+ * generated folders are fine here: a built page is often in one (dist).
+ */
+export async function pageFileAllowed(root: string, url: string): Promise<boolean> {
+  try {
+    // First by path: a network path is refused before the disk is asked about it.
+    if (!(await fileUrlInside(url, root))) return false
+    const path = fileURLToPath(new URL(url))
+    const [realRoot, real] = await Promise.all([realNative(root), realNative(path)])
+    if (!isInside(realRoot, real)) return false
+    const parts = relative(realRoot, real).split(sep)
+    for (const base of [root, realRoot]) if (isInside(base, path)) parts.push(...relative(base, path).split(sep))
+    if (parts.some((p) => isBlockedName(p) || p.includes(':') || DEVICE.test(plain(p)) || plain(p).endsWith('.lnk'))) return false
+    return (await fs.stat(real)).isFile()
+  } catch {
+    // Not there, or not readable: there is nothing to show either way.
+    return false
+  }
 }
 
 const byName = (a: ProjectFileEntry, b: ProjectFileEntry): number => {
@@ -275,6 +304,9 @@ export function projectFileHandlers(deps: ProjectFileDeps) {
   }
 
   return {
+    /** The open project's folder once every project-level check passed, for run:screenshot; `stillOpen` after its waits. */
+    root: (projectPath: unknown): Promise<string> => plainErrors('', () => project(projectPath)),
+    stillOpen,
     list: (projectPath: unknown, dir: unknown): Promise<ProjectFileListing> => plainErrors(dir, () => list(projectPath, dir)),
     read: (projectPath: unknown, path: unknown): Promise<ProjectFileContent> => plainErrors(path, () => read(projectPath, path))
   }

@@ -216,6 +216,14 @@ def build() -> None:
         button("Save", icon="save", kind="primary", on_click=save)
 
 
+# Quasar shows a <summary> as a plain block: without its arrow a fold-out box looks like ordinary text.
+README_CSS = """
+.rz-readme summary { display: list-item; list-style: disclosure-closed inside; cursor: pointer; font-weight: 600; }
+.rz-readme details[open] > summary { list-style-type: disclosure-open; }
+.rz-readme details { margin: 8px 0; }
+"""
+
+
 def build_readme() -> None:
     with frame("settings"):
         try:
@@ -223,4 +231,6 @@ def build_readme() -> None:
         except OSError:
             text = "The README was not found."
         with ui.card().classes("rulz-card w-full p-5").props("flat"):
-            ui.markdown(text)
+            ui.add_css(README_CSS)
+            # header-ids: the README links to its own sections
+            ui.markdown(text, extras=["fenced-code-blocks", "tables", "header-ids"]).classes("rz-readme")

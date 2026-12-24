@@ -289,6 +289,11 @@ class Bridge:
 
     def close(self) -> None:
         self._stop.set()
+        if self.lock.locked():  # a call is waiting on a stalled line: closing stdin would wait for it too
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
         for f in (self.proc.stdin,):
             try:
                 f.close()
@@ -1027,6 +1032,7 @@ class Helper:
         self.gpu_name = opts.device
         self.next_prepare = 0.0
         self.not_ready_reason = ""
+        self.old_ready_gone = False  # an earlier helper's ready.json was looked for (once per run)
         self.rounds_done = 0
         self.claims: set[tuple] = set()  # (run token, round) this helper claimed and has not put back
         self.given_back: set[str] = set()  # rounds this helper lost in claimed/ and put back once
@@ -1092,6 +1098,13 @@ class Helper:
                 return
             self._reset(token)
         self.job = job
+        # A ready.json an earlier helper of this PC left for this run would, with this helper's heartbeats, get it rounds
+        # it cannot render yet. Not while the worker runs: it may just have written its own.
+        if not self.prepared and not self.old_ready_gone and not self._busy():
+            old = entry.get("ready")
+            if isinstance(old, dict) and old and old.get("host") == self.host:
+                self.hb.write_json(f"{job}/remote_render/prepare/ready.json", {})
+            self.old_ready_gone = True
         # no heartbeat while every GPU of the pool is gone: the instance then sees the helper stale and stops delegating,
         # instead of handing rounds to a helper that can only fail them
         if (now - self.last_beat >= HEARTBEAT_EVERY or self.last_beat == 0.0) and not self.pool_lost:
@@ -1182,6 +1195,7 @@ class Helper:
         self.token, self.prepared, self.kinds, self.next_prepare, self.not_ready_reason = token, False, [], 0.0, ""
         self.local, self.scores, self.set_seconds = {}, [], {}
         self.last_beat = 0.0
+        self.old_ready_gone = False
         self.rounds_done = 0
         self.given_back = set()
         self.pool_note, self.pool_lost = "", False

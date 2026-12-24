@@ -770,7 +770,10 @@ class DetachedInstance(QObject):
         except OSError:
             code = None
         if code is not None:
-            self._win_exit = int(code)
+            code = int(code)
+            # Popen gives the unsigned number. Qt's signals and is_crash() need the signed one, as the other
+            # servers have it (-1 is wsl.exe's own failure, not a crash of ComfyUI).
+            self._win_exit = code - (1 << 32) if code >= 1 << 31 else code
         return self._win_exit
 
     def _forget_windows_process(self) -> None:
