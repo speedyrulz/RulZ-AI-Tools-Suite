@@ -156,6 +156,14 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory). In the
   shrink mode (and for the rank table) it also blocks LoRAs whose ranks add up to more than 4096 in one layer, and a
   LoRA that holds a value that is not a finite number stops with the name of the file and the layer.
+- **Strength per block (0.36.0).** **Block strengths** under each LoRA sets a factor from -10 to 10 for every block that LoRA
+  changes, on top of its weight; 0 leaves the block out and 1 changes nothing. It counts in the merge, the shrink and the rank
+  table, and the check after saving looks at a layer of every changed block. With **Keep every rank** one LoRA is enough
+  when a block strength is set. Choosing another file sets the strengths back to 1. An app older than 0.36.0 ignores
+  block strengths without a warning, also in jobs that wait in the queue.
+- **Block table (0.36.0).** **Compute** shows how large each LoRA's weight change is in every block, with the weights and block
+  strengths above, and how much two LoRAs overlap: 1 is the same direction, 0 unrelated, below 0 against each other. It
+  is about the weights, not about how strong the effect looks in an image.
 - **Check after saving.** The app reads the saved file back and compares 16 of its layers with the weighted sum of the
   inputs. For an exact merge they must agree within the rounding of the saved precision.
 - **Saving.** The result and its `.recipe.json` (inputs, weights, mode, rank, app version, the inputs' header hashes)
@@ -635,6 +643,7 @@ to see whether a difference holds for other seeds). With a **second setting** th
 | Block ratio | Per block: the blocks you choose take the value, the others keep theirs |
 | Multiplier | Add difference |
 | Strength of one LoRA | Any mode with LoRAs, including Bake LoRAs |
+| LoRA file (0.36.0) | Any mode: 2 to 8 LoRA files, one per column |
 | Model file | None: 2 to 8 diffusion-model files, one per column, for example a model and its quantized copies |
 
 - **Block ratio** shows what a group of blocks does. Choose the blocks one by one, as a range or a whole group; only the
@@ -690,6 +699,11 @@ to see whether a difference holds for other seeds). With a **second setting** th
 - **Warnings** say what the app found and changed: where the prompt came from, LoRA loaders of the workflow that are
   applied on top of the merge, a negative prompt that uses the same text field as the positive one, and the outputs
   left out.
+- **LoRA file (0.36.0)** puts 2 to 8 LoRA files side by side, for example the epochs of one LoRA. The files go in an extra LoRA
+  that exists only for the sweep, with its own strength, or take the place of a LoRA of the merge. The second setting can
+  be their strength: 0 shows the image without them. Every file is checked first, and one that does not fit stops the
+  start. **Use this value** puts the chosen file on the Merge page. Zoom in is not offered. An app older than 0.36.0
+  does not list these sweeps; they are still there when you update again.
 - **Test sets (0.35.0):** the bar at the top of the page saves the workflow with its prompts or seeds under a name (up to 50
   sets). **Load** fills in only those; the setting, its values and the Merge page stay. The set points to the workflow file:
   if the file is gone you are asked to choose one, and if it changed the page says so. **Update** saves what is on the
@@ -792,6 +806,10 @@ speed and VRAM table above.
 - **Zoom in (0.35.0):** pick one cell and start a new sweep with up to five values between its neighbours, in both settings
   of a two-setting sweep. It uses the workflow, prompts and seeds saved with the old sweep, makes all images anew on one
   card, and leaves the old sweep, the Merge page and the Sweep page's form alone. Model file sweeps do not have it.
+- **Add to this sweep (0.36.0):** add or remove values, LoRA or model files, prompts or seeds of a finished or stopped sweep. You get
+  a new sweep: images whose merge, prompt and seed are the same are copied, with their stars, and only the rest are made.
+  The old sweep does not change. It uses the workflow saved with the old sweep and has the same checks as Finish missing
+  images. Scores and votes are not copied. Sweeps made on two cards do not have it, and it cannot be added to the queue.
 - **Blind pick (0.35.0)** shows two images of the same prompt or seed without saying which setting made them. Press Left or
   Right for the better one, Down for can't tell, S to skip, Backspace to undo. **Show ranking** then lists 2 to 8 settings
   by their share of wins (a tie counts as half), with the number of comparisons; few comparisons say little. Votes are
@@ -972,7 +990,7 @@ Where the parts of the app are, for anyone who works on it.
 | `src/main/index.ts` | Window, IPC handlers, connection status. |
 | `src/main/settings.ts` | Settings file with defaults and checks. |
 | `src/main/comfy/` | ComfyUI client: HTTP, websocket events, parsing of `/system_stats` and `/object_info`. |
-| `src/main/loras/` | LoRA merges, shrinks and the rank table: the maths, the worker threads and the service. |
+| `src/main/loras/` | LoRA merges, shrinks, the rank table and the block table: the maths, the worker threads and the service. |
 | `src/main/lpips/` | Installing the `lpips` package into the app's own folder. |
 | `src/main/merge/` | Merges: file checks, ComfyUI graphs, the job runner, moving files on Windows. |
 | `src/main/extract/` | Extracting a LoRA: checks, the Python script that computes it, running and cancelling it. |
@@ -980,7 +998,7 @@ Where the parts of the app are, for anyone who works on it.
 | `src/main/combine/` | TIES and DARE: checks, the Python script that computes the model, and the app's own check of the result in a worker thread. The exact maths is in `src/shared/combine.ts`; `tests/combine-golden.py` checks the script against it. |
 | `src/main/proc/` | Starting and stopping a Python process on Windows, shared by extracting, comparing and combining. |
 | `src/main/queue/` | The job queue: its file, the loop, and one adapter per kind of job that calls the service above it. |
-| `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, finishing missing images (`finish.ts`), its folder, starred cells, blind votes. |
+| `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, finishing missing images (`finish.ts`), adding to a sweep (`add.ts`), its folder, starred cells, blind votes. |
 | `src/main/testSets/` | `test-sets.json`: the saved test sets of the Sweep page. |
 | `src/main/history/` | `history.json`: finished merges, bakes, combines, LoRA merges, extracts and quantize runs. |
 | `src/main/quant/` | Quantizing: checks, runs the bundled engine (quick builds, measurements, mix builds, verifications), parses its output, moves the result; `reports.ts` keeps reports and mixes. |
@@ -1031,6 +1049,8 @@ images yet, and rentals on Windows were tried twice. Look at the vast.ai console
   sweeps of two settings, Model file sweeps, queued sweeps, and a second server that is lost during a sweep.
 - Not tried with a real server or model yet (0.34.0): bringing over input files, the LoRA check of a sweep and its count of
   skipped weights, and staying awake during a sweep.
+- Not tried with a real server or model yet (0.36.0): LoRA files as columns, Add to this sweep, and block strengths with real
+  LoRAs.
 - Not tried with a real server or model yet (0.35.0): finishing missing images, Zoom in, Try this LoRA, and Blind pick on a
   real sweep.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
