@@ -496,15 +496,17 @@ class ModelLibraryPage:
         except Exception as exc:
             notify_error(f'Could not start the re-check: {exc}')
 
-    def _check_backup(self, sha: str) -> None:
+    async def _check_backup(self, sha: str) -> None:
+        page = page_slot()  # the strip with the button may be drawn again meanwhile
         try:
-            self.library.backup_check([sha])
+            await run.io_bound(self.library.backup_check, [sha])
+        except Exception as exc:
+            with page:
+                notify_error(str(exc) if isinstance(exc, ValueError) else f'Could not start the check: {exc}')
+            return
+        with page:
             notify_ok('Checking the backup.')
             self.poll_status()
-        except ValueError as exc:
-            notify_error(str(exc))
-        except Exception as exc:
-            notify_error(f'Could not start the check: {exc}')
 
     def _rescan_source(self, root_id: str) -> None:
         try:

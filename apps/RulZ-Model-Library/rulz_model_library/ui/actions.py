@@ -543,7 +543,7 @@ class ActionDialogs:
         return bd.build()
 
     def open_copy_back(self, item: dict[str, Any]) -> PlanDialog | None:
-        """Copy one backup back. item: {'sha256', 'name', 'side', 'path'[, 'directory']}."""
+        """Copy one backup back. item: see backup_tab.open_copy_back_dialog."""
         if not self._guard():
             return None
         from .backup_tab import open_copy_back_dialog  # the Backup tab imports this module
@@ -563,7 +563,7 @@ class ActionDialogs:
         found = next((i for i in (data or {}).get('items') or [] if i.get('sha256') == sha), {})
         with page:
             return self.open_copy_back({'sha256': sha, 'name': found.get('backup_name') or backup.get('name') or '',
-                                        'side': found.get('side') or '', 'path': found.get('path') or '',
+                                        'origin': found.get('origin'),
                                         'directory': missing.get('directory') or ''})
 
     def open_keep_one(self) -> KeepOneDialog | None:

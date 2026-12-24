@@ -1503,3 +1503,77 @@ def test_the_missing_view_notices_another_backup_folder(world):
     (world.tmp / 'usb2').mkdir()
     lib.set_backup_folder(str(world.tmp / 'usb2'))
     assert lib.missing_version() != before
+
+
+@pytest.mark.parametrize('bad', ['error', 'changed'])
+def test_an_unfinished_backup_stays_so_after_a_bad_check(world, monkeypatch, bad):
+    lib = world.ready()
+    with monkeypatch.context() as m:
+        m.setattr(backups, '_flush', fail)
+        assert world.backup(world.face)['code'] == 'unconfirmed'
+    with monkeypatch.context() as m:
+        m.setattr(backups, '_check_item', lambda *a: (bad, 'x', False))
+        world.check(world.face)
+        assert world.item(world.face)['status'] == bad
+    assert world.check(world.face)['ok'] and world.item(world.face)['status'] == 'unconfirmed'
+    assert world.backup(world.face)['ok'] and world.item(world.face)['status'] == 'backed_up'
+
+
+def test_a_name_the_list_cannot_hold_is_refused(world, monkeypatch):
+    lib = world.ready()
+    real = lib._op
+
+    def long_names(runner, req, **kw):  # NTFS takes 255 characters, the list 255 bytes
+        got = real(runner, req, **kw)
+        if req.get('op') == 'copy':
+            got['partials'] = [p.replace('face', '\u6a21' * 78) for p in got['partials']]
+        return got
+
+    monkeypatch.setattr(lib, '_op', long_names)
+    plan = lib.backup_plan([sha_of(world.face), sha_of(world.other)])
+    assert 'too long' in plan['items'][0]['refusal'] and plan['items'][1]['included']
+
+
+def test_a_backup_that_could_not_be_read_at_first_is_found_later(world, monkeypatch):
+    world.ready()
+    assert world.backup(world.face, world.other)['ok']
+    for name in (backups.STORE_NAME, backups.STORE_NAME + '.bak'):
+        (world.tmp / 'data' / name).unlink()
+    real, other = backups.read_manifest, sha_of(world.other)
+    with monkeypatch.context() as m:
+        m.setattr(backups, 'read_manifest', lambda f: fail() if f.endswith(other[:16]) else real(f))
+        lib = world.open()
+        scan_and_wait(lib)
+        hash_and_wait(lib)
+        assert world.item(world.face)['status'] == 'unchecked' and world.item(world.other)['status'] == 'none'
+    lib.backup_check()  # the check of all of them reads what is on the drive again
+    assert wait_action(lib)['last']['ok']
+    assert {world.item(p)['status'] for p in (world.face, world.other)} == {'backed_up'}
+
+
+def test_the_list_says_where_a_backup_came_from(world):
+    lib = world.ready()
+    world.backup(world.face)
+    origin = world.item(world.face)['origin']
+    assert origin == {'side': 'win', 'path': str(world.face)} and world.item(world.other)['origin'] is None
+    assert lib.backup_list()['items']
+
+
+def test_a_check_writes_the_list_once_and_keeps_what_it_did_before_a_stop(world, monkeypatch):
+    lib = world.ready()
+    world.backup(world.face, world.other)
+    writes, real = [], lib._backups.put_many
+    monkeypatch.setattr(lib._backups, 'put_many', lambda bid, items: (writes.append(len(items)), real(bid, items)))
+    assert world.check()['ok'] and writes == [2]
+    before = {p: world.item(p)['checked_at'] for p in (world.face, world.other)}
+    check, seen = backups._check_item, []
+
+    def second_stops(*a):
+        seen.append(1)
+        if len(seen) == 2:
+            raise OSError(errno.EIO, 'gone')
+        return check(*a)
+
+    monkeypatch.setattr(backups, '_check_item', second_stops)
+    assert not world.check()['ok']
+    assert sum(world.item(p)['checked_at'] > t for p, t in before.items()) == 1

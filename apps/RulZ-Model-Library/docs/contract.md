@@ -2676,7 +2676,7 @@ helper. **Not tried on a real USB drive or with a real WSL disk.**
 ## `backups.json` (data folder)
 
 `{version: 1, places: {<backup_id>: {volume: st_dev or null, items: {<sha256>: {folder, name, size, files, kind,
-origin, copied_at, checked_at, state, uncached, error}}, partials: ["<folder>/<partial name>"]}}}`
+origin, copied_at, checked_at, state, uncached, finished, error}}, partials: ["<folder>/<partial name>"]}}}`
 
 - Item `state`: `ok`, `unconfirmed`, `unchecked`, `missing`, `changed`, `error`.
 - Every write is atomic, with the previous content kept as `backups.json.bak` first.
@@ -2684,7 +2684,10 @@ origin, copied_at, checked_at, state, uncached, error}}, partials: ["<folder>/<p
   Check and Copy back work from the manifests, with results kept in memory only. For a damaged or newer file:
   `restore_backup_store()` (the `.bak`) or `rebuild_backup_store()` (from the manifests of the current folder, every
   entry `unchecked`), both keeping the old file as `backups.json.broken-<time>`.
-- A backup folder the list does not know is read into it from its manifests, as `unchecked`.
+- A backup folder the list does not know is read into it from its manifests, as `unchecked`. Choosing the folder again
+  and **Check the backups** also add backups on the drive that the list does not have (made by another PC, or not
+  readable before). Known records stay.
+- `finished` False: the last steps of the backup did not end. Whatever a check says, only backing up again makes it `ok`.
 
 ## States
 
@@ -2704,8 +2707,8 @@ A refusal is a `ValueError` whose text can be shown. `PlanChanged`: show a new p
 - `backup_list() -> {state, connected, message, store, items}`. One item per SHA-256 of the library and the stored
   backups (`in_library` False when no file has it), and one per file without a current hash (`sha256` `''`). Item keys:
   `sha256, key, name, path, side, size, kind, copies, in_library, reason` (`trained`, `favourite`, `not_on_civitai`,
-  `not_looked_up`, `other`), `favourite, default, why_not, status, backup_name, folder, copied_at, checked_at, uncached,
-  error`. `default`: trained or favourite, no `why_not`, no `ok` record. Blocks.
+  `not_looked_up`, `other`), `favourite, default, why_not, status, backup_name, folder, origin, copied_at, checked_at,
+  uncached, error`. `path` is the file in the library now, `origin` where the backup was made from. `default`: trained or favourite, no `why_not`, no `ok` record. Blocks.
 - `backup_plan(shas) -> {items, included, refused, total_bytes, free, warnings, fingerprint}`; item: `sha256, key, name,
   path, side, size, target, files: [{path, size, model}], already_there, refusal, warnings, included`. Blocks.
 - `backup_run(shas, fingerprint)`: in the action slot, op `backup-batch`. `last`: `{op, ok, code, message, time, total,
@@ -2721,7 +2724,7 @@ A refusal is a `ValueError` whose text can be shown. `PlanChanged`: show a new p
 
 - Refused per content: already `ok`; only in the Downloads inbox or gone; a file no action may touch; a hash that is not
   current; a problem flag other than **Unsafe pickle** (a warning); a link without a model file name; a size that
-  differs from the index; the same volume or drive letter as the backup folder, or WSL's disk file on that drive; a
+  differs from the index; a name the list could not hold (over 255 bytes, also as a partial); the same volume or drive letter as the backup folder, or WSL's disk file on that drive; a
   file of 4 GiB or more on FAT; a date outside 1980 to 2107 on FAT or exFAT; the sum so far plus 1 GiB not fitting; no
   free folder name.
 - A Hugging Face cache only file has `why_not` in the list.
@@ -2760,7 +2763,8 @@ A refusal is a `ValueError` whose text can be shown. `PlanChanged`: show a new p
 Reads every file of a backup with `fsops._open_verify` and compares size and SHA-256, never times. A result that is not
 good is read a second time, and stored only when the right drive is still there. `missing` is for the model; a side file
 that is gone or differs gives `changed`. A read error never replaces `changed`. An `unconfirmed` backup stays
-`unconfirmed` when it matches: only backing it up again finishes it. Oldest check first. Can be cancelled. Writes nothing
+`unconfirmed` when it matches: only backing it up again finishes it. Oldest check first.
+Results are written to the list at most every 5 seconds and at the end. Can be cancelled. Writes nothing
 to the drive.
 
 ## Copy back

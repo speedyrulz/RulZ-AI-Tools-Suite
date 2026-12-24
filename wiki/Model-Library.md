@@ -435,7 +435,7 @@ scheduled, and it has not yet been tried on a real USB drive or with a real WSL 
   up again by itself.
 - No network drives, network paths, CD or DVD drives.
 - The app never deletes or overwrites an old backup, and has no button to remove one. Delete folders in File Explorer
-  yourself; the list then says **Missing** for them.
+  yourself; the next **Check** then says **Missing** for them.
 - It has not yet been tried on a real USB drive or with a real WSL disk.
 
 </details>

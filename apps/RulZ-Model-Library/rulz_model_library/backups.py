@@ -54,6 +54,7 @@ FAT_FROM = 315619200 * 10 ** 9  # 1980-01-02 UTC: a day after the first time FAT
 FAT_TO = 4354732800 * 10 ** 9  # 2107-12-31 UTC
 DRIVE_REMOTE, DRIVE_CDROM = 4, 5
 READ_TRIES = 3
+SAVE_EVERY = 5.0  # seconds between two writes of the results of a check
 READ_DELAY = 0.05
 
 LOOK = {
@@ -202,7 +203,7 @@ def _clean_text(s: str) -> str:
 # ------------------------------------------------------------------ backups.json
 
 ITEM_KEYS = {'folder', 'name', 'size', 'files', 'kind', 'origin', 'copied_at', 'checked_at', 'state', 'uncached',
-             'error'}
+             'finished', 'error'}  # finished: the last steps (manifest, flush, seen again) were done
 
 
 def _copy_item(it: dict) -> dict:
@@ -231,7 +232,8 @@ def _parse_store(raw: bytes) -> dict:
             if not (isinstance(it, dict) and set(it) == ITEM_KEYS and _good_content(sha, it)
                     and isinstance(it['folder'], str) and FOLDER.match(it['folder']) and it['folder'][:16] == sha[:16]
                     and _is_time(it['copied_at']) and _is_time(it['checked_at']) and it['state'] in STATES
-                    and isinstance(it['uncached'], bool) and isinstance(it['error'], str)):
+                    and isinstance(it['uncached'], bool) and isinstance(it['finished'], bool)
+                    and isinstance(it['error'], str)):
                 raise ValueError('it has an entry with missing, unknown or wrong values')
         places[bid] = {'volume': p['volume'], 'items': {s: _copy_item(i) for s, i in p['items'].items()},
                        'partials': list(p['partials'])}
@@ -342,6 +344,10 @@ class BackupStore:
             place['items'][sha] = _copy_item(item)
             place['partials'] = [p for p in place['partials'] if p not in done]
         self._change(bid, change)
+
+    def put_many(self, bid: str, items: dict) -> None:
+        """Store several records in one write."""
+        self._change(bid, lambda place: place['items'].update({s: _copy_item(i) for s, i in items.items()}))
 
     def add_partials(self, bid: str, rels) -> None:
         self._change(bid, lambda place: place.update(partials=place['partials'] + [r for r in rels
@@ -553,7 +559,7 @@ def read_manifests(path: str) -> dict:
             found[m['sha256']] = (rank, {
                 'folder': name, 'name': m['name'], 'size': m['size'], 'files': m['files'], 'kind': m['kind'],
                 'origin': m['origin'], 'copied_at': float(m['copied_at']), 'checked_at': 0.0, 'state': 'unchecked',
-                'uncached': False, 'error': ''})
+                'uncached': False, 'finished': True, 'error': ''})
     return {sha: it for sha, (_rank, it) in found.items()}
 
 
@@ -683,10 +689,18 @@ def items(lib) -> dict:
 
 
 def _learn(lib, place: dict) -> None:
+    """Take the backups on the drive that the list does not have into it, as 'unchecked': all of a folder that is new
+    to it, and later the ones another PC made or that could not be read the first time. Known records stay."""
     try:
-        found, volume = read_manifests(place['path']), volume_of(place['path'])
+        known = lib._backups.items(place['id'])
+        new = {s: i for s, i in read_manifests(place['path']).items() if s not in known}
+        if lib._backups.knows(place['id']):
+            if new and connection(lib, place) in USABLE:
+                lib._backups.put_many(place['id'], new)
+            return
+        volume = volume_of(place['path'])
         if connection(lib, place) in USABLE:
-            lib._backups.set_place(place['id'], volume, found)
+            lib._backups.set_place(place['id'], volume, new)
     except (OSError, ValueError) as e:
         log.warning('the backup folder could not be read into the backup list: %s', e)
 
@@ -778,7 +792,7 @@ def set_folder(lib, parent: str) -> dict:
             raise ValueError('The backup folder %s could not be made or read (%s).'
                              % (path, getattr(e, 'strerror', '') or e))
         _save_place(lib, path, bid)
-        if not lib._backups.knows(bid) and connection(lib) in USABLE:
+        if connection(lib) in USABLE:
             _learn(lib, current_place(lib))
         return look(lib)
 
@@ -930,11 +944,12 @@ def list_all(lib) -> dict:
         e = {'sha256': sha, 'key': '', 'name': '', 'path': '', 'side': '', 'size': 0, 'kind': '', 'copies': 0,
              'in_library': False, 'reason': 'other', 'favourite': sha in fav, 'default': False, 'why_not': '',
              'status': 'none', 'backup_name': '', 'folder': '', 'copied_at': 0.0, 'checked_at': 0.0,
-             'uncached': False, 'error': ''}
+             'origin': None, 'uncached': False, 'error': ''}
         if item is not None:
             e.update(status=STATUS.get(item['state'], item['state']), backup_name=item['name'], folder=item['folder'],
-                     copied_at=item['copied_at'], checked_at=item['checked_at'], uncached=item['uncached'],
-                     error=item['error'], name=item['name'], path=item['origin']['path'],
+                     origin=dict(item['origin']), copied_at=item['copied_at'],
+                     checked_at=item['checked_at'], uncached=item['uncached'], error=item['error'],
+                     name=item['name'], path=item['origin']['path'],
                      side=item['origin']['side'], size=item['size'], kind=item['kind'])
         e.update(kw)
         return e
@@ -1076,6 +1091,12 @@ def _plan_one(lib, place: dict, stored: dict, sha: str, recs: list, fs: str, avo
         plan = lib._op('win', dict(req, dry_run=True))
         info.update(files=plan['files'], target=plan['target'], partials=plan['partials'],
                     shared=plan.get('shared') or '')
+        names = [os.path.basename(f['target']) for f in plan['files']]
+        if not all(_good_name(n) for n in names) or len({n.lower() for n in names}) < len(names) \
+                or len(names) > MAX_FILES + 1 or \
+                not all(_good_partial('%s/%s' % (sha[:16], os.path.basename(p))) for p in plan['partials']):
+            raise OpFailed('invalid', 'Its name, or the name of one of its side files, is too long or cannot be used '
+                                      'on the backup drive: rename it first.')
         why = _fat_problem(fs, plan['files'])
         if why:
             raise OpFailed('invalid', why)
@@ -1327,7 +1348,7 @@ def do_backup(lib, info: dict) -> tuple:
     item = {'folder': info['folder'], 'name': copied[0]['name'], 'size': copied[0]['size'], 'files': copied[1:],
             'kind': _kind_of(info), 'origin': {'side': info['row']['side'], 'path': _clean_text(info['row']['path'])},
             'copied_at': time.time(), 'checked_at': time.time(), 'state': 'ok', 'uncached': bool(res.get('uncached')),
-            'error': ''}
+            'finished': True, 'error': ''}
     with lib._lock:
         lib._act['phase'] = 'confirming'
     try:
@@ -1436,7 +1457,8 @@ def _not_confirmed(lib, place: dict, sha: str, item: dict, rels, e) -> OpFailed:
     why = getattr(e, 'message', None) or getattr(e, 'strerror', None) or str(e)
     message = 'Copied, not confirmed (%s). Back it up again: the copy is then read and recorded.' % why
     try:
-        lib._backups.put(place['id'], sha, dict(item, state='unconfirmed', checked_at=0.0, error=message), rels)
+        lib._backups.put(place['id'], sha, dict(item, state='unconfirmed', finished=False, checked_at=0.0,
+                                                     error=message), rels)
     except ValueError as err:
         message += ' %s' % err
     return OpFailed('unconfirmed', message)
@@ -1468,7 +1490,8 @@ def _adopt(lib, info: dict):
             notes.append('These side files are not part of that backup: %s.' % ', '.join(lost))
         item = {'folder': s['folder'], 'name': s['name'], 'size': size, 'files': files, 'kind': _kind_of(info),
                 'origin': {'side': info['row']['side'], 'path': _clean_text(info['row']['path'])},
-                'copied_at': time.time(), 'checked_at': time.time(), 'state': 'ok', 'uncached': uncached, 'error': ''}
+                'copied_at': time.time(), 'checked_at': time.time(), 'state': 'ok', 'uncached': uncached,
+                'finished': True, 'error': ''}
         try:
             old = read_manifest(folder)
             if old is not None and old['sha256'] == sha:
@@ -1589,6 +1612,8 @@ def start_check(lib, shas=None) -> None:
     state = connection(lib)
     if state not in USABLE:
         raise ValueError(NOT_CONNECTED if state == 'not_connected' else LOOK[state])
+    if shas is None:
+        _learn(lib, place)
     stored = items(lib)
     wanted = list(stored) if shas is None else list(dict.fromkeys(shas))
     todo = [(s, stored[s]) for s in wanted if s in stored]
@@ -1611,7 +1636,14 @@ def run_check(lib, bid: str, place: dict, todo: list) -> None:
     with lib._lock:
         lib._act.update(phase='verify', done=0, _base=0,
                         total=sum(i['size'] + sum(f['size'] for f in i['files']) for _s, i in todo))
-    seen = 0
+    seen, saved = 0, time.monotonic()
+    results: dict = {}  # confirmed on the right drive, not in the list yet
+
+    def save() -> None:
+        if results:
+            lib._backups.put_many(place['id'], results)
+            results.clear()
+
     try:
         for n, (sha, item) in enumerate(todo):
             stopped = _stopped(lib)
@@ -1627,19 +1659,23 @@ def run_check(lib, bid: str, place: dict, todo: list) -> None:
                 if result[0] != 'ok':
                     need_usable(lib, place)
             state, error, uncached = result
-            if state == 'ok' and item['state'] == 'unconfirmed':  # only a backup does the last steps: they write
-                item = dict(item, checked_at=time.time(), uncached=uncached, error=FINISH)
+            if state == 'ok' and not item['finished']:  # only a backup does the last steps: they write to the drive
+                item = dict(item, state='unconfirmed', checked_at=time.time(), uncached=uncached, error=FINISH)
             elif state != 'error':
                 item = dict(item, state=state, error=error, checked_at=time.time(), uncached=uncached)
             elif item['state'] != 'changed':
                 item = dict(item, state='error', error=error)
-            lib._backups.put(place['id'], sha, item)
+            results[sha] = item
+            if time.monotonic() - saved > SAVE_EVERY:  # the whole list is written each time: not after every file
+                save()
+                saved = time.monotonic()
             if state == 'ok':
                 good.append(sha)
                 unfinished += item['state'] == 'unconfirmed'
             else:
                 bad.append({'sha256': sha, 'name': item['name'], 'state': item['state'], 'error': error})
             seen += item['size'] + sum(f['size'] for f in item['files'])
+        save()
         message = 'Checked %d backup%s: all are good.' % (len(good), '' if len(good) == 1 else 's')
         if unfinished:
             message += ' %s still not confirmed: back up again to finish.' % _files(unfinished)
@@ -1653,6 +1689,11 @@ def run_check(lib, bid: str, place: dict, todo: list) -> None:
     except Exception as e:
         log.exception('the check of the backups %s failed', bid)
         ok, code, message = False, 'os', str(e) or 'The check failed.'
+    try:
+        save()  # what was checked before it stopped
+    except ValueError as e:
+        if str(e) not in message:
+            message += ' %s' % e
     _finish(lib, CHECK, bid, ok, code, message, {'done': good, 'bad': bad, 'total': len(todo)})
 
 
