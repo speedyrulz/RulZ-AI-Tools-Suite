@@ -1245,7 +1245,8 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
     if (e instanceof AppGone) {
       const byStep = report.steps?.some((x) => x.status === 'done') && exit?.code === 0
       if (byStep) addNote('The app closed during the steps, so there is nothing left to show.')
-      else report.crashed ??= `the app closed by itself (${exitText()}).`
+      // The same words as after a step: which of the two hears of it first differs from run to run.
+      else report.crashed ??= exit && exit.code !== 0 ? `the app stopped unexpectedly (${exitText()}).` : `the app closed by itself (${exitText()}).`
       Object.assign(report, { title: '', text: '', controls: [], visuals: 0, window: 0 })
     }
     else if (e instanceof AtBox) report.crashed ??= `${e.message}.`
