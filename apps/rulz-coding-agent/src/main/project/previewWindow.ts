@@ -38,7 +38,8 @@ import {
   STRANGERS_PROBLEM,
   type PreviewApp,
   type PreviewProblem,
-  type PreviewTarget
+  type PreviewTarget,
+  UnsafePreviewError
 } from './previewPolicy'
 
 export { PreviewError, type PreviewProblem, type PreviewTarget } from './previewPolicy'
@@ -399,7 +400,7 @@ export class PreviewWindow {
   }
 
   private unsafe(e: unknown): PreviewError {
-    return new PreviewError(`The preview could not be opened safely (${reasonOf(e)}), so the page was not opened. You can open it in your browser instead.`)
+    return new UnsafePreviewError(`The preview could not be opened safely (${reasonOf(e)}), so the page was not opened. You can open it in your browser instead.`)
   }
 
   private setApp(app: PreviewApp | null): void {
@@ -917,7 +918,8 @@ export class PreviewWindow {
       })
       const answered = (async () => {
         await box.loadURL(DIALOG_PAGE)
-        if (this.background) box.showInactive()
+        // Over the page either way, but a page loaded again behind the owner's work must not take them away from it.
+        if (this.background || !this.win?.isFocused()) box.showInactive()
         else box.show()
         const question = { kind, message: plainText(info.messageText, MAX_DIALOG_TEXT), value: plainText(info.defaultPromptText, MAX_DIALOG_TEXT), again: this.asked > 1 }
         return (await box.webContents.executeJavaScript(dialogScript(question))) as { ok: boolean; text: string; stop: boolean }

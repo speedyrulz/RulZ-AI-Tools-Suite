@@ -29,7 +29,7 @@ const until = async (test: () => boolean, ms = 10_000): Promise<void> => {
   }
 }
 
-async function harness(turns: MockTurn[], opts: { msPerMinute?: number } = {}) {
+async function harness(turns: MockTurn[], opts: { msPerMinute?: number; closePreview?: () => Promise<void> } = {}) {
   const mock = await startMockRulz({ turns })
   const root = join(base, `project-${++counter}`)
   mkdirSync(root, { recursive: true })
@@ -65,6 +65,7 @@ async function harness(turns: MockTurn[], opts: { msPerMinute?: number } = {}) {
     session: () => session,
     modelName: () => MODEL,
     broadcast: (s) => states.push(s),
+    closePreview: opts.closePreview,
     msPerMinute: opts.msPerMinute ?? 60_000
   })
   const options = (o: Partial<BatchOptions> = {}): BatchOptions => ({ ...DEFAULT_BATCH_OPTIONS, ...o })
@@ -253,6 +254,25 @@ describe('batch runs', () => {
       await h.close()
     }
   }, 60_000)
+
+  it('waits for the preview of the app to close before the first task, and leaves it open when nothing starts', async () => {
+    const closed: number[] = []
+    const h = await harness([{ content: 'ANSWER: 42' }], {
+      closePreview: async () => {
+        await new Promise((r) => setTimeout(r, 50))
+        closed.push(h.session.data.tasks.length)
+      }
+    })
+    try {
+      await expect(h.runner.start(h.root, '', h.options({ family: 'nothing' }), true)).rejects.toThrow('No tasks match.')
+      expect(closed).toEqual([])
+      await h.runner.start(h.root, '', h.options({ maxTasks: 1 }), true)
+      expect(closed).toEqual([0])
+      await finished(h)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
 
   it('refuses to start while a task is running', async () => {
     const h = await harness([{ delay: 20_000, content: 'x' }])

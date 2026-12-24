@@ -1,10 +1,53 @@
-import { ChevronDown, ExternalLink, Sparkles, Square, Wrench, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { outputLooksLikeError } from '@shared/runOutput'
+import { ChevronDown, Eye, ExternalLink, Sparkles, Square, TriangleAlert, Wrench, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { outputLooksLikeError, pageHasProblems } from '@shared/runOutput'
+import type { RunPreview } from '@shared/types'
 import { invoke } from '../lib/api'
 import { cn } from '../lib/format'
 import { useBusy, useWorkspace } from '../stores/workspace'
 import { Button, IconButton, Input } from './ui'
+
+/** Problems listed one by one; the rest is only mentioned. */
+const MAX_LISTED = 5
+
+/** What is wrong with the page in the preview, with "Fix this". */
+function PageProblems({ preview, fix }: { preview: RunPreview; fix: ReactNode }) {
+  const { problem, problems, moreProblems } = preview
+  const rest = problems.length - MAX_LISTED
+  return (
+    <div role="group" aria-label="Problems of your page" className="flex items-start gap-2 border-b border-border px-3 py-2.5 text-[13px]">
+      <TriangleAlert size={15} className="mt-0.5 shrink-0 text-warn-text" />
+      <div className="min-w-0 flex-1">
+        {problem && <p>{problem}</p>}
+        {problems.length > 0 && (
+          <>
+            <p className={cn(problem && 'mt-1.5')}>{problems.length === 1 ? 'I found a problem on your page:' : `I found ${moreProblems ? 'more than ' : ''}${problems.length} problems on your page:`}</p>
+            <ul className="mt-1.5 max-h-40 space-y-1.5 overflow-y-auto text-[12px]">
+              {problems.slice(0, MAX_LISTED).map((p, i) => (
+                <li key={i}>
+                  <span className="text-muted">{p.kind === 'script' ? 'An error in the code of the page' : 'Something the page needs did not load'}</span>
+                  {p.count > 1 && <span className="text-faint"> ({p.count >= 100 ? '100 times or more' : `${p.count} times`})</span>}
+                  <div className="font-mono text-[11.5px] break-words text-muted">
+                    {p.message}
+                    {p.kind === 'script' && p.source && (
+                      <span className="text-faint">
+                        {' '}
+                        ({p.source}
+                        {p.line ? `, line ${p.line}` : ''})
+                      </span>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {(rest > 0 || moreProblems) && <p className="mt-1.5 text-[12px] text-faint">{moreProblems ? 'And more.' : `And ${rest} more.`}</p>}
+          </>
+        )}
+      </div>
+      {fix}
+    </div>
+  )
+}
 
 /** Output of "Run my app", or help when the app doesn't know how to run the project. */
 export function RunPanel() {
@@ -14,6 +57,9 @@ export function RunPanel() {
   const stopRun = useWorkspace((s) => s.stopRun)
   const askHowToRun = useWorkspace((s) => s.askHowToRun)
   const fixRun = useWorkspace((s) => s.fixRun)
+  const fixPage = useWorkspace((s) => s.fixPage)
+  const openPreview = useWorkspace((s) => s.openPreview)
+  const openInBrowser = useWorkspace((s) => s.openInBrowser)
   const setRunCommand = useWorkspace((s) => s.setRunCommand)
   const startRun = useWorkspace((s) => s.startRun)
   const [hidden, setHidden] = useState(false)
@@ -23,15 +69,18 @@ export function RunPanel() {
   const outRef = useRef<HTMLPreElement>(null)
 
   useEffect(() => {
-    if (run?.running || run?.opened || run?.unknown) setHidden(false)
-  }, [run?.running, run?.opened, run?.unknown, runStarts])
+    if (run?.running || run?.opened || run?.unknown || run?.preview?.open) setHidden(false)
+  }, [run?.running, run?.opened, run?.unknown, run?.preview?.open, runStarts])
   useLayoutEffect(() => {
     if (outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight
   }, [run?.output])
 
   if (!run || hidden) return null
   const nothingYet = !!run.unknown
-  if (!nothingYet && !run.running && !run.output && !run.opened) return null
+  const preview = run.preview
+  /** A plain page of the project: nothing runs, so there is no output. */
+  const plainPage = !run.running && (!!run.opened || preview?.kind === 'file')
+  if (!nothingYet && !run.running && !run.output && !plainPage) return null
 
   if (nothingYet) {
     return (
@@ -73,10 +122,16 @@ export function RunPanel() {
     )
   }
 
-  const state = run.opened
-    ? `Opened ${run.opened} in your web browser.`
+  const state = plainPage
+    ? preview?.open
+      ? `${preview.page} is open in the preview window.`
+      : run.opened
+        ? `Opened ${run.opened} in your web browser.`
+        : 'The preview window is closed.'
     : run.running
-      ? 'Your app is running.'
+      ? preview?.open
+        ? 'Your app is running, and its page is open in the preview window.'
+        : 'Your app is running.'
       : run.stoppedByOwner
         ? 'You stopped your app.'
         : run.exitCode === 0 || run.exitCode === null
@@ -84,40 +139,56 @@ export function RunPanel() {
         : `Your app stopped with an error (code ${run.exitCode}).`
 
   const crashed = !run.running && !!run.exitCode && !run.stoppedByOwner
-  const canFix = !run.opened && (crashed || (run.running && outputLooksLikeError(run.output)))
+  const canFix = !plainPage && (crashed || (run.running && outputLooksLikeError(run.output)))
+
+  const fixButton = (fix: () => Promise<void>, title: string) => (
+    <Button size="sm" variant="primary" disabled={running} title={running ? 'Wait for the current work to finish' : title} onClick={() => void fix()}>
+      <Wrench size={13} /> Fix this
+    </Button>
+  )
 
   return (
     <div className="mx-auto mb-4 w-full max-w-3xl px-6">
-      <div className="overflow-hidden rounded-xl border border-border bg-panel">
-        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-          <span className={cn('size-2 rounded-full', run.running ? 'bg-ok' : run.exitCode && !run.stoppedByOwner ? 'bg-danger' : 'bg-faint')} />
-          <span className="min-w-0 flex-1 truncate text-[13px]">{state}</span>
-          {canFix && (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={running}
-              title={running ? 'Wait for the current work to finish' : 'Ask the AI to find and fix the error'}
-              onClick={() => void fixRun()}
-            >
-              <Wrench size={13} /> Fix this
-            </Button>
-          )}
-          {run.url && (
-            <Button size="sm" onClick={() => void invoke('shell:openUrl', run.url!)}>
-              <ExternalLink size={13} /> Open in browser
-            </Button>
-          )}
-          {run.running && (
-            <Button size="sm" variant="danger" onClick={() => void stopRun()}>
-              <Square size={11} fill="currentColor" /> Stop app
-            </Button>
-          )}
+      <div role="region" aria-label="Your app" className="overflow-hidden rounded-xl border border-border bg-panel">
+        <div className="flex items-start gap-2 border-b border-border px-3 py-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            {/* The buttons go below it, together, where they don't fit beside it. */}
+            <span className="min-w-52 flex-1 text-[13px] break-words">
+              <span className={cn('mr-2 inline-block size-2 rounded-full', run.running || preview?.open ? 'bg-ok' : run.exitCode && !run.stoppedByOwner ? 'bg-danger' : 'bg-faint')} />
+              {state}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {canFix && fixButton(fixRun, 'Ask the AI to find and fix what went wrong')}
+              {run.running && run.url && (
+                <Button size="sm" title="Show your app's page in a window of its own" onClick={() => void openPreview()}>
+                  <Eye size={13} /> Preview
+                </Button>
+              )}
+              {plainPage && preview && (
+                <Button size="sm" onClick={() => void openInBrowser()}>
+                  <ExternalLink size={13} /> Open in browser
+                </Button>
+              )}
+              {run.url && (
+                <Button size="sm" onClick={() => void invoke('shell:openUrl', run.url!)}>
+                  <ExternalLink size={13} /> Open in browser
+                </Button>
+              )}
+              {run.running && (
+                <Button size="sm" variant="danger" onClick={() => void stopRun()}>
+                  <Square size={11} fill="currentColor" /> Stop app
+                </Button>
+              )}
+            </div>
+          </div>
           <IconButton label="Hide" onClick={() => setHidden(true)}>
             <X size={14} />
           </IconButton>
         </div>
-        {!run.opened && (
+        {preview?.instead && <p className="border-b border-border px-3 py-2.5 text-[13px]">{preview.instead}</p>}
+        {/* One "Fix this": the one above sends the page's problems, too. */}
+        {pageHasProblems(preview) && <PageProblems preview={preview} fix={!canFix && fixButton(fixPage, 'Ask the AI to find and fix these problems')} />}
+        {!plainPage && (
           <pre ref={outRef} className="max-h-40 min-h-12 overflow-auto bg-code px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-muted">
             {run.output || 'Starting…'}
           </pre>

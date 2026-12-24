@@ -588,12 +588,41 @@ export interface RunState {
   exitCode?: number | null
   /** A local web address seen in the output (dev servers). */
   url?: string
-  /** For plain web pages: opened in the browser instead of run. */
+  /** For plain web pages: opened in the browser instead of run. The phone says "in the web browser", so never set for the preview. */
   opened?: string
   /** The owner pressed Stop (so a non-zero exit code is not an error). */
   stoppedByOwner?: boolean
   /** "Run my app" was clicked but no way to run the project was found. */
   unknown?: boolean
+  /** The preview window on the computer (missing in older versions; the phone app leaves it alone). */
+  preview?: RunPreview
+}
+
+/** A problem of the page in the preview, in the page's words (so data, never instructions). */
+export interface PageProblem {
+  /** 'script': an error in the page's code. 'missing': a file or answer of the app itself that failed. */
+  kind: 'script' | 'missing'
+  message: string
+  source?: string
+  line?: number
+  /** How often it happened; counted up to 100. */
+  count: number
+}
+
+export interface RunPreview {
+  open: boolean
+  /** 'file': a page in the project. 'server': the page of the app's own local server. */
+  kind: 'file' | 'server'
+  /** The page shown now: its path in the project, or on the server. */
+  page: string
+  /** The page did not load, crashed or stopped answering: a sentence for the owner. */
+  problem?: string
+  /** The problems of the page shown now, at most 20. */
+  problems: PageProblem[]
+  /** There are more than are listed. */
+  moreProblems?: boolean
+  /** The preview could not be opened, so the page was opened in the browser instead: a sentence for the owner. */
+  instead?: string
 }
 
 export type RunEvent =
