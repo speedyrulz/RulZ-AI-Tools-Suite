@@ -156,7 +156,8 @@ A caption file that lies beside a picture is copied with the saved picture.
 - A caption is a `.txt` file with the picture's name, in the picture's own folder: `photo.txt` for `photo.jpg`.
 - **Save all** and **Auto crop** copy it, unchanged, beside the saved picture. It gets the same name as the
   picture, so `a_prepared.png` comes with `a_prepared.txt`. A picture that failed, was cancelled or had nothing
-  found gets no caption.
+  found gets no caption. **Auto crop** with [Each match separately](Image-Preparer-Auto-Crop#one-crop-per-match)
+  copies no captions.
 - **When the output folder already has captions with other text**, the app says how many picture and caption
   files are there and asks:
   - **Replace both**: the pictures and the captions there are replaced. Text you edited in that folder is lost.

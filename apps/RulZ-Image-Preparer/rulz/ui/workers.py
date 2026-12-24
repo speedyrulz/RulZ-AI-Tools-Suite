@@ -255,6 +255,21 @@ def _media_in(folder: Path) -> dict[str, set[str]]:
     return found
 
 
+def source_keys(items: list[ImageItem], others, folders: dict) -> tuple[set[str], set[str]]:
+    """(the keys of every picture in `items` and `others`, those of the ones that aren't there now without their
+    extension), for output_paths(), which says what `others` are."""
+    sources = {path_key(it.path, folders) for it in items}
+    gone = set()
+    for o in others:
+        if isinstance(o, ImageItem) and o.absent:
+            keys = {o.key or plain_key(o.path), plain_key(o.path)}
+            sources |= keys
+            gone |= {os.path.splitext(k)[0].lower() for k in keys}
+        else:
+            sources.add(path_key(o.path if isinstance(o, ImageItem) else Path(o), folders))
+    return sources, gone
+
+
 def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: str = batch.KEEP,
                  as_png=()) -> list[Path]:
     """Same file names in out_dir, with the extension `file_types` asks for, or .png for those of `as_png` (the HEIC and
@@ -271,15 +286,7 @@ def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: s
     must not put Y's result over X's original - also when only Y/a.jpg is being saved. Links count as the
     file they point to, both in the list and in out_dir."""
     folders: dict = {}
-    sources = {path_key(it.path, folders) for it in items}
-    gone = set()  # where the pictures that aren't there now were, without the extension
-    for o in others:
-        if isinstance(o, ImageItem) and o.absent:
-            keys = {o.key or plain_key(o.path), plain_key(o.path)}
-            sources |= keys
-            gone |= {os.path.splitext(k)[0].lower() for k in keys}
-        else:
-            sources.add(path_key(o.path if isinstance(o, ImageItem) else Path(o), folders))
+    sources, gone = source_keys(items, others, folders)
     there = _media_in(out_dir)
     used: set[str] = set()
     paths = []
