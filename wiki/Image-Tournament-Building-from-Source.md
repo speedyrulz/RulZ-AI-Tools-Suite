@@ -24,7 +24,7 @@ What each source file does.
 |---|---|
 | `src\Tournament.cs` | The bracket: pairing, byes, rounds, saving and loading. No UI code. |
 | `src\Results.cs` | The record of the matches, its file, and the standings made from it. No UI code. |
-| `src\StandingsWindow.cs`, `src\ThumbGrid.cs`, `src\LookKit.cs` | The standings window, its thumbnails, and what makes one window fit both looks. |
+| `src\StandingsWindow.cs`, `src\CullWindow.cs`, `src\ThumbGrid.cs`, `src\LookKit.cs` | The standings and quick cull windows, their thumbnails, and what makes one window fit both looks. |
 | `src\LoadedImage.cs` | Decodes an image fully into memory (ordinary JPG, PNG and BMP files straight through Windows Imaging Component, which takes the least memory and gives the same pixels; everything else through GDI+, then Windows Imaging Component for WebP/HEIC), applies camera rotation, and builds smaller copies for fast drawing. |
 | `src\CompareView.cs` | The custom-drawn view: side-by-side, split and flip modes, synced zoom and pan, the divider. |
 | `src\MainForm.cs` | The main window: picking, Losers handling, undo, drag and drop, resume, the keys and the options. It builds no controls of its own: the current look does. |
@@ -46,7 +46,7 @@ What each source file does.
 | `tests\SendToTests.cs` | The suite's shared Send to cases (`tests\fixtures\send-to.json` in the repository's root). |
 | `tests\GenerationInfoTests.cs` | Tests for reading and comparing generation settings, on made-up PNG files. |
 | `tests\AppTests.cs` | Tests that run the window itself (new look), on a temporary data folder, and the `.bat` files. |
-| `tests\WindowTests.cs` | Tests for the standings window and its grid, in both looks. |
+| `tests\WindowTests.cs` | Tests for the standings and quick cull windows and their grid, in both looks. |
 | `tools\make_logo.py` | Builds the logo files from `assets\logo-source.webp` (needs Pillow). |
 | `tools\shortcuts.ps1` | Adds and removes the shortcuts, for `install.bat` and `uninstall.bat`. |
 | `build.ps1` | Builds the `.exe`; with `-Test` it also runs the tests. |

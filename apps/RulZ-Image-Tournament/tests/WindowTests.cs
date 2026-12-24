@@ -11,7 +11,7 @@ using System.Windows.Forms;
 using RulZ.ImageTournament;
 using Timer = System.Windows.Forms.Timer;
 
-// The standings window and its grid. Needs an STA thread with a WindowsFormsSynchronizationContext.
+// The standings and quick cull windows and the grid they share. Needs an STA thread with a WindowsFormsSynchronizationContext.
 static class WindowTests
 {
     static Action<bool, string> _check;
@@ -26,8 +26,8 @@ static class WindowTests
         var decode = ThumbLoader.Decode;
         try
         {
-            foreach (Action test in new Action[] { Layout, Scrolling, KeysOnTiles, OnlyVisibleDecoded, ScrolledAway, AfterDispose, LeastUsedGoes, OneLarge,
-                Decoding, CopyDown, CopyCancelled, CopyNotices, WindowsOpen, CopyFromWindow, CloseWhileCopying, OwnerClosesWhileCopying, Csv })
+            foreach (Action test in new Action[] { Layout, Scrolling, KeysOnTiles, Marks, OnlyVisibleDecoded, ScrolledAway, AfterDispose, LeastUsedGoes, OneLarge,
+                Decoding, CopyDown, CopyCancelled, CopyNotices, WindowsOpen, CullByHand, CullAnswers, NamesHidden, CopyFromWindow, CloseWhileCopying, OwnerClosesWhileCopying, Csv })
             {
                 ThumbLoader.Decode = decode;
                 Theme.Current = theme;
@@ -105,7 +105,7 @@ static class WindowTests
     static Standings Eight()
     {
         List<string> p = Pictures(8);
-        var s = new Standings { Incomplete = true };
+        var s = new Standings { Incomplete = true, Culled = 37 };
         s.Groups.Add(Group("Champion", 1, Entry(p[0], 1, LoserFate.Kept)));
         s.Groups.Add(Group("Runner-up", 2, Entry(p[1], 2, LoserFate.Moved)));
         s.Groups.Add(Group("Last 4", 4, Entry(p[2], 3, LoserFate.Moved), Entry(p[3], 3, LoserFate.Recycled)));
@@ -382,6 +382,108 @@ static class WindowTests
         using (var b = new Bitmap(form.Width, form.Height)) form.DrawToBitmap(b, new Rectangle(Point.Empty, b.Size));
     }
 
+    // ---------- the cull ----------
+
+    static void Marks()
+    {
+        var m = new CullMarks(10);
+        int first, last;
+        Check(!m.CanRemove && m.Out == 0 && m.Stay == 10, "nothing marked");
+        m.Click(2, false, out first, out last);
+        Check(m[2] && first == 2 && last == 2 && m.CanRemove, "a click marks");
+        m.Click(6, true, out first, out last);
+        Check(m.Out == 5 && first == 2 && last == 6 && Enumerable.Range(2, 5).All(i => m[i]), "Shift marks the range");
+        m.Click(4, true, out first, out last);
+        Check(m.Out == 2 && m[2] && m[3] && !m[4] && !m[5] && !m[6], "Shift on a marked one clears the range from the last one");
+        m.Click(3, false, out first, out last);
+        Check(m.Out == 1 && !m[3], "a second click takes the mark away");
+        m.Clear();
+        m.Click(5, true, out first, out last);
+        Check(m.Out == 1 && first == 5, "Shift with no click before it is a click");
+        m.Clear();
+        m.Click(0, false, out first, out last);
+        m.Click(7, true, out first, out last);
+        Check(m.Stay == 2 && m.CanRemove, "two may stay");
+        m.Click(8, false, out first, out last);
+        Check(m.Stay == 1 && !m.CanRemove, "one is too few");
+    }
+
+    static void CullByHand()
+    {
+        using (var w = new CullWindow(null, false, Pictures(5), false, null))
+        {
+            w.Show();
+            WaitFor(() => Settled(w.Grid));
+            Check(w.Counter.Text == "0 out, 5 stay" && !w.RemoveButton.Enabled && !w.ClearButton.Enabled && w.Rejected() == null, "nothing to remove at first");
+            Click(w.Grid, 1);
+            Check(w.Counter.Text == "1 out, 4 stay" && w.RemoveButton.Text == "Remove 1 image" && w.RemoveButton.Enabled && w.Grid.Items[1].Marked, "a click on a tile");
+            Check(w.Grid.AccessibilityObject.GetChild(1).Name == "pic-2.png, out" && (w.Grid.AccessibilityObject.GetChild(1).State & AccessibleStates.Checked) != 0
+                && w.Grid.AccessibilityObject.GetChildCount() == 5, "screen readers are told: " + w.Grid.AccessibilityObject.GetChild(1).Name);
+            Key(w.Grid, Keys.Enter);
+            Check(w.AcceptButton == null && w.Visible && w.DialogResult == DialogResult.None && w.Rejected().Count == 1, "Enter in the grid removes nothing");
+            Key(w.Grid, Keys.Right);
+            Key(w.Grid, Keys.Space);
+            Check(w.Grid.Current == 2 && w.Rejected().Select(Path.GetFileName).SequenceEqual(new[] { "pic-2.png", "pic-3.png" }) && w.RemoveButton.Text == "Remove 2 images", "a key and Space");
+            Call(w, "Toggle", 4, true);
+            Check(w.Counter.Text == "4 out, 1 stays" && !w.RemoveButton.Enabled && w.Warning.Text == "At least two images must stay.", "too few would stay");
+            Paint(w);
+            w.ClearButton.PerformClick();
+            Check(w.Counter.Text == "0 out, 5 stay" && w.Warning.Text == "" && w.Grid.Items.All(i => !i.Marked), "marks cleared");
+
+            Call(w.Grid, "OnMouseMove", new MouseEventArgs(MouseButtons.None, 0, w.Grid.Tiles.TileAt(3).X + 5, w.Grid.Tiles.TileAt(3).Y + 5, 0));
+            bool wide = w.Preview.Visible;
+            Check(!wide || WaitFor(() => w.Preview.Item == w.Grid.Items[3] && w.Preview.Image != null), "the image under the mouse is previewed");
+            Bitmap large = w.Preview.Image;
+            w.Width = w.Kit.Px(700);
+            Check(WaitFor(() => !w.Preview.Visible) && w.Preview.Image == null && (large == null || IsDisposed(large)) && w.Grid.Right == w.ClientSize.Width, "a narrow window has no preview");
+        }
+    }
+
+    static void CullAnswers()
+    {
+        List<string> images = Pictures(6), got = null;
+        Check(Drive(() => got = CullWindow.Show(null, true, images, false, null), delegate
+        {
+            var w = Find<CullWindow>();
+            if (w == null || !Settled(w.Grid)) return false;
+            Click(w.Grid, 4);
+            Click(w.Grid, 0);
+            w.RemoveButton.PerformClick();
+            return true;
+        }) && got != null && got.SequenceEqual(new[] { images[0], images[4] }), "the marked images are returned in their order");
+
+        Check(Drive(() => got = CullWindow.Show(null, false, images, false, null), delegate
+        {
+            var w = Find<CullWindow>();
+            if (w == null) return false;
+            Click(w.Grid, 0);
+            w.CancelCull.PerformClick();
+            return true;
+        }) && got == null, "Cancel returns nothing");
+        got = images;
+        Check(Drive(() => got = CullWindow.Show(null, false, images, false, null), () => Find<CullWindow>() != null) && got == null, "so does closing it");
+    }
+
+    static void NamesHidden()
+    {
+        using (var w = new CullWindow(null, true, Pictures(4), true, null))
+        {
+            w.Show();
+            WaitFor(() => Settled(w.Grid) && (!w.Preview.Visible || w.Preview.Item != null));
+            Click(w.Grid, 2);
+            var said = new List<string>();
+            foreach (Control c in w.Controls) { said.Add(c.Text); said.Add(c.AccessibleName); said.Add(c.AccessibleDescription); said.Add(c.AccessibilityObject.Name); }
+            foreach (ThumbItem i in w.Grid.Items) { said.Add(i.Caption); said.Add(i.Second); said.Add(i.Tip); said.Add(i.Spoken); }
+            for (int i = 0; i < 4; i++)
+            {
+                AccessibleObject o = w.Grid.AccessibilityObject.GetChild(i);
+                said.Add(o.Name); said.Add(o.Description); said.Add(o.Value); said.Add(o.Help);
+            }
+            Check(!said.Any(s => s != null && s.IndexOf("pic", StringComparison.OrdinalIgnoreCase) >= 0), "hidden names aren't shown or told");
+            Check(w.Grid.Items[1].Caption == "Image 2" && w.Grid.AccessibilityObject.GetChild(2).Name == "Image 3, out", "numbers instead");
+        }
+    }
+
     // ---------- copies ----------
 
     static void CopyDown()
@@ -430,6 +532,7 @@ static class WindowTests
 
     static void WindowsOpen()
     {
+        List<string> images = Pictures(12);
         foreach (bool newLook in new[] { false, true })
             foreach (bool light in new[] { false, true })
             {
@@ -440,12 +543,25 @@ static class WindowTests
                     var w = Find<StandingsWindow>();
                     if (w == null || !Settled(w.Grid)) return false;
                     Paint(w);
+                    Check(w.Line.Text.Contains("\n37 removed in the cull.\n"), "the cull is told");
                     AllInside(w, "standings, " + look);
                     w.Size = w.MinimumSize;
                     Paint(w);
                     AllInside(w, "small standings, " + look);
                     return true;
                 }), "the standings open and close, " + look);
+                Check(Drive(() => CullWindow.Show(null, newLook, images, false, null), delegate
+                {
+                    var w = Find<CullWindow>();
+                    if (w == null || !Settled(w.Grid)) return false;
+                    Click(w.Grid, 1);
+                    Paint(w);
+                    AllInside(w, "cull, " + look);
+                    w.Size = w.MinimumSize;
+                    Paint(w);
+                    AllInside(w, "small cull, " + look);
+                    return true;
+                }), "the cull opens and closes, " + look);
             }
         Check(Drive(() => StandingsWindow.Show(null, false, new Standings(), null, null), delegate
         {

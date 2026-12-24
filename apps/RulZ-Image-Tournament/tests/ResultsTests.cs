@@ -11,6 +11,61 @@ static class ResultsTests
 
     static string Shape(Standings s) { return string.Join(" | ", s.Groups.Select(g => g.Title + ": " + string.Join(",", g.Entries.Select(e => Path.GetFileNameWithoutExtension(e.Name))))); }
 
+    static Tournament Reloaded(Tournament t)
+    {
+        var w = new StringWriter();
+        t.Save(w);
+        return Tournament.Load(new StringReader(w.ToString()));
+    }
+
+    static void Cull(Action<bool, string> check)
+    {
+        var t = new Tournament();
+        t.Start(Files(9));
+        var before = t.TakeSnapshot();
+        var all = Files(9);
+        check(t.CanCull && !t.Cull(new string[0]) && !t.Cull(new[] { "C:/other.png" }) && !t.Cull(all.Skip(1).ToList()) && t.Remaining == 9 && t.Culled == 0, "cull: none, unknown ones or all but one change nothing");
+        check(t.Cull(new[] { all[0], all[4].ToUpperInvariant(), all[4], "C:/other.png" }) && t.Culled == 2, "cull: each image counts once");
+        check(t.AliveImages().SequenceEqual(all.Where((p, i) => i != 0 && i != 4)) && t.Left == all[1] && t.Right == all[2] && t.Round == 1 && t.ByeThisRound == all[8], "cull: the rest keep their order");
+        check(!t.Contains(all[0]) && t.TotalMatches == 6, "cull: they are gone");
+
+        Tournament saved = Reloaded(t);
+        check(saved.Culled == 2 && saved.AliveImages().SequenceEqual(t.AliveImages()) && t.Clone().Culled == 2 && t.CopyToSave().Culled == 2, "cull: saved and loaded with its count");
+        check(saved.CanCull && saved.Cull(new[] { all[1] }) && saved.Culled == 3, "cull: a later one adds to the count");
+        var w = new StringWriter();
+        t.Save(w);
+        string text = w.ToString();
+        check(text.IndexOf("culled=2") < text.IndexOf("[round]"), "cull: the count comes before the images, where older versions skip it");
+        check(Tournament.Load(new StringReader(text.Replace("culled=2", "culled=-5"))).Culled == 0, "cull: a count that can't be is none");
+        t.Start(Files(3));
+        w = new StringWriter();
+        t.Save(w);
+        check(t.Culled == 0 && !w.ToString().Contains("culled"), "cull: a new tournament starts without");
+
+        t.Start(all);
+        before = t.TakeSnapshot();
+        t.Cull(new[] { all[1], all[8] });
+        t.Add(new[] { "C:/new.png" });
+        var beforePick = t.TakeSnapshot();
+        t.Choose(true);
+        check(!t.CanCull && !t.Cull(new[] { all[5] }) && t.Culled == 2, "cull: not after a pick");
+        while (t.HasMatch) t.Choose(true);
+        Standings s = Standings.Of(t);
+        check(s.Culled == 2 && s.Entries.Count() == 8 && !s.Incomplete && !s.ToCsv().Contains("/2.png"), "cull: the standings count them apart, not as losers");
+        t.Restore(beforePick);
+        check(t.Culled == 2 && t.Remaining == 8, "cull: undo of a pick leaves it");
+        t.Restore(before);
+        check(t.Culled == 0 && t.AliveImages().SequenceEqual(all.Concat(new[] { "C:/new.png" })) && t.CanCull, "cull: one undo brings all back in their places, and keeps what was added since");
+
+        t.Start(all);
+        t.KeepBoth();
+        check(!t.CanCull, "cull: not after keep both");
+        t.Start(Files(2));
+        check(!t.CanCull, "cull: two images both stay");
+        t.Start(Files(3));
+        check(t.CanCull && t.Cull(new[] { all[0] }) && t.HasMatch && !t.CanCull, "cull: three images can lose one");
+    }
+
     public static void Run(Action<bool, string> check, string temp)
     {
         var t = new Tournament();
@@ -79,6 +134,8 @@ static class ResultsTests
             s = Standings.Of(t);
             check(s.Entries.Count() == n && s.Entries.Select(e => e.Path).Distinct().Count() == n && s.Groups.Last().Top == n && s.Groups[1].Title == "Runner-up", "everyone has a place, n=" + n);
         }
+
+        Cull(check);
 
         // The file.
         string folder = Path.Combine(temp, "results");

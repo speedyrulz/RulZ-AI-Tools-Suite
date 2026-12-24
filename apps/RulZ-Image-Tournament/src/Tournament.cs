@@ -21,7 +21,7 @@ namespace RulZ.ImageTournament
         public sealed class Snapshot
         {
             internal List<string> Round, Winners;
-            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played, Kept, Results;
+            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played, Kept, Results, Culled;
         }
 
         List<string> _round = new List<string>();
@@ -35,6 +35,7 @@ namespace RulZ.ImageTournament
 
         public int Round { get; private set; }
         public int MatchesPlayed { get; private set; }
+        public int Culled { get; private set; } // how many images Cull took out, for the standings
 
         // Tells this tournament apart from any other, so picks.txt lines (see PickJournal) written for another one
         // are never applied to it. New for each tournament started; saved as "id=" (older versions skip that line,
@@ -79,7 +80,7 @@ namespace RulZ.ImageTournament
             _results = new List<MatchResult>();
             _pos = _kept = 0;
             Round = 1;
-            MatchesPlayed = 0;
+            MatchesPlayed = Culled = 0;
             RebuildAlive();
             Advance();
         }
@@ -203,6 +204,23 @@ namespace RulZ.ImageTournament
             return before - Remaining;
         }
 
+        // Before anything was decided, with an image to spare: two must stay.
+        public bool CanCull
+        {
+            get { return MatchesPlayed == 0 && Round == 1 && _pos == 0 && _winners.Count == 0 && _results.Count == 0 && _round.Count >= 3; }
+        }
+
+        // Takes images out before the first pick (Quick cull). False, with nothing changed, if fewer than two would stay or none
+        // of them is in the tournament. RemoveAll builds new lists, for the undo snapshots.
+        public bool Cull(IList<string> rejects)
+        {
+            if (!CanCull) return false;
+            int drop = rejects.Where(Contains).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            if (drop == 0 || Remaining - drop < 2) return false;
+            Culled += RemoveAll(rejects);
+            return true;
+        }
+
         public IEnumerable<string> AliveImages()
         {
             return _round.Skip(_pos).Concat(_winners);
@@ -224,7 +242,7 @@ namespace RulZ.ImageTournament
             {
                 Round = _round, RoundCount = _round.Count,
                 Winners = _winners, WinnersCount = _winners.Count,
-                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed, Kept = _kept, Results = _results.Count,
+                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed, Kept = _kept, Results = _results.Count, Culled = Culled,
             };
         }
 
@@ -240,6 +258,7 @@ namespace RulZ.ImageTournament
             Round = s.RoundNumber;
             MatchesPlayed = s.Played;
             _kept = s.Kept;
+            Culled = s.Culled;
             _results = _results.GetRange(0, Math.Min(s.Results, _results.Count));
             RebuildAlive();
             foreach (var p in now)
@@ -264,6 +283,7 @@ namespace RulZ.ImageTournament
                 ResultsNumber = ResultsNumber,
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
+                Culled = Culled,
                 Id = Id,
             };
         }
@@ -296,6 +316,7 @@ namespace RulZ.ImageTournament
                 _pos = _pos,
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
+                Culled = Culled,
                 Id = Id,
             };
         }
@@ -369,6 +390,7 @@ namespace RulZ.ImageTournament
             w.WriteLine("id=" + Id);
             if (_kept > 0) w.WriteLine("kept=" + _kept); // older versions skip it
             if (ResultsNumber > 0) w.WriteLine("results=" + ResultsNumber); // older versions skip it
+            if (Culled > 0) w.WriteLine("culled=" + Culled); // older versions skip it
             w.WriteLine("[round]");
             foreach (var p in _round) w.WriteLine(PathText.Escape(p));
             w.WriteLine("[winners]");
@@ -404,6 +426,7 @@ namespace RulZ.ImageTournament
                     case "played": t.MatchesPlayed = value; break;
                     case "pos": t._pos = value; break;
                     case "kept": t._kept = value; break;
+                    case "culled": t.Culled = Math.Max(0, value); break;
                     case "results": t.ResultsNumber = value; break;
                     case "id": if (value > 0) { t.Id = value; hasId = true; } break;
                 }

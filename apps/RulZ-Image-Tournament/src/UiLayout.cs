@@ -62,6 +62,9 @@ namespace RulZ.ImageTournament
 
         public abstract void ShowSendButton(bool visible);
 
+        // offered: before the first pick. enabled: and nothing else is going on.
+        public abstract void ShowCullButton(bool offered, bool enabled);
+
         public DialogResult Ask(Notice notice) { return Ask(notice, Form); }
 
         public abstract DialogResult Ask(Notice notice, IWin32Window owner);

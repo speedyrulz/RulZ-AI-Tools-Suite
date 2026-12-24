@@ -189,12 +189,13 @@ namespace RulZ.ImageTournament
     {
         public readonly List<StandingGroup> Groups = new List<StandingGroup>();
         public bool Incomplete; // some matches weren't recorded
+        public int Culled;      // images taken out before the first pick: they have no place
 
         public IEnumerable<StandingEntry> Entries { get { return Groups.SelectMany(g => g.Entries); } }
 
         public static Standings Of(Tournament t)
         {
-            var s = new Standings { Incomplete = t.Results.Count(r => r.Decided) < t.MatchesPlayed };
+            var s = new Standings { Incomplete = t.Results.Count(r => r.Decided) < t.MatchesPlayed, Culled = t.Culled };
             if (t.Champion == null) return s;
             // An image added again from the Losers folder is the same image under another path.
             var original = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

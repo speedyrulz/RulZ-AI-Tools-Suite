@@ -23,7 +23,7 @@ namespace RulZ.ImageTournament
         ComboBox _cmbAction;
         TextBox _txtLosers;
         CheckBox _chkSubfolders, _chkShuffle, _chkKeepZoom, _chkLight, _tglSide, _tglSplit;
-        bool _syncing, _match, _canLater, _canBoth, _canStandings;
+        bool _syncing, _match, _canLater, _canBoth, _canStandings, _canCull;
         ThemedMenu _moreMenu;
 
         // Themed controls by role, re-colored by ApplyTheme.
@@ -134,7 +134,7 @@ namespace RulZ.ImageTournament
                     Anchor = AnchorStyles.Left,
                     Margin = new Padding(2, 3, 8, 3),
                 });
-            _btnMore = MakeButton("More ▾", "Decide later, keep both, standings, flip view, hidden names and generation settings");
+            _btnMore = MakeButton("More ▾", "Decide later, keep both, quick cull, standings, flip view, hidden names and generation settings");
             _btnMore.Click += delegate { ShowMore(); };
             bar.Controls.AddRange(new Control[]
             {
@@ -202,6 +202,7 @@ namespace RulZ.ImageTournament
             _moreMenu.Add("Decide later in this round", "Down or L", delegate { Form.DecideLater(); }).Enabled = _canLater;
             _moreMenu.Add("Keep both for the next round", "Up or B", delegate { Form.KeepBoth(); }).Enabled = _canBoth;
             _moreMenu.AddLine();
+            _moreMenu.Add("Quick cull…", null, delegate { Form.QuickCull(); }).Enabled = _canCull; // before the first pick
             _moreMenu.Add("Standings…", null, delegate { Form.ShowStandings(); }).Enabled = _canStandings; // once there is a champion
             _moreMenu.Closed += delegate { Form.FocusView(); };
             _moreMenu.Show(_btnMore, new Point(0, _btnMore.Height));
@@ -403,6 +404,8 @@ namespace RulZ.ImageTournament
         {
             if (_btnSend.Visible != visible) _btnSend.Visible = visible;
         }
+
+        public override void ShowCullButton(bool offered, bool enabled) { _canCull = enabled; }
 
         public override DialogResult Ask(Notice n, IWin32Window owner)
         {
