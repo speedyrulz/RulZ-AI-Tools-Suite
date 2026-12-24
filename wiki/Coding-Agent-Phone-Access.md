@@ -70,7 +70,7 @@ To let the phone connect at any time, turn on **Settings → Phone access → St
 
 ## Pictures from the phone
 
-*New in 0.37.0.* The computer accepts PNG, JPEG and WebP pictures from the phone, with the same limits as in this window: 4 per message and 10 MB each, and only when the model in use can see images. The phone app needs a version that can send them: see [Android App](Coding-Agent-Android-App). See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures).
+*New in 0.37.0.* The computer accepts PNG, JPEG and WebP pictures from the phone, with the same limits as in this window: 4 per message and 10 MB each, and only when the model in use can see images. This needs the [Android app](Coding-Agent-Android-App) 0.26.0 or later. See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures).
 
 - A picture you attached on the phone but never sent is deleted from the computer when the project closes, like a PDF, if the phone stayed connected. Otherwise it goes when you open the project again after a day.
 - A picture whose name doesn't end like one (`.png`, `.jpg`, `.webp`) is refused.

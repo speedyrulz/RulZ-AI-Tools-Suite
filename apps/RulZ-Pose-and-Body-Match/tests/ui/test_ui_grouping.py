@@ -89,7 +89,9 @@ def current(window) -> str | None:
 
 
 def done(qapp, window) -> None:
-    pump(qapp, lambda: not window.results.similar.waiting, what="the groups")
+    # A mark is saved on a thread of its own, and only then are the groups asked for again.
+    pump(qapp, lambda: not window.shortlist.store.busy and not window.results.similar.waiting,
+         what="the groups")
     settle(qapp, 0.02)
 
 

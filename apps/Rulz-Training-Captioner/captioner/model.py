@@ -401,6 +401,9 @@ class _MarkSignals(QObject):
     problem = Signal(str)
 
 
+_VISION_KEYS = ("vision", "vision_issue", "vision_code", "not_seen")  # what an item holds about its caption as it is now
+
+
 # These run one at a time and in the order they were asked for, mostly on the model's marks thread (see _use_store).
 def _mark_job(store, sig, work):
     before = store.problem
@@ -415,12 +418,15 @@ def _mark_job(store, sig, work):
 
 
 def _read_marks(store, sig, asked, tries):
-    """The stored marks of `asked` ([(image path, caption)]), each with whether it fits that caption."""
+    """The stored marks of `asked` ([(image path, caption)]) and what the image check found for them, each with
+    whether it fits that caption."""
     def work():
-        found = store.get_many([p for p, _ in asked])
+        paths, captions = [p for p, _ in asked], dict(asked)
+        found = store.get_many(paths)
+        findings = {} if store.busy else store.get_findings(paths)
         left = tries - 1 if store.busy else -1
-        captions = dict(asked)
-        answer = {p: (mark, marks.fingerprint(captions[p]) == mark[0]) for p, mark in found.items()}
+        answer = tuple({p: (kept, marks.fingerprint(captions[p]) == kept[0]) for p, kept in rows.items()}
+                       for rows in (found, findings))
         try:
             sig.loaded.emit(asked, answer, left)
         except RuntimeError:
@@ -447,7 +453,10 @@ class ImageModel(QAbstractListModel):
         # check found; cut_off: the model's reply hit the token limit; ok: the caption, while the mark
         # "checked" fits it, and ok_codes: the problems that mark hides; mark: the stored mark (fingerprint, codes),
         # also when it is for another caption, None for none, not there while it isn't read yet; rank: the place in
-        # the sorted grid; own: the check's cached look at this caption; unsaved: typed text a save failed for)
+        # the sorted grid; own: the check's cached look at this caption; unsaved: typed text a save failed for;
+        # find: what the image check found (fingerprint, vision_check.Finding), kept as mark is; vision: that Finding
+        # while it fits the caption, with vision_issue and vision_code (the mark's code for it); not_seen: why the
+        # last try to check this caption gave nothing)
         self.items = []
         self.index_of = {}       # path -> row
         self.history = History()
@@ -507,7 +516,9 @@ class ImageModel(QAbstractListModel):
             return it["caption"]
         if role == Qt.ToolTipRole:
             notes = "".join(f"\n • {m}" for _, m in it.get("issues", ()))
+            seen = "\n".join(self.vision_notes(index.row()))
             return (it["path"] + (f"\n\nNeeds review:{notes}" if notes else "")
+                    + (f"\n\n{seen}" if seen else "")
                     + ("\n\nMarked as checked" if "ok" in it else ""))
         if role == CheckedRole:
             return "ok" in it
@@ -787,6 +798,7 @@ class ImageModel(QAbstractListModel):
         for k in ("cut_off", "stamp", "unsaved", "clash"):
             it.pop(k, None)
         self._fit_mark(it)
+        self._fit_finding(it)
         if it["status"] == ERROR:
             it["status"] = IDLE
         self._changed(row)
@@ -877,6 +889,7 @@ class ImageModel(QAbstractListModel):
         for k in ("unreadable", "cut_off", "stamp", "unsaved", "clash"):  # those were about the caption it had
             it.pop(k, None)
         self._fit_mark(it)
+        self._fit_finding(it)
         self._stale()
 
     def set_status(self, path, status):
@@ -968,8 +981,12 @@ class ImageModel(QAbstractListModel):
         for row, (it, issues) in enumerate(zip(self.items, found)):
             if it.get("cut_off") and "cut" not in skip and it["caption"].strip():
                 issues = (("cut", CUT_OFF_NOTE),) + tuple(i for i in issues if i[0] != "cut")
+            if it.get("vision_issue") and "vision" not in skip:
+                last = len(issues) - any(c == "toolong" for c, _ in issues)  # the order of check.CHECKS
+                issues = issues[:last] + (it["vision_issue"],) + issues[last:]
             if issues and "ok" in it:  # only what was showing when it was marked; anything else is news
-                issues = tuple(i for i in issues if i[0] not in it["ok_codes"])
+                hide = self._hidden(it)
+                issues = tuple(i for i in issues if i[0] not in hide)
             if issues != it.get("issues", ()):
                 it["issues"] = issues
                 changed.append(row)
@@ -998,6 +1015,83 @@ class ImageModel(QAbstractListModel):
         """True when the check flags `row` for its length in tokens and nothing else (not a failed image)."""
         it = self.items[row]
         return it["status"] != ERROR and check.only_too_long(it.get("issues", ()))
+
+    def flagged_by_model_only(self, row):
+        """True when all that is wrong with `row` is that the model thinks a detail doesn't match the image, or that
+        and its length (not a failed image)."""
+        it = self.items[row]
+        issues = it.get("issues", ())
+        return it["status"] != ERROR and any(c == "vision" for c, _ in issues) and not check.sure(issues)
+
+    # -- what the image check found (vision_check.py). Nothing here writes a caption.
+    def finding(self, row):
+        """The vision_check.Finding for the caption of `row` as it is now, or None: not checked against the image."""
+        return self.items[row].get("vision")
+
+    def set_finding(self, path, text, finding):
+        """Keep what the check found for the caption `text` of the image, also when nothing was wrong. Returns False,
+        with nothing kept, when that is no longer its caption."""
+        row = self.index_of.get(path)
+        if row is None or self.items[row]["caption"] != text or not text.strip():
+            return False
+        it = self.items[row]
+        it["find"] = marks.fingerprint(text), finding
+        self._fit_finding(it)
+        self._changed(row)
+        self._stale()
+        self._use_store(1, _mark_job, functools.partial(self._store_marks.set_findings, [(path, text, finding)]))
+        return True
+
+    def quieted(self, row):
+        """True when the user's mark hides what the check found about this image."""
+        return "vision" in self._hidden(self.items[row])
+
+    def set_not_seen(self, path, text, why):
+        """The check of the caption `text` gave nothing: `why` is said with the image until it is checked or its
+        caption changes. An earlier finding for it stays."""
+        row = self.index_of.get(path)
+        if row is not None and self.items[row]["caption"] == text:
+            self.items[row]["not_seen"] = why
+            self._changed(row)
+
+    @staticmethod
+    def _fit_finding(it, fits=None):
+        """After the caption or the finding of `it` changed: "vision" is there only while the finding is for this
+        caption (`fits`, when that is known already)."""
+        for k in _VISION_KEYS:
+            it.pop(k, None)
+        find = it.get("find")
+        if fits is None:
+            fits = find and it["caption"].strip() and marks.fingerprint(it["caption"]) == find[0]
+        if fits:
+            it["vision"], it["vision_code"] = find[1], find[1].mark_code
+            it["vision_issue"] = check.vision_issue(find[1].wrong)
+
+    @staticmethod
+    def _hidden(it):
+        """The codes the user's mark on `it` hides. "vision" is one only for the very details that were showing."""
+        hide = it.get("ok_codes") or frozenset()
+        return hide | {"vision"} if it.get("vision_code") in hide else hide
+
+    def vision_notes(self, row):
+        """What the image check has to say about the caption of `row`, in lines for the tooltip and the preview, besides
+        the problem it may have (that is one of the issues). [] when it was never checked."""
+        it = self.items[row]
+        found, tried = it.get("vision"), it.get("not_seen")
+        lines = []
+        if found is None:
+            return [f"Not checked against the image: {tried}"] if tried else []
+        if found.wrong:
+            if not any(c == "vision" for c, _ in it.get("issues", ())):  # hidden by the mark or switched off
+                lines.append("Checked against the image: the model thinks this may not match: "
+                             + ", ".join(check.detail(*e) for e in found.wrong))
+        else:
+            lines.append("Checked against the image: the model found nothing that doesn't match")
+        if found.missing:
+            lines.append("The model also sees, and the caption leaves out: " + "; ".join(found.missing))
+        if tried:
+            lines.append(f"That is from an earlier check. The last one gave nothing: {tried}")
+        return lines
 
     def mark_cut_off(self, path):
         """The caption just saved for `path` was cut off by the token limit."""
@@ -1035,6 +1129,8 @@ class ImageModel(QAbstractListModel):
             codes.update(c for c, _ in it.get("issues", ()) if c in check.SET_CODES)
             if it.get("cut_off") and "cut" not in skip:
                 codes.add("cut")
+            if it.get("vision_code") and "vision" not in skip:
+                codes.add(it["vision_code"])  # these details, not any the check may find later
             codes = frozenset(codes.union(it.get("ok_codes", ())))  # marked before: what it hid stays hidden
             self._checked += "ok" not in it
             it["mark"] = marks.fingerprint(it["caption"]), codes
@@ -1077,7 +1173,7 @@ class ImageModel(QAbstractListModel):
         counts = Counter(self.problems)
         for row in rows:
             it = self.items[row]
-            issues, hide = it.get("issues", ()), it.get("ok_codes")
+            issues, hide = it.get("issues", ()), self._hidden(it)
             if issues and hide:
                 left = tuple(i for i in issues if i[0] not in hide)
                 counts.subtract({c for c, _ in issues} - {c for c, _ in left})
@@ -1113,14 +1209,20 @@ class ImageModel(QAbstractListModel):
             self._use_store(len(asked), _read_marks, asked, tries)
 
     def _marks_loaded(self, asked, found, left):
-        """The marks of images added a moment ago. Meanwhile an image may be gone, have another caption, or have been
-        marked by the user, whose mark is the newer one."""
-        rows = []
+        """The marks and findings of images added a moment ago. Meanwhile an image may be gone, have another caption, or
+        have been marked by the user or checked again, which is the newer one."""
+        found, findings = found
+        rows, seen = [], False
         for path, caption in asked:
             row = self.index_of.get(path)
             if row is None:
                 continue
             it = self.items[row]
+            if "find" not in it and (left < 0 or path in findings):
+                it["find"], fits = findings.get(path, (None, False))
+                if it["find"]:
+                    self._fit_finding(it, fits if it["caption"] == caption else None)
+                    seen = seen or "vision" in it
             if "mark" in it or (left >= 0 and path not in found):
                 continue
             mark, fits = found.get(path, (None, False))
@@ -1134,8 +1236,10 @@ class ImageModel(QAbstractListModel):
                 rows.append(row)
         if rows:
             self._marks_shown(rows)
+        if seen:
+            self._stale()
         if left > 0:
-            self._marks_again.append(([a for a in asked if a[0] not in found], left))
+            self._marks_again.append(([a for a in asked if a[0] not in found or a[0] not in findings], left))
             self._marks_busy()
         elif left == 0:
             self.marks_problem.emit("The saved review marks could not be read: another window keeps their file busy. "

@@ -429,12 +429,13 @@ def test_bucket_sync_up_excludes_card_helpers(monkeypatch, tmp_path):
     fs = hub.BucketFS('bucket', 'u/b')
     fs.sync(str(job), 'x', 'up', True, ['*.png'], ['*.tmp'], 'plan.jsonl')
     kw = api.calls[-1][2]
-    assert kw['exclude'][0] == '*.tmp' and set(kw['exclude'][1:]) == {'card/card.json', 'card/civitai.txt'}
+    assert kw['exclude'][0] == '*.tmp'
+    assert set(kw['exclude'][1:]) == {hub.PART_FILES, 'card/card.json', 'card/civitai.txt'}
     assert kw['include'] == ['*.png'] and kw['delete'] is True
     fs.sync(str(job), 'x', 'down', True, None, ['*.tmp'], 'plan.jsonl')
-    assert api.calls[-1][2]['exclude'] == ['*.tmp']
+    assert api.calls[-1][2]['exclude'] == ['*.tmp', hub.PART_FILES]
     fs.sync(str(job), 'x', 'down', False, None, None, 'plan.jsonl')
-    assert api.calls[-1][2]['exclude'] is None
+    assert api.calls[-1][2]['exclude'] == [hub.PART_FILES]
 
 
 def test_bucket_sync_up_excludes_a_card_inside_git(monkeypatch, tmp_path):

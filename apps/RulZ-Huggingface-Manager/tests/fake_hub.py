@@ -39,6 +39,9 @@ class FakeHub:
         self.private = True
         self.wrong: set[str] = set()  # paths whose content is not what the listing says
         self.cut: set[str] = set()  # paths whose next answer breaks off in the middle
+        self.auth: set[str | None] = set()  # the Authorization headers that came
+        self.hold: dict[str, threading.Event] = {}  # a file (half of it is sent) or 'preupload' / 'commit': waits here
+        self.held = threading.Event()  # an answer waits now
         self.now = self.most = 0
         self.allowed: int | None = None  # file requests per ``window`` seconds; the next ones get 429
         self.window, self.refused = 1.0, 0
@@ -66,6 +69,8 @@ class FakeHub:
                 path = unquote(urlsplit(self.path).path)
                 with lock:
                     fake.requests.append((self.command, path))
+                    if path != '/api/agent-harnesses':  # the library's own question, never with a token
+                        fake.auth.add(self.headers.get('Authorization'))
                     fake.now += 1
                     fake.most = max(fake.most, fake.now)
                 try:
@@ -75,6 +80,11 @@ class FakeHub:
                     with lock:
                         fake.now -= 1
             do_GET = do_POST = do_HEAD = handle_one  # noqa: N815
+
+            def wait_for(self, name: str) -> None:
+                if name in fake.hold:
+                    fake.held.set()
+                    fake.hold[name].wait(30)
 
             def route(self, path: str, body: bytes) -> None:
                 parts = path.strip('/').split('/')
@@ -117,9 +127,11 @@ class FakeHub:
                     if what == 'commit':
                         with lock:
                             fake.commits.append((repo, [json.loads(x) for x in body.splitlines()]))
+                        self.wait_for('commit')
                         return self.answer(json.dumps({'commitUrl': f'https://huggingface.co/{repo}/commit/{COMMIT}',
                                                        'commitOid': COMMIT, 'success': True}).encode())
                     if what == 'preupload':
+                        self.wait_for('preupload')
                         return self.answer(json.dumps({'files': [
                             {'path': f['path'], 'uploadMode': 'regular', 'shouldIgnore': f['path'] in fake.ignored}
                             for f in json.loads(body)['files']]}).encode())
@@ -144,6 +156,16 @@ class FakeHub:
                     self.end_headers()
                     self.wfile.write(data[:2])
                     self.close_connection = True
+                    return None
+                if name in fake.hold and self.command == 'GET':
+                    self.send_response(200)
+                    for k, v in {'Content-Length': str(len(data)), 'ETag': f'"{blob_id(data)}"',
+                                 'X-Repo-Commit': COMMIT}.items():
+                        self.send_header(k, v)
+                    self.end_headers()
+                    self.wfile.write(data[:len(data) // 2])
+                    self.wait_for(name)
+                    self.wfile.write(data[len(data) // 2:])
                     return None
                 self.answer(b'other' if name in fake.wrong else data, headers={
                     'ETag': f'"{blob_id(data)}"', 'X-Repo-Commit': COMMIT})
