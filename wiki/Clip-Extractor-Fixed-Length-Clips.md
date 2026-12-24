@@ -26,6 +26,10 @@ Type the length in either box:
 
 The other box updates to match. **Whichever you typed last is the one that is exported exactly** (a video model changes this, see below). A length longer than the video is clamped to the video, for that video only: the next video you open gets your length back.
 
+## Keep it for the next video
+
+Turn on **Settings > Keep crop and length for the next video** and Fixed length is on again when the next video opens, with your length and model. The crop is carried too. It is off by default. See [Crop, Rotate and Flip](Clip-Extractor-Crop-Rotate-and-Flip#keep-the-crop-for-the-next-video).
+
 ## Frames for a video model
 
 Video models are trained at one frame rate and take only certain clip lengths. Pick the model in the **Frames for** menu and every clip comes out with a frame count it accepts.

@@ -12,6 +12,7 @@ reused process id is not mistaken for the trainer).
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Sequence
 
+from ..runsettings import check_export_name
 from .settings import app_dir, package_root
 
 try:  # a requirement of the app; the fallbacks below keep the module importable without it
@@ -67,6 +69,10 @@ def safe_job_name(raw: str) -> str:
 def job_name_error(name: str) -> str | None:
     if not JOB_NAME_RE.match(name or ""):
         return "A run name uses letters, digits, dot, dash and underscore only (up to 64), and starts with a letter or digit."
+    try:  # the trainer's own rule: no trailing dot, no Windows device name
+        check_export_name(name)
+    except ValueError as e:
+        return str(e)
     return None
 
 
@@ -138,6 +144,15 @@ _run_summaries: dict[str, dict[str, tuple[tuple, dict]]] = {}
 STAMP_SETTLE_NS = 200_000_000  # a younger file may change again within the file system's clock tick: not kept
 
 
+def _amount(value) -> float | int | None:
+    """A status.json number that can be compared and shown, else None (text, true, NaN)."""
+    try:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:  # a whole number too large for a float
+        ok = False
+    return value if ok else None
+
+
 def list_runs(output_root: str | Path) -> list[dict]:
     """The run folders under `output_root` that have a status.json, newest first."""
     root = Path(output_root)
@@ -164,8 +179,9 @@ def list_runs(output_root: str | Path) -> list[dict]:
                 continue
             entry = (stamp, {
                 "name": d.name, "path": str(d), "state": str(status.get("state") or ""),
-                "step": status.get("step") or 0, "steps": status.get("steps") or 0,
-                "updated": status.get("updated") or st.st_mtime, "started": status.get("started") or 0.0,
+                "step": _amount(status.get("step")) or 0, "steps": _amount(status.get("steps")) or 0,
+                "updated": _amount(status.get("updated")) or st.st_mtime,
+                "started": _amount(status.get("started")) or 0.0,
             })
         if time.time_ns() - st.st_mtime_ns > STAMP_SETTLE_NS:
             kept[d.name] = entry

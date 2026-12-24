@@ -90,7 +90,7 @@ function make(o: Setup = {}) {
     chats: [] as string[][],
     owned: new Set<string>(),
     released: [] as string[],
-    ended: [] as { run: BatchRun; rentals: number[] }[],
+    ended: [] as { run: BatchRun; rentals: number[]; stopped: boolean }[],
     scopesOpened: 0,
     scopesClosed: 0,
     beginTasks: 0,
@@ -162,7 +162,7 @@ function make(o: Setup = {}) {
     instanceState: (id) => states[id] ?? 'ready',
     prepare: async (_kit, taskId) => ({ target: `C:\\work\\${taskId}.exe`, prompt: `Solve ${taskId}`, family: 'xor', tier: 'easy' }),
     grade: async () => ({ answer: '42', passed: true, expected: '42' }),
-    onEnded: (run, rentals) => void log.ended.push({ run, rentals }),
+    onEnded: (run, rentals, stopped) => void log.ended.push({ run, rentals, stopped }),
     warn: (m) => void log.warn.push(m),
     staggerMs: o.stagger === 'default' ? undefined : 0,
     runSession: async (_d: SessionDeps, spec: SessionSpec): Promise<SessionResult> => {
@@ -969,6 +969,37 @@ describe('PracticePool', () => {
       expect(deleted).toEqual([run.id])
       expect(h['re:poolChats']()).toEqual([])
     })
+  })
+
+  it('says whether someone stopped the run: not for its end, a fatal error or lost hosts', async () => {
+    const plain = make()
+    await plain.pool.start(request(2))
+    await plain.pool.whenIdle()
+    expect(plain.log.ended.map((e) => e.stopped)).toEqual([false])
+
+    const fatal = make({ behave: () => 'fatal' })
+    await fatal.pool.start(request(2))
+    await fatal.pool.whenIdle()
+    expect(fatal.log.ended.map((e) => [e.run.status, e.stopped])).toEqual([['stopped', false]])
+
+    for (const mode of ['now', 'after'] as const) {
+      const t = make({ delayMs: 20, behave: () => (mode === 'now' ? 'hang' : 'solved') })
+      await t.pool.start(request(4))
+      await t.waitFor(() => t.log.runs.length === 1)
+      t.pool.stop(mode)
+      await t.pool.whenIdle()
+      expect(t.log.ended.map((e) => [e.run.status, e.stopped])).toEqual([['stopped', true]])
+    }
+
+    // The next run of the same pool starts without it.
+    const again = make({ delayMs: 20 })
+    await again.pool.start(request(4))
+    await again.waitFor(() => again.log.runs.length === 1)
+    again.pool.stop('after')
+    await again.pool.whenIdle()
+    await again.pool.start(request(1))
+    await again.pool.whenIdle()
+    expect(again.log.ended.map((e) => e.stopped)).toEqual([true, false])
   })
 })
 

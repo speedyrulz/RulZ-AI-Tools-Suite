@@ -116,8 +116,8 @@ export interface PoolDeps {
   modeDefaults?: SessionDeps['modeDefaults']
   /** The skills section of the system prompt, for runs with skills on. */
   skillsSection?: SessionDeps['skillsSection']
-  /** A run ended: the rentals to stop when the target asked for it (empty otherwise). */
-  onEnded(run: BatchRun, rentalIds: number[]): void
+  /** A run ended: the rentals to stop when the target asked for it (empty otherwise), and whether someone stopped it. */
+  onEnded(run: BatchRun, rentalIds: number[], stopped: boolean): void
   warn?(message: string): void
   /** Test hooks. */
   runSession?: (deps: SessionDeps, spec: SessionSpec) => Promise<SessionResult>
@@ -176,6 +176,8 @@ function adapterLabel(a: { name: string; scale: number }[] | undefined): string 
 export class PracticePool {
   private run: BatchRun | null = null
   private stopMode: BatchStop | null = null
+  /** The run was asked to stop from outside, not by an error of its own. */
+  private stopAsked = false
   private running = new Map<string, Running>()
   private owned = new Set<string>()
   private watchedId: string | null = null
@@ -480,6 +482,7 @@ export class PracticePool {
     this.run = run
     this.runEnded = false
     this.stopMode = null
+    this.stopAsked = false
     this.baseCost = baseCost
     const t = this.deps.now()
     this.hostTimes = hosts.map((_h, i) => ({ active: lanes.filter((l) => l.hostIndex === i).length, since: t, accrued: 0, release: releases[i] }))
@@ -750,7 +753,7 @@ export class PracticePool {
         }
       }
       try {
-        this.deps.onEnded(ended, stopAfter ? rentalIds : [])
+        this.deps.onEnded(ended, stopAfter ? rentalIds : [], this.stopAsked)
       } catch (e) {
         this.deps.warn?.(`After the run: ${errorText(e)}`)
       }
@@ -780,6 +783,11 @@ export class PracticePool {
   /** 'after': let the tasks in progress finish. 'now': stop them too (they go back to pending). */
   stop(mode: BatchStop): void {
     if (this.runEnded) return
+    this.stopAsked = true
+    this.requestStop(mode)
+  }
+
+  private requestStop(mode: BatchStop): void {
     // 'now' outranks 'after'; asking for 'after' later does not take 'now' back.
     this.stopMode = this.stopMode === 'now' ? 'now' : mode
     if (this.stopMode === 'now') for (const r of this.running.values()) r.ctrl.abort('stopNow')
@@ -790,7 +798,7 @@ export class PracticePool {
   private stopForFatal(reason: string): void {
     if (this.runEnded || !this.run) return
     if (!this.run.stopReason) this.run = { ...this.run, stopReason: reason.slice(0, 500) }
-    this.stop('after')
+    this.requestStop('after')
     this.saveSoon(false)
   }
 

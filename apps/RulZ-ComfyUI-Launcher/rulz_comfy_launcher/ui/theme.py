@@ -480,6 +480,7 @@ QPushButton[flat="true"] { background: transparent; border: 1px solid transparen
 QPushButton[flat="true"]:hover, QPushButton[flat="true"]:pressed { background: %(hover)s; color: %(text)s; border-color: transparent; }
 QPushButton[flat="true"]:focus { border: 2px solid %(accent)s; }
 QPushButton[flat="true"]:disabled { background: transparent; color: %(off_muted)s; border-color: transparent; }
+QPushButton[flat="true"][tone="warn"], QPushButton[flat="true"][tone="warn"]:hover { color: %(warn_text)s; }
 
 QToolButton { background: %(panel_2)s; color: %(text)s; border: 1px solid %(border)s; border-radius: 6px;
               padding: 0 12px; min-height: 30px; font-size: 9.75pt; font-weight: 500; }

@@ -4,6 +4,7 @@ import { ConversationList } from '../components/chat/ConversationList'
 import { InferencePanel } from '../components/chat/InferencePanel'
 import { CompareView } from '../components/compare/CompareView'
 import { Button } from '../components/ui'
+import { usePageTarget } from '../hooks/usePageTarget'
 import { useApp } from '../stores/app'
 import { useCompare } from '../stores/compare'
 
@@ -11,6 +12,11 @@ export function ChatPage() {
   const panelOpen = useApp((s) => s.settings?.rightPanelOpen ?? true)
   const compare = useCompare((s) => s.active)
   const setCompare = useCompare((s) => s.setActive)
+  usePageTarget('chat', (t) => {
+    if (t.view !== 'compare') return
+    setCompare(true)
+    if (t.id) useCompare.getState().open(t.id)
+  })
   return (
     <div className="flex h-full">
       {!compare && <ConversationList />}

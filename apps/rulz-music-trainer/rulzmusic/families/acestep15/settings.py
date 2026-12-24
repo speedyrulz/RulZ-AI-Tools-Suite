@@ -1,6 +1,7 @@
 """Settings and constants, without torch: the WebUI, race_plan and --check read them."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,18 @@ class AceStepFiles:
     vae_dir: Path
     text_encoder_dir: Path
     silence_latent: Path
+
+
+def check_numbers(settings: object) -> None:
+    """Refuses an alpha, dropout, max_seconds or cache_max_seconds that is no usable number. The values stay as
+    written: 240 and 240.0 give the cached songs different keys."""
+    for k in ("alpha", "max_seconds", "cache_max_seconds"):
+        v = getattr(settings, k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+            raise ValueError(f"{k} must be a number above 0, not {v!r}")
+    v = settings.dropout
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.0 <= v < 1.0:
+        raise ValueError(f"dropout must be within [0, 1), not {v!r}")
 
 
 @dataclass
@@ -77,8 +90,9 @@ class AceStepSettings:
             raise ValueError(f"base_precision must be bf16 or int8, not {self.base_precision!r}")
         self.dora = bool(self.dora)
         self.section_crops = bool(self.section_crops)
-        if self.rank < 1 or self.max_seconds <= 0:
-            raise ValueError("rank must be >= 1 and max_seconds > 0")
+        if isinstance(self.rank, bool) or not isinstance(self.rank, int) or self.rank < 1:
+            raise ValueError(f"rank must be a whole number of at least 1, not {self.rank!r}")
+        check_numbers(self)
         if self.audio_source not in AUDIO_SOURCES:
             raise ValueError(f"audio_source must be mix or instrumental, not {self.audio_source!r}")
         if self.loudness_lufs is not None:
