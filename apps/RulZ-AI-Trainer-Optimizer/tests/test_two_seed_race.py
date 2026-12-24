@@ -818,7 +818,6 @@ def test_the_second_seed_of_a_queued_race_is_read_back_from_its_own_file(env):
     env(scenario)
 
 
-<<<<<<< HEAD
 # ---------------------------------------------------------------------------------------------------------------------
 # two people with the same trigger word and model, so the same race job name
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1024,7 +1023,8 @@ def test_racing_again_removes_the_waiting_card_however_the_folder_is_typed(env, 
         await settle()
         assert not pending_buttons(h)
     env(scenario)
-=======
+
+
 @pytest.mark.parametrize('config', ['raise ImportError("broken")',
                                     'class TrainConfig:\n    @staticmethod\n    def load(p):\n'
                                     '        raise ValueError("face_refs folder not found")\n'])
@@ -1038,4 +1038,3 @@ def test_a_queue_the_trainer_refused_is_not_unclear(tmp_path, config):
     result = bridge.queue_local(inst, tmp_path / 'c.yaml', 'x')
     assert result[0] is False and result.unclear is False
     assert ('broken' in result[1]) or ('face_refs folder not found' in result[1])
->>>>>>> claude/optimizer-0.44.0
