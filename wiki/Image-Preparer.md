@@ -26,6 +26,8 @@ uploaded.
   contrast and color, with the edge blended in.
 - **Auto crop:** type what to crop (a face, a dog, a car) and an AI model (SAM 3.1) finds it in each picture.
   Preview the crop, then crop and save them all, optionally cleaning them up in the same press.
+- **One crop per match:** in Auto crop, **Each match separately** saves every match (every face, say) as its own
+  numbered file. Click a box to leave it out or adjust it. No captions are copied to these crops.
 - **Crop box by hand:** drag the crop box's edges and corners, move it, or draw one. This needs no AI.
 - **Save all** (or **Save selected**): writes the pictures, each with its own settings, to a folder you choose. Your originals are never
   changed. Caption files (`.txt`) are copied with their pictures.
@@ -70,6 +72,7 @@ uploaded.
 
 | Version | Highlights |
 | --- | --- |
+| **0.18.0** | **One crop per match.** In **Auto crop**, **Matches** has a third choice, **Each match separately**: every match gets a numbered box and its own file (`photo_1`, `photo_2`). Click to leave one out, drag to adjust it. **At most** and **Smallest match** limit how many count, and near-duplicates count as one unless you tick **Keep near-duplicates**. Captions are not copied to these crops. Files of an earlier run with higher numbers are pointed out, never deleted ([One crop per match](Image-Preparer-Auto-Crop#one-crop-per-match)). |
 | **0.17.0** | **Fix the crop box by hand.** In **Auto crop**, drag the box's edges and corners, move it, or draw one, also where nothing was found. **Back to found box** and **Ctrl+Z** undo it. A box set by hand stays when you change words or padding, snaps to **Divisible by**, and is remembered when you close the app. You can crop by hand without setting up the AI: pictures without a box are then skipped and counted ([Set the box yourself](Image-Preparer-Auto-Crop#set-the-box-yourself)). |
 | **0.16.0** | **HEIC and AVIF.** Phone photos (`.heic`, `.heif`) and `.avif` pictures can now be added, cleaned and cropped. They are saved as JPG at quality 97, or as PNG when they have transparency, with either **File types** choice; your originals are never changed. HDR photos become normal colors, and only the main picture of a burst or live photo is used. A HEIC file named `.jpg` opens too. **Update** in the launcher installs the two new packages; run from source, the start file does it ([HEIC and AVIF](Image-Preparer-Comparing-and-Saving#heic-and-avif)). |
 | **0.15.0** | **Selections, sizes and look-alikes.** Right-click a card to **Copy settings**, **Paste settings** onto the selected pictures (**Ctrl+C** / **Ctrl+V**) or **Save selected**. Cards show each picture's size, and **Small** marks the ones too small for the **Training size** you choose. A **Show** filter lists only the too small, look-alike, own-settings or unopenable pictures; hidden ones stay in the list, and **Save all** still saves them. **Select all but the largest** picks the others of each look-alike group, so you can look and then remove them from the list; no file is deleted ([Sizes, filters and look-alikes](Image-Preparer-Comparing-and-Saving#sizes-filters-and-look-alikes)). |

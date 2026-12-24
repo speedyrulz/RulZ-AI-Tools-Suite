@@ -95,7 +95,8 @@ Crops pictures to something you describe, such as `face` or `dog`, found by AI, 
 1. Type what to crop.
 2. **Preview** finds it with [SAM 3.1](https://ai.meta.com/sam3/) (Meta's Segment Anything 3.1) and
    shows the found area in red and the crop as a dashed box. Use the strip below to check each picture.
-   You can drag the box if it is not right.
+   You can drag the box if it is not right. With **Each match separately** there is a numbered box for every match
+   ([One crop per match](#one-crop-per-match)).
    Crop settings update the box straight away; changes to the words or the "Finding it" settings need
    another Preview (a Preview still running stops after the picture it's on, so you can start the new one).
 3. **Crop…** asks for a folder, then crops every selected picture (with no words typed, only those with a box
@@ -103,10 +104,13 @@ Crops pictures to something you describe, such as `face` or `dog`, found by AI, 
    type as **Save all** would use (see [Using it](#using-it): **File types**, names and captions; `_prepared` is
    added rather than writing over any picture in the list, selected or not), asking first before replacing files.
    Pictures where nothing was found are skipped and listed, and their captions are not copied.
+   **Each match separately** names its files differently and copies no captions.
 
 | Setting | What it does |
 |---|---|
-| **Matches** | **All matches** crops to cover every match (every face); **Best match only** to the most confident one. |
+| **Matches** | **All matches** crops to cover every match (every face); **Best match only** to the most confident one; **Each match separately** makes a crop of its own for every match. |
+| **At most** | Only with **Each match separately**: the most crops from one picture, the surest first (default 20). |
+| **Smallest match** | Only with **Each match separately**: matches whose shorter side, as found (without padding), has fewer pixels of the picture than this are not counted (default 64 px, 0 = **Off**). |
 | **Confidence** | How sure SAM must be that something matches (default 0.5). Lower finds more, including wrong things. |
 | **Mask threshold** | How sure SAM must be about a pixel for it to count as part of the match (default 0.5). Lower = bigger area. |
 | **Padding** | Room left around what was found: **Same on every side** (one %) or **Each side separately** (top, bottom, left, right). Default 10%. |
@@ -118,11 +122,37 @@ Crops pictures to something you describe, such as `face` or `dog`, found by AI, 
 The crop follows the [RulZ Mask Intelligent Crop](https://github.com/speedyrulz/ComfyUI-RulZnodes#rulz-mask-intelligent-crop)
 ComfyUI node exactly. A box set by hand does not.
 
+### One crop per match
+
+With **Matches** set to **Each match separately**, two faces in a picture give two files.
+
+- **On the picture:** the boxes are numbered like the files. Click a box to select it (`Page Up` / `Page Down` step
+  through them). Click inside the selected box again, press `Space` or click **Leave out** to leave it out;
+  **Take back** undoes that. A left-out match is dark, dotted and marked **Left out**, and the numbers close up.
+- **Adjusting:** drag a box or its edges, or use the arrow keys. **Back to found box** and `Ctrl+Z` work per match.
+  A box you changed ignores **Padding** and **Shape limit**; only **Divisible by** applies.
+- **Found twice:** matches that nearly cover each other count as one, and the surest is kept. Where that happened,
+  **Keep near-duplicates** shows under the picture; tick it if they are different things.
+- **Crop…** first searches every picture still to be searched (**Cancel** there saves nothing), then asks before
+  replacing files.
+- **Names:** `photo_1.jpg`, `photo_2.jpg`, also `photo_1.jpg` for a single match. If a name belongs to a picture in
+  the list, to another picture or video of the same name but another type, or to a caption without a picture, all
+  of that picture's files are named `photo_prepared_1`, `photo_prepared_2` and so on instead. Saving into the same
+  folder again asks to replace them.
+- **Earlier runs:** files with a higher number than is made now (`photo_3.jpg` when there are two matches), and
+  those of a run whose names could not be used again, are pointed out before saving. They are never deleted or changed.
+- **Captions are not copied** to these crops. A caption already beside a replaced file stays and may not fit the new
+  crop; you are told.
+- A picture with a box of its own gives one crop, `photo_1`.
+- Matches you left out, boxes you changed on matches and **Keep near-duplicates** are kept only until you close Auto
+  crop or search again with other words, **Confidence** or **Mask threshold**.
+- After a **Preview** here, **All matches** needs no new one. From **All matches** to here, press **Preview** once.
+
 ### Set the box yourself
 
 - **With the mouse:** drag a side, a corner or the inside of the box. Drag outside it to draw a new one.
   **Draw new box** also lets you draw over the box. Where nothing was found, or before any Preview, just drag on the
-  picture.
+  picture. A picture that shows numbered matches has no drawing: change their boxes instead.
 - A dashed line is a found box, a full line is one set by hand. A picture with its own box has a red mark on its
   small picture in the strip and **Crop box** on its card.
 - **Back to found box** (**Remove box** when there is no found box) gives your box up.
@@ -187,7 +217,8 @@ ComfyUI node exactly. A box set by hand does not.
   `a_prepared.png`), so each can have its own caption. `_prepared` is also added when the output folder already
   holds another picture or video of that name.
 - Captions: a `.txt` with a picture's name, in the same folder (`photo.txt` for `photo.jpg`), is copied with the
-  saved picture and renamed with it. **Save all** and Auto crop both do this. If captions already in the output
+  saved picture and renamed with it. **Save all** and Auto crop both do this (except with
+  [Each match separately](#one-crop-per-match)). If captions already in the output
   folder have other text, the app asks: **Replace both**, **Keep the captions there** (the default) or **Cancel**.
 - Camera details: cleaned-up, shadow-lifted and cropped JPEG, PNG and WebP pictures keep the camera's make
   and model, the software, artist and copyright, the dates and times taken, and the exposure (shutter speed,

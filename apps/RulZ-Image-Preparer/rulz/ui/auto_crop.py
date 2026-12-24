@@ -1,6 +1,7 @@
 """Auto crop: find what you type with SAM 3.1, preview the mask and crop, then crop and save the pictures. The crop box
 can also be set by hand (crop_view.py): such a picture is never searched, and without words only those are cropped, so
-the AI doesn't have to be there.
+the AI doesn't have to be there. With "Each match separately" every match gets a box and a file of its own
+(../matchset.py, each_crop.py).
 
 The found crop follows the RulZ Mask Intelligent Crop node (see ..crop). Optionally the clean-up settings are
 applied first, so one press cleans and crops every selected picture.
@@ -11,6 +12,7 @@ import json
 import math
 import time
 from collections import OrderedDict, deque
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -18,8 +20,8 @@ from PySide6.QtCore import QPoint, QRectF, QRunnable, QThread, QThreadPool, QTim
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QScrollArea,
-    QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QProgressDialog, QPushButton,
+    QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .. import ai_jpeg, ai_mask, batch, config, imageio
@@ -27,9 +29,12 @@ from ..batch import FindSettings, Found  # noqa: F401 - also imported from here
 from ..crop import ASPECT_LIMITS, CropSettings, crop_box
 from ..filters import ADJUSTMENTS, BEST, is_noop
 from ..handbox import HandBox, outside_shape, whole_axes
+from ..matches import LIMIT
+from ..matchset import SMALLEST, Limits, MatchSet, Tile, changed_key, left_out_text as not_counted_text, step
 from . import theme
 from .ai_setup import ensure_crop_ready, ensure_ready
 from .crop_view import OVERLAY_MAX_SIDE, MaskPreview  # noqa: F401 - the first is read here by the tests
+from .each_crop import CropEach, EachJob, closing_text, confirm_names, nothing_text, plan_names
 from .naming import saved_as_png
 from .receive import plural
 from .remember import dropped_text
@@ -44,6 +49,8 @@ DISPLAY_KEPT = 12  # full previews kept for going back; older ones are loaded ag
 ICON_SIDE = 96
 UNDO_STEPS = 100  # changes of a picture's box that can be gone back on
 ICON_TICK_SECONDS = 0.02  # most one pass of the timer spends on strip icons
+ALL, BEST_ONLY, EACH = range(3)  # the entries of Matches
+AT_MOST_MAX, SMALLEST_MAX = 200, 4096  # SAM never gives more than 200 matches
 REFERENCES = {"crop": "The final crop", "mask": "The found area", "image": "The whole picture"}
 
 
@@ -56,36 +63,61 @@ def _display(img: np.ndarray) -> QImage:
 class FindAll(QThread):
     """Loads each picture and finds the prompt in it, current one first."""
 
-    found = Signal(object, object, object)  # item, Found or Exception, QImage or None
+    # item, Found (with `each`: (Found, MatchSet)) or Exception, QImage or None
+    found = Signal(object, object, object)
     finished_all = Signal()
 
-    def __init__(self, items: list[ImageItem], find: FindSettings):
+    def __init__(self, items: list[ImageItem], find: FindSettings, each: bool = False):
         super().__init__()
-        self.items, self.find = items, find
+        self.items, self.find, self.each = items, find, each
+        # Work out the boxes of these matches and of the ones found here with these (Limits, CropSettings), for a crop
+        # that follows: for thousands of pictures that takes seconds, in which the window would hang.
+        self.sets: list[MatchSet] = []
+        self.plan: tuple | None = None
+        self.at = 0, ""  # what it is at: index, file name ("": the boxes). Looked at by _follow()
         self._cancel = False
         self.release_after = False  # set when its screen closed without waiting for it: let SAM go at the end
+
+    @property
+    def stopped(self) -> bool:
+        return self._cancel
 
     def cancel(self):
         self._cancel = True
 
     def run(self):
-        for it in self.items:
+        for i, it in enumerate(self.items):
             if self._cancel:
                 break
             if it.box is not None:  # set by hand since this search began
                 continue
+            self.at = i, it.path.name
             try:
                 # SAM works at 1008 px and the screen shows 1600, so a big JPEG is decoded at 1/2-1/8 size:
                 # about half the time of a full decode for a 24 MP photo
                 img, size = imageio.load_sized(it.path, DISPLAY_MAX_SIDE)
                 if self._cancel:  # don't load SAM again for a screen that has closed meanwhile
                     break
-                mask, scores = ai_mask.find(img, self.find.prompt, self.find.confidence,
-                                            self.find.mask_threshold, self.find.best_only)
-                self.found.emit(it, Found.of(mask, scores, size), _display(img))
+                if self.each:
+                    mask, hits = ai_mask.find_each(img, self.find.prompt, self.find.confidence,
+                                                   self.find.mask_threshold)
+                    matches = MatchSet(hits, mask.shape[:2], size)
+                    if self.plan is not None:
+                        self.sets.append(matches)
+                    self.found.emit(it, (Found.of(mask, matches.scores, size), matches), _display(img))
+                else:
+                    mask, scores = ai_mask.find(img, self.find.prompt, self.find.confidence,
+                                                self.find.mask_threshold, self.find.best_only)
+                    self.found.emit(it, Found.of(mask, scores, size), _display(img))
             except Exception as e:  # noqa: BLE001 - shown for that picture
                 self.found.emit(it, without_traceback(e), None)
             img = mask = None  # not held while the next picture is decoded
+        if self.plan is not None:
+            self.at = len(self.items), ""
+            for matches in self.sets:
+                if self._cancel:
+                    break
+                matches.tiles(*self.plan)  # it keeps them
         # Not if Auto crop was opened again meanwhile: release() isn't tied to one screen, and the new one
         # would lose the SAM it just loaded (another load of up to half a minute).
         if self.release_after and _open_screens == 0:
@@ -198,6 +230,18 @@ def _stored_number(value, default: float) -> float:
     return v if math.isfinite(v) else default
 
 
+@dataclass
+class _Asked:
+    """What a crop is made of, as it was when the user pressed Crop."""
+
+    find: FindSettings
+    items: list[ImageItem]
+    boxes: dict[int, HandBox | None]  # id(item) -> the box set by hand
+    skipped: int  # pictures without a box, when no words were typed
+    cleanup: bool
+    out_dir: Path
+
+
 class AutoCropDialog(QDialog):
     boxChanged = Signal(object)  # the picture whose crop box was set, changed or removed
 
@@ -214,10 +258,16 @@ class AutoCropDialog(QDialog):
         self._open = False  # counted in _open_screens only once nothing below can fail (see the end of __init__)
         self._found: dict[int, Found | Exception] = {}  # id(item) -> result for self._found_for
         self._found_for: FindSettings | None = None
+        # The same for "Each match separately", with what the user made of the matches. It stays while another choice of
+        # Matches is looked at, also with "Best match only", for which _found is another one.
+        self._each: dict[int, MatchSet | Exception] = {}
+        self._each_for: FindSettings | None = None
+        self._selected: int | None = None  # the key of the match that is selected on the picture shown
         self._pix: OrderedDict[int, QPixmap] = OrderedDict()  # id(item) -> preview, last shown last
         self._loading: set[int] = set()
         self._unreadable: set[int] = set()  # id(item) of those whose preview could not be loaded
-        self._history: dict[int, deque] = {}  # id(item) -> the boxes it had before, None for the found one
+        # id(item) -> the boxes it had before, None for the found one, or (MatchSet, the Choices it had before)
+        self._history: dict[int, deque] = {}
         self._rows = {id(it): row for row, it in enumerate(items)}
         self._emitter = make_emitter()  # not the screen's own: a preview can still be loading when it closes
         self._emitter.done.connect(self._on_display)
@@ -225,6 +275,7 @@ class AutoCropDialog(QDialog):
         self._cropper: CropAll | None = None
         self._starting = ""  # note shown while SAM loads for a Preview
         self._preview_wanted = False  # Preview asked for while a search was still ending
+        self._following: tuple[QProgressDialog, QTimer, QThread] | None = None  # see _follow
         self._shown: tuple | None = None  # (item, result, picture kind) of what the preview now holds
 
         lay = QHBoxLayout(self)
@@ -326,16 +377,24 @@ class AutoCropDialog(QDialog):
         self.back_btn = QPushButton("Back to found box", clicked=lambda: self._back())
         self.back_btn.setMinimumWidth(self.back_btn.sizeHint().width())  # its longest text (see _update_box_row)
         self.back_btn.setToolTip("Give up the box you set for this picture (Delete). Ctrl+Z brings it back.")
+        self.leave_btn = QPushButton("Take back", clicked=self._toggle)
+        self.leave_btn.setMinimumWidth(self.leave_btn.sizeHint().width())
+        self.leave_btn.setToolTip("Leave the selected match out, or take it back (Space, or click it again)")
+        self.near_box = QCheckBox("Keep near-duplicates", clicked=self._near_clicked)
+        self.near_box.setToolTip("For this picture: matches that nearly cover each other are taken for the same thing "
+                                 "found twice, and only the surest is kept. Tick this if they are not the same.")
+        self.near_box.setFocusPolicy(Qt.TabFocus)
         self.note = QLabel(objectName="Note", wordWrap=True)
         self.note.setProperty("warn", False)
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # a long text never widens the window
         self.note.setMinimumHeight(2 * self.note.fontMetrics().lineSpacing())  # or the picture would jump
         row = QHBoxLayout()
         row.setSpacing(8)
-        for b in (self.draw_btn, self.back_btn):
+        for b in (self.draw_btn, self.leave_btn, self.back_btn):
             b.setFocusPolicy(Qt.TabFocus)  # a click leaves the keys with the picture
             b.setAutoDefault(False)  # Enter is Preview's
             row.addWidget(b)
+        row.addWidget(self.near_box)
         row.addStretch(1)
         both = QVBoxLayout()
         both.setSpacing(6)
@@ -347,6 +406,10 @@ class AutoCropDialog(QDialog):
         self.preview.back.connect(self._back)
         self.preview.draw_mode.connect(self._on_draw_mode)
         self.preview.focused.connect(self._on_focus)
+        self.preview.adjusted.connect(self._on_match_box)
+        self.preview.picked.connect(self._select)
+        self.preview.toggled.connect(self._toggle)
+        self.preview.stepped.connect(self._step)
         return both
 
     def _fit_note(self):
@@ -379,21 +442,36 @@ class AutoCropDialog(QDialog):
         find = QFormLayout()
         find.setHorizontalSpacing(12)
         self.matches = QComboBox()
-        self.matches.addItems(["All matches", "Best match only"])
+        self.matches.addItems(["All matches", "Best match only", "Each match separately"])
         self.matches.setToolTip("All matches: the crop covers every match (e.g. every face).\n"
-                                "Best match only: just the most confident one.")
+                                "Best match only: just the most confident one.\n"
+                                "Each match separately: a crop of its own for every match.")
+        self.at_most = QSpinBox(minimum=1, maximum=AT_MOST_MAX)
+        self.at_most.setToolTip("The most crops made from one picture. When it has more matches, the surest are kept.")
+        self.smallest = QSpinBox(minimum=0, maximum=SMALLEST_MAX, suffix=" px")
+        self.smallest.setSpecialValueText("Off")
+        self.smallest.setToolTip("Leave out matches whose shorter side has fewer pixels than this in your picture. "
+                                 "What was found counts, without the padding. 0 = off.")
+        for w in (self.at_most, self.smallest):
+            w.setKeyboardTracking(False)
+            w.setButtonSymbols(QSpinBox.NoButtons)
+            w.valueChanged.connect(self._limits_changed)
         self.confidence = _number(0.05, 1.0, 0.05, 2)
         self.confidence.setToolTip("How sure SAM must be that something matches. Lower finds more, "
                                    "including wrong things; higher finds less.")
         self.mask_threshold = _number(0.05, 0.95, 0.05, 2)
         self.mask_threshold.setToolTip("Mask threshold: pixels SAM is at least this sure about count as part "
                                        "of the match. Lower makes the found area bigger, higher tighter.")
-        for label, w in (("Matches", self.matches), ("Confidence", self.confidence),
-                         ("Mask threshold", self.mask_threshold)):
+        for label, w in (("Matches", self.matches), ("At most", self.at_most), ("Smallest match", self.smallest),
+                         ("Confidence", self.confidence), ("Mask threshold", self.mask_threshold)):
             find.addRow(label, w)
         for w in (self.matches, self.confidence, self.mask_threshold):
             (w.currentIndexChanged if isinstance(w, QComboBox) else w.valueChanged).connect(self._find_changed)
+        self._find_form = find
         v.addLayout(find)
+        self.each_note = QLabel("Saved as photo_1, photo_2 and so on. Captions are not copied to these crops.",
+                                objectName="Muted", wordWrap=True)
+        v.addWidget(self.each_note)
 
         v.addWidget(QLabel("Crop (Mask Intelligent Crop)", objectName="Section"))
         crop = QFormLayout()
@@ -496,12 +574,16 @@ class AutoCropDialog(QDialog):
         if not isinstance(d, dict):  # damaged: a list, a number...
             d = {}
         c = CropSettings.from_dict(d["crop"] if isinstance(d.get("crop"), dict) else {})
-        widgets = [self.prompt, self.matches, self.confidence, self.mask_threshold, self.padding_mode, self.padding,
-                   self.reference, self.aspect, self.divisible, self.cleanup, *self.edges.values()]
+        widgets = [self.prompt, self.matches, self.at_most, self.smallest, self.confidence, self.mask_threshold,
+                   self.padding_mode, self.padding, self.reference, self.aspect, self.divisible, self.cleanup,
+                   *self.edges.values()]
         for w in widgets:
             w.blockSignals(True)
         self.prompt.setText(str(d.get("prompt", "")))
-        self.matches.setCurrentIndex(1 if d.get("best_only") else 0)
+        self.matches.setCurrentIndex(EACH if d.get("matches") == "each" else BEST_ONLY if d.get("best_only") else ALL)
+        for w, key, default in ((self.at_most, "at_most", LIMIT), (self.smallest, "smallest", SMALLEST)):
+            value = _stored_number(d.get(key), default)
+            w.setValue(int(max(w.minimum(), min(value, w.maximum()))))  # a huge damaged one overflows the box
         self.confidence.setValue(_stored_number(d.get("confidence"), 0.5))
         self.mask_threshold.setValue(_stored_number(d.get("mask_threshold"), 0.5))
         self.padding_mode.setCurrentIndex(max(0, self.padding_mode.findData(c.padding_mode)))
@@ -515,6 +597,7 @@ class AutoCropDialog(QDialog):
         for w in widgets:
             w.blockSignals(False)
         self._show_padding_rows()
+        self._show_each_rows()
 
     def _save_settings(self):
         f = self.find_settings()
@@ -522,11 +605,23 @@ class AutoCropDialog(QDialog):
             "prompt": f.prompt, "best_only": f.best_only, "confidence": f.confidence,
             "mask_threshold": f.mask_threshold, "crop": self.crop_settings().to_dict(),
             "cleanup": self.cleanup.isChecked(),
+            # apart from "best_only", which a version without the third choice reads
+            "matches": ("all", "best", "each")[self.matches.currentIndex()],
+            "at_most": self.at_most.value(), "smallest": self.smallest.value(),
         }))
 
     def find_settings(self) -> FindSettings:
+        """What is searched. The same for each match separately as for all matches: both find the same, only the first
+        needs more of the answer (see _results)."""
         return FindSettings(self.prompt.text().strip(), round(self.confidence.value(), 2),
-                            round(self.mask_threshold.value(), 2), self.matches.currentIndex() == 1)
+                            round(self.mask_threshold.value(), 2), self.matches.currentIndex() == BEST_ONLY)
+
+    @property
+    def separately(self) -> bool:
+        return self.matches.currentIndex() == EACH
+
+    def limits(self) -> Limits:
+        return Limits(self.at_most.value(), self.smallest.value())
 
     def crop_settings(self) -> CropSettings:
         return CropSettings(
@@ -543,9 +638,16 @@ class AutoCropDialog(QDialog):
         for w in self.edges.values():
             self._crop_form.setRowVisible(w, per_edge)
 
+    def _show_each_rows(self):
+        for w in (self.at_most, self.smallest):
+            self._find_form.setRowVisible(w, self.separately)
+        self.each_note.setVisible(self.separately)
+
     # ---- reacting to changes -----------------------------------------------------
     def _find_changed(self, *_):
-        if self._finder is not None and self._finder.find != self.find_settings():
+        self._show_each_rows()
+        if self._finder is not None and (self._finder.find != self.find_settings()
+                                         or self.separately and not self._finder.each):
             # a search for the old words would hold Preview up until it had been through every picture;
             # it stops after the current one (what it found so far is kept for those words)
             self._finder.cancel()
@@ -554,6 +656,9 @@ class AutoCropDialog(QDialog):
 
     def _crop_changed(self, *_):
         self._show_padding_rows()
+        self._show_current()
+
+    def _limits_changed(self, *_):
         self._show_current()
 
     def _update_buttons(self):
@@ -569,6 +674,16 @@ class AutoCropDialog(QDialog):
         row = self.strip.currentRow()
         return self.items[row] if 0 <= row < len(self.items) else None
 
+    def _results(self) -> dict:
+        """id(item) -> what was found, or the error, for the words and settings on screen. {} when they were changed."""
+        found, found_for = (self._each, self._each_for) if self.separately else (self._found, self._found_for)
+        return found if found_for == self.find_settings() else {}
+
+    def _matches_of(self, it: ImageItem) -> MatchSet | None:
+        """The matches to show boxes for. None when the picture has a box of its own, which is all that counts then."""
+        found = self._results().get(id(it)) if self.separately and it.box is None else None
+        return found if isinstance(found, MatchSet) else None
+
     def _size(self, it: ImageItem) -> tuple[int, int] | None:
         """The full picture's (height, width). It comes with its thumbnail or its preview: no search is needed."""
         return it.size[::-1] if it.size is not None else None
@@ -579,6 +694,9 @@ class AutoCropDialog(QDialog):
         found = self._found.get(id(it))
         if isinstance(found, Found) and found.size != size:
             del self._found[id(it)]  # found in the file as it was: it is searched again when it is needed
+        found = self._each.get(id(it))
+        if isinstance(found, MatchSet) and found.size != size:
+            del self._each[id(it)]
         if it.drop_misfit():
             self.box_gone(it)
             self.boxChanged.emit(it)
@@ -613,10 +731,14 @@ class AutoCropDialog(QDialog):
         if result is None:
             if it.thumb is None and id(it) not in self._pix:
                 return None, "", "This picture can't be shown" if id(it) in self._unreadable else "Loading…"
-            if self._finder is not None and fresh:
+            if self._finder is not None and fresh and (self._finder.each or not self.separately):
                 return None, "", "Looking…"
             return None, "", ("Press Preview to see the crop, or draw a box" if words else
                               "Draw a box, or type what to crop and press Preview")
+        if isinstance(result, MatchSet):  # it is only asked for here when there is no box to show
+            n = len(result.matches)
+            return None, "", (f"{n} match{'es' * (n != 1)}, but too small (see Smallest match). You can draw a box."
+                              if n else f"Nothing found for “{words}”. You can draw a box.")
         box = crop_box(result.mask, crop, *result.size) if result.scores else None
         if box is None:
             return None, "", f"Nothing found for “{self._found_for.prompt}”. You can draw a box."
@@ -630,18 +752,40 @@ class AutoCropDialog(QDialog):
         x0, y0, x1, y1 = box
         return f"Set by hand · crop {x1 - x0} × {y1 - y0} at {x0}, {y0}"
 
+    def _tiles_text(self, matches: MatchSet, tiles: list[Tile]) -> str:
+        n, saved = len(tiles), sum(1 for t in tiles if t.number)
+        parts = [f"{n} match{'es' * (n != 1)}", f"{saved} will be saved"]
+        t = next((t for t in tiles if t.key == self._selected), None)
+        if t is not None:
+            size = f"{t.box[2] - t.box[0]} × {t.box[3] - t.box[1]}"
+            parts.append(f"crop {t.number}: {size}" + ", set by hand" * t.by_hand if t.number else
+                         f"selected: left out, {size}")
+        if more := not_counted_text(matches.not_counted(self.limits(), self.crop_settings())):
+            parts.append(f"not counted: {more}")
+        return " · ".join(parts)
+
     def _show_current(self):
         it = self._current()
         if it is None:
             return
-        fresh = self._found_for == self.find_settings()
-        result = self._found.get(id(it)) if fresh else None
-        found = result if isinstance(result, Found) else None
+        found_for = self._each_for if self.separately else self._found_for
+        fresh = found_for == self.find_settings()
+        result = self._results().get(id(it))
+        # for the tint: what was found is the same for both choices, and not there after "Best match only"
+        found = self._found.get(id(it)) if self._found_for == self.find_settings() else None
+        found = found if isinstance(found, Found) and result is not None else None
         pix, kind = self._picture(it)
-        box, whole, text = self._box_and_text(it, result, fresh)
+        matches = self._matches_of(it)
+        tiles = matches.tiles(self.limits(), self.crop_settings()) if matches is not None else []
+        if all(t.key != self._selected for t in tiles):
+            self._selected = None  # it doesn't count any more: nothing may be done to it unseen
+        if tiles:
+            box, whole, text = None, "", self._tiles_text(matches, tiles)
+        else:
+            box, whole, text = self._box_and_text(it, result, fresh)
         size = self._size(it) or (found.size if found is not None else it.box.size if it.box is not None else None)
         more = dict(whole=whole, multiple=max(1, self.divisible.value()), by_hand=it.box is not None,
-                    editable=self._size(it) is not None)
+                    editable=self._size(it) is not None, tiles=tiles, selected=self._selected)
         if pix is not None and pix is self.preview._pix and self.preview._full == size and self._shown is not None \
                 and self._shown[0] is it and self._shown[1] is found:
             self.preview.set_box(box, text, **more)  # only the crop moved: the picture and tint are as drawn
@@ -651,18 +795,21 @@ class AutoCropDialog(QDialog):
         if self.preview.dragging:  # a search ended meanwhile: the texts stay with the box that is dragged
             self._on_moving(self.preview._live)
         else:
-            self._update_box_row(box)
+            self._update_box_row(self.preview._box)
         self._update_info()
 
     def _update_box_row(self, box):
         """The buttons and the note under the picture. `box`: what shows now, also while it is dragged."""
-        it = self._current()
-        self.draw_btn.setEnabled(self.preview.editable)
-        self.back_btn.setEnabled(it.box is not None)
-        found = self._found.get(id(it)) if self._found_for == self.find_settings() else None
-        nothing = not isinstance(found, Found) or not found.scores  # no found box to go back to
+        it, view = self._current(), self.preview
+        tiles, chosen = view.tiles, view.selected
+        self.draw_btn.setEnabled(view.can_draw)
+        self.draw_btn.setVisible(not tiles)  # each match has its box; and the row must not make the window wider
+        self.back_btn.setEnabled(it.box is not None or chosen is not None and chosen.by_hand)
+        found = self._results().get(id(it))
+        nothing = found is None or isinstance(found, Exception) or not found.scores  # no found box to go back to
         self.back_btn.setText("Remove box" if it.box is not None and nothing else "Back to found box")
-        by_hand = it.box is not None or self.preview.dragging
+        self._update_match_buttons(it, tiles, chosen)
+        by_hand = it.box is not None or view.dragging or chosen is not None and chosen.by_hand
         warn = True
         if it.box_dropped:
             text = "The picture's size changed, so its crop box was removed."
@@ -674,6 +821,8 @@ class AutoCropDialog(QDialog):
             warn = False
             if not self.preview.editable:
                 text = ""
+            elif tiles:
+                text = self._tiles_hint(chosen)
             elif self.draw_btn.isChecked():
                 text = "Drag to draw a new box, or press an arrow key for one in the middle. Esc cancels."
             elif box is None:
@@ -689,16 +838,40 @@ class AutoCropDialog(QDialog):
             self.note.style().unpolish(self.note)
             self.note.style().polish(self.note)
 
+    def _update_match_buttons(self, it: ImageItem, tiles, chosen: Tile | None):
+        self.leave_btn.setVisible(self.separately)
+        self.leave_btn.setEnabled(chosen is not None)
+        self.leave_btn.setText("Take back" if chosen is not None and not chosen.number else "Leave out")
+        matches = self._matches_of(it)
+        near = matches is not None and matches.choices.near
+        # only where it does something. Unticked again, it stays: the keys may be on it
+        self.near_box.setVisible(matches is not None and (
+            near or matches.not_counted(self.limits(), self.crop_settings()).same > 0))
+        self.near_box.setChecked(near)
+
+    def _tiles_hint(self, chosen: Tile | None) -> str:
+        if chosen is None:
+            return "Click a match to select it (Page Up, Page Down). Drag a box or its edges to change it."
+        if not chosen.number:
+            return "Not saved. Click it again to take it back (Space)."
+        if self.preview.hasFocus():
+            return ("Click it again to leave it out (Space). Arrow keys move the box, Shift+arrow keys resize it, "
+                    "Ctrl+Z undoes.")
+        return "Click it again to leave it out. Drag the box or its edges to change it."
+
     def _update_info(self):
-        if self._finder is not None and not self._found:
+        if self._following is not None and self._following[2].stopped:
+            self.info.setText("Stopping…")  # also when its last picture comes in
+            return
+        if self._finder is not None and not (self._each if self._finder.each else self._found):
             self.info.setText(self._starting)
             return
         by_hand = sum(1 for it in self.items if it.box is not None)
         n, parts = len(self.items), []
-        if self._found_for == self.find_settings() and self._found:
+        if known := self._results():
             # A picture with a box of its own isn't searched, and what was found in it before doesn't count
-            results = [self._found[id(it)] for it in self.items if it.box is None and id(it) in self._found]
-            empty = sum(1 for r in results if isinstance(r, Found) and not r.scores)
+            results = [known[id(it)] for it in self.items if it.box is None and id(it) in known]
+            empty = sum(1 for r in results if not isinstance(r, Exception) and not r.scores)
             failed = sum(1 for r in results if isinstance(r, Exception))
             if by_hand < n:
                 parts.append(f"Checked {len(results)} of {n - by_hand}")
@@ -722,10 +895,12 @@ class AutoCropDialog(QDialog):
         it = self._current()
         if it is None:
             return
-        steps = self._history.setdefault(id(it), deque(maxlen=UNDO_STEPS))
         if not again:
-            steps.append(it.box)
+            self._remember(it, it.box)
         self._put_box(it, box)
+
+    def _remember(self, it: ImageItem, before):
+        self._history.setdefault(id(it), deque(maxlen=UNDO_STEPS)).append(before)
 
     def _put_box(self, it: ImageItem, box: HandBox | None):
         it.box, it.box_dropped = box, False
@@ -747,18 +922,63 @@ class AutoCropDialog(QDialog):
 
     def _undo(self):
         it = self._current()
-        steps = self._history.get(id(it)) if it is not None else None
-        while steps:
-            box = steps.pop()
-            if box is None or it.size is None or box.fits(it.size[::-1]):  # else made on the file as it was before
-                self._put_box(it, box)
+        steps = self._history.get(id(it), ()) if it is not None else ()
+        for i in range(len(steps) - 1, -1, -1):
+            before = steps[i]
+            if isinstance(before, tuple):
+                matches, choices = before
+                if matches is self._matches_of(it):
+                    del steps[i]
+                    self._selected = changed_key(matches.put(choices), choices)
+                    self._show_current()
+                    break
+                if matches is not self._each.get(id(it)):
+                    del steps[i]  # from an earlier search
+                # else another choice of Matches is on, or the picture's own box is over them: it waits
+                continue
+            del steps[i]
+            if before is None or it.size is None or before.fits(it.size[::-1]):  # else made on the file as it was
+                self._put_box(it, before)
                 break
 
     def _back(self):
         it = self._current()
         if it is not None and it.box is not None:
             self._set_box(None)
+        elif (t := self.preview.selected) is not None and t.by_hand:
+            self._choose(lambda matches: matches.set_box(t.key, None))
         self.preview.setFocus()
+
+    # ---- the matches, one by one -----------------------------------------------------
+    def _choose(self, change, again: bool = False):
+        """Do something with the matches on screen. `change` gives what they were before, to go back to."""
+        it = self._current()
+        matches = self._matches_of(it) if it is not None else None
+        if matches is None:
+            return
+        before = change(matches)
+        if not again:
+            self._remember(it, (matches, before))
+        self._show_current()
+
+    def _select(self, key: int | None):
+        self._selected = key
+        self._show_current()
+
+    def _step(self, by: int):
+        self._select(step(self.preview.tiles, self._selected, by))
+
+    def _toggle(self):
+        if (key := self._selected) is not None:
+            self._choose(lambda matches: matches.toggle(key))
+
+    def _near_clicked(self, on: bool):
+        self._choose(lambda matches: matches.set_near(on))
+
+    def _on_match_box(self, key: int, box, whole: str, again: bool):
+        hand = HandBox(box, self.preview._full, whole)
+        self._selected = key
+        self._choose(lambda matches: matches.set_box(key, hand), again)
 
     def _draw_clicked(self, on: bool):
         self.preview.set_draw_mode(on)
@@ -801,6 +1021,7 @@ class AutoCropDialog(QDialog):
 
     def _row_changed(self, _row: int):
         self.preview.cancel()  # a drag or the draw mode was for the picture before
+        self._selected = None
         it = self._current()
         if it is not None:
             self._unreadable.discard(id(it))
@@ -817,11 +1038,9 @@ class AutoCropDialog(QDialog):
             self._preview_wanted = True
             return
         self._save_settings()
-        if self._found_for != f:
-            self._found, self._found_for = {}, f
-        # Ones that failed are tried again: the graphics card may have room now, or the file is back.
-        self._found = {k: r for k, r in self._found.items() if isinstance(r, Found)}
-        todo = [it for it in self.items if it.box is None and id(it) not in self._found]
+        self._make_room(f)
+        known = self._results()
+        todo = [it for it in self.items if it.box is None and id(it) not in known]
         cur = self._current()
         if cur in todo:  # the one on screen first
             todo.remove(cur)
@@ -834,12 +1053,23 @@ class AutoCropDialog(QDialog):
             return
         # shown by _update_info until the first result is in
         self._starting = "" if ai_mask.loaded() else "Starting SAM 3.1… the first time takes up to half a minute."
-        self._finder = FindAll(todo, f)
+        self._finder = FindAll(todo, f, self.separately)
         self._finder.found.connect(self._on_found)
         self._finder.finished_all.connect(self._finder_done)
         self._update_buttons()
         self._show_current()
         self._finder.start()
+
+    def _make_room(self, f: FindSettings):
+        """A search for `f` begins: what was found for others goes, and with it what the user made of those matches.
+        Ones that failed are tried again: the graphics card may have room now, or the file is back."""
+        if self._found_for != f:
+            self._found, self._found_for = {}, f
+        each_for = replace(f, best_only=False)  # going to "Best match only" and back is no other search
+        if self._each_for != each_for:
+            self._each, self._each_for = {}, each_for
+        self._found = {k: r for k, r in self._found.items() if not isinstance(r, Exception)}
+        self._each = {k: r for k, r in self._each.items() if not isinstance(r, Exception)}
 
     def _keep_pix(self, it: ImageItem, pix: QPixmap):
         self._pix[id(it)] = pix
@@ -869,6 +1099,8 @@ class AutoCropDialog(QDialog):
     def _on_found(self, it: ImageItem, result, image):
         if self._finder is None or self._finder.find != self._found_for:
             return
+        if self._finder.each:
+            result, self._each[id(it)] = (result, result) if isinstance(result, Exception) else result
         self._found[id(it)] = result
         if image is not None:
             self._keep_pix(it, QPixmap.fromImage(image))
@@ -891,9 +1123,21 @@ class AutoCropDialog(QDialog):
 
     # ---- crop -----------------------------------------------------------------------
     def _crop(self):
+        if self.separately and self._finder is not None:  # it would take the place of the running search
+            return
+        asked = self._ask_crop()
+        if asked is None:
+            return
+        if self.separately:
+            self._search_then_crop(asked)
+        else:
+            self._crop_to_one(asked)
+
+    def _ask_crop(self) -> _Asked | None:
+        """The questions before any crop. None: don't."""
         f = self.find_settings()
         if self._cropper is not None:
-            return
+            return None
         # Without words nothing is searched: the pictures with a box set by hand are cropped, the others left out
         items = [it for it in self.items if f.prompt or it.box is not None]
         # As they are now: one that goes while the questions are asked (its file has another size) must not turn its
@@ -901,27 +1145,32 @@ class AutoCropDialog(QDialog):
         boxes = {id(it): it.box for it in items}
         skipped = len(self.items) - len(items)
         if not items or skipped and not self._ask_skip(skipped, len(items)):
-            return
-        known = self._found if self._found_for == f else {}
-        if any(it.box is None and not isinstance(known.get(id(it)), Found) for it in items) \
+            return None
+        known = self._results()
+        if any(it.box is None and isinstance(known.get(id(it), Exception()), Exception) for it in items) \
                 and not ensure_crop_ready(self):
             if self._open and any(it.box is not None for it in items):
                 self.info.setText("Without the AI, only pictures with a box set by hand can be cropped. Clear the "
                                   "words to crop just these.")
-            return
+            return None
         cleanup = self.cleanup.isChecked()
         if cleanup and self.mode == BEST and any(it.value("jpeg", self.globals) for it in items) \
                 and not ensure_ready(self):
-            return
+            return None
         if not self._open:
-            return
+            return None
         self._save_settings()
         start = str(config.settings().value(DIR_KEY, "") or items[0].path.parent)
         out = QFileDialog.getExistingDirectory(self, "Save the cropped pictures to…", start)
         if not out:
-            return
+            return None
         config.settings().setValue(DIR_KEY, out)
-        out_dir = Path(out)
+        return _Asked(f, items, boxes, skipped, cleanup, Path(out))
+
+    def _crop_to_one(self, a: _Asked):
+        """One crop for each picture: around all matches, or the best one."""
+        f, items, boxes, skipped, cleanup, out_dir = a.find, a.items, a.boxes, a.skipped, a.cleanup, a.out_dir
+        known = self._found if self._found_for == f else {}
         as_png = saved_as_png(self, "Auto crop", items)
         if as_png is None or not self._open:
             return
@@ -935,32 +1184,16 @@ class AutoCropDialog(QDialog):
             r = known.get(id(it))
             jobs.append((it, d, it.settings(self.globals) if cleanup else None, r if isinstance(r, Found) else None))
 
-        dlg = QProgressDialog("Cropping…", "Cancel", 0, len(jobs), self)
-        dlg.setWindowTitle("Auto crop")
-        dlg.setWindowModality(Qt.WindowModal)
-        dlg.setMinimumDuration(0)
-        dlg.setMinimumWidth(420)
+        dlg = self._progress("Cropping…", len(jobs))
         worker = CropAll(jobs, f, self.crop_settings(), self.mode, captions)
         worker.boxes = boxes
         worker.as_png = {d for it, d in zip(items, dests) if it in as_png}
         worker.progress.connect(lambda i, name: (dlg.setValue(i), dlg.setLabelText(f"Cropping {name}…") if name else None))
         dlg.canceled.connect(worker.cancel)
-        # Cancel closes the progress window at once, while the picture it's on is still being worked on
-        dlg.canceled.connect(lambda: self.info.setText("Stopping…"))
 
         def finished(saved, empty, errors):
-            worker.wait()  # see _finder_done
-            self.cropped = self.cropped or saved > 0
-            # Its signals hold this function, which holds the worker, this screen and every mask: none of them was
-            # freed before the app closed (127 KB a picture for each crop).
-            # done() may have put it with the ones still finishing, when the screen closed as the crop ended.
-            if worker in _finishing:
-                _finishing.remove(worker)
-            worker.deleteLater()
-            if not self._open:  # the screen was closed meanwhile
+            if not self._crop_ended(worker, saved > 0):  # the screen was closed meanwhile
                 return
-            self._cropper = None
-            self._update_buttons()
             # What was found is kept as Preview's is, so cropping again with another padding needs no new search;
             # not when the user went on to other words after Cancel (their results must stay).
             if worker.masks and self._found_for != f and self._finder is None and self.find_settings() == f:
@@ -968,41 +1201,204 @@ class AutoCropDialog(QDialog):
             if self._found_for == f:
                 self._found.update(worker.masks)
             for it in worker.misfits:  # said below, picture by picture
-                if it.box is not None and it.box is worker.boxes[id(it)]:
-                    it.box, it.box_dropped = None, True
-                    self.box_gone(it)
-                    self.boxChanged.emit(it)
+                self._drop_box(it, worker.boxes[id(it)])
             self._show_current()
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if the clean-up used it
             msg = f"Saved {saved} of {len(jobs)} cropped picture(s) to\n{out_dir}" + captions.summary()
-            msg += left_out_text(self.left_out)
-            if skipped:
-                msg += "\n\n" + ("1 picture was skipped: it has no box, and no words were typed." if skipped == 1 else
-                                 f"{skipped} pictures were skipped: they have no box, and no words were typed.")
+            msg += left_out_text(self.left_out) + self._skipped_text(skipped)
             if empty:
                 msg += f"\n\nNothing found for “{f.prompt}” in {len(empty)}, so they weren't saved:\n" + \
                        "\n".join(f"• {n}" for n in empty[:10]) + ("\n…" if len(empty) > 10 else "")
             if errors:
                 msg += problem_list(errors)
-            box = QMessageBox(QMessageBox.Warning if (errors or empty) else QMessageBox.Information, "Auto crop", msg,
-                              parent=self)
-            open_btn = box.addButton("Open folder", QMessageBox.ActionRole)
-            box.addButton(QMessageBox.Ok)
-            box.exec()
-            opened = box.clickedButton() is open_btn
-            box.deleteLater()
+            self._say_saved(msg, bool(errors or empty), out_dir)
             dlg.deleteLater()
-            if opened:
-                from PySide6.QtCore import QUrl
-                from PySide6.QtGui import QDesktopServices
-
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
 
         worker.finished_all.connect(finished)
         self._cropper = worker
         self._update_buttons()
         worker.start()
+
+    def _progress(self, text: str, n: int) -> QProgressDialog:
+        dlg = QProgressDialog(text, "Cancel", 0, n, self)
+        dlg.setWindowTitle("Auto crop")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setMinimumWidth(420)
+        # Cancel closes the progress window at once, while the picture it's on is still being worked on
+        dlg.canceled.connect(lambda: self.info.setText("Stopping…"))
+        return dlg
+
+    def _crop_ended(self, worker: CropAll | CropEach, saved: bool) -> bool:
+        """The crop's thread has said its last. Whether this screen is still open."""
+        worker.wait()  # see _finder_done
+        self.cropped = self.cropped or saved
+        # Its signals hold the function that calls this, which holds the worker, this screen and every mask: none of
+        # them was freed before the app closed (127 KB a picture for each crop).
+        # done() may have put it with the ones still finishing, when the screen closed as the crop ended.
+        if worker in _finishing:
+            _finishing.remove(worker)
+        worker.deleteLater()
+        if not self._open:
+            return False
+        self._cropper = None
+        self._update_buttons()
+        return True
+
+    def _drop_box(self, it: ImageItem, box: HandBox):
+        """The crop found out that the picture has another size than its box was made on."""
+        if it.box is not None and it.box is box:
+            it.box, it.box_dropped = None, True
+            self.box_gone(it)
+            self.boxChanged.emit(it)
+
+    @staticmethod
+    def _skipped_text(skipped: int) -> str:
+        if not skipped:
+            return ""
+        return "\n\n" + ("1 picture was skipped: it has no box, and no words were typed." if skipped == 1 else
+                         f"{skipped} pictures were skipped: they have no box, and no words were typed.")
+
+    def _say_saved(self, msg: str, warn: bool, out_dir: Path):
+        box = QMessageBox(QMessageBox.Warning if warn else QMessageBox.Information, "Auto crop", msg, parent=self)
+        open_btn = box.addButton("Open folder", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Ok)
+        box.exec()
+        opened = box.clickedButton() is open_btn
+        box.deleteLater()
+        if opened:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
+
+    # ---- crop, each match separately ----------------------------------------------------
+    def _search_then_crop(self, a: _Asked):
+        """How many files there will be is known only when every picture was searched, so that comes first."""
+        if a.find.prompt:  # without words nothing is searched, and what was done to the matches must stay
+            self._make_room(a.find)
+        known, limits, crop = self._each, self.limits(), self.crop_settings()
+        todo = [it for it in a.items if a.boxes[id(it)] is None and id(it) not in known]
+        finder = self._finder = FindAll(todo, a.find, True)
+        finder.sets = [known[id(it)] for it in a.items if a.boxes[id(it)] is None and id(it) in known]
+        finder.plan = limits, crop
+        dlg = self._progress("Looking…", len(todo) + 1)
+
+        def text(i: int, name: str) -> str:
+            return f"Looking in {name} ({i + 1} of {len(todo)})…" if name else "Working out the crops…"
+
+        def finished():
+            if not self._open:  # the thread is with those still finishing (see done)
+                return
+            self._follow_end()
+            self._finder_done()  # waits for it
+            finder.deleteLater()  # its signals hold these functions, as those of a crop do
+            if finder.stopped:
+                self.info.setText("Stopped. Nothing was saved.")
+            else:
+                self._name_and_crop(a, limits, crop)
+
+        finder.found.connect(self._on_found)
+        finder.finished_all.connect(finished)
+        dlg.canceled.connect(finder.cancel)
+        self._starting = ""
+        self._update_buttons()
+        finder.start()
+        self._follow(dlg, finder, text)
+
+    def _follow(self, dlg: QProgressDialog, worker: FindAll | CropEach, text):
+        """Show how far the thread is, by asking it now and then. Not with a signal for each picture and dlg.setValue():
+        that handles all waiting signals before it returns, each inside the one before. A list whose drive has gone
+        sends thousands at once, and the end of the search would go on to the questions, and delete this window, while
+        it is still setting its number. So it gets a bar of its own, which only shows the number."""
+        bar = QProgressBar(dlg)
+        bar.setRange(0, dlg.maximum())
+        dlg.setBar(bar)
+        dlg.show()
+
+        def tick():
+            if not worker.stopped:
+                i, name = worker.at
+                dlg.setLabelText(text(i, name))
+                bar.setValue(i)
+
+        timer = QTimer(dlg, interval=50, timeout=tick)
+        self._following = dlg, timer, worker
+        timer.start()
+        tick()
+
+    def _follow_end(self):
+        if self._following is not None:
+            (dlg, timer, _), self._following = self._following, None
+            timer.stop()
+            dlg.reset()  # hides it, for good. Not close(), which counts as Cancel
+            dlg.deleteLater()
+
+    def _name_and_crop(self, a: _Asked, limits: Limits, crop: CropSettings):
+        jobs, nothing, errors = [], [], []
+        for it in a.items:
+            box, found = a.boxes[id(it)], self._each.get(id(it))
+            if box is not None:
+                jobs.append(EachJob(it, [box.area(crop.divisible_by)], box.size, box=box))
+            elif isinstance(found, MatchSet):
+                areas = found.areas(limits, crop)
+                if areas:
+                    jobs.append(EachJob(it, areas, found.size))
+                else:
+                    nothing.append((it, found.why_none(limits, crop)))
+            else:
+                errors.append((it.path.name, batch.problem_text(found) if found is not None else
+                               "The file changed during the search. Crop it again."))
+        as_png = saved_as_png(self, "Auto crop", [job.item for job in jobs])
+        if as_png is None or not self._open:
+            return
+        # those without a crop too: an earlier run may have made some
+        names = plan_names([(job.item, len(job.targets)) for job in jobs] + [(it, 0) for it, _ in nothing], a.out_dir,
+                           self.library, self.file_types.value(), as_png)
+        if jobs and not confirm_names(self, names) or not self._open:
+            return
+        for job, paths in zip(jobs, names.paths):
+            job.targets = list(zip(paths, job.targets))
+            job.cleanup = job.item.settings(self.globals) if a.cleanup else None
+            job.as_png = job.item in as_png
+
+        def say(files: int, pictures: int, problems: list, stopped: bool = False):
+            msg = closing_text(files, pictures, a.out_dir, stopped)
+            if names.captioned and files:
+                msg += "\nCaptions that were there already were left as they are. Check that they fit the new crops."
+            msg += left_out_text(self.left_out) + self._skipped_text(a.skipped)
+            msg += nothing_text([(it.path.name, why) for it, why in nothing])
+            if errors or problems:
+                msg += problem_list(errors + problems)
+            self._say_saved(msg, bool(errors or problems or nothing), a.out_dir)
+
+        if not jobs:
+            say(0, 0, [])
+            return
+        dlg = self._progress("Cropping…", len(jobs) + 1)
+        worker = CropEach(jobs, crop, self.mode)
+        dlg.canceled.connect(worker.cancel)
+
+        def finished(files: int, pictures: int, problems: list):
+            if not self._crop_ended(worker, files > 0):
+                return
+            self._follow_end()
+            for job in worker.misfits:
+                if job.box is not None:
+                    self._drop_box(job.item, job.box)
+                else:  # searched again by the next crop
+                    self._each.pop(id(job.item), None)
+                    self._found.pop(id(job.item), None)
+            self._show_current()
+            ai_jpeg.release()  # as in _crop_to_one
+            say(files, pictures, problems, worker.stopped)
+
+        worker.finished_all.connect(finished)
+        self._cropper = worker
+        self._update_buttons()
+        worker.start()
+        self._follow(dlg, worker, lambda _, name: f"Cropping {name}…")
 
     def _ask_skip(self, skipped: int, n: int) -> bool:
         """Before anything is saved: that pictures without a box are left out."""
@@ -1027,6 +1423,7 @@ class AutoCropDialog(QDialog):
         for it in self.items:
             it.box_dropped = False  # it has been said
         self._preview_wanted = False
+        self._follow_end()
         finder, self._finder = self._finder, None
         cropper, self._cropper = self._cropper, None  # one still ending after its Cancel
         for t in (finder, cropper):
@@ -1036,13 +1433,15 @@ class AutoCropDialog(QDialog):
             # It stops after the picture it's on, tells this screen nothing, and lets SAM go when it ends.
             t.release_after = True  # before cancel(), so a search that sees the cancel sees this too
             t.cancel()
-            for sig in (t.found if t is finder else t.progress, t.finished_all):
+            for sig in [getattr(t, name) for name in ("found", "progress", "finished_all") if hasattr(t, name)]:
                 try:
                     sig.disconnect()
                 except (RuntimeError, TypeError):
                     pass
             _finishing[:] = [x for x in _finishing if x.isRunning()]
             _finishing.append(t)
+        if isinstance(cropper, CropEach) and cropper.files:
+            self.cropped = True  # these files stay
         if cropper is not None:
             ai_jpeg.release()  # what its finished() does otherwise
         self._emitter.done.disconnect()
@@ -1050,6 +1449,8 @@ class AutoCropDialog(QDialog):
             _still_loading.append(self._emitter)
         self._pix.clear()
         self._found.clear()
+        self._each.clear()
+        self._history.clear()  # it holds matches too
         ai_mask.release()  # SAM holds ~2 GB of GPU memory; it's loaded again next time
         self._save_settings()
         super().done(r)

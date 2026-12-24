@@ -4,7 +4,8 @@ Auto crop crops your pictures to something you describe, such as `face`, `dog` o
 **SAM 3.1** (Meta's Segment Anything 3.1), finds it in each picture. The crop is then worked out exactly like the
 [RulZ Mask Intelligent Crop](https://github.com/speedyrulz/ComfyUI-RulZnodes#rulz-mask-intelligent-crop) ComfyUI
 node, with all of its settings. Added in version **0.2.0**. Since **0.17.0** you can also
-[set the box yourself](#set-the-box-yourself), with or without the AI.
+[set the box yourself](#set-the-box-yourself), with or without the AI. Since **0.18.0** you can get
+[one crop per match](#one-crop-per-match).
 
 ![The Auto crop screen, before Preview](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/image-preparer/screenshots/04-auto-crop.png)
 
@@ -12,6 +13,7 @@ node, with all of its settings. Added in version **0.2.0**. Since **0.17.0** you
 
 Select pictures, click **Auto crop…**, type what to crop to (a face, a dog) and click **Preview** to see what was
 found before you crop. If a box is not right, drag it.
+The steps below give one crop per picture; for one per match, see [One crop per match](#one-crop-per-match).
 
 <details>
 <summary>Show the steps</summary>
@@ -51,6 +53,71 @@ loading, and frees the graphics memory the AI used as soon as that finishes.
 
 </details>
 
+## One crop per match
+
+Set **Matches** to **Each match separately** and every match gets its own box and its own file: two faces in a
+picture give `photo_1.jpg` and `photo_2.jpg`. Added in version **0.18.0**. **Captions are not copied to these
+crops.**
+
+<details>
+<summary>More details</summary>
+
+**Choosing the matches**
+
+- Press **Preview**. Each box carries the number of its file. The line under the picture reads for example
+  *3 matches · 3 will be saved*, plus the size of the selected crop and how many matches were *not counted*.
+- **Click a box to select it** (**Page Up** and **Page Down** step through them). Where boxes overlap, a click takes
+  the smallest.
+- **Leave one out:** click inside the selected box again, press **Space**, or click **Leave out**. It turns dark and
+  dotted, is marked **Left out**, and the other numbers close up. **Take back** (or the same again) brings it back.
+- **At most** (default 20) is the most crops from one picture; the surest are kept. Leaving one out does not bring
+  in another.
+- **Smallest match** (default 64 px, 0 = **Off**) drops matches whose shorter side, as found and without padding, is
+  shorter than this in your picture.
+- Matches that nearly cover each other count as one thing found twice, and the surest is kept. **Keep
+  near-duplicates** shows under such a picture: tick it if they are different things.
+
+**Adjusting a box**
+
+- Drag a box, its sides or its corners, or use the arrow keys. **Back to found box** (or **Delete**) and **Ctrl+Z**
+  work per match; **Ctrl+Z** also undoes leaving out.
+- A box you changed ignores **Padding** and **Shape limit**; only **Divisible by** applies.
+- You can't draw a new box on a picture that shows matches. Where none shows, you can: a picture with a box of its
+  own is never searched and gives one crop, `photo_1`. **Back to found box** brings its matches back.
+
+**Saving**
+
+1. Click **Crop…** and pick a folder.
+2. Every picture still to be searched is searched first (*Looking in … (3 of 40)…*). **Cancel** here saves nothing.
+3. The app asks before replacing files, and about files from an earlier run.
+4. The closing message counts the crops and the pictures, and lists the pictures that gave none: nothing found,
+   every match left out, or every match too small.
+
+**Cancel** while cropping keeps the files already written.
+
+**Names**
+
+- `photo_1.jpg`, `photo_2.jpg` and so on; a single match is `photo_1.jpg` too. The type follows **File types**.
+- No file is written over a picture in the list. If one of a picture's names belongs to such a picture, to another
+  picture or video of the same name but another type, or to a caption without a picture, all its files are named
+  `photo_prepared_1`, `photo_prepared_2` and so on instead.
+- Saving into the same folder again gives the same names and asks to replace those files.
+- A caption already beside a replaced file stays as it is and may not fit the new crop. The question and the closing
+  message say so.
+- **Files of an earlier run** with a higher number than is made now (`photo_3.jpg` when there are two matches),
+  captions with such names, and files of a run whose names could not be used again are listed as *may be from an earlier run*. They are never deleted or changed: delete
+  them yourself if you don't want them. The app goes by the name alone, so your own files can be listed too.
+
+**What is remembered**
+
+**Matches**, **At most** and **Smallest match** are remembered. Matches you left out, boxes you changed on matches
+and **Keep near-duplicates** are **not**: they last until you close Auto crop or search again with other words,
+**Confidence** or **Mask threshold**. Changing **At most**, **Smallest match** or the crop settings needs no new
+search. After a **Preview** here, **All matches** needs none either; going from **All matches** to here needs one
+**Preview**.
+
+</details>
+
 ## Set the box yourself
 
 Drag a side, a corner or the inside of the crop box. Drag outside it to draw a new one. Added in version **0.17.0**.
@@ -59,12 +126,13 @@ Drag a side, a corner or the inside of the crop box. Drag outside it to draw a n
 <summary>More details</summary>
 
 - **Draw new box** also lets you draw over the box. Where nothing was found, or before any Preview, just drag on the
-  picture.
+  picture. It is off on a picture that shows numbered [matches](#one-crop-per-match).
 - A **dashed** line is a found box, a **full** line is one set by hand. The line under the picture then reads
   *Set by hand · crop W × H at X, Y*. The picture has a red mark on its small picture in the strip, and
   **Crop box** on its card on the main screen.
 - **Back to found box** gives your box up. It reads **Remove box** when there is no found box to go back to.
-- A click without a drag changes nothing.
+- A click without a drag changes nothing (with [numbered matches](#one-crop-per-match) it selects one or leaves it
+  out).
 
 **Keys**, with the picture focused (click it or press Tab):
 
@@ -75,6 +143,8 @@ Drag a side, a corner or the inside of the crop box. Drag outside it to draw a n
 | **Shift** + arrows | Move the right or bottom side by one **Divisible by** step |
 | **Ctrl+Z** | Undo, per picture, until the screen closes |
 | **Delete** or **Backspace** | Give the box up |
+| **Page Up** / **Page Down** | **Each match separately**: select the previous or next match |
+| **Space** | **Each match separately**: leave the selected match out, or take it back |
 | **Esc** | Call off a drag or **Draw new box**; otherwise it closes the screen |
 
 After **Draw new box**, an arrow key puts a box in the middle of the picture.
@@ -114,7 +184,9 @@ selected. The note under the tick box shows the global values and how many pictu
 
 | Setting | What it does |
 | --- | --- |
-| **Matches** | **All matches**: the crop covers every match (for example every face in a group photo). **Best match only**: just the one the AI is most sure about. |
+| **Matches** | **All matches**: the crop covers every match (for example every face in a group photo). **Best match only**: just the one the AI is most sure about. **Each match separately**: a [crop of its own](#one-crop-per-match) for every match. |
+| **At most** | Only with **Each match separately**: the most crops from one picture (1 to 200, default 20). |
+| **Smallest match** | Only with **Each match separately**: the shortest side a match needs, in pixels of your picture (0 = **Off**, default 64). |
 | **Confidence** | How sure the AI must be that something matches (0.05 to 1, default 0.50). Lower finds more, including wrong things; higher finds less. |
 | **Mask threshold** | How sure the AI must be about each pixel for it to count as part of the match (0.05 to 0.95, default 0.50). Lower makes the found area bigger, higher makes it tighter. |
 
@@ -134,7 +206,8 @@ selected. The note under the tick box shows the global values and how many pictu
 | --- | --- |
 | **File types** | **Training-ready** (the default) saves TIFF as PNG and `.jpe` and `.jfif` as `.jpg`. **Keep each picture's type** changes none. With either, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency. It is the same setting as beside **Save all…** on the main screen. |
 
-Everything on this screen is remembered for next time.
+The settings on this screen are remembered for next time. What you did to single
+[matches](#one-crop-per-match) is not.
 
 ## Setting it up
 

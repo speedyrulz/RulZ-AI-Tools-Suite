@@ -135,6 +135,7 @@ Everything you dropped is already in the list, or it held no supported pictures.
 
 ## A caption is missing or has old text
 
+Crops made with [Each match separately](Image-Preparer-Auto-Crop#one-crop-per-match) get no caption.
 The caption must be a `.txt` with the picture's name, in the picture's own folder (`photo.txt` for `photo.jpg`).
 If you chose **Keep the captions there**, the text already in the output folder was left alone. See
 [Captions](Image-Preparer-Comparing-and-Saving#captions).
@@ -180,7 +181,7 @@ Problems setting up or using Auto crop, and what to do.
 | *Installing the AI packages failed* in **Set up Auto crop** | Read the last lines of the messages in the window. The causes are the same as for [the Best quality setup](#the-ai-setup-fails); click **Try again**. |
 | *Download failed: …* or *…didn't match the expected file* | The SAM 3.1 download (1.7 GB from huggingface.co) was interrupted or damaged. Check your internet connection and click **Try again**; an interrupted download carries on where it stopped, a damaged file is fetched again. |
 | **"Nothing found for …"** | Try simpler or different words (`face` instead of `the woman's face`), or lower **Confidence**. Or [draw the box yourself](Image-Preparer-Auto-Crop#set-the-box-yourself). Pictures where nothing is found and no box is set are skipped when cropping. |
-| **It finds the wrong thing too** | Raise **Confidence**, use more specific words, or pick **Best match only**. |
+| **It finds the wrong thing too** | Raise **Confidence**, use more specific words, or pick **Best match only**. With **Each match separately**, leave the wrong ones out. |
 | **The crop is too tight or too loose** | Change **Padding** or **Measured against**; lower **Mask threshold** to make the found area bigger. Or drag the box. |
 | **The settings don't change a picture's box** | You set it by hand (full line). Click **Back to found box** (or **Remove box**). Only **Divisible by** changes such a box. |
 | **A crop box is gone**, or *…now has another size than when its crop box was set* | The file's size changed. Set the box again. |

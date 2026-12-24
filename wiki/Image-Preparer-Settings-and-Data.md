@@ -21,6 +21,7 @@ values, painted shadow areas and crop boxes.
 | The list of pictures | Yes (in `session.json`, see below) |
 | Per-picture (**Custom**) values, painted shadow areas and their **Shadow lift** / **Edge blend** / **Keep lit spots** | Yes (in `session.json`) |
 | Crop boxes set by hand in Auto crop | Yes (in `session.json`) |
+| Matches left out, boxes changed on matches and **Keep near-duplicates** (**Each match separately**) | No (until you close Auto crop) |
 
 Apart from the list and what belongs to its pictures, these are stored in the Windows registry, under `HKEY_CURRENT_USER\Software\RulZ\RulZ Image Preparer`. To go back
 to the default sliders, close the app and delete that key (for example with Registry Editor).
