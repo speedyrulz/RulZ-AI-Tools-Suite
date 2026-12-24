@@ -66,6 +66,7 @@ Output only the tags.", user message "The caption is: {previous}. Check it again
 - The saved text of the second prompt is used, not what you are typing. Its remembered settings are ignored.
 - A folder's own prompt replaces the first prompt only. Prefix and suffix are added once, around the whole caption.
 - If one of the two answers fails or is empty, or you press **Stop** in between, that image is not saved with half a caption.
+- **Join** also refuses an answer that is a refusal or starts with chat text ("Sure, here are the tags:"): the image counts as failed.
 - Not for video clips, **Revise existing captions**, **Caption on vast.ai**, **Compare prompts** or **Re-caption flagged**. The
   app asks or says so.
 - **Preview** shows both prompts as they are sent.
