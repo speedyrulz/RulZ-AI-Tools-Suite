@@ -633,7 +633,7 @@ class BadFileTests(_Base):
         self.assertEqual(self.file.read_bytes(), b"{broken")
 
     def test_newer_and_unreadable(self):
-        for data, cap, words in ((b'{"format": 3, "more": 1}', 1000, "newer version"),
+        for data, cap, words in ((b'{"format": 4, "more": 1}', 1000, "newer version"),
                                  (b" " * 100, 50, "can't be read")):
             with mock.patch.object(session, "MAX_BYTES", cap):
                 w = self.open_with(data)

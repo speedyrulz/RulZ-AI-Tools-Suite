@@ -15,10 +15,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import ai_jpeg, ai_mask, heif, imageio
+from . import ai_jpeg, ai_mask, heif, imageio, remove
 from .crop import CropSettings, crop_box
 from .filters import ADJUSTMENTS, is_gray, process, process_crop
 from .handbox import HandBox
+from .remove import RemoveEdit
 from .shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
 
 COPY_CHECK_SIDE = 64  # a picture copied as it is is decoded this small, just to check that it reads
@@ -157,11 +158,12 @@ def problem_text(e: BaseException) -> str:
 
 
 def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None, render=None,
-              dst: Path | None = None):
+              dst: Path | None = None, removed: RemoveEdit | None = None):
     """(copy, img, shadow) for one picture of Save all: whether its file can be copied as it is, the decoded
     picture (at COPY_CHECK_SIDE when it is only being checked for a copy), and the shadow areas to use.
     `render` is the function that draws a shadow mask (render_mask when not given), `dst` where the picture goes
-    (when not given, its type is taken to stay as it is).
+    (when not given, its type is taken to stay as it is), `removed` what is painted with the Remove brush: a picture
+    with any of that left is never copied. It isn't filled in here.
 
     A copy is right when nothing would change: no slider up (color noise removal doesn't count on a grayscale
     picture, which has none), and no painted area left (one fully erased again doesn't count). Re-encoding
@@ -171,15 +173,18 @@ def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | 
     others = any(settings.get(k, 0) > 0 for k in ADJUSTMENTS if k != "color")
     color = settings.get("color", 0) > 0
     painted = shadow is not None and shadow.active
+    removing = removed is not None and removed.active
     copy = can and not others
     # Decoded small only when it will surely be copied, as anything else is needed in full right after: a painted
     # picture hardly ever is copied, and with color noise removal on only a grayscale one is, which a JPEG's header
     # tells. Only a JPEG has a small decode: another file is decoded in full once, and that picture used.
     jpeg = imageio._jpeg_info(data) if data[:2].tobytes() == b"\xff\xd8" else None
-    small = COPY_CHECK_SIDE if copy and jpeg and not painted and not (color and jpeg[2] != 1) else None
+    small = COPY_CHECK_SIDE if copy and jpeg and not (painted or removing) and not (color and jpeg[2] != 1) else None
     img = imageio.decode(data, name, small)
     if copy and color and not is_gray(img):
         copy = False
+    if copy and removing and remove.painted_area(removed, *img.shape[:2]).any():
+        copy = False  # looked at in full size, as the fill does: what it would fill is never copied
     if painted:
         h, w = imageio._full_size(data, img) or img.shape[:2]
         f = min(1.0, MASK_MAX_SIDE / max(h, w))  # a mask of the picture's shape, small: not a full-size one
@@ -193,22 +198,24 @@ def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | 
 
 
 def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: ShadowEdit | None, mode: str,
-             cancel=None, plan=plan_save, as_png: bool | None = None) -> bool:
+             cancel=None, plan=plan_save, as_png: bool | None = None, removed: RemoveEdit | None = None) -> bool:
     """Clean one picture up and write it to `dst` (what Save all does for each). `data` is the source file's
     bytes (imageio.read) and `name` its file name, for messages. True when the file was copied as it is.
     A picture that can't be read raises ValueError; `cancel` (returns True to stop) ends a Best quality
     picture mid-way with ai_jpeg.Cancelled, and nothing is written. `as_png` is what becomes_png() said when `dst`
-    was chosen: a picture for which that isn't so any more raises ValueError too.
+    was chosen: a picture for which that isn't so any more raises ValueError too. What is painted with the Remove brush
+    (`removed`) is filled first of all; when it can't be (remove.NotReady, ValueError), nothing is written.
 
     To save memory, `data` and the decoded picture are let go as soon as possible: that frees them only when the
     caller keeps no reference (pass imageio.read() straight in)."""
     # Decoded also when it's copied, so a file that can't be read is reported, not copied; for that check a
     # big JPEG is decoded at 1/8 size, several times faster.
-    copy, img, shadow = plan(data, name, settings, shadow, dst=dst)
+    copy, img, shadow = plan(data, name, settings, shadow, dst=dst, removed=removed)
     _check_name(data, name, img, as_png)
     if copy:
         imageio.write_atomic(dst, data)  # nothing to change: re-encoding would only add loss and size
     else:  # with the color profile and the camera details (no GPS location, thumbnails...)
+        img = remove.filled(data, img, removed, cancel)
         icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
         img = _without_mask(img, data, dst)
         del data
@@ -220,13 +227,15 @@ def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: Sha
 
 def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: CropSettings, mode: str,
              cleanup: dict | None = None, shadow: ShadowEdit | None = None, found: Found | None = None,
-             cancel=None, keep=None, as_png: bool | None = None, box: HandBox | None = None) -> bool:
+             cancel=None, keep=None, as_png: bool | None = None, box: HandBox | None = None,
+             removed: RemoveEdit | None = None) -> bool:
     """Crop one picture to what `find` finds in it (or to `found`, when that was done already) and write it to
     `dst`, cleaned up first when `cleanup` is given (what Crop all does for each). False when nothing was found:
     nothing is written then. Errors (also those of `as_png`) and ai_jpeg.Cancelled are raised as in save_one; here
     `cancel` also counts after the search and before writing, as a cancelled crop can outlive its screen: its picture
     must not come later and replace one saved there since. `keep` is called with the Found of a search made here, to
-    pass back as `found`.
+    pass back as `found`. What is painted with the Remove brush (`removed`) is filled as in save_one, with or without
+    a clean-up, and before the search: a watermark must not be what is found.
 
     A `box` set by hand is cropped instead (snapped to Divisible by): nothing is searched then. When the picture has
     another size than the box was made on, ValueError is raised and nothing is written."""
@@ -236,7 +245,8 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
         if not box.fits(img.shape[:2]):
             raise BoxMisfit(f"{name} now has another size than when its crop box was set. Set the box again.")
         area = box.area(crop.divisible_by)
-    else:
+    img = remove.filled(data, img, removed, cancel)
+    if box is None:
         if found is not None:
             mask = found.mask
         else:
@@ -366,14 +376,14 @@ class Captions:
 
 def crop_each(data: np.ndarray, name: str, targets: list, mode: str, cleanup: dict | None = None,
               shadow: ShadowEdit | None = None, cancel=None, written=None, as_png: bool | None = None,
-              size: tuple[int, int] | None = None) -> int:
+              size: tuple[int, int] | None = None, removed: RemoveEdit | None = None) -> int:
     """Cut several boxes out of one picture and write each to its own file, the same as crop_one() writes for that
     box. `targets` is [(dst, box)]; the files of one picture are all of one type. The number of files written.
 
     `written(dst)` is called after each one: when a later one fails or `cancel` stops the work, the error is raised
     and those before it stay. `cancel` counts before each file, and otherwise as in crop_one(). `as_png` is as in
     crop_one(). `size` is the picture's (height, width) the boxes were made on: when it has another one, BoxMisfit is
-    raised and nothing is written."""
+    raised and nothing is written. `removed` is as in crop_one()."""
     if not targets:
         return 0
 
@@ -385,6 +395,8 @@ def crop_each(data: np.ndarray, name: str, targets: list, mode: str, cleanup: di
     _check_name(data, name, img, as_png)
     if size is not None and img.shape[:2] != tuple(size):
         raise BoxMisfit(f"{name} now has another size than when its matches were found. Crop it again.")
+    check()
+    img = remove.filled(data, img, removed, cancel)
     check()
     icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
     img = _without_mask(img, data, targets[0][0])
