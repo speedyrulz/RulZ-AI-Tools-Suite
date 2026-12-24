@@ -176,7 +176,9 @@ def _has_work(db: Database, photo_id: int) -> bool:
     return bool(db.one("""SELECT EXISTS(SELECT 1 FROM photos WHERE id=?1 AND favorite=1)
         OR EXISTS(SELECT 1 FROM album_photos WHERE photo_id=?1)
         OR EXISTS(SELECT 1 FROM faces WHERE photo_id=?1 AND (assigned_by='user' OR manual=1 OR ignored=1))
-        OR EXISTS(SELECT 1 FROM faces f JOIN rejections r ON r.face_id=f.id WHERE f.photo_id=?1)""", (photo_id,))[0])
+        OR EXISTS(SELECT 1 FROM faces f JOIN rejections r ON r.face_id=f.id WHERE f.photo_id=?1)
+        OR EXISTS(SELECT 1 FROM faces f JOIN not_same n ON n.a=f.id OR n.b=f.id WHERE f.photo_id=?1)""",
+                       (photo_id,))[0])
 
 
 def _is_changed(row, size: int, mtime: float) -> bool:
@@ -952,7 +954,8 @@ def _replace_faces(db: Database, row, full_size, found: list, crops: list) -> li
     The user's work on the old faces carries over, so a re-analysis (the file changed: an edit, or just
     metadata such as a star rating written into it) doesn't lose it:
       * a new detection on the spot of an old one (IoU >= 0.5, best overlaps first) takes over its person,
-        how it was assigned, "not a face", the "not this person" answers, and being someone's profile photo;
+        how it was assigned, "not a face", the "not this person" and "not the same person" answers, and being
+        someone's profile photo;
       * boxes they drew stay while the picture is still laid out the same (same size, and old detections
         line up with new ones where there were any: not rotated or cropped), and a detection of the same
         face isn't added next to one.
@@ -999,6 +1002,7 @@ def _replace_faces(db: Database, row, full_size, found: list, crops: list) -> li
     # A detection that is an old detected face found again is never mistaken for a drawn one.
     skip = _covered_by_manual(boxes, [_box(o) for o in keep], exclude=set(match))
     new_ids: list[int] = []
+    goes_to: dict[int, int] = {}
     for i, (f, crop) in enumerate(zip(found, crops)):
         if i in skip:
             continue
@@ -1011,12 +1015,14 @@ def _replace_faces(db: Database, row, full_size, found: list, crops: list) -> li
         if i not in match:
             continue
         best = prev[match[i]]
+        goes_to[best["id"]] = face_id
         db.x("UPDATE faces SET person_id=?, assigned_by=?, ignored=? WHERE id=?",
              (best["person_id"], best["assigned_by"], best["ignored"], face_id))
         db.conn.executemany("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)",
                             [(face_id, p) for p in rejected.get(best["id"], ())])
         db.conn.executemany("UPDATE people SET cover_face_id=? WHERE id=?",
                             [(face_id, p) for p in covers.get(best["id"], ())])
+    db.hand_on_pairs(goes_to)
     kept = {o["id"] for o in keep}
     db.delete_faces([o["id"] for o in old if o["id"] not in kept])
     return new_ids
@@ -1611,9 +1617,9 @@ def _replace_appearances(db: Database, photo_id: int, found: list[video.Appearan
     """Store the faces of a video that was read (inside the caller's transaction); returns the new face ids.
 
     When a changed video is read again, the user's work on its old faces (who it is, "not a face", the "not this
-    person" answers, profile pictures) goes to the new face that looks most like the old one, and to the nearest in
-    time of equal ones. Not to the one at the same time: after a cut, someone else is there. What finds no face
-    that looks like it is dropped with it."""
+    person" and "not the same person" answers, profile pictures) goes to the new face that looks most like the old
+    one, and to the nearest in time of equal ones. Not to the one at the same time: after a cut, someone else is
+    there. What finds no face that looks like it is dropped with it."""
     old = db.q("SELECT id, person_id, assigned_by, ignored, frame_ms, embedding FROM faces WHERE photo_id=? "
                "ORDER BY id", (photo_id,))
     new_ids = []
@@ -1662,6 +1668,8 @@ def _carry_over(db: Database, photo_id: int, old: list, found: list[video.Appear
     first = {}
     for *_, n, i in pairs:
         first.setdefault(n, i)
+    heirs: dict[int, int] = {}
+    junk = {i for n, i in goes_to.items() if old[n]["ignored"]}  # new faces that are "not a face"
     for n, o in enumerate(old):
         i = goes_to.get(n, first.get(n))
         if i is None:
@@ -1669,10 +1677,14 @@ def _carry_over(db: Database, photo_id: int, old: list, found: list[video.Appear
         if n in goes_to:
             db.x("UPDATE faces SET person_id=?, assigned_by=?, ignored=? WHERE id=?",
                  (o["person_id"], o["assigned_by"], o["ignored"], new_ids[i]))
-        # A second old face of the same new one only adds what doesn't speak against the first.
+        # A second old face of the same new one only adds what doesn't speak against the first. "Not the same person" is
+        # about the person it was with, so that goes on only when both were the same one's.
+        if n in goes_to or (o["person_id"] == taken[i] and i not in junk):
+            heirs[o["id"]] = new_ids[i]
         db.conn.executemany("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)",
                             [(new_ids[i], p) for p in rejected.get(o["id"], ()) if p != taken[i]])
         db.x("UPDATE people SET cover_face_id=? WHERE cover_face_id=? AND id IS ?", (new_ids[i], o["id"], taken[i]))
+    db.hand_on_pairs(heirs)
 
 
 class _VideoRead:

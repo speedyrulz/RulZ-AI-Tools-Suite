@@ -37,6 +37,7 @@ UNDO_KEYS = {
     "people": ("id",),
     "faces": ("id",),
     "rejections": ("face_id", "person_id"),
+    "not_same": ("a", "b"),
     "albums": ("id",),
     "album_photos": ("album_id", "photo_id"),
     "photos": ("id",),          # only favourite changes are recorded
@@ -45,7 +46,7 @@ UNDO_KEYS = {
 # Rows that point at a row of these tables. Deleting a row another edit points at would lose that edit.
 _REFERENCES = {
     "people": (("faces", "person_id"), ("rejections", "person_id")),
-    "faces": (("rejections", "face_id"), ("people", "cover_face_id")),
+    "faces": (("rejections", "face_id"), ("people", "cover_face_id"), ("not_same", "a"), ("not_same", "b")),
     "albums": (("album_photos", "album_id"),),
 }
 
@@ -486,6 +487,8 @@ class UndoMixin:
                         tbl, op, key, _cols, _cid, vals = changes[i]
                         self._reverse(tbl, op, key, vals)
                     i = j
+                self._drop_dangling_pairs(step_id)
+                touched |= self._part_again(step_id)
                 # A profile photo put back must be one of that person's faces once the whole step is reversed
                 # (the cover may come back before its face, which is restored later in the walk).
                 for pid in covers:
@@ -526,6 +529,38 @@ class UndoMixin:
                 return UndoResult("busy", label)
             raise
         return UndoResult("done", label, faces=faces)
+
+    def _drop_dangling_pairs(self, step_id: int) -> None:
+        """Of the "not the same person" pairs an undo put back, take out those with a face that is gone since (its photo
+        was read again, or left the library). It is often a face the step didn't touch: no reason to refuse the undo."""
+        self.x("DELETE FROM not_same WHERE rowid IN (SELECT n.rowid FROM undo_changes c JOIN not_same n ON n.a=c.k1 "
+               "AND n.b=c.k2 WHERE c.step_id=? AND c.tbl='not_same' AND (NOT EXISTS(SELECT 1 FROM faces WHERE id=n.a) "
+               "OR NOT EXISTS(SELECT 1 FROM faces WHERE id=n.b)))", (step_id,))
+
+    def _part_again(self, step_id: int) -> set[int]:
+        """Two faces that are "not the same person" and in one person after an undo: grouping put the one there since,
+        when the other wasn't. RulZ's guess gives way. Only pairs the undo put back and those of faces it changed: it
+        must not fail over, or change, what it has nothing to do with. Returns whose faces that were."""
+        people = set()
+        mine = "FROM undo_changes c CROSS JOIN not_same n ON {} WHERE c.step_id=?1 AND c.tbl='{}'"
+        for a, b, pid in self.q(
+                "SELECT m.a, m.b, x.person_id FROM ("
+                f"SELECT n.a, n.b {mine.format('n.a=c.k1', 'faces')} UNION "
+                f"SELECT n.a, n.b {mine.format('n.b=c.k1', 'faces')} UNION "
+                f"SELECT n.a, n.b {mine.format('n.a=c.k1 AND n.b=c.k2', 'not_same')}) m "
+                "CROSS JOIN faces x ON x.id=m.a CROSS JOIN faces y ON y.id=m.b "
+                "WHERE x.person_id=y.person_id ORDER BY m.a, m.b", (step_id,)):
+            for f in (a, b):
+                if self.x("UPDATE faces SET person_id=NULL, assigned_by=NULL WHERE id=? AND assigned_by='auto' AND "
+                          "id NOT IN (SELECT k1 FROM undo_changes WHERE step_id=? AND tbl='faces')",
+                          (f, step_id)).rowcount:
+                    people.add(pid)
+                    break
+            else:
+                if self.one("SELECT 1 FROM faces x JOIN faces y ON y.person_id=x.person_id WHERE x.id=? AND y.id=?",
+                            (a, b)):
+                    raise _Refused(REASON_CHANGED)
+        return people
 
     def _repair_covers(self, people: set[int] | None) -> None:
         """Pick the profile photo of these people (None: everyone) again where it is missing or no longer one of

@@ -106,19 +106,28 @@ Sidecars that RulZ rewrote after that backup are left alone, as if another progr
 ## People
 
 **No people appear.**
-A group needs the same face in at least two photos. People who appear once stay unassigned. Also check **Show hidden people**.
+A group needs the same face in at least two photos. People who appear once stay unassigned. You can name them under **Unsorted faces** on the People page. Also check **Show hidden people**.
 
 **Two different people are in one group.**
-Open the person, go to **Faces**, select the wrong ones and use **Not {name}** or **Move to...**. If it keeps happening, move the sensitivity slider on the Library page towards **Stricter** and click **Apply and regroup**.
+Open the person, go to **Faces**, select the wrong ones and use **Not {name}** or **Move to...**. **Least alike first** puts the likely wrong ones at the top. If there are many, use [**Split...**](Image-Organizer-People-and-Corrections#split-a-person). If it keeps happening, move the sensitivity slider on the Library page towards **Stricter** and click **Apply and regroup**.
 
 **One person is split into several groups.**
-Select the groups on the People page and click **Merge**, or move the slider towards **Looser**.
+Select the groups on the People page and click **Merge**, or move the slider towards **Looser**. The **Same person?** card also asks about groups that look alike.
+
+**I marked a face "not a face" by mistake.**
+Open **Unsorted faces** on the People page, switch to **Not faces**, select it and click **This is a face**.
+
+**I answered "No" to "Same person?" by mistake.**
+Press `Ctrl+Z`. Later, you can still select the two people and **Merge** them.
+
+**The "Same person?" card is gone.**
+Its close button hides it until RulZ restarts. It also only shows when RulZ has two people to ask about.
 
 **A face was missed.**
 Use **Tag a face** in the [[Photo Viewer|Image-Organizer-Photo-Viewer]] and drag a box around it.
 
 **Will "Apply and regroup" delete my names?**
-No. It only rebuilds unnamed groups that you haven't merged or hidden. Names, merged and hidden groups and manual corrections are kept.
+No. It only rebuilds unnamed groups that you haven't merged, hidden or split. Names, merged, hidden and split groups and manual corrections are kept.
 
 ## Search
 

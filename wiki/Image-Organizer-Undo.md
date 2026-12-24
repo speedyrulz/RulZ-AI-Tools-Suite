@@ -7,7 +7,8 @@ Since 1.10.0, RulZ Image Organizer can undo your own changes to people, faces, f
 Press **Ctrl+Z** to undo your last change:
 
 - naming or renaming a person, merging people, ungrouping a group, hiding or unhiding someone, and picking a profile photo
-- a face you moved to someone, confirmed, said no to, marked "not a face", tagged by hand or removed
+- a face you moved to someone, confirmed, said no to, marked "not a face" (or took back with **This is a face**), tagged by hand or removed
+- an answer on the **Same person?** card, and a move in **Split...**
 - a favourite you set or cleared
 - albums you made, renamed, deleted, filled or emptied, or gave a cover
 

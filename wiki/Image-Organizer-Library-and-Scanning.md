@@ -119,7 +119,7 @@ This slider sets how similar two faces must be to count as the same person. It g
 - Different people end up in one group: move towards **Stricter**.
 - One person is split into many groups: move towards **Looser**.
 
-The new setting is saved straight away and used whenever faces are grouped from then on, for example during the next scan. Click **Apply and regroup** to rebuild the **unnamed** groups with it now (it is greyed out while a scan runs). Named people, groups you merged or hid, and all of your manual corrections are kept. **Reset to default** puts the slider back to 0.40.
+The new setting is saved straight away and used whenever faces are grouped from then on, for example during the next scan. Click **Apply and regroup** to rebuild the **unnamed** groups with it now (it is greyed out while a scan runs). Named people, groups you merged, hid or split, and all of your manual corrections are kept. **Reset to default** puts the slider back to 0.40.
 
 ## Where your data lives
 `%LOCALAPPDATA%\RulZ Image Organizer` holds the library database (`library.db`), thumbnails, face crops, your preferences (`settings.ini`) and, if you use AI tagging, `ai_settings.json` and `ai.log` (see [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]). The **About** box at the bottom of the Library page shows the app's version and this folder, with an **Open** button for it. It can also hold a `backups` folder (made by **Find folder...**) and `before-restore-...` folders (your library from before a restore). RulZ never removes the `before-restore-...` folders, and they take space. To start completely fresh, close the app and delete the data folder. This also deletes what is in those folders. Your photos are not affected.

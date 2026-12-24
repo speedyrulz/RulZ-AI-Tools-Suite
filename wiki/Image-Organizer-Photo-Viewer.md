@@ -77,7 +77,7 @@ Click a face box (or its row in the panel) to open a menu:
 | **Confirm it's {name}** | Lock the automatic guess so it's never moved. Only shown for faces that were grouped automatically. |
 | **Not {name}** | Remove it from that person. |
 | **Go to {name}** | Open their page. |
-| **Not a face / ignore** | Hide a false detection. |
+| **Not a face / ignore** | Hide a false detection. You can take it back under [[Unsorted faces|Image-Organizer-People-and-Corrections#unsorted-faces]]. |
 
 ## Tag a face that wasn't found
 Faces that are tiny, turned away, blurred or covered can be missed.

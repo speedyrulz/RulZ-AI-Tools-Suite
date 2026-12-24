@@ -19,7 +19,7 @@ Since 1.13.0, RulZ Image Organizer can find photos you have more than once and s
 | Your work | Identical files | Look alike |
 | --- | --- | --- |
 | Favourite, albums, album cover | Yes | Yes |
-| Names, boxes you drew, "not a face", "not this person", profile photos | Yes | No |
+| Names, boxes you drew, "not a face", "not this person", "not the same person", profile photos | Yes | No |
 | AI tags and **Look for** answers, if the photo that stays has none | Yes | No |
 
 - If you made different choices about the same face in two identical files, RulZ skips that photo, so neither choice is lost.

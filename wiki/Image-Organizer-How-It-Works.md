@@ -20,6 +20,15 @@ For a video, RulZ does steps 2 to 6 on one picture every 2 seconds and joins the
 - A new face is compared with every known person (their average face, and their single closest face). If it is close enough, and clearly closer to one person than to any other, it joins them.
 - Remaining new faces that are close to each other form new groups.
 - Faces you assigned by hand are never moved, and a face you rejected from someone is never offered to them again.
+- When you say two people are different, RulZ remembers it with some faces of each, so it still holds after a regroup.
+
+## Cleaning up people
+These use the same face fingerprints. No new model is needed.
+
+- **Same person?** compares the average face of each person. It leaves out people who were seen together.
+- **Least alike first** compares each face with the faces you confirmed, or else with the person's clear faces.
+- **Split...** looks for groups of alike faces inside one person.
+- **Unsorted faces** puts faces in a batch only when each is alike one face of that batch. This stops many strangers being chained into one.
 
 ## Why some things are "estimated"
 These are small, fast models running on your own PC rather than large cloud models, so they trade some accuracy for privacy and speed. See [[Search and Filters|Image-Organizer-Search-and-Filters]] for the main limits.
@@ -31,7 +40,8 @@ These are small, fast models running on your own PC rather than large cloud mode
 | Face detection, fingerprints, expression | `rulz/faces.py` |
 | Head direction, search words | `rulz/attributes.py`, `rulz/search.py` |
 | Body pose | `rulz/body.py` |
-| Grouping | `rulz/clustering.py` |
+| Grouping, merge suggestions, split and unsorted batches | `rulz/clustering.py` |
+| "Same person?" card, Split view, Unsorted faces page | `rulz/ui/merge_card.py`, `rulz/ui/split_view.py`, `rulz/ui/unsorted_page.py` |
 | Scanning, thumbnails, the guard for many missing files | `rulz/scanner.py`, `rulz/imaging.py` |
 | Find folder... (a folder that moved) | `rulz/relocate.py` |
 | Backup and restore | `rulz/backup.py` |

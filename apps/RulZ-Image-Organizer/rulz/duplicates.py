@@ -664,20 +664,30 @@ def _move_faces(db: Database, removed: int, keeper: int) -> None:
     """The work on faces, between two identical pictures whose faces don't disagree (``_faces_disagree``): everything
     the user decided about a face of either one holds afterwards; only what RulZ worked out by itself is replaced.
 
-    A face at the same place takes over the person the user gave it, or "not a face", the "not this person" answers
-    (RulZ's own guess that it is that person goes) and being a profile photo. A face without a match moves over as it is
-    when the user drew it, said "not a face" or "not this person" about it, or named it and the keeper has no face the
-    user gave that name (it would be lost otherwise)."""
+    A face at the same place takes over the person the user gave it, or "not a face", the "not this person" and "not the
+    same person" answers (RulZ's own guess that speaks against one goes) and being a profile photo. A face without a
+    match moves over as it is when the user drew it, said "not a face", "not this person" or "not the same person" about
+    it, or named it and the keeper has no face the user gave that name (it would be lost otherwise)."""
     old, new, match = _faces(db, removed, keeper)
+    paired = db.paired_faces(removed)
+    goes_to: dict[int, int] = {}
     for i, o in enumerate(old):
         named, refused = _named(o), _refused(db, o)
         if i not in match:
-            if o["manual"] or o["ignored"] or refused or (named is not None and db.one(
+            if o["manual"] or o["ignored"] or refused or o["id"] in paired or (named is not None and db.one(
                     "SELECT 1 FROM faces WHERE photo_id=? AND person_id=? AND ignored=0 AND assigned_by='user'",
                     (keeper, named)) is None):
                 db.x("UPDATE faces SET photo_id=? WHERE id=?", (keeper, o["id"]))
             continue
         k = new[match[i]]
+        # "Not the same person" is about the person a face was with. Where the user said who the twin is or isn't (or
+        # that it is no face), it isn't about that person, as when they move a face themselves.
+        said = k["person_id"] if k["assigned_by"] == "user" else None
+        if not k["ignored"] and (o["person_id"] is None or (
+                said in (None, o["person_id"]) and o["person_id"] not in _refused(db, k))):
+            goes_to[o["id"]] = k["id"]
+        if o["ignored"] or (k["person_id"] is not None and named not in (None, k["person_id"])):
+            db.drop_pairs([k["id"]])
         if o["ignored"]:
             db.x("UPDATE faces SET ignored=1, person_id=NULL, assigned_by='user' WHERE id=?", (k["id"],))
         elif named is not None:
@@ -685,7 +695,9 @@ def _move_faces(db: Database, removed: int, keeper: int) -> None:
         db.x("INSERT OR IGNORE INTO rejections(face_id, person_id) SELECT ?, person_id FROM rejections "
              "WHERE face_id=?", (k["id"], o["id"]))
         # As when the user says it on the photo itself (Database.unassign_faces).
-        db.x("UPDATE faces SET person_id=NULL, assigned_by='user' WHERE id=? AND assigned_by IS NOT 'user' AND "
-             "person_id IN (SELECT person_id FROM rejections WHERE face_id=?)", (k["id"], k["id"]))
+        if db.x("UPDATE faces SET person_id=NULL, assigned_by='user' WHERE id=? AND assigned_by IS NOT 'user' AND "
+                "person_id IN (SELECT person_id FROM rejections WHERE face_id=?)", (k["id"], k["id"])).rowcount:
+            db.drop_pairs([k["id"]])
         db.x("UPDATE people SET cover_face_id=? WHERE cover_face_id=? AND id=(SELECT person_id FROM faces WHERE id=? "
              "AND ignored=0)", (k["id"], o["id"], k["id"]))
+    db.hand_on_pairs(goes_to, doubt_guesses=True)
