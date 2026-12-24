@@ -28,15 +28,17 @@ STOP_GRACE_NOTE = "minutes after the last run ends with nothing left in the queu
 
 
 def _num(v):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-        return None
-    return v
+    try:
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:  # an integer too large for a float
+        ok = False
+    return v if ok else None
 
 
 def _int(v) -> int | None:
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # (OverflowError: Infinity)
         return None
 
 
@@ -143,7 +145,10 @@ class RunLister:
                 return self.hooks.history_label(rec)
             except Exception:  # noqa: BLE001
                 pass
-        started = datetime.fromtimestamp(rec.get("started") or 0)
+        try:
+            started = datetime.fromtimestamp(_num(rec.get("started")) or 0)
+        except (OSError, OverflowError, ValueError):  # no date: a record made from an odd answer of an instance
+            started = datetime.fromtimestamp(0)
         return rec.get("label") or f"{rec.get('job') or 'run'} {started:%b %d %H:%M}"
 
     @staticmethod
@@ -396,7 +401,7 @@ class RunLister:
         try:
             top = max(comb, key=lambda p: p[1]) if comb else None
             best = {"score": _num(top[1]), "step": int(top[0])} if top else None
-        except (TypeError, ValueError, IndexError):
+        except (TypeError, ValueError, IndexError, OverflowError):
             best = None
         from rulztrainer import history as H
 

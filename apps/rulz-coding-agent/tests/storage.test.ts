@@ -44,6 +44,17 @@ describe('saved JSON files', () => {
     expect(JSON.parse(readFileSync(file, 'utf8')).theme).toBe('light')
   })
 
+  it('"Stay awake while phone access is on" is off unless the file says yes', async () => {
+    for (const [saved, want] of [[{}, false], [{ remoteStayAwake: 'yes' }, false], [{ remoteStayAwake: 1 }, false], [{ remoteStayAwake: null }, false], [{ remoteStayAwake: true }, true]] as const) {
+      const d = dir()
+      writeFileSync(join(d, 'settings.json'), JSON.stringify({ theme: 'light', ...saved }), 'utf8')
+      const settings = new SettingsStore(d)
+      await settings.init()
+      expect(settings.get().remoteStayAwake, JSON.stringify(saved)).toBe(want)
+      expect(settings.get().theme).toBe('light')
+    }
+  })
+
   it('writes atomically, one write after another', async () => {
     const file = join(dir(), 'c.json')
     await Promise.all([1, 2, 3].map((v) => writeJsonAtomic(file, { v })))

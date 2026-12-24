@@ -51,6 +51,34 @@ A paired phone can still start tasks, and the agent can read files and run comma
 
 </details>
 
+## Keeping the computer awake
+
+*New in 0.37.0.* The computer doesn't go to sleep by itself while a task, a practice batch or a [Coding practice](Coding-Agent-Coding-Practice) run is going. That includes a task that waits for your answer, so you can still answer it from the phone.
+
+To let the phone connect at any time, turn on **Settings → Phone access → Stay awake while phone access is on**. It is off at first, and shown while phone access is on.
+
+<details>
+<summary>More details</summary>
+
+- The screen may still turn off.
+- A task that waits for your answer keeps the computer awake until you answer or stop it, all night if need be.
+- With **Stay awake while phone access is on**, the computer stays awake whether or not a phone is connected. This uses more power. Turning off either switch ends it at once.
+- It can't wake a computer that is already asleep, and it doesn't stop a sleep you choose (the Start menu, the power button, closing the lid).
+- Only the computer can change the switch, not the phone.
+
+</details>
+
+## Pictures from the phone
+
+*New in 0.37.0.* The computer accepts PNG, JPEG and WebP pictures from the phone, with the same limits as in this window: 4 per message and 10 MB each, and only when the model in use can see images. The phone app needs a version that can send them: see [Android App](Coding-Agent-Android-App). See also [Pictures](Coding-Agent-Projects-and-Tasks#pictures).
+
+- A picture you attached on the phone but never sent is deleted from the computer when the project closes, like a PDF, if the phone stayed connected. Otherwise it goes when you open the project again after a day.
+- A picture whose name doesn't end like one (`.png`, `.jpg`, `.webp`) is refused.
+
+## A picture of your app
+
+*New in 0.37.0.* The phone can ask for a picture of the web page **Run my app** runs or opened. See [Run and Share](Coding-Agent-Run-and-Share#a-picture-of-your-app-on-the-phone) for how it works. The project must be one you can [browse from the phone](#browse-from-the-phone), and the phone never chooses which page is opened.
+
 ## Security
 
 Only your own devices can reach the app (it listens on your Tailscale address only), and every connection needs the pairing code.

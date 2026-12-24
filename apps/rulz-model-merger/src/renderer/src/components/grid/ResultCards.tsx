@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { axisLabel, gridRowLabel, recipeForCell, recipeForValue, type GridCell, type GridCellRef, type GridJob } from '@shared/grid'
 import { call } from '../../lib/api'
 import { cn } from '../../lib/format'
-import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, loraFilesNote, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
 import { pageRows, yRowLabel } from '../../lib/results'
 import { saveGridImage } from '../results/actions'
 import { useApp } from '../../stores/app'
@@ -11,6 +11,7 @@ import { protectImages, useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { Button, CancelButton, Card, StatusChip, Tooltip } from '../ui'
 import { progressOfRow, rowCardText } from '../../lib/twoGpu'
+import { FinishMissingButton } from './FinishMissing'
 import { LanesPanel } from './LanesPanel'
 import { PageSwitch } from './PageSwitch'
 import { SweepWarnings } from './SweepWarnings'
@@ -131,7 +132,7 @@ export function GridResultCard() {
   return (
     <Card
       title="Result"
-      description={`${job.templateName}, ${formatDate(job.createdAt)}, ${seedText(job.request)}${twoSettings ? `, ${gridDimsText(job.request)}` : ''}`}
+      description={`${job.templateName}, ${formatDate(job.createdAt)}, ${seedText(job.request)}${twoSettings ? `, ${gridDimsText(job.request)}` : ''}${loraFilesNote(job.request)}`}
       actions={
         <div className="flex flex-wrap items-center justify-end gap-2">
           <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
@@ -141,6 +142,7 @@ export function GridResultCard() {
           {running && (
             <CancelButton onCancel={() => cancel(job.id)} />
           )}
+          <FinishMissingButton job={job} />
           {hasFailedImages(failedImages, job.id) && (
             <Button size="sm" onClick={() => retryImages(job.id, missingFiles(job, page))}>
               <RefreshCw size={14} />
@@ -197,7 +199,7 @@ export function GridResultCard() {
               <th />
               {job.request.axis.values.map((v, c) => (
                 <th key={c} className="px-1 pb-1 text-left align-bottom font-medium">
-                  <div className="tabular-nums">{axisLabel(job.request.axis, job.request.recipe, v)}</div>
+                  <div className="break-words tabular-nums">{axisLabel(job.request.axis, job.request.recipe, v)}</div>
                   {!noUse && !twoSettings && (
                     <Button size="sm" className="mt-1.5" onClick={() => applyValue(v)}>
                       Use this value

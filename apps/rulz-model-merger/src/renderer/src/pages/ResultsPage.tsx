@@ -1,22 +1,29 @@
 import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Save, Star } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, loraFilesNote, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
-import { defaultGridId, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
+import { addedText } from '../lib/addTo'
+import { pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
+import { shownGridId } from '../lib/blind'
+import { FinishMissingButton } from '../components/grid/FinishMissing'
 import { LanesPanel } from '../components/grid/LanesPanel'
 import { PageSwitch } from '../components/grid/PageSwitch'
 import { SweepWarnings } from '../components/grid/SweepWarnings'
+import { BlindPick } from '../components/results/BlindPick'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
 import { ScoreCard } from '../components/results/ScoreCard'
 import { ScoreCharts } from '../components/results/ScoreCharts'
+import { AddToSweepButton } from '../components/results/AddToSweep'
+import { ZoomInButton } from '../components/results/ZoomIn'
 import { useScores } from '../stores/scores'
 import { VerifyResults } from '../components/results/VerifyResults'
 import { Button, Card, Checkbox, Field, PageTitle, SELECT_CLASS, Segmented, StatusChip } from '../components/ui'
 import { useApp } from '../stores/app'
+import { useBlind } from '../stores/blind'
 import { protectImages, useGrid } from '../stores/grid'
 import { useVerify } from '../stores/quantVerify'
 import { usePendingStars, useResults, type ResultsKind } from '../stores/results'
@@ -68,17 +75,21 @@ function GridResults() {
   const pendingStars = usePendingStars((s) => s.pending)
   const [saving, setSaving] = useState(false)
 
-  const shownId = defaultGridId(grids, selectedId)
+  const pinned = useBlind((s) => s.pinned)
+  const shownId = shownGridId(grids, selectedId, pinned)
+  // Leaving the list of grids ends the pin of Blind pick.
+  useEffect(() => () => useBlind.getState().pin(null), [])
   // The page belongs to the grid it was picked for: another grid starts on its first page from the first draw.
   const gridPage = useResults((s) => pageForGrid({ id: s.gridPageId, page: s.gridPage }, shownId))
   const job = grids.find((g) => g.id === shownId) ?? null
   const page = job ? clampPage(job.request, gridPage) : 0
   const starCells = job ? starredCells(job, pendingStars[job.id] ?? job.favourites) : []
 
-  // The saved scores of the grid shown (read again when it ends a scoring job).
+  // The saved scores of the grid shown (read again when it ends a scoring job, and when its missing images were made).
+  const endedAt = job?.finishedAt
   useEffect(() => {
     if (shownId) void useScores.getState().load(shownId)
-  }, [shownId])
+  }, [shownId, endedAt])
 
   // Another grid: forget the picks, the open cell and the zoom.
   useEffect(() => {
@@ -135,6 +146,7 @@ function GridResults() {
   const list = viewableGrids(grids)
   const noMix = columnValueUnavailable(job)
   const noSave = saveGridImageReason(job, starredOnly)
+  const added = addedText(job, grids)
 
   return (
     <div className="space-y-5">
@@ -142,13 +154,14 @@ function GridResults() {
 
       <Card
         title={job.templateName}
-        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells`}
+        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells${loraFilesNote(job.request)}`}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
             <span className="text-xs text-faint tabular-nums">
               {done} / {job.cells.length} images
             </span>
+            <FinishMissingButton job={job} />
             {hasFailedImages(failedImages, job.id) && (
               <Button
                 size="sm"
@@ -170,10 +183,13 @@ function GridResults() {
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
               Save grid image
             </Button>
+            <BlindPick key={job.id} job={job} />
             <Button size="sm" onClick={() => void call('grid:openFolder', job.id)}>
               <FolderOpen size={14} />
               Open folder
             </Button>
+            <ZoomInButton job={job} picks={picks} />
+            <AddToSweepButton job={job} />
             <Button
               size="sm"
               variant="primary"
@@ -193,7 +209,10 @@ function GridResults() {
                 aria-label="Grid to show"
                 className={SELECT_CLASS}
                 value={job.id}
-                onChange={(e) => select(e.target.value)}
+                onChange={(e) => {
+                  useBlind.getState().pin(null)
+                  select(e.target.value)
+                }}
               >
                 {list.map((g) => (
                   <option key={g.id} value={g.id}>
@@ -213,6 +232,7 @@ function GridResults() {
           </div>
         </div>
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+        {added && <p className="mt-3 text-[13px] text-muted">{added}</p>}
         <SweepWarnings job={job} className="mt-3" />
         {job.lanes && (
           <div className="mt-3">

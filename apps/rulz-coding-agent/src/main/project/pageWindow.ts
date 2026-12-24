@@ -113,8 +113,8 @@ function isLocal(url: string, target: PageTarget): boolean {
 
 /** Every request check_page's filters look at. */
 const FILTER_URLS = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file:///*', 'file://*/*'] }
-/** A coding practice page's filter looks at ftp too (only files in its folder may load). */
-const PRACTICE_FILTER_URLS = { urls: [...FILTER_URLS.urls, 'ftp://*/*'] }
+/** The filter of a page whose files are limited (a coding practice page, a picture for the phone) looks at ftp too. */
+const LIMITED_FILTER_URLS = { urls: [...FILTER_URLS.urls, 'ftp://*/*'] }
 
 /** Requests that exist to send something (fetch/XHR, beacons, CSP reports), whatever their method. */
 const SENDING_TYPES = new Set(['xhr', 'ping', 'cspReport', 'webSocket'])
@@ -143,11 +143,22 @@ const scriptProblem = (e: unknown, what: string): string => {
   return e instanceof TimedOut ? ENDLESS : `${what}: ${message}`
 }
 
-/** For tests: a shorter time limit for the whole check. */
 export interface CheckPageOptions {
+  /** A shorter time limit for the whole check. */
   limitMs?: number
-  /** Take a picture of the page when the steps are over (scaled down to SCREENSHOT_MAX_SIDE). Only check_page for a model that can see pictures asks for it. */
-  screenshot?: boolean
+  /**
+   * Take a picture of the page when the steps are over (scaled down to SCREENSHOT_MAX_SIDE). Only check_page for a model that
+   * can see pictures asks for it (true: a PNG or a JPEG), and the phone's picture of the app ('jpeg': always a JPEG, unless it
+   * has see-through parts).
+   */
+  screenshot?: boolean | 'jpeg'
+  /** The size of the page itself, without the window's frame. Unset (every check of the agent): a window of 1280x800. */
+  size?: { width: number; height: number }
+  /**
+   * Which file: addresses the page, its frames, pictures, styles, scripts and so on may load, the page itself included. For the
+   * phone's picture of the app: web requests keep the rules of a normal check. Unset: only files on other computers are refused.
+   */
+  allowFile?: (url: string) => Promise<boolean>
 }
 
 export async function checkPageInWindow(
@@ -171,6 +182,8 @@ export async function checkPageInWindow(
   /** What this check installed, so only that is taken down again. */
   const installed = { beforeRequest: false, completed: false, errorOccurred: false, debugger: false }
   let downloadsHooked = false
+  /** The clearing before the page opens: it goes on after a stop that came during it. */
+  let clearing: Promise<unknown> = Promise.resolve()
   const preventDownload = (e: Electron.Event): void => e.preventDefault()
 
   /** The step running now (1-based); 0 while the page loads. */
@@ -244,6 +257,11 @@ export async function checkPageInWindow(
       )
       return
     }
+    if (opts.allowFile && /^file:/i.test(url)) {
+      const refuse = (): void => block(d.resourceType === 'subFrame' ? { kind: 'frame', url, step: stepOf() } : { kind: 'request', url, method: (d.method || 'GET').toUpperCase(), step: stepOf() })
+      void opts.allowFile(url).then((ok) => (ok ? callback({}) : refuse()), refuse)
+      return
+    }
     // A file on another computer (a network share) is never asked for, unless the project itself is there.
     if (!url.startsWith(target.allowedPrefix) && isNetworkFileUrl(url)) {
       return block(d.resourceType === 'subFrame' ? { kind: 'frame', url, step: stepOf() } : { kind: 'request', url, method: (d.method || 'GET').toUpperCase(), step: stepOf() })
@@ -259,8 +277,26 @@ export async function checkPageInWindow(
   let navigations = 0
   const navWaiters = new Set<() => void>()
 
+  /**
+   * A page opened from a file may not run workers while its files are limited: what a worker loads goes past the request
+   * filter (seen in Electron 44: a worker's fetch of a file: address is never asked about), so it could read any file here.
+   * Shared workers are switched off in the window (they are not among the page's own targets), the others held as they start.
+   */
+  const holdWorkers = (!!opts.allowFile || !!target.practiceFolder) && !onServer(target)
+  /** Every worker, in the page and its frames, is held at its start and never let go; a frame is let go at once. */
+  const HOLD = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }
+  const onAttached = (p: { sessionId?: string; targetInfo?: { type?: string } }): void => {
+    if (/worker/i.test(p.targetInfo?.type ?? 'worker')) return
+    // A frame in a process of its own may start workers too, so it holds them itself before it goes on.
+    wc.debugger
+      .sendCommand('Target.setAutoAttach', HOLD, p.sessionId)
+      .then(() => wc.debugger.sendCommand('Runtime.runIfWaitingForDebugger', {}, p.sessionId))
+      .catch(() => undefined)
+  }
+
   /** A real alert, confirm, prompt or "Leave site?" box (one the page replacements missed) is answered here. */
-  const onDebuggerMessage = (_e: Electron.Event, method: string, params: { type?: string; message?: string; defaultPrompt?: string }): void => {
+  const onDebuggerMessage = (_e: Electron.Event, method: string, params: { type?: string; message?: string; defaultPrompt?: string; sessionId?: string; targetInfo?: { type?: string } }): void => {
+    if (method === 'Target.attachedToTarget') return onAttached(params)
     // A file field's dialog, which setUpWindow keeps off the screen.
     if (method === 'Page.fileChooserOpened') return addPopup({ kind: 'file', message: '', step: stepOf() })
     if (method !== 'Page.javascriptDialogOpening') return
@@ -368,6 +404,7 @@ export async function checkPageInWindow(
       await bounded(dbg.sendCommand('Page.enable'), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
       await bounded(dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: popupScript(token) }), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
       await bounded(dbg.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true }), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
+      if (holdWorkers) await bounded(dbg.sendCommand('Target.setAutoAttach', HOLD), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
       return null
     } catch (e) {
       if (e instanceof Stopped) throw e
@@ -459,7 +496,7 @@ export async function checkPageInWindow(
         report.screenshotProblem = 'the window had nothing to capture'
         return
       }
-      report.screenshot = encodeRaster(rasterOf(shot), { maxSide: SCREENSHOT_MAX_SIDE, lossless: true })
+      report.screenshot = encodeRaster(rasterOf(shot), { maxSide: SCREENSHOT_MAX_SIDE, lossless: opts.screenshot !== 'jpeg' })
     } catch (e) {
       if (e instanceof Stopped) throw e
       report.screenshotProblem = e instanceof TimedOut ? 'the capture took too long' : 'the capture failed'
@@ -470,7 +507,9 @@ export async function checkPageInWindow(
     if (actions.length) report.steps = actions.map((action) => ({ action, status: 'not run' }))
     // A check must not run beside a service worker (or data) the last one may have left.
     // Success is tracked on its own: a failure whose message is empty must still count as a failure.
-    const cleared = await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow', limit.signal).then(
+    const storage = ses.clearStorageData()
+    clearing = storage
+    const cleared = await bounded(storage, SETUP_TIMEOUT_MS, 'slow', limit.signal).then(
       () => ({ ok: true as const }),
       (e: unknown) => {
         if (e instanceof Stopped) throw e
@@ -482,11 +521,13 @@ export async function checkPageInWindow(
       report.crashed = `check_page could not clear the saved data (and service workers) left by an earlier check (${cleared.why}), so it did not open the page.`
       return
     }
-    await bounded(ses.clearCache(), SETUP_TIMEOUT_MS, 'slow', limit.signal).catch(ignoreSlow)
+    const cache = ses.clearCache()
+    clearing = cache
+    await bounded(cache, SETUP_TIMEOUT_MS, 'slow', limit.signal).catch(ignoreSlow)
     ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false))
     ses.on('will-download', preventDownload)
     downloadsHooked = true
-    ses.webRequest.onBeforeRequest(target.practiceFolder ? PRACTICE_FILTER_URLS : FILTER_URLS, filter)
+    ses.webRequest.onBeforeRequest(target.practiceFolder || opts.allowFile ? LIMITED_FILTER_URLS : FILTER_URLS, filter)
     installed.beforeRequest = true
     ses.webRequest.onCompleted((d) => {
       if (d.statusCode >= 400 && d.resourceType !== 'mainFrame') addFailure(d.url, `status ${d.statusCode}`)
@@ -500,11 +541,12 @@ export async function checkPageInWindow(
 
     win = new BrowserWindow({
       show: false,
-      width: 1280,
-      height: 800,
+      width: opts.size?.width ?? 1280,
+      height: opts.size?.height ?? 800,
+      ...(opts.size ? { useContentSize: true } : {}),
       // paintWhenInitiallyHidden: the window is never shown, but it still paints, so capturePage() has real pixels to return.
       paintWhenInitiallyHidden: true,
-      webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+      webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, ...(holdWorkers ? { disableBlinkFeatures: 'SharedWorker' } : {}) }
     })
     wc = win.webContents
     wc.setAudioMuted(true)
@@ -615,6 +657,10 @@ export async function checkPageInWindow(
       ses.webRequest.onBeforeRequest(FILTER_URLS, closedFilter)
       // The page's files too: they would stay in memory until the next check, which clears them unread.
       await Promise.all([ses.clearStorageData(), ses.clearCache()].map((p) => bounded(p, SETUP_TIMEOUT_MS, 'slow').catch(() => undefined)))
+    } else if (opts.screenshot === 'jpeg') {
+      // An agent's check waits for a phone's picture to be gone (pageGate.ts) and starts right after: a clear still going then
+      // would take what the check's own page saves.
+      await bounded(clearing, SETUP_TIMEOUT_MS, 'slow').catch(() => undefined)
     }
     if (installed.completed) ses.webRequest.onCompleted(null)
     if (installed.errorOccurred) ses.webRequest.onErrorOccurred(null)
