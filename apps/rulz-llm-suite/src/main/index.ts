@@ -1033,6 +1033,7 @@ async function main(): Promise<void> {
   handle('conversations:list', () => conversations.list())
   handle('conversations:get', (id) => conversations.get(id))
   handle('conversations:save', (c) => conversations.save(c))
+  handle('conversations:search', (query) => conversations.search(query))
   // Fast resume: the saved text goes before the chat itself, so the app stopping in between cannot leave text of a chat that is
   // gone. When the delete itself then fails, the chat only has to be processed again.
   const deleteWithSavedText = async (owner: string, remove: () => Promise<void>): Promise<void> => {
@@ -1118,6 +1119,7 @@ async function main(): Promise<void> {
   handle('dataset:start', (id) => datasets.start(String(id)))
   handle('dataset:stop', (id, now) => datasets.stop(String(id), now === true))
   handle('dataset:mark', (id, itemId, patch) => datasets.mark(String(id), String(itemId), patch ?? {}))
+  handle('dataset:markMany', (id, itemIds, from, to) => datasets.markMany(String(id), itemIds, from, to))
   handle('dataset:retry', (id, itemIds) => datasets.retry(String(id), Array.isArray(itemIds) ? itemIds.map(String).slice(0, 10000) : []))
   handle('dataset:delete', (id) => datasets.remove(String(id)))
   handle('dataset:export', async (id, opts) => {

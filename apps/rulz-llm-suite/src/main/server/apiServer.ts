@@ -205,6 +205,10 @@ export class ApiServer {
   private replacing = new Set<string>()
   private idleTimer: NodeJS.Timeout | null = null
   private loading = new Map<string, Promise<LoadedInstance>>()
+  /** Loads a model rule started: apart from `loading`, so a request that names the model itself never gets a rule's refusal. */
+  private ruleLoading = new Map<string, Promise<LoadedInstance>>()
+  /** Model id → requests that will go to it but do not hold it yet (its load, or their documents, are under way). */
+  private waiting = new Map<string, number>()
   /** Model id → until when a request with X-RulZ-Mode keeps its model leased. */
   private leases = new Map<string, number>()
   /** Documents already read, by their bytes: a client resends a document on every turn of its conversation. */
@@ -389,6 +393,7 @@ export class ApiServer {
       onClientGone?.()
     })
 
+    let stopWaiting: (() => void) | null = null
     try {
       if (method === 'GET' && (path === '/' || path === '/health')) {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ status: 'ok', app: 'RulZ LLM Suite' }))
@@ -714,7 +719,7 @@ export class ApiServer {
       // (An OpenRouter instance is never in this list: the fallback and the single loaded model must not pick a paid model.)
       const ready = [...new Set(this.deps.instances.list().filter((i) => i.status === 'ready' && !i.cloud).map((i) => i.modelId))]
       // A rental's model counts as a model only while it is loaded there, so it can't take over a fuzzy name match.
-      const picked = pickModel(this.visibleModels(), requestedModel, ready, settings)
+      const picked = pickModel(this.visibleModels(), requestedModel, ready, settings, this.deps.getModels())
       // Whoever names an OpenRouter model that is not available gets no other model in its place, whatever the fallback.
       if (requestedModel && isCloudModelId(requestedModel.trim()) && (!picked || picked.fallback)) {
         return fail(403, `${requestedModel.trim().slice(0, 200)} is not available to other apps. In RulZ LLM Suite, add it on the OpenRouter page, tick "Allow other apps" and save a key.`, 'permission_error', 'cloud_not_allowed')
@@ -731,7 +736,8 @@ export class ApiServer {
       }
       const model = picked.model
       entry.model = publicModelId(model, this.deps.getModels())
-      if (picked.fallback) entry.requestedModel = requestedModel
+      if (picked.fallback || picked.rule) entry.requestedModel = requestedModel
+      if (picked.rule) note(`Model rule: ${picked.rule.pattern}`)
       entry.stream = stream
 
       // X-RulZ-Mode: a model that is not loaded is loaded with that mode's settings; a loaded one is used as it is.
@@ -751,13 +757,18 @@ export class ApiServer {
         if (denyRental) return fail(409, `${model.name} is an OpenRouter model, and this request says it must not use a rental or another computer.`, 'invalid_request_error')
       }
 
+      stopWaiting = this.waitFor(model.id)
       let inst = this.deps.instances.readyFor(model.id)
       if (!inst && model.remote) return fail(409, remoteRefusal(model, 'load it'), 'invalid_request_error')
+      // Reading or counting never loads a model through a rule, and is not answered with another model's numbers.
+      if (!inst && picked.rule && (method === 'GET' || NO_PROMPT_POST.has(path))) {
+        return fail(409, `The model rule "${picked.rule.pattern}" sends this name to ${model.name}, which is not loaded, and ${path} does not load a model through a rule. Load it in RulZ LLM Suite or send it a chat request first.`, 'invalid_request_error', 'model_not_loaded')
+      }
       if (!inst) {
         entry.phase = 'loading'
         this.record(entry)
         try {
-          inst = await this.ensureLoaded(model.id, requestMode && MODE_LOAD_PATHS.has(path) && !model.cloud ? requestMode : undefined, !!model.cloud)
+          inst = await this.ensureLoaded(model.id, requestMode && MODE_LOAD_PATHS.has(path) && !model.cloud ? requestMode : picked.rule?.mode, !!model.cloud, !!picked.rule)
         } catch (err) {
           if (clientGone) return
           if (err instanceof LoadNeedsUnloadError) {
@@ -870,6 +881,7 @@ export class ApiServer {
 
       // Held for the whole request, however long the stream runs, so idle-unload can't stop the model under it.
       const release = this.deps.instances.acquire(inst.instanceId, 'api', 'api request')
+      stopWaiting()
       if (this.jit.has(inst.instanceId)) this.jit.set(inst.instanceId, Date.now())
       // Another app's task is between two requests most of the time: the lease keeps its model from being reloaded then.
       if (requestMode && !inst.cloud) this.lease(inst.modelId)
@@ -901,6 +913,8 @@ export class ApiServer {
         fail(413, err.message, 'invalid_request_error')
       } else if (err instanceof URIError) fail(400, 'The request path has a malformed %-escape.', 'invalid_request_error')
       else fail(500, (err as Error).message, 'server_error')
+    } finally {
+      stopWaiting?.()
     }
   }
 
@@ -1078,15 +1092,16 @@ export class ApiServer {
   /**
    * The model's instance for a request. One that is already loaded or loading (by the UI, say) is
    * used as it is, whatever its settings, and stays the user's: only a load started here is
-   * unloaded again when idle.
+   * unloaded again when idle. `byRule`: a model rule chose the model, so nothing in use or reserved is unloaded for it.
    */
-  private ensureLoaded(modelId: string, mode?: AppMode, cloud = false): Promise<LoadedInstance> {
-    let p = this.loading.get(modelId)
+  private ensureLoaded(modelId: string, mode?: AppMode, cloud = false, byRule = false): Promise<LoadedInstance> {
+    const loads = byRule ? this.ruleLoading : this.loading
+    let p = this.loading.get(modelId) ?? loads.get(modelId)
     if (!p) {
       // A load from here goes through the model gate (an OpenRouter model loads nothing on this PC). A model that would
       // only fit after unloading idle models is refused (409 model_wont_fit), unless the settings let the server unload them.
       const autoUnload = this.deps.getSettings().autoUnloadIdle ? 'auto' : 'ask'
-      const ensure = () => this.deps.instances.ensure(modelId, mode, { autoUnload })
+      const ensure = () => this.deps.instances.ensure(modelId, mode, { autoUnload, ...(byRule ? { refuseUnloadHeld: (i: LoadedInstance) => this.isHeld(i.modelId) } : {}) })
       p = (cloud || !this.deps.loadGate ? ensure() : this.deps.loadGate.guard(ensure))
         .then(({ instance, started }) => {
           // An OpenRouter model has nothing to unload when idle, so it is never tracked as server-loaded.
@@ -1096,10 +1111,28 @@ export class ApiServer {
           }
           return instance
         })
-        .finally(() => this.loading.delete(modelId))
-      this.loading.set(modelId, p)
+        .finally(() => loads.delete(modelId))
+      loads.set(modelId, p)
     }
     return p
+  }
+
+  /** Counts a request that will go to a model until the returned function is called (more than once is harmless). */
+  private waitFor(modelId: string): () => void {
+    this.waiting.set(modelId, (this.waiting.get(modelId) ?? 0) + 1)
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      const left = this.waiting.get(modelId)! - 1
+      if (left) this.waiting.set(modelId, left)
+      else this.waiting.delete(modelId)
+    }
+  }
+
+  /** Whether a model must stay loaded although no request is running on it: one is about to, or it is leased. */
+  private isHeld(modelId: string): boolean {
+    return this.waiting.has(modelId) || this.leasedUntil(modelId) !== null
   }
 
   /** Restarts a loaded model so new load defaults take effect; does nothing if it isn't loaded. */
