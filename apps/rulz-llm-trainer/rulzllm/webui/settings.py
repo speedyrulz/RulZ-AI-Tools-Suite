@@ -43,14 +43,15 @@ class Settings:
     models_dir: str = ""  # where "Copy GGUF to folder" starts; empty: LLM Suite's modelsDir
 
     def effective_output_dir(self) -> Path:
-        return Path(self.output_dir).expanduser() if self.output_dir.strip() else app_dir() / "output"
+        # os.path.expanduser, not Path.expanduser: that raises for "~models" (a missing slash)
+        return Path(os.path.expanduser(self.output_dir)) if self.output_dir.strip() else app_dir() / "output"
 
     def effective_llama_cpp_dir(self) -> str | None:
         r"""The llama.cpp folder runs are told about (`export.llama_cpp_dir`): the one chosen in Settings, else the
         clone that install.bat made next to the app, else None (the trainer then searches LLM Suite's engine folder
         and C:\coding\llama.cpp)."""
         if self.llama_cpp_dir.strip():
-            return str(Path(self.llama_cpp_dir).expanduser())
+            return str(Path(os.path.expanduser(self.llama_cpp_dir)))
         local = app_dir() / "llama.cpp"
         ok = all((local / name).is_file() for name in ("convert_lora_to_gguf.py", "convert_hf_to_gguf.py"))
         return str(local) if ok else None  # a folder without the converter scripts (a failed clone) is not used
@@ -75,16 +76,34 @@ def _move_aside(path: Path) -> None:
     log.warning("The settings file %s is damaged; it was kept as %s and the defaults are used.", path, target.name)
 
 
-def load(folder: Path | None = None) -> Settings:
+def _read_retrying(path: Path) -> str:
+    """The file's text; tried again a few times when another process (a scanner, a sync tool) holds it on Windows."""
+    for attempt in range(8):
+        try:
+            return path.read_text(encoding="utf-8-sig")
+        except PermissionError:
+            if attempt == 7:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def load(folder: Path | None = None, *, strict: bool = False) -> Settings:
     """The saved settings; a missing or unreadable file gives the defaults, unknown keys are ignored. A damaged file
     (not JSON, or not an object) also gives the defaults and is moved aside as `.corrupt-<timestamp>`, so the next
-    Save does not overwrite it."""
+    Save does not overwrite it. `strict` raises the OSError of a file that is there but cannot be read: a caller that
+    changes one value and saves must not write the defaults over the rest."""
     path = (folder or app_dir()) / SETTINGS_FILE
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        text = _read_retrying(path)
     except UnicodeDecodeError:
         text = None  # not UTF-8 text: damaged, moved aside below
-    except OSError:
+    except FileNotFoundError:
+        return Settings()
+    except OSError as e:
+        if strict:
+            raise
+        log.warning("The settings file %s cannot be read (%s); defaults are used for now.", path, e)
         return Settings()
     try:
         data = json.loads(text) if text is not None else None
@@ -177,6 +196,6 @@ def suite_models_dir(appdata: str | os.PathLike | None = None) -> Path | None:
 def default_copy_folder(settings: Settings, appdata: str | os.PathLike | None = None) -> str:
     """Where "Copy GGUF to folder" starts: the override in Settings, else LLM Suite's modelsDir, else empty."""
     if settings.models_dir.strip():
-        return str(Path(settings.models_dir).expanduser())
+        return str(Path(os.path.expanduser(settings.models_dir)))
     found = suite_models_dir(appdata)
     return str(found) if found else ""

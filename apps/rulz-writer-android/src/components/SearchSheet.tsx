@@ -2,10 +2,9 @@ import { Check, Replace, Search, Square, Undo2 } from 'lucide-react'
 import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { cn, formatNumber } from '../lib/format'
-import type { Snippet } from '../lib/search'
-import { useProject } from '../stores/project'
-import { canUndoOutcomes, isInterrupted, undoOffer, useSearch, type Outcome, type OutcomeStatus, type PreviewScene, type SceneHits, type SceneRef } from '../stores/search'
-import { NeedsComputer } from './NeedsComputer'
+import { resultLine, type LazyList, type Snippet } from '../lib/search'
+import { NOT_ON_PHONE, OLD_RESULTS_LINE, SEARCH_COPIES_LINE } from '../lib/waiting'
+import { canUndoOutcomes, isInterrupted, undoOffer, useSearch, type EntryHits, type EntryRef, type Hit, type Outcome, type OutcomeStatus, type PreviewScene, type SceneHits, type SceneRef, type SearchResult } from '../stores/search'
 import { Badge, Button, Field, Input, Sheet, Spinner } from './ui'
 
 /** How many hits or changes of a scene show before "Show all". */
@@ -61,43 +60,85 @@ function ChapterGroup({ title, children }: { title: string; children: ReactNode 
   )
 }
 
-const Hits = memo(function Hits({ scene, onOpen }: { scene: SceneHits; onOpen: (scene: SceneHits, from: number) => void }) {
+/** The matches in one scene or story bible entry; a tap on one opens it there. */
+function HitCard({ title, total, hits, unsent, onOpen }: { title: string; total: number; hits: LazyList<Hit>; unsent?: boolean; onOpen: (from: number) => void }) {
   const [all, setAll] = useState(false)
-  const shown = scene.hits.first(all ? undefined : SHOWN)
+  const shown = hits.first(all ? undefined : SHOWN)
   return (
     <div className="space-y-1.5 rounded-2xl border border-border bg-panel-2 p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-[15px] font-medium">{scene.sceneTitle}</span>
-        <Badge>{count(scene.count, 'match', 'matches')}</Badge>
+        <span className="min-w-0 truncate text-[15px] font-medium">{title}</span>
+        <Badge>{count(total, 'match', 'matches')}</Badge>
       </div>
+      {unsent && <Badge tone="warn">Not on your computer yet</Badge>}
       <ul className="space-y-1">
         {shown.map((hit) => (
           <li key={hit.from}>
-            <button type="button" className="w-full rounded-lg px-2 py-1.5 text-left active:bg-hover" onClick={() => onOpen(scene, hit.from)}>
+            <button type="button" className="min-h-11 w-full rounded-lg px-2 py-1.5 text-left active:bg-hover" onClick={() => onOpen(hit.from)}>
               <SnippetText s={hit.snippet} />
             </button>
           </li>
         ))}
       </ul>
-      {scene.hits.length > SHOWN && (
+      {hits.length > SHOWN && (
         <button type="button" className="px-2 text-[13px] text-muted underline" onClick={() => setAll(!all)}>
-          {all ? 'Show fewer' : `Show all ${formatNumber(scene.hits.length)}`}
+          {all ? 'Show fewer' : `Show all ${formatNumber(hits.length)}`}
         </button>
       )}
     </div>
   )
-})
+}
 
 /** The scenes with matches. (Not drawn again for every key typed in the fields above it.) */
 const HitList = memo(function HitList({ scenes, onOpen }: { scenes: SceneHits[]; onOpen: (scene: SceneHits, from: number) => void }) {
   return byChapter(scenes).map((g) => (
     <ChapterGroup key={g.title} title={g.title}>
       {g.scenes.map((scene) => (
-        <Hits key={scene.path} scene={scene} onOpen={onOpen} />
+        <HitCard key={scene.path} title={scene.sceneTitle} total={scene.count} hits={scene.hits} onOpen={(from) => onOpen(scene, from)} />
       ))}
     </ChapterGroup>
   ))
 })
+
+/** The story bible's own group, after the scenes. */
+const EntryList = memo(function EntryList({ entries, onOpen }: { entries: EntryHits[]; onOpen: (entry: EntryHits, from: number) => void }) {
+  if (!entries.length) return null
+  return (
+    <ChapterGroup title="Story bible">
+      {entries.map((entry) => (
+        <HitCard key={entry.entryId} title={entry.name} total={entry.count} hits={entry.hits} unsent={entry.unsent} onOpen={(from) => onOpen(entry, from)} />
+      ))}
+    </ChapterGroup>
+  )
+})
+
+/** What was not searched, by name, so that no match there is never taken for none at all. */
+function Unsearched({ result }: { result: SearchResult }) {
+  const entryName = (e: EntryRef): string => `${e.name} (story bible)`
+  const notHere = [...result.notOnPhone.map((s) => ({ key: s.path, line: s.sceneTitle })), ...result.entriesNotOnPhone.map((e) => ({ key: e.entryId, line: entryName(e) }))]
+  const unread = [...result.unread.map((u) => ({ key: u.ref.path, line: `${u.ref.sceneTitle}: ${u.reason}` })), ...result.unreadEntries.map((u) => ({ key: u.ref.entryId, line: `${entryName(u.ref)}: ${u.reason}` }))]
+  return (
+    <>
+      {[
+        { title: NOT_ON_PHONE, list: notHere },
+        { title: 'Not searched', list: unread }
+      ].map(
+        (group) =>
+          group.list.length > 0 && (
+            <ChapterGroup key={group.title} title={group.title}>
+              <ul className="space-y-1.5">
+                {group.list.map((x) => (
+                  <li key={x.key} className="text-[13.5px] text-muted">
+                    {x.line}
+                  </li>
+                ))}
+              </ul>
+            </ChapterGroup>
+          )
+      )}
+    </>
+  )
+}
 
 const PreviewCard = memo(function PreviewCard({ scene, onTick }: { scene: PreviewScene; onTick: (path: string, ticked: boolean) => void }) {
   const [all, setAll] = useState(false)
@@ -165,26 +206,34 @@ function OutcomeList({ list }: { list: Outcome[] }) {
 }
 
 /**
- * Search the project, and find and replace. Full screen. While a replace or undo runs it stays open (Back and the
+ * Search the project and the story bible, and find and replace in the scenes. Without the computer it searches the
+ * phone's copies, and Replace and Undo are not offered. Full screen. While a replace or undo runs it stays open (Back and the
  * close arrow do nothing then; Stop ends it after the scene being changed).
  */
 export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const s = useSearch()
-  const [replacing, setReplacing] = useState(false)
-  // The project comes from the phone's copy: every scene is read through the computer, which has not opened it yet.
-  const fromCopy = useProject((s) => s.fromCopy)
+  const [wantsReplace, setReplacing] = useState(false)
+  const replacing = wantsReplace && s.usable
   useEffect(() => {
-    if (open && !fromCopy) void useSearch.getState().loadRecord()
-  }, [open, fromCopy])
+    if (open) void useSearch.getState().loadRecord()
+  }, [open])
 
   const running = s.run !== null
   const interrupted = isInterrupted(s)
-  const offer = running ? null : undoOffer(s.record)
+  const offer = running || !s.usable ? null : undoOffer(s.record)
 
   const openHit = useCallback(
     (scene: SceneHits, from: number): void => {
       onOpenChange(false)
       void useSearch.getState().goTo(scene, from).then((why) => why && toast.error(why))
+    },
+    [onOpenChange]
+  )
+
+  const openEntry = useCallback(
+    (entry: EntryHits, from: number): void => {
+      onOpenChange(false)
+      void useSearch.getState().goToEntry(entry, from).then((why) => why && toast.error(why))
     },
     [onOpenChange]
   )
@@ -226,16 +275,17 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
         </p>
         {outcomes.note && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">{outcomes.note}</p>}
         <OutcomeList list={outcomes.list} />
+        {!s.usable && canUndoOutcomes(s) && <p className="text-[13px] text-muted">Undo needs your computer. It is offered again once it has the project open.</p>}
       </div>
     )
     footer = (
       <>
-        {outcomes.kind === 'replace' && canUndoOutcomes(s) && (
+        {s.usable && outcomes.kind === 'replace' && canUndoOutcomes(s) && (
           <Button onClick={() => void s.undo()}>
             <Undo2 size={16} /> Undo the replace
           </Button>
         )}
-        {outcomes.kind === 'undo' && canUndoOutcomes(s) && (
+        {s.usable && outcomes.kind === 'undo' && canUndoOutcomes(s) && (
           <Button onClick={() => void s.undo()}>
             <Undo2 size={16} /> Undo again
           </Button>
@@ -258,8 +308,12 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             : `With ${preview.replacement ? `“${preview.replacement}”` : 'nothing (the matches are deleted)'}. Check each change; nothing is written until you confirm. Each scene keeps its earlier version on the computer.`}
         </p>
         {s.error && <p className="rounded-xl bg-danger-bg px-3 py-2 text-[13.5px] text-danger-text">{s.error}</p>}
+        {!s.usable && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Your computer can’t be used for this project now, so nothing can be replaced.</p>}
         {offer && preview.scenes.length > 0 && (
           <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Once this replace has changed a scene, the last one can no longer be undone here.</p>
+        )}
+        {s.otherRecord && preview.scenes.length > 0 && (
+          <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Another project was in this folder before. Once this replace has changed a scene, the last replace of that project can no longer be undone.</p>
         )}
         {byChapter(preview.scenes).map((g) => (
           <ChapterGroup key={g.title} title={g.title}>
@@ -285,13 +339,16 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
     footer = (
       <>
         <Button onClick={() => s.closePreview()}>Back</Button>
-        <Button variant="primary" disabled={ticked.length === 0} onClick={() => void s.replace()}>
-          <Replace size={16} /> {ticked.length ? `Replace ${count(changes, 'match', 'matches')} in ${count(ticked.length, 'scene')}` : 'Replace'}
-        </Button>
+        {s.usable && (
+          <Button variant="primary" disabled={ticked.length === 0} onClick={() => void s.replace()}>
+            <Replace size={16} /> {ticked.length ? `Replace ${count(changes, 'match', 'matches')} in ${count(ticked.length, 'scene')}` : 'Replace'}
+          </Button>
+        )}
       </>
     )
   } else {
     const { result } = s
+    const incomplete = !!result && (result.draftsUnread || result.notOnPhone.length + result.entriesNotOnPhone.length + result.unread.length + result.unreadEntries.length > 0)
     const canSearch = s.query.length > 0 && !s.searching
     body = (
       <div className="mx-auto max-w-lg space-y-4 px-4 pb-6">
@@ -302,7 +359,8 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             if (canSearch) void s.search()
           }}
         >
-          <Input value={s.query} onChange={(e) => s.setQuery(e.target.value)} placeholder="Find in every scene" aria-label="Find" enterKeyHint="search" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+          {!s.usable && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">{SEARCH_COPIES_LINE}</p>}
+          <Input value={s.query} onChange={(e) => s.setQuery(e.target.value)} placeholder="Find in scenes and the story bible" aria-label="Find" enterKeyHint="search" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
           <div className="flex flex-wrap items-center gap-2">
             <Chip on={s.matchCase} onClick={() => s.setMatchCase(!s.matchCase)}>
               Match case
@@ -310,9 +368,11 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             <Chip on={s.wholeWord} onClick={() => s.setWholeWord(!s.wholeWord)}>
               Whole words
             </Chip>
-            <Chip on={replacing} onClick={() => setReplacing(!replacing)}>
-              Replace
-            </Chip>
+            {s.usable && (
+              <Chip on={replacing} onClick={() => setReplacing(!replacing)}>
+                Replace
+              </Chip>
+            )}
           </div>
           {replacing && (
             <Field label="Replace with" hint="Inserted exactly as you type it. You see every change before anything is written.">
@@ -357,30 +417,17 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
         {result && (
           <div className="space-y-4">
             <p className="text-[14px] text-muted" aria-live="polite">
-              {result.total ? `${count(result.total, 'match', 'matches')} in ${count(result.scenes.length, 'scene')} for “${result.query}”.` : `Nothing found for “${result.query}”.`}
+              {resultLine({ ...result, incomplete })}
             </p>
+            {result.copies && s.usable && <p className="text-[13px] text-warn">{OLD_RESULTS_LINE}</p>}
+            {result.draftsUnread && <p className="text-[13px] text-warn">The unsent text kept on this phone could not be read, so changes you made here may be missing.</p>}
             <HitList scenes={result.scenes} onOpen={openHit} />
-            {result.unread.length > 0 && (
-              <ChapterGroup title="Not searched">
-                <ul className="space-y-1.5">
-                  {result.unread.map((u) => (
-                    <li key={u.ref.path} className="text-[13.5px] text-muted">
-                      {u.ref.sceneTitle}: {u.reason}
-                    </li>
-                  ))}
-                </ul>
-              </ChapterGroup>
-            )}
+            <EntryList entries={result.entries} onOpen={openEntry} />
+            <Unsearched result={result} />
           </div>
         )}
       </div>
     )
-  }
-
-  if (fromCopy && !running) {
-    title = 'Search the project'
-    body = <NeedsComputer feature="search" />
-    footer = null
   }
 
   return (

@@ -245,7 +245,7 @@ def test_12_the_snapshots_know_the_trainers_current_settings(with_base):
     values = {'nvfp4_stabilizer_rank': 16, 'nvfp4_fused_lora': True}
     cfg = with_base('krea2', {'model_arch': 'krea2', **values})[1]
     assert {key: cfg.get(key) for key in values} == values
-    rec = with_base('krea2', {'model_arch': 'krea2'})[0]  # (5.5.0: written to a config, off by default)
+    rec = with_base('krea2', {'model_arch': 'krea2'})[0]  # (5.12.0: written to a config, off by default)
     assert build_config(rec, 'job', None, {'signal_correction_noise': 0.1})['signal_correction_noise'] == 0.1
     assert trainer_keys.DEFAULTS['signal_correction_noise'] == 0.0
     assert {'module_dropout', 'automagic_taper', 'keel_history', 'signal_correction_noise'} <= set(race_keys.ALLOWED)

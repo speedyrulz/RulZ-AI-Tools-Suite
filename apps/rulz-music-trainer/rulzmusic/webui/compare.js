@@ -106,7 +106,7 @@ export default {
         this.toggle();
       } else if (e.key === 'f' || e.key === 'F') {
         this.hear(1 - this.heard);
-      } else if (this.voting && ['1', '2', '3'].includes(e.key)) {
+      } else if (this.voting && !e.repeat && ['1', '2', '3'].includes(e.key)) {  // a held key votes once
         this.$emit('vote', { 1: 'first', 2: 'second', 3: 'tie' }[e.key]);
       }
     },

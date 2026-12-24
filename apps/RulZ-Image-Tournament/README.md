@@ -145,6 +145,7 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
 - **Decide later** puts the pair at the end of the round, and **Keep both** sends both images to the next round. They touch no files, don't count as decided matches, and can be undone. Decide later is off for the round's last match, Keep both in the final. Both take effect only once the changed tournament is saved, so a crash can't lose track of later picks; if it can't be saved, the app says so and nothing changes.
 - **Quick cull** (under **More**; between the pick buttons in the new look) shows all images at once before the first pick. Click the ones that are clearly out, or press Space on them; Shift+click marks a range. At least two must stay. They only leave the tournament: their files stay where they are, whatever the **Loser** setting says, and one **Undo** brings them all back. It needs three or more images, and goes once you pick, put off or keep a pair. Images handed to the app meanwhile are added when the window closes. Add an image again to bring back only that one.
 - **Standings** (on the champion's screen; under **More** in the old look) shows how far every image got: the champion, the runner-up, then the *Last 4*, *Last 8* and so on. Images that went out in the same round are tied, since a knockout doesn't rank them. Copy the best ones to a folder, under names such as `01 champion - sunset.png`, or save the list as CSV. Recycled and deleted images are listed but can't be copied. Images taken out with Quick cull have no place; the window tells how many there were. The standings go when you close the app or start a new tournament.
+- **Wins by group** (the second tab of the standings) shows how often images of each folder, LoRA, model or sampler won, such as *Won 7 of 12, 58%*. See [Wins by group](#wins-by-group).
 - If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched. On network drives that can't tell files apart this way, two images with the same name, size and date count as the same file, so such a loser is left in place too.
 - **Subfolders** scans folders recursively. It skips the Losers folder and hidden folders (such as `$RECYCLE.BIN` on a drive's root), and it scans each folder only once even when a link or junction leads back to it.
 - **Shuffle** randomizes the order of newly added images.
@@ -186,6 +187,16 @@ set RULZ_TOURNAMENT_DATA=D:\Portable\TournamentData
 Press `I` to see how the images were made. The settings are read from PNG files made with ComfyUI or A1111/Forge. Lines that differ between the two images are marked with `≠`, in bold and in the accent colour. A long prompt is cut to the part where the two differ. Right-click an image and choose **Copy settings** to copy its values in full.
 
 Custom ComfyUI nodes may leave a line empty. JPEG and WebP files are not read. While names are hidden, the settings are hidden too until there is a champion.
+
+## Wins by group
+
+Once there is a champion, open **Standings** and choose **Wins by group**. It shows the wins, matches and win rate for each **folder**, **LoRA**, **model** or **sampler**.
+
+- It is a hint, not a test: in a knockout, strong images play more matches than weak ones. Groups with fewer than 10 matches are marked *Too few to tell* and come last.
+- A match between two images of the same group isn't counted. An image counts for each LoRA that the other image doesn't have. **No LoRA** stands for images whose settings name none, when they meet an image that has some.
+- A folder is where the image was before the tournament moved it.
+- Models, LoRAs and samplers come from the [generation settings](#generation-settings). Matches with an image that has none aren't counted, and neither are matches played before version 1.14.0. The window tells how many there were. Folders count for all of these. Matches from before 1.11.0 weren't recorded at all, so they are missing here.
+- *Decide later* and *Keep both* don't count. **Save as CSV** saves the list that is shown.
 
 ## The new look (preview)
 

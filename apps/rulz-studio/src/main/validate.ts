@@ -20,6 +20,7 @@ import {
   type TestAxis,
   type TestSpec
 } from '@shared/types'
+import { DATASET_MAX, type DatasetOptions, type DatasetRequest } from '@shared/datasetExport'
 import type { GalleryQuery } from '@shared/gallery'
 import type { Person } from '@shared/likeness'
 import { LOOK_NAME_MAX, LOOK_TEXT_MAX, type LookInput } from '@shared/looks'
@@ -402,4 +403,17 @@ export function parsePersonInput(v: unknown): Omit<Person, 'id'> & { id?: string
 export function scoresAt(v: unknown): number | undefined {
   if (v === undefined || v === null) return undefined
   return num(v, 'The scores time', 0, Number.MAX_SAFE_INTEGER)
+}
+
+export function parseDatasetOptions(v: unknown): DatasetOptions {
+  if (!isRecord(v)) throw new Error('The export settings are missing.')
+  return { removeWord: text(v.removeWord, 'The word to remove', 200, true) }
+}
+
+export function parseDatasetRequest(v: unknown): DatasetRequest {
+  if (!isRecord(v)) throw new Error('The export settings are missing.')
+  const { ids } = v
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > DATASET_MAX) throw new Error(`The pictures must be a list of 1 to ${DATASET_MAX} items.`)
+  if (typeof v.keepText !== 'boolean') throw new Error('Keeping the settings must be true or false.')
+  return { ...parseDatasetOptions(v), ids: ids.map((x) => id(x, 'A picture id')), keepText: v.keepText }
 }

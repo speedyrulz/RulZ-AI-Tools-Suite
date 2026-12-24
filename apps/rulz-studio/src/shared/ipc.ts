@@ -4,6 +4,7 @@
 import type { GalleryQuery, TournamentFolder } from './gallery'
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
+import type { DatasetsApi } from './datasetExport'
 import type { LoraEntry } from './loraFiles'
 import type { ComfyFolderResult, ModelsCheckApi } from './modelsCheck'
 import type { NotificationPage, NotificationsApi } from './notifications'
@@ -219,6 +220,7 @@ export interface StudioApi {
   /** The rented vast.ai card (src/shared/rental.ts). Window only: none of these is open to the phone. */
   rental: RentalApi
   notifications: NotificationsApi
+  datasets: DatasetsApi
   on: {
     jobs(cb: (jobs: Job[]) => void): () => void // full list, throttled to at most 5 per second
     preview(cb: (frame: PreviewFrame) => void): () => void

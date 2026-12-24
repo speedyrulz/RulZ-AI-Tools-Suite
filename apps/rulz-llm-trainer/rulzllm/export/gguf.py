@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -176,20 +177,27 @@ def own_process_group() -> dict:
     return {"start_new_session": True}
 
 
-def _run_converter(cmd: list[str], part: Path, final: Path, what: str, timeout: int) -> Path:
-    """Run `cmd` writing `part`; on success rename it to `final`, else delete it and raise with the log tail."""
+def _run_converter(cmd: list[str], part: Path, final: Path, what: str, timeout: int, *,
+                   shared: bool = False) -> Path:
+    """Run `cmd` writing `part`; on success rename it to `final`, else delete it and raise with the log tail. `shared`: a
+    `final` that another process made meanwhile is the same file, and is used (it may be open there)."""
     if part.exists():
         part.unlink()
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=_env(),
                            timeout=timeout, **own_process_group())
-    except subprocess.TimeoutExpired as e:
+    except BaseException as e:  # also Ctrl+C: no later conversion uses this name again
         part.unlink(missing_ok=True)
-        raise ExportError(f"{what}: the converter did not finish within {timeout} s") from e
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise ExportError(f"{what}: the converter did not finish within {timeout} s") from e
+        raise
     if p.returncode != 0 or not part.is_file():
         tail = "\n".join(((p.stdout or "") + (p.stderr or "")).splitlines()[-25:])
         part.unlink(missing_ok=True)
         raise ExportError(f"{what}: the converter failed (exit {p.returncode}):\n{tail}")
+    if shared and final.is_file():
+        part.unlink(missing_ok=True)
+        return final
     os.replace(part, final)
     return final
 
@@ -219,12 +227,25 @@ def _tied_embeddings(base_path: Path) -> bool:
         return False
 
 
+def safetensors_header(path: str | os.PathLike) -> dict:
+    """The header of a .safetensors file without its metadata: {tensor name: {dtype, shape, ...}} (no tensor is read).
+    ExportError for a file that is cut short or is not one (a git-lfs pointer): its first bytes give any length."""
+    path = Path(path)
+    try:
+        with open(path, "rb") as f:
+            (n,) = struct.unpack("<Q", f.read(8))
+            if n > path.stat().st_size:
+                raise ValueError
+            header = json.loads(f.read(n).decode("utf-8"))
+        if not isinstance(header, dict):
+            raise ValueError
+    except (struct.error, ValueError):
+        raise ExportError(f"{path} is damaged or incomplete (not a whole .safetensors file)") from None
+    return {k: v for k, v in header.items() if k != "__metadata__"}
+
+
 def _safetensors_keys(path: Path) -> list[str]:
-    """Tensor names of a .safetensors file from its header only (no tensor is read)."""
-    with open(path, "rb") as f:
-        (n,) = struct.unpack("<Q", f.read(8))
-        header = json.loads(f.read(n).decode("utf-8"))
-    return [k for k in header if k != "__metadata__"]
+    return list(safetensors_header(path))
 
 
 def check_adapter(peft_dir: str | os.PathLike, base_path: str | os.PathLike) -> dict:
@@ -315,7 +336,10 @@ def default_cache_dir() -> Path:
 
 
 def weight_files(base_path: Path) -> list[Path]:
-    return sorted(Path(base_path).glob("*.safetensors"))
+    """The base's weight files; a consolidated*.safetensors beside others is a second copy of the whole model
+    (Mistral repos) and left out."""
+    files = sorted(Path(base_path).glob("*.safetensors"))
+    return [p for p in files if not p.name.startswith("consolidated")] or files
 
 
 def base_weights_bytes(base_path: Path) -> int:
@@ -408,6 +432,7 @@ BASE_CACHE_KEEP = 2  # base GGUFs kept in the cache (the most recently used); an
 STALE_PART_SECONDS = 6 * 3600  # a `.part` file younger than this may belong to a conversion running in another process
 _log = logging.getLogger(__name__)
 _CACHE_NAME = re.compile(r"^.+-[0-9a-f]{16}-[a-z0-9_]+\.gguf$")  # `<folder name>-<hash>-<outtype>.gguf`
+_CACHE_PART = re.compile(r"^(.+\.gguf)(?:\.\d+-[0-9a-f]{8})?\.part$")  # (without the process: an earlier version's)
 
 
 def _cache_files(cache: Path) -> tuple[list[Path], list[Path]]:
@@ -423,7 +448,7 @@ def _cache_files(cache: Path) -> tuple[list[Path], list[Path]]:
                 continue
             if _CACHE_NAME.match(p.name):
                 gguf.append(p)
-            elif p.name.endswith(".gguf.part") and _CACHE_NAME.match(p.name[:-5]) \
+            elif (m := _CACHE_PART.match(p.name)) and _CACHE_NAME.match(m[1]) \
                     and time.time() - p.stat().st_mtime > STALE_PART_SECONDS:
                 stale.append(p)
         except OSError:
@@ -521,9 +546,10 @@ def base_gguf(base_path, *, llama_cpp_dir=None, cache_dir=None, appdata=None, ou
     if lc.convert_hf is None:
         raise ExportError(f"{CONVERT_HF} not found.\n{lc.report()}")
     cache.mkdir(parents=True, exist_ok=True)
-    part = final.with_name(final.name + ".part")
+    # a name of its own: another process may be converting the same base right now
+    part = final.with_name(f"{final.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part")
     cmd = [sys.executable, str(lc.convert_hf), str(base_path), "--outtype", outtype, "--outfile", str(part)]
-    return _used(_run_converter(cmd, part, final, "base GGUF", timeout), cache)
+    return _used(_run_converter(cmd, part, final, "base GGUF", timeout, shared=True), cache)
 
 
 def gguf_tensors(path: str | os.PathLike) -> dict[str, tuple[int, ...]]:

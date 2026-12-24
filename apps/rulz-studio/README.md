@@ -110,6 +110,12 @@ the prompt (other clothes, extra jewellery).
 
   **Score likeness** gives every picture of a test a face and body score against someone's photos. See
   [Likeness scores](#likeness-scores) below.
+
+  **Use a column** on a finished test takes one column further: **Use on Create** (your prompt and seed there stay),
+  **Save as look**, or **Sweep its strength**. The settings and trigger words come from a picture of that column. The best
+  column is chosen for you only when the likeness scores name a clear one. **Set up again** puts an old test back on the
+  page with its own prompts, seeds and card, and names every file that is not there any more. When two training runs
+  both have a "step 1000" column, the labels also carry the name of the run.
 - **Queue:** every job with its server, state, live preview and why it is waiting. Cancel one job, one batch or
   everything.
 - **Gallery:** filter by prompt text, recipe, model family, model file, LoRA, tag, rating and date. The detail view
@@ -129,6 +135,15 @@ the prompt (other clothes, extra jewellery).
   settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
   filter (**Videos only**; ticking it unticks **Grids only**, and the other way round); see Video below for what the
   detail view does with them.
+- **Upscale** (with pictures selected in the Gallery): up to 64 at a time, each with its own prompt, LoRAs and model. The
+  list shows every new size, or why a picture is skipped (a clip, a grid, a missing file, or it would not get larger). A
+  picture whose model has no upscale recipe, or that was made by an instruction or a workflow, is enlarged without
+  the detail pass. Each picture is its own batch in the queue.
+- **Export for training** (with pictures selected): copies them to a folder as `001.png` with `001.txt`. The caption is
+  the prompt as typed, without trigger words; one more word can be removed from all. Pictures made by an
+  instruction (Edit with a prompt) get no caption, and captions from inpaint are marked to check. Numbers go on after what
+  is in the folder and nothing is replaced. The PNG copies leave out the embedded prompt, model and LoRA names unless you
+  keep them; JPEG and WebP copies keep theirs.
 - **Rental:** rent a card on vast.ai and use it like one of your own; see [below](#rental-a-card-on-vastai).
 - **Settings:** servers (with the ComfyUI folder of each server on this PC), the Models check, library folder, RAM safety
   margin, prompt helper (LLM Suite address and model), default card, theme.

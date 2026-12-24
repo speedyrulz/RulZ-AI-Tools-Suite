@@ -27,7 +27,7 @@ static class WindowTests
         try
         {
             foreach (Action test in new Action[] { Layout, Scrolling, KeysOnTiles, Marks, OnlyVisibleDecoded, ScrolledAway, AfterDispose, LeastUsedGoes, OneLarge,
-                Decoding, CopyDown, CopyCancelled, CopyNotices, WindowsOpen, CullByHand, CullAnswers, NamesHidden, CopyFromWindow, CloseWhileCopying, OwnerClosesWhileCopying, Csv })
+                Decoding, CopyDown, CopyCancelled, CopyNotices, WindowsOpen, CullByHand, CullAnswers, NamesHidden, CopyFromWindow, CloseWhileCopying, OwnerClosesWhileCopying, Csv, WinsShown, WinsByKeys, WinsCsv, NoWins, TabsWhileCopying })
             {
                 ThumbLoader.Decode = decode;
                 Theme.Current = theme;
@@ -75,6 +75,8 @@ static class WindowTests
         Call(grid, "OnMouseDown", new MouseEventArgs(MouseButtons.Left, 1, r.X + r.Width / 2, r.Y + r.Height / 2 - grid.ScrollY, 0));
     }
 
+    static void Click(ButtonBase b) { Call(b, "OnClick", EventArgs.Empty); }
+
     static string Picture(string name, int width, int height)
     {
         string path = Path.Combine(_temp, name);
@@ -109,8 +111,23 @@ static class WindowTests
         s.Groups.Add(Group("Champion", 1, Entry(p[0], 1, LoserFate.Kept)));
         s.Groups.Add(Group("Runner-up", 2, Entry(p[1], 2, LoserFate.Moved)));
         s.Groups.Add(Group("Last 4", 4, Entry(p[2], 3, LoserFate.Moved), Entry(p[3], 3, LoserFate.Recycled)));
+        s.Results = Played();
         s.Groups.Add(Group("Last 8", 8, Entry(p[4], 5, LoserFate.Moved), Entry(p[5], 5, LoserFate.Unknown), Entry(p[6], 5, LoserFate.Moved), Entry(p[7], 5, LoserFate.Kept)));
         return s;
+    }
+
+    // Matches between 30 models with long names, two folders of the same name, and some without settings.
+    static List<MatchResult> Played()
+    {
+        var played = new List<MatchResult>();
+        for (int i = 0; i < 400; i++)
+            played.Add(new MatchResult
+            {
+                Round = 1, Left = @"C:\one\out\" + i + ".png", Right = (i % 4 == 0 ? @"C:\one\out\b" : @"C:\two\out\") + i + ".png", Outcome = i % 3 == 0 ? MatchOutcome.Right : MatchOutcome.Left,
+                LeftMade = i % 10 == 9 ? null : ShortSettings.Of(i == 1 ? "seldom" : "orchard_" + i % 30, "euler", new[] { "rust" }),
+                RightMade = i % 10 == 8 ? ShortSettings.None : ShortSettings.Of("orchard_" + i * 7 % 30 + " with quite a long name that doesn't fit in a narrow window at all", i % 2 == 0 ? "heun" : "euler", i % 5 == 0 ? new string[0] : new[] { "rust", "dew" }),
+            });
+        return played;
     }
 
     static ThumbGrid GridOf(Form form, IEnumerable<string> paths, SemaphoreSlim slots)
@@ -548,6 +565,24 @@ static class WindowTests
                     w.Size = w.MinimumSize;
                     Paint(w);
                     AllInside(w, "small standings, " + look);
+                    w.Size = new Size(1000, 700);
+                    Click(w.Tabs.Parts[1]);
+                    foreach (ButtonBase by in w.By.Parts)
+                    {
+                        Click(by);
+                        Paint(w);
+                        AllInside(w, "wins by " + by.Text + ", " + look);
+                    }
+                    w.Size = w.MinimumSize;
+                    foreach (ButtonBase by in w.By.Parts)
+                    {
+                        Click(by);
+                        Paint(w);
+                        AllInside(w, "small wins by " + by.Text + ", " + look);
+                        Check(w.Wins.Height >= 2 * w.Wins.RowHeight, "with room for some rows, " + look + ": " + w.Wins.Height + " of " + w.Wins.RowHeight);
+                    }
+                    Rectangle row = w.Wins.RowAt(0);
+                    Check(w.Wins.ClientSize.Width >= row.Right && w.Wins.AutoScrollMinSize.Width == 0, "rows never scroll sideways, " + look);
                     return true;
                 }), "the standings open and close, " + look);
                 Check(Drive(() => CullWindow.Show(null, newLook, images, false, null), delegate
@@ -671,6 +706,122 @@ static class WindowTests
             var files = Directory.GetFiles(folder);
             Check(closing && closings == 2 && asked == 0, "after the current file, without a question: " + closings + ", " + asked);
             Check(files.Length > 0 && files.Length < 300 && files.All(f => new FileInfo(f).Length == 2000000), "no half file is left, of " + files.Length);
+        }
+    }
+
+    static void Key(TallyList list, Keys key) { Call(list, "OnKeyDown", new KeyEventArgs(key)); }
+
+    static void WinsShown()
+    {
+        foreach (bool newLook in new[] { false, true })
+            using (var w = new StandingsWindow(null, newLook, Eight(), null, null))
+            {
+                w.Show();
+                string images = w.Line.Text;
+                Check(w.Grid.Visible && !w.Wins.Visible && !w.By.Visible && w.Tabs.Selected == 0, "the images come first");
+                Click(w.Tabs.Parts[1]);
+                Check(!w.Grid.Visible && w.Wins.Visible && w.By.Visible && !w.CopyButton.Visible && !w.Chooser.Visible && !w.CountText.Visible && w.CsvButton.Visible, "the other tab has its own controls");
+                Check(w.By.Selected == 0 && w.Wins.Count == 2 && w.Line.Text.Contains("hint, not a test") && w.Line.Text.Contains("\n100 matches between images from the same folder aren't counted.\nEarlier matches"), "wins by folder, and what isn't counted: " + w.Line.Text);
+                Check(w.Wins.AccessibilityObject.GetChild(0).Name == @"C:\one\out, Won 200 of 300 matches, 67%" && w.Wins.TipOf(1).StartsWith("C:\\two\\out\n"), "the whole path is told: " + w.Wins.AccessibilityObject.GetChild(0).Name);
+                Click(w.By.Parts[2]);
+                Check(w.By.Selected == 2 && w.Wins.Count > 30 && w.Wins.AccessibleName == "Wins by model" && w.Line.Text.Contains("because a file doesn't tell its model") && w.Line.Text.Contains("because the settings weren't recorded"), "by model: " + w.Line.Text);
+                int last = w.Wins.Count - 1;
+                Check(w.Wins.AccessibilityObject.GetChildCount() == last + 1 && w.Wins.AccessibilityObject.Role == AccessibleRole.List && w.Wins.AccessibilityObject.GetChild(last).Name.EndsWith(", Too few to tell"), "too few is told: " + w.Wins.AccessibilityObject.GetChild(last).Name);
+                Check(w.By.Parts.All(b => (newLook ? b.AccessibilityObject.Role : b.AccessibleRole) == AccessibleRole.RadioButton) && w.By.Parts.Select(b => newLook ? (b.AccessibilityObject.State & AccessibleStates.Checked) != 0 : ((CheckBox)b).Checked).SequenceEqual(new[] { false, false, true, false }), "screen readers are told which one is picked");
+                Click(w.Tabs.Parts[0]);
+                Check(w.Grid.Visible && !w.Wins.Visible && !w.By.Visible && w.CopyButton.Visible && w.CsvButton.Enabled && w.Line.Text == images, "and back");
+                Click(w.Tabs.Parts[1]);
+                Check(w.By.Selected == 2 && w.Wins.Count > 30, "the choice stays");
+            }
+    }
+
+    static void WinsByKeys()
+    {
+        using (var w = new StandingsWindow(null, true, Eight(), null, null))
+        {
+            w.Show();
+            Click(w.Tabs.Parts[1]);
+            Click(w.By.Parts[2]);
+            TallyList list = w.Wins;
+            Func<bool> inView = () => list.RowAt(list.Current).Top >= 0 && list.RowAt(list.Current).Bottom <= list.ClientSize.Height;
+            Key(list, Keys.Up);
+            Check(list.Current == 0 && list.ScrollY == 0, "up at the first stays");
+            bool seen = true;
+            for (int i = 1; i < list.Count; i++) { Key(list, Keys.Down); seen &= list.Current == i && inView(); }
+            Check(seen && list.ScrollY > 0, "down goes through all of them, each in view");
+            Key(list, Keys.Down);
+            Check(list.Current == list.Count - 1, "and stops at the last");
+            Key(list, Keys.PageUp);
+            Check(list.Current < list.Count - 2 && inView(), "a page up");
+            Key(list, Keys.Home);
+            Check(list.Current == 0 && list.ScrollY == 0, "Home");
+            Key(list, Keys.End);
+            Check(list.Current == list.Count - 1 && inView(), "End");
+            Rectangle r = list.RowAt(list.Current - 1);
+            Call(list, "OnMouseDown", new MouseEventArgs(MouseButtons.Left, 1, r.X + 5, r.Y + 5, 0));
+            Check(list.Current == list.Count - 2, "a click");
+            Click(w.By.Parts[3]);
+            Check(list.Current == 0 && list.ScrollY == 0 && list.Count == 2, "another choice starts at the top");
+        }
+    }
+
+    static void WinsCsv()
+    {
+        string file = Path.Combine(_temp, "wins.csv");
+        Notice told = null;
+        Standings s = Eight();
+        using (var w = new StandingsWindow(null, false, s, null, (n, owner) => { told = n; return DialogResult.OK; }))
+        {
+            w.PickCsv = () => file;
+            w.Show();
+            Click(w.Tabs.Parts[1]);
+            Click(w.By.Parts[1]);
+            w.CsvButton.PerformClick();
+            Check(told == null && File.ReadAllBytes(file)[0] == 0xEF && File.ReadAllText(file) == Tally.Of(s.Results, TallyBy.Lora).ToCsv() && File.ReadAllText(file).StartsWith("LoRA,"), "the CSV has the wins that are shown");
+            w.PickCsv = () => _temp; // a folder
+            w.CsvButton.PerformClick();
+            Check(told != null && told.Title == "Couldn't save the wins", "wins that can't be written are told");
+            Click(w.Tabs.Parts[0]);
+            w.PickCsv = () => file;
+            w.CsvButton.PerformClick();
+            Check(File.ReadAllText(file) == s.ToCsv(), "on the images' tab it is the standings");
+        }
+    }
+
+    static void NoWins()
+    {
+        Standings s = Eight();
+        s.Results = Enumerable.Range(0, 12).Select(i => new MatchResult { Left = @"C:\a\" + i + ".png", Right = @"C:\a\b" + i + ".png", Outcome = MatchOutcome.Left, LeftMade = ShortSettings.Of("orchard", "euler", new string[0]), RightMade = ShortSettings.Of("meadow", null, new string[0]) }).ToList();
+        using (var w = new StandingsWindow(null, true, s, null, null))
+        {
+            w.Show();
+            Click(w.Tabs.Parts[1]);
+            Check(w.By.Selected == 2 && w.Wins.Count == 2 && w.CsvButton.Enabled, "opens on the first choice that has something: " + w.By.Selected);
+            Click(w.By.Parts[0]);
+            Paint(w);
+            Key(w.Wins, Keys.Down);
+            Key(w.Wins, Keys.End);
+            Check(w.Wins.Count == 0 && !w.CsvButton.Enabled && w.Wins.Current == -1 && w.Wins.AccessibilityObject.Description.Contains("no match was between two different groups"), "nothing to compare is said");
+            Click(w.By.Parts[3]);
+            Check(w.Wins.AccessibilityObject.Description.Contains("PNG files"), "and where settings come from");
+            Click(w.Tabs.Parts[0]);
+            Check(w.CsvButton.Enabled, "the standings can still be saved");
+        }
+    }
+
+    static void TabsWhileCopying()
+    {
+        string folder = Path.Combine(_temp, "tabs");
+        Directory.CreateDirectory(folder);
+        bool told = false, off = false;
+        using (var w = new StandingsWindow(null, true, Eight(), null, (n, owner) => { told = true; return DialogResult.OK; }))
+        {
+            w.PickFolder = () => folder;
+            w.Show();
+            w.CopyButton.TextChanged += delegate { off |= w.CopyButton.Text == "Cancel"; };
+            w.CopyButton.PerformClick();
+            off &= !w.Tabs.Enabled;
+            Check(WaitFor(() => told) && off && w.Tabs.Enabled, "the tabs are off while files are copied, so Cancel stays in view");
         }
     }
 

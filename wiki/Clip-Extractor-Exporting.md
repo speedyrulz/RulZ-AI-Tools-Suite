@@ -29,6 +29,7 @@ Only when **both** the In and Out points are on keyframes (or at the very start 
 - the picture is **flipped**
 - a **colour match** is applied
 - **distortion repair** is on
+- a [video model](#clips-for-a-video-model) is chosen and the video does not have its frame rate (or the rate varies, the video ends before the clip does, or the cut would have an extra last frame)
 
 Lossless cuts land exactly on In and Out in MP4, MOV, MKV, WebM, MPEG-TS, FLV and AVI, with one exception. In video with *open GOPs* (HEVC from the x265 encoder by default, MPEG-2, some H.264) the last few frames before a keyframe can't be shown without that keyframe, so when Out is on one, it has to stay in the file:
 
@@ -53,11 +54,20 @@ If you save a lossless cut in a format that can't hold one of the source's track
 | Quality (CQ) | Lower is better quality and a bigger file. 0 to 51; 18 is the default and 18 to 24 is typical. |
 | Preset | p1 (fastest), p3, p4, p5 (balanced), p6 or p7 (best). There is no p2. Default p5. |
 | Audio | Copy if MP4-compatible (otherwise AAC), always AAC, or none. |
-| Frame rate | Defaults to **24**. "Same as source" keeps the original. See below. |
+| Frame rate | Defaults to **24**. "Same as source" keeps the original. Fixed to the model's rate with a [video model](#clips-for-a-video-model). See below. |
 
 ### Frame rate
 
 Pick a preset or type a rate such as `48`, `23.976` or `24000/1001`. The clip is resampled by duplicating or dropping frames. NTSC presets use exact fractions, so "23.976" really is 24000/1001. Audio is not affected.
+
+### Clips for a video model
+
+With [Fixed length](Clip-Extractor-Fixed-Length-Clips#frames-for-a-video-model) on and a model picked under **Frames for**, the Export dialog, Quick export and the clip list write exactly that many frames at the model's rate.
+
+- The Export dialog shows the frame count, and its Frame rate box is fixed to that rate.
+- **Lossless** is offered only when the video already has that rate (a short clip of a 23.976 fps video counts as 24), its frame rate does not vary, and the cut would not end with an extra frame, on top of the usual conditions.
+- After the export the app counts the frames in the file. If the count is off, the clip is still saved and you are told to check it (in the clip list its status is "saved, check").
+- The sound may run a few hundredths of a second past the picture.
 
 ### Keyframes in your exports
 
@@ -77,7 +87,7 @@ When [Distortion Repair](Clip-Extractor-Distortion-Repair) is on, ffmpeg decodes
 
 - Exports the current selection, or the **whole video** when nothing is selected.
 - Saves straight to the output folder, no dialog.
-- Uses the codec, CQ, preset, audio and frame rate from *Preferences*. Out of the box that is H.264, CQ 18, preset p5, 24 fps, audio copied when possible.
+- Uses the codec, CQ, preset, audio and frame rate from *Preferences*. Out of the box that is H.264, CQ 18, preset p5, 24 fps, audio copied when possible. With a [video model](#clips-for-a-video-model), its rate and frame count are used instead of the frame rate setting.
 - Applies the current rotation, flip, crop, scale, colour match and distortion repair.
 - Shows progress and a **Cancel** button in the status bar. Cancelling removes the partial file.
 
@@ -106,7 +116,7 @@ Use **Open last export** (Ctrl+Shift+O) to jump straight to the file you just ma
 
 Since 1.12.0. Select a clip (In/Out marks, a lone mark, or the fixed-length box) and press **Ctrl+P**, click **Frames as PNG**, or use *File > Save every frame as PNG*. In the [Clip List](Clip-Extractor-Clip-List), right-click clips and choose *Export frames as PNG* to do the same for each of them.
 
-- **What is written**: one PNG per source frame from In (included) to Out (not included), nothing dropped and nothing repeated. There is no frame-rate change, so Quick export's 24 fps default does not apply.
+- **What is written**: one PNG per source frame from In (included) to Out (not included), nothing dropped and nothing repeated. There is no frame-rate change, so neither Quick export's 24 fps default nor a video model applies.
 - **Where**: a new folder per clip in the output folder, named `<video>_<In timecode>_f<In frame>_frames` (with `_repair` and `_crop` added when those are on; an existing folder gets `_1`, `_2`, ... instead of being reused). The files are `<video>_f000030.png` and so on, numbered by each frame's place in the video, so a clip from frame 30 starts at `f000030`.
 - **Variable-frame-rate video**: the files are numbered one after another from that first number, so later names can differ from the S key's (which counts by time), and the frame count shown before starting is an estimate.
 - **Picture settings**: the same as a clip export: rotation, flip, crop, *Scale to*, colour match and distortion repair. From the button or Ctrl+P they are the current ones; from the clip list, each clip's own. The colours match the S key's PNG.
