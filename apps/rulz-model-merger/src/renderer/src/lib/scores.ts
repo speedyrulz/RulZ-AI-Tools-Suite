@@ -124,6 +124,8 @@ export interface ScoreActionInput {
   busy: boolean
   /** A sweep is running. */
   sweepRunning: boolean
+  /** A grid is being scored for likeness. */
+  likenessRunning?: boolean
   /** ComfyUI is reachable and this app may queue on it. */
   connected: boolean
 }
@@ -138,6 +140,7 @@ export function scoreAction(i: ScoreActionInput): ScoreAction {
   else if (i.scores.blocked) disabled = i.scores.blocked
   else if (i.scores.setupProblem) disabled = i.scores.setupProblem
   else if (i.busy) disabled = 'Scores are being made for a grid. Wait for them to finish or cancel them first.'
+  else if (i.likenessRunning) disabled = 'The likeness of a grid is being scored. Wait for it to finish or cancel it first.'
   else if (render && referenceRenderProblem(i.job.request)) disabled = referenceRenderProblem(i.job.request)
   else if (render && i.sweepRunning) disabled = 'A sweep is running. Wait for it to finish first.'
   else if (render && !i.connected) disabled = 'Model A alone needs a connected ComfyUI server (and its shared queue accepted, for a server the app did not start).'

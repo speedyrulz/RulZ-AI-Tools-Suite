@@ -4,7 +4,7 @@ stubs, and the idle clock is a fake one."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import ui_support
@@ -25,6 +25,7 @@ class FakePoller(QObject):
     status = Signal(str, object)
     responding = Signal(str, bool)
     round_failed = Signal(str)
+    jobs = Signal(str, object)
 
     def __init__(self, interval_ms=5000, timeout_ms=3000, fail_limit=3, parent=None):
         super().__init__(parent)
@@ -36,6 +37,9 @@ class FakePoller(QObject):
     def watch(self, profile_id, url):
         self.calls.append(("watch", profile_id, url))
         self.urls[profile_id] = url
+
+    def read_jobs(self, profile_id):
+        return False
 
     def unwatch(self, profile_id):
         if profile_id in self.urls:
@@ -618,7 +622,12 @@ def test_a_restart_picks_again_with_its_own_card_free(make, monkeypatch):
     inst.catalog = window.catalog_for(profile)
     window.manager._instances[profile.id] = inst
     window._on_state_changed(profile.id)
+    # A running server's queue is looked at before a restart: this one is idle.
+    monkeypatch.setattr(window.status_poller, "read_queue",
+                        lambda url, done, timeout_ms: QTimer.singleShot(0, window, lambda: done((0, 0))),
+                        raising=False)
     window._restart_current()
+    QCoreApplication.processEvents()
     assert picked[0].gpus[0].uuid == "GPU-aaaa"     # its own card is not "taken" by itself
 
 
