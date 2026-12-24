@@ -13,7 +13,7 @@ import { formFits, pressStart, saveForm, savedForm, startSnap, subscribeStart } 
 import {
   Group, KINDS, Kind, OptFile, OptOther, PanelState, PC, TestOptions, TargetRow,
   addExtra, addFile, addPrompt, addSoup, draftOf, draftSig, driverLines, fileText, groupsOf, initialState, restoreState,
-  removePrompt, removeRow, removeSoup, setExtraFiles, setField, setFile, setPrompt, testHref, toggleDevice, toggleTick, whenText, whereLabel
+  removePrompt, removeRow, removeSoup, setExtraFiles, setField, setFile, setPrompt, testHref, toggleBase, toggleDevice, toggleTick, whenText, whereLabel
 } from './testsModel'
 import { useCheck, useTestOptions, useTestsList } from './useTests'
 import { useModal } from './ui'
@@ -255,6 +255,11 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
                   <input className="rz-input" value={st.strengths} aria-label="Strengths" onChange={(e) => update((s) => setField(s, 'strengths', e.target.value))} />
                 </label>
                 <p className="cp-hint tl-wide">Separate the numbers with commas, semicolons or spaces.</p>
+                <label className="tl-gpu tl-base tl-wide">
+                  <input type="checkbox" checked={st.base} onChange={() => update(toggleBase)} />
+                  <span>Also render without the LoRA</span>
+                </label>
+                <p className="cp-hint tl-wide">Adds one shared column with no LoRA (strength 0), one more picture per prompt and seed. Framing, softness and the suggestion are judged against it.</p>
                 {built?.problems.map((p) => <p key={p} className="cp-err tl-wide" role="alert">{p}</p>)}
               </section>
 
