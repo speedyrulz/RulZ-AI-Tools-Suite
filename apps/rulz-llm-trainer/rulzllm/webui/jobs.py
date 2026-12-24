@@ -429,13 +429,20 @@ def export_command(run_dir: str | Path, step: int, out_dir: str | Path, check: b
     return cmd + ["--out", str(out_dir)]
 
 
-def taskscores_command(run_dir: str | Path, adapter: str | Path, model: str, *, set_id: str | None = None,
-                       per_family: int | None = None, seed: int | None = None, attempts: int = 2,
-                       minutes_per_task: float = 5.0, out: str | Path | None = None) -> list[str]:
-    """`python -m rulzllm.taskscores`: runs base vs base + adapter practice batches through LLM Suite."""
-    cmd = [sys.executable, "-m", "rulzllm.taskscores", str(run_dir), "--adapter", str(adapter), "--model", str(model),
-           "--attempts", str(int(attempts)), "--minutes-per-task", str(float(minutes_per_task)),
-           "--no-verdict"]  # the page works it out itself; the job would seem to run on while it reads the data
+def taskscores_command(run_dir: str | Path, adapter: str | Path | Sequence[str], model: str, *,
+                       set_id: str | None = None, per_family: int | None = None, seed: int | None = None,
+                       attempts: int = 2, minutes_per_task: float = 5.0, out: str | Path | None = None,
+                       scale: Sequence[float] | None = None) -> list[str]:
+    """`python -m rulzllm.taskscores`: runs base vs base + adapter practice batches through LLM Suite. `adapter`: one,
+    or a list of them (one variant each), with `scale` their strengths in the same order (None: all 1.0)."""
+    adapters = [adapter] if isinstance(adapter, (str, Path)) else list(adapter)
+    cmd = [sys.executable, "-m", "rulzllm.taskscores", str(run_dir)]
+    for one in adapters:
+        cmd += ["--adapter", str(one)]
+    if scale is not None and any(float(x) != 1.0 for x in scale):
+        cmd += [f"--scale={float(x)}" for x in scale]  # with "=": "-1e-05" alone would be read as an option
+    cmd += ["--model", str(model), "--attempts", str(int(attempts)), "--minutes-per-task", str(float(minutes_per_task)),
+            "--no-verdict"]  # the page works it out itself; the job would seem to run on while it reads the data
     if set_id:
         cmd += ["--set-id", str(set_id)]
     else:

@@ -12,6 +12,9 @@ The test is an exact two-sided paired sign-flip test with the task as the unit (
 d is a task's number of paired tries solved with the adapter minus the number solved without it, and p is the share of
 all sign assignments of the d's whose |sum| is at least the observed one. It is counted in whole numbers, so a p right
 at the threshold cannot be pushed across it by rounding.
+
+When m variants are compared with the same base run, one of them passes by luck more often, so each needs p < 0.05 / m
+(Bonferroni): `assess(..., m)`, with `compared(variants)` for m.
 """
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ from pathlib import Path
 
 from .suite import SCORED
 
-SIGNIFICANCE = 20  # a verdict needs p < 1 / SIGNIFICANCE = 0.05
+SIGNIFICANCE = 20  # a verdict needs p < 1 / SIGNIFICANCE = 0.05, divided by the number of variants compared
 MIN_DIFFERING = 6  # the smallest p of n differing tasks is 2 / 2**n: below 0.05 from 6 tasks on
 BETTER, WORSE, CLOSE = "better", "worse", "too close to tell"
 GROUPS = (("never", "Never in the data"), ("held_out", "Held out (used to follow the run)"), ("trained", "Trained on"))
@@ -242,11 +245,24 @@ def sign_flip_counts(differences: list[int]) -> tuple[int, int]:
     return sum(n for k, n in enumerate(ways) if abs(2 * k - total) >= observed), 2 ** len(sizes)
 
 
-def _verdict(differences: list[int]) -> dict:
+def compared(variants: object) -> int:
+    """m for `assess`: the variants of a finished file that have a comparable result (at least 1)."""
+    return max(1, sum(isinstance(v, dict) and v.get("comparable") is True for v in variants or []))
+
+
+def min_differing(m: int = 1) -> int:
+    """The fewest tasks that must differ for any verdict: the smallest n with 2 / 2**n < 1 / (SIGNIFICANCE * m)."""
+    n = 1
+    while 2 ** n <= 2 * SIGNIFICANCE * m:
+        n += 1
+    return n
+
+
+def _verdict(differences: list[int], m: int = 1) -> dict:
     """`word` (better | worse | too close to tell), `p`, and the tasks the adapter won, lost and tied."""
     hits, assignments = sign_flip_counts(differences)
     total = sum(differences)
-    word = CLOSE if total == 0 or hits * SIGNIFICANCE >= assignments else (BETTER if total > 0 else WORSE)
+    word = CLOSE if total == 0 or hits * SIGNIFICANCE * m >= assignments else (BETTER if total > 0 else WORSE)
     return {"word": word, "p": hits / assignments, "tasks": len(differences),
             "wins": sum(d > 0 for d in differences), "losses": sum(d < 0 for d in differences),
             "ties": sum(d == 0 for d in differences)}
@@ -259,11 +275,12 @@ def _solved(row: dict) -> tuple[bool | None, bool | None]:
     return _OUTCOMES.get(row.get("outcome"), (None, None))
 
 
-def assess(pairs: object, training: TrainingTasks) -> dict | None:
+def assess(pairs: object, training: TrainingTasks, m: int = 1) -> dict | None:
     """The groups and the verdict of a comparison's `pairs.tasks` rows; None when no try in them has a score.
 
-    `{scored_tasks, trained_tasks, groups, verdict, basis, basis_count, training}`: `groups` (None when the training
-    ids are unknown) holds per group `{key, label, tasks, base: [solved, scored], adapter: [solved, scored]}`;
+    `m`: how many variants were judged against this base run together; the threshold is 0.05 / m.
+    `{scored_tasks, trained_tasks, groups, verdict, basis, basis_count, training, compared}`: `groups` (None when the
+    training ids are unknown) holds per group `{key, label, tasks, base: [solved, scored], adapter: [solved, scored]}`;
     `verdict` is judged on the tasks never in the data (`basis` "never"), or on all tasks (`basis` "all") when there is
     no such task or it cannot be told which they are."""
     tasks: dict[str, dict] = {}
@@ -300,7 +317,8 @@ def assess(pairs: object, training: TrainingTasks) -> dict | None:
     return {"scored_tasks": len(tasks),
             "trained_tasks": sum(t in training.train for t in tasks) if training.known else 0,
             "groups": groups, "basis": basis, "basis_count": len(judged),
-            "verdict": _verdict([tasks[t]["d"] for t in judged if tasks[t]["d"] is not None]), "training": training}
+            "verdict": _verdict([tasks[t]["d"] for t in judged if tasks[t]["d"] is not None], m), "training": training,
+            "compared": m}
 
 
 # ------------------------------------------------------------------------------------------------ in words
@@ -317,6 +335,13 @@ def verdict_line(result: dict) -> str:
     p = "p < 0.001" if v["p"] < 0.001 else f"p = {v['p']:.3f}"
     return (f"Verdict: {word}. Of {v['tasks']} tasks, {v['wins']} did better with the adapter, {v['losses']} worse and "
             f"{v['ties']} the same ({p}).")
+
+
+def stricter_line(m: int) -> str | None:
+    if m < 2:
+        return None
+    return (f"The bar is stricter because {m} variants were compared: a verdict needs p below 0.05 / {m} = "
+            f"{1 / (SIGNIFICANCE * m):.3g}.")
 
 
 def note_lines(result: dict) -> list[str]:
@@ -340,8 +365,11 @@ def note_lines(result: dict) -> list[str]:
     if training.known and training.untagged:
         what = "rows of the data files" if training.approximate else "training samples"
         out.append(f"{training.untagged} {what} carry no task id and could not be checked.")
+    m = result.get("compared", 1)
+    if stricter := stricter_line(m):
+        out.append(stricter)
     if result["verdict"]["word"] == CLOSE:
-        out.append(f"A verdict needs at least {MIN_DIFFERING} tasks that differ between the two runs.")
+        out.append(f"A verdict needs at least {min_differing(m)} tasks that differ between the two runs.")
     return out
 
 

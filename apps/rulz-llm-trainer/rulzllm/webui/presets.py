@@ -38,14 +38,14 @@ PRESET_KEYS = (
     "model_path", "base_format", "model_revision", "max_tokens",
     "rank", "alpha", "rslora", "targets", "target_list", "exclude",
     "epochs", "max_steps", "tokens_per_step", "lr", "warmup_steps", "schedule", "weight_decay", "max_grad_norm", "seed",
-    "eval_every", "save_every", "keep_checkpoints",
+    "eval_every", "save_every", "keep_checkpoints", "keep_best", "early_stop",
     "vram_limit_gb", "tile_mlp", "activation_offload", "keep_blocks", "keep_blocks_n", "block_swap", "loss", "ce_chunk",
-    "export_gguf", "logits_check",
+    "export_gguf", "logits_check", "export_best",
     "gpu_mode", "gpu_primary", "gpu_second", "gpu_balance", "gpu_split_plan",
 )
 
 _TEXT = {"model_path", "model_revision", "held_out_ids", "target_list", "exclude", "gpu_split_plan", "eval_probes"}
-_SWITCHES = {"rslora", "activation_offload", "export_gguf", "logits_check"}
+_SWITCHES = {"rslora", "activation_offload", "export_gguf", "logits_check", "keep_best", "export_best"}
 _CHOICES = {
     "base_format": runconfig.BASE_FORMAT_CHOICES, "long_sessions": runconfig.LONG_SESSION_CHOICES,
     "targets": runconfig.TARGET_CHOICES, "schedule": runconfig.SCHEDULE_CHOICES, "loss": runconfig.LOSS_CHOICES,
@@ -56,9 +56,9 @@ _NUMBERS = {
     "max_tokens", "held_out_every", "text_window", "text_overlap", "rank", "alpha", "epochs", "max_steps",
     "tokens_per_step", "lr", "warmup_steps", "weight_decay", "max_grad_norm", "seed", "eval_every", "save_every",
     "keep_checkpoints", "vram_limit_gb", "tile_mlp", "keep_blocks_n", "block_swap", "ce_chunk", "eval_probe_every",
-    "eval_max_new_tokens", "eval_pairs_every",
+    "eval_max_new_tokens", "eval_pairs_every", "early_stop",
 }
-_MAY_BE_EMPTY = {"max_steps", "vram_limit_gb", "gpu_second"}  # None here is a choice, not a lost value
+_MAY_BE_EMPTY = {"max_steps", "vram_limit_gb", "gpu_second", "early_stop"}  # None here is a choice, not a lost value
 
 _lock = threading.Lock()
 

@@ -2,7 +2,8 @@
 
 State badge (word and icon), progress, train-loss and held-out charts, tokens per second, memory as numbers against the
 limit, time left, the log tail, **Stop** (writes STOP: the trainer finishes the step, saves, exports and ends),
-**Resume** for a stopped, failed or interrupted run (`--resume`), checkpoints and exports, and the earlier runs. A run
+**Resume** for a stopped, failed or interrupted run (`--resume`), checkpoints (marked Best and Pinned, with Pin /
+Unpin) and exports, and the earlier runs. A run
 started outside this WebUI (the command line) shows as running, by its folder's lock (rulzllm/runlock.py).
 
 The helpers at the top are pure (no NiceGUI elements), so the tests call them with a status dict.
@@ -19,7 +20,8 @@ from nicegui import ui
 
 from ..runlock import is_held
 from . import presets, state
-from .export_page import EFFECT_TOO_SMALL, check_lines, checkpoint_rows
+from .export_page import (EFFECT_TOO_SMALL, best_export_error, best_note, check_lines, checkpoint_marks,
+                          checkpoint_rows, export_tags, export_title, pin_and_say, pins_state)
 from .frame import STATUS, StatusBadge, frame, notify_error, notify_ok, open_folder
 from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, has_resume_point, list_checkpoints,
                    list_exports,
@@ -39,6 +41,7 @@ HELPER_STATUS = {  # the states rulzllm.helper writes to helper.json
     "stopped": ("Stopped", "stop_circle", "info"),
     "crashed": ("Crashed", "error", "danger"),
 }
+BEFORE_TRAINING = ("starting", "preparing", "downloading", "loading", "calibrating")
 HELPER_RESULT = {"timeout": "The trainer stopped it after waiting for the last checkpoint.",
                  "crashed": "It ended with an error (see helper.log in the run folder).",
                  "not started": "It could not be started."}
@@ -509,6 +512,8 @@ def error_messages(status: dict | None, last_exit: dict | None, log_text: str = 
         else:
             out.append("The logits check failed: the GGUF adapter does not match the PEFT adapter. The PEFT folder is "
                        "still valid.")
+    if best_export_error(st):
+        out.append(best_export_error(st))
     if last_exit and last_exit.get("exit_code") not in (0, None) and not last_exit.get("forced"):
         lines = (log_text or "").splitlines()
         marks = [i for i, ln in enumerate(lines) if ln.startswith("--- ")]  # a resume starts a new section
@@ -532,6 +537,19 @@ def notes(status: dict | None) -> list[str]:
     if st.get("held_out_note"):
         out.append(str(st["held_out_note"]))
     return out
+
+
+def early_stop_text(status: dict | None) -> str:
+    """Why a run ended before its planned steps (status.json `early_stopped`); empty when it did not."""
+    info = (status or {}).get("early_stopped")
+    try:
+        step, planned, patience = int(info["step"]), int(info["planned_steps"]), int(info["patience"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    text = (f"Stopped early at step {step} of {planned} because the held-out loss did not improve in {patience} "
+            f"measurement{'' if patience == 1 else 's'}")
+    best = info.get("best_step")
+    return text + (f"; the best was step {best}." if isinstance(best, int) else ".")
 
 
 def checkpoint_text(status: dict | None, job_dir: str | Path) -> str:
@@ -726,18 +744,50 @@ def build() -> None:
                         ui.button(icon="folder_open", on_click=lambda _e, t=target: open_folder(t), color=None) \
                             .props("flat round dense").classes("rz-icon-btn").tooltip("Show in the file manager")
 
+        def toggle_pin(job_dir: Path, step: int, on: bool) -> None:
+            pin_and_say(job_dir, step, on)  # first: the next line removes the button that was clicked
+            tick()
+
+        def checkpoint_list(job_dir: Path, status: dict | None) -> None:
+            """One line per checkpoint on disk: its held-out loss, its marks and Pin / Unpin."""
+            pins, why = pins_state(job_dir)
+            rows = checkpoint_marks(status, job_dir, pins)
+            for r in rows:
+                if not r["on_disk"]:
+                    continue
+                with ui.row().classes("items-center gap-3 no-wrap"):
+                    ui.label(f"step {r['step']}").classes("text-sm rz-num w-24")
+                    ui.label("not measured" if r["loss"] is None else f"held-out {r['loss']:.4f}") \
+                        .classes("text-sm rz-num rulz-muted w-32")
+                    with ui.row().classes("items-center gap-2 no-wrap w-32"):
+                        if r["best"]:
+                            ui.badge("Best", color=None).classes("rz-badge rz-new")
+                        if r["pinned"]:
+                            ui.badge("Pinned", color=None).classes("rz-badge")
+                    if pins is not None:  # unknown pins: no button claims either state
+                        button("Unpin" if r["pinned"] else "Pin", icon="push_pin",
+                               on_click=lambda _e=None, s=r["step"], on=not r["pinned"]: toggle_pin(job_dir, s, on)) \
+                            .props("no-wrap dense").classes("shrink-0").mark(f"pin-{r['step']}")
+            if why:
+                ui.label(why).classes("text-sm rz-warn")
+            note = best_note(status, rows)
+            if note:
+                ui.label(note).classes("text-sm")
+
         def fill_files(job_dir: Path, status: dict | None) -> None:
             files_box.clear()
             line = checkpoint_text(status, job_dir)
             exports = list_exports(job_dir)
+            tags = export_tags(exports, status, job_dir)
             with files_box:
                 if line:
                     ui.label(line).classes("text-sm")
+                    checkpoint_list(job_dir, status)
                 else:
                     ui.label("No checkpoint yet.").classes("rz-hint")
             for e in exports[:4]:
                 with files_box:
-                    ui.label(e["name"]).classes("rz-card-title")
+                    export_title(e["name"], tags[e["path"]])
                 if e["peft"]:
                     path_row(files_box, "PEFT folder", job_dir, e["peft"], absolute=True)
                 for g in e["gguf"]:
@@ -820,7 +870,8 @@ def build() -> None:
             run_label.set_text(Path(job_dir).name)
             badge.set(shown)
             stop_btn.set_visibility(running or outside)
-            stop_hint.set_visibility(running or outside)
+            early = "" if shown in BEFORE_TRAINING else early_stop_text(status)  # a resume may yet train on
+            stop_hint.set_visibility((running or outside) and not early)  # an ended run has nothing to resume
             resume_btn.set_visibility(can_resume(shown, running_job, job_dir))
             resume_btn.set_enabled(not running_job)
             folder_btn.set_visibility(Path(job_dir).is_dir())
@@ -976,15 +1027,21 @@ def build() -> None:
                             ui.icon("error").classes("rz-err")
                             ui.label(msg).classes("text-sm rz-err whitespace-pre-line")
             note_msgs = tuple(notes(status))
-            if view.get("note_key") != note_msgs:
-                view["note_key"] = note_msgs
+            if view.get("note_key") != (early, note_msgs):
+                view["note_key"] = (early, note_msgs)
                 note_box.clear()
                 with note_box:
+                    if early:
+                        with ui.row().classes("rz-banner info items-start gap-2 no-wrap w-full"):
+                            ui.icon("flag").classes("text-base")
+                            ui.label(early).classes("text-sm")
                     for msg in note_msgs:
                         ui.label(msg).classes("rz-hint")
             # files and log
+            pins, pins_why = pins_state(job_dir)
             files_key = (str(job_dir), tuple(st_.get("checkpoints") or []), tuple(list_checkpoints(job_dir)),
-                         repr(st_.get("exports")),
+                         repr(st_.get("exports")), repr(st_.get("held_out")), repr(st_.get("best_export")),
+                         None if pins is None else tuple(sorted(pins)), pins_why,
                          repr(st_.get("logits_check")), shown)
             if view["files_key"] != files_key:
                 view["files_key"] = files_key
