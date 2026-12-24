@@ -305,11 +305,18 @@ class _SetupDialog(QDialog):
         self._next()
 
     def _download(self):
+        files = self.downloads()
+        try:
+            for _, dest, _, _ in files:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._fail(f"The folder for the AI model could not be made: {e.strerror or e}\n{dest.parent}")
+            return
         self.status.setText(f"Downloading {self.model_label}…")
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
         self.bar.show()
-        self._dl = _Download(self.downloads())
+        self._dl = _Download(files)
         self._dl.progress.connect(self._dl_progress)
         self._dl.failed.connect(lambda msg: self._stopped or self._fail(f"Download failed: {msg}"))
         self._dl.done.connect(self._next)
@@ -405,7 +412,7 @@ class CropSetupDialog(_SetupDialog):
             out.append("PyTorch with NVIDIA GPU support (about 3 GB download)")
         if not ai_mask.libs_installed():
             out.append("Transformers and TorchVision, which run SAM 3.1 (about 100 MB)")
-        missing = ai_mask.missing_files()
+        missing = ai_mask.files_left()
         if missing:
             mb = sum(size for _, size, _ in missing) / 1e6
             out.append(f"The SAM 3.1 model ({mb:,.0f} MB) from huggingface.co/{ai_mask.REPO}")
@@ -424,7 +431,7 @@ class CropSetupDialog(_SetupDialog):
     def downloads(self):
         d = ai_mask.model_dir()
         return [(ai_mask.file_url(name), d / name, size, lambda p, s=size, h=sha: ai_mask.verify_download(p, s, h))
-                for name, size, sha in ai_mask.missing_files()]
+                for name, size, sha in ai_mask.files_left()]
 
 
 def ensure_ready(parent) -> bool:

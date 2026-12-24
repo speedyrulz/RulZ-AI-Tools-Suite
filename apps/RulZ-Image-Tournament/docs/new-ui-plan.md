@@ -46,6 +46,8 @@ Type in points (WinForms): 14px = 10.5pt, 15px = 11.25pt, 16px = 12pt, 18px = 13
 34px = 25.5pt. Segoe UI Variable Text for text, Segoe UI Variable Display for titles and numbers, Cascadia Code
 for paths, each falling back to Segoe UI / Consolas where missing. Nothing under 14px.
 
+- *As built*: paths use the normal text font; no monospace font is used.
+
 ## Step 2: the controls (`src/NewUi/NewControls.cs`)
 
 Owner-drawn, built on the existing `RoundPaint` helpers:
@@ -64,7 +66,7 @@ Owner-drawn, built on the existing `RoundPaint` helpers:
   Maximize (fit), Undo2, RotateCcw/Plus (new tournament), Sun, Moon, Settings, CircleHelp, Trophy, FolderOpen,
   ChevronLeft, ChevronRight, X. Lucide's ISC notice goes in the README's licence section.
 - *As built*: `src/NewUi/Icons.cs` (Lucide 0.544.0 path data and an SVG path parser), `NewControls.cs` (button,
-  segmented control, checkbox, progress ring, choice card, text, text field, stack) and `NewDialog.cs`. There is
+  segmented control, checkbox, progress ring, choice card, text, text field, stack, and a slider since 1.7.0) and `NewDialog.cs`. There is
   no switch: every option is a checkbox, as before.
 
 ## Step 3: the frame and layout
@@ -107,6 +109,7 @@ The guide calls this app **one screen**, so it gets the **72px icon rail** at ev
 - **Dialogs**: the ten `MessageBox` questions (resume, missing images, delete permanently, errors…) become one
   themed dialog in the guide's Dialog style, same words, same defaults, Esc cancels. The first-run **Choose your
   look** dialog is redrawn in the new look.
+  *As built* (1.8.7): Esc and the X answer nothing, so on the resume question they keep the saved tournament.
 - Window minimum stays 900 × 560. Under 1240px nothing changes (the rail is already 72px); the PageHeader's
   buttons drop their words before anything is cut.
 - *As built*: **Add images** and **Add folder** are in the PageHeader, not the rail (the guide keeps page actions

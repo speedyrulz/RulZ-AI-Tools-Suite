@@ -9,6 +9,7 @@ import { BatchResults, BatchStart } from '../components/re/BatchRuns'
 import { PracticeSets, readSavedSet, saveSet } from '../components/re/PracticeSets'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Textarea, Tooltip } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
+import { openFolder } from '../lib/openFolder'
 import { cn, formatBytes, relativeTime } from '../lib/format'
 import { batchModelId } from '../lib/remote'
 import { useApp } from '../stores/app'
@@ -757,7 +758,7 @@ function Sessions() {
       title="Sessions and training data"
       icon={<MessageSquare size={12} />}
       action={
-        <Button size="sm" variant="ghost" onClick={async () => void invoke('shell:openPath', await invoke('re:dataFolder'))}>
+        <Button size="sm" variant="ghost" onClick={() => void openFolder(invoke('re:dataFolder'))}>
           <FolderOpen size={13} /> Data folder
         </Button>
       }

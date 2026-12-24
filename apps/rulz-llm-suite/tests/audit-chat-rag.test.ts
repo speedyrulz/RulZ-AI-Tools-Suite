@@ -2,7 +2,7 @@
 // and folders change, and the headings of parts that start with overlap.
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, parse } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -235,6 +235,47 @@ describe('an index update at app start', () => {
     second.catchUp()
     await second.idle()
     expect(read).toContain('scan.pdf')
+  })
+
+  it('keeps a copy of a folder list that is damaged', async () => {
+    const data = folder('data')
+    writeFileSync(join(data, 'folders.json'), '[{"id":"abc123","path":')
+    const s = new RagService({ dataDir: data, embedder, onChange: () => undefined })
+    await s.init()
+    expect(s.list()).toEqual([])
+    await s.add(folder('docs'))
+    await s.idle()
+    const kept = readdirSync(data).filter((n) => n.startsWith('folders.json.corrupt-'))
+    expect(kept).toHaveLength(1)
+    expect(readFileSync(join(data, kept[0]), 'utf8')).toBe('[{"id":"abc123","path":')
+  })
+
+  it('never writes over a folder list it could not read, and takes it in once it can', async () => {
+    const data = folder('data')
+    const docs = folder('docs')
+    const other = folder('other')
+    // A folder in the file's place stands for a file that is locked.
+    mkdirSync(join(data, 'folders.json'))
+    const changes: number[] = []
+    const s = new RagService({ dataDir: data, embedder, onChange: (f) => changes.push(f.length) })
+    try {
+      await s.init()
+      s.catchUp()
+      expect(await s.add(other)).toEqual({ ok: false, error: expect.stringContaining('could not be read') })
+      expect(s.list()).toEqual([])
+      rmdirSync(join(data, 'folders.json'))
+      writeFileSync(join(data, 'folders.json'), JSON.stringify([{ id: 'abc123', path: docs, indexedAt: null, model: 'm', files: 0, chunks: 0, skipped: 0 }]))
+      writeFileSync(join(docs, 'a.txt'), 'one')
+      expect(await s.add(other)).toMatchObject({ ok: true })
+      await s.idle()
+      expect(s.list().map((f) => f.path)).toEqual([docs, other])
+      expect(changes[0]).toBe(1)
+      // The update of files changed meanwhile, asked for while the list was missing, was made too.
+      expect(sent).toContain('one')
+      expect(JSON.parse(readFileSync(join(data, 'folders.json'), 'utf8'))).toHaveLength(2)
+    } finally {
+      s.dispose()
+    }
   })
 
   it('keeps the index of a folder that cannot be listed', async () => {
