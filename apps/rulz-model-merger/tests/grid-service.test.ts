@@ -173,8 +173,11 @@ const req = (over: Partial<GridRequest> = {}): GridRequest => ({
   ...over
 })
 
+// A deadline, not a number of looks: a busy CI runner needs seconds for a grid, a stuck one still fails.
+vi.setConfig({ testTimeout: 30_000 })
 async function waitDone(svc: GridService, id: string): Promise<GridJob> {
-  for (let i = 0; i < 400; i++) {
+  const end = Date.now() + 20_000
+  while (Date.now() < end) {
     const j = (await svc.list()).find((x) => x.id === id)
     if (j && j.status !== 'running') return j
     await new Promise((r) => setTimeout(r, 5))
