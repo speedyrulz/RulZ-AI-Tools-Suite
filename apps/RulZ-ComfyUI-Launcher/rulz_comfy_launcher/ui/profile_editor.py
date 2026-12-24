@@ -495,6 +495,7 @@ class ProfileEditor(QWidget):
                        self.pre_commands, self.env.importer):
             widget.setVisible(not windows)
         self.browse.setVisible(windows)
+        self.options.set_windows(windows)
         self.folder_label.setToolTip(_FOLDER_TIP_WINDOWS if windows else _FOLDER_TIP_WSL)
         self.comfy_dir.setPlaceholderText("C:\\ComfyUI" if windows else WSL_DEFAULT_DIR)
         self.python_label.setToolTip(_PYTHON_TIP_WINDOWS if windows else _PYTHON_TIP_WSL)

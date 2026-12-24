@@ -154,6 +154,7 @@ interface StoreFile {
 export class RemoteModelStore {
   private defs: RemoteModelDef[] = []
   private loading: Promise<void> | null = null
+  private failed = false
   /** Changes run one after another, so a background architecture read never writes over a save or delete (or the reverse). */
   private chain: Promise<unknown> = Promise.resolve()
 
@@ -168,7 +169,12 @@ export class RemoteModelStore {
     private readonly now: () => number = Date.now
   ) {}
 
-  /** Reads the file once; call it at start. Entries that do not validate are dropped. */
+  /** Why the list is empty although models may be saved; null = the file was read. */
+  error(): string | null {
+    return this.failed ? `The saved remote models (${this.path}) could not be read, maybe because another program has the file open. The app tries again every few seconds.` : null
+  }
+
+  /** Reads the file once; call it at start. Entries that do not validate are dropped. A read that failed is made again by the next call. */
   load(): Promise<void> {
     this.loading ??= (async () => {
       const file = await readJson<Partial<StoreFile>>(this.path, {})
@@ -181,7 +187,12 @@ export class RemoteModelStore {
         }
       }
       this.defs = kept
-    })()
+      this.failed = false
+    })().catch((err) => {
+      this.failed = true
+      this.loading = null
+      throw err
+    })
     return this.loading
   }
 

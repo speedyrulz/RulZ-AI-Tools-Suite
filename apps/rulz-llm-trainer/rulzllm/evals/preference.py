@@ -92,7 +92,7 @@ def step_path(job, step: int) -> Path:
 def read_pairs(path) -> tuple[list[Pair], Counter]:
     """The pairs of a pairs.jsonl (or a JSON array), and the refused rows by reason. Raises PairsError when the file
     is missing or unreadable."""
-    from rulzllm.data.formats import REFUSE_SURROGATE, content_hash, fix_tool_calls, iter_json_rows, plain_messages
+    from rulzllm.data.formats import fix_tool_calls, hash_problem, iter_json_rows, plain_messages
 
     p = Path(path)
     if not p.is_file():
@@ -112,16 +112,15 @@ def read_pairs(path) -> tuple[list[Pair], Counter]:
                     or any(not isinstance(m, dict) or not isinstance(m.get("role"), str) for m in prompt)):
                 refused[REFUSE_FIELDS] += 1
                 continue
-            try:
-                content_hash(obj)
-            except UnicodeEncodeError:
-                refused[REFUSE_SURROGATE] += 1
-                continue
             fixed = plain_messages(prompt)  # as the training rows, so split_by_training can match the two
             if not isinstance(fixed, str):
                 fixed = fix_tool_calls(fixed)
             if isinstance(fixed, str):
                 refused[fixed] += 1
+                continue
+            problem = hash_problem(obj) or hash_problem(fixed)  # (fixed: its arguments are parsed, a few levels deeper)
+            if problem:
+                refused[problem] += 1
                 continue
             meta = obj.get("meta") if isinstance(obj.get("meta"), dict) else {}
             pid = meta.get("id")

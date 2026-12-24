@@ -157,8 +157,17 @@ def list_taskscores(job_dir: str | Path) -> list[dict[str, Any]]:
     prefix = str(folder)
     for name in [n for n in _parsed if n.startswith(prefix) and n not in seen]:
         del _parsed[name]
-    out.sort(key=lambda d: float(d.get("updated") or d.get("created") or d.get("_mtime") or 0.0), reverse=True)
+    out.sort(key=_when, reverse=True)
     return out
+
+
+def _when(d: dict) -> float:
+    """When a comparison was last written; a value of another kind (a file edited by hand) is passed over."""
+    for key in ("updated", "created", "_mtime"):
+        v = d.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1e300:
+            return float(v)
+    return 0.0
 
 
 def _parse_per_family(raw: Any) -> dict[str, dict[str, Any]]:

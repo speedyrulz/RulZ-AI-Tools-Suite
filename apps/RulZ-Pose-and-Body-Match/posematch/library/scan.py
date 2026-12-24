@@ -6,7 +6,9 @@ from __future__ import annotations
 import os
 import sqlite3
 from dataclasses import dataclass, field
+from pathlib import Path
 
+from .datadir import HANDOVER_NAME, INPUTS_NAME, THUMBS_NAME
 from .files import map_files
 from .store import SourceInfo, file_key, is_supported, library_sources, storable_mtime, storable_text, transaction
 
@@ -22,8 +24,18 @@ class Listing:
     problems: list[str] = field(default_factory=list)
 
 
-def list_source(source: SourceInfo) -> Listing:
-    """Supported image files of one source, as absolute paths in disk spelling."""
+def _own_folders(data_dir: str | Path) -> frozenset[str]:
+    """The folders of the data folder that hold pictures the app made itself, as _walk compares
+    them. Not the whole data folder: it may be the user's picture folder."""
+    return frozenset(
+        os.path.normcase(os.path.realpath(Path(data_dir) / name))
+        for name in (THUMBS_NAME, HANDOVER_NAME, INPUTS_NAME)
+    )
+
+
+def list_source(source: SourceInfo, skip: frozenset[str] = frozenset()) -> Listing:
+    """Supported image files of one source, as absolute paths in disk spelling. Folders in `skip`
+    (normcased real paths) are left out."""
     if source.kind == "file":
         if not os.path.lexists(source.path):
             return Listing(complete=False, missing=True, problems=["missing"])
@@ -33,7 +45,7 @@ def list_source(source: SourceInfo) -> Listing:
     if not os.path.isdir(source.path):
         return Listing(complete=False, missing=True, problems=["missing"])
     problems: list[str] = []
-    found = _walk(source.path, source.recursive, problems)
+    found = _walk(source.path, source.recursive, problems, skip)
     return Listing(found=sorted(found), complete=not problems, problems=problems)
 
 
@@ -55,7 +67,9 @@ def _is_reparse_dir(entry: os.DirEntry) -> bool:
     return bool(attrs & _REPARSE_POINT)
 
 
-def _walk(root: str, recursive: bool, problems: list[str]) -> list[str]:
+def _walk(
+    root: str, recursive: bool, problems: list[str], skip: frozenset[str] = frozenset()
+) -> list[str]:
     """Walk with os.scandir so that every listing error is seen. Symlinked folders are not
     entered, and a folder reached twice (a junction loop) is listed once.
 
@@ -74,11 +88,13 @@ def _walk(root: str, recursive: bool, problems: list[str]) -> list[str]:
                 problems.append(f"{folder}: {exc}")
                 continue
         key = os.path.normcase(real)
-        if key in seen:
+        if key in seen or key in skip:
             continue
-        seen.add(key)
         try:
             with os.scandir(folder) as entries:
+                # Only now: Windows denies listing the junction "My Documents", but not the real
+                # folder it leads to, which must still be listed.
+                seen.add(key)
                 for entry in entries:
                     try:
                         if entry.is_dir(follow_symlinks=False):
@@ -98,7 +114,7 @@ def _walk(root: str, recursive: bool, problems: list[str]) -> list[str]:
 class ScanResult:
     missing: list[str] = field(default_factory=list)  # source paths that do not exist
     incomplete: list[tuple[str, str]] = field(default_factory=list)  # (source path, first problem)
-    fresh_file_ids: set[int] = field(default_factory=set)  # files found by a complete listing
+    fresh_file_ids: set[int] = field(default_factory=set)  # files found this run
     unusable_names: list[str] = field(default_factory=list)  # files whose name cannot be saved
 
 
@@ -110,11 +126,15 @@ def _stat(path: str) -> tuple[int | None, int | None]:
     return st.st_size, storable_mtime(st.st_mtime_ns)
 
 
-def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
+def scan_library(
+    conn: sqlite3.Connection, library_id: int, data_dir: str | Path | None = None
+) -> ScanResult:
     """Update library membership from the folders.
 
     A source listed completely gets its source_files replaced by what was found. A source that
-    is missing or hit any listing error keeps its source_files as they were and is reported.
+    hit any listing error is reported; the files that were found are added, and none is removed.
+    A missing source keeps its source_files as they were and is reported. The app's own pictures
+    in `data_dir` are not listed.
     Files found are stat-ed and their `files` rows added or updated. A known file that was listed
     but cannot be stat-ed keeps its row and is not fresh, so its saved analysis stays; when the
     source itself is gone by then (a drive that dropped), the source counts as missing. A file
@@ -122,13 +142,11 @@ def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
     people or the thumbnails folder.
     """
     result = ScanResult()
+    skip = frozenset() if data_dir is None else _own_folders(data_dir)
     for source in library_sources(conn, library_id):
-        listing = list_source(source)
-        if not listing.complete:
-            if listing.missing:
-                result.missing.append(source.path)
-            else:
-                result.incomplete.append((source.path, listing.problems[0]))
+        listing = list_source(source, skip)
+        if listing.missing:
+            result.missing.append(source.path)
             continue
         usable = []
         for path in listing.found:
@@ -137,6 +155,8 @@ def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
         if any(size is None for _path, size, _mtime in found) and not os.path.lexists(source.path):
             result.missing.append(source.path)
             continue
+        if not listing.complete:
+            result.incomplete.append((source.path, listing.problems[0]))
         ids: set[int] = set()
         kept: set[int] = set()  # known files that could not be stat-ed now
         with transaction(conn):
@@ -166,10 +186,11 @@ def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
                 int(r["file_id"])
                 for r in conn.execute("SELECT file_id FROM source_files WHERE source_id = ?", (source.id,))
             }
-            conn.executemany(
-                "DELETE FROM source_files WHERE source_id = ? AND file_id = ?",
-                [(source.id, i) for i in sorted(before - ids)],
-            )
+            if listing.complete:
+                conn.executemany(
+                    "DELETE FROM source_files WHERE source_id = ? AND file_id = ?",
+                    [(source.id, i) for i in sorted(before - ids)],
+                )
             conn.executemany(
                 "INSERT INTO source_files(source_id, file_id) VALUES (?, ?)",
                 [(source.id, i) for i in sorted(ids - before)],

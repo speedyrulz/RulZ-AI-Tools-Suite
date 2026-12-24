@@ -1,7 +1,7 @@
 import { Copy, FolderOpen, RefreshCw, Smartphone, Trash2, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { stampOf } from '../lib/capture'
+import { queueOf, stampOf } from '../lib/capture'
 import { isEntryPath } from '../lib/autosave'
 import { copyText } from '../lib/clipboard'
 import type { Computer } from '../lib/computers'
@@ -20,6 +20,7 @@ import {
   THROW_AWAY_QUESTION,
   waitingLine
 } from '../lib/waiting'
+import { useCapture } from '../stores/capture'
 import { retryDraft, throwAwayDraft, useUnsentCount, useWaitingDrafts, type WaitingDraft } from '../stores/draftSync'
 import { useEntry, useScene } from '../stores/editor'
 import { useLink } from '../stores/link'
@@ -236,7 +237,9 @@ const NO_COMPUTER = '\n'
 export function ForgetComputerSheet({ computer, onClose }: { computer: Computer | null; onClose: () => void }) {
   const remove = useLink((s) => s.remove)
   const unsent = useUnsentCount(computer?.id ?? NO_COMPUTER)
-  const warning = forgetLine(unsent)
+  // Quick notes waiting for it are lost with it too.
+  const notes = useCapture((s) => (computer ? queueOf(s.queue, computer.id).length : 0))
+  const warning = forgetLine(unsent + notes)
   return (
     <Sheet
       open={!!computer}

@@ -3,10 +3,19 @@
 ## Privacy and safety
 
 **Do my photos or faces get uploaded anywhere?**
-No. Everything is analyzed on your PC and stored in a local folder. The app doesn't need an internet connection. The one exception is the optional [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]], which is off by default: once you turn it on, photos go to the AI server you chose (usually one on your own PC), and RulZ asks first before sending any to a server on another computer.
+No. Everything is analyzed on your PC and stored in a local folder. The app doesn't need an internet connection.
+
+The one exception is the optional [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]], which is off by default:
+
+- Once you turn it on, photos go to the AI server you chose (usually one on your own PC).
+- RulZ asks first before sending any to a server on another computer.
 
 **Will RulZ change my photos?**
-No, not unless you ask. It never edits your photos and never deletes them for good, not even when you remove a folder from the Library. It sends photos to the Recycle Bin only when you tick them under [[Duplicates|Image-Organizer-Duplicates]], or select them and choose **Move to Recycle Bin...**, and confirm. It copies or moves photos only when you ask with **Copy to folder...** or an export, and never overwrites a photo. If you ask for [[XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]], it adds small `.xmp` files next to your photos and later replaces only the ones it wrote itself.
+No, not unless you ask. It never edits your photos and never deletes them for good, not even when you remove a folder from the Library. What it does when you ask:
+
+- **Recycle Bin:** only photos you tick under [[Duplicates|Image-Organizer-Duplicates]], or select and choose **Move to Recycle Bin...** for, and only after you confirm.
+- **Copies and moves:** only with **Copy to folder...** or an export. A photo is never overwritten.
+- **[[XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]]:** small `.xmp` files next to your photos. Later it replaces only the ones it wrote itself.
 
 **Where is my data, and how do I reset it?**
 In `%LOCALAPPDATA%\RulZ Image Organizer` (Library page, **About** box, **Open**). Close the app and delete that folder to start fresh. Your photos are untouched.
@@ -18,6 +27,16 @@ The app isn't code-signed (a certificate costs money). Click **More info**, then
 
 **The app won't start or closes immediately.**
 Make sure you unzipped the whole folder (don't run the .exe from inside the zip) and that you're on 64-bit Windows 10 or 11. Antivirus tools sometimes quarantine unsigned apps; allow the folder if so.
+
+**It says "RulZ couldn't open your library".**
+The library file may be damaged, or its drive may be full or read-only. Your photos are not affected.
+
+1. Check the drive's free space.
+2. If you have a copy of `library.db`, put it back.
+3. To start with an empty library, move `library.db` (and `library.db-wal` and `library.db-shm`, if they are there) out of the data folder and start RulZ again.
+
+**It says "Couldn't save the change".**
+The drive with the data folder is full, read-only or failing, so your change wasn't saved. Free some space and make the change again.
 
 ## Scanning
 
