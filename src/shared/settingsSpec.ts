@@ -892,7 +892,10 @@ const imageTournament: AppSpec = {
         auto('subfolders', BOOL, 'Include subfolders'),
         auto('shuffle', BOOL, 'Shuffle the pictures'),
         auto('keepZoom', BOOL, 'Keep the zoom between pictures'),
-        auto('viewMode', pick('SideBySide', 'Split'), 'How two pictures are shown')
+        auto('viewMode', pick('SideBySide', 'Split'), 'How two pictures are shown'),
+        auto('flip', BOOL, 'Flip view'),
+        auto('blind', BOOL, 'Hide names until there is a champion'),
+        auto('geninfo', BOOL, 'Show generation settings')
       ],
       secrets: []
     }

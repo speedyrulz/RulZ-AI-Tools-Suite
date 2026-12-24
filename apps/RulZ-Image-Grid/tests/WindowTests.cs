@@ -29,6 +29,9 @@ static partial class WindowTests
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         Theme.Init(app, Palette.Dark);
+        // Many tests close a window with labels, texts or gaps on it: nobody is there to answer the question about saving.
+        usualAsk = MainWindow.AskSave;
+        MainWindow.AskSave = (o, title, text) => MessageBoxResult.No;
 
         var w = ShowWindow();
         Check(w.IsVisible, "the main window opens (off screen)");
@@ -57,6 +60,7 @@ static partial class WindowTests
         LockedSettings();
         UndoTests(dir, files);
         SlotTests(dir, files);
+        FileTests(dir, files);
     }
 
     // Zooming in on an image that was cropped since it was added keeps its small copy instead of a stretched picture.
