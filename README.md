@@ -31,6 +31,11 @@ can ask an AI assistant on your PC for a second opinion.
 
 - **Confidence:** the chip is a word such as Confirmed or Guess, never a code.
 - **Scan:** the dataset folders are scanned recursively; hidden folders are skipped.
+- **Saved people:** pressing *Recommend settings* saves the person (folders, trigger word, model and goals) in
+  `people.json` beside `settings.json`. Pick them later to clear the page, fill it for them and scan their folders again.
+  You can rename or delete an entry; that never touches your photos. The list stays on this PC and is not sent to Ask AI.
+- **Ready to train?** after a scan sums up every check on the page: *Fix first*, *Worth a look* or *Nothing found*. It
+  names each check that was not run, is running or is out of date. It blocks nothing.
 - **Caption checks** after a scan warn about captions that lack the trigger word, are very short or very long, or
   describe fixed traits such as hair or eye colour, with a *Show files* list of the file names.
 - **Time and cost:** under *Queue locally* and *Queue on vast.ai* a line says how long the run will train (and, on
@@ -167,7 +172,8 @@ trainer's Fleet page, else `~/.rulz_vast/runs`, one folder per instance) and any
   only. A run that held photos out also shows where learning on them peaked,
 - the run's **samples**: pick a step, newest first; the best checkpoint's step is marked,
 - what the numbers show (for example peaked early, lost framing, collapsed learning rate). `memorized` also uses the
-  held-out photos: when the gap to them grew 15 points or more, it names the region (face, hair, clothes ...),
+  held-out photos: when the gap to them grew 15 points or more, it names the region (face, hair, clothes ...).
+  **Photos behind this** lists the training photos it copied (see below),
 - a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...). The ticks are saved to
   `flaws.json` beside `settings.json` as you click and come back when you open the run again. Tick **I have looked at
   this run** when you are done: only then does a flaw you did not tick count as not there. If the run trains on after
@@ -183,6 +189,22 @@ trainer's Fleet page, else `~/.rulz_vast/runs`, one folder per instance) and any
   If the mark cannot be saved, a small line says why and the old mark stays.
 
 ![Samples of one step, with the best checkpoint's step marked](docs/screenshots/07-samples.png)
+
+<details>
+<summary>Photos behind this</summary>
+
+Under a `memorized` finding, the photos the probes above the copy limit came closest to, each with the steps, whether the
+trainer listed it as a near-duplicate, and its per-image loss result when the run has one.
+
+- **Where the picture comes from:** only folders you scanned, saved or gave. If the run's folder is not among them, or the
+  run was made elsewhere, the page says why there is no picture and asks for the folder. That answer is kept in
+  `photo_folders.json` beside `settings.json`.
+- **Folder names that say nothing**, such as `images` or `10_woman`, are never matched by name, so another person's photo is
+  not shown.
+- **Not read:** network and device paths (`\\server\share`).
+- Nothing in your folders is changed, and no picture is sent anywhere.
+
+</details>
 
 <details>
 <summary>Copy to ComfyUI</summary>
