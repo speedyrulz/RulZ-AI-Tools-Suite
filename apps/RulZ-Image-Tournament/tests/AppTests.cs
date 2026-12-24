@@ -56,7 +56,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
@@ -565,6 +565,100 @@ static class AppTests
         finally { Directory.Delete(DataFile("tournament.txt")); }
         Pick(form, true);
         Check(T(form).MatchesPlayed == 1, "picking goes on");
+        Close(form);
+    }
+
+    static bool Settled(MainForm form) { return WaitFor(() => !(bool)Get(form, "_busy") && (bool)Get(form, "_ready")); }
+
+    static void PastTheGuard(MainForm form) { Set(form, "_pairShownAt", Environment.TickCount - 10000); }
+
+    static void LaterAndBoth()
+    {
+        string p = Folder("later");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open();
+        Add(form, files);
+        Settled(form); PastTheGuard(form);
+        Key(form, Keys.Down, true);
+        Check(T(form).Left == files[0], "a held key decides nothing");
+        Key(form, Keys.Down, false);
+        Check(Settled(form) && T(form).Left == files[2] && T(form).MatchesPlayed == 0, "down puts the pair off");
+        PastTheGuard(form);
+        Key(form, Keys.Up, false);
+        Check(Settled(form) && T(form).Left == files[4] && T(form).Remaining == 6, "up keeps both");
+        Check(files.All(File.Exists), "no file is touched");
+        Pick(form, true);
+        Check(!File.Exists(files[5]), "a pick after them moves its loser");
+        form.Undo();
+        Check(Settled(form) && File.Exists(files[5]) && T(form).Left == files[4], "undo of the pick");
+        form.Undo();
+        Check(Settled(form) && T(form).Left == files[2], "undo of keep both");
+        form.Undo();
+        Check(Settled(form) && T(form).Left == files[0] && T(form).AliveImages().SequenceEqual(files), "undo of decide later");
+        Check(((System.Collections.ICollection)Get(form, "_history")).Count == 0, "nothing left to undo");
+        Close(form);
+    }
+
+    // Hiding the names after a pair was kept doesn't shuffle: the choice and its undo stay.
+    static void BlindAfterKeep()
+    {
+        string p = Folder("blindkeep");
+        var form = Open("loserAction=3");
+        Add(form, Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray());
+        Settled(form); PastTheGuard(form);
+        form.KeepBoth();
+        Settled(form);
+        var order = T(form).AliveImages().ToList();
+        form.SetBlind(true);
+        Check(Settled(form) && T(form).AliveImages().SequenceEqual(order) && ((System.Collections.ICollection)Get(form, "_history")).Count == 1, "no shuffle after keep both");
+        Close(form);
+    }
+
+    // A pick made right after the order changed is found again after a crash: the order was saved first.
+    static void CrashAfterLater()
+    {
+        foreach (bool both in new[] { false, true })
+        {
+            string p = Folder("latercrash" + both);
+            var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+            var form = Open();
+            Add(form, files);
+            Settled(form); PastTheGuard(form);
+            if (both) form.KeepBoth(); else form.DecideLater();
+            Settled(form);
+            string saved = File.ReadAllText(DataFile("tournament.txt"));
+            Pick(form, true); // 3 beats 4
+            Tournament resumed;
+            using (var r = new StringReader(saved)) resumed = Tournament.Load(r);
+            Check(resumed.Left == files[2], "the changed order is on disk at once");
+            var entry = new PickEntry { Tournament = resumed.Id, Played = 0, KeepLeft = true, Left = files[2], Right = files[3] };
+            Check(PickJournal.Reconcile(resumed, new[] { entry }, PickJournal.FileExists) == 1 && resumed.AliveImages().SequenceEqual(T(form).AliveImages()), "a pick after it is recovered");
+            Close(form);
+        }
+    }
+
+    static void LaterButtons()
+    {
+        string p = Folder("laterbuttons");
+        var files = Enumerable.Range(1, 3).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        var layout = form.CurrentLayout;
+        Control both = (Control)Get(layout, "_both"), later = (Control)Get(layout, "_later");
+        Check(!both.Visible && !later.Visible, "no buttons without a match");
+        Add(form, files);
+        Settled(form);
+        Check(both.Visible && both.Enabled && later.Visible && !later.Enabled, "three images: keep both, but nothing to put it after");
+        foreach (int width in new[] { 850, 1100, 1600 })
+        {
+            form.Width = width;
+            Control left = (Control)Get(layout, "_left"), right = (Control)Get(layout, "_right");
+            Check(both.Left >= left.Right && later.Left >= both.Right && later.Right <= right.Left, "between the pick buttons at " + form.Width);
+        }
+        Pick(form, true);
+        Check(!both.Enabled, "not in the final");
+        Pick(form, true);
+        Check(!both.Visible, "gone with the last match");
+        Check(!new[] { Keys.Up, Keys.Down, Keys.L, Keys.B }.Any(k => Key(form, k, false)), "without a match the arrows move between the buttons again");
         Close(form);
     }
 
