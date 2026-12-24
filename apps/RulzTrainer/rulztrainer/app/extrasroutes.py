@@ -19,10 +19,11 @@ from collections import OrderedDict
 from types import SimpleNamespace
 
 from fastapi import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer.config import STILL_FFN_TARGETS, alpha_lr_note
 
+from .answers import JSONResponse
 from . import guide as G
 from .security import ApiError
 
