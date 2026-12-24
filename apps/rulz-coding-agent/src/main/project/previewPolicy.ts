@@ -339,9 +339,10 @@ const MAX_LINKS = 20
 /**
  * Follows the links (symlinks, junctions) on the way to `path` itself, one at a time. A link that leads out of `root` is
  * refused before anything touches where it leads: on Windows only looking at \\server\share already sends the owner's
- * sign-in to that server.
+ * sign-in to that server. `given` is the same folder as the project was opened (a short name of Windows, or through a
+ * link): a link may name its target that way.
  */
-async function followInside(root: string, path: string): Promise<{ path: string } | 'missing' | 'refused'> {
+async function followInside(root: string, path: string, given: string): Promise<{ path: string } | 'missing' | 'refused'> {
   let links = 0
   let todo = relative(root, path).split(sep).filter(Boolean)
   let at = root
@@ -360,7 +361,8 @@ async function followInside(root: string, path: string): Promise<{ path: string 
       continue
     }
     if (++links > MAX_LINKS) return 'refused'
-    const to = resolve(at, await fs.readlink(next))
+    let to = resolve(at, await fs.readlink(next))
+    if (!isInside(root, to) && isInside(given, to)) to = resolve(root, relative(resolve(given), to))
     if (!isInside(root, to)) return 'refused'
     todo = [...relative(root, to).split(sep).filter(Boolean), ...todo.slice(1)]
     at = root
@@ -386,7 +388,7 @@ export async function findProjectFile(root: string, url: string): Promise<FoundF
     const realRoot = await realNative(root)
     const path = resolve(realRoot, ...parts)
     if (!isInside(realRoot, path)) return refused
-    const followed = await followInside(realRoot, path)
+    const followed = await followInside(realRoot, path, root)
     if (typeof followed === 'string') return { kind: followed }
     // As the disk names it: a short name (SECRE~1.TXT, GIT~1) shows what it stands for.
     const real = await realNative(followed.path)
