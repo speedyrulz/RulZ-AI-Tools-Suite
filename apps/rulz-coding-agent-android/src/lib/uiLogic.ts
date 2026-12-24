@@ -40,3 +40,28 @@ export function moreLines(text: string | undefined | null): number {
 export function inIntRange(n: number, min: number, max: number): boolean {
   return Number.isInteger(n) && n >= min && n <= max
 }
+
+/** A draft with a file's path added at the end ("Ask about this file"). A path with spaces is put in quotes. */
+export function withFilePath(draft: string, path: string): string {
+  const shown = /\s/.test(path) ? `"${path}"` : path
+  return !draft.trim() ? shown : `${draft}${/\s$/.test(draft) ? '' : ' '}${shown}`
+}
+
+/** Where `path` stands among a task's changed files, for Previous and Next; null when it is no longer one of them. */
+export function reviewPosition<F extends { path: string }>(files: readonly F[], path: string): { index: number; total: number; prev: F | null; next: F | null } | null {
+  const index = files.findIndex((f) => f.path === path)
+  return index < 0 ? null : { index, total: files.length, prev: files[index - 1] ?? null, next: files[index + 1] ?? null }
+}
+
+/**
+ * The task the chat offers to review: the newest one, once it has ended, unless it was undone, changed no file, or
+ * its request was deleted. Gives back the task itself, so a store selector stays the same between calls.
+ */
+export function reviewableTask<T extends { id: string; outcome: string; undone?: boolean; files: readonly unknown[] }>(
+  tasks: readonly T[],
+  timeline: readonly { kind: string; taskId?: string }[]
+): T | undefined {
+  const task = tasks[tasks.length - 1]
+  if (!task || task.outcome === 'running' || task.undone || !task.files.length) return undefined
+  return timeline.some((i) => i.kind === 'user' && i.taskId === task.id) ? task : undefined
+}

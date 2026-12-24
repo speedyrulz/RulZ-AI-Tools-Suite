@@ -184,6 +184,11 @@ export function cutAt(text: string, at: number): number {
   return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? at - 1 : at
 }
 
+/** Text with every half character (see cutAt) replaced by the usual sign for an unreadable one. */
+export function wellFormed(text: string): string {
+  return text.replace(/\p{Surrogate}/gu, '\uFFFD')
+}
+
 // ---------- Compacting old tool results ----------
 
 /** Results at or below this size are always sent in full. */

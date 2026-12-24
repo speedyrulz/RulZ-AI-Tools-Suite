@@ -25,6 +25,7 @@ import {
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import type { StreamEvent, WireMessage } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
+import { retryTransient } from '../novel/files'
 import { writeJsonAtomic } from '../util/jsonFile'
 import type { WritingChat, WritingModels } from '../writing/runs'
 
@@ -67,6 +68,8 @@ export class DatasetService {
   private saveTimers = new Map<string, NodeJS.Timeout>()
   /** How long the last save of a run took. */
   private saveMs = new Map<string, number>()
+  /** Runs whose last save failed, with the sentence for the user. */
+  private saveErrors = new Map<string, string>()
   private closing = false
   private readonly dir: string
   private readonly now: () => number
@@ -87,23 +90,50 @@ export class DatasetService {
     this.loaded ??= (async () => {
       let names: string[] = []
       try {
-        names = await fs.readdir(this.dir)
+        names = await retryTransient(() => fs.readdir(this.dir))
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
       }
       for (const n of names.filter((x) => x.endsWith('.json'))) {
         try {
-          const run = cleanRun(JSON.parse(await fs.readFile(join(this.dir, n), 'utf8')))
+          const run = cleanRun(JSON.parse(await retryTransient(() => fs.readFile(join(this.dir, n), 'utf8'))))
           if (run && `${run.id}.json` === n) this.runs.set(run.id, run)
-        } catch {
-          // A damaged file is left alone and not listed.
+        } catch (err) {
+          // A damaged file, or one that stays locked, is left alone and not listed.
+          console.warn(`Could not read dataset run ${n}: ${(err as Error).message}`)
         }
       }
-    })()
+    })().catch((err) => {
+      // Read again at the next use.
+      this.loaded = null
+      throw err
+    })
     return this.loaded
   }
 
-  private save(run: DatasetRun, data = structuredClone(run)): Promise<void> {
+  /** The run as the window sees it: a failed save is said in its note until a save works again. */
+  private view(run: DatasetRun, data = structuredClone(run)): DatasetRun {
+    const err = this.saveErrors.get(run.id)
+    return err ? { ...data, note: data.note ? `${err} ${data.note}` : err } : data
+  }
+
+  /** Saves the run. A failure does not throw: it is shown in the run's note, and the next save tries again. */
+  private async save(run: DatasetRun, data = structuredClone(run)): Promise<void> {
+    let failed: string | undefined
+    try {
+      await this.writeFile(run, data)
+    } catch (err) {
+      console.warn(`Could not save dataset run ${run.id}: ${(err as Error).message}`)
+      failed = `The results could not be saved: ${(err as Error).message}. They are lost when the app closes. Free some disk space or check the app data folder; the next change saves again.`
+    }
+    if (!this.runs.has(run.id) || this.saveErrors.get(run.id) === failed) return
+    if (failed) this.saveErrors.set(run.id, failed)
+    else this.saveErrors.delete(run.id)
+    this.deps.onChange(this.view(run))
+  }
+
+  /** Writes the run after its earlier writes. Throws when the file could not be written. */
+  private writeFile(run: DatasetRun, data: DatasetRun): Promise<void> {
     this.dropTimer(run.id)
     const next = (this.saving.get(run.id) ?? Promise.resolve()).then(async () => {
       if (!this.runs.has(run.id)) return
@@ -111,12 +141,12 @@ export class DatasetService {
       await writeJsonAtomic(this.file(run.id), data)
       this.saveMs.set(run.id, performance.now() - t)
     })
-    const tail = next.catch((err) => console.warn(`Could not save dataset run ${run.id}: ${(err as Error).message}`))
+    const tail = next.catch(() => undefined)
     this.saving.set(run.id, tail)
     void tail.then(() => {
       if (this.saving.get(run.id) === tail) this.saving.delete(run.id)
     })
-    return tail
+    return next
   }
 
   private dropTimer(id: string): void {
@@ -137,7 +167,7 @@ export class DatasetService {
     run.updatedAt = this.now()
     const data = structuredClone(run)
     void this.save(run, data)
-    this.deps.onChange(data)
+    this.deps.onChange(this.view(run, data))
   }
 
   private itemChanged(run: DatasetRun, item: DatasetItem): void {
@@ -145,15 +175,15 @@ export class DatasetService {
     this.deps.onItem?.({ item: structuredClone(item), summary: summarize(run) })
   }
 
-  /** Whether finished items wait to be saved or are being written now. False once flush() was called: it is asked for once. */
+  /** Whether something waits to be saved, is being written now or could not be saved. False once flush() was called: it is asked for once. */
   get unsaved(): boolean {
-    return !this.closing && (this.saveTimers.size > 0 || this.saving.size > 0)
+    return !this.closing && (this.saveTimers.size > 0 || this.saving.size > 0 || this.saveErrors.size > 0)
   }
 
-  /** Saves what waits, and from now on every finished item at once (the app is closing). */
+  /** Saves what waits, tries failed saves once more, and from now on every finished item at once (the app is closing). */
   async flush(): Promise<void> {
     this.closing = true
-    for (const id of [...this.saveTimers.keys()]) {
+    for (const id of new Set([...this.saveTimers.keys(), ...this.saveErrors.keys()])) {
       const run = this.runs.get(id)
       if (run) void this.save(run)
     }
@@ -173,7 +203,7 @@ export class DatasetService {
   }
 
   async read(id: string): Promise<DatasetRun> {
-    return structuredClone(await this.get(id))
+    return this.view(await this.get(id))
   }
 
   async create(raw: DatasetCreate): Promise<DatasetRun> {
@@ -188,7 +218,12 @@ export class DatasetService {
     const id = this.newId().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)
     const run: DatasetRun = { id, title: req.title.trim().slice(0, 120), createdAt: t, updatedAt: t, config: req.config, inputs: req.inputs, items: planItems(req.inputs, req.config, this.newId), status: 'idle', note: null }
     this.runs.set(id, run)
-    await this.save(run)
+    try {
+      await this.writeFile(run, structuredClone(run))
+    } catch (err) {
+      this.runs.delete(id)
+      throw new Error(`The run could not be saved, so it was not created: ${(err as Error).message}. Free some disk space or check the app data folder, then try again.`)
+    }
     return structuredClone(run)
   }
 
@@ -205,7 +240,15 @@ export class DatasetService {
     await this.saving.get(id)
     this.saving.delete(id)
     this.saveMs.delete(id)
-    await fs.rm(this.file(id), { force: true })
+    try {
+      await retryTransient(() => fs.rm(this.file(id), { force: true }))
+    } catch (err) {
+      // The file is still there, so the run is too, and the delete can be tried again. Saves that waited were skipped.
+      this.runs.set(run.id, run)
+      this.changed(run)
+      throw new Error(`The run could not be deleted: ${(err as Error).message}. Another program may be using its file. Try again in a moment.`)
+    }
+    this.saveErrors.delete(id)
   }
 
   async mark(id: string, itemId: string, patch: { verdict?: DatasetVerdict; edited?: string | null }): Promise<DatasetItem> {
@@ -235,7 +278,7 @@ export class DatasetService {
     // start() reports the change itself.
     if (!this.active.has(id)) return this.start(id)
     this.changed(run)
-    return structuredClone(run)
+    return this.view(run)
   }
 
   stop(id: string, now: boolean): void {
@@ -248,11 +291,11 @@ export class DatasetService {
   /** Starts (or continues) the pending items in the background. */
   async start(id: string): Promise<DatasetRun> {
     const run = await this.get(id)
-    if (this.active.has(id)) return structuredClone(run)
+    if (this.active.has(id)) return this.view(run)
     if (!run.items.some((i) => i.state === 'pending' || i.state === 'stopped')) {
       run.status = 'done'
       this.changed(run)
-      return structuredClone(run)
+      return this.view(run)
     }
     for (const i of run.items) if (i.state === 'stopped') i.state = 'pending'
     const a: Active = { stop: null, abort: null, done: Promise.resolve() }
@@ -261,7 +304,7 @@ export class DatasetService {
     run.note = null
     this.changed(run)
     a.done = this.loop(run, a).finally(() => this.active.delete(id))
-    return structuredClone(run)
+    return this.view(run)
   }
 
   /** Waits for every run to stop (for tests). */

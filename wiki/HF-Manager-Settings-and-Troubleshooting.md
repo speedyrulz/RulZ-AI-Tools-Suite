@@ -2,23 +2,42 @@
 
 ## Settings
 
-Your Hugging Face token and the app's other settings.
+Click **Settings** at the top for your Hugging Face token and the app's other settings.
+
+> **Keep "Listen on" at "This computer only".** "Whole network" lets anyone on your network use the app, and with it your
+> token.
 
 <details>
-<summary>More details</summary>
+<summary>The Hugging Face access token</summary>
 
-Click **Settings** at the top.
-
-| Section | What's there |
+| Button | What it does |
 | --- | --- |
-| Hugging Face access token | Paste a token and **Save & test**, **Test current token**, **Import from "hf auth login" / HF_TOKEN** (shown when such a token is found), **Remove saved token**. Shows where the token in use comes from, who you're signed in as, the token's permission and your organizations. Once saved, the token itself is never shown again: the box shows `Saved: hf_...abcd`. Paste a new one to replace it; **Save & test** with the box empty keeps the saved token and tests it. |
-| Downloads | The folder **To my download folder** saves into (default `Downloads\HuggingFace`), with buttons to pick it and to open it. Files go in `<folder>\<type>s\<owner>\<name>\…`. |
-| Appearance & behaviour | **Look**: Dark or Light (same as the sun / moon button). **Show hidden files** (names starting with `.`; on by default). **Show when repo files were last updated** (on by default; the dates appear a moment after the list, a few seconds for a big folder). **Rows per page** in the file list: 50, 100 (default), 250 or 0 for all. |
-| vast.ai | Not here: the vast.ai API key, your ssh key file and the attached instance are on the **vast.ai** page (see [Sending to vast.ai](HF-Manager-Sending-to-vast.ai)). They are saved in the same settings file. |
-| Server | **Port** (8765; 1024 to 65535) and **Listen on** (who can reach the app), then **Save**. Changes apply the next time you start it. Below are the app version and the settings file's location. |
+| **Save & test** | Saves the token you pasted and tests it. With the box empty it keeps the saved token and tests that |
+| **Test current token** | Tests the token in use |
+| **Import from "hf auth login" / HF_TOKEN** | Saves that token in the app. Shown when such a token is found |
+| **Remove saved token** | Deletes the saved token |
 
-**Keep "Listen on" at "This computer only".** "Whole network" lets anyone on your network use the app, and with it
-your token.
+The card shows where the token in use comes from, who you're signed in as, the token's permission and your organizations.
+Once saved, the token itself is never shown again: the box shows `Saved: hf_...abcd`. Paste a new one to replace it.
+
+</details>
+
+<details>
+<summary>All other settings</summary>
+
+| Setting | What it does |
+| --- | --- |
+| Download folder | Where **To my download folder** saves (default `Downloads\HuggingFace`), with buttons to pick it and to open it. Files go in `<folder>\<type>s\<owner>\<name>\…`. It must be a full path, such as `D:\models` (since 1.15.6) |
+| Look | Dark or Light (same as the sun / moon button) |
+| Show hidden files | Names starting with `.`; on by default |
+| Show when repo files were last updated | On by default; the dates appear a moment after the list, a few seconds for a big folder |
+| Rows per page | In the file list: 50, 100 (default), 250 or 0 for all |
+| Port | 8765; 1024 to 65535. Click **Save**; applies the next time you start the app |
+| Listen on | Who can reach the app. An address set in the settings file is shown too (since 1.15.6). Click **Save**; applies the next time you start the app |
+
+- The app version and the settings file's location are below the Server settings.
+- The vast.ai API key, your ssh key file and the attached instance are not here but on the **vast.ai** page (see
+  [Sending to vast.ai](HF-Manager-Sending-to-vast.ai)). They are saved in the same settings file.
 
 </details>
 
@@ -55,12 +74,17 @@ What the common error messages mean and what to do about them.
 | A vast.ai problem | See [Sending to vast.ai ▸ Troubleshooting](HF-Manager-Sending-to-vast.ai#troubleshooting). |
 | "This address is not allowed" | The app answers only to this computer's own names: open it as <http://localhost:8765> or <http://127.0.0.1:8765>. To use another name (a hosts-file alias, a reverse proxy, `tailscale serve`), start it with the environment variable `RULZ_HF_ALLOWED_HOSTS=name1,name2` (`*` turns the check off). With **Listen on: Whole network** there is no check. |
 | The token and settings are gone, and there is a `settings.json.broken-…` (or `settings.json.unread-…`) file | The settings file was damaged (or couldn't be read when the app started, for example while a virus scanner held it), so the app started with defaults and kept the old file under that name. Copy what you need back, or paste the token again. |
-| The browser didn't open | Open <http://localhost:8765> yourself. If port 8765 was taken by another program, the tray app does not start and an error box names the port: free it, or start the app with `--console`, which moves to the next free port and shows it in the console ("Port 8765 is busy, using … instead"). Starting the app again while it runs opens the running copy, on whichever of the next 30 ports it is (since 1.8.2). |
+| The browser didn't open | Open <http://localhost:8765> yourself. Starting the app again while it runs opens the running copy, on whichever of the next 30 ports it is (since 1.8.2). |
+| "Port 8765 is in use by another program" | The tray app does not start on a taken port. Free it, or start the app with `--console`, which moves to the next free port and shows it in the console ("Port 8765 is busy, using … instead"). |
+| "Cannot listen on …: it is not an address of this computer" | The address in **Settings ▸ Server** or after `--host` belongs to no network card of this PC, for example because the router gave the PC a new one. Start once with `--host 127.0.0.1` and choose **This computer only** in Settings. |
+| "Could not reach the Hugging Face Hub" | You are offline, or a firewall or proxy blocks huggingface.co. Check your connection, then try again. |
+| "Could not save the settings" | The settings file (see above) cannot be written: the disk is full, or the file is read-only or held by another program. Your change was not saved. |
 | A listing, the history or the repo details stop with a "timed out" message | The Hub did not answer for 30 seconds (since 1.8.2; with the library's retries a listing can take up to about 3.5 minutes before it gives up). Check your connection and <https://status.huggingface.co>, then try again. Uploads and commits are never cut off this way. |
 | "N file(s) of M were not downloaded (first: …)" | Some files did not arrive or arrived with the wrong size. Download again; files that arrived complete are skipped. |
 | "Nothing was downloaded: N file(s) of M have names Windows cannot store" | A file name ends in a dot or a space, or contains `< > : " \| ? *`. Tick the other files and download those, or download the repo under WSL. |
 | The log says it is installing the libraries again at start | Since 1.8.2 each start checks the installed versions against `requirements.txt` and installs the right ones when an installed version is outside the bounds (for example an old NiceGUI). This happens once. |
-| Nothing happens in the page | The app was quit from its tray icon (or, in a console window, the window was closed). Launch it again. To see what happened, right-click the tray icon and choose **Open log** (the file is `logs\hf-manager.log` in the app's folder). For a live view, turn on **Show console window** in the launcher, or start the app with `start-windows.bat --console`. |
+| Nothing happens in the page | The app was quit from its tray icon (or, in a console window, the window was closed). Launch it again. |
+| You want to see what the app did | Right-click the tray icon and choose **Open log** (the file is `logs\hf-manager.log` in the app's folder). For a live view, turn on **Show console window** in the launcher, or start the app with `start-windows.bat --console`. |
 | A huge upload through the browser is slow or fails | Use **Upload ▸ Files or folders from this computer**: it reads from disk instead. |
 | Under WSL, a Windows path isn't found | Paste it as is (`C:\Users\…`): it's converted to `/mnt/c/…` automatically. |
 

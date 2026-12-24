@@ -32,7 +32,7 @@ import torch
 from safetensors import SafetensorError
 from torch import nn
 
-from rulzllm.source import META_PATTERNS, LoadError, Source, resolve_source  # noqa: F401
+from rulzllm.source import META_PATTERNS, LoadError, Source, resolve_source, tokenizer_of  # noqa: F401
 
 from . import prepared
 from .quantize import MIN_DIM, configure_loaded, quant_format, quantize_decoder
@@ -81,6 +81,20 @@ def text_model_class(config) -> tuple[Any, dict | None]:
     return AutoModelForCausalLM, None
 
 
+def damaged_shards(folder: Path) -> list[str]:
+    """The .safetensors files of a folder that cannot be opened (cut short, or a git-lfs pointer in place of one)."""
+    from safetensors import safe_open
+
+    bad = []
+    for p in sorted(Path(folder).glob("*.safetensors")):
+        try:
+            with safe_open(str(p), "pt"):
+                pass
+        except (SafetensorError, OSError):
+            bad.append(p.name)
+    return bad
+
+
 def from_pretrained_checked(src: Source, dtype: torch.dtype, *, log=None) -> nn.Module:
     """from_pretrained on the CPU with use_kernels off and the loading info read: any missing or shape-mismatched
     weight is refused by name. Unexpected keys (vision towers, MTP heads) are logged and ignored."""
@@ -92,7 +106,15 @@ def from_pretrained_checked(src: Source, dtype: torch.dtype, *, log=None) -> nn.
     kw: dict = dict(dtype=dtype, use_kernels=False, output_loading_info=True)
     if key_mapping:
         kw["key_mapping"] = key_mapping
-    model, info = cls.from_pretrained(src.path, **kw)
+    try:
+        model, info = cls.from_pretrained(src.path, **kw)
+    except SafetensorError as e:  # its message names no file
+        bad = damaged_shards(src.path)
+        if not bad:
+            raise
+        raise LoadError(f"{len(bad)} weight file{'s' if len(bad) > 1 else ''} of {src.path} "
+                        f"{'are' if len(bad) > 1 else 'is'} damaged or incomplete: {', '.join(bad)}. Download "
+                        f"{'them' if len(bad) > 1 else 'it'} again (in a git clone: git lfs pull)") from e
     missing = sorted(info.get("missing_keys") or [])
     mismatched = info.get("mismatched_keys") or []
     if missing:
@@ -274,7 +296,7 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
     resolved (resolve_source, by the trainer once per run): a hub repo's snapshot of one commit, whose metadata,
     prepared base and weights (fetched by that commit) are the ones loaded; None resolves it here. `layer_devices`
     (a split model): the card of every decoder layer, everything else on `device` (place)."""
-    from transformers import AutoConfig, AutoTokenizer
+    from transformers import AutoConfig
 
     log = log or _log
     device = torch.device(device)
@@ -286,7 +308,7 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
         log.warning("model.revision %s is ignored: %s is a local folder, not a Hugging Face repo", revision, src.path)
     elif src.is_hub:
         log.info("%s at revision %s%s", src.repo_id, src.revision, f" (model.revision {revision})" if revision else "")
-    tokenizer = AutoTokenizer.from_pretrained(src.path)
+    tokenizer = tokenizer_of(src.path)
     model_type = str(getattr(AutoConfig.from_pretrained(src.path), "model_type", ""))
 
     model, prepared_path, folder = None, None, None

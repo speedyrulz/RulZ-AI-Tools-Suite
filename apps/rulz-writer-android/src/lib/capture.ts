@@ -13,6 +13,8 @@ export class CaptureRefused extends Error {}
 /** A note waiting on the phone until the computer can take it. */
 export interface QueuedNote {
   id: string
+  /** The text in the box this note was made from (UnaddedText.draft). */
+  draft?: string
   /** The computer the note was written for; it is only ever sent there. */
   computerId: string
   /** The project folder on the computer. */
@@ -244,6 +246,7 @@ export function sanitizeQueue(raw: unknown): CaptureQueue {
         block: typeof n.block === 'string' && n.block ? n.block : noteBlock(n.text, n.createdAt)
       }
       if (n.inbox === true) note.inbox = true
+      if (typeof n.draft === 'string' && n.draft) note.draft = n.draft
       if (typeof n.sentCount === 'number' && Number.isInteger(n.sentCount) && n.sentCount >= 0) {
         note.sentCount = n.sentCount
         if (typeof n.resolvedEntryId === 'string' && n.resolvedEntryId) note.resolvedEntryId = n.resolvedEntryId
@@ -262,6 +265,28 @@ export function sanitizeQueue(raw: unknown): CaptureQueue {
  */
 export function draftAfterAdd(submitted: string, current: string, sameDraft = true): string {
   return sameDraft && current === submitted ? '' : current
+}
+
+/** A quick note text that was not added yet. `draft` names the one that was in the box. */
+export interface UnaddedText {
+  text: string
+  draft?: string
+}
+
+/** The stored texts of quick notes not added yet, oldest first: only what is text. */
+export function storedTexts(raw: unknown): { value: UnaddedText[]; sound: boolean } {
+  if (!Array.isArray(raw)) return { value: [], sound: false }
+  const value = raw.filter((t): t is UnaddedText => !!t && typeof t === 'object' && typeof (t as UnaddedText).text === 'string' && !!cleanNote((t as UnaddedText).text))
+  return { value, sound: value.length === raw.length }
+}
+
+/**
+ * The texts without the one a kept note was made from: the app was closed between keeping the note and emptying the
+ * box. Compared by draft, since another note may well have the same text, and by text, since the box may have gone on.
+ */
+export function notKeptYet(texts: UnaddedText[], queue: CaptureQueue): UnaddedText[] {
+  const notes = Object.values(queue).flat()
+  return texts.filter((t) => !t.draft || !notes.some((n) => n.draft === t.draft && n.text === cleanNote(t.text)))
 }
 
 /**
