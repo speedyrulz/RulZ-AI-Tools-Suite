@@ -5261,6 +5261,20 @@ dataset to open it:
   there it is deleted for good, and the confirmation says so. It is refused while a run (going or queued) trains on
   the dataset. Folders added from elsewhere only have *Remove from list*, and Hugging Face zip datasets keep *Forget*.
 
+**Cleaning up a dataset (new UI).** On a dataset's Pictures tab:
+- **Filter the whole dataset**, not only the page shown: *Caption contains* (any case) and *Show* (All, No caption,
+  Flagged by Check, Set aside). Both apply together.
+- **Set aside** on a picture moves it and its caption to `excluded_by_look/` inside the dataset, which never trains.
+  Nothing is deleted or overwritten. A caption still being typed is saved first; if it cannot be saved, the picture
+  stays. Quick clicks are done one after the other.
+- **Undo** (in the message) brings back what was just set aside; **Restore**, under *Show > Set aside*, brings one
+  picture back at any time. A name taken meanwhile gets a numbered one (`a_2.png`). Face ref and Body ref ticks are
+  removed when a picture is set aside and are not ticked again.
+- **Captions** on the Check tab lists, without running anything, captions used on more than one picture, captions that
+  are probably too long for the model (an estimate of its tokens) and words in nearly every caption (90% or more of at
+  least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
+  missing-trigger warning: the Trainer adds the trigger itself.
+
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
 - **Baselines.** Tick *Baseline* on a few pictures that nail the look; 3 is a good number, since one photo would bake
