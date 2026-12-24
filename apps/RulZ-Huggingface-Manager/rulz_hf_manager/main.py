@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import os
@@ -209,12 +210,13 @@ def main(argv: list[str] | None = None) -> None:
 
     from nicegui import app, ui
 
-    from . import hub, power
+    from . import hub, power, transfers
     from .ui import browser, dashboard, settings_page, theme, vast_page  # noqa: F401  (registers the pages)
 
     theme.setup()
     app.on_startup(power.start)
     app.on_shutdown(power.stop)
+    app.on_shutdown(lambda: asyncio.to_thread(transfers.stop_all))  # off the loop, where their jobs end meanwhile
 
     # Only this computer's own names may reach a server that listens on this computer only (DNS rebinding:
     # see hostcheck.py). Listening on the network is the user's explicit choice and is left open.
