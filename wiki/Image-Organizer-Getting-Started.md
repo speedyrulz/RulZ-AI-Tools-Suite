@@ -12,7 +12,7 @@
 Updates show up as an **Update** button on the app's card. The app is installed in `%LOCALAPPDATA%\Programs\RulZ AI Tools\RulZ Image Organizer` unless you changed the launcher's install folder.
 
 ## Install without the launcher
-1. Open the [latest release](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) and download **RulZ-Image-Organizer-...-win64.zip**.
+1. Open the [RulZ Image Organizer releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases?q=image-organizer) and download **RulZ-Image-Organizer-...-win64.zip** from the newest one. (The release marked *Latest* on GitHub is the launcher.)
 2. Unzip it anywhere (Documents, a USB drive, ...). Keep the whole `RulZ Image Organizer` folder together.
 3. Run **RulZ Image Organizer.exe**. You can pin it to the Start menu or taskbar.
 
