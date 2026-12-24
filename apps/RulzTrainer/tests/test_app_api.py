@@ -387,19 +387,21 @@ def test_mount_twice_is_refused(world):
 
 
 def test_the_address_opens_the_new_ui(tmp_path):
-    """/ opens the new UI; the classic page where the new one cannot be shown (a Host it refuses, no build)."""
+    """/ opens the new UI; the classic page where the new one is not built. A Host it refuses gets neither."""
     def go(dist, host=None):
         app = FastAPI()
         api.mount(app, api.Hooks(version="v", job=JobState(job_file=tmp_path / "j.json"),
                                  history_root=lambda: tmp_path), dist_dir=dist, names=set(), classic="/classic")
         r = TestClient(app, base_url=BASE, client=HERE).get("/", headers={"host": host} if host else {},
                                                             follow_redirects=False)
+        if r.status_code == 403:
+            return 403
         assert r.status_code == 307 and "no-store" in r.headers["cache-control"]
         return r.headers["location"]
 
     dist = make_dist(tmp_path)
     assert go(dist) == "/app/"
-    assert go(dist, "trainer.example.com") == "/classic"
+    assert go(dist, "trainer.example.com") == 403
     assert go(tmp_path / "not-built") == "/classic"
 
 

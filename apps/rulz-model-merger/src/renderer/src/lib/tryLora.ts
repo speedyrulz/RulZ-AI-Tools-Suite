@@ -2,7 +2,7 @@
 import { DEFAULT_RECIPE, type MergeRecipe, type MergeSourceKind } from '@shared/merge'
 import type { HistoryEntry } from '@shared/history'
 import { extractVerifyView } from './extract'
-import { NO_AXIS_KEY, formatValues, generateValues } from './grid'
+import { LORA_FILE_OPTION, NO_AXIS_KEY, formatValues, generateValues } from './grid'
 import { verifyLine } from './loraMerge'
 import { splitName, suggestOutputName } from './merge'
 
@@ -73,7 +73,7 @@ export function loraSweepRecipe(kind: MergeSourceKind, base: string, lora: strin
 }
 
 /** The Sweep form fields the setup changes (and Undo restores). Everything else stays. */
-export const LORA_SWEEP_FIELDS = ['axisKey', 'from', 'to', 'steps', 'valuesText', 'axisYKey'] as const
+export const LORA_SWEEP_FIELDS = ['axisKey', 'from', 'to', 'steps', 'valuesText', 'axisYKey', 'loraFileKey'] as const
 
 export const LORA_SWEEP_FORM = {
   axisKey: 'lora:0',
@@ -81,7 +81,9 @@ export const LORA_SWEEP_FORM = {
   to: 1,
   steps: 5,
   valuesText: formatValues(generateValues(0, 1, 5)),
-  axisYKey: NO_AXIS_KEY
+  axisYKey: NO_AXIS_KEY,
+  // The LoRA whose place the files took belonged to the merge that is replaced.
+  loraFileKey: LORA_FILE_OPTION.key
 }
 
 export type LoraSweepForm = typeof LORA_SWEEP_FORM

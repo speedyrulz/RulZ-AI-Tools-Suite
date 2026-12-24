@@ -1243,7 +1243,10 @@ class Fleet:
         """Take an instance into the fleet by its vast.ai id. MT: rt=True (a send says the instance is RulZ AI
         Trainer's) or RT's marks in vast.ai's listing mark it "rt"; when the listing cannot be read and nobody said,
         "rt" stays unknown (reboot then asks vast.ai again, and refuses when it cannot)."""
-        iid = str(int(iid))
+        try:
+            iid = str(int(iid))
+        except (TypeError, ValueError):
+            raise Refused(f"Not an instance id (a number): {iid}") from None
         try:
             listed = {str(i.get("id")): i for i in self.list_instances()}
         except remote.Unreachable:
@@ -3598,16 +3601,24 @@ def show(data) -> None:
 
 
 def load_config(path: str) -> dict:
-    text = Path(path).read_text(encoding="utf-8")
     try:
-        return json.loads(text)
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refused(f"{path} cannot be read as a config: {e}") from e
+    try:
+        data = json.loads(text)
     except ValueError:
-        pass
+        data = None
+    if isinstance(data, dict):
+        return data
     try:
         import yaml
     except ImportError as e:
         raise Refused("Reading a YAML config needs PyYAML here: pip install pyyaml (or give a JSON file).") from e
-    data = yaml.safe_load(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise Refused(f"{path} is not valid YAML: {e}") from e
     if not isinstance(data, dict):
         raise Refused(f"{path} is not a config.")
     return data

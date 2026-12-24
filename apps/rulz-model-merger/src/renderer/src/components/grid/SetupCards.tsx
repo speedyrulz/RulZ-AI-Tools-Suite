@@ -7,7 +7,9 @@ import {
   axisPickerOptionsY,
   estimateSweep,
   estimateText,
+  isLoraFileKey,
   parseValues,
+  pickerKeyOf,
   promptsDescription,
   recipeLines,
   recipeReadiness,
@@ -20,19 +22,24 @@ import {
   templateFit,
   validSeed
 } from '../../lib/grid'
+import { CLIPS_HELP, CLIPS_LABEL, CLIPS_SPACE, CLIPS_URL, clipFacts } from '../../lib/clips'
 import { parallelImages } from '../../lib/twoGpu'
 import { useApp } from '../../stores/app'
 import { useExtract } from '../../stores/extract'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { AxisValuesEditor } from './AxisEditor'
+import { LoraFilesEditor } from './LoraFilesEditor'
 import { ModelFilesEditor } from './ModelFilesEditor'
-import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented, SELECT_CLASS } from '../ui'
+import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented, SELECT_CLASS, Switch } from '../ui'
 
 export function TemplateCard() {
   const template = useGrid((s) => s.template)
   const loading = useGrid((s) => s.loadingTemplate)
   const choose = useGrid((s) => s.chooseTemplate)
+  const clips = useGrid((s) => s.clips)
+  const setClips = useGrid((s) => s.setClips)
+  const byUrl = useApp((s) => s.settings?.connection.mode === 'url')
   return (
     <Card
       title="Workflow"
@@ -77,6 +84,23 @@ export function TemplateCard() {
               {w}
             </p>
           ))}
+          {template.clip && !template.error && (
+            <div className="space-y-1 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Switch id="keep-clips" label={CLIPS_LABEL} checked={clips && !byUrl} onCheckedChange={setClips} disabled={byUrl} />
+                <label htmlFor="keep-clips" className="text-[13px] font-medium">
+                  {CLIPS_LABEL}
+                </label>
+              </div>
+              {byUrl ? (
+                <p className="text-xs text-muted">{CLIPS_URL}</p>
+              ) : (
+                <p className="text-xs text-muted">
+                  {CLIPS_HELP} {clipFacts(template.clip)} {CLIPS_SPACE}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
     </Card>
@@ -99,7 +123,10 @@ export function MergeCard() {
     )
   }
   const fit = templateFit(template, recipe)
-  const ready = recipeReadiness(recipe)
+  const files = isLoraFileKey(axisKey) ? resolveAxisOption(recipe, axisKey)?.axis : undefined
+  // The Values card says that the files need a slot again.
+  const gone = files?.loraIndex === null
+  const ready = recipeReadiness(recipe, files?.extraSlot || gone)
   return (
     <Card
       title="Merge"
@@ -124,6 +151,13 @@ export function MergeCard() {
           </div>
         ))}
       </dl>
+      {files && !gone && (
+        <p className="mt-3 text-[13px] text-muted">
+          {files.extraSlot
+            ? 'For this sweep only, one more LoRA is added after these: the file of the column. The Merge page does not change.'
+            : `For this sweep only, the file of the column takes the place of LoRA ${(files.loraIndex ?? 0) + 1}. The Merge page does not change.`}
+        </p>
+      )}
       {ready && (
         <p className="mt-3 flex items-start gap-1.5 text-[13px] text-warn-text">
           <AlertTriangle size={14} className="mt-0.5 shrink-0" />
@@ -150,6 +184,7 @@ export function ValuesCard() {
   const modelFile = opt?.axis.kind === 'modelFile'
   const template = useGrid((s) => s.template)
   const modelFit = modelFile ? templateFit(template, recipe, 'modelFile') : null
+  const loraFile = opt?.axis.kind === 'loraFile'
   // The chosen setting may no longer exist after the merge changed: move to the one that does, with its own range.
   const optKey = opt?.key ?? null
   useEffect(() => {
@@ -160,15 +195,20 @@ export function ValuesCard() {
     <Card title="Values" description="Each value is one column. Pick the setting to vary and the values to try.">
       {!opt ? (
         <div className="space-y-3">
-          <p className="text-[13px] text-muted">The merge has nothing to vary yet. Use the ratio, the multiplier or a LoRA on the Merge page, or compare model files.</p>
-          <Button size="sm" onClick={() => setAxisKey('modelFile')}>
-            Compare model files
-          </Button>
+          <p className="text-[13px] text-muted">The merge has nothing to vary yet. Use the ratio, the multiplier or a LoRA on the Merge page, or compare files.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => setAxisKey('loraFile')}>
+              Compare LoRA files
+            </Button>
+            <Button size="sm" onClick={() => setAxisKey('modelFile')}>
+              Compare model files
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
           <Field label="Setting to vary">
-            <select aria-label="Setting to vary" className={SELECT_CLASS} value={opt.key} onChange={(e) => setAxisKey(e.target.value)}>
+            <select aria-label="Setting to vary" className={SELECT_CLASS} value={pickerKeyOf(opt.key)} onChange={(e) => setAxisKey(e.target.value)}>
               {options.map((o) => (
                 <option key={o.key} value={o.key}>
                   {o.label}
@@ -186,6 +226,8 @@ export function ValuesCard() {
               )}
               <ModelFilesEditor />
             </>
+          ) : loraFile ? (
+            <LoraFilesEditor />
           ) : (
             <AxisValuesEditor side="x" kind={opt.axis.kind} />
           )}
@@ -227,7 +269,7 @@ export function SecondSettingCard() {
         <Field label="Second setting (down)">
           <select aria-label="Second setting (down)" className={SELECT_CLASS} value={optY?.key ?? NO_AXIS_KEY} onChange={(e) => setAxisKeyY(e.target.value)}>
             <option value={NO_AXIS_KEY}>None</option>
-            {axisPickerOptionsY(recipe).map((o) => (
+            {axisPickerOptionsY(recipe, opt.key).map((o) => (
               <option key={o.key} value={o.key} disabled={o.key === opt.key && o.key !== 'blockRatio'}>
                 {o.label}
               </option>

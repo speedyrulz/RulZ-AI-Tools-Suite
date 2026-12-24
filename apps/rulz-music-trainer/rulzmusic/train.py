@@ -63,7 +63,7 @@ from .core.config import FinetuneConfig, LoopConfig
 from .core.loop import DELTA_FILE, FineTuneRun, eval_mode, train
 from .runsettings import (  # noqa: F401 - also read from here
     AUDIO_EXTS, META_KEYS, scan_dataset, _read_text, read_sidecars, RIGHTS_SOURCES, RIGHTS_DATASET_FILE,
-    SampleSettings, check_rights, RunConfig, check_finetune_config, check_resume, loop_settings, FILE_KEYS,
+    SampleSettings, check_rights, RunConfig, check_export_name, check_finetune_config, check_resume, loop_settings, FILE_KEYS,
     FAMILY_LOOP_DEFAULTS, check_loop_for_family, _cache_name, _item_key, is_cache_name,
     resolve_rights, run_songs, song_edits, trim_item)
 from .status import StatusWriter, by_step, rel_path, stop_requested
@@ -421,6 +421,7 @@ def _plan_finetune(stage, nets: dict, ft: FinetuneConfig, model_cfg: dict) -> tu
 def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig], tuple[Any, Any]],
          status: StatusWriter | None) -> dict:
     ft = check_finetune_config(cfg)  # before anything is written: a refused fine-tune leaves no run folder
+    check_export_name(cfg.name)  # it names the exports: refused now, not after the training
     check_resume(cfg)
     written_cfg = {k: v for k, v in dataclasses.asdict(cfg).items() if v is not None or k not in ("exclude", "trim")}
     atomic_write_bytes(Path(cfg.output_dir) / "run_config.json",
@@ -559,7 +560,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
 
     def render_sample_set(step: int) -> None:
         """One plain sample set (no probes) at `step`, on this machine."""
-        prompts = samples.prompts or default_sample_prompts(cfg, stage)
+        prompts = plain_prompts
         renders = None
         try:
             renders = stage.render(nets, prompts, samples.seconds, samples.seed, samples.steps, samples.guidance,
@@ -611,7 +612,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
                                  "id": p.get("id") or p["name"], "seed": int(seed), "own": p.get("own")}
                                 for n, p in zip(names, scorer.prompts)]
             return out_prompts
-        prompts = samples.prompts or default_sample_prompts(cfg, stage)
+        prompts = plain_prompts
         names = remoterender.stage_names([p.get("name") for p in prompts])
         return [{"name": n, "caption": p.get("caption", ""), "lyrics": p.get("lyrics", ""), "probe": None, "id": None,
                  "seed": int(samples.seed), "own": None} for n, p in zip(names, prompts)]
@@ -767,6 +768,10 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     if samples is not None and not callable(getattr(stage, "render", None)):
         log.warning("this stage cannot render samples; the samples section is ignored")
         samples = None
+    # read once, before training: a song's sidecar edited (or the dataset folder gone) later must not end the run
+    plain_prompts: list = []
+    if samples is not None and scorer is None:
+        plain_prompts = samples.prompts or default_sample_prompts(cfg, stage)
     # MT: the PC loads the model from family and variant only, so a run on its own model files keeps every set here
     own_files = [k for k in ("dit_dir", "vae_dir", "text_encoder_dir", "model_dir") if (cfg.model or {}).get(k)]
     if status is not None and remoterender.supported_host():
@@ -1009,6 +1014,7 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
         songs = run_songs(cfg)
         songs.check()
         ft = check_finetune_config(cfg)
+        check_export_name(cfg.name)
         check_resume(cfg)
         loop = LoopConfig.from_dict(loop_settings(cfg, ft))
         check_loop_for_family(cfg.family, loop)

@@ -112,6 +112,8 @@ export const isCloudModel = (modelId: string | null | undefined): boolean => !!m
 
 /** main's sentence while a model load from the window holds the gate (src/main/modelGate.ts, 'load:'). */
 const LOADING = 'LLM Suite is loading a model on the computer.'
+/** main's sentence while the dataset judge holds the gate. It gives it back after every output, so a job waits for that. */
+const JUDGING = 'LLM Suite is already writing suggestions for a dataset on the computer.'
 /** How long a job waits for such a load before it gives up and says so. */
 const LOAD_WAIT_MS = 30 * 60 * 1000
 
@@ -135,7 +137,7 @@ const nextGateChange = (ms: number, stop?: AbortSignal): Promise<void> =>
     stop?.addEventListener('abort', finish)
   })
 
-/** Asks main for the gate (waiting while a load holds it); the holder and token, not yet recorded as `held`. */
+/** Asks main for the gate (waiting while a load or the dataset judge holds it); the holder and token, not yet recorded as `held`. */
 const takeGate = async (kind: LockKind, stop: AbortSignal, after?: Promise<unknown>): Promise<Held> => {
   if (after) await after.catch(() => undefined)
   if (stop.aborted) throw new ModelLockCancelled()
@@ -144,11 +146,13 @@ const takeGate = async (kind: LockKind, stop: AbortSignal, after?: Promise<unkno
   let answer: unknown
   try {
     // A load the user started (the picker, the reload bar) holds the gate until it has ended: a job waits for it, as a
-    // chat used to wait for a load in progress, instead of being refused. Any other holder refuses at once.
+    // chat used to wait for a load in progress, instead of being refused. The dataset judge gives the gate back after the
+    // output it is reading. Any other holder refuses at once.
     const until = Date.now() + LOAD_WAIT_MS
     for (;;) {
       answer = await invoke('gate:take', holder)
-      if ((answer as { refused?: unknown } | null | undefined)?.refused !== LOADING || Date.now() > until) break
+      const refused = (answer as { refused?: unknown } | null | undefined)?.refused
+      if ((refused !== LOADING && refused !== JUDGING) || Date.now() > until) break
       await nextGateChange(1000, stop)
       // Everyone waiting was stopped: no further take.
       if (stop.aborted) throw new ModelLockCancelled()

@@ -1,8 +1,8 @@
 // Pure helpers for the per-model, per-mode defaults on the renderer side: which chats follow the active model's
 // defaults, where the picker starts, what "remember" saves, and when the reload bar shows.
 import type { AllModeDefaults, AppMode, ModeDefaults, ModelModeDefaults } from '@shared/modes'
-import { APP_MODES, chatPrompt, matchesModeLoad, modeDefaultsEmpty, modeLoad, modeSampling, reloadFor } from '@shared/modes'
-import type { Conversation, LoadConfig, ModelSampling, SamplingParams } from '@shared/types'
+import { APP_MODES, chatPrompt, matchesModeLoad, modeDefaultsEmpty, modeLoad, modeSampling, reloadFor, withPromptExtra } from '@shared/modes'
+import type { Conversation, FolderProject, LoadConfig, LoadedInstance, ModelEntry, ModelSampling, Preset, SamplingParams } from '@shared/types'
 
 /** A model's settings in every mode; an own-property lookup, so a model id like "constructor" finds nothing. */
 export function modesFor(all: AllModeDefaults | undefined, modelId: string | null | undefined): ModelModeDefaults | undefined {
@@ -54,6 +54,53 @@ export function followChatDefaults(
     conv: { ...conv, ...(moveSampling ? { sampling: structuredClone(next.sampling) } : {}), ...(movePrompt ? { systemPrompt: next.systemPrompt } : {}) },
     followed
   }
+}
+
+/** What a chat in a folder starts with. */
+export interface ProjectDefaults extends ChatDefaults {
+  presetId: string | null
+  ragFolders?: string[]
+}
+
+/**
+ * `base` (a model's plain chat defaults) with a folder's project settings: the project's preset takes its place when it still
+ * exists, and the instructions come after the prompt, once (a preset saved from a project chat already ends with them).
+ */
+export function projectDefaults(base: ChatDefaults, project: FolderProject | undefined, presets: Preset[]): ProjectDefaults {
+  const preset = project?.presetId ? presets.find((p) => p.id === project.presetId) : undefined
+  const { sampling, systemPrompt } = preset ?? base
+  const extra = project?.instructions?.trim() ?? ''
+  const prompt = !systemPrompt.trim() ? extra || systemPrompt : systemPrompt === extra || systemPrompt.endsWith(`\n\n${extra}`) ? systemPrompt : withPromptExtra(systemPrompt, extra)
+  return { sampling, systemPrompt: prompt, presetId: preset?.id ?? null, ...(project?.ragFolders?.length ? { ragFolders: [...project.ragFolders] } : {}) }
+}
+
+/** An empty chat that still has exactly the settings it was given (`defaults`). */
+export function isUntouched(c: Conversation, defaults: ProjectDefaults): boolean {
+  return (
+    c.messages.length === 0 &&
+    !c.re &&
+    (c.presetId ?? null) === defaults.presetId &&
+    c.systemPrompt === defaults.systemPrompt &&
+    deepEqual(c.sampling, defaults.sampling) &&
+    deepEqual(c.ragFolders ?? [], defaults.ragFolders ?? [])
+  )
+}
+
+/**
+ * The project's preferred model, offered in an empty chat that would go to another one: loaded already, to be loaded, or to be
+ * connected at OpenRouter. Null when the chat uses it anyway, and when it is missing (or not scanned yet).
+ */
+export function modelOffer(
+  chat: Pick<Conversation, 'modelId'> | null,
+  project: FolderProject | undefined,
+  models: ModelEntry[],
+  instances: LoadedInstance[],
+  activeId: string | null
+): { model: ModelEntry; action: 'use' | 'load' | 'connect' } | null {
+  const model = project?.modelId ? models.find((m) => m.id === project.modelId) : undefined
+  if (!chat || !model || (activeId ?? chat.modelId) === model.id) return null
+  const ready = instances.some((i) => i.modelId === model.id && i.status === 'ready')
+  return { model, action: ready ? 'use' : model.cloud ? 'connect' : 'load' }
 }
 
 /** The scope of the model picker's "Load for" Select: a mode, or null for all modes (the model's default settings). */

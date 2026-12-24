@@ -182,7 +182,17 @@ export function chatToJsonObject(c: Conversation): Record<string, unknown> {
     ...(m.rating ? { rating: m.rating } : {}),
     ...(m.originalContent !== undefined ? { originalContent: m.originalContent } : {}),
     ...(m.replacedReplies?.length
-      ? { replacedReplies: m.replacedReplies.map((r) => ({ content: r.content, ...(r.reasoning ? { reasoning: r.reasoning } : {}), ...(r.rating ? { rating: r.rating } : {}), ...(r.incomplete ? { incomplete: true } : {}) })) }
+      ? {
+          replacedReplies: m.replacedReplies.map((r) => ({
+            content: r.content,
+            ...(r.reasoning ? { reasoning: r.reasoning } : {}),
+            ...(r.rating ? { rating: r.rating } : {}),
+            ...(r.originalContent !== undefined ? { originalContent: r.originalContent } : {}),
+            ...(r.incomplete ? { incomplete: true } : {}),
+            ...(r.stats?.modelName ? { model: r.stats.modelName } : {}),
+            ...(r.stats?.stopReason ? { stopReason: r.stats.stopReason } : {})
+          }))
+        }
       : {}),
     ...(m.interrupted ? { interrupted: true } : {}),
     ...(m.error ? { error: m.error } : {}),
@@ -281,8 +291,8 @@ function badEarlierReply(x: ChatMessage): boolean {
 /**
  * The train and pair rows of one chat.
  * Train rows: an assistant reply rated up, or kept after the user regenerated others away, or edited by the user (the
- * edited text is used), with the conversation up to and including it. Pairs: the reply over the replies regenerated
- * away from it (unless those were rated up), and the user's edited text over the model's own.
+ * edited text is used), with the conversation up to and including it. Pairs: the reply over its other versions (unless
+ * those were rated up; the model's own text of an edited one), and the user's edited text over the model's own.
  */
 export function chatRows(c: Conversation): ChatRows {
   const rows: ChatRows = { train: [], pairs: [], dropped: {}, rules: {} }
@@ -352,7 +362,8 @@ export function chatRows(c: Conversation): ChatRows {
 
     // Pairs: this reply over the ones regenerated away.
     for (const alt of replaced) {
-      if (alt.incomplete) {
+      // Of an edited version the model's own text counts, which can be cut off although Continue finished the edited one.
+      if (alt.incomplete || alt.originalIncomplete) {
         bump(rows.dropped, 'pairAltIncomplete')
         continue
       }
@@ -360,7 +371,8 @@ export function chatRows(c: Conversation): ChatRows {
         bump(rows.dropped, 'pairAltRatedUp')
         continue
       }
-      const rejected = splitReply(alt).answer
+      // Of a version the user had edited, the model's own text is the rejected one, never the user's correction.
+      const rejected = splitReply({ ...alt, content: alt.originalContent ?? alt.content }).answer
       if (!rejected.trim()) {
         bump(rows.dropped, 'pairAltEmpty')
         continue
@@ -379,6 +391,7 @@ export function chatRows(c: Conversation): ChatRows {
       const appendOnly = answer.length > original.length && answer.startsWith(original)
       if (!original.trim()) bump(rows.dropped, 'pairEditEmpty')
       else if (appendOnly) bump(rows.dropped, 'pairEditAppendOnly')
+      else if (m.originalIncomplete) bump(rows.dropped, 'pairEditIncomplete')
       else {
         rows.pairs.push({ prompt, chosen: answer, rejected: original, meta: { id, source: 'edit' } })
         bump(rows.rules, 'pairsFromEdits')

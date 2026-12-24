@@ -1,6 +1,6 @@
 // Pure logic of Blind pick: which settings are compared, the pairs, their random order and the ranking.
 import type { BlindVote } from '@shared/blind'
-import { axisLabel, gridPageCount, gridRowOf, gridRowParts, gridYCount, type GridCellRef, type GridJob } from '@shared/grid'
+import { gridPageCount, gridRowOf, gridRowParts, gridYCount, gridYLabel, type GridCellRef, type GridJob } from '@shared/grid'
 import { columnLabel, defaultGridId, starredCells } from './results'
 
 /** A setting that is compared: a column, with a second setting a (column, second value) pair. */
@@ -45,9 +45,8 @@ export function candidateCell(job: GridJob, c: BlindCandidate, page: number): Gr
 
 /** The setting in words. Only the ranking and the chooser show it. */
 export function candidateLabel(job: GridJob, c: BlindCandidate): string {
-  const y = job.request.axisY
   const x = columnLabel(job, c.col)
-  return y ? `${x}, ${axisLabel(y, job.request.recipe, y.values[c.yi] ?? Number.NaN)}` : x
+  return job.request.axisY ? `${x}, ${gridYLabel(job.request, c.yi)}` : x
 }
 
 /** Cells that have a picture, going by the job. The main process also looks on disk. */
@@ -184,10 +183,9 @@ export function blindPlan(job: GridJob, favourites: GridCellRef[] | undefined = 
   const starred = new Map(starredCells(job, favourites).map((c) => [candidateId(candidateOf(job, c)), candidateOf(job, c)]))
   const stars = withImages([...starred.values()].sort((a, b) => a.yi - b.yi || a.col - b.col))
 
-  const y = job.request.axisY
   const rows = Array.from({ length: ny }, (_, yi) => ({
     id: `row-${yi}`,
-    label: axisLabel(y, job.request.recipe, y.values[yi] ?? Number.NaN),
+    label: gridYLabel(job.request, yi) ?? '',
     candidates: withImages(Array.from({ length: cols }, (_, col) => ({ col, yi })))
   })).filter((c) => usable(c.candidates))
   const columns = Array.from({ length: cols }, (_, col) => ({
