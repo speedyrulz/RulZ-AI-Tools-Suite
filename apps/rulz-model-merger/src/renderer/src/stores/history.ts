@@ -102,6 +102,8 @@ function gridForm(): Record<string, unknown> {
     axisKey: g.axisKey,
     valuesText: g.valuesText,
     models: g.models,
+    loraFiles: g.loraFiles,
+    loraFileStrength: g.loraFileStrength,
     blockKeys: g.blockKeys,
     axisYKey: g.axisYKey,
     valuesTextY: g.valuesTextY,

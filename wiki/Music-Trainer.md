@@ -65,7 +65,8 @@ a default dataset folder, the Hugging Face cache folder, the host and port (read
 `--port` when starting the WebUI, or give the port as the first argument of `run_webui.bat`) and the notification channels. The
 Stable Audio 3 licence is accepted in a dialog the first time you pick Stable Audio 3 on the Train page. The Wizard
 only offers the **Style LoRA** goal; Voice, Instrument and Remix LoRA say "Coming later". The app keeps its own state
-in `.webui_settings.json`, `.webui_notify.json` and `.webui_job.json` in its folder (`RULZMUSIC_APP_DIR` moves it).
+in `.webui_settings.json`, `.webui_notify.json`, `.webui_job.json`, `.webui_form.json` and `.webui_presets.json` in its
+folder (`RULZMUSIC_APP_DIR` moves it).
 
 </details>
 
@@ -143,6 +144,64 @@ Three more Prepare options, all off by default:
 
 </details>
 
+### Bulk edit and trigger word (0.28.0)
+
+Change the captions of many songs at once, or give the whole dataset a trigger word, with a preview and an undo.
+
+<details>
+<summary>More details</summary>
+
+The **Bulk edit** card under the songs on the Dataset page has **Find and replace**, **Add to the start**, **Add to the
+end** and **Remove a phrase**, for all songs or those the filter shows. **Preview** lists every change and writes nothing,
+**Apply** writes them, and **Undo last bulk change** takes the last one back.
+
+- The search text is taken literally, and lyrics are never changed. Added text is joined with a comma; Remove a phrase
+  takes out whole words only, with the comma that is left over.
+- The **trigger word** goes into each song's JSON file as `custom_tag` and **replaces a tag a song already has** (the
+  preview shows it). Every model family puts it in front of the caption. An empty field takes it out again; while a
+  song that was left out still has it, the dataset keeps it set. Songs added later do not have it yet: the card counts them
+  and offers to add it.
+- **Undo** puts the files back byte for byte. A song changed since then is left alone and named. If only something
+  else in its JSON file changed, such as the BPM, the old tag is put back and the rest stays. It also works after a restart
+  or a crash halfway.
+- Songs with unsaved edits, and files that changed after the preview, are left out and named. While a job runs, Apply and
+  Undo are refused.
+- Only the songs whose text changed are encoded again by the next run; a trigger word changes all of them.
+- The neutral probe stays without the trigger word, so it shows whether the style leaks. In prompts you type yourself, type
+  the word too.
+
+Checked so far with tests on the CPU and in a browser on Linux, not yet on Windows, on a real dataset or with a real
+training.
+
+</details>
+
+### Exclude and trim songs (0.29.0)
+
+Leave a song out of training, or use only a part of it. The audio files are never changed.
+
+<details>
+<summary>More details</summary>
+
+- **Exclude** is a tick in each song's row, at each pair under **Possible duplicates** and at each song in the **Health
+  check**. An excluded song is not encoded, trained on, held out or used for prompts. The last song that is left cannot
+  be excluded.
+- **Trim:** open a song and give a start and an end, as seconds or as minutes and seconds (1:23.5). An empty field keeps that
+  end. **Fill from silence** fills them from the silence at the start and the end; **Trim silence** in the Health check does it
+  in one click, and what your own trim already cuts stays cut. At least 5 s must be left.
+- **The lyrics are not cut**, and the page says so: take out the lines sung in the part you cut. Lyric timings move along.
+- Both are saved in the dataset folder and apply to every run that starts after that, also a queued or continued one. A
+  race fixes its lists when it starts.
+- Only a song whose trim changed is encoded again.
+- **On vast.ai** the lists travel in the run's settings. An instance with an app version before 0.29.0 cannot read them: the
+  app says so before anything is uploaded, as soon as it knows the version. The audio of an excluded song still goes up. On the
+  command line, `rulz_fleet.py queue add --push FOLDER` puts the lists in too; `rulz_remote.py start --config` does not.
+- Prepare, Bulk edit and the Health check still look at every song, and the style and memorization scores compare with the
+  whole file of a trimmed song.
+
+Checked so far with tests on the CPU only, not yet on Windows, on a GPU, on a real dataset or with a real training.
+
+</details>
+
 ### Health check (0.18.0)
 
 The **Health check** card on the Dataset page looks for songs that would train badly, on the CPU, without changing
@@ -153,7 +212,7 @@ second check only reads songs that changed, and the wizard says what the last ch
 Since 0.24.11 it also flags captions and lyrics that are too long for the family chosen on the Train page: ACE-Step 1.5
 reads 256 tokens of the prompt (caption, BPM, key and length) and 512 of the lyrics, Stable Audio 3 reads 256 of the
 caption, and the rest is cut off. The count uses the model's tokenizer when it is already on the computer, else it is an
-estimate and says so. The trainer logs a warning when it cuts a text.
+estimate and says so; the trigger word counts too. The trainer logs a warning when it cuts a text.
 
 ## Settings worth knowing
 
@@ -267,6 +326,31 @@ Checked so far with tests and stand-in jobs on the CPU only, not yet with a real
 
 </details>
 
+## Reuse settings (0.27.0)
+
+The Train page reopens as you left it, and **Settings from** at the top loads the settings of a past run or a saved
+preset.
+
+<details>
+<summary>More details</summary>
+
+- **Nothing is replaced until you press Load** (or **Use these settings** on a run's Monitor page).
+- **A past run** gets a new name (`my-style` becomes `my-style-2`), the output folder on the page stays, and the dataset
+  folder is the run's when it is still on this computer. Runs trained on vast.ai can be loaded too.
+- **A preset** (**Save as preset**) holds no run name, dataset or output folder, so it works on any dataset.
+- **A note says what was loaded** and lists every setting of the run that could not be carried over, with the value the
+  run used and the value the page will use now. Read it before you start.
+- **A run's timestep mode** is loaded too. When it is not the default, a line in the Model card says so, with **Use the
+  default** to set it back.
+- **Never loaded, and not there after a restart:** the Race group, a fine-tune's delta, a checkpoint to resume from, a
+  fixed list of held-out songs, the rights of the songs (read from the dataset folder) and a licence acceptance. A YuE2
+  form asks again before it can be trained, queued, sent or encoded, and Stable Audio 3 needs its licence accepted on
+  this computer as always.
+
+Checked so far with tests on the CPU only, not yet on a GPU or on Windows.
+
+</details>
+
 ## Probes and scores
 
 While it trains, the app renders a fixed set of test songs and scores them, so you can see whether the LoRA is learning your style.
@@ -315,19 +399,61 @@ one** buttons sit in the **Votes** panel, outside blind mode.
 
 </details>
 
+## Knockout (0.30.0)
+
+Find one favorite among 2 to 8 checkpoints by ear, one blind pair at a time.
+
+<details>
+<summary>More details</summary>
+
+The **Knockout** card on the **Compare** page plays the probe renders your runs already made, so it uses no GPU.
+
+1. Pick a run and tick its steps, or pick a race and a step, and tick its runs. Up to 8 steps spread over the run are
+   ticked for you. Once you change a tick, no more are ticked for you and what is ticked stays when you pick another run,
+   so entrants can come from different runs (a continued run and the one it came from, say). Step 0, the untrained model,
+   cannot enter. Steps without a checkpoint on this PC are marked: they can take part, but cannot be kept until the
+   checkpoint is downloaded.
+2. Press **Start knockout** and vote **X is better**, **Y is better** or **Same** (keys 1, 2, 3). A match is up to three
+   different probes or seeds and ends as soon as the rest cannot change it, so 8 entrants need at most 21 votes. A level
+   match goes to the earlier step. At the same step, two runs of one race go by the race's order, other runs by name.
+3. Names appear at the end, with every match and **Keep this one** for the winner.
+
+While you vote, the page shows no run or step names. **Leave for now** (or closing the page) keeps the knockout, and
+**Resume** goes on from the same song. Until it is finished or discarded, the **Votes** panel is hidden, because it would
+say who was who. The votes also count in that panel. A song whose render file is gone is skipped.
+
+</details>
+
 ## Try it (0.19.0)
 
 The **Try it** page renders a run's LoRA from your own prompts without a training run: pick a run and a checkpoint,
 write up to four prompts (caption and lyrics) and press **Render**. Each prompt is rendered without the LoRA first and
 then at each strength, all with the same seed, so the only difference is the LoRA. **Strength sweep** fills in 0.5,
 0.75, 1 and 1.25: a LoRA that sounds best below 1 was trained too hard, one that needs more than 1 too little.
-It is a GPU job like training and is not available for a full fine-tune. Not yet run with real models.
+It is a GPU job like training. For a full fine-tune, use one of its extracted LoRAs as a
+[LoRA file](#try-a-lora-file-0310). Not yet run with real models.
 
 **ComfyUI workflow at X** (ACE-Step 1.5 and Stable Audio 3; one button per prompt and strength) writes a workflow for
 what you heard: that checkpoint, strength, prompt, seed, length, sampler steps and guidance. A checkpoint that is not the
 run's final one is exported first as `<name>-step<step>.safetensors`; copy the LoRA the message names into
 `ComfyUI/models/loras`. ComfyUI runs its own sampler, so the song is close, not identical, and ACE-Step's node gets the
 first training song's BPM, key and time signature. Checked on the CPU only, not yet loaded into ComfyUI.
+
+### Try a LoRA file (0.31.0)
+
+Choose **LoRA files** at the top of the Try it page, then paste the path of a `.safetensors` file or pick one under **From
+your runs**. The page says what the file is, or why it cannot be used. The model and its variant come from the file.
+
+- **What works:** files this app made for ACE-Step 1.5 (LoRA, LoKr) and Stable Audio 3 (LoRA, DoRA), also the LoRAs
+  extracted from a full fine-tune. Stable Audio 3 needs `<name>_sa3.safetensors`; choosing `<name>.safetensors` uses the
+  `_sa3` file next to it.
+- **Two at once:** a second file for the same model keeps one fixed strength while the first goes through the strengths
+  under **Render**. The base model is rendered with neither.
+- **What does not:** ACE-Step DoRA, YuE2 and HeartMuLa files (use the run's checkpoint), files from other tools, and files
+  that do not fit the model completely.
+- Only real safetensors files are read, checked by their contents, and nothing in a file is ever run.
+
+The songs go to `_lora_files/tryit` in the output folder. Tested on the CPU only, with tiny stand-in models.
 
 ### Publish to Hugging Face (0.19.0)
 
@@ -684,6 +810,30 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.31.0:** **Try any LoRA file.** The Try it page also renders with a LoRA file this app made, not only with a run's
+  checkpoint, and can combine two files, with one strength changing and the other fixed. It works for ACE-Step 1.5 (LoRA,
+  LoKr) and Stable Audio 3 (LoRA, DoRA), also with LoRAs extracted from a full fine-tune. See
+  [Try a LoRA file](#try-a-lora-file-0310).
+  - Tested on the CPU only, with tiny stand-in models, not yet with real models, on a GPU or on Windows.
+- **0.30.0:** **Blind knockout.** A **Knockout** card on the Compare page: tick 2 to 8 checkpoints or race runs, vote on
+  one blind pair at a time, and see the names only at the end, with **Keep this one** for the winner. You can leave and
+  resume. See [Knockout](#knockout-0300).
+  - Tested on the CPU only, with test tones in a browser on Linux, not yet on Windows or with the renders of a real run.
+- **0.29.0:** **Exclude and trim songs.** Tick **Exclude** on the Dataset page to leave a song out, also right at a possible
+  duplicate or a health check finding, or give a song a start and an end so only that part is used; a button fills them from
+  the silence. The files are not changed, and only a song whose trim changed is encoded again. It applies to runs, races, the
+  run queue, Continue and vast.ai (the instance needs 0.29.0 too).
+  See [Exclude and trim songs](#exclude-and-trim-songs-0290).
+  - Tested on the CPU only, not yet on Windows, on a GPU, on a real dataset or with a real training.
+- **0.28.0:** **Bulk caption editing and a trigger word.** The **Bulk edit** card on the Dataset page finds and replaces, adds
+  or removes text in many captions at once, and sets one trigger word for all songs (in place of a tag they already have).
+  Every change shows in a preview first and the last one can be undone. Only songs whose text changed are encoded again.
+  See [Bulk edit and trigger word](#bulk-edit-and-trigger-word-0280).
+  - Tested on the CPU only, not yet on Windows, on a real dataset or with a real training.
+- **0.27.0:** **Reuse settings.** The Train page reopens as you left it. **Settings from** loads a past run's settings or a
+  saved preset, and **Use these settings** on the Monitor does the same for a run. A note lists whatever could not be
+  carried over. See [Reuse settings](#reuse-settings-0270).
+  - Tested on the CPU only, not yet on a GPU or on Windows.
 - **0.26.0:** **A run queue for this PC.** **Add to the queue** on the Train page lets runs train one after another, each
   with an optional **Prepare the dataset first**. The Monitor shows the queue, why it waits, and buttons to move, remove,
   pause and resume. A failed run is marked and the next one starts. See [Run queue](#run-queue-0260).

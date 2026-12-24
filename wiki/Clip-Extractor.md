@@ -34,7 +34,8 @@ A small Windows app for cutting **frame-accurate clips** out of videos. Step fra
 
 | Version | What changed |
 | --- | --- |
-| 1.15.1 | Fixes from a stability and security audit. Exports that wrote no picture no longer replace a good clip, a video that can't be read any more is reported instead of failing silently, and error messages name the cause. |
+| 1.16.1 | Fixes from a stability and security audit. Exports that wrote no picture no longer replace a good clip, a video that can't be read any more is reported instead of failing silently, and error messages name the cause. |
+| 1.16.0 | **Change a listed clip:** right-click it in the [Clip List](Clip-Extractor-Clip-List#change-a-listed-clip), choose **Load this clip's settings**, change what you need, then **Replace with current selection**. Files already saved are kept. New **Settings > Keep crop and length for the next video** (off by default) carries the crop box, "Scale to" size and [Fixed length](Clip-Extractor-Fixed-Length-Clips) to the next video, not rotation, flip, colour match or distortion repair; see [Crop](Clip-Extractor-Crop-Rotate-and-Flip#keep-the-crop-for-the-next-video). |
 | 1.15.0 | **Frames for a video model:** with [Fixed length](Clip-Extractor-Fixed-Length-Clips#frames-for-a-video-model) on, pick Wan 2.2, LTX, MiniMax H3 or your own rate, and each clip is exported with exactly a frame count that model takes, at its frame rate. New [Fill with clips](Clip-Extractor-Clip-List#fill-with-clips) (**Ctrl+Shift+F**) adds back-to-back clips of that length over every scene, the marked range or the whole video. |
 | 1.14.6 | [Re-encoded and repaired clips](Clip-Extractor-Exporting) from H.264 and HEVC videos need less graphics memory on computers whose processor has 8 or more threads: up to about 100 MB less for a 4K video, 200 MB in 10-bit. The clips and the export speed stay the same. |
 | 1.14.5 | Needs less memory; clips and pictures come out the same. It helps most in 4K exports with the Miniature effect, and when opening a large reference photo. |
@@ -42,9 +43,9 @@ A small Windows app for cutting **frame-accurate clips** out of videos. Step fra
 | 1.14.3 | [Distortion Repair](Clip-Extractor-Distortion-Repair) is faster, above all the Miniature effect, and opening the [colour match](Clip-Extractor-Colour-Matching) again no longer freezes the app. Pictures come out the same. |
 
 <details>
-<summary>Every fix in 1.15.1, the full text of 1.14.5 to 1.14.2, and older versions</summary>
+<summary>Every fix in 1.16.1, the full text of 1.14.5 to 1.14.2, and older versions</summary>
 
-### 1.15.1
+### 1.16.1
 
 Fixes from a stability and security audit.
 
@@ -55,6 +56,7 @@ Fixes from a stability and security audit.
   - With a full temp folder a colour match gives a message; before, nothing happened, or a later clip came out without it.
 - **Export dialog:** switching between lossless and NVENC keeps the name and folder you chose. A missing folder and names Windows can't store are refused with a message.
 - **Playback:** when the drive or network folder of a video goes away, the status bar says so, and **O** no longer marks Out at the end of the video. One damaged frame no longer stops playback or [Scene Cuts](Clip-Extractor-Scene-Cuts) in MS-MPEG4, H.263 and CineForm videos.
+- **[Clip List](Clip-Extractor-Clip-List#change-a-listed-clip):** when the video can't be read, **Load this clip's settings** changes nothing. Before, half of the clip's settings were left in the window.
 - **Frame PNGs:** a full disk is reported and leaves no broken file. With a crop, the PNG shows the area in the preview also where a recording changes its picture size.
 - **[Distortion Repair](Clip-Extractor-Distortion-Repair):** lines that can't be straightened no longer break the window, a failed **Save to file** keeps the old file, and a custom crop ratio can be one number (2.39).
 - **Opening:** short messages that name the file and the cause. A streaming playlist (DASH) renamed to a video is refused, because it makes ffprobe open other files.

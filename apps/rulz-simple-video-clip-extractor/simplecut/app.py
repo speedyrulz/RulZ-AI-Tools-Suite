@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import traceback
+from dataclasses import dataclass
 from fractions import Fraction
 
 import av
@@ -19,7 +20,7 @@ try:
     import cv2
 except ImportError:  # OpenCV is optional (an old source-install .venv): numpy does the colour tables then
     cv2 = None
-from PySide6.QtCore import QBuffer, Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer, QIODevice, QSaveFile
+from PySide6.QtCore import QBuffer, Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer, QIODevice, QRectF, QSaveFile
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtGui import QImage, QKeySequence, QAction, QActionGroup, QShortcut, QTransform
 from PySide6.QtWidgets import (
@@ -32,15 +33,16 @@ from PySide6.QtWidgets import (
 from .probe import VideoInfo, needs_clock_check, avi_reordered, probe_streams, scan_keyframes, have_ffmpeg
 from .decoder import Decoder, rgb_reformat_args
 from .timeline import Timeline
-from .cropview import VideoView, even
+from .cropview import VideoView, carry_box, even, explains
 from .export import (FPS_PRESETS, ExportSettings, ExportJob, exact_lossless_ok, parse_fps,
                      make_export_job, default_output_path, unique_path, keeps_rotation_flag,
                      lossless_can_rotate, lossless_end_ok, lossless_start_ok, has_extra_frame, can_hide_frame)
 from . import joins, theme
 from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, entry_settings,
-                       _remove as remove_partial, shared_repair, video_key, DONE, FAILED, PENDING, RUNNING)
+                       _remove as remove_partial, shared_repair, video_key,
+                       DONE, FAILED, NO_REPAIR, PENDING, QUEUED, RUNNING)
 from .fill import FillDialog, tile
-from .framegrid import MODELS, FrameModel, frames_that_fit, model, rate_text, same_rate, seconds, snap, snap_down
+from .framegrid import MODELS, FrameModel, frames_that_fit, model, rate_text, same_rate, seconds, snap, snap_down, valid
 from .frames import (FramesItem, FramesRun, estimate_bytes, fmt_bytes, frame_count, unique_dir)
 from .colormatch import ColorMatchDialog, apply_tables, clean_temp, write_cube_1d
 from .scenes import (DEFAULT_SENSITIVITY, SENSITIVITY, SENSITIVITY_LABELS, SceneScanThread, SceneScores,
@@ -59,7 +61,7 @@ from .defaults import (EncodeForm, background_mode, ASPECT_PRESETS, settings,
                        parse_aspect, load_export_defaults, load_ui_defaults,
                        PreferencesDialog, load_quick_defaults, prefer_lossless,
                        quick_lossless_when_possible, save_theme, ensure_theme_chosen,
-                       MAX_MODEL_FRAMES, load_frame_model, save_frame_model)
+                       MAX_MODEL_FRAMES, load_frame_model, save_frame_model, load_keep_setup, save_keep_setup)
 
 def output_dir() -> str | None:
     """User-chosen default folder for clips and images, or None for 'next to the source'."""
@@ -293,12 +295,26 @@ class FixedCopy:
         self.ok = False                            # the copy passed the check and has its name
 
 
+@dataclass
+class KeptSetup:
+    """What "Keep crop and length for the next video" carries from the video that is left."""
+    fixed: bool                                  # Fixed length was on (its length and model stay by themselves)
+    box: QRectF | None = None                    # the crop box, in `frame`; None: no crop to carry
+    frame: tuple[int, int] = (0, 0)
+    aspect: float | None = None                  # what the box is locked to
+    out_size: tuple[int, int] | None = None      # "Scale to"
+    choice: str = ""                             # the Aspect box, and what is typed beside it
+    custom: str = ""
+    note: str = ""                               # why a crop that was on is not carried (status bar)
+
+
 MS_CONTAINERS = {"matroska", "webm", "flv", "asf"}   # (ffprobe's names) frame times in whole milliseconds
 SCENE_EPS = 1e-4   # seconds: a decoded frame's time and a scene cut's are the same frame times
 NO_FFMPEG = "ffmpeg / ffprobe were not found on PATH. Install them (e.g. `winget install Gyan.FFmpeg`)."
 BATCH_BUSY = "The clip list is being exported; wait for it to finish or cancel it first."
 FRAMES_BUSY = "PNG frames are being written; wait for them to finish or cancel them first."
 JOIN_BUSY = "A fixed copy is being made; wait for it to finish or cancel it first."
+NO_SELECTION = "Set an In or Out mark first, or enable Fixed length."
 JOINABLE = {"mpegts", "mpeg"}   # containers whose joined recordings the fixed copy can repair
 
 
@@ -698,6 +714,8 @@ class MainWindow(QMainWindow):
         self._model_wanted = (self.frame_model, self.model_frames)   # (as _fixed_wanted)
         self._fit_note = ""    # what a video too short for them did to these (status bar)
         self.sel_start = 0.0
+        self._kept: KeptSetup | None = None   # the setup of the video closed last, until the next one opens
+        self._kept_note = ""   # why the open video did not get the last one's crop (status bar)
 
         self.play_timer = QTimer(self)
         self.play_timer.timeout.connect(self._play_tick)
@@ -812,6 +830,8 @@ class MainWindow(QMainWindow):
         self.clip_panel = ClipListPanel()
         self.clip_panel.setVisible(False)
         self.clip_panel.goRequested.connect(self.goto_clip)
+        self.clip_panel.loadRequested.connect(self.load_clip)
+        self.clip_panel.replaceRequested.connect(self.replace_clip)
         self.clip_panel.removeRequested.connect(self._remove_clips)
         self.clip_panel.resetRequested.connect(self._reset_clips)
         self.clip_panel.clearRequested.connect(self._clear_clips)
@@ -1129,6 +1149,13 @@ class MainWindow(QMainWindow):
         sm.addSeparator()
         sm.addAction(a_open_outdir)
         sm.addSeparator()
+        self.a_keep = QAction("&Keep crop and length for the next video", self, checkable=True)
+        self.a_keep.setChecked(load_keep_setup())
+        self.a_keep.setToolTip("The next video opens with this one's crop box, \"Scale to\" size and Fixed length. "
+                               "Rotation, flip, colour match and distortion repair are not carried over")
+        self.a_keep.toggled.connect(save_keep_setup)
+        theme.show_own_tooltips(sm)
+        sm.addAction(self.a_keep)
         self.a_light = QAction("Light mode", self, checkable=True)
         self.a_light.setChecked(theme.is_light())
         self.a_light.setToolTip("Switch between the dark and the light look")
@@ -1339,8 +1366,12 @@ class MainWindow(QMainWindow):
         state = None
         if settings is not None and self.info:
             state = RepairState.build(settings, self.info.width, self.info.height, self.info.rotation)
-            if state.pipeline.changes_nothing:
-                state = None
+        self._use_repair(state, show)
+
+    def _use_repair(self, state: RepairState | None, show: bool = True):
+        """Take adjustments worked out for the open video into use."""
+        if state is not None and state.pipeline.changes_nothing:
+            state = None
         self.repair = state
         self.repair_label.setText("distortion repaired" if state else "")
         self.repair_label.setToolTip(describe_repair(state.settings.corrections) if state else "")
@@ -1515,6 +1546,9 @@ class MainWindow(QMainWindow):
                                          f"editing: {e}\n\nA raw video stream (.h264, .hevc) can be put in an "
                                          f"MP4 or MKV first, e.g.  ffmpeg -i in.h264 -c copy out.mkv")
             return
+        if self.info is not None:   # (else the last video was closed, and close_video took its setup)
+            self._kept = self._current_setup()
+        kept, self._kept = self._kept if self.a_keep.isChecked() else None, None
         if self.dec:
             self.dec.close()
         self.dec = dec
@@ -1550,11 +1584,48 @@ class MainWindow(QMainWindow):
         self._open_clip_list()   # (before the status line, which mentions a list that was not loaded)
         self._open_scenes()
         self._open_waveform()
-        self._show_info_status("finding keyframes…")
         self._set_enabled(True)
         self._sync_length_boxes()
         self._show_current()
+        self._kept_note = ""
+        if kept is not None:
+            self._apply_setup(kept)
+        self._show_info_status("finding keyframes…")   # (last: a carried setup can have notes of its own)
         self.view.setFocus()
+
+    def _current_setup(self) -> KeptSetup:
+        """The crop and Fixed length as they are now. Taken from every video that is left: whether the next one
+        gets them is decided when it opens."""
+        if self.a_keep.isChecked():
+            self._commit_typed()   # (otherwise a number that is still being typed is dropped, as ever)
+        kept = KeptSetup(self.fixed)
+        if self.view.crop_rect_int() is None:
+            return kept
+        turned = [what for what, on in (("rotated", self.rotation), ("flipped", self.flip),
+                                        ("repaired", self.repair is not None)) if on]
+        if turned:   # (the next video opens without them, and the box would lie over another part)
+            kept.note = f"the crop was not carried over (the last video's picture was {' and '.join(turned)})"
+            return kept
+        kept.box, kept.frame, kept.aspect = QRectF(self.view.crop), self.view.frame_size, self.view.aspect
+        if self.rb_scale.isChecked():   # (as typed: an export rounds an odd number down by itself)
+            kept.out_size = (self.out_w.value(), self.out_h.value())
+        kept.choice, kept.custom = self.aspect_combo.currentText(), self.aspect_edit.text()
+        return kept
+
+    def _apply_setup(self, kept: KeptSetup):
+        """Give the video that was just opened (its first frame is drawn) the last one's crop and Fixed length."""
+        self._kept_note = kept.note
+        if kept.box is not None:
+            frame = self.view.frame_size
+            # (a locked box by its lock, not by its own pixels: scaled, it must have the output's shape)
+            aspect = kept.out_size[0] / kept.out_size[1] if kept.out_size else kept.aspect
+            box = carry_box(kept.box, kept.frame, frame, aspect)
+            self.aspect_edit.setText(kept.custom)
+            self._put_crop(box or QRectF(0, 0, *frame), kept.out_size, kept.choice, aspect)
+            if box is None:
+                self.view.reset_crop()
+        if kept.fixed:
+            self.b_fixed.setChecked(True)
 
     def _restore_fixed_length(self):
         """Back to the length the user chose (the last video may have shrunk it to fit)."""
@@ -1564,7 +1635,7 @@ class MainWindow(QMainWindow):
 
     def _show_info_status(self, keyframes: str):
         info = self.info
-        notes = [n for n in (self._clip_note, self._fit_note if self.fixed else "") if n]
+        notes = [n for n in (self._clip_note, self._kept_note, self._fit_note if self.fixed else "") if n]
         self.status.showMessage(
             f"{info.width}x{info.height}  {info.fps:.3f} fps  {info.codec}  "
             f"{keyframes}  audio: {info.audio_codec or 'none'}"
@@ -1610,6 +1681,8 @@ class MainWindow(QMainWindow):
     def close_video(self):
         """Unload the current video and return to the empty state."""
         self.stop()
+        if self.info is not None:
+            self._kept = self._current_setup()   # (for the next video, see _probed)
         self._cancel_probes()
         self._probe_token += 1  # a probe still running must not open its file afterwards
         self._opening = False
@@ -1935,6 +2008,33 @@ class MainWindow(QMainWindow):
         if crop and self.rb_scale.isChecked():
             out_size = (even(self.out_w.value()), even(self.out_h.value()))
         return crop, out_size
+
+    def _put_crop(self, box: QRectF | None, out_size: tuple[int, int] | None = None, choice: str = "",
+                  aspect: float | None = None):
+        """Put a crop box and output size into the window exactly as they are, where a click on the same
+        controls would refit the box or start from another size. The view must show the box's frame already.
+        choice is the entry of the Aspect box and aspect the shape it stands for (with an output size the box
+        is locked to that one's). None for the box: the crop is off, as when a video opens."""
+        on = box is not None
+        if on:
+            self.aspect_combo.blockSignals(True)
+            self.aspect_combo.setCurrentText(choice)
+            self.aspect_combo.blockSignals(False)
+            self.aspect_edit.setVisible(ASPECT_PRESETS.get(choice) == "custom")
+            self.rb_scale.blockSignals(True)
+            (self.rb_scale if out_size else self.rb_native).setChecked(True)
+            self.rb_scale.blockSignals(False)
+            if out_size:
+                self._block_out(True)
+                self.out_w.setValue(out_size[0])
+                self.out_h.setValue(out_size[1])
+                self._block_out(False)
+                aspect = out_size[0] / out_size[1]
+        self.b_crop.blockSignals(True)
+        self.b_crop.setChecked(on)
+        self.b_crop.blockSignals(False)
+        self._crop_panel_enabled(on)
+        self.view.put_crop(box, aspect if on else self.view.aspect)
 
     # ------------------------------------------------------------ fixed length
     def _model(self) -> FrameModel | None:
@@ -2271,6 +2371,14 @@ class MainWindow(QMainWindow):
         fps = self.info.fps
         return max(1, int(self.info.duration * fps + min(0.0011 * fps, 0.25) + 1e-3))
 
+    def _box_start(self, t: float) -> float:
+        """Where the fixed-length box starts when it is asked to start at t: on the frame grid, inside the video."""
+        # The latest start whose last frame is still in the video, in whole frames. (Snapping
+        # end - length to the nearest frame could start a frame late: one frame short at the end.)
+        info = self.info
+        last = info.start_time + max(0, self._video_frames() - self._fixed_nframes()) * info.frame_duration
+        return max(info.start_time, min(self._snap(t), last))
+
     def _set_sel_start(self, t: float, seek: bool):
         info = self.info
         if self._model() is not None:
@@ -2287,11 +2395,7 @@ class MainWindow(QMainWindow):
                 if self._fixed_nframes() != n or self.fixed_seconds <= 0:
                     self.fixed_seconds = min(n * info.frame_duration, info.duration)
             self._sync_length_boxes()
-        # The latest start whose last frame is still in the video, in whole frames. (Snapping
-        # end - length to the nearest frame could start a frame late: one frame short at the end.)
-        last = info.start_time + max(0, self._video_frames() - self._fixed_nframes()) * info.frame_duration
-        t = max(info.start_time, min(self._snap(t), last))
-        self.sel_start = t
+        self.sel_start = self._box_start(t)
         self.timeline.set_selection((self.sel_start, self.sel_end))
         self.sel_label.setText(
             f"{fmt_time(self.sel_start - info.start_time)} → {fmt_time(self.sel_end - info.start_time)}")
@@ -3405,10 +3509,10 @@ class MainWindow(QMainWindow):
         self._commit_typed()
         rng = self._export_range()
         if rng is None:
-            self.status.showMessage("Set an In or Out mark first, or enable Fixed length.", 5000)
+            self.status.showMessage(NO_SELECTION, 5000)
             return
         entry = self._make_entry(*rng)
-        old = self.clips.find(entry)
+        old = self.clips.find(entry, self._same_time())
         if old is None:
             self.clips.entries.append(entry)
             msg = f"Added clip {len(self.clips)} to the list."
@@ -3753,9 +3857,7 @@ class MainWindow(QMainWindow):
 
     def _listed(self, entry: ClipEntry) -> bool:
         """The clip list holds this clip, made with the picture settings as they are now."""
-        near = self._same_time()
-        return any(abs(e.start - entry.start) <= near and abs(e.end - entry.end) <= near
-                   and e.same_clip(self._make_entry(e.start, e.end)) for e in self.clips.entries)
+        return self.clips.find(entry, self._same_time()) is not None
 
     # ---- fill with clips
     def _fill_ranges(self, source: str) -> list[tuple[int, int]]:
@@ -3875,12 +3977,150 @@ class MainWindow(QMainWindow):
         if not self.info or not self.dec:
             return
         self.stop()
-        if self.fixed:
-            self._set_sel_start(entry.start, seek=True)
+        if not self.fixed:
+            self._mark_clip(entry)
             return
+        self._set_sel_start(entry.start, seek=True)
+        box = self._make_entry(*self._export_range())
+        if not box.same_frames(entry, self._same_time()):
+            n = self._clip_number(entry)
+            name = f"Clip {n}" if n else "That clip"
+
+            def length(e: ClipEntry) -> str:
+                text = f"{e.end - e.start:.2f} s"   # (as the list shows it)
+                if not e.out_frames:
+                    return text
+                return f"{e.out_frames} frame{'s' if e.out_frames != 1 else ''} at {rate_text(e.out_fps)} fps ({text})"
+            if length(entry) != length(box):
+                what, back = f"{name} is {length(entry)}, but the clip box is {length(box)}.", "length"
+            else:   # (uneven frame times: the box is on an even grid)
+                what, back = f"{name} does not start or end exactly where the clip box does.", "range"
+            self.status.showMessage(f"{what} To get the clip's own {back} back, right-click it > Load this clip's "
+                                    f"settings.", 10000)
+
+    def _mark_clip(self, entry: ClipEntry):
+        """In, Out and the playhead go to a clip of the list."""
         self.mark_in, self.mark_out = entry.start, entry.end
         self._selection_changed()
         self.seek_to(entry.start)
+
+    # ---- change a listed clip
+    def _clip_number(self, entry: ClipEntry) -> int | None:
+        """The clip's number in the list of the open video; None when it isn't in it (any more)."""
+        entries = self.clips.entries if self.clips is not None else []
+        return next((i for i, e in enumerate(entries, 1) if e is entry), None)
+
+    def _clip_to_change(self, entry: ClipEntry) -> int | None:
+        """The number of a clip picked in the list's menu, or None when it can't be used: another video was
+        opened (or is being opened) while the menu was on screen."""
+        return self._clip_number(entry) if self.info and self.dec and not self._opening else None
+
+    @reads_video
+    def load_clip(self, entry: ClipEntry):
+        """Bring a listed clip back into the window, range and picture settings, so that it can be changed.
+        Right afterwards the window's selection is that very clip."""
+        n = self._clip_to_change(entry)
+        if n is None:
+            return
+        self.stop()
+        # The repair first: it is what can fail, and then nothing may have changed.
+        repair = None
+        try:
+            if entry.repair is not None:
+                s, info = entry.repair, self.info
+                repair = RepairState.build(RepairSettings(s.corrections, s.base_rotation, s.base_flip),   # (a copy)
+                                           info.width, info.height, info.rotation)
+            elif entry.repair_data is not None:
+                raise ValueError(NO_REPAIR)
+        except Exception as e:  # noqa: BLE001 - adjustments that can't be computed
+            self.status.showMessage(f"Clip {n}'s settings can't be loaded, so nothing was changed. "
+                                    f"{str(e) or type(e).__name__}", 10000)
+            return
+        self.dec.seek(entry.start)   # (so can reading the video: not after half of the settings are in)
+        self._commit_typed()   # (now: a number typed earlier must not come in over the clip's)
+        self.view.crop = None   # (or it would be refitted to the clip's frame)
+        self.rotation, self.flip = entry.rotation, entry.hflip
+        tables = entry.color_tables
+        self._set_color(None if tables is None else np.array(tables, dtype=np.uint8), entry.color_desc, show=False)
+        self._use_repair(repair, show=False)
+        self._update_rot_label()
+        self._shown_frame = None   # (the seek below draws the frame as it is turned now, even if it is this one)
+        self._load_range(entry)
+        if entry.crop is None:
+            self._put_crop(None)
+        else:
+            aspect, choice = self._preset_aspect(), self.aspect_combo.currentText()
+            if not aspect or not explains(aspect, *(entry.out_size or entry.crop[2:])):
+                aspect, choice = None, "Free"
+            self._put_crop(QRectF(*entry.crop), entry.out_size, choice, aspect)
+        if self._make_entry(*self._export_range()).same_clip(entry, self._same_time()):
+            msg = (f"Clip {n}'s settings are loaded. Change what you need, then right-click it > Replace with "
+                   f"current selection.")
+        else:   # (a video with uneven frame times, or a list written by hand)
+            msg = (f"Clip {n}'s settings are loaded, but not every one could be set exactly. Check the range and "
+                   f"the crop before you replace the clip.")
+        self.status.showMessage(msg, 10000)
+
+    def _load_range(self, entry: ClipEntry):
+        """Select a listed clip's range: with the fixed-length box when it has an exact frame count, or when the
+        box as it is set gives this range, else with In and Out. The playhead goes to its start."""
+        if entry.out_frames:
+            key = self._model_for(entry.out_fps, entry.out_frames)
+            if key == "custom":
+                self.custom_fps = entry.out_fps
+            self._model_wanted = (key, entry.out_frames)   # (from here on as if it had been picked)
+            self._restore_fixed_length()
+            self._model_changed()
+            if not self.fixed:
+                self.dec.seek(entry.start)   # (the box opens at the playhead)
+                self.b_fixed.setChecked(True)
+            self._set_sel_start(entry.start, seek=True)
+            return
+        if self.fixed and self._model() is None and ClipEntry(
+                *self._box_range(self._box_start(entry.start))).same_frames(entry, self._same_time()):
+            self._set_sel_start(entry.start, seek=True)
+            return
+        self.b_fixed.setChecked(False)
+        self._mark_clip(entry)
+
+    def _model_for(self, fps: str, frames: int) -> str:
+        """The "Frames for" entry for a clip of this many frames at this rate: the one in use if it can be, else
+        the first that takes them, else Custom."""
+        rate, used = Fraction(fps), self._model()
+        if used is not None and Fraction(self._model_fps()) == rate and valid(used, frames):
+            return used.key
+        return next((m.key for m in MODELS if m.fps and Fraction(m.fps) == rate and valid(m, frames)), "custom")
+
+    def replace_clip(self, entry: ClipEntry):
+        """Put the selection, with the picture settings as they are now, in a listed clip's place."""
+        n = self._clip_to_change(entry)
+        if n is None:
+            return
+        self._commit_typed()
+        rng = self._export_range()
+        if rng is None:
+            self.status.showMessage(NO_SELECTION, 5000)
+            return
+        if entry.status in (QUEUED, RUNNING):   # (the export can have started while the menu was open)
+            self.status.showMessage(f"Clip {n} is being exported or waits for it, so it can't be replaced now.", 6000)
+            return
+        new, near = self._make_entry(*rng), self._same_time()
+        if entry.same_clip(new, near):
+            self.status.showMessage(f"Clip {n} is the current selection already; nothing was changed.", 6000)
+            return
+        other = self.clips.find(new, near)
+        if other is not None:
+            self.status.showMessage(f"The current selection is in the list already, as clip "
+                                    f"{self._clip_number(other)}; clip {n} was not changed.", 8000)
+            return
+        self.clips.entries[n - 1] = new
+        self._refresh_clips()
+        self.clip_panel.select(new)
+        msg = f"Clip {n} replaced."
+        if entry.status == DONE:
+            msg += " It will be exported again; the file saved earlier is kept."
+        self.status.showMessage(msg, 8000)
+        self._save_clips()   # (last: its message, that the list could not be saved, matters more)
 
     def _remove_clips(self, entries):
         if self.clips is None:

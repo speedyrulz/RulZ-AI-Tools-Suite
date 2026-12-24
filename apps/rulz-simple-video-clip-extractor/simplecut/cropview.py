@@ -20,6 +20,43 @@ def even(v: float) -> int:
     return max(int(v) & ~1, 2)
 
 
+def explains(aspect: float, w: int, h: int) -> bool:
+    """A box (or an output) of this shape can have come out as w x h once both sides were cut down to
+    even pixels."""
+    return w / (h + 2) < aspect < (w + 2) / h
+
+
+def carry_box(box: QRectF, old: tuple[int, int], new: tuple[int, int], aspect: float | None) -> QRectF | None:
+    """A crop box of a frame of size `old` for one of size `new`: the same shape (`aspect`, or the box's own
+    when it is free), the same share of the largest box of that shape that fits, and its centre at the same
+    relative place, as far as the frame allows. None when that is too small to be a box (the default one
+    is then the better start)."""
+    if old == new:
+        return QRectF(box)
+    (W0, H0), (W, H) = old, new
+    # (not quite the whole frame: a listed clip's box is cut down to even pixels)
+    if not aspect and box.width() > W0 - 2 and box.height() > H0 - 2:
+        return QRectF(0, 0, W, H)
+    a = aspect or box.width() / box.height()
+
+    def largest(fw, fh):   # (the side that spans the frame is exactly the frame's)
+        return (fw, fw / a) if fw / a <= fh else (fh * a, fh)
+
+    w0, h0 = largest(W0, H0)
+    # (of both sides: a box on even pixels has lost up to two of them on one side only)
+    share = min(max(box.width() / w0, box.height() / h0), 1.0)
+
+    def whole(v):   # 599.9999999 must not lose two pixels when it is cut down to an even number
+        return float(round(v)) if abs(v - round(v)) < 1e-6 else v
+
+    w, h = (whole(v * share) for v in largest(W, H))
+    if w < MIN_SIZE or h < MIN_SIZE:
+        return None
+    x = min(max(box.center().x() / W0 * W - w / 2, 0.0), W - w)
+    y = min(max(box.center().y() / H0 * H - h / 2, 0.0), H - h)
+    return QRectF(x, y, w, h)
+
+
 class VideoView(QWidget):
     """Shows a frame letterboxed in the widget, with an optional crop overlay."""
 
@@ -105,6 +142,18 @@ class VideoView(QWidget):
         self._drag = None
         if on and self.crop is None and self._frame_w:
             self.crop = self._default_crop()
+        self.setCursor(Qt.ArrowCursor)
+        self.update()
+        self.cropChanged.emit()
+
+    def put_crop(self, box: QRectF | None, aspect: float | None):
+        """Show exactly this box, locked to this shape: nothing is refitted. None: the crop is off and has no
+        box, so that the next one is a fresh one. The view has to show the frame the box is for already:
+        set_frame refits the box when the frame's size changes."""
+        self._drag = self._hover_mode = None
+        self.crop = QRectF(box) if box is not None else None
+        self.crop_enabled = box is not None
+        self.aspect = aspect
         self.setCursor(Qt.ArrowCursor)
         self.update()
         self.cropChanged.emit()

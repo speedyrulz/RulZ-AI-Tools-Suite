@@ -49,11 +49,34 @@ To list every scene of a video at once, find its [scene cuts](Clip-Extractor-Sce
 
 A strip above the timeline bar shows where the clips are: solid red while a clip waits, outlined once it is saved.
 
-- **Double-click** a clip to go to it: the In/Out marks (or the fixed-length box) and the playhead move there. This does not bring back the crop, rotation or other settings the clip was added with. To change a listed clip, remove it and add it again.
+- **Double-click** a clip to go to it: the In/Out marks (or the fixed-length box) and the playhead move there. This does not bring back the crop, rotation or other settings the clip was added with; see [Change a listed clip](#change-a-listed-clip). With Fixed length on, the status bar tells you when the box gives another length than the clip has.
 - **Remove** takes the selected clips out of the list. **Clear** empties it, after asking. Exported files are never deleted.
-- **Right-click** a clip for *Go to clip*, *Export again* (puts a saved or failed clip back in line), *Export frames as PNG* (writes every frame of each selected clip as a PNG, with that clip's own settings; see [Every frame as PNG](Clip-Extractor-Exporting#every-frame-as-png)) and *Remove*. Exporting frames does not change a clip's status.
+- **Right-click** a clip for *Go to clip*, *Load this clip's settings* and *Replace with current selection* (see [Change a listed clip](#change-a-listed-clip)), *Export again* (puts a saved or failed clip back in line), *Export frames as PNG* (writes every frame of each selected clip as a PNG, with that clip's own settings; see [Every frame as PNG](Clip-Extractor-Exporting#every-frame-as-png)) and *Remove*. Exporting frames does not change a clip's status.
 
 The list is only shown while it has clips in it. Its title counts them: "Clip list 5 clips, 2 to export", or "all saved" when every clip is written.
+
+## Change a listed clip
+
+New in 1.16.0. You don't have to remove a clip and add it again.
+
+1. Right-click the clip and choose **Load this clip's settings**.
+2. Change what you need: In and Out (or the fixed-length box), the crop, rotation and so on.
+3. Right-click the same clip and choose **Replace with current selection**.
+
+Both work only when exactly one clip is selected.
+
+**Load this clip's settings** replaces what the window has now: rotation, flip, crop and "Scale to" size, colour match, distortion repair and the length.
+
+- A clip with a video model's frame count turns [Fixed length](Clip-Extractor-Fixed-Length-Clips) on with that model (or Custom) and count. This becomes your **Frames for** choice.
+- A plain clip sets the In/Out marks and turns Fixed length off. If Fixed length is on without a model and its box fits the clip exactly, the box just moves there.
+- The **Aspect** menu keeps your choice if it fits the clip's crop, otherwise it shows **Free**.
+- If the clip's distortion repair can't be used, nothing changes and you are told why.
+
+**Replace with current selection** puts the selection, with the settings as they are now, in the clip's place in the list. The clip then waits to be exported.
+
+- A file saved earlier for this clip is kept. The next export writes the clip again.
+- A clip that is queued or being written can't be replaced (you can still load its settings).
+- If another listed clip is already the same as the new one, nothing changes and you are told which.
 
 ## Exporting the list
 
@@ -100,7 +123,6 @@ The list belongs to the video and is saved as you go. Open the video again, also
 
 ## Limits
 
-- A listed clip can't be edited; remove it and add it again.
 - Every clip of one Export list press uses the same encode settings (except a video model's frame rate and count). To export some clips with other settings, export those with the [Export dialog](Clip-Extractor-Exporting) instead.
 - Running two copies of the app on the same video at the same time is not supported: each copy saves its own version of the list.
 

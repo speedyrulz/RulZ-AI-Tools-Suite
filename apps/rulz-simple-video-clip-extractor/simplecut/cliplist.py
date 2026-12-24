@@ -15,6 +15,7 @@ import os
 import time
 from collections import deque
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from operator import is_
 
 import numpy as np
@@ -89,12 +90,19 @@ class ClipEntry:
                     "base_flip": s.base_flip}
         return self.repair_data
 
-    def same_clip(self, other: "ClipEntry") -> bool:
-        """The same frames with the same picture settings (whatever the status)."""
-        if abs(self.start - other.start) > 1e-4 or abs(self.end - other.end) > 1e-4:
+    def same_frames(self, other: "ClipEntry", near: float = 1e-4) -> bool:
+        """The same range, to `near` seconds, and the same exact frame count and rate, if any."""
+        if abs(self.start - other.start) > near or abs(self.end - other.end) > near:
             return False
-        if (self.rotation, self.hflip, self.crop, self.out_size, self.out_fps, self.out_frames) != (
-                other.rotation, other.hflip, other.crop, other.out_size, other.out_fps, other.out_frames):
+        a, b = (Fraction(e.out_fps) if e.out_fps else None for e in (self, other))   # ("24/1" is "24")
+        return a == b and self.out_frames == other.out_frames
+
+    def same_clip(self, other: "ClipEntry", near: float = 1e-4) -> bool:
+        """The same frames with the same picture settings (whatever the status)."""
+        if not self.same_frames(other, near):
+            return False
+        if (self.rotation, self.hflip, self.crop, self.out_size) != (
+                other.rotation, other.hflip, other.crop, other.out_size):
             return False
         a, b = self.color_tables, other.color_tables
         if (a is None) != (b is None) or (a is not None and not np.array_equal(a, b)):
@@ -359,9 +367,9 @@ class ClipList:
     def busy(self) -> bool:
         return any(e.status in (QUEUED, RUNNING) for e in self.entries)
 
-    def find(self, entry: ClipEntry) -> ClipEntry | None:
+    def find(self, entry: ClipEntry, near: float = 1e-4) -> ClipEntry | None:
         for e in self.entries:
-            if e.same_clip(entry):
+            if e.same_clip(entry, near):
                 return e
         return None
 
@@ -650,6 +658,8 @@ class ClipListPanel(QFrame):
     """The list beside the video. It never takes keyboard focus, so the single-key shortcuts
     keep working; everything is done with the mouse and the buttons."""
     goRequested = Signal(object)        # entry: show this clip
+    loadRequested = Signal(object)      # entry: bring its settings back into the window
+    replaceRequested = Signal(object)   # entry: put the window's selection in its place
     removeRequested = Signal(object)    # list of entries
     resetRequested = Signal(object)     # list of entries: export them again
     exportRequested = Signal()
@@ -710,6 +720,15 @@ class ClipListPanel(QFrame):
 
     def selected(self) -> list[ClipEntry]:
         return [self._entries[self.tree.indexOfTopLevelItem(i)] for i in self.tree.selectedItems()]
+
+    def select(self, entry: ClipEntry):
+        """Select this clip alone (one that took another's place is a row of its own)."""
+        self.tree.clearSelection()
+        for i, e in enumerate(self._entries):
+            if e is entry:
+                item = self.tree.topLevelItem(i)
+                item.setSelected(True)
+                self.tree.scrollToItem(item)
 
     def set_clips(self, entries: list[ClipEntry], t0: float = 0.0):
         """Show these entries; times are listed from t0, the video's first frame."""
@@ -796,7 +815,18 @@ class ClipListPanel(QFrame):
         # `item` is then a deleted object)
         clicked = self._entries[i] if 0 <= i < len(self._entries) else None
         m = QMenu(self)
+        theme.show_own_tooltips(m)
         a_go = m.addAction("Go to clip")
+        # (these two are about one clip: with several selected it would not be clear which)
+        one = clicked is not None and len(sel) == 1
+        a_load = m.addAction("Load this clip's settings")
+        a_load.setToolTip("Bring this clip back into the window to change it: its range, and its rotation, flip, "
+                          "crop, colour match, distortion repair and length in place of the window's")
+        a_load.setEnabled(one)
+        a_replace = m.addAction("Replace with current selection")
+        a_replace.setToolTip("Put the window's selection, with the picture settings as they are now, in this "
+                             "clip's place in the list. A file exported earlier is kept")
+        a_replace.setEnabled(one and clicked.status not in (QUEUED, RUNNING))
         a_again = m.addAction("Export again")
         a_again.setEnabled(any(e.status in (DONE, FAILED) for e in sel))
         a_frames = m.addAction("Export frames as PNG")
@@ -809,6 +839,10 @@ class ClipListPanel(QFrame):
         if chosen is a_go:
             if clicked is not None:
                 self.goRequested.emit(clicked)
+        elif chosen is a_load:
+            self.loadRequested.emit(clicked)
+        elif chosen is a_replace:
+            self.replaceRequested.emit(clicked)
         elif chosen is a_again:
             self.resetRequested.emit(sel)
         elif chosen is a_frames:

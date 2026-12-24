@@ -86,7 +86,10 @@ async def open_continue_dialog(st: state.AppState, run_dir: Path) -> Path | None
         ui.label(f"New run: {new_dir.name}. {source.run.name} is not changed.").classes("text-sm") \
             .mark("continue-name")
         ui.label("The songs and their texts are read as they are now: if you changed them since, the new run trains on "
-                 "the changed ones.").classes("rz-hint")
+                 "the changed ones. " + (
+                     "This run has a fixed list of excluded and trimmed songs, and the new run keeps it."
+                     if source.config.exclude is not None or source.config.trim is not None else
+                     "The same goes for the Exclude ticks and trims on the Dataset page.")).classes("rz-hint")
         error_label = ui.label("").classes("text-sm rz-err").mark("continue-error")
         with ui.row().classes("w-full justify-end gap-2"):
             button("Cancel", on_click=lambda: dialog.submit(None)).mark("continue-cancel")

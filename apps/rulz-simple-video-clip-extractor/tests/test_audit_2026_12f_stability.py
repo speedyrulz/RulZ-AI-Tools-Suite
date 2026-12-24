@@ -292,6 +292,25 @@ def test_a_video_that_can_not_be_read_any_more_is_reported(window, video, monkey
 
 
 @needs_ffmpeg
+def test_loading_a_listed_clip_of_a_video_that_is_gone_changes_nothing(window, video, monkeypatch):  # noqa: F811
+    w = window
+    _open(w, video)
+    entry = w._make_entry(3.0, 3.5)
+    entry.rotation, entry.crop = 90, (10, 10, 40, 40)
+    w.clips.entries.append(entry)
+    w._refresh_clips()
+
+    def gone(container, stream):
+        raise OSError(5, "Input/output error")
+        yield
+    monkeypatch.setattr("simplecut.decoder.decoded_frames", gone)
+    before = w.rotation, w.mark_in, w.mark_out, w.b_crop.isChecked(), w.fixed
+    w.load_clip(entry)
+    assert "can't be read" in w.status.currentMessage()
+    assert (w.rotation, w.mark_in, w.mark_out, w.b_crop.isChecked(), w.fixed) == before
+
+
+@needs_ffmpeg
 def test_playing_on_after_a_failed_read_does_not_need_a_seek(video, monkeypatch):
     d = Decoder(video)
     d.seek(1.0)

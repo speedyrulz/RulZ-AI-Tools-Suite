@@ -8,10 +8,11 @@ from pathlib import Path, PureWindowsPath
 
 from nicegui import background_tasks, run, ui
 
-from . import state, vastui
+from . import formstore, state, vastui
 from .continue_dialog import open_continue_dialog
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok, open_folder, request_is_local
 from ..resume import can_continue
+from ..runfolder import has_settings
 from ..status import finetune_lines  # noqa: F401  (also the Monitor card's text)
 from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
 from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_remote_races, list_runs,
@@ -658,6 +659,8 @@ def build() -> None:
             open_btn = button("Open folder", icon="folder_open")
             continue_btn = button("Continue", icon="play_arrow").mark("continue-run")
             continue_btn.set_visibility(False)
+            use_btn = button("Use these settings", icon="tune").mark("use-settings")
+            use_btn.set_visibility(False)
             stop_btn = button("Stop", icon="stop", kind="primary")
             stop_btn.set_visibility(False)
 
@@ -1221,6 +1224,17 @@ def build() -> None:
             if new_dir is not None:
                 await open_run(str(new_dir))
 
+        async def use_settings() -> None:
+            if view["dir"] is None:
+                return
+            try:
+                loaded = await run.io_bound(formstore.read_run, view["dir"], dict(st.form), st.settings.hf_cache_dir)
+            except (OSError, ValueError) as e:
+                notify_error(e)
+                return
+            st.loaded_note = formstore.use_run(st.form, loaded)
+            ui.navigate.to("/train")
+
         def compare_group(name: str) -> None:
             st.compare_group = name  # the Compare page opens with this race's runs together
             ui.navigate.to("/compare")
@@ -1307,7 +1321,7 @@ def build() -> None:
             snap: dict = {"job_dir": job_dir, "active": current_active_run(), "race": (None, None),
                           "remote_race": (None, None), "remote": None, "status": None, "running": False,
                           "stoppable": False, "log": "", "present": set(), "is_current": False,
-                          "can_continue": False}
+                          "can_continue": False, "can_reuse": False}
             snap["race"] = current_race(job_dir)  # also with no run chosen: a race that runs is shown through its run
             if job_dir is None:
                 return snap
@@ -1324,6 +1338,7 @@ def build() -> None:
                         stoppable=remote_stoppable(remote) if remote is not None else False,
                         log=tail_lines(job_dir / LOG_FILE, 200))
             snap["can_continue"] = remote is None and not snap["running"] and can_continue(job_dir)
+            snap["can_reuse"] = has_settings(job_dir)
             if status:
                 snap["present"] = exports_present(job_dir, status)
             return snap
@@ -1353,6 +1368,7 @@ def build() -> None:
             if job_dir != view["dir"]:
                 reset_view(job_dir)
             continue_btn.set_visibility(snap["can_continue"])
+            use_btn.set_visibility(snap["can_reuse"])
             race_info = sync_race(job_dir, snap["race"][1])
             rr_folder, rr_info = snap["remote_race"]
             sync_remote_race(rr_folder, rr_info, job_dir)
@@ -1460,5 +1476,6 @@ def build() -> None:
         open_btn.on_click(lambda: open_path(view["dir"], None) if view["dir"] else None)
         stop_btn.on_click(stop)
         continue_btn.on_click(continue_run)
+        use_btn.on_click(use_settings)
         ui.timer(0.05, tick, once=True)  # the first look, as soon as the page is up
         ui.timer(1.0, tick)
