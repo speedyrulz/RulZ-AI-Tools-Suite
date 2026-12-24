@@ -75,6 +75,6 @@ describe('keeping the computer awake', () => {
     expect(index).toMatch(/broadcast\('settings:changed', next\)\n    return next\n/)
     expect(index).toMatch(/void phone\.start\(\)\n  awake\.sync\(\)/)
     // isRunning stays true while a task waits for the owner's answer.
-    expect(index).toContain('return !!session?.isRunning || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)')
+    expect(index).toContain('return !!session?.isRunning || !!session?.isReviewing || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)')
   })
 })

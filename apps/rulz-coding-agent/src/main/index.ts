@@ -663,7 +663,7 @@ async function main(): Promise<void> {
   // these change with a broadcast, so that is when it is looked at again.
   const awake = new KeepAwake(sleep, () => {
     const s = settings.get()
-    return !!session?.isRunning || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
+    return !!session?.isRunning || !!session?.isReviewing || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)
   })
   onBroadcast(() => awake.sync())
   handle('remote:status', () => phone.status())
