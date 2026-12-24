@@ -38,6 +38,7 @@ from rulz.ui.editor_page import EditorPage  # noqa: E402
 from rulz.ui.workers import ImageItem, SaveAll, ThumbLoad  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
+auto_crop.ensure_crop_ready = lambda _parent: True  # SAM is not set up here: the tests put their own search in its place
 theme.apply(app)
 G = {"color": 0, "jpeg": 0, "detail": 0}
 PAINTED = ShadowEdit((Stroke(((0.3, 0.3), (0.6, 0.6)), 0.15),))
@@ -393,10 +394,10 @@ class AutoCrop(unittest.TestCase):
     def test_moving_along_the_strip_loads_the_one_it_ends_on(self):
         dlg = self._dialog()
         dlg._preview()
-        _wait(lambda: dlg._finder is None)
+        _wait(lambda: dlg._finder is None and not dlg._loading)
         dlg._pix.clear()  # all let go
         loads, go = [], []
-        real = imageio.load
+        real = imageio.load_sized
 
         def load(path, *a):
             loads.append(Path(path).name)
@@ -404,7 +405,7 @@ class AutoCrop(unittest.TestCase):
                 time.sleep(0.005)
             return real(path, *a)
 
-        with mock.patch.object(imageio, "load", load):
+        with mock.patch.object(imageio, "load_sized", load):
             for row in (1, 2, 3, 4, 5):
                 dlg.strip.setCurrentRow(row)
             _wait(lambda: loads)
@@ -417,10 +418,10 @@ class AutoCrop(unittest.TestCase):
     def test_a_preview_that_cannot_be_loaded_is_not_tried_for_ever(self):
         dlg = self._dialog()
         dlg._preview()
-        _wait(lambda: dlg._finder is None)
+        _wait(lambda: dlg._finder is None and not dlg._loading)
         dlg._pix.clear()
         tries = []
-        with mock.patch.object(imageio, "load", lambda p, *a: (tries.append(p), 1 / 0)):
+        with mock.patch.object(imageio, "load_sized", lambda p, *a: (tries.append(p), 1 / 0)):
             dlg.strip.setCurrentRow(3)
             _wait(lambda: tries and not dlg._loading)
             for _ in range(30):

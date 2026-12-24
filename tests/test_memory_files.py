@@ -257,7 +257,7 @@ class JobsLetGo(_Case):
     def test_errors_go_to_the_window_without_their_frames(self):
         item = workers.ImageItem(self.picture())
         for module, name, make in (
-                (imageio, "load", lambda e: workers.ThumbLoad(item, e)),
+                (imageio, "load_sized", lambda e: workers.ThumbLoad(item, e)),
                 (imageio, "load", lambda e: workers.FullLoad(item, e)),
                 (workers, "process_cached", lambda e: workers.Process("k", _noise(), COLOR, "balanced", e)),
                 (editor_page, "process",
