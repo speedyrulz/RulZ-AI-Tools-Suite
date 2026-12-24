@@ -1,7 +1,7 @@
 # Settings and Data
 
 The app has no settings page. It simply remembers what you last used, including the list of pictures with their own
-values and painted shadow areas.
+values, painted shadow areas and crop boxes.
 
 ## What it remembers
 
@@ -20,6 +20,7 @@ values and painted shadow areas.
 | Dark or light look (the **Light mode** / **Dark mode** button in the top bar, or **Ctrl+Shift+L**) | Yes (dark until you choose) |
 | The list of pictures | Yes (in `session.json`, see below) |
 | Per-picture (**Custom**) values, painted shadow areas and their **Shadow lift** / **Edge blend** / **Keep lit spots** | Yes (in `session.json`) |
+| Crop boxes set by hand in Auto crop | Yes (in `session.json`) |
 
 Apart from the list and what belongs to its pictures, these are stored in the Windows registry, under `HKEY_CURRENT_USER\Software\RulZ\RulZ Image Preparer`. To go back
 to the default sliders, close the app and delete that key (for example with Registry Editor).
@@ -30,7 +31,8 @@ To try the other look without saving it, start the app with the environment vari
 ## The list file
 
 The list is saved as you work in `%LOCALAPPDATA%\RulZ\Image Preparer\session.json`. It holds the pictures' file
-paths and settings, never the pictures themselves. To start empty, click **Clear** on the main screen (it asks
+paths and settings (crop boxes included), never the pictures themselves. An older version of the app leaves a list
+saved by 0.17.0 or later alone. To start empty, click **Clear** on the main screen (it asks
 first). What you see when you start again is described in
 [The list is kept](Image-Preparer-Comparing-and-Saving#the-list-is-kept).
 

@@ -18,7 +18,7 @@ import numpy as np
 from . import ai_jpeg, ai_mask, heif, imageio
 from .crop import CropSettings, crop_box
 from .filters import ADJUSTMENTS, is_gray, process, process_crop
-from .handbox import HandBox, snapped
+from .handbox import HandBox
 from .shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
 
 COPY_CHECK_SIDE = 64  # a picture copied as it is is decoded this small, just to check that it reads
@@ -133,6 +133,10 @@ class Found:
         return np.unpackbits(self.bits, count=h * w).reshape(h, w).view(bool)
 
 
+class BoxMisfit(ValueError):
+    """The picture has another size than its crop box was made on."""
+
+
 def problem_text(e: BaseException) -> str:
     """Why a picture could not be read, cleaned or saved, for the user. Windows' own words come with an error number
     and the name of a temporary file, OpenCV's with C++ details."""
@@ -230,8 +234,8 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
     _check_name(data, name, img, as_png)
     if box is not None:
         if not box.fits(img.shape[:2]):
-            raise ValueError(f"{name} now has another size than when its crop box was set. Set the box again.")
-        area = snapped(box.box, box.size, crop.divisible_by)
+            raise BoxMisfit(f"{name} now has another size than when its crop box was set. Set the box again.")
+        area = box.area(crop.divisible_by)
     else:
         if found is not None:
             mask = found.mask

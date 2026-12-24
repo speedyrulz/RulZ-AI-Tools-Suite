@@ -17,7 +17,7 @@ slider per image (click a photo) to override it for just that one. Overridden im
 | **Use global for all** | The same, for all three sliders |
 | **Set all to 0** | Moves the global sliders to 0 (main screen), or gives the open image its own 0 on all three (single-image view) |
 | **Reset all to global** (main screen) | Clears every image's own values. While a filter is on it reads **Reset shown to global** and leaves hidden pictures alone |
-| Right-click a card: **Copy settings** (`Ctrl+C`), **Paste settings** (`Ctrl+V`) | Copies one picture's three values (its own or the global ones) and gives them to the selected pictures as their own. Painted areas are not copied |
+| Right-click a card: **Copy settings** (`Ctrl+C`), **Paste settings** (`Ctrl+V`) | Copies one picture's three values (its own or the global ones) and gives them to the selected pictures as their own. Painted areas and crop boxes are not copied |
 
 | Adjustment | What it does |
 |---|---|
@@ -87,16 +87,19 @@ in it).
 
 ## Auto crop
 
-Crops pictures to something you describe, such as `face` or `dog`, found by AI. Select pictures
+Crops pictures to something you describe, such as `face` or `dog`, found by AI, or to a box you set yourself
+([Set the box yourself](#set-the-box-yourself)). Select pictures
 (Ctrl+click or Shift+click; with none selected, all are used, or all shown ones while a
 [filter](#sizes-filters-and-look-alikes) is on) and click **Auto crop…**:
 
 1. Type what to crop.
 2. **Preview** finds it with [SAM 3.1](https://ai.meta.com/sam3/) (Meta's Segment Anything 3.1) and
    shows the found area in red and the crop as a dashed box. Use the strip below to check each picture.
+   You can drag the box if it is not right.
    Crop settings update the box straight away; changes to the words or the "Finding it" settings need
    another Preview (a Preview still running stops after the picture it's on, so you can start the new one).
-3. **Crop…** asks for a folder, then crops every selected picture and saves it there with the same name and
+3. **Crop…** asks for a folder, then crops every selected picture (with no words typed, only those with a box
+   set by hand) and saves it there with the same name and
    type as **Save all** would use (see [Using it](#using-it): **File types**, names and captions; `_prepared` is
    added rather than writing over any picture in the list, selected or not), asking first before replacing files.
    Pictures where nothing was found are skipped and listed, and their captions are not copied.
@@ -109,17 +112,48 @@ Crops pictures to something you describe, such as `face` or `dog`, found by AI. 
 | **Padding** | Room left around what was found: **Same on every side** (one %) or **Each side separately** (top, bottom, left, right). Default 10%. |
 | **Measured against** | What the % is of: **The final crop** (default; what was found sits inside a border of that share), **The found area**, or **The whole picture**. |
 | **Shape limit** | Never crop narrower or wider than this shape (default 2:3 / 3:2). A too-tall crop is widened, too wide made taller; it only grows. |
-| **Divisible by** | Grow the crop so width and height are multiples of this (e.g. 64 for training). 1 = off. A side where no multiple fits both the picture and what was found keeps the picture's full size. |
+| **Divisible by** | Grow the crop so width and height are multiples of this (e.g. 64 for training). 1 = off. A side where no multiple fits both the picture and what was found keeps the picture's full size. A box set by hand snaps to the nearest multiples instead. |
 | **Also remove noise and JPEG damage first** | Applies each picture's clean-up settings before cropping, so one press cleans and crops. |
 
 The crop follows the [RulZ Mask Intelligent Crop](https://github.com/speedyrulz/ComfyUI-RulZnodes#rulz-mask-intelligent-crop)
-ComfyUI node exactly.
+ComfyUI node exactly. A box set by hand does not.
 
-- **One-time setup**, offered on first use: PyTorch with CUDA (~3 GB, shared with Best quality), Transformers and
+### Set the box yourself
+
+- **With the mouse:** drag a side, a corner or the inside of the box. Drag outside it to draw a new one.
+  **Draw new box** also lets you draw over the box. Where nothing was found, or before any Preview, just drag on the
+  picture.
+- A dashed line is a found box, a full line is one set by hand. A picture with its own box has a red mark on its
+  small picture in the strip and **Crop box** on its card.
+- **Back to found box** (**Remove box** when there is no found box) gives your box up.
+- **Keys**, with the picture focused:
+
+| Key | What it does |
+|---|---|
+| Arrows | Move the box 1 pixel |
+| `Ctrl` + arrows | Move it 10 pixels |
+| `Shift` + arrows | Move the right or bottom side by one **Divisible by** step |
+| `Ctrl+Z` | Undo, per picture, until the screen closes |
+| `Delete` or `Backspace` | Give the box up |
+| `Esc` | Call off a drag or **Draw new box**; otherwise it closes the screen |
+
+- A picture with a box of its own is never searched. Its box ignores the words, the **Finding it** settings,
+  **Padding** and **Shape limit** (you get a note when it is outside the limit). Only **Divisible by** applies: the
+  box snaps to the nearest multiples.
+- **No AI needed:** draw the boxes, leave the words empty and click **Crop…**. Pictures without a box are skipped,
+  after a question, and counted. The AI setup is only offered when you press **Preview**, or **Crop…** with words
+  typed and a picture still to be searched.
+- Boxes are remembered between starts (see [The list is kept](#the-list-is-kept)) and are never copied to another
+  picture. A box goes when its picture leaves the list or changes its size (you are told). **Save all** does not
+  crop to them.
+
+### Setup and speed
+
+- **One-time setup**, offered the first time the AI is needed: PyTorch with CUDA (~3 GB, shared with Best quality), Transformers and
   TorchVision, and the SAM 3.1 model (1.7 GB, from
   [huggingface.co/unsloth/sam3.1](https://huggingface.co/unsloth/sam3.1), no sign-in needed, checksums verified),
   stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models\sam3.1`.
-- **Speed:** SAM loads each time you open Auto crop (closing it frees the video memory), so the first Preview takes
+- **Speed:** SAM loads again for each visit to Auto crop (closing it frees the video memory), so the first Preview takes
   up to half a minute; after that it's well under a second per picture on an NVIDIA GPU (about 2 GB of video memory).
   Without one it still works, much more slowly.
 
@@ -190,7 +224,7 @@ Each card shows its picture's full size. The row under the sliders has:
 
 - **Training size** (512, 768, 1024, 1280, 1536 or 2048; 1024 at first, remembered): a picture is marked **Small**
   when training at that size would have to enlarge it by more than a quarter in area, as RulZ Trainer counts it.
-- **Show**: **All**, **Too small**, **Look-alikes**, **Own settings** (own values or painted areas) or **Could not
+- **Show**: **All**, **Too small**, **Look-alikes**, **Own settings** (own values, painted areas or a crop box set by hand) or **Could not
   open** (also files that are not found). The other pictures are only hidden: they stay in the list, in the same
   order, and are not selected. The arrows, `Ctrl+A`, Remove, Reset and Auto crop keep to the shown ones. A picture
   that stops matching stays until you choose the filter again or leave the editor. The filter is not remembered.
@@ -203,15 +237,15 @@ takes them off the list. No file is deleted.
 
 ## The list is kept
 
-Close the app and start it again: the list comes back, with each picture's own values and painted areas.
+Close the app and start it again: the list comes back, with each picture's own values, painted areas and crop box.
 
 - It is saved as you work in `%LOCALAPPDATA%\RulZ\Image Preparer\session.json`, which holds file paths and settings,
   never pictures. Your picture files are not touched. To start empty, use **Clear** (the list is cleared, after a
-  question).
+  question). An older version of the app leaves a list saved by 0.17.0 or later alone.
 - **Not found** on a card: the file isn't there now. Its settings are kept, and it is looked for again when you come
   back to the window. **Save all** and Auto crop leave these out and say how many.
-- **Changed** on a card: the file changed since you last had it here. Check its painted areas; opening it removes
-  the mark.
+- **Changed** on a card: the file changed since you last had it here. Check its painted areas and its crop box (a box
+  stays only if the size is the same); opening it removes the mark.
 - A second window opened while one is running starts empty and is not remembered.
 - When pictures arrive from another RulZ app and you haven't touched the restored list yet, the app asks: **Add to
   the list** (the default) or **Start fresh with these**.
@@ -254,7 +288,7 @@ python -m venv .venv
 .venv\Scripts\python run.py
 ```
 
-(`requirements-ai.txt` is optional — only for Best quality mode and Auto crop. Auto crop also needs
+(`requirements-ai.txt` is optional — only for Best quality mode and Auto crop's search. Auto crop also needs
 `torchvision` from the same CUDA index, then `requirements-crop.txt` from PyPI, in two separate installs:
 with both indexes in one install, pip takes PyPI's CPU-only PyTorch.)
 

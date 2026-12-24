@@ -93,6 +93,7 @@ package **Pillow**. Other pictures work as before.
 - **Not found:** the file isn't at its path now. Put it back or connect its drive, then switch to another window and
   back. Its settings are kept. To drop it from the list, select it and press **Delete**.
 - **Changed:** the file is not the one you last had here. Open it and check its painted areas; that removes the mark.
+  If it has a crop box, check that in **Auto crop** too.
 
 ## The list didn't come back
 
@@ -178,10 +179,13 @@ Problems setting up or using Auto crop, and what to do.
 | --- | --- |
 | *Installing the AI packages failed* in **Set up Auto crop** | Read the last lines of the messages in the window. The causes are the same as for [the Best quality setup](#the-ai-setup-fails); click **Try again**. |
 | *Download failed: …* or *…didn't match the expected file* | The SAM 3.1 download (1.7 GB from huggingface.co) was interrupted or damaged. Check your internet connection and click **Try again**; an interrupted download carries on where it stopped, a damaged file is fetched again. |
-| **"Nothing found for …"** | Try simpler or different words (`face` instead of `the woman's face`), or lower **Confidence**. Pictures where nothing is found are skipped when cropping. |
+| **"Nothing found for …"** | Try simpler or different words (`face` instead of `the woman's face`), or lower **Confidence**. Or [draw the box yourself](Image-Preparer-Auto-Crop#set-the-box-yourself). Pictures where nothing is found and no box is set are skipped when cropping. |
 | **It finds the wrong thing too** | Raise **Confidence**, use more specific words, or pick **Best match only**. |
-| **The crop is too tight or too loose** | Change **Padding** or **Measured against**; lower **Mask threshold** to make the found area bigger. |
-| **The first Preview takes a long time** | Normal: the AI takes up to half a minute to load each time you open Auto crop (it's unloaded when you close it, to free graphics memory). If every Preview is slow, it's running on the processor instead of the graphics card; see [Best quality (AI) is very slow](#best-quality-ai-is-very-slow), which has the same causes. |
+| **The crop is too tight or too loose** | Change **Padding** or **Measured against**; lower **Mask threshold** to make the found area bigger. Or drag the box. |
+| **The settings don't change a picture's box** | You set it by hand (full line). Click **Back to found box** (or **Remove box**). Only **Divisible by** changes such a box. |
+| **A crop box is gone**, or *…now has another size than when its crop box was set* | The file's size changed. Set the box again. |
+| **Without the AI, only pictures with a box set by hand can be cropped** | You cancelled the setup with words typed. Clear the words to crop the pictures with boxes. |
+| **The first Preview takes a long time** | Normal: the AI takes up to half a minute to load on each visit to Auto crop (it's unloaded when you close it, to free graphics memory). If every Preview is slow, it's running on the processor instead of the graphics card; see [Best quality (AI) is very slow](#best-quality-ai-is-very-slow), which has the same causes. |
 | *Couldn't check this picture: …* mentioning *CUDA out of memory* | The graphics card is full. Close games, other AI apps and loaded models, then click **Preview** again. Auto crop needs about 2 GB. |
 
 To install the Auto crop parts yourself, open a command prompt in the app's folder and run these two commands, in
