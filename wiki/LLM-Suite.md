@@ -38,15 +38,26 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
-| **0.97.0** | **Cleaner training data** from [Datasets](LLM-Suite-Datasets): bad outputs are flagged. |
-| **0.96.0** | **Word, Excel and PowerPoint files** in [chats](LLM-Suite-Chat#attachments) and [document folders](LLM-Suite-Chat#document-folders-0800). |
-| **0.95.11** | **Fixes from an audit**: more than 50 bugs, safer tools, and updated packages. |
-| **0.95.10** | Less GPU memory for small embedding models in [document folders](LLM-Suite-Chat#document-folders-0800). |
-| **0.95.9** | Less memory for reverse-engineering exports, dictation, document indexing and the API server. |
+| **0.105.0** | **[Diagrams](LLM-Suite-Chat#diagrams)**: draw Mermaid code blocks in the chat. |
+| **0.104.0** | **[Project folders](LLM-Suite-Chat#project-folders)**: a chat folder with its own instructions, preset, documents and model. |
+| **0.103.0** | **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs)** when a long job ends. |
+| **0.102.0** | **[A judge for Datasets](LLM-Suite-Datasets#suggestions-from-a-judge-model)** suggests which outputs to keep. |
+| **0.101.0** | **Several models in one [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings)** run. |
 
 <details>
-<summary>Versions 0.90 to 0.97 in full</summary>
+<summary>Versions 0.90 to 0.105 in full</summary>
 
+- **0.105.0** — **Diagrams in [Chat](LLM-Suite-Chat#diagrams).** A finished Mermaid code block has a **Draw** button that shows the diagram in the chat, without internet.
+- **0.104.0** — **Project folders in [Chat](LLM-Suite-Chat#project-folders).** A chat folder can have instructions, a preset, document folders and a preferred model. The **+** on the folder starts a chat with them.
+  - Folders can also be renamed.
+- **0.103.0** — **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs) when a long job ends** while you are in another app. A click opens the job.
+- **0.102.0** — **A judge for [Datasets](LLM-Suite-Datasets#suggestions-from-a-judge-model).** A model reads the undecided outputs and suggests Keep or Reject with a reason.
+  - You accept the suggestions one by one or all at once, with Undo.
+- **0.101.0** — **Benchmark several models at once.** Tick up to eight models on the [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) page, press Start once and compare their speed and memory in one table.
+- **0.100.0** — **Model rules for the [API server](LLM-Suite-Local-API-Server#model-rules).** Send the model names other programs ask for, such as `claude-haiku*`, to a local model you choose.
+- **0.99.0** — **Search inside chats.** The search box in [Chat](LLM-Suite-Chat#search) also finds text in messages, thinking, tool results and attached files, and opens the chat at the match.
+  - **Ctrl+F** searches the open chat.
+- **0.98.0** — **Versions of a reply in [Chat](LLM-Suite-Chat#versions-of-a-reply).** A regenerated reply shows "2 of 3" with arrows to read the earlier versions, and **Use this reply** brings one back.
 - **0.97.0** — **Cleaner training data from [Datasets](LLM-Suite-Datasets).** Outputs that repeat another, open like a refusal or were cut off are flagged, and refusals can be rejected together.
   - The export no longer uses cut-off outputs as the bad side of a pair.
   - The same text for one input is written only once.

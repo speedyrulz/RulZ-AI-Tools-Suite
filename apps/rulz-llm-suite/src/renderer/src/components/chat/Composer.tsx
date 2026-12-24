@@ -7,6 +7,7 @@ import { isOfficeFile } from '@shared/office'
 import { isPdfFile } from '@shared/pdf'
 import { cancelPdfRead, filesToAttachments, officeToAttachment, pdfToAttachment } from '../../lib/attachments'
 import { formatBytes, uid } from '../../lib/format'
+import { modelOffer } from '../../lib/modes'
 import { useApp } from '../../stores/app'
 import { chatBenchRefusal, isPoolChat, useChat } from '../../stores/chat'
 import { modelById, useModels } from '../../stores/models'
@@ -41,6 +42,11 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   const queued = allQueued.filter((q) => q.conversationId === currentId)
   const autoLoading = useChat((s) => s.autoLoadingModelId)
   const conversationModelId = useChat((s) => s.current?.modelId ?? null)
+  /** The project settings of an empty chat's folder. */
+  const project = useChat((s) => {
+    const c = s.current
+    return c && !c.re && c.folder && !c.messages.length && s.folders.includes(c.folder) ? s.folderProjects.get(c.folder) : undefined
+  })
   const send = useChat((s) => s.send)
   const sendNow = useChat((s) => s.sendNow)
   const queueNote = useChat((s) => s.queueNote)
@@ -49,6 +55,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   const stop = useChat((s) => s.stop)
   const activeModelId = useModels((s) => s.activeModelId)
   const instances = useModels((s) => s.instances)
+  const models = useModels((s) => s.models)
   const openPicker = useApp((s) => s.openPicker)
   // Prompt library: "/" in an empty box lists the saved prompts.
   const prompts = usePrompts((s) => s.list)
@@ -168,6 +175,16 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
         No model loaded — press <Kbd>Ctrl+L</Kbd> to choose one
       </button>
     )
+
+  const offer = autoLoading || poolOwned ? null : modelOffer({ modelId: conversationModelId }, project, models, instances, activeModelId)
+  const offerText = offer?.action === 'use' ? 'Use' : offer?.action === 'connect' ? 'Connect' : 'Load'
+  const takeOffer = (): void => {
+    if (!offer) return
+    const m = useModels.getState()
+    if (offer.action === 'use') m.setActive(offer.model.id)
+    // Asks before it unloads another model to make room.
+    else void m.ensure(offer.model.id, 'chat', undefined, { askToUnload: true })
+  }
 
   return (
     <div className="mx-auto w-full max-w-3xl px-6 pb-4">
@@ -313,6 +330,17 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
             }}
           />
           <span className="min-w-0 flex-1 truncate px-1 text-[11px] text-faint">{status}</span>
+          {offer && (
+            <span className="flex min-w-0 items-center gap-1 px-1 text-[11px] text-faint">
+              <span className="truncate" title={offer.model.name}>
+                This project prefers <span className="text-muted">{offer.model.name}</span>
+                {offer.model.cloud ? ' at OpenRouter' : ''}:
+              </span>
+              <button className="shrink-0 font-medium text-link hover:text-text disabled:opacity-45" aria-label={`${offerText} ${offer.model.name}`} disabled={generating} onClick={takeOffer}>
+                {offerText}
+              </button>
+            </span>
+          )}
           {replyingHere && hasInput && (
             <>
               <IconButton label="Send after the reply (Ctrl+Enter)" onClick={() => submit('later')}>
