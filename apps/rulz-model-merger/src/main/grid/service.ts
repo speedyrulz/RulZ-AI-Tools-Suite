@@ -45,10 +45,25 @@ import {
   type GridTwoGpus,
   type GridTwoGpuState
 } from '@shared/grid'
+import { resumedAtOf, type GridFinishPlan } from '@shared/gridFinish'
 import type { MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
+import {
+  FINISH_DAMAGED,
+  FINISH_NOTHING,
+  FINISH_TWO_CARDS,
+  addNote,
+  cellsSound,
+  checkStagedInputs,
+  compareFiles,
+  laterNote,
+  missingCells,
+  resumedJob,
+  serverDifferences,
+  type FinishDifference
+} from './finish'
 import { applyInputNames, modelRecords, stageInputs, type InputRename, type OwnFolders } from './inputs'
 import { checkSweepLoras } from './loraCheck'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
@@ -146,6 +161,39 @@ interface Ctx {
   refError: string | null
   /** Stops listening to the server logs; null when the sweep does not listen (any more). */
   stopLog: (() => void) | null
+  /** Only while the missing images of an old sweep are made; `note`: under which other conditions, or null. */
+  later?: { note: string | null }
+  /** Settles when the run has let go of the folder, which can be a moment after a cancel. */
+  ended?: Promise<void>
+}
+
+/** What a look at a stopped sweep found (see finishPlan). `run` and `prompts` are there when nothing blocks it. */
+interface FinishCheck {
+  job: GridJob
+  serverVersion: string | null
+  missing: number[]
+  blocks: string[]
+  differences: FinishDifference[]
+  run: RunCheck | null
+  prompts: Array<Record<string, unknown>>
+}
+
+/** What checkRun found: all that is needed to build the prompts and send them. */
+interface RunCheck {
+  conn: MergeConnection
+  url: string
+  client: GridClient
+  objectInfo: Record<string, unknown>
+  /** The same checks against another server's node list (the second server of a sweep on two cards). */
+  check: (objectInfo: Record<string, unknown>, fromDisk?: boolean) => Promise<{ error: string | null }>
+  template: Record<string, unknown>
+  info: GridTemplateInfo
+  blockInputs: string[] | null
+  serverNames: Map<string, string>
+  /** The folders of the own server, or null (another server, or not known). */
+  folders: OwnFolders | null
+  /** What could not be checked about the LoRAs. */
+  notes: string[]
 }
 
 /** One server's part of a sweep: its prompts, its websocket and its own cancel (RenderState). */
@@ -245,6 +293,11 @@ export class GridService extends EventEmitter {
   private starting = false
   /** The sweep whose folder is being written while it starts: not shown (its record would read as cut off) and not touched. */
   private startingId: string | null = null
+  /** The sweep whose missing images are about to be made: its record and its stars do not change until it runs. `before` is
+   *  its state while grid.json is being written (a reader would take the new record for a cut-off one). */
+  private finishing: { id: string; before: GridJob | null } | null = null
+  /** Sweeps on their way to the Recycle Bin. */
+  private deleting = new Set<string>()
   private closing = false
   private readonly infoCache: ObjectInfoCache
   private seq = 0
@@ -682,13 +735,16 @@ export class GridService extends EventEmitter {
 
   // ---------------------------------------------------------------- start
 
+  /** Why nothing can be rendered for a sweep at this moment, or null. */
+  private busyReason(): string | null {
+    if (this.starting || this.jobs.some((c) => c.job.status === 'running')) return 'A grid is already running. Wait for it to finish or cancel it first.'
+    if (this.secondCard) return SECOND_STOPPING
+    return this.d.externalBusy?.() ?? null
+  }
+
   async start(req: GridRequest): Promise<GridJob> {
-    if (this.starting || this.jobs.some((c) => c.job.status === 'running')) {
-      throw new BusyError('A grid is already running. Wait for it to finish or cancel it first.')
-    }
-    if (this.secondCard) throw new BusyError(SECOND_STOPPING)
-    const other = this.d.externalBusy?.() ?? null
-    if (other) throw new BusyError(other)
+    const busy = this.busyReason()
+    if (busy) throw new BusyError(busy)
     this.starting = true
     try {
       return await this.startInner(req)
@@ -707,12 +763,7 @@ export class GridService extends EventEmitter {
 
   private async startInner(requested: GridRequest): Promise<GridJob> {
     const req: GridRequest = structuredClone(requested)
-    const early = this.validateRequest(req)
-    if (early.length) throw new Error(early.join(' '))
-    req.axis.values = req.axis.values.map(round4)
-    if (req.axisY) req.axisY.values = req.axisY.values.map(round4)
-    const modelFile = req.axis.kind === 'modelFile'
-    if (modelFile) req.axis.models = (req.axis.models as string[]).map(normalizeModelName)
+    this.tidyRequest(req)
     if (typeof req.templatePath !== 'string' || req.templatePath === '') throw new Error('Choose a template workflow first.')
     const start: PendingStart | null = req.twoGpus && this.d.second ? { two: req.twoGpus, ticket: this.d.second.begin(), abort: null } : null
     if (start) {
@@ -726,6 +777,25 @@ export class GridService extends EventEmitter {
     connection.catch(() => undefined)
     const { json, text: templateText, error: readError } = await this.readTemplateFile(req.templatePath)
     if (readError !== null) throw new Error(readError)
+    return this.launch(req, templateText, start, await this.checkRun(req, json, connection, start))
+  }
+
+  /** Refuses a request that is not valid, and brings its values and file names into the form the rest relies on. */
+  private tidyRequest(req: GridRequest): void {
+    const early = this.validateRequest(req)
+    if (early.length) throw new Error(early.join(' '))
+    req.axis.values = req.axis.values.map(round4)
+    if (req.axisY) req.axisY.values = req.axisY.values.map(round4)
+    if (req.axis.kind === 'modelFile') req.axis.models = (req.axis.models as string[]).map(normalizeModelName)
+  }
+
+  /**
+   * Everything that must be right before images are made, for a new sweep and for the missing images of an old one: the
+   * workflow fits, the server is there and may be used, it has the nodes and files, and the LoRAs fit. Copies and writes
+   * nothing. Throws the first problem in plain words.
+   */
+  private async checkRun(req: GridRequest, json: unknown, connection: Promise<MergeConnection>, start: PendingStart | null): Promise<RunCheck> {
+    const modelFile = req.axis.kind === 'modelFile'
     const t = this.tpl()
     const info = t.inspectTemplate(json, req.templatePath)
     if (info.error) throw new Error(info.error)
@@ -833,7 +903,12 @@ export class GridService extends EventEmitter {
         notes = loraCheck.notes
       }
     }
+    return { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders, notes }
+  }
 
+  /** The rest of a start: brings the input files over, starts the second server, writes the folder and lets the sweep run. */
+  private async launch(req: GridRequest, templateText: string, start: PendingStart | null, run: RunCheck): Promise<GridJob> {
+    const { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders, notes } = run
     // The own server has its own input folder: what the workflow reads is brought over before anything else is made.
     let inputs: InputRename[] = []
     let files: GridFileRecord[] | undefined
@@ -920,7 +995,150 @@ export class GridService extends EventEmitter {
     if (conn.own) this.watchLoraLog(ctx)
     this.emitJob(ctx)
     const snapshot = structuredClone(job)
-    void this.run(ctx)
+    ctx.ended = this.run(ctx)
+    return snapshot
+  }
+
+  // ---------------------------------------------------------------- the missing images of an old sweep
+
+  /** What "Finish missing images" would do, what stops it and what the user has to agree to. Changes nothing. */
+  async finishPlan(id: unknown): Promise<GridFinishPlan> {
+    const busy = this.busyReason()
+    const c = await this.checkFinish(this.cleanId(id))
+    // The sweep's own state says more than "a sweep is running".
+    const blocks = busy && c.job.status !== 'running' && !this.deleting.has(c.job.id) ? [busy, ...c.blocks] : c.blocks
+    return { missing: c.missing.length, blocks, confirms: c.differences.map(({ code, message }) => ({ code, message })) }
+  }
+
+  /**
+   * Makes the missing images of a stopped, failed or partly failed sweep, in the same sweep. Everything is checked again and
+   * every file is copied before grid.json is written, so a refusal leaves the sweep exactly as it was.
+   */
+  async finishMissing(id: unknown, confirmed: unknown): Promise<GridJob> {
+    const gridId = this.cleanId(id)
+    if (!Array.isArray(confirmed) || confirmed.length > 50 || !confirmed.every((c) => typeof c === 'string')) throw new Error('The confirmed points are not valid.')
+    const busy = this.busyReason()
+    if (busy) throw new BusyError(busy)
+    this.checkpoint(null)
+    this.starting = true
+    this.finishing = { id: gridId, before: null }
+    try {
+      return await this.finishMissingInner(gridId, confirmed as string[])
+    } finally {
+      this.starting = false
+      this.finishing = null
+    }
+  }
+
+  private cleanId(id: unknown): string {
+    if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error(GRID_UNKNOWN)
+    return id
+  }
+
+  private async checkFinish(id: string): Promise<FinishCheck> {
+    // Asked before anything is awaited, as a start does.
+    const connection = this.d.getConnection()
+    connection.catch(() => undefined)
+    const job = await this.getJob(id)
+    if (!job) throw new Error(GRID_UNKNOWN)
+    const serverVersion = (await this.serverVersionOf(id)) || null
+    const out: FinishCheck = { job, serverVersion, missing: [], blocks: [], differences: [], run: null, prompts: [] }
+    const no = (why: string): FinishCheck => ({ ...out, blocks: [why] })
+    if (this.deleting.has(id)) return no('This sweep is being deleted.')
+    if (job.status === 'running') return no('This sweep is running. Wait for it to finish or cancel it first.')
+    if (!cellsSound(job)) return no(FINISH_DAMAGED)
+    const dir = join(this.d.gridsDir, id)
+    out.missing = await missingCells(job, dir, (name) => IMAGE_NAME.test(name))
+    if (!out.missing.length) return no(FINISH_NOTHING)
+    if (job.lanes || job.request.twoGpus) return no(FINISH_TWO_CARDS)
+    const scoring = this.d.deleteBlocked?.(id) ?? null
+    if (scoring) return no(scoring)
+
+    // The workflow as it was when the sweep started, never the file it came from.
+    const { json, error } = await this.readTemplateFile(join(dir, 'template.json'))
+    if (error !== null) return no(`The workflow that was saved with this sweep cannot be used. ${error}`)
+    try {
+      const req = structuredClone(job.request)
+      this.tidyRequest(req)
+      const run = await this.checkRun(req, json, connection, null)
+      out.prompts = this.pagePrompts(req, { ...run, inputs: [] })
+      const files = await compareFiles(job, req, out.prompts, run.folders)
+      out.blocks = files.blocks
+      out.differences = [...serverDifferences(job, serverVersion, { own: run.conn.own, url: run.url, version: run.conn.version }), ...files.differences]
+      out.run = run
+    } catch (e) {
+      return no((e as Error).message)
+    }
+    return out
+  }
+
+  private async finishMissingInner(id: string, confirmed: string[]): Promise<GridJob> {
+    const old = this.jobs.find((c) => c.job.id === id)
+    // A run that was just cancelled may still remove the image it was writing.
+    await old?.ended
+    // Stars that are being saved come first. No new ones are taken from here on (see setFavourites).
+    await old?.writing
+    await this.oldGridWrites.get(id)
+    const c = await this.checkFinish(id)
+    if (c.blocks.length || !c.run) throw new Error(c.blocks.join(' '))
+    const open = c.differences.filter((d) => !confirmed.includes(d.code))
+    if (open.length) throw new Error(`Agree to this first: ${open.map((d) => d.message).join(' ')}`)
+    const { run } = c
+
+    let inputs: InputRename[] = []
+    if (run.folders) {
+      const staged = await stageInputs(c.prompts, run.folders)
+      checkStagedInputs(c.job, staged.records)
+      inputs = staged.renames
+    }
+    const dir = join(this.d.gridsDir, id)
+    const file = join(dir, 'grid.json')
+    const saved = await readFile(file)
+
+    // Looked at last: nothing is awaited between this and the write.
+    this.checkpoint(null)
+    const scoring = this.d.deleteBlocked?.(id) ?? null
+    if (scoring) throw new Error(scoring)
+    const ctx: Ctx = {
+      job: resumedJob(c.job, c.missing, this.now(), run.notes),
+      dir,
+      template: run.template,
+      info: run.info,
+      // The one the finished images were made with. Another one now is told in the notes.
+      serverVersion: c.serverVersion,
+      blockInputs: run.blockInputs,
+      serverNames: run.serverNames,
+      inputs,
+      lanes: [newLane(0, run.client, run.conn.own, null)],
+      writing: Promise.resolve(),
+      finishPromise: null,
+      cancelling: null,
+      refs: new Map(),
+      refError: null,
+      stopLog: null,
+      later: { note: laterNote(c.differences) }
+    }
+    this.finishing = { id, before: c.job }
+    try {
+      await this.persist(ctx)
+    } catch (e) {
+      await quietly(() => unlinkWithRetry(`${file}.tmp`))
+      throw new Error(`The sweep could not be saved, so nothing was changed: ${(e as Error).message}`)
+    }
+    if (this.closing) {
+      // Nothing was sent yet: the sweep is put back as it was.
+      await quietly(async () => {
+        await writeFile(`${file}.tmp`, saved)
+        await renameWithRetry(`${file}.tmp`, file)
+      })
+      this.checkpoint(null)
+    }
+    // Nothing is awaited from here on. The new one takes the old one's place, so every lookup by id finds the one that runs.
+    this.jobs = [...this.jobs.filter((j) => j.job.id !== id), ctx]
+    if (run.conn.own) this.watchLoraLog(ctx)
+    this.emitJob(ctx)
+    const snapshot = structuredClone(ctx.job)
+    ctx.ended = this.run(ctx)
     return snapshot
   }
 
@@ -947,10 +1165,12 @@ export class GridService extends EventEmitter {
     const countTextEncoder = axis.kind !== 'modelFile' && recipe.kind === 'checkpoint'
     // One reader per server: their logs must not be joined in the middle of a line.
     const readers = sources.map(() => new LoraLogReader())
+    // The missing images of an old sweep: the same weights are reported again, so the larger count is kept, not the sum.
+    const before = Number(ctx.job.loraNotLoaded?.count) || 0
     const count = (): void => {
       const all = readers.flatMap((r) => [...r.keys]).filter((k) => countTextEncoder || !isTextEncoderLoraKey(k))
       const keys = [...new Set(all)]
-      if (keys.length) ctx.job.loraNotLoaded = { count: keys.length, sample: keys.slice(0, 5) }
+      if (keys.length > before) ctx.job.loraNotLoaded = { count: keys.length, sample: keys.slice(0, 5) }
     }
     const offs = sources.map((subscribe, i) =>
       subscribe((text) => {
@@ -1070,7 +1290,8 @@ export class GridService extends EventEmitter {
     const job = ctx.job
     try {
       this.openSocket(ctx, lane)
-      for (const cell of this.order(job, lane.pages)) {
+      // A new sweep has only pending cells; when missing images are made, the finished ones are left alone.
+      for (const cell of this.order(job, lane.pages).filter((c) => c.status === 'pending')) {
         // A cancel in progress holds the next cell back; if it fails the run goes on, if it works the run ends.
         while (lane.cancelRequested && !lane.cancelled) await sleep(5)
         if (lane.cancelled || this.closing) return
@@ -1336,7 +1557,8 @@ export class GridService extends EventEmitter {
     }
     const bytes = rendered.bytes
     const file = `c${cell.col}-r${cell.row}.${rendered.ext}`
-    const failed = await writeFile(join(ctx.dir, file), bytes).then(
+    // On the disk (flush) before grid.json calls the cell done: after a stop half way the cell is not done and is made again.
+    const failed = await writeFile(join(ctx.dir, file), bytes, { flush: true }).then(
       () => null,
       (e: Error) => e
     )
@@ -1350,6 +1572,11 @@ export class GridService extends EventEmitter {
     cell.file = file
     cell.error = null
     cell.seconds = Math.max(0, Math.round(((this.now() - started) / 1000) * 10) / 10)
+    if (ctx.later) {
+      cell.madeAt = this.now()
+      // Only once an image was really made that way.
+      if (ctx.later.note) addNote(job, ctx.later.note)
+    }
     this.putProgress(ctx, lane, null)
   }
 
@@ -1526,6 +1753,8 @@ export class GridService extends EventEmitter {
       if (folder === this.startingId) return null
       const live = this.jobs.find((c) => c.job.id === folder)
       if (live) return structuredClone(live.job)
+      // Its missing images are about to be made: the new record is written, but nothing runs yet.
+      if (this.finishing?.id === folder && this.finishing.before) return structuredClone(this.finishing.before)
       // A grid written by a newer app (or with a version that is no number) is not shown: it may hold things this app cannot read.
       const version = recOf(raw).version
       if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION))) return null
@@ -1557,7 +1786,7 @@ export class GridService extends EventEmitter {
           if (l.status === 'running') l.status = 'cancelled'
           l.progress = null
         }
-        if (job.finishedAt === null) job.finishedAt = job.createdAt
+        if (job.finishedAt === null) job.finishedAt = resumedAtOf(job) || job.createdAt
         if (job.lanes) await this.removeCutOffReferences(folder)
       }
       return job
@@ -1626,9 +1855,14 @@ export class GridService extends EventEmitter {
 
   /** Saves the starred cells in grid.json and tells listeners (the 'job' event). Rejects for a running or unknown grid. */
   async setFavourites(id: string, cells: GridCellRef[]): Promise<GridJob> {
-    const ctx = this.jobs.find((c) => c.job.id === id)
-    if (ctx) {
+    const FINISHING = 'The missing images of this grid are about to be made. Wait for them to finish first.'
+    if (this.finishing?.id === id) throw new Error(FINISHING)
+    if (this.jobs.some((c) => c.job.id === id)) {
       await this.knownFolder(id)
+      if (this.finishing?.id === id) throw new Error(FINISHING)
+      // Looked up after the wait: the sweep may be a running one by now.
+      const ctx = this.jobs.find((c) => c.job.id === id)
+      if (!ctx) throw new Error(GRID_UNKNOWN)
       if (ctx.job.status === 'running') throw new Error('This grid is still running. Wait for it to finish first.')
       ctx.job.favourites = this.cleanFavourites(ctx.job, cells)
       await this.persist(ctx)
@@ -1678,6 +1912,16 @@ export class GridService extends EventEmitter {
 
   async delete(id: string): Promise<void> {
     if (id === this.startingId) throw new Error('This sweep is starting. Wait for it, or cancel it first.')
+    if (id === this.finishing?.id) throw new Error('The missing images of this sweep are about to be made. Wait for them, or cancel the sweep first.')
+    this.deleting.add(id)
+    try {
+      await this.deleteInner(id)
+    } finally {
+      this.deleting.delete(id)
+    }
+  }
+
+  private async deleteInner(id: string): Promise<void> {
     const dir = await this.knownFolder(id)
     if (this.jobs.some((c) => c.job.id === id && c.job.status === 'running')) throw new Error('This grid is still running. Cancel it first.')
     const blocked = this.d.deleteBlocked?.(id) ?? null

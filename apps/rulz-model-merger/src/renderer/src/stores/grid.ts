@@ -53,6 +53,7 @@ import {
   type SweepEstimate,
   type ValuesForm
 } from '../lib/grid'
+import { lostImageKeys } from '../lib/finish'
 import { mergePageWillChange } from '../lib/history'
 import { TWO_GPUS_KEY, TWO_REFERENCES_KEY, buildTwoGpus, keepTwoTicks, parallelImages, recallFlag, rememberFlag, setTick, twoGpuReason } from '../lib/twoGpu'
 import { useApp } from './app'
@@ -724,7 +725,10 @@ export const useGrid = create<GridStore>((set, get) => ({
       const failed = get().failedImages
       // A cell that changed may have an image now: its failed mark no longer applies.
       const cleared = changed.some((k) => k in failed)
+      // An image that is made again gets the same file name: the old one must not be shown for it.
+      const lost = new Set(lostImageKeys(prev, job).filter((k) => k in get().images))
       set({
+        ...(lost.size ? { images: Object.fromEntries(Object.entries(get().images).filter(([k]) => !lost.has(k))) } : {}),
         grids: upsertGrid(get().grids, job),
         ...(cleared ? { failedImages: Object.fromEntries(Object.keys(failed).filter((k) => !changed.includes(k)).map((k) => [k, true as const])) } : {})
       })

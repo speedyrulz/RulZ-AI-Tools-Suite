@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Toaster } from 'sonner'
+import { FinishMissingDialog } from './components/grid/FinishMissing'
 import { NavRail } from './components/shell/NavRail'
 import { TopBar } from './components/shell/TopBar'
 import { TooltipProvider } from './components/ui'
@@ -99,6 +100,7 @@ export function App() {
           </main>
         </div>
       </div>
+      <FinishMissingDialog />
       <Toaster theme={theme} position="bottom-right" />
     </TooltipProvider>
   )

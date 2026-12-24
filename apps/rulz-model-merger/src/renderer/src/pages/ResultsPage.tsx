@@ -5,6 +5,7 @@ import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable
 import { viewableVerifications } from '../lib/quantVerify'
 import { defaultGridId, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
+import { FinishMissingButton } from '../components/grid/FinishMissing'
 import { LanesPanel } from '../components/grid/LanesPanel'
 import { PageSwitch } from '../components/grid/PageSwitch'
 import { SweepWarnings } from '../components/grid/SweepWarnings'
@@ -75,10 +76,11 @@ function GridResults() {
   const page = job ? clampPage(job.request, gridPage) : 0
   const starCells = job ? starredCells(job, pendingStars[job.id] ?? job.favourites) : []
 
-  // The saved scores of the grid shown (read again when it ends a scoring job).
+  // The saved scores of the grid shown (read again when it ends a scoring job, and when its missing images were made).
+  const endedAt = job?.finishedAt
   useEffect(() => {
     if (shownId) void useScores.getState().load(shownId)
-  }, [shownId])
+  }, [shownId, endedAt])
 
   // Another grid: forget the picks, the open cell and the zoom.
   useEffect(() => {
@@ -149,6 +151,7 @@ function GridResults() {
             <span className="text-xs text-faint tabular-nums">
               {done} / {job.cells.length} images
             </span>
+            <FinishMissingButton job={job} />
             {hasFailedImages(failedImages, job.id) && (
               <Button
                 size="sm"
