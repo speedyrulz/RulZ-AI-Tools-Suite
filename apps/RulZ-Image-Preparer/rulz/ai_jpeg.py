@@ -63,9 +63,16 @@ def torch_installed() -> bool:
     return package_installed("torch")
 
 
+def has_size(path: Path, size: int) -> bool:
+    """True when there is a file of this size; one that can't be looked at counts as not there."""
+    try:
+        return path.is_file() and path.stat().st_size == size
+    except OSError:
+        return False
+
+
 def model_ok(path: Path | None = None) -> bool:
-    path = path or model_path()
-    return path.is_file() and path.stat().st_size == MODEL_SIZE
+    return has_size(path or model_path(), MODEL_SIZE)
 
 
 def status() -> str:

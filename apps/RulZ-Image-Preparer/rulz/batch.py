@@ -5,9 +5,11 @@ The pictures come in as bytes (imageio.read), so a caller that has checked or fi
 """
 from __future__ import annotations
 
+import errno
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from . import ai_jpeg, ai_mask, imageio
@@ -42,6 +44,25 @@ class Found:
         """The bool mask."""
         h, w = self.shape
         return np.unpackbits(self.bits, count=h * w).reshape(h, w).view(bool)
+
+
+def problem_text(e: BaseException) -> str:
+    """Why a picture could not be read, cleaned or saved, for the user. Windows' own words come with an error number
+    and the name of a temporary file, OpenCV's with C++ details."""
+    if isinstance(e, MemoryError) or isinstance(e, cv2.error) and e.code == cv2.Error.StsNoMem:
+        return imageio.TOO_BIG
+    if isinstance(e, OSError):
+        writing = str(e.filename or "").endswith(".part")  # write_atomic()'s side file
+        if e.errno == errno.ENOSPC or getattr(e, "winerror", None) == 112:
+            return "The drive is full."
+        if isinstance(e, FileNotFoundError):
+            return "The output folder is not there any more." if writing else "The file is not there any more."
+        if isinstance(e, PermissionError):
+            if not writing:
+                return "The file can't be opened: another program has it open, or you have no permission."
+            return ("The file can't be written: another program has it open, or the file or folder is read-only."
+                    if e.filename2 else "The output folder can't be written to.")
+    return str(e) or type(e).__name__
 
 
 def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None, render=None):

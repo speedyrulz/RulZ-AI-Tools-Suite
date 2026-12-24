@@ -192,6 +192,9 @@ export class PhoneServer {
   }
 
   private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // Node stops listening for errors once it hands the socket over: a client that resets the connection while it is
+    // refused would otherwise be an uncaught error in the whole app.
+    socket.on('error', () => socket.destroy())
     const path = (req.url ?? '').split('?')[0]
     if (path !== PHONE_PATH) {
       socket.end('HTTP/1.1 404 Not Found\r\n\r\n')

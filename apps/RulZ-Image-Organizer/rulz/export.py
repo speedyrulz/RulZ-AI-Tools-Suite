@@ -80,6 +80,7 @@ class ExportResult:
 
 # ---- names ---------------------------------------------------------------------------------------------------
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\s*(?:\..*)?", re.IGNORECASE)
 
 
 def safe_name(name: str | None, fallback: str = "Person") -> str:
@@ -87,6 +88,12 @@ def safe_name(name: str | None, fallback: str = "Person") -> str:
     text = _BAD.sub("", (name or "").strip()).strip(" .")
     text = re.sub(r"\s+", " ", text)
     return text[:80].strip(" .") or fallback
+
+
+def folder_name(name: str | None, fallback: str = "Person") -> str:
+    """``safe_name`` for a folder of its own: "Con" and "Aux" are devices to Windows, so they get a "_"."""
+    text = safe_name(name, fallback)
+    return f"_{text}" if _DEVICE.fullmatch(text) else text
 
 
 # ---- crop geometry ---------------------------------------------------------------------------------------------
@@ -150,6 +157,7 @@ def render(path: str, boxes: list, crop: str, size: int, db_size: tuple[int, int
 
 def _save_jpeg(im: Image.Image, dest: str) -> None:
     """Quality 95, sRGB, no metadata (nothing is passed on from the photo)."""
+    im.info.clear()  # Pillow writes a JPEG comment it finds here into the new file (the picture is this export's own)
     im.save(dest, "JPEG", quality=JPEG_QUALITY, optimize=True)
 
 

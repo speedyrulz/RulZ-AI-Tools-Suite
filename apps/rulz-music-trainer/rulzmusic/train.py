@@ -62,7 +62,8 @@ from .core.loop import DELTA_FILE, FineTuneRun, eval_mode, train
 from .runsettings import (  # noqa: F401 - also read from here
     AUDIO_EXTS, META_KEYS, scan_dataset, _read_text, read_sidecars, RIGHTS_SOURCES, RIGHTS_DATASET_FILE,
     SampleSettings, check_rights, RunConfig, check_finetune_config, check_resume, loop_settings, FILE_KEYS,
-    FAMILY_LOOP_DEFAULTS, check_loop_for_family, _cache_name, _item_key, resolve_rights)
+    FAMILY_LOOP_DEFAULTS, check_loop_for_family, _cache_name, _item_key, is_cache_name,
+    resolve_rights)
 from .status import StatusWriter, by_step, rel_path, stop_requested
 
 log = logging.getLogger("rulzmusic")
@@ -161,7 +162,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                              fields={f.name: f.producer for f in stage.cache_fields()})
     ok, reasons = is_valid(read_manifest(cache_dir), expected)
     if not ok:
-        stale = list(cache_dir.glob("*.pt"))
+        stale = [p for p in cache_dir.glob("*.pt") if is_cache_name(p.name) and p.is_file()]
         if stale:
             log.info("cache in %s is out of date (%s): encoding again", cache_dir, "; ".join(reasons))
         for p in stale:
@@ -207,7 +208,8 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                     progress(i, len(files))
                 continue
         log.info("encoding %d/%d: %s", i, len(files), audio.name)
-        cached = {**stage.build_cache(sidecars), "item_key": key}
+        # song_name is only for the stage's messages: the key above is made without it
+        cached = {**stage.build_cache({**sidecars, "song_name": audio.relative_to(dataset).as_posix()}), "item_key": key}
         buf = io.BytesIO()
         torch.save(cached, buf)
         atomic_write_bytes(target, buf.getvalue())
