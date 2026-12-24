@@ -79,11 +79,28 @@ at all. Convert them to JPG, PNG or TIFF first. See
 
 Everything you dropped is already in the list, or it held no supported pictures.
 
+## A saved picture has another type or name
+
+- **A `.tif` came out as `.png`, or a `.jfif` as `.jpg`.** **File types** is set to **Training-ready** (the
+  default), because RulZ Trainer skips those types. Choose **Keep each picture's type** beside **Save all…** to
+  keep them. Only the first page of a multi-page TIFF is kept when it's saved as PNG.
+- **A name ends in `_prepared`.** Another picture in the list, or a picture or video already in the output folder,
+  has that name, maybe with another type. See [Saving](Image-Preparer-Comparing-and-Saving#saving).
+
+## A caption is missing or has old text
+
+The caption must be a `.txt` with the picture's name, in the picture's own folder (`photo.txt` for `photo.jpg`).
+If you chose **Keep the captions there**, the text already in the output folder was left alone. See
+[Captions](Image-Preparer-Comparing-and-Saving#captions).
+
 ## Some pictures failed to save
 
 The message after **Save all** lists each one with the reason. Common causes: the output folder is read-only or on a
 full drive, or a file there is open in another program. Fix it and save again (the app asks before replacing the
 ones that did save).
+
+*The picture was saved, but its caption could not be copied* means only the `.txt` file failed. Check the reason
+in the message, then copy that file by hand or save again.
 
 ## The thumbnails don't change when I move the JPEG or Detail slider
 
