@@ -50,8 +50,14 @@ def accept_sa3_license(st: Any = None, when: str | None = None) -> str:
     settings_mod.update(sa3_license_accepted=True, sa3_license_accepted_at=accepted_date)
     st.settings.sa3_license_accepted = True
     st.settings.sa3_license_accepted_at = accepted_date
-    st.form["license_accepted"] = True
+    _mark_form(st)
     return accepted_date
+
+
+def _mark_form(st: Any) -> None:
+    """The form's flag, unless the form is on YuE2: there the same flag is YuE2's own acceptance."""
+    if st.form.get("family") != "yue2":
+        st.form["license_accepted"] = True
 
 
 async def open_license_dialog(st: Any = None) -> bool:
@@ -94,7 +100,8 @@ async def open_license_dialog(st: Any = None) -> bool:
     if accepted:
         accept_sa3_license(st)
         return True
-    st.form["license_accepted"] = False
+    if st.form.get("family") != "yue2":  # with YuE2 chosen the flag is YuE2's own licence, which was not asked about
+        st.form["license_accepted"] = False
     return False
 
 
@@ -102,7 +109,7 @@ async def ensure_sa3_license(st: Any = None) -> bool:
     """True when the Stable Audio 3 licence has already been accepted or the user accepts it now."""
     st = st or state.get()
     if bool(st.settings.sa3_license_accepted):
-        st.form["license_accepted"] = True
+        _mark_form(st)
         return True
     return await open_license_dialog(st)
 

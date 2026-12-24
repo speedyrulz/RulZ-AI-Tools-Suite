@@ -12,7 +12,6 @@ import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { BufferTextarea, ConflictSheet, EditorBanners, SaveBadge } from './EditorParts'
 import { WhyOff } from './NeedsComputer'
-import { takeWantedEntry } from './WaitingTexts'
 import { Badge, Button, Field, Input, IconButton, Select, Sheet } from './ui'
 
 const KINDS: { value: BibleKind; label: string; plural: string }[] = [
@@ -29,11 +28,14 @@ export function BibleTab() {
   const [adding, setAdding] = useState(false)
   // The project comes from the phone's copy: entries can be read and written, but not made or deleted.
   const fromCopy = useProject((s) => s.fromCopy)
-  // A waiting text of an entry was opened from the list on the Projects page: its sheet opens by itself.
+  // An entry asked for (a waiting text on the Projects page, a search result): its sheet opens by itself, also when
+  // this tab is already on screen.
+  const wanted = useUi((s) => s.wantedEntry)
   useEffect(() => {
-    const wanted = takeWantedEntry()
-    if (wanted) setOpenId(wanted)
-  }, [])
+    if (wanted === null) return
+    const id = useUi.getState().takeWantedEntry()
+    if (id) setOpenId(id)
+  }, [wanted])
   if (!state) return null
 
   return (

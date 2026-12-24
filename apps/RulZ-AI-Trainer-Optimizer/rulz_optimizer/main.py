@@ -154,7 +154,8 @@ def main(argv: list[str] | None = None) -> None:
     for noisy in ("httpx", "httpx2", "httpcore", "httpcore2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    host = _bare_host(args.host or cfg.host or "127.0.0.1")
+    # a blank address would mean every network interface: only an explicit 0.0.0.0 or :: may do that
+    host = _bare_host(args.host) or _bare_host(cfg.host) or "127.0.0.1"
     port = args.port or cfg.port or DEFAULT_PORT
     url = _local_url(host, port, "localhost")
 

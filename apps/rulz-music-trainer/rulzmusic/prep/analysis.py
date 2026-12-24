@@ -84,10 +84,28 @@ def keyscale(wave, sr) -> str | None:
     return max(scores)[1]
 
 
+UNKNOWN_FRAMES = 2 ** 62  # libsndfile gives 2**63 - 1 frames for a FLAC without a stored length (written to a pipe)
+
+
+def decoded_seconds(path) -> float:
+    """The length found by decoding the whole file: for one that does not say how long it is."""
+    import av
+    with av.open(str(path)) as container:
+        stream = container.streams.audio[0]
+        rate = stream.codec_context.sample_rate or 0
+        samples = sum(frame.samples for frame in container.decode(stream))
+    return samples / rate if rate else 0.0
+
+
 def duration(path) -> float:
     try:
         import soundfile as sf
         info = sf.info(str(path))
+        if info.frames >= UNKNOWN_FRAMES:
+            try:
+                return decoded_seconds(path)
+            except Exception:
+                return 0.0
         return info.frames / info.samplerate if info.samplerate else 0.0
     except Exception:
         try:

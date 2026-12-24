@@ -4,8 +4,8 @@ It arranges the window's own actions and controls; switching to the new look tak
 they hold is lost. 3.1.0 deletes this file with the old look.
 """
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDockWidget, QHBoxLayout, QLabel, QMenuBar, QSizePolicy, QStatusBar, QToolBar,
-                               QToolButton, QWidget)
+from PySide6.QtWidgets import (QDockWidget, QHBoxLayout, QLabel, QMenuBar, QPushButton, QSizePolicy, QStatusBar,
+                               QToolBar, QToolButton, QWidget)
 
 from .. import theme
 
@@ -32,6 +32,10 @@ class OldFrame:
         sb = QStatusBar()
         w.setStatusBar(sb)
         sb.addWidget(w.stats, 1)
+        self.review_btn = QPushButton()  # after a run, what it wrote (see review_changed)
+        self.review_btn.clicked.connect(lambda _=False: w.a_review.trigger())
+        self.review_btn.hide()
+        sb.addPermanentWidget(self.review_btn)
         sb.addPermanentWidget(w.progress)
         w.stats.show()
 
@@ -50,8 +54,10 @@ class OldFrame:
             ed.addSeparator() if a is None else ed.addAction(a)
         ed.aboutToShow.connect(w._update_undo)  # the count in "Undo captioning (12)" grows during a job
         c = m.addMenu("&Captions")
-        for a in (w.a_cap_all, w.a_cap_sel, w.a_recap, w.a_stop, None, w.a_compare, w.a_folders):
+        for a in (w.a_cap_all, w.a_cap_sel, w.a_recap, w.a_stop, None, w.a_review, w.a_restore, None, w.a_compare,
+                  w.a_folders):
             c.addSeparator() if a is None else c.addAction(a)
+        c.setToolTipsVisible(True)  # the entries say why they are off
         sv = m.addMenu("&Server")
         for a in (w.a_start_srv, w.a_stop_srv, w.a_settings, None, w.a_vast, w.a_vast_runs, w.a_vast_fav,
                   w.a_vast_ignore):
@@ -141,6 +147,11 @@ class OldFrame:
 
     def stats_changed(self):
         pass
+
+    def review_changed(self, count):
+        """The run that just ended wrote `count` captions (0: none, or a run goes on now)."""
+        self.review_btn.setText(self.w.a_review.text())
+        self.review_btn.setVisible(count > 0)
 
     def retheme(self):
         self.brand.setPixmap(theme.logo(26))

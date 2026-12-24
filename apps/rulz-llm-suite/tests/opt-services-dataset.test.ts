@@ -144,9 +144,10 @@ describe('a dataset run', () => {
     const { id } = await s.create({ title: 'T', config, inputs: inputs(3) })
     await s.start(id)
     await until(() => held.length === 1)
-    await until(() => onDisk(id).items.filter((i) => i.state === 'done').length === 2)
+    // The wait grows with how long the last save took, to at most 30 s (SAVE_MAX_MS): one slow save on a busy PC is enough.
+    await until(() => onDisk(id).items.filter((i) => i.state === 'done').length === 2, 40_000)
     await s.stopAll()
-  })
+  }, 60_000)
 
   it('shows and saves a verdict at once, also in the middle of a run', async () => {
     holdFrom = 1

@@ -10,7 +10,11 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 - **Drag and drop:** drop pictures or whole folders onto the window. Drop them onto the grid to put them at the
   spot marked in red.
-- **Rearrange:** drag a picture to a new place in the grid, or sort them all by file name.
+- **Grids from folders:** drop two or more folders to line them up in rows or columns, with the folder names as
+  labels.
+- **Rearrange:** drag a picture to a new place in the grid. The **Arrange** menu swaps rows and columns, or sorts by
+  file name.
+- **Empty slots:** leave a gap where a picture is missing, and keep every picture in its row and column.
 - **Undo and redo:** Ctrl+Z and Ctrl+Y take back and repeat changes to the grid, up to 50 steps.
 - **File names and labels:** show each picture's file name under it, and add your own row and column labels.
   Double-click the text under a picture to write something else there.
@@ -47,6 +51,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.8.0** | Build a grid from folders, leave empty slots, swap rows and columns, and a new **Arrange** menu. |
 | **1.7.0** | Change the text under a picture, undo and redo, and layout options that come back at the next start. |
 | **1.6.6** | Fixes from a review of the app: pictures you edit after adding them are no longer saved stretched or turned twice, and your own pictures are better protected when you save. |
 | **1.6.5** | Uses less memory, above all while saving a grid of same-size pictures. |
@@ -54,6 +59,15 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 <details>
 <summary>Every version in detail</summary>
+
+**1.8.0**
+
+- **Grids from folders.** Drop two or more folders, or pick them with **Arrange** > **From folders…**. Each becomes a
+  row or a column, lined up by file name or position, with the folder names as labels.
+- **Empty slots.** **Remove and leave a gap** and **Remove gap** (right-click). **Keep rows and columns** keeps every
+  picture under its own labels.
+- **Arrange menu** in both looks: **From folders…**, **Swap rows and columns** and **Sort A–Z**, which moved there from
+  its own button.
 
 **1.7.0**
 
