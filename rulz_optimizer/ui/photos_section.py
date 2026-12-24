@@ -7,7 +7,7 @@ from typing import Any, Callable
 from nicegui import app, background_tasks, ui
 from starlette.responses import Response
 
-from .. import photos, settings
+from .. import people, photos, settings
 from . import common
 
 TITLE = "Photos behind this"
@@ -66,7 +66,7 @@ def _look_up(run: Any, scanned: list[str]) -> tuple:
     """(report, where each photo is, the folders the user gave). Blocking."""
     report = photos.build(run)
     picked = photos.picked_store.load() if report.photos else {}
-    saved = settings.get().last.get("folders") or []
+    saved = [*(settings.get().last.get("folders") or []), *(f for p in people.read()[0].values() for f in p["folders"])]
     return report, photos.locate(report, list(dict.fromkeys(scanned + saved)), picked), picked
 
 
