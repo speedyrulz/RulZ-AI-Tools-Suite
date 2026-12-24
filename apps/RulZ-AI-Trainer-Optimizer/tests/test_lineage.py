@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -234,3 +235,72 @@ def test_tail_starting_on_a_whole_line_keeps_it(tmp_path, monkeypatch):
     assert lineage.find_parent('wanted', path=log) is not None
     monkeypatch.setattr(lineage, 'TAIL_BYTES', len(last) - 1)  # one byte short: a cut line, skipped
     assert lineage.find_parent('wanted', path=log) is None
+
+
+# ---------------------------------------------------------------- a job name used twice (0.40.1)
+
+def _export(log, parent, tmp_path, lr, now, arch='krea2', job='anna_v2'):
+    return lineage.record_export(job, parent, [proposal('Hot', learning_rate=(None, lr))], [0], tmp_path / 'c.yaml',
+                                 now=now, path=log, cfg={'learning_rate': lr, 'model_arch': arch, 'job_name': job})
+
+
+def _child(tmp_path, when, **config):
+    child = make_run(tmp_path / 'child', job='anna_v2', config={'model_arch': 'krea2', **config})
+    stamp = when.timestamp()
+    os.utime(child.path / 'config.yaml', (stamp, stamp))
+    return child
+
+
+def test_record_holds_arch_and_changed_values(tmp_path):
+    log = tmp_path / 'e.jsonl'
+    record = _export(log, make_run(tmp_path / 'p'), tmp_path, 1e-4, datetime(2026, 12, 1))
+    assert record.arch == 'krea2' and record.values == {'learning_rate': 1e-4}
+    found = lineage.find_parent('anna_v2', path=log)
+    assert found.arch == 'krea2' and found.values == {'learning_rate': 1e-4} and not found.differs
+
+
+def test_find_parent_skips_newer_records_and_other_models(tmp_path):
+    log, parent = tmp_path / 'e.jsonl', make_run(tmp_path / 'p')
+    _export(log, parent, tmp_path, 0.001, datetime(2026, 12, 1, 9))
+    _export(log, parent, tmp_path, 0.001, datetime(2026, 12, 1, 10), arch='other')
+    _export(log, parent, tmp_path, 0.001, datetime(2026, 12, 3))  # exported after the run started
+    child = _child(tmp_path, datetime(2026, 12, 2), learning_rate=0.001)
+    found = lineage.find_parent('anna_v2', path=log, run=child)
+    assert found.time == '2026-12-01T09:00:00' and not found.differs
+    assert lineage.find_parent('anna_v2', path=log).time == '2026-12-03T00:00:00'
+
+
+def test_find_parent_prefers_the_record_with_the_runs_settings(tmp_path):
+    log, parent = tmp_path / 'e.jsonl', make_run(tmp_path / 'p')
+    _export(log, parent, tmp_path, 0.001, datetime(2026, 12, 1, 9))
+    _export(log, parent, tmp_path, 0.002, datetime(2026, 12, 1, 10))
+    child = _child(tmp_path, datetime(2026, 12, 2), learning_rate=1e-3)
+    found = lineage.find_parent('anna_v2', path=log, run=child)
+    assert found.values == {'learning_rate': 0.001} and not found.differs
+    other = _child(tmp_path, datetime(2026, 12, 2), learning_rate=0.5)
+    found = lineage.find_parent('anna_v2', path=log, run=other)
+    assert found.values == {'learning_rate': 0.002} and found.differs
+
+
+def test_old_and_bad_lines_are_still_read(tmp_path):
+    log = tmp_path / 'e.jsonl'
+    row = {'job': 'anna_v2', 'parent_path': 'p', 'parent_job': 'base', 'fixes': [], 'config_path': 'c',
+           'time': '2026-12-01T09:00:00'}
+    log.write_text(json.dumps(row) + '\n' + json.dumps({**row, 'arch': 5, 'values': [1], 'time': 'soon'}) + '\n',
+                   encoding='utf-8')
+    child = _child(tmp_path, datetime(2026, 12, 2), learning_rate=0.5)
+    found = lineage.find_parent('anna_v2', path=log, run=child)
+    assert found.time == 'soon' and found.arch == '' and found.values == {} and not found.differs
+
+
+def test_a_line_without_values_does_not_beat_one_that_matches(tmp_path):
+    log, run_dir = tmp_path / 'e.jsonl', tmp_path / 'x_v2'
+    run_dir.mkdir()
+    (run_dir / 'config.yaml').write_text('job_name: x_v2\nlearning_rate: 0.0001\n', encoding='utf-8')
+    child = load_run(run_dir)
+    a, b = load_run(tmp_path / 'a'), load_run(tmp_path / 'b')
+    fix = [proposal('Hot', learning_rate=(None, 0.0001))]
+    lineage.record_export('x_v2', a, fix, [0], 'c.yaml', path=log, cfg={'learning_rate': 0.0001})
+    lineage.record_export('x_v2', b, [], [], 'c.yaml', path=log, cfg={'learning_rate': 0.0002})
+    found = lineage.find_parent('x_v2', path=log, run=child)
+    assert found.parent_path == str(a.path) and not found.differs

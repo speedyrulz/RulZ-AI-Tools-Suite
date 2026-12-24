@@ -21,7 +21,8 @@ install folder.
    *RulZ Image Grid*).
 2. Unzip it anywhere and double-click **`RulZ Image Grid.exe`**.
 
-You can also drag pictures or a folder onto the `.exe` to open the app with them already in the grid.
+You can also drag pictures or a folder onto the `.exe` to open the app with them already in the grid, or drag a
+[saved grid file](Image-Grid-Building-a-Grid#saving-and-opening-a-grid) onto it to open that grid.
 
 ## First launch
 

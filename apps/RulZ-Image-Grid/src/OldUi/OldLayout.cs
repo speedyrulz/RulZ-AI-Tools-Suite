@@ -53,7 +53,7 @@ namespace RulZImageGrid
             left.Children.Add(arrangeButton);
             gridButton = Ui.Button("Grid ▾", (s, e) => W.ShowGridMenu(gridButton));
             gridButton.MinWidth = 0;
-            gridButton.ToolTip = "Undo and redo";
+            gridButton.ToolTip = "Undo and redo, save the grid and open it again";
             AutomationProperties.SetName(gridButton, "Grid");
             left.Children.Add(gridButton);
             left.Children.Add(Ui.Divider());

@@ -71,6 +71,9 @@ it came from (0.29.0):
 - a Before / After / Change table for face, body, combined and the best step
 - the fixes applied, in words, and the settings that differ (40 rows at most)
 
+A job name used twice is told apart by the time, the model and the changed settings. When they do not fit, the section says
+that this run's settings differ from the export.
+
 <details>
 <summary>How it finds the run it came from</summary>
 
@@ -162,7 +165,7 @@ trainer's normalised likeness scale.
 | `peaked_early` | Best likeness came before 70% of the run and the last probe is at least 8 points lower |
 | `likeness_unstable` | A spread of more than 35 points between probe seeds, or a median jump of more than 15 points between neighbouring probes |
 | `lost_framing` | Body probes were missing in at least two probe rounds, or prompt checks kept less than 60% of the framing, or drifted in at least 30% of checks, at the best point |
-| `memorized` | A copy score of 0.6 or more, or a face or body overfit score above 1 |
+| `memorized` | A copy score of 0.6 or more, or a face or body overfit score above 1. When your photos already look alike, or the run allowed more, the copy limit is higher. The probe before training is not counted |
 | `lr_collapsed` | With an Automagic or Keel optimizer, the learning rate was below 1e-5 for more than half of the logged steps |
 | `out_of_memory` | The log or the run status reports an out-of-memory error (shown as a bad problem) |
 | `alpha_lr_off` | A LoRA run's alpha differs from its rank, and its learning rate, converted to alpha = rank, is more than 3 times above or below the recommendation for that model |

@@ -13,7 +13,12 @@ While fixed length is on, the video area shows two views side by side:
 - **Left: the normal view.** The frame at the playhead, with playback, stepping and the crop box as usual.
 - **Right: the last frame of the clip** as it is selected now, with its time and frame number in the corner. You see where the clip ends without moving the playhead.
 
-The right view follows the clip box when you move it and the length when you change it. It shows the same rotation, flip, colour match, distortion repair and crop box as the left view. The crop box can only be changed in the left view. On video with slow seeks (typically 4K), the right view shows the keyframe before that frame while you drag the clip box, and the exact frame when you let go.
+About the right view:
+
+- It follows the clip box when you move it, and the length when you change it.
+- It shows the same rotation, flip, colour match, distortion repair and crop box as the left view.
+- The crop box can only be changed in the left view.
+- On video with slow seeks (typically 4K), it shows the keyframe before that frame while you drag the clip box, and the exact frame when you let go.
 
 Turning fixed length off brings back the single view.
 
@@ -70,12 +75,12 @@ A row of buttons appears that mirrors the playback buttons, but moves the **sele
 
 | Button | Key | Effect |
 | --- | --- | --- |
-| Start | Ctrl+Home | Move clip to the start of the video |
+| ⏮ | Ctrl+Home | Move clip to the start of the video |
 | ◀K | Ctrl+Shift+Left | Clip start to the previous keyframe |
 | ◀ | Ctrl+Left | Move back one frame |
 | ▶ | Ctrl+Right | Move forward one frame |
 | K▶ | Ctrl+Shift+Right | Clip start to the next keyframe |
-| End | Ctrl+End | Move clip to the end of the video |
+| ⏭ | Ctrl+End | Move clip to the end of the video |
 | Start at playhead | I | Clip starts at the frame you are looking at |
 | Next clip | N | Clip starts on the first frame the current clip does *not* include |
 | Playhead to clip start | Home | Jump the playhead back to the clip start |

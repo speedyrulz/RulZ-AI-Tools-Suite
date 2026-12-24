@@ -1,11 +1,13 @@
 """Right-hand settings dock: one collapsible panel per correction module.
 
-Copied unchanged from RulZ Image Distortion Repair (package viewpointer).
+Copied from RulZ Image Distortion Repair (package viewpointer); only the custom crop ratio differs.
 """
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QScrollArea,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QScrollArea,
                                QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
 from ..core.tiltshift import BLUR_SHAPES
@@ -404,10 +406,15 @@ class CropPanel(BasePanel):
             ratio = None
             if ok:
                 try:
-                    a, b = text.replace(":", "/").split("/")
-                    ratio = float(a) / float(b)
-                except (ValueError, ZeroDivisionError):
+                    a, _, b = text.replace(":", "/").partition("/")   # ("2.39" is 2.39/1)
+                    ratio = float(a) / float(b or 1)
+                except (ValueError, ZeroDivisionError, OverflowError):
+                    ratio = math.nan
+                if not 0.01 <= ratio <= 100:   # (the range stored settings are held to; also catches NaN)
                     ratio = None
+                    QMessageBox.information(self.window(), "Custom aspect ratio",
+                                            f"\"{text}\" can't be used as a ratio. Type for example 3/2, 2.39:1 or "
+                                            "2.39 (from 0.01 to 100).")
             if ratio and ratio > 0:
                 idx = self.aspect.count() - 2
                 self.aspect.blockSignals(True)
