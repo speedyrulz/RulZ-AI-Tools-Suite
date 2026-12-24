@@ -1,8 +1,9 @@
 import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Save, Star } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, loraFilesNote, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
+import { addedText } from '../lib/addTo'
 import { pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
 import { shownGridId } from '../lib/blind'
@@ -13,9 +14,11 @@ import { SweepWarnings } from '../components/grid/SweepWarnings'
 import { BlindPick } from '../components/results/BlindPick'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
+import { LikenessCard } from '../components/results/LikenessCard'
 import { ResultsGrid } from '../components/results/ResultsGrid'
 import { ScoreCard } from '../components/results/ScoreCard'
 import { ScoreCharts } from '../components/results/ScoreCharts'
+import { AddToSweepButton } from '../components/results/AddToSweep'
 import { ZoomInButton } from '../components/results/ZoomIn'
 import { useScores } from '../stores/scores'
 import { VerifyResults } from '../components/results/VerifyResults'
@@ -144,6 +147,7 @@ function GridResults() {
   const list = viewableGrids(grids)
   const noMix = columnValueUnavailable(job)
   const noSave = saveGridImageReason(job, starredOnly)
+  const added = addedText(job, grids)
 
   return (
     <div className="space-y-5">
@@ -151,7 +155,7 @@ function GridResults() {
 
       <Card
         title={job.templateName}
-        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells`}
+        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells${loraFilesNote(job.request)}`}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
@@ -186,6 +190,7 @@ function GridResults() {
               Open folder
             </Button>
             <ZoomInButton job={job} picks={picks} />
+            <AddToSweepButton job={job} />
             <Button
               size="sm"
               variant="primary"
@@ -228,6 +233,7 @@ function GridResults() {
           </div>
         </div>
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+        {added && <p className="mt-3 text-[13px] text-muted">{added}</p>}
         <SweepWarnings job={job} className="mt-3" />
         {job.lanes && (
           <div className="mt-3">
@@ -237,6 +243,8 @@ function GridResults() {
       </Card>
 
       <ScoreCard job={job} />
+
+      <LikenessCard job={job} />
 
       <Card
         title="Cells"

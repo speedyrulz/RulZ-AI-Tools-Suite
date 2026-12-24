@@ -214,7 +214,9 @@ and when you use it).
 
 **File → Close video** (Ctrl+W) unloads the current file and returns the app
 to its empty state: marks, crop, fixed-length selection, rotation, flip, colour
-match and distortion repair are all cleared.
+match and distortion repair are all cleared. With **Settings → Keep crop and
+length for the next video** on, the next video still gets the crop and Fixed
+length (see [Crop](#crop)).
 
 ## Crop
 
@@ -239,6 +241,14 @@ rotation) are shown above the box and in the crop panel.
 - The filter order on export is rotate, flip, crop, colour match, scale, then
   frame-rate change. A lower frame rate runs right after the crop instead, so
   the later steps see fewer frames.
+- **Settings → Keep crop and length for the next video** (off by default,
+  remembered) carries the crop box with its Aspect choice, the "Scale to" size
+  and Fixed length to the next video you open, also after Close video. It does
+  not carry rotation, flip, colour match or distortion repair. Another frame
+  size gets a box of the same shape, about as large for that frame and at the
+  same place in it. The crop is not carried if the picture was rotated, flipped
+  or repaired; the status bar says so. No crop or Fixed length setup is kept
+  when you quit the app.
 
 ## Match colour to a reference photo
 
@@ -460,8 +470,15 @@ each export before marking the next.
   the same.
 - Double-click a clip to go to it: the In/Out marks (or the fixed-length box)
   and the playhead move there. This does not bring back the crop, rotation or
-  other settings the clip was added with; to change a listed clip, remove it
-  and add it again.
+  other settings the clip was added with. With Fixed length on, the status bar
+  tells you when the box gives another length than the clip has.
+- To change a listed clip, select just that one, right-click it and choose
+  **Load this clip's settings**. This replaces the window's rotation, flip,
+  crop, "Scale to" size, colour match, distortion repair and length with the
+  clip's. Change what you need, then right-click it and choose **Replace with
+  current selection**. The clip keeps its place and waits to be exported again;
+  a file saved earlier is kept. A queued clip, or one being written, can't be
+  replaced, and nothing changes if another listed clip is already the same.
 - **Remove** takes the selected clips out of the list and **Clear** empties
   it; exported files are never deleted. Right-click a clip for "Export again",
   which puts a saved or failed clip back in line. Adding a selection that is

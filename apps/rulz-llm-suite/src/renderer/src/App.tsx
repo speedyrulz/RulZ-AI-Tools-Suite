@@ -22,10 +22,13 @@ import { useRemote } from './stores/remote'
 import { DatasetPage } from './pages/DatasetPage'
 import { OpenRouterPage } from './pages/OpenRouterPage'
 import { useCloud } from './stores/cloud'
+import { useBench } from './stores/bench'
 import { useJudge } from './stores/judge'
 import { useRag } from './stores/rag'
 import { DiscoverPage } from './pages/DiscoverPage'
+import { openTarget } from './hooks/usePageTarget'
 import { useShortcuts } from './hooks/useShortcuts'
+import { on } from './lib/api'
 import { useApp, type Page } from './stores/app'
 import { useChat } from './stores/chat'
 import { useModels } from './stores/models'
@@ -57,6 +60,8 @@ export function App() {
   const [ready, setReady] = useState(false)
   const startFailures = useRef<string[]>([])
   useShortcuts()
+  // A notification was clicked.
+  useEffect(() => on('notify:open', openTarget), [])
 
   useEffect(() => {
     // Each init runs once even though StrictMode runs this effect twice in development.
@@ -84,6 +89,8 @@ export function App() {
         void useRemote.getState().init()
         void useCloud.getState().init()
         void useJudge.getState().init()
+        // A benchmark can be running already (the window was reloaded): chats and jobs here wait for it.
+        void useBench.getState().init()
         void useRag.getState().init().catch(() => undefined)
       } finally {
         if (!cancelled) setReady(true)
