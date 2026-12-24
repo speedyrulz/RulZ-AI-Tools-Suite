@@ -182,6 +182,24 @@ def default_file(files: list[dict], want: int | None, final_step: int | None) ->
 # ---------------------------------------------------------------- reading a test (instance data checked here)
 
 
+def _companions(raw, key: str = "name") -> list[dict]:
+    """A test's Also load files as the answers carry them: names (never a folder of this or another computer) and
+    strengths, with how much of each matched when results say so. key: what holds the file in raw (a spec's "path")."""
+    lo, hi = loratest.STRENGTH_RANGE
+    out = []
+    for c in (raw if isinstance(raw, list) else [])[:loratest.MAX_COMPANIONS]:
+        name = _file_name(c.get(key)) if isinstance(c, dict) else None
+        s = _num(c.get("strength")) if isinstance(c, dict) else None
+        if name is None or s is None or not lo <= s <= hi:
+            continue
+        item = {"name": name, "strength": s}
+        if key == "name":
+            item.update({k: _count(c.get(k)) for k in ("matched", "missed", "unread")},
+                        warning=redact(_text(c.get("warning"), 400)) or None)
+        out.append(item)
+    return out
+
+
 def clean_spec(raw) -> dict:
     """A test's spec as the answers use it, checked: contestants [{id, label, kind, run_id?, lora?}], soups [{id,
     label, of}], prompts [text], prompt_kinds, seeds (whole numbers), strengths (in loratest.STRENGTH_RANGE), devices
@@ -226,7 +244,8 @@ def clean_spec(raw) -> dict:
         contestants, soups, prompts, kinds, seeds, strengths = [], [], [], [], [], []
     return {"name": _label(raw.get("name")) or "LoRA test", "contestants": contestants, "soups": soups,
             "prompts": prompts, "prompt_kinds": kinds, "seeds": seeds, "strengths": strengths, "devices": devices,
-            "without_once": raw.get("without_once") is True, "created": _text(raw.get("created"), 40) or None}
+            "without_once": raw.get("without_once") is True, "created": _text(raw.get("created"), 40) or None,
+            "companions": _companions(raw.get("companions"), "path")}
 
 
 def clean_results(raw, spec: dict) -> dict | None:
@@ -315,7 +334,7 @@ def clean_results(raw, spec: dict) -> dict | None:
             ("run", "references") else None, "scale_note": redact(raw.get("scale_note")) or "",
             "contestants": [{"id": i, "label": labels[i], "kind": kinds[i]} for i in ids],
             "cells": cells, "columns": columns, "best_strength": best, "winner": winner, "render": render,
-            "measures": measures, "suggested": suggested}
+            "measures": measures, "suggested": suggested, "companions": _companions(raw.get("companions"))}
 
 
 def _flag(v):
@@ -761,6 +780,10 @@ def status_view(T, t: TestFolder, follower: RemoteFollower | None) -> dict:
            "done": max(0, _int(st.get("done")) or 0), "total": max(0, _int(st.get("total")) or 0),
            "eta_text": eta_text, "current": line("current", TEXT_MAX), "error": line("error"),
            "reason": line("reason")}
+    notes = st.get("notes") if isinstance(st.get("notes"), list) else []
+    notes = [redact(_text(n, 400)) for n in notes[:12] if isinstance(n, str) and n.strip()]
+    if notes:  # warnings the test runs with (a partial Also load match, merged LoRAs that differ)
+        out["notes"] = notes
     if t.instance is not None:
         out["unconfirmed"] = t.mark.get("unconfirmed") is True
         out["pulled"] = t.mark.get("pulled") is True
@@ -830,6 +853,7 @@ def test_view(T, t: TestFolder, follower) -> dict:
         win = res["winner"]
         sug = res.get("suggested")
         summary = {"complete": res["complete"], "scale": res["scale"], "scale_note": res["scale_note"],
+                   "companions": res.get("companions") or [],
                    "measures": res.get("measures"),
                    "suggested": None if sug is None else {**sug, "label": labels.get(sug["contestant"])},
                    "best_strength": res["best_strength"], "render": res["render"],
@@ -854,6 +878,7 @@ def test_view(T, t: TestFolder, follower) -> dict:
                      "prompts": [{"index": i, "text": p, "kind": spec["prompt_kinds"][i]}
                                  for i, p in enumerate(spec["prompts"])],
                      "seeds": spec["seeds"], "strengths": spec["strengths"], "devices": spec["devices"],
+                     "companions": spec.get("companions") or [],
                      "pictures": loratest.picture_count(n, spec["strengths"], len(spec["prompts"]), len(spec["seeds"]),
                                                         loratest.without_once(spec, spec["strengths"]))},
             "results": summary, "grid": grid_view(T, t), "exports": exports,
@@ -1382,7 +1407,14 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         base = draft.get("base", False)  # "Also render without the LoRA" (the page ticks it for a new test)
         if not isinstance(base, bool):
             raise ApiError(400, "bad_request", "base: true or false.")
-        spec, why, n = T.form_spec(name[:TEXT_MAX], picks, prompts, seeds, strengths, soups, devices, no_lora=base)
+        extra = draft.get("companions") or []  # "Also load": [{path, strength}]; lt_form_spec skips empty paths
+        if not isinstance(extra, list) or len(extra) > LIST_ITEMS_MAX or not all(
+                isinstance(c, dict) and isinstance(c.get("path"), str) and isinstance(c.get("strength"), (int, float, str))
+                and not isinstance(c.get("strength"), bool) for c in extra):
+            raise ApiError(400, "bad_request", "companions: [{path, strength}].")
+        extra = [{"path": c["path"][:4000], "strength": c["strength"]} for c in extra]
+        spec, why, n = T.form_spec(name[:TEXT_MAX], picks, prompts, seeds, strengths, soups, devices, no_lora=base,
+                                   **({"companions": extra} if extra else {}))
         return iid, spec, why, n, rows, devices, picks
 
     def pick_reasons(T, picks: list[dict], rows: list[dict]) -> None:
@@ -1755,14 +1787,16 @@ def export_data(t: TestFolder) -> tuple[dict, dict]:
                             for c in s["contestants"]],
             "soups": [{"id": x["id"], "label": x["label"], "of": x["of"], "weights": None} for x in s["soups"]],
             "prompts": s["prompts"], "prompt_kinds": s["prompt_kinds"], "seeds": s["seeds"],
-            "strengths": s["strengths"], "devices": s["devices"], "without_once": s["without_once"]}
+            "strengths": s["strengths"], "devices": s["devices"], "without_once": s["without_once"],
+            "companions": s.get("companions") or []}
     r = t.results or {}
     render = {k: v for k, v in (r.get("render") or {}).items() if k != "gpus" and v is not None}
     results = {"test_id": t.id, "complete": r.get("complete", False), "scale": r.get("scale"),
                "scale_note": r.get("scale_note") or "", "contestants": r.get("contestants") or [],
                "cells": r.get("cells") or [], "columns": r.get("columns") or [],
                "best_strength": r.get("best_strength") or {}, "winner": r.get("winner"), "render": render,
-               "measures": r.get("measures"), "suggested": r.get("suggested")}
+               "measures": r.get("measures"), "suggested": r.get("suggested"),
+               "companions": r.get("companions") or []}
     return spec, results
 
 

@@ -2171,8 +2171,12 @@ No GPU and nothing written. `draft`:
 ```
 {target: "pc" | "<instance>", name, picks: [{key}] (order = c1, c2 ...), soups: [[pick index, ...]],
  prompts: [{text, kind: "face" | "body" | "both"}], seeds: [1, 2] or "1, 2", strengths: [0.8, 1.0] or "0.8 1",
- devices: ["cuda:0", ...], base: true | false}
+ devices: ["cuda:0", ...], base: true | false, companions: [{path, strength}]}
 ```
+
+`companions` ("Also load"; optional, left out when there are none): other LoRAs on at a fixed strength in every picture
+(`docs/lora-test-contract.md`, section 2). A row with an empty `path` is skipped; 400 when it is not a list of
+`{path: text, strength: number or text}`. An instance target and two or more GPUs are refused in `refusal`.
 
 `base` ("Also render without the LoRA"; the page ticks it, a draft without the key means false; 400 when it is not a
 boolean) adds strength 0, rendered once for the whole test (`without_once`), and `pictures` counts it once.
@@ -2232,12 +2236,14 @@ asks an instance.
              retry_in (s), pull_error, note (null, or "The instance does not have this test yet; its start may still
              be on its way." / "The instance does not have this test any more.")},
  spec: {contestants: [{id, label, kind: "file" | "soup", of (soups), run_id}], prompts: [{index, text, kind}], seeds,
-        strengths, devices, pictures},
+        strengths, devices, pictures, companions: [{name, strength}] (file names only)},
+ notes (only when there are some): [warnings the test runs with, redacted],
  results: null | {complete, scale ("run" | "references" | null), scale_note, best_strength: {cid: strength | null},
                   winner: null | {contestant, strength, combined, label}, render: {width, height, steps, cfg, seconds,
                   gpus}, measures: null | {clarity, framing: {ok, note}, copy: {ok, note, limit, baseline}},
                   suggested: null | {contestant, strength, label (null when nothing is suggested), why,
-                  not_checked: [..]}},
+                  not_checked: [..]},
+                  companions: [{name, strength, matched, missed, unread, warning}] (empty without any)},
  grid: {columns: [{contestant, label, kind, strength, face, body, gold, combined, n, winner, best}],
         rows: [{prompt_index, prompt, kind, seed, cells: [null | {face, body, gold, combined, img}]}]},
  exports: {grid: ["grid.jpg" | "grid_01.jpg" ...], scores: bool, report: bool}}
@@ -2250,6 +2256,10 @@ asks an instance.
 - The strength 0 column is shown as "No LoRA" with no Pick button; a winner at strength 0 reads "Winner: no LoRA
   (strength 0) ... No save scored higher." (the last sentence only on a complete test). The suggestion is shown under the winner, labelled as advice, with what was
   not checked. A pick's strength is null when the file's best strength is 0.
+- With companions the page lists them with how many layers matched (a warning with its icon and the word), says they
+  are on in every picture, names strength 0 "No tested LoRA" (and in the winner and best strength lines) and shows
+  `notes` while the test runs. Before there are results (running, failed, lost) the names and strengths come from
+  `spec.companions`.
 
 - States: `queued`, `loading`, `rendering`, `scoring` (active), and `done`, `stopped`, `refused`, `failed`, `lost`
   ("Lost on the instance": the instance no longer has a test it had; not active, nothing to stop), `unknown`. A dead

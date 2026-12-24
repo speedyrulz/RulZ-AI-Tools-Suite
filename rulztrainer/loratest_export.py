@@ -113,9 +113,37 @@ def _measured(results: dict) -> bool:
     return isinstance(results.get("measures"), dict)
 
 
-def _column_name(label: str, strength: float, measured: bool) -> str:
-    """With the measures, strength 0 reads as what it is: the base model without any LoRA."""
+def _column_name(label: str, strength: float, measured: bool, companions: bool = False) -> str:
+    """With the measures, strength 0 reads as what it is: the base model without any LoRA. companions: the test had Also
+    load files, which are on in that column too."""
+    if companions and _skey(strength) == 0:
+        return "No tested LoRA"
     return "No LoRA" if measured and _skey(strength) == 0 else label
+
+
+def companion_line(c: dict) -> str:
+    """"detail.safetensors at strength 0.60: 120 of 124 layers matched." from one of results["companions"]."""
+    s = c.get("strength")
+    head = f"{c.get('name')} at strength {s:.2f}" if isinstance(s, (int, float)) else str(c.get("name"))
+    matched, missed = c.get("matched"), c.get("missed")
+    if not isinstance(matched, (int, float)) or not isinstance(missed, (int, float)):
+        return f"{head}: how much matched was not recorded."
+    return f"{head}: {int(matched)} of {int(matched + missed)} layers matched."
+
+
+# said wherever the results of a test with companions are shown
+COMPANION_NOTE = ("These are on in every picture, strength 0 (no tested LoRA) included. The scores include their "
+                  "effect, so they do not compare with the run's probes.")
+
+
+def _companion_texts(results: dict) -> list[str]:
+    """One line per Also load file: its strength, how much of it matched and its warning; [] without companions."""
+    return [companion_line(c) + (f" Warning: {c['warning']}" if c.get("warning") else "")
+            for c in results.get("companions") or [] if isinstance(c, dict)]
+
+
+def _zero_name(results: dict) -> str:
+    return "no tested LoRA" if results.get("companions") else "no LoRA"
 
 
 def _framing_text(framing) -> str:
@@ -473,7 +501,8 @@ def _build_grid_page(
         if measured:
             framing = col_rec.get("framing")
             extra = ([f"framing {_framing_text(framing)}"] if _framing_text(framing) != "-" else []) + _marks(col_rec)
-        line1 = _clip_text(draw, ("* " if is_win else "") + _column_name(label, strength, measured), font,
+        line1 = _clip_text(draw, ("* " if is_win else "") + _column_name(label, strength, measured,
+                                                                        bool(results.get("companions"))), font,
                            max(16, cell - 8))
         line2 = _clip_text(draw, ", ".join([f"s={strength:.2f} ({col_score})", *extra]), small_font, max(16, cell - 8))
         w1, h1 = _text_box(draw, line1, font)
@@ -561,6 +590,19 @@ def _build_grid_page(
             x1 = x0 + cell - 1
             for offset in range(4):
                 draw.rectangle([x0 + offset, offset, x1 - offset, height - 1 - offset], outline=WINNER_RGB)
+
+    extra = _companion_texts(results)
+    if extra:  # a band under the grid: what was also loaded in every picture above
+        line_h = max(14, font_px + 6)
+        lines = [line for text in ["Also loaded in every picture:", *extra]
+                 for line in textwrap.wrap(text, max(30, width // max(4, int(small_px * 0.6))))]
+        taller = Image.new("RGB", (width, height + line_h * len(lines) + 8), SURFACE_RGB)
+        taller.paste(canvas, (0, 0))
+        below = ImageDraw.Draw(taller)
+        for i, line in enumerate(lines):
+            below.text((6, height + 4 + i * line_h), _clip_text(below, line, small_font, width - 12), fill=INK_RGB,
+                       font=small_font)
+        return taller
 
     return canvas
 
@@ -674,11 +716,18 @@ def _format_soup_weights(c: dict) -> str:
     return str(weights)
 
 
+def _companion_rows(results: dict) -> list[tuple[str, str]]:
+    lines = _companion_texts(results)
+    return [*((f"also_load.{i}", t) for i, t in enumerate(lines, 1)),
+            ("also_load.note", COMPANION_NOTE)] if lines else []
+
+
 def _spec_setting_rows(spec: dict, results: dict, contestants: list[dict]) -> list[tuple[str, str]]:
     """Key/value pairs describing the test settings for the Test sheet and PDF summary."""
     winner = results.get("winner") if isinstance(results.get("winner"), dict) else None
     if _winner_is_base(results):
-        win_text = f"no LoRA (strength 0) ({_fmt_score(winner.get('combined'))}).{_no_save_text(results)}"
+        win_text = (f"{_zero_name(results)} (strength 0) ({_fmt_score(winner.get('combined'))})."
+                    f"{_no_save_text(results)}")
     elif winner and winner.get("contestant") is not None and winner.get("strength") is not None:
         win_text = f"{winner['contestant']} @ {float(winner['strength']):.2f} ({_fmt_score(winner.get('combined'))})"
     else:
@@ -741,6 +790,7 @@ def _spec_setting_rows(spec: dict, results: dict, contestants: list[dict]) -> li
         ("scale_note", str(results.get("scale_note") or "-")),
         ("winner", win_text),
         *_suggestion_rows(results, contestants),
+        *_companion_rows(results),
         ("contestants", "; ".join(c_lines) if c_lines else "-"),
         *c_detail_rows,
         ("soups", "; ".join(s_lines) if s_lines else "-"),
@@ -863,7 +913,8 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
             kind = str(kinds[prompt_idx]) if prompt_idx < len(kinds) else "-"
             img_rel = rec.get("image") or f"images/{cid}/s{float(strength):.2f}_p{prompt_idx}_seed{seed}.png"
             write_text(ws_cells, cell_row, 1, cid).font = txt_font
-            write_text(ws_cells, cell_row, 2, _column_name(label_of.get(cid, cid), strength, measured)).font = txt_font
+            write_text(ws_cells, cell_row, 2, _column_name(label_of.get(cid, cid), strength, measured,
+                                                              bool(results.get("companions")))).font = txt_font
             sc = ws_cells.cell(cell_row, 3, round(float(strength), 2))
             sc.font = txt_font
             sc.number_format = "0.00"
@@ -898,7 +949,8 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
         row_font = bold_font if is_win else txt_font
 
         write_text(ws_cols, col_row, 1, cid).font = row_font
-        write_text(ws_cols, col_row, 2, _column_name(label_of.get(cid, cid), strength, measured)).font = row_font
+        write_text(ws_cols, col_row, 2, _column_name(label_of.get(cid, cid), strength, measured,
+                                                     bool(results.get("companions")))).font = row_font
         sc = ws_cols.cell(col_row, 3, round(float(strength), 2))
         sc.font = row_font
         sc.number_format = "0.00"
@@ -974,9 +1026,13 @@ def export_pdf(
     # wrapped, never cut: the counts and what was not checked are part of the advice. (line, is the headline)
     advice = [(x, True) for x in textwrap.wrap(head, 90)] + [(x, False) for x in textwrap.wrap(why, 120)
                                                              + textwrap.wrap(unchecked, 120)]
+    extra = _companion_texts(results)
+    if extra:  # the Also load files, under the advice in the same card
+        advice.append(("Also loaded (on in every picture):", True))
+        advice += [(x, False) for t in [*extra, COMPANION_NOTE] for x in textwrap.wrap(t, 120)]
     # the winner card grows by those lines, and the first table page shrinks by as much
     taller = 0.05 + 0.18 * len(advice) if advice else 0.0
-    first = PDF_TABLE_ROWS_PER_PAGE - math.ceil(taller / 0.22)
+    first = max(1, PDF_TABLE_ROWS_PER_PAGE - math.ceil(taller / 0.22))
     table_chunks = [cols[:first]] + (_paginate_slices(cols[first:], PDF_TABLE_ROWS_PER_PAGE) if cols[first:] else [])
 
     table_cols = [
@@ -1028,7 +1084,8 @@ def export_pdf(
             ]
             if measured:
                 copy = rec.get("copy")
-                vals[1] = R._short(_column_name(label_of.get(cid, cid), strength, measured), 17)
+                vals[1] = R._short(_column_name(label_of.get(cid, cid), strength, measured,
+                                                bool(results.get("companions"))), 17)
                 vals += [_framing_text(rec.get("framing")) + (" soft" if rec.get("soft") else ""),
                          _fmt_score(rec.get("clarity")),
                          ("-" if not isinstance(copy, (int, float)) else f"{copy:.2f}")
@@ -1062,7 +1119,7 @@ def export_pdf(
         # Winner card
         x, y, _w, _h = page1.card(0.5, 1.72, W - 1.0, 1.25 + taller, "Winner and test overview")
         if _winner_is_base(results):
-            win_headline = (f"Winner: no LoRA (strength 0)  -  combined {_fmt_score(winner.get('combined'))}."
+            win_headline = (f"Winner: {_zero_name(results)} (strength 0)  -  combined {_fmt_score(winner.get('combined'))}."
                             f"{_no_save_text(results)}")
             win_color = R.AQUA
         elif winner and winner.get("contestant") is not None and winner.get("strength") is not None:
