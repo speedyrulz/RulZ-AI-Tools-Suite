@@ -19,6 +19,7 @@ from . import (backend, check, config, edits, export, folder_settings, ignore_ui
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .compare_dialog import CompareDialog
+from .eta import Eta
 from .export_dialog import ExportDialog
 from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
@@ -44,6 +45,7 @@ MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all ask
 BIG_SELECTION = 500   # more selected images than this are put back by hand after a new filter (see _refilter)
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
+ETA_TICK_MS = 5000    # during a run the time left is worked out again this often, also when no caption arrives
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
            ("review", "Needs review"), ("failed", "Failed")]
 REVISE_TIP = ("The model is shown each image's caption as well as the image, and corrects it: what is wrong for the "
@@ -118,6 +120,13 @@ class MainWindow(QMainWindow):
         self._points_bridge = PointsBridge()
         self._points_bridge.found.connect(self._points_found)
         self.job_note = None  # what the job note needs, set by _begin_job (None: no note for this end)
+        # time left of the run that is going (eta.py)
+        self._eta = Eta()
+        self._eta_counts = (0, 0)  # (done, total) as the engine last reported them
+        self._eta_fed = 0  # captions really made, what the speed is taken from
+        self.progress_line = ""  # the run's line in the status bar, "" while no run reports
+        self._eta_timer = QTimer(self, interval=ETA_TICK_MS)
+        self._eta_timer.timeout.connect(self._tick_eta)
 
         self.grid = ImageGrid()
         self.grid.setModel(self.proxy)
@@ -162,7 +171,7 @@ class MainWindow(QMainWindow):
         self.vast_job_run = None  # the vast.ai run whose results the window takes now
         self.vast.progress.connect(self._on_progress)
         self.vast.finished.connect(self._on_finished)
-        self.vast.status.connect(lambda m: self.statusBar().showMessage(m))
+        self.vast.status.connect(self._on_vast_status)
         self.vast.log.connect(self._log)
         self.bridge.log.connect(self._log)
         self.bridge.ready.connect(self._servers_ready)
@@ -385,6 +394,8 @@ class MainWindow(QMainWindow):
         self.grid.card.set_look(new)
         self._update_stats()
         self._update_review()
+        if self._eta_timer.isActive():  # the new status bar starts empty
+            self._tick_eta()
 
     def switch_look(self, new, save=True):
         """Switch between the old and the new look, live: the list, the selection, the filter, the prompt, a caption
@@ -742,6 +753,8 @@ class MainWindow(QMainWindow):
             return False
         self._send_checking = True
         self.statusBar().showMessage("Looking at the folder…")
+        # with a trigger word set, the captions of images that are not in the list are read too: they go along
+        listed = self.model.known_keys() if self._any_trigger() else None
 
         def run():
             # What is found goes back as it is: the list may change while the folder is looked at, so what is not in
@@ -752,13 +765,20 @@ class MainWindow(QMainWindow):
                     found.append(os.path.normcase(os.path.normpath(p)))
             except Exception:  # noqa: BLE001
                 unreadable.append(folder)
-            self._send_bridge.scanned.emit((folder, found, unreadable))
+            others = {}  # path -> caption of an image outside the list
+            for p in found if listed is not None else ():
+                if p not in listed:
+                    try:
+                        others[p] = read_caption(p)[0]
+                    except OSError:
+                        pass  # it can't be counted; the Trainer has its own word about such a file
+            self._send_bridge.scanned.emit((folder, found, unreadable, others))
         threading.Thread(target=run, daemon=True).start()
         return True
 
     def _send_scanned(self, result):
         self._send_checking = False
-        folder, found, unreadable = result
+        folder, found, unreadable, others = result
         if self._closing:
             return
         again, _ = self._send_folder()
@@ -779,6 +799,11 @@ class MainWindow(QMainWindow):
             lines.append(f"{bare:,} listed image(s) have no caption.")
         if unreadable:
             lines.append(f"{len(unreadable):,} folder(s) inside it could not be read.")
+        n = self._captions_with_trigger(others, known)
+        if n:
+            lines.append(f"{n:,} caption{' starts' if n == 1 else 's start'} with the trigger word. The Trainer adds "
+                         "the trigger word itself, so it would be there twice. To leave it out, use File ▸ Export "
+                         "dataset… instead and tick \"Leave the trigger word out (RulZ Trainer adds it)\".")
         if lines and QMessageBox.question(
                 self, "Send to RulZ AI Trainer",
                 f"RulZ AI Trainer reads the whole folder {folder}, not only the list.\n\n" + "\n".join(lines)
@@ -786,6 +811,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Not sent", 4000)
             return
         self._send_to_trainer(folder)
+
+    def _captions_with_trigger(self, others, known):
+        """How many captions of the folder about to be sent start with their image's trigger word: those of the list
+        and those of `others` ({path: caption}) that are still not in it. 0, at no cost, with no trigger set."""
+        if not self._any_trigger():
+            return 0
+        trigger_of = self._trigger_of()
+        captions = [(it["path"], it["caption"]) for it in self.model.items]
+        captions += [(p, c) for p, c in others.items() if p not in known]
+        return sum(export.starts_with_trigger(c, trigger_of(p)) for p, c in captions)
 
     def _send_to_trainer(self, folder):
         """Ask the launcher to open `folder` in RulZ AI Trainer: it asks the user first, and nothing is moved or
@@ -885,11 +920,17 @@ class MainWindow(QMainWindow):
             except RuntimeError:  # already deleted
                 pass
         w = PreviewWindow(self.model, self.proxy, idx.row(), on_error=self._save_failed, parent=self,
-                          settings=self.current_settings)
+                          settings=self.current_settings, token_hint=self._token_hint)
         w.setAttribute(Qt.WA_DeleteOnClose)
         w.set_look(theme.NEW)
         self._preview = w
         w.show()
+
+    def _token_hint(self, path, text):
+        """The preview's line under the caption: how long `text` is for what is trained, "" with no limit set."""
+        row = self.model.index_of.get(path)
+        note = "" if row is None else self.model.token_note(row, text)
+        return f"Length: {note} (estimate)" if note else ""
 
     def _preview_path(self, path):
         """The preview of this image, or a message when it is not shown any more (never another image)."""
@@ -1383,7 +1424,12 @@ class MainWindow(QMainWindow):
                                       self.suffix.text(), self.prefix.text(), self.trigger.text().strip(),
                                       check.flag_words(self.s["required_words"]),
                                       check.flag_words(self.s["banned_words"]),
-                                      folders=self.s.get("folder_settings") or {})
+                                      folders=self.s.get("folder_settings") or {}, limit=self.s["token_limit"])
+        if self._preview is not None:
+            try:
+                self._preview.refresh_token_hint()
+            except RuntimeError:  # the window is already deleted
+                self._preview = None
 
     # ------------------------------------------------------------------ settings / servers
     def current_settings(self):
@@ -1548,6 +1594,7 @@ class MainWindow(QMainWindow):
         self._reset_queued()
         self.progress.setVisible(False)
         self.a_stop.setEnabled(False)
+        self._new_eta()
         self._update_undo()  # after Stop: undo is off while Stop is on
 
     # ------------------------------------------------------------------ captioning
@@ -1608,6 +1655,7 @@ class MainWindow(QMainWindow):
         self.failures = self.warnings = 0
         self.job_group, self.job_saved = self.model.history.group(label), set()
         self.job_engine = engine
+        self._new_eta()
         # for the job note (docs/job-notes-contract.md): when it began, how much work, which folder, which run
         self.job_note = {"start": time.time(), "total": len(rows), "stopped": False, "id": uuid.uuid4().hex,
                          "title": self._job_title([self.model.items[r]["path"] for r in rows])}
@@ -1719,8 +1767,12 @@ class MainWindow(QMainWindow):
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
-        dlg = RecaptionDialog(len(rows), self.prompts, s["max_tokens"], self)
+        # a caption that is only too long is a good one: replaced only when its box is ticked
+        long = {r for r in rows if self.model.only_too_long(r)}
+        dlg = RecaptionDialog(len(rows) - len(long), self.prompts, s["max_tokens"], self, too_long=len(long))
         choice = dlg.choice() if dlg.exec() else None
+        if not dlg.include_too_long:
+            rows = [r for r in rows if r not in long]
         dlg.deleteLater()
         if choice is None or self._busy():
             return
@@ -1845,7 +1897,7 @@ class MainWindow(QMainWindow):
         dlg = ExportDialog(self._export_items(), self._selected_paths(), self.s.get("trainer_dir") or "",
                            self.s.get("export") or {},
                            self._save_export_state, self._save_trainer_dir, selected_only, self._busy(),
-                           parent=self)
+                           parent=self, trigger_of=self._trigger_of())
         dlg.send_to = self._send_to_trainer  # Send to RulZ AI Trainer after the export (only when the launcher is there)
         dlg.live = self._export_live
         dlg.fresh = self._export_items
@@ -1857,7 +1909,25 @@ class MainWindow(QMainWindow):
     def _export_items(self):
         self._commit_open_editors()
         self.model.recheck()  # the check trails captions by a moment: flag what is true now
-        return [(it["path"], it["caption"], bool(it.get("issues"))) for it in self.model.items]
+        return [(it["path"], it["caption"], export.flagged(it.get("issues"))) for it in self.model.items]
+
+    def _trigger_of(self):
+        """trigger_of(path): the trigger word of that image as it is set when asked (its folder may have its own)."""
+        cache, seen = {}, [None]
+
+        def trigger_of(path):
+            table = self.s.get("folder_settings") or {}
+            if table is not seen[0]:  # changed while the Export dialog was open
+                cache.clear()
+                seen[0] = table
+            own = folder_settings.for_image(path, table, cache)
+            return own.get("trigger", self.trigger.text().strip())
+        return trigger_of
+
+    def _any_trigger(self):
+        """True when a trigger word is set, in the main settings or for a folder."""
+        return bool(self.trigger.text().strip()) or any(
+            folder_settings.overrides(e).get("trigger") for e in (self.s.get("folder_settings") or {}).values())
 
     def _selected_paths(self):
         return {self.model.items[r]["path"] for r in self._selected_rows()}
@@ -2025,7 +2095,56 @@ class MainWindow(QMainWindow):
     def _on_progress(self, done, total):
         self.progress.setRange(0, total)
         self.progress.setValue(done)
-        self.statusBar().showMessage(f"Captioning {done}/{total}")
+        self._eta_counts = (done, total)
+        self._feed_eta()
+        if not self._eta_timer.isActive() and self.a_stop.isEnabled():
+            self._eta_timer.start()
+        self._show_progress()
+
+    def _new_eta(self):
+        """A job begins or has ended: nothing measured so far counts any more."""
+        self._eta_timer.stop()
+        self._eta.start(0)
+        self._eta_counts, self._eta_fed, self.progress_line = (0, 0), 0, ""
+
+    def _feed_eta(self):
+        """Hand the engine's counts to the estimate. An image removed during the job is counted as done without being
+        captioned (or still will be): it is taken out of both numbers, or the speed would jump."""
+        done, total = self._eta_counts
+        skips = getattr(self.job_engine, "skips", None)  # vast.ai captions removed images all the same
+        skipped, waiting = skips() if skips else (0, 0)
+        # never down: the engine may have skipped more by now than the count being handled says
+        self._eta_fed = max(self._eta_fed, done - skipped)
+        self._eta.total = total - skipped - waiting
+        self._eta.update(self._eta_fed)
+
+    def eta_text(self):
+        """"12 a minute, about 38 min left", or "" when it can't be told (or the job is being stopped)."""
+        if getattr(self.job_engine, "stopping", False):
+            return ""
+        return self._eta.text(self._eta_fed)
+
+    def _show_progress(self):
+        done, total = self._eta_counts
+        where = " on vast.ai" if self.job_engine is self.vast else ""
+        left = self.eta_text()
+        self.progress_line = f"Captioning{where} {done}/{total}" + (f", {left}" if left else "")
+        self.statusBar().showMessage(self.progress_line)
+
+    def _tick_eta(self):
+        """The estimate moves on while no caption arrives. Only the run's own line, or an empty status bar, is written
+        over: another message stays."""
+        if not self.a_stop.isEnabled():
+            return self._eta_timer.stop()
+        if self.statusBar().currentMessage() in ("", self.progress_line):
+            self._feed_eta()
+            self._show_progress()
+
+    def _on_vast_status(self, msg):
+        if msg.startswith("Captioning on vast.ai ") and self._eta_counts[1]:  # the count, which has a time left to it
+            self._show_progress()
+        else:
+            self.statusBar().showMessage(msg)
 
     def _on_finished(self):
         # late signal of the previous job, after the next one started (or while that one waits for the model)
@@ -2271,6 +2390,7 @@ class MainWindow(QMainWindow):
         self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
         self.snapshots = {}
         self.job_engine = self.vast
+        self._new_eta()
         self.run_managed = False
         self.a_stop.setEnabled(True)
         self._update_undo()

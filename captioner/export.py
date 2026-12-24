@@ -10,7 +10,7 @@ import re
 import shutil
 import stat
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import folder_settings as fs
@@ -177,6 +177,60 @@ def _inherited(parts):
         if m:
             return int(m.group(1))
     return 1
+
+
+def flagged(issues):
+    """True when the caption check's [(code, message)] hold anything that says the caption is broken. A caption that
+    is only too long is a good one: "Leave out flagged images" must not drop it."""
+    return any(code != "toolong" for code, _ in issues or ())
+
+
+# ------------------------------------------------------------------ the trigger word
+def _trigger_match(caption, trigger):
+    """The match of `trigger` and the comma after it at the very start of `caption`, else None. The comma is what
+    makes it the trigger: "ohwx person, ..." and "ohwx_2, ..." are other words."""
+    trigger = _clean_trigger(trigger)
+    if not trigger:
+        return None
+    return re.match(rf"\s*{re.escape(trigger)}\s*,", caption or "", re.IGNORECASE)
+
+
+def _clean_trigger(trigger):
+    return str(trigger or "").strip().rstrip(",").rstrip()
+
+
+def starts_with_trigger(caption, trigger):
+    """True when `caption` starts with the trigger word followed by a comma, in any letter case."""
+    return _trigger_match(caption, trigger) is not None
+
+
+def without_trigger(caption, trigger):
+    """`caption` without the trigger word and its comma at the start. A caption that is only the trigger stays as it
+    is: an empty caption file would be worse than a doubled trigger."""
+    m = _trigger_match(caption, trigger)
+    rest = caption[m.end():].lstrip() if m else ""
+    return rest or caption
+
+
+def common_trigger(plan, trigger_of):
+    """(trigger, "") when every image of the plan has the same trigger word (letter case aside), else ("", why):
+    "none" when no image has one, "differ" otherwise, an image without one among images with one included, because
+    RulZ Trainer adds one trigger to the whole dataset."""
+    found = {}
+    for f in plan.files:
+        t = _clean_trigger(trigger_of(f[0])) if trigger_of else ""
+        found.setdefault(t.casefold(), t)
+    if len(found) > 1:
+        return "", "differ"
+    t = next(iter(found.values()), "")
+    return (t, "") if t else ("", "none")
+
+
+def drop_trigger(plan, trigger):
+    """A copy of the plan whose captions (the .txt copies and metadata.jsonl) leave the trigger out. Only what is
+    written into the new folder changes."""
+    return replace(plan, files=[(path, parts, without_trigger(caption, trigger))
+                                for path, parts, caption in plan.files])
 
 
 def count_flagged(items):

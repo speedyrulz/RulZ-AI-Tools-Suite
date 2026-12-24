@@ -1,9 +1,10 @@
 """Large preview: one image at full size next to its caption, with the keyboard to step through the images.
 A video clip shows the still frames the model will be sent (2.0.0), as a grid, with no playback."""
+import math
 import os
 import threading
 
-from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
                                QSplitter, QVBoxLayout, QWidget)
@@ -14,7 +15,7 @@ from .model import PathRole
 
 HINT = ("Page Down / Page Up: next / previous image.  Left / Right: the same, when the caption box is not "
         "selected.  Ctrl+Enter: save and go to the next image.  Tab: switch between the image and the caption "
-        "box.  Esc: close.")
+        "box.  Esc: close.\nMouse wheel: zoom.  Drag: move.  Double-click: fit or 100%.  Ctrl+0: fit.")
 
 
 class _FrameSignals(QObject):
@@ -37,6 +38,11 @@ def _stamp(path):
         return None
 
 
+MAX_ZOOM = 8.0       # screen pixels per image pixel
+ZOOM_STEP = 1.25     # one notch of the wheel
+TOKEN_DELAY_MS = 150  # the hint under the caption follows typing this often, not on every key
+
+
 def frame_grid(n, area):
     """(columns, rows) for `n` pictures in `area` (a QSize): the arrangement that makes them largest."""
     best, best_cols = -1.0, 1
@@ -48,8 +54,20 @@ def frame_grid(n, area):
     return best_cols, -(-n // best_cols)
 
 
+def _inside(c, view, size):
+    """A centre (0..1 of a picture `size` wide) moved so that no gap shows in a view `view` wide."""
+    if size <= view:
+        return 0.5
+    return min(1 - view / 2 / size, max(view / 2 / size, c))
+
+
 class ImageView(QWidget):
-    """The image scaled to fit the area (aspect kept, smooth), or a short message when it can't be shown."""
+    """The image scaled to fit the area (aspect kept, smooth), or a short message when it can't be shown.
+
+    The wheel zooms around the cursor, dragging pans and a double-click switches between fit and 100%. The zoom is
+    kept in screen pixels per image pixel, with the spot in the middle as a fraction of the picture, and neither is
+    changed by showing another picture: the next one is seen at the same size and place. Only painting limits them
+    to what the picture at hand allows."""
 
     def __init__(self):
         super().__init__()
@@ -58,19 +76,26 @@ class ImageView(QWidget):
         self.image = None
         self.frames = []   # a clip: the frames the model gets, in time order
         self.message = ""
-        self._scaled = None  # (size, QPixmap) of the last scaling
+        self.full_size = None  # the size `image` stands for, when it is a smaller stand-in
+        self.zoom = None       # None: fit
+        self.center = QPointF(0.5, 0.5)  # the part of the picture in the middle of the view, 0..1 each way
+        self._drag = None      # where the mouse was last, while the left button is down
+        self._dragging = False  # the picture has moved: painted roughly until the button is let go
+        self._scaled = None  # (key, QPixmap) of the last scaling
 
-    def set_image(self, img):
+    def set_image(self, img, full_size=None):
+        """`full_size` is for a low-resolution stand-in: it is placed and zoomed as the picture of that size."""
         self.image, self.frames, self.message, self._scaled = img, [], "", None
-        self.update()
+        self.full_size = full_size
+        self._changed()
 
     def set_frames(self, imgs):
         self.image, self.frames, self.message, self._scaled = None, list(imgs), "", None
-        self.update()
+        self._changed()
 
     def set_message(self, text):
         self.image, self.frames, self.message, self._scaled = None, [], text, None
-        self.update()
+        self._changed()
 
     def sizeHint(self):
         return QSize(640, 480)
@@ -78,20 +103,157 @@ class ImageView(QWidget):
     def resizeEvent(self, e):
         self._scaled = None
         super().resizeEvent(e)
+        self._changed()
 
+    # -- zoom
+    def _area(self):
+        return self.rect().adjusted(6, 6, -6, -6)
+
+    def _full(self):
+        """The picture's size in its own pixels, or None when there is nothing to zoom (a clip, a message)."""
+        if self.image is None or self.image.isNull():
+            return None
+        return self.full_size or self.image.size()
+
+    def fit_scale(self):
+        """Screen pixels per image pixel at fit (a small picture is enlarged to fill the area)."""
+        full, area = self._full(), self._area()
+        if full is None:
+            return 1.0
+        return min(area.width() / full.width(), area.height() / full.height()) * self.devicePixelRatioF()
+
+    def scale(self):
+        """Screen pixels per image pixel as shown now."""
+        fit = self.fit_scale()
+        return fit if self.zoom is None else max(fit, min(self.zoom, MAX_ZOOM))
+
+    def zoomed(self):
+        return self._full() is not None and self.scale() > self.fit_scale() * 1.001
+
+    def zoom_text(self):
+        """The percent shown in the corner, "" at fit."""
+        return f"{round(self.scale() * 100)}%" if self.zoomed() else ""
+
+    def target_rect(self):
+        """Where the whole picture lies on the widget (parts of it outside the view when zoomed)."""
+        full, area, dpr = self._full(), QRectF(self._area()), self.devicePixelRatioF()
+        if full is None:
+            return QRectF()
+        scale = self.scale() / dpr
+        w, h = full.width() * scale, full.height() * scale
+        x = area.center().x() - w * _inside(self.center.x(), area.width(), w)
+        y = area.center().y() - h * _inside(self.center.y(), area.height(), h)
+        return QRectF(round(x * dpr) / dpr, round(y * dpr) / dpr, w, h)  # on whole screen pixels: sharp at 100%
+
+    def zoom_to(self, scale, pos=None):
+        """Show the picture at `scale`, the spot under `pos` (default: the middle) staying where it is."""
+        if self._full() is None:
+            return
+        scale = min(scale, MAX_ZOOM)
+        if scale <= self.fit_scale() * 1.001:
+            self.fit()
+            return
+        area, old = QRectF(self._area()), self.target_rect()
+        pos = area.center() if pos is None else QPointF(pos)
+        u = min(1.0, max(0.0, (pos.x() - old.x()) / old.width()))
+        v = min(1.0, max(0.0, (pos.y() - old.y()) / old.height()))
+        self.zoom = scale
+        new = self.target_rect()
+        self.center = QPointF(_inside(u + (area.center().x() - pos.x()) / new.width(), area.width(), new.width()),
+                              _inside(v + (area.center().y() - pos.y()) / new.height(), area.height(), new.height()))
+        self._changed()
+
+    def fit(self):
+        self.zoom, self.center = None, QPointF(0.5, 0.5)
+        self._changed()
+
+    def pan(self, dx, dy):
+        """Move the picture by this many widget pixels. A direction it already fits in stays as it was."""
+        if not self.zoomed():
+            return
+        area, r = QRectF(self._area()), self.target_rect()
+        x, y = self.center.x(), self.center.y()
+        if r.width() > area.width():
+            x = _inside(_inside(x, area.width(), r.width()) - dx / r.width(), area.width(), r.width())
+        if r.height() > area.height():
+            y = _inside(_inside(y, area.height(), r.height()) - dy / r.height(), area.height(), r.height())
+        self.center = QPointF(x, y)
+        self.update()
+
+    def zoom_key(self, e):
+        """Ctrl+0, Ctrl+plus and Ctrl+minus. True when the key was one of them and there is a picture."""
+        mods = e.modifiers()
+        if not mods & Qt.ControlModifier or mods & (Qt.AltModifier | Qt.MetaModifier) or self._full() is None:
+            return False  # Ctrl+Alt is AltGr, which types characters on many keyboards
+        if e.key() == Qt.Key_0:
+            self.fit()
+        elif e.key() in (Qt.Key_Plus, Qt.Key_Equal):
+            self.zoom_to(self.scale() * ZOOM_STEP)
+        elif e.key() == Qt.Key_Minus:
+            self.zoom_to(self.scale() / ZOOM_STEP)
+        else:
+            return False
+        return True
+
+    def _changed(self):
+        if self._dragging:
+            self.setCursor(Qt.ClosedHandCursor)
+        elif self.zoomed():
+            self.setCursor(Qt.OpenHandCursor)
+        else:
+            self.unsetCursor()
+        self.update()
+
+    # -- mouse and keys
+    def wheelEvent(self, e):
+        steps = e.angleDelta().y() / 120
+        if self._full() is None or not steps:
+            e.ignore()
+            return
+        self.zoom_to(self.scale() * ZOOM_STEP ** steps, e.position())
+        e.accept()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag = e.position()
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag is not None and e.buttons() & Qt.LeftButton and self.zoomed():
+            step, self._drag = e.position() - self._drag, e.position()
+            if not self._dragging:
+                self._dragging = True
+                self.setCursor(Qt.ClosedHandCursor)
+            self.pan(step.x(), step.y())
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag, self._dragging = None, False
+            self._changed()
+        super().mouseReleaseEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() != Qt.LeftButton or self._full() is None:
+            super().mouseDoubleClickEvent(e)
+        elif self.zoomed():
+            self.fit()
+        else:
+            self.zoom_to(1.0, e.position())  # a picture that is already past 100% at fit stays at fit
+
+    def keyPressEvent(self, e):
+        if not self.zoom_key(e):
+            super().keyPressEvent(e)
+
+    # -- painting
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        area = self.rect().adjusted(6, 6, -6, -6)
+        area = self._area()
         if self.frames:
             self._paint_frames(p, area)
-        elif self.image is not None and not self.image.isNull():
-            size = self.image.size().scaled(area.size(), Qt.KeepAspectRatio)
-            if self._scaled is None or self._scaled[0] != size:
-                pm = QPixmap.fromImage(self.image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                self._scaled = (size, pm)
-            pm = self._scaled[1]
-            p.drawPixmap(area.center().x() - pm.width() // 2, area.center().y() - pm.height() // 2, pm)
+        elif self._full() is not None:
+            self._paint_image(p, area)
         elif self.message:
             p.setPen(self.palette().placeholderText().color())
             p.drawText(area, int(Qt.AlignCenter | Qt.TextWordWrap), self.message)
@@ -100,6 +262,52 @@ class ImageView(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawRect(self.rect().adjusted(1, 1, -1, -1))
         p.end()
+
+    def _paint_image(self, p, area):
+        """Only the part of the picture in view is drawn or scaled: no copy of the whole of it at the zoomed size."""
+        img, r, dpr = self.image, self.target_rect(), self.devicePixelRatioF()
+        seen = r.intersected(QRectF(area))
+        if seen.isEmpty():
+            return
+        p.save()
+        p.setClipRect(area)
+        sx, sy = img.width() / r.width(), img.height() / r.height()  # picture pixels per widget pixel
+        src = QRectF((seen.x() - r.x()) * sx, (seen.y() - r.y()) * sy, seen.width() * sx, seen.height() * sy)
+        shrunk = max(sx, sy) > dpr * 1.001
+        if self._dragging or (self.zoomed() and not shrunk):
+            p.setRenderHint(QPainter.SmoothPixmapTransform, not self._dragging and abs(sx - dpr) > 0.001)
+            p.drawImage(seen, img, src)
+        else:  # shrinking, or fit: scaled smoothly once and kept, so a repaint costs nothing
+            left, top = max(0, math.floor(src.left())), max(0, math.floor(src.top()))
+            part = QRect(left, top, min(img.width(), math.ceil(src.right() - 0.001)) - left,
+                         min(img.height(), math.ceil(src.bottom() - 0.001)) - top)
+            size = QSize(max(1, round(part.width() / sx * dpr)), max(1, round(part.height() / sy * dpr)))
+            key = (img.cacheKey(), part, size, dpr)
+            if self._scaled is None or self._scaled[0] != key:
+                cut = img if part == img.rect() else img.copy(part)
+                pm = QPixmap.fromImage(cut.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+                pm.setDevicePixelRatio(dpr)
+                self._scaled = (key, pm)
+            x, y = r.x() + part.x() / sx, r.y() + part.y() / sy
+            p.drawPixmap(QPointF(round(x * dpr) / dpr, round(y * dpr) / dpr), self._scaled[1])
+        p.restore()
+        self._paint_percent(p, area)
+
+    def _paint_percent(self, p, area):
+        """The zoom in the lower right corner, on its own patch of the theme's background: readable on any picture."""
+        text = self.zoom_text()
+        if not text:
+            return
+        font = p.font()
+        font.setPointSizeF(max(7.0, self.font().pointSizeF() * 0.85))
+        p.setFont(font)
+        box = p.fontMetrics().boundingRect(text).adjusted(-7, -3, 7, 3)
+        box.moveBottomRight(area.bottomRight() - QPoint(4, 4))
+        p.setPen(self.palette().mid().color())
+        p.setBrush(self.palette().window())
+        p.drawRoundedRect(box, 4, 4)
+        p.setPen(self.palette().windowText().color())
+        p.drawText(box, int(Qt.AlignCenter), text)
 
     def _paint_frames(self, p, area):
         """The frames in a grid, time order left to right then top to bottom, each scaled to fit its cell."""
@@ -125,9 +333,12 @@ class ImageView(QWidget):
 class PreviewWindow(QDialog):
     """Steps through `proxy` (the grid's filtered, sorted view of `model`) in the order the grid shows."""
 
-    def __init__(self, model, proxy, start_proxy_row=0, on_error=None, parent=None, settings=None):
+    def __init__(self, model, proxy, start_proxy_row=0, on_error=None, parent=None, settings=None, token_hint=None):
         super().__init__(parent)
         self.model, self.proxy, self.on_error = model, proxy, on_error
+        self.token_hint = token_hint  # a callable(path, text) giving the line under the caption ("": none), or None
+        self._token_timer = QTimer(self, singleShot=True, interval=TOKEN_DELAY_MS)
+        self._token_timer.timeout.connect(self.refresh_token_hint)
         self.settings = settings  # a callable giving the settings (frames per clip, frame size), or None
         self._clip_gen = 0  # number of the latest frame request: an older answer is ignored
         self._clip_cancel = threading.Event()  # stops the frames of the clip being cut when another is shown
@@ -163,6 +374,13 @@ class PreviewWindow(QDialog):
         self.edit.setTabChangesFocus(True)
         self.edit.setPlaceholderText("No caption yet. Type one here.")
         self.edit.installEventFilter(self)
+        self.tokens = QLabel()
+        self.tokens.setObjectName("hint")
+        self.tokens.setTextFormat(Qt.PlainText)
+        self.tokens.setWordWrap(True)
+        self.tokens.setVisible(False)
+        if token_hint is not None:
+            self.edit.textChanged.connect(self._typed)
         self.issues = QLabel()
         self.issues.setWordWrap(True)
         self.issues.setVisible(False)
@@ -194,6 +412,7 @@ class PreviewWindow(QDialog):
         sl.addWidget(self.clip_note)
         sl.addWidget(section)
         sl.addWidget(self.edit, 1)
+        sl.addWidget(self.tokens)
         sl.addWidget(self.issues)
         sl.addWidget(self.error)
         sl.addWidget(hint)
@@ -328,6 +547,7 @@ class PreviewWindow(QDialog):
         self.error.setVisible(False)
         self._load_image(path)
         self._load_text()
+        self.refresh_token_hint()  # at once: the line of the image before must not stay
         self._title()
         self._read_ahead()
 
@@ -468,6 +688,20 @@ class PreviewWindow(QDialog):
         if row is not None and top.row() <= row <= bottom.row():
             self._load_text(keep_typed=True)
 
+    # -- the line under the caption
+    def _typed(self):
+        if not self._token_timer.isActive():  # not restarted: it keeps up while the typing goes on
+            self._token_timer.start()
+
+    def refresh_token_hint(self):
+        """Ask `token_hint` again about the caption in the box (also for the owner, after a change of settings)."""
+        self._token_timer.stop()
+        if self.token_hint is None or self.path is None:
+            return
+        text = self.token_hint(self.path, self.edit.toPlainText())
+        self.tokens.setText(text or "")
+        self.tokens.setVisible(bool(text))
+
     # -- saving
     def _show_error(self, msg):
         if self.on_error:
@@ -573,7 +807,7 @@ class PreviewWindow(QDialog):
             self.step(-1)
         elif k in (Qt.Key_Return, Qt.Key_Enter):
             e.accept()  # no default button: Enter does nothing
-        else:
+        elif not self.view.zoom_key(e):  # Ctrl+0 / plus / minus, from the caption box too
             super().keyPressEvent(e)  # Esc closes
 
     def done(self, result):
@@ -587,6 +821,7 @@ class PreviewWindow(QDialog):
             self.edit.document().setModified(False)
             self.model.forget_unsaved(self.path)  # or it would be back in the card's box, and saved from there
         self._stop_clip()
+        self._token_timer.stop()
         self._ahead = self._ahead_want = None
         self.view.set_image(None)  # the main window keeps this object until the next preview, and the picture with it
         self._disconnect()

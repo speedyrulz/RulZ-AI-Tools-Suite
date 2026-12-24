@@ -8,6 +8,8 @@ import re
 import statistics
 from collections import Counter
 
+from . import tokens
+
 # (code, what Settings calls it): the order they are listed in
 CHECKS = [
     ("cut", "Cut off: stopped by the token limit, or ends in the middle of a sentence"),
@@ -21,16 +23,19 @@ CHECKS = [
     ("word", "Contains one of your flagged words"),
     ("required", "Missing a required word"),
     ("banned", "Contains a banned word"),
+    ("toolong", "Too long for the model you train: an estimate, see Training for"),
 ]
 CODES = [c for c, _ in CHECKS]
 # a word or two per check, for the card itself (the tooltip has the whole sentence)
 TAGS = {"cut": "cut off", "refusal": "refusal", "preamble": "chat text", "image": "about the image",
         "markup": "markup", "repeat": "repeats", "length": "length", "duplicate": "duplicate",
-        "word": "flagged word", "required": "missing word", "banned": "banned word"}
+        "word": "flagged word", "required": "missing word", "banned": "banned word", "toolong": "too long"}
 
 MIN_SET = 8          # length outliers need this many captions to compare with
 SHORT, LONG = 3, 3   # a third of the median length or less, three times it or more
 DUP_WORDS = 5        # shorter captions ("a woman", a trigger word) repeat for good reasons
+SDXL_LIMIT = 77      # CLIP's window; the start and end tokens take 2 of it
+MGIT_LIMIT = 256
 
 _AP = "['’]"  # straight or curly apostrophe
 # The three "starts with" patterns are only tried on captions whose first word could begin one (_STARTS),
@@ -113,6 +118,21 @@ def missing_words(text, required):
     return [w for w in required if w and w.strip() and not has_word(text, w.strip())]
 
 
+def token_count(text, limit, trigger=""):
+    """About how many tokens `text` takes of a `limit`: a trigger word it lacks is counted too, with the comma
+    the trainer puts after it, and at SDXL's limit the start and end tokens."""
+    n = tokens.estimate(text)
+    trigger = (trigger or "").strip()
+    if trigger and not has_word(text, trigger):
+        n += tokens.estimate(trigger) + 1
+    return n + 2 if limit == SDXL_LIMIT else n
+
+
+def only_too_long(issues):
+    """True when being too long is all that is wrong: a long caption is not a broken one."""
+    return bool(issues) and all(code == "toolong" for code, _ in issues)
+
+
 def _repeats(words):
     """What repeats in a loop: the same word 4 times running, a group of 2 to 12 words 3 times running,
     or None. Models that lose the thread fill the token limit this way."""
@@ -155,11 +175,12 @@ def _repeated_part(low, words):
     return None
 
 
-def inspect(text, find_word=None, suffix="", prefix="", required=(), find_banned=None):
+def inspect(text, find_word=None, suffix="", prefix="", required=(), find_banned=None, limit=0, trigger=""):
     """One caption by itself: ([(code, what is wrong)], word count, key shared by identical captions).
     `prefix` and `suffix` are the fixed texts the app adds to every caption (a trigger word, say), left
     out when looking at how it starts and ends. `required` is the words the whole caption (prefix
-    included) must have, and `find_banned` a word_finder() of the words it must not have."""
+    included) must have, and `find_banned` a word_finder() of the words it must not have. A `limit` in tokens
+    (0: none) flags a longer caption, counted with the `trigger` word the trainer would add."""
     body = text.strip()
     if not body:
         return [], 0, ""
@@ -206,6 +227,10 @@ def inspect(text, find_word=None, suffix="", prefix="", required=(), find_banned
     hit = find_banned(body) if find_banned else None
     if hit:
         issues.append(("banned", f"contains \"{hit}\""))
+    if limit > 0:
+        n = token_count(body, limit, trigger)
+        if n > limit:
+            issues.append(("toolong", f"about {n} tokens, the limit is {limit} (estimate)"))
     key = " ".join(low.split()) if len(words) >= DUP_WORDS else ""
     return issues, len(words), key
 
