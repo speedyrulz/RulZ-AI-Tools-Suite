@@ -9,16 +9,38 @@ from .trainer_keys import ARCH_NAMES
 
 # libyaml's loader reads the knowledge files several times faster; the same results as SafeLoader (checked on the
 # real knowledge/ folder by a test), and the pure Python loader where libyaml is not built in.
-_YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+_YAML_DEPTH = 200  # levels in one file; real ones have fewer than ten
+
+
+class _Shallow:
+    """Refuses a file nested deeper than _YAML_DEPTH. libyaml's loader calls itself once a level with no limit of its own,
+    so a damaged file could overflow the stack and end the whole app. Both loaders call these two around every node."""
+    _depth = 0
+
+    def descend_resolver(self, current_node, current_index):
+        self._depth += 1
+        if self._depth > _YAML_DEPTH:
+            raise yaml.YAMLError(f'nested more than {_YAML_DEPTH} levels deep')
+
+    def ascend_resolver(self):
+        self._depth -= 1
+
+
+class _SlowLoader(_Shallow, yaml.SafeLoader):
+    pass
+
+
+class _YAML_LOADER(_Shallow, getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+    pass
 
 
 def load_yaml(text):
-    """Parse YAML text with the fast loader. Text it refuses goes to yaml.safe_load, which reads a few forms more (JSON
+    """Parse YAML text with the fast loader. Text it refuses goes to PyYAML's own safe loader, which reads a few forms more (JSON
     with escaped emoji, for one) and whose error names the faulty line."""
     try:
         return yaml.load(text, Loader=_YAML_LOADER)
     except yaml.YAMLError:
-        return yaml.safe_load(text)
+        return yaml.load(text, Loader=_SlowLoader)
 
 
 class KnowledgeError(Exception):
