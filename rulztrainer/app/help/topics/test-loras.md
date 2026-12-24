@@ -16,6 +16,15 @@ Test LoRAs answers "which of my LoRAs is best, and at what strength?". It render
 - The LoRA files: final, best and step saves of your runs. All of them must come from the same base model.
 - Prompts, seeds and strengths.
 - **Also render without the LoRA** (ticked for a new test): one more column with the base model alone, to compare against.
+- **Also load** (optional): up to four other LoRAs at fixed strengths, on in every picture of the test.
+
+## Also load
+
+Use it to test your LoRA beside a detail or style LoRA you will use with it. Each file keeps the strength you give it (0 to 2) in every picture. The column without the LoRA has these files too, so it shows what your LoRA adds to them. The scores include their effect, so they do not compare with the scores of your training run.
+
+The results say how many layers of each file matched the model. A partial match warns. A file that matches nothing stops the test. OFT, DoRA, combined and GLoRA files cannot be added.
+
+It works on this PC with one GPU, not yet on a vast.ai instance or two GPUs. The extra files need more memory on the graphics card.
 
 ## What you get
 

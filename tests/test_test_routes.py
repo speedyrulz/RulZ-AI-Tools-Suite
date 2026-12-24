@@ -1225,3 +1225,27 @@ def test_a_start_whose_folder_writes_fail_after_the_send_is_kept_and_never_sent_
     r2 = start(w, d, key="disk-key-0001")
     assert r2.status_code == 502 and r2.json()["repeat"] is True and r2.json()["test_id"] == r.json()["test_id"]
     assert sum(c[0][0] == "test-start" for c in ok_remote.calls) == 1
+
+
+def test_also_load_files_go_through_the_check_and_start(world):
+    """ "Also load": the draft's companions reach the classic validation; an instance and a bad shape are refused."""
+    from test_loratest import lora_file
+
+    path = world.root / "extra" / "detail.safetensors"
+    lora_file(path, seed=9)
+    extra = [{"path": str(path), "strength": 0.6}]
+    ok = no_tmp(world, post(world, "/tests/check", {"draft": draft_of(world, companions=extra)}))
+    assert ok["ok"], ok
+    gone = post(world, "/tests/check", {"draft": draft_of(world, companions=[{"path": "no.safetensors",
+                                                                            "strength": 1}])}).json()
+    assert not gone["ok"] and "no.safetensors does not exist" in gone["refusal"]
+    far = post(world, "/tests/check", {"draft": draft_of(world, keys=["job:vast-run::vast-run.safetensors"],
+                                                         target="4242", companions=extra)}).json()
+    assert not far["ok"] and "this PC only" in far["refusal"]
+    bad = post(world, "/tests/check", {"draft": draft_of(world, companions=[{"path": 3, "strength": 1}])})
+    assert bad.status_code == 400
+    got = start(world, draft_of(world, companions=extra)).json()
+    spec = json.loads((world.root / "output" / "_tests" / got["test_id"] / "spec.json").read_text(encoding="utf-8"))
+    assert [c["strength"] for c in spec["companions"]] == [0.6]
+    view = no_tmp(world, get(world, f"/tests/pc/{got['test_id']}"))
+    assert view["spec"]["companions"] == [{"name": "detail.safetensors", "strength": 0.6}]
