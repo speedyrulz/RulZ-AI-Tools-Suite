@@ -28,7 +28,7 @@ namespace RulZ.ImageTournament
         NSegmented _viewSwitch;
         NButton _left, _right, _send;
         NText _pickHint;
-        NButton _both, _later;
+        NButton _both, _later, _standings;
         SidePanel _settingsPanel, _helpPanel, _openPanel;
         Control _panelOpener;
         bool _syncing;
@@ -274,8 +274,10 @@ namespace RulZ.ImageTournament
             _both.Click += delegate { Form.KeepBoth(); };
             _later = HeaderButton("Decide later", "clock", "Put this pair at the end of the round (Down or L). Not for the round's last match.");
             _later.Click += delegate { Form.DecideLater(); };
-            _both.Visible = _later.Visible = false;
-            _pickBar.Controls.AddRange(new Control[] { _left, _both, _later, _right, _send, _pickHint });
+            _standings = HeaderButton("Standings", "list-ordered", "How far every image got; copy the best ones to a folder or save the list");
+            _standings.Click += delegate { Form.ShowStandings(); };
+            _both.Visible = _later.Visible = _standings.Visible = false;
+            _pickBar.Controls.AddRange(new Control[] { _left, _both, _later, _standings, _right, _send, _pickHint });
             _pickBar.Layout += delegate { LayoutPickBar(); };
         }
 
@@ -298,14 +300,18 @@ namespace RulZ.ImageTournament
                 _both.Bounds = new Rectangle(x, (_pickBar.Height - b.Height) / 2, b.Width, b.Height);
                 _later.Bounds = new Rectangle(x + b.Width + gap, (_pickBar.Height - l.Height) / 2, l.Width, l.Height);
             }
+            // On the champion's screen: Standings, and Send to beside it.
+            Size a = _standings.Visible ? _standings.SizeFor(false) : Size.Empty, s = _send.Visible ? _send.SizeFor(false) : Size.Empty;
+            int between = _standings.Visible && _send.Visible ? NM.Px(8) : 0;
+            _standings.IconOnly = _standings.Visible && a.Width + between + s.Width > middleW;
+            if (_standings.IconOnly) a = _standings.SizeFor(true);
+            int ax = middleX + Math.Max(0, (middleW - a.Width - between - s.Width) / 2);
+            if (_standings.Visible) _standings.Bounds = new Rectangle(ax, (_pickBar.Height - a.Height) / 2, a.Width, a.Height);
             if (_send.Visible)
-            {
-                Size s = _send.GetPreferredSize(Size.Empty);
-                _send.Bounds = new Rectangle(middleX + (middleW - s.Width) / 2, (_pickBar.Height - s.Height) / 2, Math.Min(s.Width, middleW), s.Height);
-            }
+                _send.Bounds = new Rectangle(ax + a.Width + between, (_pickBar.Height - s.Height) / 2, Math.Min(s.Width, middleW - a.Width - between), s.Height);
             Size hs = _pickHint.GetPreferredSize(new Size(Math.Max(10, middleW), 0));
             int hy = _send.Visible ? _send.Bottom + NM.Px(4) : (_pickBar.Height - hs.Height) / 2;
-            _pickHint.Visible = !_send.Visible && !_both.Visible && middleW > NM.Px(120);
+            _pickHint.Visible = !_send.Visible && !_both.Visible && !_standings.Visible && middleW > NM.Px(120);
             _pickHint.Bounds = new Rectangle(middleX + (middleW - hs.Width) / 2, hy, hs.Width, hs.Height);
         }
 
@@ -635,6 +641,7 @@ namespace RulZ.ImageTournament
             _left.Visible = _right.Visible = !empty;
             _left.Enabled = _right.Enabled = !empty;
             _both.Visible = _later.Visible = s.HasMatch;
+            _standings.Visible = s.CanShowStandings;
             _both.Enabled = s.CanKeepBoth;
             _later.Enabled = s.CanDecideLater;
             _addImages.Kind = empty ? NKind.Primary : NKind.Secondary;
@@ -659,9 +666,9 @@ namespace RulZ.ImageTournament
             _pickBar.PerformLayout();
         }
 
-        public override DialogResult Ask(Notice notice)
+        public override DialogResult Ask(Notice notice, IWin32Window owner)
         {
-            return NewDialog.Show(Form, notice);
+            return NewDialog.Show(owner, notice);
         }
 
         public override void PickKeyPressed(bool left)

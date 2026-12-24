@@ -44,6 +44,16 @@ The status line at the bottom of the window shows the round, which match you're 
 
 Neither touches a file or counts as a decided match, and **Undo** takes both back. The change is saved before it takes effect; if it can't be saved, the app says so and nothing changes.
 
+## Standings
+
+Once there is a champion, **Standings** (under **More** in the old look) shows how far every image got: the champion, the runner-up, then groups such as *Last 4* and *Last 8*. Images in one group went out in the same round and are **tied**: a knockout doesn't rank them. The number is how many images got at least that far, so it can also be *Last 3* or *Last 6*.
+
+- **Copy to a folder** copies everything down to the group you choose, named `01 champion - sunset.png`, `02 runner-up - …`, `03 last 4 - …`. A file that is already there is never overwritten.
+- **Save as CSV** saves the list with each image's place and where it is now.
+- Recycled and deleted images are listed but can't be copied. If the app was closed in the middle of a pick, that image's place on disk may not be known; the app says so instead of guessing.
+
+The matches are saved with your tournament, so the standings are complete after you resume. If part of it was played with a version before 1.11.0, the window says that earlier matches weren't recorded. The standings go when you close the app with a champion or start a new tournament, so copy or save them first.
+
 ## Undo
 
 **Undo** (`Ctrl+Z` or `Backspace`) steps back one match at a time, up to 500 picks. With *Move to Losers folder* or *Leave in place*, it also puts the image back where it was. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it, because the app can't bring that file back. If you deleted the image from the Losers folder yourself, the app asks whether to undo the pick without that image; earlier picks can then be undone as usual. See [Options and Settings](Image-Tournament-Options-and-Settings).

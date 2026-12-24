@@ -12,6 +12,7 @@ namespace RulZ.ImageTournament
         public string SendNote;          // feedback after Send to, shown for a few seconds, or null
         public bool CanUndo;
         public bool CanDecideLater, CanKeepBoth;
+        public bool CanShowStandings;
 
         public bool IsEmpty { get { return !HasMatch && Champion == null; } }
     }
@@ -61,7 +62,9 @@ namespace RulZ.ImageTournament
 
         public abstract void ShowSendButton(bool visible);
 
-        public abstract DialogResult Ask(Notice notice);
+        public DialogResult Ask(Notice notice) { return Ask(notice, Form); }
+
+        public abstract DialogResult Ask(Notice notice, IWin32Window owner);
 
         // The message the empty view shows, and the label over the champion.
         public abstract string WelcomeText { get; }

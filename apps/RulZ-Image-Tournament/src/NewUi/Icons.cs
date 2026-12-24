@@ -32,6 +32,7 @@ namespace RulZ.ImageTournament
             { "columns-2", new[] { "R:3 3 18 18 2", "P:M12 3v18" } },
             { "square-split-horizontal", new[] { "P:M8 19H5c-1 0-2-1-2-2V7c0-1 1-2 2-2h3", "P:M16 5h3c1 0 2 1 2 2v10c0 1-1 2-2 2h-3",
                 "L:12 4 12 20" } },
+            { "list-ordered", new[] { "P:M10 12h11", "P:M10 18h11", "P:M10 6h11", "P:M4 10h2", "P:M4 6h1v4", "P:M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" } },
             { "clock", new[] { "C:12 12 10", "P:M12 6v6l4 2" } },
             { "check-check", new[] { "P:M18 6 7 17l-5-5", "P:m22 10-7.5 7.5L13 16" } },
             { "arrow-left-right", new[] { "P:M8 3 4 7l4 4", "P:M4 7h16", "P:m16 21 4-4-4-4", "P:M20 17H4" } },

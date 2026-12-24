@@ -21,11 +21,12 @@ namespace RulZ.ImageTournament
         public sealed class Snapshot
         {
             internal List<string> Round, Winners;
-            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played, Kept;
+            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played, Kept, Results;
         }
 
         List<string> _round = new List<string>();
         List<string> _winners = new List<string>();
+        List<MatchResult> _results = new List<MatchResult>(); // every match played, oldest first
         int _pos; // index of the left image of the current match
         int _kept; // 1 + the place in _winners of a kept pair that stands together (see KeepBoth), 0 for none
         // How many times each path is still in the running (_round from _pos, plus _winners),
@@ -40,6 +41,14 @@ namespace RulZ.ImageTournament
         // and a file saved without it gets a new one when loaded). Settable for tests.
         internal int Id { get; set; }
         static readonly Random IdSource = new Random();
+
+        public IList<MatchResult> Results { get { return _results; } }
+
+        // The results file the saved tournament names (see ResultsFile); 0 for none.
+        internal int ResultsNumber { get; set; }
+
+        // The matches read from it.
+        internal void SetResults(List<MatchResult> results) { _results = results; }
 
         public Tournament()
         {
@@ -67,6 +76,7 @@ namespace RulZ.ImageTournament
             Id = NewId();
             _round = images.ToList();
             _winners = new List<string>();
+            _results = new List<MatchResult>();
             _pos = _kept = 0;
             Round = 1;
             MatchesPlayed = 0;
@@ -92,11 +102,15 @@ namespace RulZ.ImageTournament
         }
 
         // Records the current match and returns the losing image's path.
-        public string Choose(bool keepLeft)
+        public string Choose(bool keepLeft) { return Choose(keepLeft, LoserFate.Unknown, null); }
+
+        // fate, movedTo: what became of the loser's file, for the standings.
+        public string Choose(bool keepLeft, LoserFate fate, string movedTo)
         {
             if (!HasMatch) throw new InvalidOperationException("No match in progress.");
             string winner = keepLeft ? Left : Right;
             string loser = keepLeft ? Right : Left;
+            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = keepLeft ? MatchOutcome.Left : MatchOutcome.Right, Fate = fate, MovedTo = movedTo });
             _winners.Add(winner);
             _pos += 2;
             MatchesPlayed++;
@@ -133,6 +147,7 @@ namespace RulZ.ImageTournament
         {
             if (!CanKeepBoth) return false;
             var winners = new List<string>(_winners.Count + 2);
+            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = MatchOutcome.Both });
             winners.Add(Right);
             winners.AddRange(_winners);
             winners.Add(Left);
@@ -209,7 +224,7 @@ namespace RulZ.ImageTournament
             {
                 Round = _round, RoundCount = _round.Count,
                 Winners = _winners, WinnersCount = _winners.Count,
-                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed, Kept = _kept,
+                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed, Kept = _kept, Results = _results.Count,
             };
         }
 
@@ -225,6 +240,7 @@ namespace RulZ.ImageTournament
             Round = s.RoundNumber;
             MatchesPlayed = s.Played;
             _kept = s.Kept;
+            _results = _results.GetRange(0, Math.Min(s.Results, _results.Count));
             RebuildAlive();
             foreach (var p in now)
                 if (!Contains(p))
@@ -244,6 +260,8 @@ namespace RulZ.ImageTournament
                 _pos = _pos,
                 _alive = new Dictionary<string, int>(_alive, _alive.Comparer),
                 _kept = _kept,
+                _results = new List<MatchResult>(_results),
+                ResultsNumber = ResultsNumber,
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
                 Id = Id,
@@ -273,6 +291,8 @@ namespace RulZ.ImageTournament
                 _round = new List<string>(_round),
                 _winners = new List<string>(_winners),
                 _kept = _kept,
+                _results = new List<MatchResult>(_results),
+                ResultsNumber = ResultsNumber,
                 _pos = _pos,
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
@@ -348,6 +368,7 @@ namespace RulZ.ImageTournament
             w.WriteLine("pos=" + _pos);
             w.WriteLine("id=" + Id);
             if (_kept > 0) w.WriteLine("kept=" + _kept); // older versions skip it
+            if (ResultsNumber > 0) w.WriteLine("results=" + ResultsNumber); // older versions skip it
             w.WriteLine("[round]");
             foreach (var p in _round) w.WriteLine(PathText.Escape(p));
             w.WriteLine("[winners]");
@@ -383,6 +404,7 @@ namespace RulZ.ImageTournament
                     case "played": t.MatchesPlayed = value; break;
                     case "pos": t._pos = value; break;
                     case "kept": t._kept = value; break;
+                    case "results": t.ResultsNumber = value; break;
                     case "id": if (value > 0) { t.Id = value; hasId = true; } break;
                 }
             }

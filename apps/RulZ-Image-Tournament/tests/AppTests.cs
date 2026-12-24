@@ -56,7 +56,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
@@ -72,6 +72,7 @@ static class AppTests
             }
             if (_errors.Count > 0) Check(false, test.Method.Name + ": error in the window: " + string.Join(" / ", _errors.Distinct()));
         }
+        WindowTests.Run(Check, _temp);
         Console.WriteLine(_failures == 0 ? "All app tests passed." : _failures + " app test failure(s).");
         return _failures == 0 ? 0 : 1;
     }
@@ -659,6 +660,75 @@ static class AppTests
         Pick(form, true);
         Check(!both.Visible, "gone with the last match");
         Check(!new[] { Keys.Up, Keys.Down, Keys.L, Keys.B }.Any(k => Key(form, k, false)), "without a match the arrows move between the buttons again");
+        Close(form);
+    }
+
+    static string[] ResultsFiles() { return Directory.GetFiles(Path.GetDirectoryName(DataFile("x")), "results-*.txt"); }
+
+    // The matches survive a restart; the old file goes only after the new tournament.txt is there.
+    static void ResultsSaved()
+    {
+        string p = Folder("resultsaved");
+        var form = Open("loserAction=3");
+        Add(form, Enumerable.Range(1, 8).Select(i => Picture(p, i + ".png")).ToArray());
+        Pick(form, true);
+        Func<bool> idle = () => !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null;
+        WaitFor(idle);
+        Check(ResultsFiles().Length == 1, "one results file");
+        string named = ResultsFiles()[0];
+        // tournament.txt held by another program: every try fails, and the file it names stays.
+        using (new FileStream(DataFile("tournament.txt"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Pick(form, true);
+            string error = null;
+            for (int i = 0; i < 4; i++)
+            {
+                object[] args = { null };
+                typeof(MainForm).GetMethod("SaveState", Any).Invoke(form, args);
+                error = (string)args[0];
+            }
+            Check(error != null && File.Exists(named) && ResultsFiles().Length == 2, "failed saves keep the file the saved tournament names, and leave one new one: " + ResultsFiles().Length);
+        }
+        Set(form, "_stateDue", true);
+        Call(form, "FlushState");
+        WaitFor(idle);
+        Check(ResultsFiles().Length == 1 && ResultsFiles()[0] != named, "then the old one goes");
+        Tournament saved;
+        string keptAs;
+        Check(RulZ.ImageTournament.SavedState.Read(DataFile("tournament.txt"), DateTime.Now, out saved, out keptAs) == SavedStateKind.Resumable && saved.Results.Count == 2, "both matches are read back");
+        form.NewTournament(false);
+        Check(WaitFor(() => ResultsFiles().Length == 0), "gone with the saved tournament");
+        Close(form);
+    }
+
+    static void StandingsShown()
+    {
+        string p = Folder("standings");
+        var form = Open();
+        var files = Enumerable.Range(1, 4).Select(i => Picture(p, i + ".png")).ToArray();
+        Add(form, files);
+        var button = (Control)Get(form.CurrentLayout, "_standings");
+        for (int i = 0; i < 3; i++) { Check(!button.Visible, "no standings during the tournament"); Pick(form, true); }
+        Check(button.Visible, "standings beside the champion");
+        Standings s = Standings.Of(T(form));
+        Check(s.Groups.Count == 3 && s.Entries.All(e => File.Exists(e.File)), "every image has a place and its file is known");
+        PastTheGuard(form);
+        bool shown = false;
+        using (var timer = new Timer { Interval = 50 })
+        {
+            timer.Tick += delegate
+            {
+                var w = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f is StandingsWindow && f.Visible);
+                if (w == null) return;
+                shown = true;
+                w.Close();
+            };
+            timer.Start();
+            form.ShowStandings();
+        }
+        Check(shown, "the window opens and closes");
+        form.Undo();
+        Check(Settled(form) && !button.Visible && T(form).Results.Count == 2, "undo of the final takes the standings away");
         Close(form);
     }
 

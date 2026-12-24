@@ -61,6 +61,7 @@ Settings and your tournament progress are saved in `%APPDATA%\RulZ Image Tournam
 
 - `settings.ini` holds your options (including the Loser choice, the Losers folder and the view), the window position, the look, the page size and the folder you last added from.
 - `tournament.txt` holds the tournament in progress, so it can be resumed.
+- `results-<number>.txt` holds the matches of that tournament, for the standings. It goes when the tournament does.
 - `startup.profile` is a note .NET keeps to start the app faster. It is made again if you delete it.
 - `picks.txt` and `launches.txt` appear now and then. They hold picks and images not saved yet, so nothing is lost after a crash.
 - `tournament.txt.unreadable-<date>` is a damaged saved tournament the app set aside.
