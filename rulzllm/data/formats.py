@@ -177,6 +177,14 @@ def has_task(obj) -> bool:
     return isinstance(meta, dict) and meta.get("task") not in (None, "")
 
 
+def is_chat_export(meta: dict) -> bool:
+    """Whether a row's `meta` is that of LLM Suite's chat export (src/main/chat/export.ts there): `chat` is the chat's
+    id, and there is no task id. The export has one row per rated reply: the chat up to that reply, which is the only
+    one that still has its reasoning. No other export of LLM Suite writes `meta.chat`."""
+    chat = meta.get("chat")
+    return isinstance(chat, str) and bool(chat) and meta.get("task") in (None, "")
+
+
 def first_task_row(file: Path) -> int | None:
     """The index (as iter_json_rows counts) of the first row with a task id, None when no row has one. Reads up to that
     row, line by line. A line is parsed only when it can hold the key: spelled out, or with a letter of it written as a

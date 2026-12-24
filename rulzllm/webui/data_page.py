@@ -27,6 +27,11 @@ MAX_LOG_LINES = 12
 # the form fields a check's samples depend on: the model (its tokenizer) and the data settings
 DATA_FIELDS = ("model_path", "model_revision", "sources", "max_tokens", "long_sessions", "held_out_every",
                "held_out_ids", "text_window", "text_overlap")
+PARTS_HINT = ("A session over the limit becomes several samples. The first is the same as with Cut. Each later one has "
+              "the start of the session, the question being answered and the next turns, but not what came between. "
+              "This means more steps and a longer epoch, so try 1 epoch first. The held-out loss uses first parts "
+              "only, so it compares with a Cut run. A chat export from LLM Suite has a row for each rated reply, "
+              "so the later samples of a row train only that reply and the tool calls that led to it.")
 
 
 def progress_lines(text: str, lines: int = MAX_LOG_LINES) -> str:
@@ -99,6 +104,45 @@ def step_shape_lines(shape: dict | None, *, from_check: bool = False) -> list[st
     if not bits:
         return []
     return [("From the last data check: " if from_check else "") + ", ".join(bits) + "."]
+
+
+def _tokens_text(n: int) -> str:
+    return f"{n / 1e6:.1f}M" if n >= 100_000 else f"{n:,}"
+
+
+def _count(n: int, one: str) -> str:
+    return f"{n:,} {one}" if n == 1 else f"{n:,} {one}s"
+
+
+def parts_of(report: dict | None) -> dict | None:
+    """The report's `total.parts` (rulzllm.data.report): there only when conversations are split into parts."""
+    parts = ((report or {}).get("total") or {}).get("parts")
+    return parts if isinstance(parts, dict) else None
+
+
+def parts_lines(report: dict | None) -> list[str]:
+    """What splitting long sessions into parts did: the samples it added, what they do to an epoch, and what of them is
+    not used. Empty when nothing is split into parts."""
+    parts = parts_of(report)
+    if parts is None:
+        return []
+    n = {k: int(parts.get(k) or 0) for k in ("samples", "sessions", "held_out_sessions", "repeats")}
+    if n["samples"]:
+        line = f"Later parts: {_count(n['samples'], 'sample')} from {_count(n['sessions'], 'session')}."
+        shape = step_shape_of(report) or {}
+        if shape.get("steps_without_parts") is not None:
+            line += (f" An epoch has {int(shape['steps']):,} steps instead of {int(shape['steps_without_parts']):,} "
+                     f"and {_tokens_text(int(shape['tokens']))} tokens instead of "
+                     f"{_tokens_text(int(shape['tokens_without_parts']))}.")
+    else:
+        line = "Later parts: none, so an epoch is the same as with Cut."
+    lines = [line]
+    if n["held_out_sessions"]:
+        lines.append(f"{_count(n['held_out_sessions'], 'held-out session')}: "
+                     f"{'its' if n['held_out_sessions'] == 1 else 'their'} later turns are not used.")
+    if n["repeats"]:
+        lines.append(f"{_count(n['repeats'], 'repeated part')} left out.")
+    return lines
 
 
 def task_row_lines(report: dict | None) -> list[str]:
@@ -187,15 +231,19 @@ def render_report(box: ui.element, report: dict | None, palette: dict[str, str],
     """Fill `box` with the report's figures and histogram."""
     box.clear()
     n = report_numbers(report)
+    split = parts_of(report) is not None
     with box:
         with ui.row().classes("w-full gap-3"):
             metric("Rows read", fmt_int(n["read"]))
             metric("Refused", fmt_int(n["refused_total"]))
             metric("Kept", fmt_int(n["kept"]))
-            metric("Cut", fmt_int(n["cut"]), "ended at the last answer that fits")
+            metric("Cut", fmt_int(n["cut"]), "longer than the limit: split into parts" if split
+                   else "ended at the last answer that fits")
             metric("Dropped", fmt_int(n["dropped"]), "too long to use")
             metric("Train", fmt_int(n["train"]))
             metric("Held out", fmt_int(n["held_out"]))
+        for line in parts_lines(report):
+            note(line, "call_split")
         if n["refused"]:
             ui.label("Refused rows, by reason").classes("rz-card-title")
             for text, count, _key in n["refused"]:
@@ -208,7 +256,10 @@ def render_report(box: ui.element, report: dict | None, palette: dict[str, str],
             metric("Trained", fmt_int(n["turns_trained"]), f"of {fmt_int(n['turns_total'])}")
             metric("Not prefix-stable", fmt_int(n["turns_unstable"]),
                    "the template renders them differently once later turns follow: left untrained")
-            metric("Cut off", fmt_int(n["turns_cut_off"]), "after the cut")
+            metric("Cut off", fmt_int(n["turns_cut_off"]),
+                   "too long for any part, in a repeated part, in a held-out session, or an earlier reply in a chat "
+                   "export" if split
+                   else "after the cut")
             metric("Trained tokens", fmt_int(n["tokens_trained"]), f"of {fmt_int(n['tokens_total'])} in the samples")
         lengths = n["lengths"]
         if lengths:
@@ -318,6 +369,8 @@ def build() -> None:
                 with ui.column().classes("w-56"):
                     number("Hold out one in", "held_out_every", minimum=0, integer=True,
                            hint="0 holds none out. RE sessions are held out by task, so a task is never split.")
+            ui.label(PARTS_HINT).classes("rz-hint").mark("parts-hint") \
+                .bind_visibility_from(form, "long_sessions", backward=lambda v: v == "parts")
             text("Held-out ids (optional)", "held_out_ids", "Sample ids to hold out as well, separated by commas.",
                  mono=True)
             with ui.expansion("Plain-text windows", icon="notes").classes("w-full"):

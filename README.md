@@ -151,6 +151,20 @@ Two more settings on the Train page, both off by default:
 The held-out loss needs held-out samples. Without them, keeping the best, stopping early and exporting the best do
 nothing, and the training log says so.
 
+### Queueing runs
+
+**Add to queue** on the Train page keeps a run with its settings and starts it by itself once nothing else
+uses the cards: no training, fit check, export or Task scores, and enough free memory, so it also waits for a model loaded
+in another program. The **Run queue** card on the Monitor page shows what is waiting and why. There you can change the
+order, remove runs, pause the queue or press **Start anyway** when only the free memory is in the way.
+
+- After a restart of the app the queue is paused until you press **Continue**. It also pauses after a run that vanished
+  without a message, after three failed runs in a row, and when you stop a run and choose to pause.
+- A run is held back when its data files changed or are gone, or when its name was taken in the meantime. The card says so
+  and offers a way on. The runs behind it go on.
+- The app must be running. While the queue is active, the PC is kept awake for a run that is about to start, and **Quit**
+  asks first when runs are waiting. Only new runs can be queued, not resumes.
+
 ### Using settings again
 
 - **Use these settings** on a run in the Monitor's list fills the Data and Train pages with that run's settings under a
@@ -181,7 +195,7 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 | File or folder, Kind | `data.sources` | none, `auto` | The files to train on (`path`) and their `kind` |
 | (no field) | `data.detect` | `head` (`all` for new runs from the page) | How **auto** finds task IDs: in a file's first rows, or anywhere in it |
 | Longest sample (tokens) | `data.max_tokens` | 16384 | The token limit of a sample, at least 256 |
-| Longer sessions | `data.long_sessions` | `cut` | `cut`, `drop` or `middle` (drops middle turns) |
+| Longer sessions | `data.long_sessions` | `cut` | `cut`, `parts` (also trains the turns after the cut), `drop` or `middle` (drops middle turns) |
 | Hold out one in | `data.held_out.every` | 8 | Holds out about 1 in this many tasks, documents or rows. 0 turns it off |
 | Held-out ids | `data.held_out.ids` | empty | Sample ids, task ids or document names to hold out as well. An id that matches nothing gives a warning |
 | Window, Overlap (tokens) | `data.text_window`, `data.text_overlap` | 4096, 256 | How plain text is cut |
@@ -269,8 +283,8 @@ run also searches the whole file for task IDs.
 
 For chats and sessions only the assistant's turns are trained: reasoning, tool calls, answers and the end token.
 
-A session longer than **Longest sample** is cut at the last assistant turn that fits (the default), dropped, or has
-middle turns dropped, which loses context.
+A session longer than **Longest sample** is cut at the last assistant turn that fits (the default), split into
+parts (see below), dropped, or has middle turns dropped, which loses context.
 
 **Refused rows.** A row the trainer cannot use is left out, and **Check data** shows how many were refused and why.
 
@@ -309,6 +323,20 @@ keeps its tasks together when samples are held out. Runs made before 0.12.0 look
 doing so when you resume them. In a config of your own, set `data.detect: all`.
 
 </details>
+
+### Training a long session in parts
+
+With **Longer sessions** set to **Split into parts** (Data page), the turns after
+the cut are trained too. The first part is the same sample as with the cut. Each later part has the start of the session,
+the question being answered, a few earlier turns as context and the next turns, and every turn is trained once at most.
+What came in between is not in the part. A question that makes the chat template hide earlier reasoning starts a new part.
+
+- An epoch gets many more steps and takes longer, so **try 1 epoch first**. **Check data** shows how many samples the parts
+  add. Memory use stays the same, as no part is longer than **Longest sample**.
+- The held-out loss is measured on first parts only, so it can be compared with a run that cuts its sessions. Later parts
+  of held-out sessions are not used.
+- LLM Suite's chat export has one row for every rated reply. The later parts of such a row train only that reply and the
+  tool calls that led to it, as the other rated replies have rows of their own.
 
 ## Models and base weights
 

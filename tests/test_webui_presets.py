@@ -297,6 +297,18 @@ def test_a_preset_holds_settings_and_never_the_data(app_folder):
     assert other["sources"] == [{"path": "mine", "kind": "auto"}]
 
 
+def test_split_into_parts_comes_back_from_a_config_and_the_saved_form(app_folder, tmp_path):
+    form = filled(long_sessions="parts")
+    text, problem = runconfig.check_config_text(form, tmp_path / "check")
+    assert problem is None and "long_sessions: parts" in text
+    assert runconfig.form_from_dict(yaml.safe_load(text))["long_sessions"] == "parts"
+    presets.save_form(form)
+    assert presets.load_form()["long_sessions"] == "parts"
+    presets.save_preset("long", filled())
+    presets.apply_preset(form, presets.list_presets()["long"])  # a preset holds no data settings
+    assert form["long_sessions"] == "parts"
+
+
 def test_applying_a_preset_sets_missing_and_unusable_keys_to_their_default():
     form = filled(rank=2, alpha=3.0, seed=5)
     presets.apply_preset(form, {"rank": 24, "alpha": "junk", "sources": [{"path": "z", "kind": "re"}]})

@@ -73,6 +73,23 @@ def made(tmp_path_factory, tiny_tokenizer):
     return root, datainspect.load_index(root / "inspection")
 
 
+@pytest.fixture(scope="module")
+def made_parts(tmp_path_factory, tiny_tokenizer):
+    """A check with sessions split into parts: line 1 fits, the others are long; one of those is held out."""
+    from rulzllm import config, datainspect, prepare
+
+    root = tmp_path_factory.mktemp("made_parts")
+    data = write_jsonl(root / "train.jsonl", [make_re_sample(f"s1-parts-{i:03d}", turns=30 if i else 1, filler=2)
+                                              for i in range(4)])
+    cfg = config.from_dict({"output_dir": "x", "model": {"path": "m"}, "data": {
+        "sources": [{"path": str(data)}], "max_tokens": 1500, "held_out": {"every": 0, "ids": ["s1-parts-002"]},
+        "long_sessions": "parts"}, "train": {"tokens_per_step": 3000}})
+    index = datainspect.inspect(cfg, tiny_tokenizer, root / "inspection")
+    assert index["report"] == prepare.full_report(prepare.build_data(cfg, tiny_tokenizer), cfg)
+    (root / "report.json").write_text(json.dumps(index["report"]), encoding="utf-8")
+    return root, datainspect.load_index(root / "inspection")
+
+
 def use(env, folder):
     """The data check: a process that leaves `folder`'s report and inspection behind."""
     script = env["tmp"] / "copy_check.py"
@@ -125,6 +142,9 @@ async def test_lines_under_the_result_and_the_first_page_of_samples(env, made):
     async with simulate() as user:
         await check(user)
         await user.should_see("Task IDs first appear at row 53 of train.jsonl, so it is read as RE sessions.")
+        await user.should_see("ended at the last answer that fits")
+        await user.should_not_see("Later parts")
+        assert set(one(user, "sample-cut").options) == {"", "cut", "whole"}
         await user.should_see("1 trained turn answered a tool result that LLM Suite later shortened: ")
         await user.should_see("This is a lower bound.")
         await user.should_see(f"{total} of {total} samples")
@@ -273,6 +293,70 @@ async def test_refused_and_cut_rows(env, made):
         assert [r["line"] for r in table.rows] == ["56"]
         reasons.set_value("")
         assert len(table.rows) == 3
+
+
+async def test_sessions_split_into_parts(env, made_parts):
+    folder, index = made_parts
+    use(env, folder)
+    total, shape = index["report"]["total"], index["report"]["step_shape"]
+    async with simulate() as user:
+        await check(user)
+        await user.should_see(
+            f"Later parts: {total['parts']['samples']} samples from 2 sessions. An epoch has {shape['steps']} steps "
+            f"instead of {shape['steps_without_parts']} and ")
+        await user.should_see("1 held-out session: its later turns are not used.")
+        await user.should_see("longer than the limit: split into parts")
+        await user.should_see("too long for any part, in a repeated part, in a held-out session, or an earlier reply "
+                              "in a chat export")
+        await user.should_not_see("ended at the last answer that fits")
+        table = one(user, "samples-table")
+        assert [(r["line"], r["cut"]) for r in table.rows[:4]] == [
+            ("1", "Whole"), ("2", "Cut at a turn"), ("2, part 2", "Later part"), ("2, part 3", "Later part")]
+        # a session is one row among the cut ones, however many parts it has
+        assert [r["line"] for r in one(user, "refused-table").rows] == ["2", "3", "4"]
+        one(user, "sample-cut").set_value("part")
+        assert {r["cut"] for r in table.rows} == {"Later part"}
+        one(user, "sample-cut").set_value("cut")
+        assert [r["line"] for r in table.rows] == ["2", "3", "4"]
+        await open_sample(user, position(index, "s1-parts-002"))
+        await user.should_see("Held out: its later parts are not used.")
+        one(user, "sample-cut").set_value("")
+        await open_sample(user, 3)
+        await user.should_see("train.jsonl, line 2, part 3")
+        await user.should_see(f"Part 3 of a session of {index['samples'][3]['full_length']:,} tokens")
+        await user.should_not_see("Held out: its later parts are not used.")
+        assert parts(user)[0][1] is False and any(trained for _, trained in parts(user))
+
+
+async def test_the_split_choice_explains_itself(env):
+    from rulzllm.webui import data_page
+
+    async with simulate() as user:
+        await user.open("/data")
+        await user.should_not_see(data_page.PARTS_HINT)
+        env["state"].form["long_sessions"] = "parts"
+        assert await wait_until(lambda: one(user, "parts-hint").visible)
+        await user.should_see(data_page.PARTS_HINT)
+
+
+def test_the_lines_about_later_parts():
+    from rulzllm.webui.data_page import parts_lines
+
+    def report(shape=None, **parts):
+        return {"total": {"parts": parts}, "step_shape": shape}
+
+    shape = {"steps": 404, "steps_without_parts": 51, "tokens": 6_170_000, "tokens_without_parts": 776_000}
+    assert parts_lines(report(shape, samples=353, sessions=35, held_out_sessions=5, repeats=18)) == [
+        "Later parts: 353 samples from 35 sessions. An epoch has 404 steps instead of 51 and 6.2M tokens instead of "
+        "0.8M.", "5 held-out sessions: their later turns are not used.", "18 repeated parts left out."]
+    small = {"steps": 3, "steps_without_parts": 2, "tokens": 5400, "tokens_without_parts": 4100}
+    assert parts_lines(report(small, samples=1, sessions=1, repeats=1)) == [
+        "Later parts: 1 sample from 1 session. An epoch has 3 steps instead of 2 and 5,400 tokens instead of 4,100.",
+        "1 repeated part left out."]
+    assert parts_lines(report({"steps": 3}, samples=2, sessions=1)) == ["Later parts: 2 samples from 1 session."]
+    assert parts_lines(report(samples=0)) == ["Later parts: none, so an epoch is the same as with Cut."]
+    for older in (None, {}, {"total": {"cut": 3}}):
+        assert parts_lines(older) == []
 
 
 def test_refused_rows_are_paged(monkeypatch):
