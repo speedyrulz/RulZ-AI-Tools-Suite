@@ -16,8 +16,11 @@ found before you crop.
 <summary>Show the steps</summary>
 
 1. **Pick the pictures.** Ctrl+click or Shift+click pictures on the main screen to select them. With none
-   selected, every picture is used.
-2. Click **Auto crop…** in the top bar, or right-click a picture and choose **Auto crop**. The first time, the
+   selected, every picture is used, or every shown one while a
+   [filter](Image-Preparer-Comparing-and-Saving#sizes-filters-and-look-alikes) is on. Pictures that are
+   [Not found](Image-Preparer-Comparing-and-Saving#the-list-is-kept) are left out, and the closing message says how
+   many.
+2. Click **Auto crop…** in the top bar, or right-click a picture and choose **Auto crop (N)…**. The first time, the
    app offers a one-time setup (see [below](#setting-it-up)).
 3. **Type what to crop** in the box at the top.
 4. Click **Preview** (or press Enter). Each selected picture is checked, starting with the one on screen:
@@ -77,7 +80,7 @@ selected. The note under the tick box shows the global values and how many pictu
 
 | Setting | What it does |
 | --- | --- |
-| **File types** | **Training-ready** (the default) saves TIFF as PNG and `.jpe` and `.jfif` as `.jpg`. **Keep each picture's type** changes none. It is the same setting as beside **Save all…** on the main screen. |
+| **File types** | **Training-ready** (the default) saves TIFF as PNG and `.jpe` and `.jfif` as `.jpg`. **Keep each picture's type** changes none. With either, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency. It is the same setting as beside **Save all…** on the main screen. |
 
 Everything on this screen is remembered for next time.
 
