@@ -277,6 +277,15 @@ def test_the_link_goes_only_to_a_webui_that_still_runs(tmp_path):
     assert N.read_key(f, M.URL_KEY) and M.run_link(f, "local:a") == ""
 
 
+def test_an_ended_webui_gets_no_link_while_its_start_time_can_still_be_read(tmp_path, monkeypatch):
+    """Windows keeps that readable while a parent holds a handle to the process; only its exit code tells."""
+    f = tmp_path / ".rulz_settings.json"
+    M.set_address(f, "https://mine:7870")
+    assert M.run_link(f, "local:a").startswith("https://mine:7870/")
+    monkeypatch.setattr(M.storage, "pid_alive", lambda pid: False)
+    assert M.run_link(f, "local:a") == ""
+
+
 def test_a_local_run_gets_them_only_when_ticked_and_only_on_an_end(tmp_path):
     f = tmp_path / ".rulz_settings.json"
     job = tmp_path / "out" / "job"
