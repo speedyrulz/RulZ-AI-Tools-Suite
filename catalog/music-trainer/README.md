@@ -679,7 +679,8 @@ With **Probes and scores** on (the default), every sample step renders a fixed s
 (4 by default, at most 64) and scores them while training waits.
 
 There is **no automatic best checkpoint**: compare by ear on the [Compare](#compare-and-keep) page. A step is worth
-keeping when drift rises clearly above its spread and nothing is flagged.
+keeping when drift rises clearly above its spread and nothing is flagged. The [held-out loss](#held-out-loss) is one more rough
+aid.
 
 The scoring models download the first time: CLAP about 780 MB, Whisper large-v3 about 3 GB, Audiobox Aesthetics about
 420 MB.
@@ -725,6 +726,37 @@ Measured on a rented RTX 5090:
   starts near 1.0 and only its change says anything.
 - A probe set of 4 probes at 4 seeds with all four scores added about 55 s per sample step and peaked at 9.5 GB of
   GPU memory (300 steps with 4 probe sets: about 5 minutes).
+
+</details>
+
+### Held-out loss
+
+A run with **Probes and scores** and at least one held-out song also gets a **Held-out loss** chart on the Monitor: the loss
+on songs it does not train on. The normal loss chart keeps falling while a LoRA memorizes its songs, and it jumps because
+every step draws something else. This one is measured the same way each time, so its points can be compared.
+
+**How to read it:** while it falls, the LoRA still learns something that also fits new songs. When it stops falling and
+starts to rise, the LoRA is probably memorizing your songs. It is a rough aid and marks no best step: a few songs say
+little, and the loss does not hear how a song sounds. Decide by ear on the **Compare** page.
+
+<details>
+<summary>How it is measured, and what it costs</summary>
+
+- **What is measured:** up to four held-out songs (the first four by name), always with the same crops, noise and timesteps.
+  They are encoded like the others but never trained on. Exclude and Trim apply. A song that cannot be encoded is
+  left out with a warning in the log, and so is one without a stem in an instrumental run.
+- **When:** at step 0, about 20 times during the run (at least 25 steps apart), and at every save, sample set and the last
+  step. The training waits meanwhile, and its result is exactly the same with and without the chart.
+- **What it costs:** the log gives the seconds of each check. When the checks would take more than 10% of the run, every second
+  one still to come is left out, again later if needed. They come back if the run turns out to take longer than it first
+  looked. The time on a real GPU has not been measured yet.
+- **If it fails** (out of GPU memory, for example), the log says why, the measurement stays off for the rest of that run
+  and the training goes on.
+- **Continued runs** go on with the earlier curve when the songs, their content and the settings that change the loss are the
+  same. Otherwise the curve starts again and the card says so. Learning rate, steps and seed may change, the weight average
+  (EMA) may not. A continued full fine-tune always starts a new curve, because it counts its steps from 0 again.
+
+Runs from before 0.32.0 have no such card, nor do runs on a vast.ai instance that was set up with an older version.
 
 </details>
 
@@ -1424,11 +1456,14 @@ Most of the app was run on rented RTX 5090s. **Not yet checked:**
 | Render on this PC | Real rounds rendered on a Windows PC, and several GPUs at once |
 | 0.11 | A message sent to a real ntfy topic or webhook, a watch firing on a real run, the sleep or shutdown actually happening, a real sleep and wake during a countdown, a bucket synced on a real instance |
 | 0.19.0 | Weight average, Try it, strength sweep, section crops and Publish with real models on a GPU, the Try it page in a browser, a real upload to Hugging Face, and whether the weight average or section crops train better LoRAs |
-| 0.25 to 0.31 | Everything these versions add: tests on the CPU only, not yet a real model or a GPU, and not on Windows (list below) |
+| 0.25 to 0.32 | Everything these versions add: tests on the CPU only, not yet a real model or a GPU, and not on Windows (list below) |
 
 <details>
-<summary>What 0.25 to 0.31 were checked with</summary>
+<summary>What 0.25 to 0.32 were checked with</summary>
 
+- 0.32.0 adds the [Held-out loss](#held-out-loss) chart, checked with tests on the CPU only: with small stand-in models of all
+  four families the training is bit-identical with and without it. How well the curve shows overfitting, and what it costs,
+  has not been checked with real models, on a GPU or on Windows yet.
 - 0.31.0 adds [Try a LoRA file](#try-a-lora-file), checked with tests on the CPU only: on tiny stand-in models a run's
   exported file sounds the same as its checkpoint, and every strength is different. It has not been tried with real
   models, on a GPU or on Windows yet.

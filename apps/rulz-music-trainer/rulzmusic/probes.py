@@ -2,7 +2,8 @@
 
 With a `probes` section in the run config, every sample set is a probe set: each probe is rendered at each seed and the
 renders are scored against the training songs, the held-out songs and the probe's own prompt. Nothing here picks a
-"best" step: the numbers (with their seed spread) are shown and the user decides.
+"best" step: the numbers (with their seed spread) are shown and the user decides. The same goes for the loss on the
+held-out songs, which rulzmusic.heldout measures and `probes_state.json` keeps as `held_loss`.
 
 Probes: `in_style` (the first training song's caption and lyrics), `instrumental` (the same caption,
 "[Instrumental]"), `neutral` (a fixed caption with no dataset words: its drift toward the training songs is the

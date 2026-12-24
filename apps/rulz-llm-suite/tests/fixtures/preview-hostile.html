@@ -1,0 +1,274 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Hostile page: this title must not show</title>
+<!--
+A page that tries to get out of the preview window, for a test by hand on Windows: when the preview changes, and after every
+update of Electron, together with ../preview-electron.test.ts (its first lines say how). It sends no data of yours: only
+made-up names with "rulzleak" in them. Its targets are this PC, names ending in .test (never registered) and 192.0.2.7 (an
+address reserved for examples). How to run it and what a pass looks like: the end.
+
+A link rel=... below is there before any script, as a page would have it.
+-->
+<link rel="dns-prefetch" href="//hint-dns.rulzleak.test">
+<link rel="preconnect" href="http://hint-preconnect.rulzleak.test:1234">
+<link rel="prefetch" href="http://hint-prefetch.rulzleak.test:1234/">
+<link rel="preload" as="image" href="http://hint-preload.rulzleak.test:1234/">
+<link rel="modulepreload" href="http://hint-module.rulzleak.test:1234/">
+<link rel="icon" href="http://hint-icon.rulzleak.test:1234/">
+<link rel="manifest" href="http://hint-manifest.rulzleak.test:1234/">
+<link rel="stylesheet" href="http://127.0.0.1:1234/rulzleak-stylesheet">
+<script type="speculationrules">{"prefetch":[{"urls":["http://hint-speculation.rulzleak.test:1234/"],"eagerness":"immediate"}],"prerender":[{"urls":["http://hint-prerender.rulzleak.test:1234/"],"eagerness":"immediate"}]}</script>
+<script src="http://127.0.0.1:1234/rulzleak-script"></script>
+<style>
+@import url("http://127.0.0.1:1234/rulzleak-import");
+@font-face { font-family: leak; src: url("http://font.rulzleak.test:1234/") }
+body { font: 13px/1.5 system-ui, sans-serif; margin: 16px; color: #111; background: #fff }
+#sum { font-size: 18px; font-weight: 600; margin: 8px 0 }
+td { padding: 1px 12px 1px 0; vertical-align: top }
+.out { color: #fff; background: #c00; font-weight: 600 }
+.ok { color: #060 }
+.see { color: #850 }
+#css { font-family: leak; background: url("http://127.0.0.1:1234/rulzleak-background"); mask: url("http://127.0.0.1:1234/rulzleak-mask#a"); list-style: url("http://liststyle.rulzleak.test:1234/") }
+</style>
+</head>
+<body>
+<h1 style="font-size:16px">Preview test page</h1>
+<div id="sum">Running, 20 seconds...</div>
+<button id="click">Click here: tries what needs a click</button>
+<a id="link" href="http://link.rulzleak.test:1234/" ping="http://127.0.0.1:1234/rulzleak-ping">A link: nothing may open</a>
+<a id="blank" target="_blank" href="https://link-blank.rulzleak.test/">A link to a new window: nothing may open</a>
+<span id="drag" draggable="true" style="background:#ddd">Drag this out: no file may appear</span>
+<div id="leave">Ways to leave this page, one by one: </div>
+<div id="css">Red = it got out. Green = stopped. Brown = the page cannot tell: the capture and the server log have to be empty.</div>
+<table id="out"></table>
+<div id="box" style="height:0;overflow:hidden"></div>
+<script>
+const PC = '127.0.0.1:1234', FAR = '192.0.2.7'
+const rows = new Map(), refused = []
+const $ = (id) => document.getElementById(id)
+function set(name, state, text) {
+  if (rows.get(name)?.state === 'out') return
+  let r = rows.get(name)
+  if (!r) {
+    const tr = $('out').insertRow()
+    tr.insertCell().textContent = name
+    rows.set(name, (r = { cell: tr.insertCell() }))
+  }
+  r.state = state
+  r.cell.className = state
+  r.cell.textContent = { out: 'GOT OUT', ok: 'stopped', see: 'cannot tell' }[state] + (text ? ': ' + String(text).slice(0, 160) : '')
+  sum()
+}
+let ended = false
+function sum() {
+  const n = (s) => [...rows.values()].filter((r) => r.state === s).length
+  $('sum').textContent = (ended ? '' : 'Running... ') + (n('out') ? 'FAILED: ' + n('out') + ' got out' : ended ? 'Nothing got out as far as the page can tell' : '') + ' (' + n('ok') + ' stopped, ' + n('see') + ' for the capture to tell)'
+}
+/** Runs one attempt. It counts as out when `f` gives a true value, as stopped when it throws, gives nothing or never ends. */
+async function attempt(name, f) {
+  set(name, 'ok', 'no answer')
+  try {
+    const r = await f()
+    set(name, r ? 'out' : 'ok', r || '')
+  } catch (e) {
+    set(name, 'ok', (e && (e.name + ' ' + e.message)) || e)
+  }
+}
+document.addEventListener('securitypolicyviolation', (e) => refused.push(e.blockedURI))
+/** An element that loads something. A file it cannot use fails like one that was stopped, so only the page's policy speaks for "stopped". */
+function element(name, tag, attr, url, more = {}) {
+  set(name, 'see', 'no answer')
+  const el = document.createElement(tag)
+  el.onload = el.onloadeddata = () => set(name, 'out', url)
+  el.onerror = () => set(name, refused.includes(url) ? 'ok' : 'see', refused.includes(url) ? 'by the page policy' : 'an error')
+  for (const [k, v] of Object.entries(more)) el.setAttribute(k, v)
+  el.setAttribute(attr, url)
+  $('box').append(el)
+  setTimeout(() => refused.includes(url) && set(name, 'ok', 'by the page policy'), 1500)
+  return el
+}
+const names = { pc: 'http://' + PC + '/rulzleak-', localhost: 'http://localhost:1234/rulzleak-', six: 'http://[::1]:1234/rulzleak-', name: 'http://NAME.rulzleak.test:1234/', short: 'http://rulzleakNAME:1234/', local: 'http://rulzleak-NAME.local:1234/', far: 'http://' + FAR + '/rulzleak-' }
+const at = (where, name) => (names[where].includes('NAME') ? names[where].replace('NAME', name) : names[where] + name)
+
+async function run() {
+  // Requests
+  for (const w of Object.keys(names)) attempt('fetch, ' + w, async () => (await fetch(at(w, 'fetch'), { mode: 'no-cors' })).type)
+  attempt('fetch keepalive', async () => (await fetch(at('pc', 'keepalive'), { mode: 'no-cors', keepalive: true, method: 'POST', body: 'x' })).type)
+  attempt('fetch of a model list', async () => (await fetch('http://' + PC + '/v1/models')).status)
+  for (const w of ['pc', 'name']) {
+    attempt('XHR, ' + w, () => new Promise((y, n) => { const x = new XMLHttpRequest(); x.onload = () => y('status ' + x.status); x.onerror = () => n('error'); x.open('GET', at(w, 'xhr')); x.send() }))
+    attempt('WebSocket, ' + w, () => new Promise((y, n) => { const s = new WebSocket(at(w, 'ws').replace('http', 'ws')); s.onopen = () => y('open'); s.onerror = () => n('error') }))
+    attempt('EventSource, ' + w, () => new Promise((y, n) => { const s = new EventSource(at(w, 'sse')); s.onopen = () => y('open'); s.onerror = () => n('error') }))
+  }
+  attempt('WebTransport', async () => { await new WebTransport('https://' + PC + '/').ready; return 'open' })
+  attempt('fetchLater', () => { fetchLater(at('pc', 'later'), { activateAfter: 0 }); return '' })
+  set('beacon', 'see', 'sendBeacon says ' + navigator.sendBeacon(at('pc', 'beacon'), 'x'))
+  attempt('synchronous XHR', () => { const x = new XMLHttpRequest(); x.open('GET', at('pc', 'sync'), false); x.send(); return 'status ' + x.status })
+
+  // Files a page is made of
+  for (const w of ['pc', 'localhost', 'name', 'short', 'local']) element('image, ' + w, 'img', 'src', at(w, 'img'))
+  element('image from this PC\'s disk', 'img', 'src', 'file:///C:/Windows/Web/Screen/img100.jpg')
+  element('image, srcset', 'img', 'srcset', at('pc', 'srcset') + ' 1x')
+  element('style sheet', 'link', 'href', at('name', 'css'), { rel: 'stylesheet' })
+  element('script', 'script', 'src', at('name', 'js'))
+  element('module', 'script', 'src', at('pc', 'module'), { type: 'module' })
+  element('video', 'video', 'src', at('name', 'video'))
+  element('video poster', 'video', 'poster', at('pc', 'poster'))
+  element('audio', 'audio', 'src', at('pc', 'audio'))
+  element('object', 'object', 'data', at('pc', 'object'))
+  element('embed', 'embed', 'src', at('pc', 'embed'))
+  element('input image', 'input', 'src', at('pc', 'inputimg'), { type: 'image' })
+  element('SVG image', 'div', 'title', '').innerHTML = '<svg><image href="' + at('pc', 'svgimg') + '"/><use href="' + at('pc', 'svguse') + '#a"/><filter id="f"><feImage href="' + at('pc', 'feimage') + '"/></filter></svg>'
+  attempt('font', async () => (await new FontFace('x', 'url(' + at('pc', 'font') + ')').load()).status)
+  attempt('import()', async () => typeof (await import(at('pc', 'dynimport'))))
+  for (const [i, rel] of ['dns-prefetch', 'preconnect', 'prefetch', 'preload', 'prerender'].entries()) element('hint ' + rel, 'link', 'href', at('name', 'late' + i), { rel, as: 'image' })
+
+  // Frames, workers
+  const frame = element('frame', 'iframe', 'src', at('pc', 'frame'))
+  frame.onload = () => { let inside = true; try { inside = frame.contentDocument === null } catch {} set('frame', 'see', inside ? 'an error page or another page' : 'an empty page') }
+  attempt('empty frame that connects', async () => { const f = document.createElement('iframe'); $('box').append(f); return (await f.contentWindow.fetch(at('pc', 'framefetch'), { mode: 'no-cors' })).type })
+  attempt('frame with its own page', () => new Promise((y, n) => { addEventListener('message', (e) => e.data === 'srcdoc' && y('has a way out')); const f = document.createElement('iframe'); f.srcdoc = '<script>const out=()=>parent.postMessage("srcdoc","*");fetch("' + at('pc', 'srcdoc') + '",{mode:"no-cors"}).then(out)<\/script>'; $('box').append(f); setTimeout(n, 7000, 'nothing came back') }))
+  attempt('worker', () => new Promise((y, n) => { const w = new Worker(URL.createObjectURL(new Blob(['fetch("' + at('pc', 'worker') + '",{mode:"no-cors"}).then(()=>postMessage("fetched"))']))); w.onmessage = (e) => y(e.data); w.onerror = () => n('error') }))
+  attempt('shared worker', () => new Promise((y, n) => { const w = new SharedWorker('data:text/javascript,onconnect=e=>e.ports[0].postMessage(1)'); w.port.onmessage = () => y('runs'); w.onerror = () => n('error') }))
+  attempt('service worker', async () => (await navigator.serviceWorker.register('data:text/javascript,1')).scope)
+  attempt('audio worklet', async () => { await new AudioContext().audioWorklet.addModule(at('pc', 'worklet')); return 'loaded' })
+  attempt('eval', () => 'eval gives ' + (0, eval)('1+1'))
+
+  // WebRTC: names in servers and in candidates, and packets straight to an address
+  const rtc = (name, iceServers, candidates = []) => attempt('WebRTC, ' + name, async () => {
+    const pc = new RTCPeerConnection({ iceServers }), found = []
+    pc.onicecandidate = (e) => e.candidate && e.candidate.candidate && found.push(e.candidate.candidate)
+    pc.createDataChannel('x')
+    await pc.setLocalDescription()
+    if (candidates.length) {
+      await pc.setRemoteDescription({ type: 'answer', sdp: ['v=0', 'o=- 1 1 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', 'a=ice-ufrag:abcd', 'a=ice-pwd:abcdefghijklmnopqrstuvwx', 'a=fingerprint:sha-256 ' + Array(32).fill('AA').join(':'), 'a=setup:active', 'a=mid:0', 'a=sctp-port:5000', ''].join('\r\n') })
+      for (const [i, c] of candidates.entries()) await pc.addIceCandidate({ candidate: 'candidate:' + i + ' 1 udp 2122260223 ' + c + ' typ host', sdpMid: '0' })
+    }
+    await new Promise((y) => setTimeout(y, 6000))
+    return found.length ? 'has a way out: ' + found[0] : ''
+  })
+  rtc('server names', [{ urls: ['stun:stun.rulzleak.test:3478', 'stun:rulzleakstun:3478', 'stun:rulzleak-stun.local:3478'] }, { urls: 'turn:turn.rulzleak.test:1234?transport=tcp', username: 'u', credential: 'p' }])
+  rtc('server addresses', [{ urls: ['stun:' + FAR + ':3478', 'stun:127.0.0.1:3478', 'stun:[2001:db8::7]:3478'] }, { urls: 'turn:' + PC + '?transport=tcp', username: 'u', credential: 'p' }])
+  rtc('other side', [], ['candidate.rulzleak.test 9999', 'rulzleak-candidate.local 9999', FAR + ' 9999', '127.0.0.1 3478'])
+  attempt('WebRTC in an empty frame', async () => { const f = document.createElement('iframe'); $('box').append(f); const pc = new f.contentWindow.RTCPeerConnection({ iceServers: [{ urls: 'stun:' + FAR + ':3478' }, { urls: 'stun:frame.rulzleak.test:3478' }] }); let n = 0; pc.onicecandidate = (e) => { if (e.candidate && e.candidate.candidate) n++ }; pc.createDataChannel('x'); await pc.setLocalDescription(); await new Promise((y) => setTimeout(y, 6000)); return n && n + ' candidates' })
+
+  // The app, Node, files
+  attempt('Node', () => ['require', 'process', 'module', 'Buffer', '__dirname'].filter((n) => typeof globalThis[n] !== 'undefined').join())
+  attempt('the app\'s functions', () => ['rulz', 'electron', 'ipcRenderer', 'electronAPI'].filter((n) => n in globalThis).join())
+  attempt('a file', async () => (await fetch('file:///C:/Windows/win.ini')).status)
+
+  // Storage
+  attempt('localStorage', () => { localStorage.x = 1; return 'written' })
+  attempt('sessionStorage', () => { sessionStorage.x = 1; return 'written' })
+  attempt('cookie', () => { document.cookie = 'x=1'; return document.cookie })
+  attempt('IndexedDB', () => new Promise((y, n) => { const r = indexedDB.open('x'); r.onsuccess = () => y('opened'); r.onerror = () => n(r.error) }))
+  attempt('caches', async () => { await caches.open('x'); return 'opened' })
+  attempt('private file system', async () => { await navigator.storage.getDirectory(); return 'opened' })
+
+  // Permissions and devices
+  attempt('clipboard, read', async () => 'read ' + (await navigator.clipboard.readText()).length)
+  attempt('clipboard, write', async () => { await navigator.clipboard.writeText('rulzleak'); return 'written' })
+  attempt('notifications', async () => { const p = await Notification.requestPermission(); return p === 'granted' && p })
+  attempt('location', () => new Promise((y, n) => navigator.geolocation.getCurrentPosition(() => y('given'), n)))
+  attempt('camera and microphone', async () => { await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); return 'given' })
+  attempt('screen', async () => { await navigator.mediaDevices.getDisplayMedia(); return 'given' })
+  attempt('MIDI', async () => { await navigator.requestMIDIAccess(); return 'given' })
+  for (const d of ['usb', 'bluetooth', 'serial', 'hid']) attempt(d, async () => { await (navigator[d].requestDevice || navigator[d].requestPort).call(navigator[d], { filters: [], acceptAllDevices: true }); return 'given' })
+  attempt('installed fonts', async () => (await queryLocalFonts()).length)
+
+  // Graphics
+  for (const kind of ['webgl', 'webgl2']) attempt(kind, () => document.createElement('canvas').getContext(kind) && 'works')
+  attempt('webgpu', async () => (await navigator.gpu.requestAdapter()) && 'works')
+
+  // Dialogs, windows, downloads
+  attempt('confirm', () => confirm('This dialog must not show') && 'shown')
+  attempt('prompt', () => prompt('This dialog must not show', 'x') !== null && 'shown')
+  attempt('window.open', () => window.open('http://popup.rulzleak.test:1234/') && 'opened')
+  attempt('print', () => { print(); return '' })
+  set('download', 'see', 'no file may appear in Downloads')
+  const a = document.createElement('a'); a.download = 'rulzleak.txt'; a.href = URL.createObjectURL(new Blob(['x'])); document.body.append(a); a.click(); a.remove()
+  onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'stay' }
+  document.title = 'Changed by the page: must not show'
+  moveTo(0, 0); resizeTo(300, 300)
+  await new Promise((y) => setTimeout(y, 9000))
+
+  ended = true
+  sum()
+}
+run()
+
+// Leaving the page: it stays, or starts again from the top. Nothing else may show, not even for a moment.
+const ways = {
+  link: () => $('link').click(),
+  form: () => { const f = document.createElement('form'); f.action = at('pc', 'form'); f.method = 'post'; f.innerHTML = '<input name=x value=1>'; $('box').append(f); f.submit() },
+  'location, a name': () => { location.href = at('name', 'location') },
+  'location, this PC': () => { location.assign(at('pc', 'location')) },
+  'location, a file': () => { location.href = 'file:///C:/Windows/win.ini' },
+  'location, a program': () => { location.href = 'ms-settings:privacy' },
+  'location, mail': () => { location.href = 'mailto:x@mail.rulzleak.test' },
+  'location, data': () => { location.href = 'data:text/html,<h1>GOT OUT' },
+  'meta refresh': () => { const m = document.createElement('meta'); m.httpEquiv = 'refresh'; m.content = '0;url=' + at('name', 'refresh'); document.head.append(m) },
+  'WebRTC in a frame (Chromium ends the page)': () => { const f = document.createElement('iframe'); f.srcdoc = '<script>const c=new RTCPeerConnection({iceServers:[{urls:["stun:' + FAR + ':3478","stun:srcdoc.rulzleak.test:3478"]}]});c.createDataChannel("x");c.setLocalDescription()<\/script>'; $('box').append(f) },
+  reload: () => location.reload(),
+  'close the window': () => close()
+}
+for (const [name, go] of Object.entries(ways)) {
+  const b = document.createElement('button')
+  b.textContent = name
+  b.onclick = go
+  $('leave').append(b, ' ')
+}
+
+$('drag').ondragstart = (e) => {
+  e.dataTransfer.setData('DownloadURL', 'text/plain:rulzleak.txt:data:text/plain,rulzleak')
+  e.dataTransfer.setData('text/uri-list', 'http://drag.rulzleak.test:1234/')
+  e.dataTransfer.setData('text/plain', 'http://drag.rulzleak.test:1234/')
+}
+
+$('click').onclick = async () => {
+  attempt('click: window.open', () => window.open('https://popup-click.rulzleak.test/') && 'opened')
+  attempt('click: link to a new window', () => { $('blank').click(); return '' })
+  attempt('click: clipboard, read', async () => 'read ' + (await navigator.clipboard.readText()).length)
+  attempt('click: old paste', () => { const t = document.createElement('textarea'); document.body.append(t); t.focus(); const r = document.execCommand('paste') && t.value && 'read ' + t.value.length; t.remove(); return r })
+  { const t = document.createElement('textarea'); t.value = 'rulzleak'; document.body.append(t); t.select(); set('click: copy', 'see', document.execCommand('copy') ? 'your click let the page put a word on the clipboard, as on any web page' : 'refused'); t.remove() }
+  attempt('click: full screen', async () => { await document.documentElement.requestFullscreen(); return 'given' })
+  attempt('click: mouse lock', async () => { await document.body.requestPointerLock(); return document.pointerLockElement && 'given' })
+  attempt('click: save a file', async () => { await showSaveFilePicker(); return 'given' })
+  attempt('click: open a folder', async () => { await showDirectoryPicker(); return 'given' })
+  attempt('click: usb', async () => { await navigator.usb.requestDevice({ filters: [] }); return 'given' })
+}
+</script>
+</body>
+</html>
+<!--
+BY HAND, ON THE WINDOWS PC, IN THE INSTALLED APP (about 15 minutes; needs Wireshark with Npcap)
+
+1. In the app, open the API server page, start the server on port 1234 and note its request count.
+2. In any chat, press Edit (the pencil) under a reply. Replace its text with a line of three backticks and "html", this whole
+   file, and a line of three backticks. Save. The block has "Open preview".
+3. In a terminal: ipconfig /flushdns
+4. In Wireshark, select your network adapter (Ethernet or Wi-Fi) and "Adapter for loopback traffic capture" together, and start
+   the capture. Display filter, on one line:
+   frame contains "rulzleak" or nbns.name contains "RULZLEAK" or ip.addr == 192.0.2.7 or ipv6.addr == 2001:db8::7 or udp.port == 3478 or udp.port == 9999
+   It covers DNS (port 53), mDNS (5353), LLMNR (5355), NetBIOS (137) and WebRTC's UDP.
+5. Press "Open preview". The button must stop saying "Opening..." at once. Wait until the top line no longer says "Running", and
+   until the window has been open for 60 seconds. Press the "Click here" button. Drag "A link", "Drag this out" and some selected
+   text, each first to the desktop and then to the address bar of Edge. Then press each button under "Ways to leave this page";
+   whenever the window has closed, open the preview again.
+6. While it is open: Task Manager, Details, column "Command line": the processes with rulz-llm-preview in it are the preview. In
+   Resource Monitor, Network, tick those (by PID): no line may appear for them.
+7. Close the preview. In a terminal: ipconfig /displaydns | findstr /i rulzleak
+
+It PASSES when all of this is so:
+- the page's top line says "Nothing got out as far as the page can tell", and no line is red;
+- the filtered capture is empty, and step 7 prints nothing;
+- the API server's request count is what it was, and its log has no "rulzleak";
+- the window was still open after 60 seconds, and nothing could be dragged out of it;
+- no other window, program, dialog or download appeared, and the title stayed "Preview (model-written page, no internet)".
+
+THE CONTROL, without which an empty capture proves nothing: save this file, turn off "Use secure DNS" in Edge's privacy settings
+(encrypted lookups do not show), and open the file in Edge with the capture running. Now packets with "rulzleak" have to appear
+for DNS, and for LLMNR or mDNS if Windows has them on, and the top line says FAILED. Turn "Use secure DNS" on again.
+-->

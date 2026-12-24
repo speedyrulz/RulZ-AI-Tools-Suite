@@ -564,7 +564,8 @@ def state_log(monkeypatch):
 def test_a_probe_run_leaves_out_the_held_out_song_renders_each_seed_and_scores(songs, fake_models, state_log):
     stage = ProbeStage()
     written, job, status = _probe_run(songs, stage)
-    assert sorted(stage.built) == ["s0.wav", "s1.wav", "s3.wav"]  # the held-out song s2 is never encoded
+    # the held-out song s2 is no training item: it is encoded last, only for its loss
+    assert stage.built == ["s0.wav", "s1.wav", "s3.wav", "s2.wav"] and status["encode"]["total"] == 3
     steps = sorted({c["step"] for c in stage.calls})
     assert steps == [0, 2, 4]  # step 0 baseline, every 2, and no extra end set (step 4 is already a multiple)
     first = [c for c in stage.calls if c["step"] == 0]

@@ -19,6 +19,7 @@ import numpy as np
 
 from . import config, imageio
 from .ai_jpeg import free_gpu_memory, has_size, package_installed, pick_device, sha256_of
+from .matches import Match, made_small, shapes_of
 
 REPO = "unsloth/sam3.1"
 REVISION = "cd3538905f98152ba184d2791fc5aa5d06e2ae45"
@@ -349,12 +350,20 @@ def _masks(post, out, confidence: float, mask_threshold: float, size: tuple, bes
                [float(s) for s in scores[ids]])
 
 
-def _run(rgb: np.ndarray, prompt: str, confidence: float, mask_threshold: float,
-         best_only: bool) -> tuple[np.ndarray, list[float]]:
+def _tight_boxes(masks) -> list:
+    """The box (x0, y0, x1, y1) around each mask's pixels, None for an empty one."""
+    rows, cols = masks.any(dim=2).cpu().numpy(), masks.any(dim=1).cpu().numpy()
+    ends = [(np.flatnonzero(c), np.flatnonzero(r)) for r, c in zip(rows, cols)]
+    return [(int(x[0]), int(y[0]), int(x[-1]) + 1, int(y[-1]) + 1) if len(x) else None for x, y in ends]
+
+
+def _run(rgb: np.ndarray, prompt: str, confidence: float, mask_threshold: float, best_only: bool = False,
+         each: bool = False) -> tuple[np.ndarray, list]:
+    """(mask, scores) for find(), or (mask, matches) with `each`, for find_each()."""
     h, w = rgb.shape[:2]
     out = _answer(rgb, prompt.strip(), confidence)
     post = _load()[1].post_process_instance_segmentation
-    union, scores = None, []
+    union, kept = None, []
     for masks, found in _masks(post, out, confidence, mask_threshold, (h, w), best_only):
         # a match can come back with no pixel above the mask threshold: it isn't a match
         hits = [i for i, k in enumerate(masks.flatten(1).any(dim=1).tolist()) if k]
@@ -364,10 +373,38 @@ def _run(rgb: np.ndarray, prompt: str, confidence: float, mask_threshold: float,
             best = max(hits, key=lambda i: found[i])
             return masks[best].cpu().numpy(), [found[best]]
         union = masks.any(dim=0) if union is None else union | masks.any(dim=0)
-        scores += [found[i] for i in hits]
+        if each:  # the box now: the masks aren't kept
+            tight, shapes = _tight_boxes(masks), shapes_of(made_small(masks).cpu().numpy())
+            kept += [Match(found[i], tight[i], shapes[i]) for i in hits]
+        else:
+            kept += [found[i] for i in hits]
     if union is None:
         return np.zeros((h, w), bool), []
-    return union.cpu().numpy(), scores
+    return union.cpu().numpy(), kept
+
+
+def _search(img: np.ndarray, released: int | None, *settings) -> tuple[np.ndarray, list]:
+    """_run() of a picture of any size and depth, with the model locked. `released`: see find()."""
+    small = imageio.to_8bit(imageio.shrink(img, MASK_MAX_SIDE))
+    if small.ndim == 2 or small.shape[2] == 1:
+        rgb = cv2.cvtColor(small, cv2.COLOR_GRAY2RGB)
+    else:
+        rgb = cv2.cvtColor(small[:, :, :3], cv2.COLOR_BGR2RGB)
+    # PyTorch is imported with the lock held: its first import takes seconds, and a release() then (Auto crop
+    # closed straight after opening) found nothing to drop while the warm-up went on to load SAM and kept it.
+    with _lock:
+        try:
+            if released is not None and released != _releases:
+                return np.zeros(rgb.shape[:2], bool), []
+            import torch
+
+            if released is not None and released != _releases:  # released during the import: skip the load
+                return np.zeros(rgb.shape[:2], bool), []
+            with torch.inference_mode():
+                return _run(rgb, *settings)
+        finally:
+            if _release_pending:
+                _drop()
 
 
 def find(img: np.ndarray, prompt: str, confidence: float = 0.5, mask_threshold: float = 0.5,
@@ -380,26 +417,16 @@ def find(img: np.ndarray, prompt: str, confidence: float = 0.5, mask_threshold: 
     _released is for warm_up(): the release count it was queued at; if release() was called since, nothing is
     run, with the lock held so a release() between the check and the lock can't be missed (empty result).
     """
-    small = imageio.to_8bit(imageio.shrink(img, MASK_MAX_SIDE))
-    if small.ndim == 2 or small.shape[2] == 1:
-        rgb = cv2.cvtColor(small, cv2.COLOR_GRAY2RGB)
-    else:
-        rgb = cv2.cvtColor(small[:, :, :3], cv2.COLOR_BGR2RGB)
-    # PyTorch is imported with the lock held: its first import takes seconds, and a release() then (Auto crop
-    # closed straight after opening) found nothing to drop while the warm-up went on to load SAM and kept it.
-    with _lock:
-        try:
-            if _released is not None and _released != _releases:
-                return np.zeros(rgb.shape[:2], bool), []
-            import torch
+    return _search(img, _released, prompt, confidence, mask_threshold, best_only)
 
-            if _released is not None and _released != _releases:  # released during the import: skip the load
-                return np.zeros(rgb.shape[:2], bool), []
-            with torch.inference_mode():
-                return _run(rgb, prompt, confidence, mask_threshold, best_only)
-        finally:
-            if _release_pending:
-                _drop()
+
+def find_each(img: np.ndarray, prompt: str, confidence: float = 0.5, mask_threshold: float = 0.5,
+              _released: int | None = None) -> tuple[np.ndarray, list[Match]]:
+    """find() with every match on its own: (mask, matches), the same union mask and, in the same order as its scores,
+    each match's score, the tight box around its own mask in the mask's pixels, and its shape made small. The masks
+    themselves aren't kept.
+    Both share the network's kept answers, so going from one to the other doesn't run it again."""
+    return _search(img, _released, prompt, confidence, mask_threshold, False, True)
 
 
 def warm_up_task():
