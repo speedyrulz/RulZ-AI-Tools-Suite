@@ -22,25 +22,39 @@ and [Phone Access](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding
    [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) page, tagged `coding-agent-android-v<version>`.
    Or build it yourself, see *Building* below.
 4. Tap **Add computer**, then **Scan QR code** and point the camera at the QR code in the computer's Settings (the app
-   asks for camera access the first time). You can also scan it with the phone's camera app and tap the link, or tap
-   **No camera? Type it in instead** and paste the pairing link or type the address, port and pairing code shown next
-   to the QR code. The scanner reads the code on the phone; no picture leaves it.
+   asks for camera access the first time). You can also scan it with the phone's camera app, tap the link and
+   then **Connect**. Or tap **No camera? Type it in instead**: paste the pairing link and tap **Use**, or type the
+   address, port and pairing code shown next to the QR code and tap **Connect**. The scanner reads the code on the phone; no picture leaves it.
 
 The app remembers the computer and reconnects by itself, also after the phone sleeps or switches networks
 (more slowly while the app is in the background, to save battery). After a wrong pairing code it doesn't try again
 by itself, since every try counts towards the computer's limit; **Try again** on the banner does. The app's data
 (the computer's address and pairing code) is left out of Android backups.
 
-**Several computers** (0.23.0): pair more than one and every one stays connected, not only the one on screen. The
-Computers page shows each one's state (working, waiting for you, paused, idle with its project, offline, or why it
-turned the phone away). Notifications come from all of them, named by computer when you have more than one; their
-buttons answer on that computer, and tapping one opens that computer's project. The ongoing notification, the widget
-and the tile show the computer that needs you most. With the app closed, the other computers stay connected only
-while **Stay connected in the background** is on. A computer that turned the phone away (wrong code, locked) is only
-tried again when you open it or press **Try again**, also after the app restarts. You still work in one computer at a
-time; works with any RulZ Coding Agent version.
+**Several computers** (0.23.0): pair more than one and every one stays connected, not only the one on screen.
+You work in one computer at a time.
+
+<details><summary>How several computers work together</summary>
+
+- The Computers page shows each one's state (working, waiting for you, paused, idle with its project, offline, or why it turned the phone away).
+- Notifications come from all of them, named by computer when you have more than one; their buttons answer on that computer, and tapping one opens that computer's project.
+- The ongoing notification, the widget and the tile show the computer that needs you most.
+- While the app isn't on screen, the other computers stay connected only while **Stay connected in the background** is on.
+- A computer that turned the phone away (wrong code, locked) is only tried again when you open it or press **Try again**, also after the app restarts.
+- It works with any RulZ Coding Agent version.
+
+</details>
 
 ## What you can do
+
+Many features need a minimum version of RulZ Coding Agent on the computer: each entry below names it, and the wiki has
+them [in one table](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent-Android-App#features-and-versions).
+
+### Projects, chat and messages
+
+Open or create projects, give tasks, answer questions, add notes, queue tasks and attach PDFs.
+
+<details><summary>Show the details</summary>
 
 - **Projects**: the project open on the computer shows at the top; open another, create one, or browse the
   computer's folders with **Open folder**. The computer has one open project at a time, so opening one here opens it
@@ -73,6 +87,19 @@ time; works with any RulZ Coding Agent version.
   move up or down and remove for the ones that have not started, **Start queue** (with the warning and your yes for a
   model on a rented computer or at OpenRouter), **Pause** (after the running task), **Stop queue**, **Clear finished**,
   and why it paused. Each request runs as an ordinary task that waits for you on approvals and questions.
+- **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs (50 MB each) from the phone to the next
+  task. They are sent to the computer in pieces, with progress, cancel and **Try again**. This needs RulZ Coding Agent
+  0.23.0 on the computer; with an older one the paperclip stays hidden. The paperclip takes PDFs only: a message sent
+  from the computer with pictures shows them here as name chips (no thumbnails), and the phone cannot attach pictures.
+
+</details>
+
+### Approvals, steps, files and your app
+
+Answer **Is this OK?**, follow the steps and changed files, read the project's files, run and check your app.
+
+<details><summary>Show the details</summary>
+
 - **Is this OK?**: approval requests come up as a sheet over whatever you're looking at. **Allow**, **Allow for this
   task** or **Don't allow**; the back button leaves the app rather than refusing by accident. A question that is asked
   every time has no **Allow for this task** (needs RulZ Coding Agent 0.31.2).
@@ -105,10 +132,25 @@ time; works with any RulZ Coding Agent version.
   is only on the computer.
 - **Save to GitHub** is only on the computer: the phone can't start a save (the link to the repository shows in the
   conversation afterwards).
+
+</details>
+
+### Notifications, sharing and the widget
+
+Hear when a task ends or needs you, answer from the notification, share into the agent, see its state on the home screen.
+
+**Leave the app with the Home button.** Swiping it out of the recent apps list ends the background connection, and
+notifications stop until you open the app again.
+
+The widget, the tile and answering from a notification need **Stay connected in the background** (Settings >
+Notifications).
+
+<details><summary>Show the details</summary>
+
 - **Notifications** (Settings > Notifications): when a task finishes (with the agent's last words), and when it waits
   for you: a permission request, a question or a pause. Tap one to go to the project. They come only while the app
   isn't on screen, and a waiting notification disappears once it's answered, here or on the computer. To get them
-  while the app is closed, **Stay connected in the background** keeps the connection open, which Android shows as a
+  while you use other apps, **Stay connected in the background** keeps the connection open, which Android shows as a
   small ongoing notification that says what the agent is doing (working, waiting for your OK, a question, paused);
   while a task runs, the phone also stays awake so messages arrive right away. If they stop after the phone has been
   locked a while, use **Battery settings** to let the app run without battery limits. Settings explains why
@@ -144,6 +186,18 @@ time; works with any RulZ Coding Agent version.
   agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They
   stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect".
   If Android closed the app itself, that can take up to about half an hour (0.24.1).
+
+</details>
+
+### Models and settings
+
+Switch models and change the computer's settings.
+
+A model on a rented computer or at OpenRouter is only used when you choose it. With an OpenRouter model, your code and
+messages go to OpenRouter.
+
+<details><summary>Show the details</summary>
+
 - **Model quick switch**: tap the model under the project name to switch models (not during a task), with a shortcut to
   Model settings.
 - **Model settings** (Settings > AI model): the same as on the computer. **How it writes** covers temperature, top P,
@@ -153,6 +207,35 @@ time; works with any RulZ Coding Agent version.
   restarts a loaded model. Expert offload (MoE) is only on the computer; the phone sends only the settings you
   change, so a value set on the computer is kept. This needs RulZ Coding Agent 0.8.0 on the computer; the GPU split, draft tuning and
   estimate need RulZ LLM Suite 0.3.7, **Fill GPU n first** needs 0.83.0, and the draft model choice needs RulZ Coding Agent 0.9.2 and RulZ LLM Suite 0.3.9.
+- **Settings per mode** (0.10.0): Model settings shows the Coding and Reverse engineering settings from RulZ LLM Suite,
+  with **Settings for** to change each one's load settings, and a bar offers to reload a model that runs with others.
+  This needs RulZ Coding Agent 0.23.0 and RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
+- **Models on a rented computer** are marked **On a rental** and only used when you choose one. A batch run there needs
+  its switch on, for every run. Practice counts are those of the model in use. This needs RulZ Coding Agent 0.23.0 and
+  RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
+- **New versions** (0.25.0): at most once a day, when you open the app, it asks GitHub whether a newer RulZ Agent release
+  exists. If one does, a card on the Projects and Computers pages offers **Open download page** (in the browser; the app
+  never downloads or installs anything itself) and **Not now**, which hides it for that version. Settings > This phone
+  keeps showing it, and turns it off with **Tell me about new versions**.
+- **OpenRouter models** (0.11.0; needs RulZ Coding Agent 0.24.0 and RulZ LLM Suite 0.36.0) are marked **OpenRouter** with
+  **Free** or **Paid**. They are only used when you choose one, a batch run there needs its switch on, and a task shows
+  what it cost.
+- **Settings**: the AI model, keeping thinking open, approval level, instructions, extra tools and, under **Show
+  details**, the folder for new projects, the step limit and the command time limit (these change the computer's
+  settings); notifications; this phone's look and name; switch or forget computers. The RulZ LLM Suite address and
+  API key, phone access itself and recording tasks for reverse-engineering training can only be changed on the
+  computer.
+
+</details>
+
+### Reverse engineering and practice
+
+Start reverse-engineering and practice tasks, run batches, see the scoreboards.
+
+**In a batch run, tools that ask for approval are approved automatically.**
+
+<details><summary>Show the details</summary>
+
 - **Reverse engineering** (⋮ menu, and a card on a new project's first screen): start the tasks RulZ LLM Suite's
   Reverse Engineering page offers, run on the computer in the open project: analyse a program or folder with the
   Suite's question templates, clone pieces of it or all of it as new code, or start one of the training kit's
@@ -167,30 +250,10 @@ time; works with any RulZ Coding Agent version.
   ask for approval are approved automatically in a batch run. While it runs, the card shows the task, the progress and
   how many were solved; **Stop after this task** lets the current task finish, **Stop now** ends it at once. The
   **Scoreboard** lists the saved runs with their counts per outcome and each task's result.
-- **Settings**: the AI model, keeping thinking open, approval level, instructions, extra tools and, under **Show
-  details**, the folder for new projects, the step limit and the command time limit (these change the computer's
-  settings); notifications; this phone's look and name; switch or forget computers. The RulZ LLM Suite address and
-  API key, phone access itself and recording tasks for reverse-engineering training can only be changed on the
-  computer.
-- **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs (50 MB each) from the phone to the next
-  task. They are sent to the computer in pieces, with progress, cancel and **Try again**. This needs RulZ Coding Agent
-  0.23.0 on the computer; with an older one the paperclip stays hidden. The paperclip takes PDFs only: a message sent
-  from the computer with pictures shows them here as name chips (no thumbnails), and the phone cannot attach pictures.
-- **Settings per mode** (0.10.0): Model settings shows the Coding and Reverse engineering settings from RulZ LLM Suite,
-  with **Settings for** to change each one's load settings, and a bar offers to reload a model that runs with others.
-  This needs RulZ Coding Agent 0.23.0 and RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
-- **Models on a rented computer** are marked **On a rental** and only used when you choose one. A batch run there needs
-  its switch on, for every run. Practice counts are those of the model in use. This needs RulZ Coding Agent 0.23.0 and
-  RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
 - **Coding practice** (Project menu): the computer's coding practice scoreboard and runs, read only; runs are started
   and stopped on the computer. This needs RulZ Coding Agent 0.31.0 or later on the computer.
-- **New versions** (0.25.0): at most once a day, when you open the app, it asks GitHub whether a newer RulZ Agent release
-  exists. If one does, a card on the Projects and Computers pages offers **Open download page** (in the browser; the app
-  never downloads or installs anything itself) and **Not now**, which hides it for that version. Settings > This phone
-  keeps showing it, and turns it off with **Tell me about new versions**.
-- **OpenRouter models** (0.11.0; needs RulZ Coding Agent 0.24.0 and RulZ LLM Suite 0.36.0) are marked **OpenRouter** with
-  **Free** or **Paid**. They are only used when you choose one, a batch run there needs its switch on, and a task shows
-  what it cost.
+
+</details>
 
 ## Security
 
@@ -250,14 +313,20 @@ The APK isn't debuggable, so it starts faster. To attach a debugger or open the 
 
 ## Releasing
 
-The app lives in `apps/rulz-coding-agent-android` of the RulZ AI Tools Suite repository. Bump `version` in
-`package.json` and `versionName` (and `versionCode`, by one) in `android/app/build.gradle`, then push a tag:
+The app lives in `apps/rulz-coding-agent-android` of the RulZ AI Tools Suite repository. To release:
+
+1. Raise `version` in `package.json` and `package-lock.json` (`npm version <version> --no-git-tag-version` does both).
+2. In `android/app/build.gradle`, set `versionName` to the same version and raise `versionCode` by one.
+3. Merge to `main`. The suite's Auto tag workflow (`.github/workflows/auto-tag.yml`) pushes the tag
+   `coding-agent-android-v<version>` and starts the Apps workflow. It makes no tag when the versions disagree.
+
+Push the tag by hand only if that workflow failed:
 
 ```
-git tag coding-agent-android-v0.6.0 && git push origin coding-agent-android-v0.6.0
+git tag coding-agent-android-v<version> && git push origin coding-agent-android-v<version>
 ```
 
-The suite's Apps workflow checks the versions match, runs the tests, builds the APK and publishes it as
+The Apps workflow checks the versions match, runs the tests, builds the APK and publishes it as
 `RulZ-Agent-<version>.apk` in a release. The launcher picks the new release up and its QR code then points at it.
 The APK is signed with the debug key kept in the `ANDROID_DEBUG_KEYSTORE` repository secret (the base64 of
 `%USERPROFILE%\.android\debug.keystore`); it must stay the same key, or Android refuses to install an update over
@@ -267,7 +336,7 @@ an installed copy.
 
 ```
 npm run dev          # the app in a desktop browser at http://127.0.0.1:5199
-npm test             # unit tests (pairing links, the connection)
+npm test             # unit tests
 npm run typecheck
 ```
 

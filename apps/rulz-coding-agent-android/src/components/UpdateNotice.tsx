@@ -1,4 +1,4 @@
-import { openInBrowser } from '../lib/native'
+import { openLink } from '../lib/openLink'
 import { releasePage } from '../lib/update'
 import { selectAvailable, useUpdate } from '../stores/update'
 import { Button } from './ui'
@@ -17,7 +17,7 @@ export function UpdateNotice() {
         <Button size="sm" variant="ghost" onClick={() => useUpdate.getState().dismiss()}>
           Not now
         </Button>
-        <Button size="sm" variant="outline" onClick={() => void openInBrowser(releasePage(latest))}>
+        <Button size="sm" variant="outline" onClick={() => openLink(releasePage(latest))}>
           Open download page
         </Button>
       </div>
