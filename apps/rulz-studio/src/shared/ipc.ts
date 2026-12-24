@@ -4,7 +4,10 @@
 import type { GalleryQuery, TournamentFolder } from './gallery'
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
+import type { DatasetsApi } from './datasetExport'
+import type { LoraEntry } from './loraFiles'
 import type { ComfyFolderResult, ModelsCheckApi } from './modelsCheck'
+import type { NotificationPage, NotificationsApi } from './notifications'
 import type { PhonePairing, PhoneStatus } from './phone'
 import type { RentalApi, RentalState } from './rental'
 import type { SendArrival } from './sendTo'
@@ -62,7 +65,10 @@ export interface StudioApi {
   models: {
     /** Files of a model folder, from the first online server (or the one given). */
     list(folder: string, serverId?: string): Promise<string[]>
-    loras(serverId?: string): Promise<LoraInfo[]>
+    loras(serverId?: string): Promise<LoraEntry[]>
+    /** Forgets every cached model and LoRA list and what the servers said about their nodes, so the next reads see files
+     *  that were added just now. Window only. */
+    rescan(): Promise<void>
     /** Studio's own trigger words for a LoRA (kept by header hash, falling back to file name). */
     setTriggers(file: string, words: string[]): Promise<LoraInfo>
   }
@@ -213,6 +219,8 @@ export interface StudioApi {
   }
   /** The rented vast.ai card (src/shared/rental.ts). Window only: none of these is open to the phone. */
   rental: RentalApi
+  notifications: NotificationsApi
+  datasets: DatasetsApi
   on: {
     jobs(cb: (jobs: Job[]) => void): () => void // full list, throttled to at most 5 per second
     preview(cb: (frame: PreviewFrame) => void): () => void
@@ -228,6 +236,8 @@ export interface StudioApi {
     sendTo(cb: () => void): () => void
     /** The rental changed (sent every few seconds while there is one: its cost goes on). */
     rental(cb: (state: RentalState) => void): () => void
+    /** A notification was clicked: show this page. The window also came forward. */
+    openPage(cb: (page: NotificationPage) => void): () => void
   }
 }
 

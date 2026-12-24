@@ -2,6 +2,7 @@ import type { StudioApi } from '@shared/ipc'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
 import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
 import type { RentalState } from '@shared/rental'
+import type { DatasetFolder, DatasetPreview, DatasetRequest } from '@shared/datasetExport'
 import { EXTEND_DEFAULT_FRAMES, EXTEND_MIN_FRAMES, extendedFrames, extendProblem, isVideoTask } from '@shared/video'
 import { createFakeRental, type FakeRentalControls, type RentalScenario } from './fakeRental'
 import type { Look } from '@shared/looks'
@@ -21,6 +22,8 @@ import {
   type WorkflowValue
 } from '@shared/workflows'
 import type { GalleryQuery } from '@shared/gallery'
+import type { LoraEntry } from '@shared/loraFiles'
+import type { NotificationPage, NotificationSettings } from '@shared/notifications'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -541,7 +544,7 @@ export interface FakeState {
   servers: ServerConfig[]
   statuses: ServerStatus[]
   recipes: RecipeSummary[]
-  loras: LoraInfo[]
+  loras: LoraEntry[]
   files: Record<string, string[]>
   jobs: Job[]
   items: LibraryItem[]
@@ -588,6 +591,9 @@ export interface FakeState {
   /** Likeness scores: what the scorer says, the people, the records by test, what the next pick returns, and the
    *  calls made (score, cancel, redrawGrid, downloadModels). */
   workflows: FakeWorkflowsState
+  /** Export for training: what the folder dialog answers next (null = cancelled), and the runs that were asked for. */
+  datasetFolder: DatasetFolder | null
+  datasetRuns: DatasetRequest[]
   likeness: {
     scorer: ScorerState
     people: Person[]
@@ -620,6 +626,8 @@ export interface FakeControls {
   state: FakeState
   /** The rental: its state, what the page sent, and a switch for its phase (also reflected in the server list). */
   rental: FakeRentalControls
+  /** A notification was clicked. */
+  openPage(page: NotificationPage): void
   setOnline(serverId: string, online: boolean): void
   setMissing(serverId: string, files: { folder: string; file: string }[]): void
   emitJobs(): void
@@ -893,6 +901,26 @@ export function makeWorkflowItem(i = 9, form: WorkflowForm = harbourForm(1)): Li
   }
 }
 
+/** The export's rules as far as the pages show them (the real ones are in main/library/exportDataset.ts). */
+function datasetPreview(state: FakeState, ids: string[], word: string): DatasetPreview {
+  const out: DatasetPreview = { pictures: [], skipped: [] }
+  for (const id of ids) {
+    const item = state.items.find((i) => i.id === id)
+    if (!item) out.skipped.push({ id, reason: 'missing' })
+    else if (item.kind === 'video') out.skipped.push({ id, reason: 'clip' })
+    else if (item.kind === 'grid') out.skipped.push({ id, reason: 'grid' })
+    else {
+      const task = state.recipes.find((r) => r.id === item.settings.recipeId)?.task
+      const prompt = String(item.settings.values.prompt ?? '')
+      const caption = (word.trim() ? prompt.split(word.trim()).join('') : prompt).replace(/\s+/g, ' ').trim()
+      if (task === 'edit') out.pictures.push({ id, caption: null, noCaption: 'instruction' })
+      else if (!caption) out.pictures.push({ id, caption: null, noCaption: 'no-prompt' })
+      else out.pictures.push({ id, caption, ...(task === 'inpaint' ? { inpaint: true as const } : {}) })
+    }
+  }
+  return out
+}
+
 /** `withVideo` adds the two video LoRA files, the extend recipe and one finished clip (the tests of the other pages leave it off).
  *  `withExtended` also adds a clip that was extended once, with its source clip's file stored. */
 export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boolean; rental?: RentalScenario } = {}): FakeStudio {
@@ -951,6 +979,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     phone: { enabled: false, state: 'off', port: PHONE_DEFAULT_PORT, addresses: ['100.64.0.10'], clients: [] },
     phoneToken: 'example-pairing-code-not-real',
     sendTo: { pending: [], done: [], freshReads: [], appearing: [] },
+    datasetFolder: { path: 'D:\\Example\\Dataset', firstNumber: 1 },
+    datasetRuns: [],
     workflows: { entries: makeFakeWorkflows(), updated: {}, layouts: {}, last: {}, runs: [], failSave: null, failList: null },
     likeness: {
       scorer: { state: 'ready', trainerVersion: '4.117.0', secondFace: true, missingMB: 0 },
@@ -994,6 +1024,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     opts.rental ?? 'none'
   )
   const rentalCbs = new Set<Listener<RentalState>>()
+  const openPageCbs = new Set<(page: NotificationPage) => void>()
+  const notifications: NotificationSettings = { rental: true }
   rentalFake.subscribe((s) => rentalCbs.forEach((cb) => cb(s)))
   const jobsCbs = new Set<Listener<Job[]>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
@@ -1222,6 +1254,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       async loras() {
         return structuredClone(state.loras)
       },
+      async rescan() {
+        call('models.rescan')
+      },
       async setTriggers(file, words) {
         const l = state.loras.find((x) => x.file === file)
         if (!l) throw new Error(`No LoRA ${file}`)
@@ -1273,6 +1308,33 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       mediaUrl(ref) {
         // 'input:<sha>' or 'clip:<sha>'
         return svgDataUrl(ref.slice(ref.indexOf(':') + 1).slice(0, 12))
+      }
+    },
+    datasets: {
+      async preview(ids, options) {
+        call('datasets.preview')
+        return datasetPreview(state, ids, options.removeWord)
+      },
+      async chooseFolder() {
+        call('datasets.chooseFolder')
+        return structuredClone(state.datasetFolder)
+      },
+      async run(req) {
+        call('datasets.run')
+        if (!state.datasetFolder) throw new Error('Choose a folder for the pictures first.')
+        state.datasetRuns.push(structuredClone(req))
+        const { pictures, skipped } = datasetPreview(state, req.ids, req.removeWord)
+        const first = state.datasetFolder.firstNumber
+        return {
+          path: state.datasetFolder.path,
+          written: pictures.map((_p, i) => `${String(first + i).padStart(3, '0')}.png`),
+          captions: pictures.filter((p) => p.caption !== null).length,
+          skipped,
+          failed: []
+        }
+      },
+      async openFolder() {
+        call('datasets.openFolder')
       }
     },
     workflows: {
@@ -1827,7 +1889,25 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
         call(`likeness.redrawGrid:${testId}`)
       }
     },
+    notifications: {
+      async get() {
+        return { ...notifications }
+      },
+      async set(settings) {
+        call(`notifications.set:${settings.rental}`)
+        notifications.rental = settings.rental
+        return { ...notifications }
+      },
+      async test() {
+        call('notifications.test')
+        return { error: null }
+      }
+    },
     on: {
+      openPage(cb) {
+        openPageCbs.add(cb)
+        return () => openPageCbs.delete(cb)
+      },
       likeness(cb) {
         likenessCbs.add(cb)
         return () => likenessCbs.delete(cb)
@@ -1870,6 +1950,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
   const fake: FakeControls = {
     state,
     rental: rentalFake.controls,
+    openPage(page) {
+      openPageCbs.forEach((cb) => cb(page))
+    },
     setOnline(serverId, online) {
       const s = state.statuses.find((x) => x.id === serverId)
       if (s) s.online = online

@@ -1,15 +1,22 @@
 import type { LikenessResult } from '@shared/likeness'
-import type { CheckpointGroup, GpuChoice, JobSettings, LibraryItem, PromptSet, TestSpec, TestStatus } from '@shared/types'
+import type { CheckpointGroup, GpuChoice, JobSettings, LibraryItem, PromptSet, RecipeSummary, TestSpec, TestStatus } from '@shared/types'
 import { create } from 'zustand'
 import { api } from '../lib/api'
-import { planFromItem } from '../lib/create'
+import { clampStrength, choicesFor, findVariant, hasParam, onlineServerIds, planFromItem, visibleParams } from '../lib/create'
+import { isRentalId, rentalAlive } from '../lib/rental'
 import { renderGridPng } from '../lib/gridDraw'
 import { errorMessage, guard, notifyError, notifyInfo } from '../lib/notify'
 import { joinPrompt } from '@shared/looks'
 import { firstPrompt } from '../lib/wildcards'
 import {
   DEFAULT_STRENGTHS,
+  TEST_PROMPTS_ID,
+  againName,
   availableAxisKinds,
+  draftFromAxis,
+  effectiveCard,
+  modeForSpec,
+  samePrompts,
   newAxisDraft,
   toggleFile,
   type AxisDraft,
@@ -20,6 +27,7 @@ import { useCatalog } from './catalog'
 import { useCreate } from './create'
 import { useGallery } from './gallery'
 import { usePresets } from './presets'
+import { useRental } from './rental'
 import { selectOnlineIds, useServers } from './servers'
 
 interface TestsState {
@@ -43,6 +51,16 @@ interface TestsState {
   x: AxisDraft | null
   y: AxisDraft | null
   promptSetId: string
+  /** The prompts of the test that was set up again; null = the list has no such choice. */
+  testPrompts: string[] | null
+  /** What Set up again could not bring back, one sentence each. */
+  setupNotes: string[]
+  /** LoRA files taken out of the choices because the server no longer has them. */
+  missingFiles: string[]
+  /** The next list of training runs picks the one that holds the chosen files (after Set up again). */
+  pickStem: boolean
+  /** The page is to scroll to the form. */
+  formRequest: boolean
   seeds: number[]
   /** null = the default card. */
   card: GpuChoice | null
@@ -59,6 +77,10 @@ interface TestsState {
   load: () => Promise<void>
   setTests: (tests: TestStatus[]) => void
   takeFromCreate: (silent?: boolean) => boolean
+  /** Puts an old test back into the form, as copies, and opens the Test page on it. */
+  setUpAgain: (status: TestStatus) => Promise<void>
+  dismissSetupNotes: () => void
+  formShown: () => void
   setBase: (settings: JobSettings, source: string) => void
   /** Gallery's "Test these settings". */
   openWithItem: (item: LibraryItem) => void
@@ -239,6 +261,78 @@ export function resetTestsModule(): void {
   gridRenderer = renderGridPng
 }
 
+/** The form as a new base leaves it. */
+function freshForm(settings: JobSettings) {
+  const recipe = useCatalog.getState().recipes.find((r) => r.id === settings.recipeId)
+  const kinds = availableAxisKinds(settings, recipe)
+  const first = kinds.includes('loraStrength') ? 'loraStrength' : kinds[0]
+  const seed = Number(settings.values.seed ?? 0)
+  return {
+    base: settings,
+    strengthSlot: 0,
+    strengthValues: [...DEFAULT_STRENGTHS],
+    ckptSlot: 0,
+    ckptFiles: [] as string[],
+    ckptNone: false,
+    ckptGroupStem: '',
+    x: first ? newAxisDraft(first, settings, recipe) : null,
+    y: null as AxisDraft | null,
+    seeds: [Number.isFinite(seed) ? seed : 0],
+    name: null as string | null,
+    testPrompts: null,
+    setupNotes: [] as string[],
+    missingFiles: [] as string[],
+    pickStem: false
+  }
+}
+
+/** The LoRA files the server has; an empty list means not known. */
+async function serverLoras(serverId: string | undefined): Promise<string[]> {
+  try {
+    return (await api().models.loras(serverId)).map((l) => l.file)
+  } catch {
+    return []
+  }
+}
+
+/** The card a test ran on, when it can be chosen again, and what to say when it cannot. A rental costs money: it is
+ *  chosen only when the test ran on it and it is still there. */
+function cardAgain(gpu: GpuChoice): { card: GpuChoice | null; note?: string } {
+  if (gpu === 'both') return { card: gpu }
+  const { servers, statuses } = useServers.getState()
+  if (isRentalId(gpu)) {
+    const { state, loaded } = useRental.getState()
+    if (!loaded || rentalAlive(state?.rental, gpu)) return { card: gpu }
+    return { card: null, note: 'The rental this test ran on is gone. The default card is chosen instead: a rental costs money, so none is picked for you.' }
+  }
+  const server = servers.find((s) => s.id === gpu)
+  if (!server || !server.enabled) return { card: null, note: 'The card this test ran on is not in the server list any more. The default card is chosen instead.' }
+  if (!onlineServerIds(servers, statuses).includes(gpu)) return { card: gpu, note: `The card this test ran on (${server.name}) is offline. The default card is used until it is back.` }
+  return { card: gpu }
+}
+
+/** The chosen own card does not answer: another card's lists then say nothing about the files of this one. */
+function chosenCardOffline(card: GpuChoice | null): boolean {
+  if (!card || card === 'both' || isRentalId(card)) return false
+  const { servers, statuses } = useServers.getState()
+  return !onlineServerIds(servers, statuses).includes(card)
+}
+
+/** Model files of the base settings that a folder list no longer has. An empty or failed list means not known; a rental
+ *  downloads what it needs. */
+async function missingModels(base: JobSettings, recipe: RecipeSummary, serverId: string | undefined): Promise<string[]> {
+  if (serverId && isRentalId(serverId)) return []
+  const found = await Promise.all(
+    recipe.modelSlots.map(async ({ slot, folder }) => {
+      const file = base.models[slot]
+      if (!file) return null
+      const list = await api().models.list(folder, serverId).catch((): string[] => [])
+      return list.length > 0 && !list.includes(file) ? file : null
+    })
+  )
+  return [...new Set(found.filter((f): f is string => f !== null))]
+}
+
 export const useTests = create<TestsState>()((set, get) => ({
   tests: [],
   promptSets: [],
@@ -257,6 +351,11 @@ export const useTests = create<TestsState>()((set, get) => ({
   x: null,
   y: null,
   promptSetId: '',
+  testPrompts: null,
+  setupNotes: [],
+  missingFiles: [],
+  pickStem: false,
+  formRequest: false,
   seeds: [],
   card: null,
   name: null,
@@ -334,25 +433,114 @@ export const useTests = create<TestsState>()((set, get) => ({
   },
 
   setBase: (settings, source) => {
-    const recipe = useCatalog.getState().recipes.find((r) => r.id === settings.recipeId)
-    const kinds = availableAxisKinds(settings, recipe)
-    const first = kinds.includes('loraStrength') ? 'loraStrength' : kinds[0]
-    const seed = Number(settings.values.seed ?? 0)
-    set({
-      base: settings,
-      baseSource: source,
-      strengthSlot: 0,
-      strengthValues: [...DEFAULT_STRENGTHS],
-      ckptSlot: 0,
-      ckptFiles: [],
-      ckptNone: false,
-      ckptGroupStem: '',
-      x: first ? newAxisDraft(first, settings, recipe) : null,
-      y: null,
-      seeds: [Number.isFinite(seed) ? seed : 0],
-      name: null
-    })
+    // the prompts of an old test go with its base; a saved set stays chosen
+    set((s) => ({ ...freshForm(settings), baseSource: source, promptSetId: s.promptSetId === TEST_PROMPTS_ID ? '' : s.promptSetId }))
   },
+
+  setUpAgain: async (status) => {
+    const spec = structuredClone(status.run.spec)
+    const recipe = useCatalog.getState().recipes.find((r) => r.id === spec.base.recipeId)
+    const mode = modeForSpec(spec)
+    const form = freshForm(spec.base)
+    const notes: string[] = []
+    const variant = recipe?.variants.find((v) => v.id === spec.base.variantId)
+    if (!recipe) notes.push(`The recipe ${spec.base.recipeId} is not installed any more, so this test cannot run.`)
+    else if (!variant) notes.push(`The model variant ${spec.base.variantId} is not in the recipe any more. Take the settings from Create to choose another.`)
+
+    if (mode === 'strength' && spec.x.kind === 'loraStrength') {
+      form.strengthSlot = spec.x.loraIndex
+      form.strengthValues = [...spec.x.values]
+    } else if (mode === 'checkpoints' && spec.x.kind === 'loraFile') {
+      form.ckptSlot = spec.x.loraIndex
+      form.ckptNone = spec.x.files[0] === ''
+      form.ckptFiles = spec.x.files.filter((f) => f !== '')
+      form.pickStem = true
+    } else {
+      form.x = draftFromAxis(spec.x, spec.base, recipe)
+      form.y = spec.y ? draftFromAxis(spec.y, spec.base, recipe) : null
+    }
+    // values the page could not show (and so not untick) are taken out, and named
+    for (const d of mode === 'xy' ? [form.x, form.y] : []) {
+      if (!d || !recipe) continue
+      if (d.kind === 'variant') {
+        const gone = d.choices.filter((id) => !recipe.variants.some((v) => v.id === id))
+        d.choices = d.choices.filter((id) => !gone.includes(id))
+        if (gone.length > 0) notes.push(`Model variants that are not in the recipe any more were taken out: ${gone.join(', ')}.`)
+      }
+      if (d.kind === 'sampler') {
+        const param = hasParam(visibleParams(recipe, findVariant(recipe, spec.base.variantId)), 'sampler')
+        const known = param ? choicesFor(param) : []
+        const gone = known.length > 0 ? d.choices.filter((c) => !known.includes(c)) : []
+        d.choices = d.choices.filter((c) => !gone.includes(c))
+        if (gone.length > 0) notes.push(`Samplers that are not known any more were taken out: ${gone.join(', ')}.`)
+      }
+    }
+    const strengths = [spec.x, spec.y].flatMap((a) => (a?.kind === 'loraStrength' ? a.values : []))
+    if (strengths.some((v) => clampStrength(v) !== v)) notes.push('Some strengths of this test cannot be held on this page. They are rounded to two decimals or moved to the nearest limit.')
+
+    const prompts = spec.prompts ?? []
+    const saved = prompts.length > 0 ? get().promptSets.find((p) => samePrompts(p.prompts, prompts)) : undefined
+    const card = cardAgain(spec.gpu)
+    if (card.note) notes.push(card.note)
+
+    useGallery.getState().closeDetail()
+    set({
+      ...form,
+      baseSource: `the test "${spec.name}"`,
+      mode,
+      promptSetId: saved?.id ?? (prompts.length > 0 ? TEST_PROMPTS_ID : ''),
+      testPrompts: prompts.length > 0 ? prompts : null,
+      seeds: [...spec.seeds],
+      card: card.card,
+      name: againName(spec.name, get().tests.map((t) => t.run.spec.name)),
+      setupNotes: notes,
+      formRequest: true
+    })
+    useApp.getState().setPage('test')
+
+    // its files stay chosen while the test's own card is offline
+    if (chosenCardOffline(card.card)) {
+      if (mode === 'checkpoints') await get().loadGroups(card.card ?? undefined)
+      return
+    }
+    // which files are still there is asked from the card the test would run on now
+    const { servers, statuses } = useServers.getState()
+    const gpu = effectiveCard(card.card, servers, statuses, useRental.getState().state?.rental ?? null)
+    const serverId = gpu === 'both' ? undefined : gpu
+    const [loraFiles, models] = await Promise.all([serverLoras(serverId), recipe ? missingModels(spec.base, recipe, serverId) : []])
+    const known = new Set(loraFiles)
+    // another base was taken meanwhile: this check is about a form that is gone
+    if (get().base !== spec.base) return
+    if (models.length > 0) set((s) => ({ setupNotes: [...s.setupNotes, `Model files that are not on the server any more: ${models.join(', ')}.`] }))
+    if (known.size > 0) {
+      set((s) => {
+        const gone = new Set<string>()
+        const there = (f: string): boolean => {
+          if (f === '' || known.has(f)) return true
+          gone.add(f)
+          return false
+        }
+        const draft = (d: AxisDraft | null): AxisDraft | null => (mode === 'xy' && d?.kind === 'loraFile' ? { ...d, files: d.files.filter(there) } : d)
+        const ckptFiles = s.ckptFiles.filter(there)
+        const x = draft(s.x)
+        const y = draft(s.y)
+        // a LoRA that a file axis swaps out in every column is not used, so it is not reported
+        const swapped = new Set([spec.x, spec.y].flatMap((a) => (a?.kind === 'loraFile' ? [a.loraIndex] : [])))
+        const lost = spec.base.loras.filter((l, i) => !swapped.has(i) && !known.has(l.file)).map((l) => l.file)
+        return {
+          ckptFiles,
+          x,
+          y,
+          missingFiles: [...new Set([...s.missingFiles, ...gone])],
+          setupNotes: lost.length > 0 ? [...s.setupNotes, `LoRA files of the base settings that are not on the server any more: ${lost.join(', ')}.`] : s.setupNotes
+        }
+      })
+    }
+    if (mode === 'checkpoints') await get().loadGroups(serverId)
+  },
+
+  dismissSetupNotes: () => set({ setupNotes: [], missingFiles: [] }),
+  formShown: () => set({ formRequest: false }),
 
   openWithItem: (item) => {
     // The Test page knows recipes only.
@@ -375,7 +563,7 @@ export const useTests = create<TestsState>()((set, get) => ({
 
   pickGroup: (stem) => {
     const group = get().groups.find((g) => g.stem === stem)
-    set({ ckptGroupStem: stem, ckptFiles: group ? group.files.map((f) => f.file) : [] })
+    set({ ckptGroupStem: stem, ckptFiles: group ? group.files.map((f) => f.file) : [], pickStem: false })
   },
 
   toggleCkptFile: (file) => {
@@ -387,17 +575,20 @@ export const useTests = create<TestsState>()((set, get) => ({
   loadGroups: async (serverId) => {
     const ticket = ++groupsTicket
     set({ groupsLoading: true })
-    const groups = await guard(() => api().tests.checkpointGroups(serverId))
+    const [groups, loras] = await Promise.all([guard(() => api().tests.checkpointGroups(serverId)), serverLoras(serverId)])
     // A newer request (another card) owns the list and `groupsLoading`.
     if (ticket !== groupsTicket) return
     set((s) => {
       if (!groups) return { groupsLoading: false }
       // an empty list (no server online for a moment) says nothing about which files exist: the picks stay
       if (groups.length === 0) return { groups, groupsLoading: false }
-      // Files and a group the new list no longer has must not stay selected.
-      const known = new Set(groups.flatMap((g) => g.files.map((f) => f.file)))
-      const stem = groups.some((g) => g.stem === s.ckptGroupStem) ? s.ckptGroupStem : ''
-      return { groups, groupsLoading: false, ckptGroupStem: stem, ckptFiles: s.ckptFiles.filter((f) => known.has(f)) }
+      // Files and a group the server no longer has must not stay selected. A file picked by hand need not be in a group.
+      const known = loras.length > 0 ? new Set([...loras, ...groups.flatMap((g) => g.files.map((f) => f.file))]) : null
+      const gone = known && !chosenCardOffline(s.card) ? s.ckptFiles.filter((f) => !known.has(f)) : []
+      const ckptFiles = s.ckptFiles.filter((f) => !gone.includes(f))
+      let stem = groups.some((g) => g.stem === s.ckptGroupStem) ? s.ckptGroupStem : ''
+      if (s.pickStem && ckptFiles.length > 0) stem = groups.find((g) => ckptFiles.every((f) => g.files.some((x) => x.file === f)))?.stem ?? ''
+      return { groups, groupsLoading: false, ckptGroupStem: stem, ckptFiles, pickStem: false, missingFiles: [...new Set([...s.missingFiles, ...gone])] }
     })
   },
 
@@ -405,7 +596,8 @@ export const useTests = create<TestsState>()((set, get) => ({
   setY: (y) => set({ y }),
   setPromptSetId: (promptSetId) => set({ promptSetId }),
   setSeeds: (seeds) => set({ seeds }),
-  setCard: (card) => set({ card }),
+  // what the last card did not have says nothing about this one
+  setCard: (card) => set({ card, missingFiles: [] }),
   setName: (name) => set({ name }),
 
   run: async (spec, scorePersonId) => {
@@ -444,9 +636,14 @@ export const useTests = create<TestsState>()((set, get) => ({
   },
 
   removePromptSet: async (id) => {
+    const removed = get().promptSets.find((p) => p.id === id)
     const list = await guard(() => api().promptSets.remove(id))
     if (!list) return
-    set((s) => ({ promptSets: list, promptSetId: s.promptSetId === id ? '' : s.promptSetId }))
+    set((s) => {
+      // the set chosen by Set up again is removed: the test's own copy of the same prompts takes its place
+      const same = !!removed && !!s.testPrompts && samePrompts(removed.prompts, s.testPrompts)
+      return { promptSets: list, promptSetId: s.promptSetId === id ? (same ? TEST_PROMPTS_ID : '') : s.promptSetId }
+    })
   },
 
   redrawGrid: async (testId) => {
