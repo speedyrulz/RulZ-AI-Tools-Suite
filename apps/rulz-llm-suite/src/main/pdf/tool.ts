@@ -1,8 +1,11 @@
-// The read_pdf tool's work and the attachment read, both on top of a PdfReader. fileTools.ts checks and expands the
+// The read_pdf tool's work and the attachment reads (PDF and Office), all on top of a PdfReader. fileTools.ts checks and expands the
 // path first; this file takes the path as it is.
 import { promises as fs } from 'node:fs'
 import { basename, join, parse, resolve } from 'node:path'
+import type { OfficeAttachmentResult } from '@shared/office'
 import { MAX_PDF_ATTACH_BYTES, type PdfAttachmentResult } from '@shared/pdf'
+import { cutAt } from '@shared/tools'
+import type { OfficeText } from './office'
 import type { PdfReader } from './reader'
 import {
   attachmentText,
@@ -150,5 +153,37 @@ export async function readPdfAttachment(name: unknown, bytes: unknown, reader: P
     return { ok: true, text: text.text, pageCount: r.pageCount, pagesIncluded: text.pagesIncluded, cut: text.cut }
   } catch (e) {
     return { ok: false, error: `${label}: ${problemText(e)}` }
+  }
+}
+
+const OFFICE_CUT_NOTE = '\n\n[The text stops here: the file has more text than an attachment holds, so the rest is left out.]'
+
+const officeHeader = (name: string, office: OfficeText): string => {
+  const count = (one: string): string => `, ${office.count ?? 0} ${one}${office.count === 1 ? '' : 's'}`
+  const what = office.kind === 'docx' ? 'Word document' : office.kind === 'pptx' ? `PowerPoint presentation${count('slide')}` : `Excel workbook${count('sheet')}`
+  return `${name}: ${what}`
+}
+
+/** The text of a Word, Excel or PowerPoint file the user attached, checked here as a PDF is. */
+export async function readOfficeAttachment(name: unknown, bytes: unknown, reader: PdfReader | undefined, signal?: AbortSignal): Promise<OfficeAttachmentResult> {
+  const label = typeof name === 'string' && name.trim() ? basename(name.trim()) : 'The file'
+  if (!reader) return { ok: false, error: 'Office files cannot be read here.' }
+  if (!ArrayBuffer.isView(bytes)) return { ok: false, error: `${label} could not be read.` }
+  const data = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (data.length > MAX_PDF_ATTACH_BYTES) return { ok: false, error: `${label} is larger than ${mb(MAX_PDF_ATTACH_BYTES)}` }
+  try {
+    const office = (await reader.run(data, { type: 'office', parts: true }, signal)).office
+    if (!office) return { ok: false, error: `${label} could not be read.` }
+    // The parts have no markers, so a presentation of pictures counts as empty.
+    if (!office.parts?.some((p) => p.text)) {
+      const why = office.cut ? 'its text starts with a line too long to attach' : 'has no readable text (pictures and charts are not read)'
+      return { ok: false, error: `${label} ${office.cut ? `could not be attached: ${why}` : why}. Nothing was attached.` }
+    }
+    let text = `${officeHeader(label, office)}\n\n${office.text}`
+    const cut = !!office.cut || text.length > MAX_ATTACH_CHARS
+    if (cut) text = text.slice(0, cutAt(text, MAX_ATTACH_CHARS - OFFICE_CUT_NOTE.length)) + OFFICE_CUT_NOTE
+    return { ok: true, text, cut }
+  } catch (e) {
+    return { ok: false, error: `${label}: ${e instanceof PdfProblem ? e.message : `This file could not be read: ${(e as Error)?.message ?? String(e)}`}` }
   }
 }

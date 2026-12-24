@@ -63,7 +63,7 @@ With **Thinking** set to **Off**, the effort and budget settings are hidden and 
 
 ### Attachments
 
-Attach images (for models loaded with a vision projector), text files and PDFs with the paperclip, by dragging or pasting.
+Attach images (for models loaded with a vision projector), text files, PDFs and Word, Excel or PowerPoint files with the paperclip, by dragging or pasting.
 
 <details>
 <summary>More details</summary>
@@ -73,6 +73,7 @@ Click the paperclip, drag files onto the window, or paste.
 - **Images** (up to 20 MB) are sent to the model **if it was loaded with a vision projector**. Otherwise you get a warning and the images are ignored. See [Model Library](LLM-Suite-Model-Library#sidecar-files).
 - **Text and code files** (up to 2 MB) are inserted into your message as fenced code blocks.
 - **PDFs** (up to 50 MB, since 0.32.0): their text is inserted the same way, with a marker for each page, so it works with any model. It is cut at 400,000 characters, with a note. A scanned PDF has no text to read, so nothing is attached (there is no OCR). A long PDF fills the context quickly; let the model read parts of it with the [`read_pdf` tool](LLM-Suite-MCP-Tools#reading-pdfs) instead.
+- **Word, Excel and PowerPoint files** (`.docx`, `.xlsx`, `.pptx` and their macro versions, up to 50 MB, since 0.96.0): their text is inserted the same way, with a marker for each slide or sheet, and cut at 400,000 characters with a note. Only text is read: no pictures, charts, comments, speaker notes, headers, footers or footnotes. Excel cells give the stored value, so a date or a percentage appears as a plain number. Save an old `.doc`, `.xls` or `.ppt` in the new format first, and take the password off a protected file.
 
 </details>
 
@@ -148,13 +149,13 @@ Regenerated and edited replies are recorded from 0.63.0 on; older chats have onl
 
 ## Document folders (0.80.0)
 
-A chat can draw on folders of your own files: notes, Markdown, text, code and PDFs (scanned PDFs have no text).
+A chat can draw on folders of your own files: notes, Markdown, text, code, PDFs (scanned PDFs have no text) and, since 0.96.0, Word, Excel and PowerPoint files (their text only). Folders you added before pick up their Office files by themselves.
 
 1. In **Settings ▸ Document folders**, choose an **embedding model**: a small GGUF embedding model from your models folder, such as nomic-embed-text, bge-small or multilingual-e5. It runs in its own `llama-server` on the CPU by default (**GPU layers 0**), so the chat model keeps the GPUs.
 2. **Add folder**. The app splits the files into parts and indexes them; the index lives in the app's data and your files are only read. It updates when files change and, since 0.95.2, when the app starts, and **Index again** does it by hand. Hidden folders, `node_modules`, `.git` and build folders are skipped.
 3. In a chat's settings panel, tick the folders under **Document folders**.
 
-Each message then gets the parts of those files most related to it (6 by default, within a token budget you set), placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages); click it for the list and scores. **Try a search** in Settings shows what a message would get.
+Each message then gets the parts of those files most related to it (6 by default, within a token budget you set), placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages and slides); click it for the list and scores. **Try a search** in Settings shows what a message would get.
 
 Chats with OpenRouter models get no parts unless you switch on **Also for OpenRouter chats**, because the text would then leave your PC.
 

@@ -244,7 +244,7 @@ export function SettingsPage() {
           <PythonToolSection />
         </Card>
 
-        <Card id="documents" title="Document folders" description="Folders of notes, PDFs and code that chats can draw on: tick them in a chat's side panel, and each message gets their most relevant parts.">
+        <Card id="documents" title="Document folders" description="Folders of notes, PDFs, Office files and code that chats can draw on: tick them in a chat's side panel, and each message gets their most relevant parts.">
           <RagSection />
         </Card>
 

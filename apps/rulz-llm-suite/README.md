@@ -4,7 +4,7 @@ A Windows desktop app for running local LLMs, modelled on LM Studio's feature se
 llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`.
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite).
-Document folders (RAG) and the other features still to come are planned (see [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md)).
+The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-plan-2-2026-12.md).
 
 | Dark (default) | Light |
 | --- | --- |
@@ -125,7 +125,7 @@ Document folders (RAG) and the other features still to come are planned (see [do
   A measurement may read low for prompts longer than the benchmark's prompt. Removing a benchmark run removes its
   measurements from the estimate.
 - **Chat** — streaming replies, collapsible reasoning ("thinking") blocks, Markdown with tables, LaTeX and
-  highlighted code, image, PDF and text-file attachments (drag-drop / paste), copy, edit, regenerate, continue, branch,
+  highlighted code, image, PDF, Word, Excel, PowerPoint (0.96.0) and text-file attachments (drag-drop / paste), copy, edit, regenerate, continue, branch,
   delete (with undo); per-chat adapter strengths (on/off and 0–2 in the side panel, applied per request without
   reloading; a change makes the model process the chat again from the start); a note typed while the model replies is sent now (stopping the reply, keeping its thinking) or
   after it; tok/s, time-to-first-token and token stats; context usage meter with "truncate middle" or "stop" overflow
@@ -140,7 +140,7 @@ Document folders (RAG) and the other features still to come are planned (see [do
   can still change it before sending. `{{date}}`, `{{time}}` and `{{clipboard}}` fill themselves. The library (the book
   button by the chat box, or **Save as prompt** on any message you wrote) adds, edits and deletes prompts, and imports or
   exports them as JSON. The most used prompts come first. Kept in `%APPDATA%\RulZ LLM Suite\prompts.json`.
-- **Document folders** (0.80.0) — add folders of notes, Markdown, text, code or PDFs in **Settings ▸ Document folders**
+- **Document folders** (0.80.0) — add folders of notes, Markdown, text, code, PDFs or Word, Excel and PowerPoint files (0.96.0) in **Settings ▸ Document folders**
   and tick them in a chat's settings panel: each message then gets the parts of those files most related to it (6 by
   default, within a token budget), and the reply lists the files and lines they came from. The folders are indexed
   with a small GGUF embedding model you choose (nomic-embed-text, bge-small, multilingual-e5...), run in its own

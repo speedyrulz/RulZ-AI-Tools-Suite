@@ -7,6 +7,7 @@ import { basename, isAbsolute, join, parse, relative, sep } from 'node:path'
 import {
   embedPrefixes,
   isRagFile,
+  RAG_OFFICE_EXTENSIONS,
   RAG_PDF_EXTENSIONS,
   RAG_SKIP_DIRS,
   ragExtension,
@@ -14,8 +15,9 @@ import {
   type RagHit
 } from '@shared/rag'
 import { cutAt } from '@shared/tools'
+import type { OfficeText } from '../pdf/office'
 import { htmlToText } from '../web/html'
-import { chunkPages, chunkText } from './chunk'
+import { chunkOffice, chunkPages, chunkText } from './chunk'
 import type { Embedder } from './embedder'
 import { parseIndex, readHead, writeIndex, type IndexFile, type StoredChunk } from './indexFile'
 
@@ -58,6 +60,8 @@ interface FolderRecord {
   files: number
   chunks: number
   skipped: number
+  /** Files only partly indexed (StoredFile.cut). */
+  cut?: number
   error?: string
   /** The model of an update that was cut off and left its work in partial.json and partial.bin. */
   partial?: string
@@ -68,6 +72,8 @@ export interface RagDeps {
   embedder: Embedder
   /** Reads a PDF's pages (null = PDFs are skipped). */
   readPdf?: (path: string, signal?: AbortSignal) => Promise<{ page: number; text: string }[]>
+  /** Reads a Word, Excel or PowerPoint file by parts (null = they are skipped). */
+  readOffice?: (path: string, signal?: AbortSignal) => Promise<Pick<OfficeText, 'kind' | 'parts' | 'cut'>>
   onChange: (folders: RagFolder[]) => void
   /** Watch folders for changes (off in tests). */
   watch?: boolean
@@ -89,7 +95,8 @@ export async function listRagFiles(root: string, max = MAX_FILES): Promise<strin
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const e of entries) {
       if (out.length >= max) return
-      if (e.name.startsWith('.') || e.isSymbolicLink()) continue
+      // "~$" is the lock file Office keeps beside an open document.
+      if (e.name.startsWith('.') || e.name.startsWith('~$') || e.isSymbolicLink()) continue
       const full = join(dir, e.name)
       if (e.isDirectory()) {
         if (!RAG_SKIP_DIRS.has(e.name.toLowerCase())) await walk(full, depth + 1)
@@ -112,6 +119,7 @@ function looksText(b: Buffer): boolean {
 export function watchMatters(event: string, name: string): boolean | 'folder' {
   const parts = name.split(/[\\/]/)
   if (parts.some((p) => p.startsWith('.') || RAG_SKIP_DIRS.has(p.toLowerCase()))) return false
+  if (parts[parts.length - 1].startsWith('~$')) return false
   if (isRagFile(name)) return true
   if (event !== 'rename') return false
   return ragExtension(name) === '' || 'folder'
@@ -214,6 +222,7 @@ export class RagService {
         files: f.files,
         chunks: f.chunks,
         skipped: f.skipped,
+        ...(f.cut ? { cut: f.cut } : {}),
         indexedAt: f.indexedAt,
         model: f.model,
         ...(f.error ? { error: f.error } : {}),
@@ -443,19 +452,27 @@ export class RagService {
     return { files: indexed, chunks: head.chunks, skipped: Object.values(empty).filter((e) => e.skipped).length }
   }
 
-  private async chunksOf(full: string, rel: string, size: number, signal: AbortSignal): Promise<StoredChunk[] | null> {
+  private async chunksOf(full: string, rel: string, size: number, signal: AbortSignal): Promise<{ chunks: StoredChunk[]; cut?: boolean } | null> {
     const ext = ragExtension(rel)
     if (RAG_PDF_EXTENSIONS.has(ext)) {
       if (!this.deps.readPdf || size > MAX_PDF_BYTES) return null
       const pages = await this.deps.readPdf(full, signal)
-      return chunkPages(pages).map((c) => ({ text: c.text, page: c.page }))
+      return { chunks: chunkPages(pages).map((c) => ({ text: c.text, page: c.page })) }
+    }
+    if (RAG_OFFICE_EXTENSIONS.has(ext)) {
+      if (!this.deps.readOffice || size > MAX_PDF_BYTES) return null
+      const office = await this.deps.readOffice(full, signal)
+      const chunks = chunkOffice(office.kind, office.parts ?? [])
+      // Nothing but a cut (a first line longer than may be read) counts as skipped, not as a file without text.
+      if (office.cut && !chunks.length) return null
+      return { chunks, cut: office.cut }
     }
     if (size > MAX_TEXT_BYTES) return null
     const buf = await fs.readFile(full)
     if (!looksText(buf)) return null
     let text = buf.toString('utf8').replace(/^\uFEFF/, '')
     if (ext === 'html' || ext === 'htm') text = htmlToText(text)
-    return chunkText(text, ext).map((c) => ({ text: c.text, line0: c.line0, line1: c.line1 }))
+    return { chunks: chunkText(text, ext).map((c) => ({ text: c.text, line0: c.line0, line1: c.line1 })) }
   }
 
   private async build(id: string, full: boolean, signal: AbortSignal): Promise<void> {
@@ -522,8 +539,11 @@ export class RagService {
           same &&= !prev
           let failed = false
           let chunks: StoredChunk[] | null
+          let cut: boolean | undefined
           try {
-            chunks = await this.chunksOf(full, rel, st.size, signal)
+            const read = await this.chunksOf(full, rel, st.size, signal)
+            chunks = read?.chunks ?? null
+            cut = read?.cut
           } catch (e) {
             if (signal.aborted) throw e
             chunks = null
@@ -541,7 +561,7 @@ export class RagService {
             if (!next.dim) next.dim = v[0].length
             if (v.some((x) => x.length !== next.dim)) throw new Error('The embedding model changed size while indexing; index the folder again.')
             same = false
-            fresh.files[rel] = next.files[rel] = { mtimeMs: st.mtimeMs, size: st.size, chunks }
+            fresh.files[rel] = next.files[rel] = { mtimeMs: st.mtimeMs, size: st.size, chunks, ...(cut ? { cut } : {}) }
             vecs.push(...v)
             freshVecs.push(...v)
             if (Date.now() >= checkpointAt) {
@@ -580,7 +600,7 @@ export class RagService {
         // The next search or update uses it as it is, without reading it back.
         this.keep(id, { index: next, order: orderOf(next), vectors: flat, searched: false, stamped: true })
       } else if (!wasLoaded && !this.loaded.get(id)?.searched) this.unload(id)
-      Object.assign(rec, { indexedAt: Date.now(), model, files: Object.keys(next.files).length, chunks: vecs.length, skipped: next.skipped, error: undefined })
+      Object.assign(rec, { indexedAt: Date.now(), model, files: Object.keys(next.files).length, chunks: vecs.length, skipped: next.skipped, cut: Object.values(next.files).filter((f) => f.cut).length || undefined, error: undefined })
       await this.dropPartial(rec)
     } catch (e) {
       if (!signal.aborted) rec.error = (e as Error).message
