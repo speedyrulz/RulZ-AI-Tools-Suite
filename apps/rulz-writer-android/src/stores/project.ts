@@ -56,7 +56,8 @@ interface ProjectStore {
   deleteScene: (sceneId: string) => Promise<boolean>
   deleteChapter: (chapterId: string) => Promise<boolean>
   deleteEntry: (entryId: string) => Promise<boolean>
-  loadTrash: () => Promise<void>
+  /** False when the trash could not be read (`trash` is then what it was). */
+  loadTrash: () => Promise<boolean>
   restore: (id: string) => Promise<boolean>
   setModel: (modelId: string | null) => Promise<void>
   dismissFinding: (sceneId: string, key: string, dismissed: boolean) => Promise<void>
@@ -412,12 +413,15 @@ export const useProject = create<ProjectStore>((set, get) => {
 
     loadTrash: async () => {
       const folder = get().state?.folder
-      if (!folder) return
+      if (!folder) return false
       try {
         const trash = await invoke('novel:trash', folder)
-        if (get().state?.folder === folder) set({ trash })
+        if (get().state?.folder !== folder) return false
+        set({ trash })
+        return true
       } catch (e) {
         toast.error(errorMessage(e))
+        return false
       }
     },
 
