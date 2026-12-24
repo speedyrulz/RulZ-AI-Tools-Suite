@@ -38,6 +38,7 @@ class Settings:
     vast_recent_dests: list[str] = field(default_factory=list)
     vast_layout: str = 'keep'
     vast_cache_dest: str = ''  # the user's own folder for the cache layout, when the last one went there
+    vast_kits: list[dict] = field(default_factory=list)  # setup kits (see kits.py)
 
     def effective_download_dir(self) -> Path:
         return Path(self.download_dir).expanduser() if self.download_dir else default_download_dir()

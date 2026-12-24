@@ -675,6 +675,9 @@ def rename_repo(kind: str, from_id: str, to_id: str) -> None:
             api().move_repo(from_id, to_id, repo_type=kind)
     with contextlib.suppress(OSError):
         config.get().rename_ref(kind, from_id, to_id)
+    from . import kits  # not at the top: kits needs vast, and vast imports this module
+    with contextlib.suppress(OSError):
+        kits.rename_ref(kind, from_id, to_id)
 
 
 def set_private(kind: str, repo_id: str, private: bool) -> None:
