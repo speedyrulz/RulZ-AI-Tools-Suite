@@ -32,12 +32,22 @@ and pairing code) is kept in the app's private storage and left out of Android b
 
 ## What you can do
 
-**Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
-choose a path or type an action, and use the map to return to earlier passages. Export shares the current path.
+With a model marked **Rental** or **OpenRouter**, your text is sent to that rented
+computer or to OpenRouter.
+
+| Area | What you can do |
+| --- | --- |
+| **Projects and writing** | Open or start a project and write in its scenes, with undo, earlier versions and a focus mode. |
+| **AI help** | Continue, draft, rewrite or summarize; you see a result before you accept it. |
+| **Story bible and checks** | Keep the bible and tracked state, check scenes or a whole chapter, and interview characters. |
+| **Adventures** | Play branching stories on your computer's model. |
+| **Notes, search and goals** | Quick notes from any app, search and replace over the project, and a daily word goal. |
+| **Offline** | Read and write with the computer off; the text is sent when it is back. |
+| **Models and settings** | See which model writes and where it runs, and set notifications and the look of the app. |
+
+<details><summary>Projects and writing: the details</summary>
 
 - **Projects**: the projects in the computer's Writing folder; open one or start a new one.
-- **Offline** (0.19.0): the phone keeps a copy of the projects you open, so you can read and write with the computer
-  off; what you write is sent when it is back. See *Working offline* below.
 - **Write**: pick a scene from **Chapters and scenes** and write in it. Your text is saved on the computer about a
   second after you stop typing, with the same safety rules as the desktop: a save made on top of a file that changed
   on the computer is a conflict, and you see the computer's text next to yours and choose which to keep. If the file
@@ -55,30 +65,13 @@ choose a path or type an action, and use the map to return to earlier passages. 
 - **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the
   phone's own voice. The bar above the buttons has the speed and **Stop**; reading stops when you leave the scene or
   the app. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
-- **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**.
-  A shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0).
-  Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at
-  the end with the date and time. When the computer can't be reached, the note waits on the phone and is added when
-  it is back; the Projects page shows the notes still waiting. The note screen opens on top of what you were doing,
-  so nothing underneath is lost. A note the computer refuses (for example, its entry was deleted) stays in the list
-  with the reason, where you can send it to another entry or copy its text. If that entry is open on the phone with
-  unsaved typing, the typing is saved first. A note is never added twice, and two notes with the same text are both
-  added.
-- **Search and replace** (0.18.0): the search button at the top of a project searches every scene, unsaved typing in the
-  open scene included, with match case and whole word. **Replace all** first lists every change per scene, where you can
-  untick scenes; nothing is written before you confirm. Scenes that changed meanwhile, are read-only, have unsaved work
-  in the desktop app or a kept draft on the phone are skipped with the reason. The computer keeps the old text in each
-  scene's history, and **Undo** puts back every scene that hasn't changed since (one undo per project, until the next
-  replace). If the app is closed in the middle, it does not carry on by itself; Undo is offered.
-- **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for each scene in order and
-  keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on after a restart or
-  a lost connection, pauses while the computer is busy (Resume), and Stop ends it. You get one summary at the end.
-- **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows
-  today's words and how many days in a row you met it. Words you type in scenes count once the computer has saved
-  them. It counts the words a save adds: the save of an accepted AI result or a restored version doesn't count, but
-  redoing one later, or undoing a deletion, counts like typing. Counted on the phone only.
 - **Chapters and scenes**: status, rename, move up and down, add, delete (deleted scenes and chapters go to the
   project's trash on the computer; **Trash** restores them), edit a scene's beats.
+
+</details>
+
+<details><summary>AI help: the details</summary>
+
 - **Write with AI**: Continue, Draft scene, Dialogue, Expand, Condense and Rewrite (tighter, more vivid, change tone,
   show don't tell, your own way), with a note and one to four alternatives. Expand, Condense and Rewrite work on the
   passage you select. A job card shows the progress and the text as it is written, with **Stop**. A result shows the
@@ -87,16 +80,68 @@ choose a path or type an action, and use the map to return to earlier passages. 
   Results are kept on the computer until you accept or reject them, so they are there again after the phone slept.
 - **Summaries and outline proposals**: summarize a scene or chapter, plan chapters, plan the scenes of a chapter;
   accept them into the outline. Names the AI used that aren't in the story bible are listed.
+- **Guided** (0.5.0 and later; needs RulZ LLM Suite 0.52.0, all of it 0.61.0): the guided writing of the desktop app,
+  step by step: the story bible wizards, the act guide and canon rules, the chapter guide with its proposals and
+  scene ranges, and the scene loop (plan, draft, review and continuity of each scene), with separate Planning and
+  Writing models. A computer that is too old for a step says so on that screen.
+
+</details>
+
+<details><summary>Story bible and checks: the details</summary>
+
 - **Bible**: entries by kind; open one to edit its file (the front matter is part of the text and is saved as it is),
   add one, delete one.
 - **State**: what is true at the current scene; **Update state** lets the AI propose changes to tick and apply; add,
   end or remove facts by hand.
 - **Check**: the consistency check of the scene; tap **Show in the text** to select the passage, or dismiss a finding.
+- **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for each scene in order and
+  keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on after a restart or
+  a lost connection, pauses while the computer is busy (Resume), and Stop ends it. You get one summary at the end.
 - **Interview**: talk to a character; **Add to voice notes** adds a line to the character's Voice section.
-- **Guided** (0.5.0 and later; needs RulZ LLM Suite 0.52.0, all of it 0.61.0): the guided writing of the desktop app,
-  step by step: the story bible wizards, the act guide and canon rules, the chapter guide with its proposals and
-  scene ranges, and the scene loop (plan, draft, review and continuity of each scene), with separate Planning and
-  Writing models. A computer that is too old for a step says so on that screen.
+
+</details>
+
+<details><summary>Adventures: the details</summary>
+
+- **Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
+  choose a path or type an action, and use the map to return to earlier passages. Export shares the current path.
+
+</details>
+
+<details><summary>Notes, search and goals: the details</summary>
+
+- **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**.
+  A shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0).
+  Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at
+  the end with the date and time. When the computer can't be reached, the note waits on the phone and is added when
+  it is back; the Projects page shows the notes still waiting. The note screen opens on top of what you were doing,
+  so nothing underneath is lost. A note the computer refuses (for example, its entry was deleted) stays in the list
+  with the reason, where you can send it to another entry or copy its text. If that entry is open on the phone with
+  unsaved typing, the typing is saved first. A note is never added twice, and two notes with the same text are both
+  added. A note you haven't added yet, typed or shared, is kept on the phone and is there again when Android closed the
+  app in the meantime (0.20.6); leaving the note screen gives it up.
+- **Search and replace** (0.18.0): the search button at the top of a project searches every scene, unsaved typing in the
+  open scene included, with match case and whole word. **Replace all** first lists every change per scene, where you can
+  untick scenes; nothing is written before you confirm. Scenes that changed meanwhile, are read-only, have unsaved work
+  in the desktop app or a kept draft on the phone are skipped with the reason. The computer keeps the old text in each
+  scene's history, and **Undo** puts back every scene that hasn't changed since (one undo per project, until the next
+  replace). If the app is closed in the middle, it does not carry on by itself; Undo is offered.
+- **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows
+  today's words and how many days in a row you met it. Words you type in scenes count once the computer has saved
+  them. It counts the words a save adds: the save of an accepted AI result or a restored version doesn't count, but
+  redoing one later, or undoing a deletion, counts like typing. Counted on the phone only.
+
+</details>
+
+<details><summary>Offline: the details</summary>
+
+- **Offline** (0.19.0): the phone keeps a copy of the projects you open, so you can read and write with the computer
+  off; what you write is sent when it is back. See *Working offline* below.
+
+</details>
+
+<details><summary>Models and settings: the details</summary>
+
 - **The model's settings** (0.3.0, RulZ LLM Suite 0.35.0): a line under the title names the model that writes and which
   of its Writing (or Adventure) settings apply. When it runs with other load settings, **Reload** loads it again with
   them; **Keep as is** hides the bar. Nothing reloads by itself, and the settings are changed on the computer.
@@ -108,66 +153,116 @@ choose a path or type an action, and use the map to return to earlier passages. 
   **Stay connected in the background** (Android shows a small ongoing notification for it); this phone's look, text
   size and line spacing for writing and reading (0.16.0), the writing goal (0.17.0), and name; switch or forget computers.
 
+</details>
+
 ## Working offline
 
-(0.19.0) With the computer off or out of reach, you can still read and write. Open the app and, on the page that can't
-reach the computer, tap **Work offline**. It is offered once a project has been opened on this phone with the computer
-connected. A banner under the top bar says "Offline: your text is kept on this phone", and the app looks for the
-computer in the background.
+(0.19.0) With the computer off or out of reach, you can still read and write in projects you opened on this phone before.
+**Forget this computer** and uninstalling the app delete text that was not sent yet, so let waiting texts be sent first.
 
-**What is kept.** While the computer is connected, the app keeps a copy on the phone of each project you open: the
+<details><summary>How to start and what you see</summary>
+
+Open the app and, on the page that can't reach the computer, tap **Work offline**. It is offered once a project has been
+opened on this phone with the computer connected. A banner under the top bar says "Offline: your text is kept on this
+phone", and the app looks for the computer in the background.
+
+</details>
+
+<details><summary>What is kept on the phone</summary>
+
+While the computer is connected, the app keeps a copy on the phone of each project you open: the
 list of projects, each project's outline and story bible, and every scene and entry. It stays up to date by itself, in
 the background. The copy is only a help: losing it costs nothing, since the computer has everything. **Settings >
 Offline** has the switch (on by default), shows how much room the copies take, and **Delete the copies** removes them.
 Text you wrote that the computer hasn't received is not part of the copies and is not deleted with them.
 
-**What works.** The Projects page lists the projects that have a copy ("Not on this phone yet" marks the others), and
+</details>
+
+<details><summary>What works offline</summary>
+
+The Projects page lists the projects that have a copy ("Not on this phone yet" marks the others), and
 you can open one, read every scene and entry, and write in them. The save badge says **On this phone** for text the
 computer doesn't have yet.
 
-**What needs the computer.** New projects, Adventures, new scenes, chapters and entries, deleting, changing the
+</details>
+
+<details><summary>What needs the computer</summary>
+
+New projects, Adventures, new scenes, chapters and entries, deleting, changing the
 outline, Write with AI, Guided, State, Check, Interview, Search, Earlier versions and choosing the model. Each says
 "This needs your computer" instead of failing.
 
-**How the text is sent.** What you write is kept on the phone within two seconds, and it is sent when the computer
+</details>
+
+<details><summary>How the text is sent</summary>
+
+What you write is kept on the phone within two seconds, and it is sent when the computer
 answers, by itself, also for a project you have closed. The Projects page shows how many texts are waiting, with the project, the
 scene and the time; each one can be opened, tried again, copied or thrown away (it asks first). **Forget this
-computer** says how many texts would be lost. A text is sent only when the file on the computer is still the one you
+computer** says how many texts, waiting quick notes included, would be lost. A text is sent only when the file on the computer is still the one you
 started from, and the computer keeps the text it replaces in the scene's history. One scene or entry can be up to 4 MB;
 a longer one stays on the phone and says so.
 
-**When both sides changed.** If the scene changed on the computer while you wrote on the phone, nothing is sent. The text
+</details>
+
+<details><summary>When both sides changed</summary>
+
+If the scene changed on the computer while you wrote on the phone, nothing is sent. The text
 is marked **Needs you**; open it and the conflict screen shows both texts, and you choose which to keep.
 
-**When a scene was removed on the computer.** Your text is not thrown away. The screen says the scene was removed and
+</details>
+
+<details><summary>When a scene was removed on the computer</summary>
+
+Your text is not thrown away. The screen says the scene was removed and
 shows your text. **Keep it on this phone** closes the scene and leaves the text in the waiting list; restoring the scene
 from the trash on the computer sends it. You can also copy the text, or throw it away (it asks first). For a story
 bible entry, **Make it again** creates the entry on the computer with your text.
 
-**When you delete a scene or entry with unsent text.** The text is sent first, so the computer's trash holds it. If it
+</details>
+
+<details><summary>When you delete a scene or entry with unsent text</summary>
+
+The text is sent first, so the computer's trash holds it. If it
 can't be sent, it stays on the phone in the waiting list, and restoring the scene from the trash brings the two together.
+
+</details>
 
 ## Limits
 
-- Proposals made on the phone show only on the phone; the computer sees the text once you accept it.
+- Results of **Write with AI**, summaries, outline proposals, **Check**, **Update state** and **Interview** that you
+  start on the phone show only on the phone; the computer sees them once you accept or apply them. **Guided**
+  stories and **Adventures** show on both, but suggestions in the Guided forms and lists only where you asked for them.
 - If the computer's window has unsaved edits in a scene and you save that scene from the phone, the window shows its
   usual "changed on disk" warning.
-- One AI job at a time from the phone, and not while the computer's window is generating on the same model.
+- One AI job at a time, and not while the computer is generating (for example a chat, a Writing action, an adventure
+  passage or a benchmark), whichever model it uses.
 - LLM Suite must be running on the computer.
-- Desktop only: the writing benchmark, recording and exporting training data, deleting projects, emptying the trash,
-  the history of Bible entries and other files than scenes.
+- Desktop only: the writing benchmark, recording and exporting training data, exporting an ordinary (not guided) project,
+  deleting projects, adventures and adventure branches, emptying the trash, and the history of Bible entries and other
+  files than scenes.
 
 ## Security
 
 - The computer listens only on its Tailscale address (100.x.y.z), never on your home network or the internet. Tailscale
   encrypts the connection (WireGuard), and only devices in your tailnet can reach it.
-- Every connection must start with the pairing code. After several wrong codes from one device, the computer stops
-  listening to it for a while. **Make a new code** on the computer disconnects every phone using the old one.
+- Every connection must start with the pairing code. After 10 wrong codes from one address, the computer
+  stops listening to it for 10 minutes. **New pairing code** in the computer's **Settings > Phone access** disconnects
+  every phone using the old one.
+- Pair only with a code or link from your own computer. When you open a pairing link (by scanning the QR
+  code), the app shows the address first, and says so when it would replace a computer you already saved. A link you
+  paste is used at once.
 - The computer answers only the Writing requests listed in the contract; the chat, tools and settings of RulZ LLM Suite
   are not reachable from the phone.
 - The pairing code is kept in the app's private storage on the phone.
 
 ## How it works
+
+The computer serves a list of typed requests and events over a WebSocket on its Tailscale address; this app sends them.
+The app is React, Tailwind and zustand in a [Capacitor](https://capacitorjs.com) shell, like RulZ Coding Agent for
+Android.
+
+<details><summary>The messages and the shared code</summary>
 
 With phone access on, the computer serves a list of typed requests and events over a WebSocket at
 `ws://<tailscale-ip>:7421/rulz-writer`. This app sends them (`src/lib/remote.ts`). The messages:
@@ -185,8 +280,7 @@ computer → phone   { t: 'welcome', protocol, version, name }  |  { t: 'denied'
 `src/lib/` as plain functions with tests: saving and conflicts (`autosave.ts`), the accept check (`accept.ts`), the job
 list (`jobs.ts`), outline and state operations (`outlineOps.ts`, `stateOps.ts`).
 
-The app is React, Tailwind and zustand in a [Capacitor](https://capacitorjs.com) shell, like RulZ Coding Agent for
-Android.
+</details>
 
 ## Building
 
@@ -196,6 +290,8 @@ Needs Node.js 22+, Java 21 and the Android SDK (platform 36 and build-tools; And
 npm install
 npm run android:apk        # builds the web part, syncs it into android/, and runs Gradle
 ```
+
+This works on Windows, macOS and Linux.
 
 The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Copy it to the phone and open it (allow installing from
 that source), or with the phone plugged in and USB debugging on: `adb install -r <path to the apk>`.
@@ -210,9 +306,13 @@ Studio, add `devBuild=true` to your own `~/.gradle/gradle.properties`).
 ## Releasing
 
 Bump `version` in `package.json` and `package-lock.json` (both places) and `versionName` (and `versionCode`, by one)
-in `android/app/build.gradle`; they must agree. (`npm run android:release` makes an unsigned release build; the
-published APK is the signed debug build, not debuggable.) Pushing the tag `writer-android-v<version>` makes the suite's Apps workflow build the APK and publish it
-as `RulZ-Writer-<version>.apk` on a release; the launcher's QR code then points to it.
+in `android/app/build.gradle`; they must agree.
+
+Merging that change to `main` makes the suite's Auto tag workflow create the tag `writer-android-v<version>` and start
+the Apps workflow, which builds the APK and publishes it as `RulZ-Writer-<version>.apk` on a release. The launcher's QR
+code then points to it. Push the tag by hand only if that didn't happen.
+
+`npm run android:release` makes an unsigned release build; the published APK is the signed debug build, not debuggable.
 
 ## Development
 
