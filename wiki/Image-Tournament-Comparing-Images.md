@@ -25,7 +25,9 @@ The left image shows on the left of the divider, and the right image on the righ
 
 ### Both images move together
 
-Zooming and panning are **synced**. Each image is first fitted to its own space, and then both are zoomed by the same amount around the same point. The point is measured as a fraction of the image's width and height, so you always look at the same relative spot in both, even if the images have different sizes or shapes. For example, if you zoom in on the left eye of a portrait in one image, you're looking at the left eye in the other.
+Zooming and panning are **synced**. Each image is first fitted to its own space, and then both are zoomed by the same amount around the same point.
+
+The point is measured as a fraction of the image's width and height, so you always look at the same relative spot in both, even if the images have different sizes or shapes. For example, if you zoom in on the left eye of a portrait in one image, you're looking at the left eye in the other.
 
 ### Keep zoom between matches
 

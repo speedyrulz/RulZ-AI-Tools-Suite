@@ -12,6 +12,7 @@ through a link or junction, and a pid is only asked whether it is running (never
 
 from __future__ import annotations
 
+import ntpath
 import os
 import queue
 import re
@@ -29,12 +30,12 @@ from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import QFileDialog, QMenu, QWidget
 
 from posematch.imageio import ImageReadError, load_image
+from posematch.library.datadir import HANDOVER_NAME
 from posematch.library.rank import RankedEntry
 
 from .inputs import _is_link, clean_folder
 from .settings import Settings
 
-HANDOVER_NAME = "handover"
 _PATTERN = re.compile(r"flipped-(\d+)-(\d+)\.(?:jpg|png)")
 _JPEG_SUFFIXES = (".jpg", ".jpeg")
 _MAX_NUMBERED = 10_000
@@ -171,6 +172,8 @@ class FlippedCopies(QObject):
                 result = self._build(path)
             except HandoverError as exc:
                 result = str(exc)
+            except OSError as exc:
+                result = f"Could not flip {Path(path).name}{_reason(exc)}"
             except Exception:
                 result = f"Could not flip {Path(path).name}"
             with self._lock:
@@ -314,8 +317,16 @@ class _Job(QObject):
             self.deleteLater()
 
 
+def _reason(exc: OSError) -> str:
+    """": <why>", without the long path that str(exc) has; Pillow's own OSErrors have no strerror."""
+    why = exc.strerror or str(exc)
+    return f": {why}" if why else ""
+
+
 def _message_of(exc: BaseException, what: str) -> str:
-    return str(exc) if isinstance(exc, HandoverError) else f"Could not {what}"
+    if isinstance(exc, HandoverError):
+        return str(exc)
+    return f"Could not {what}{_reason(exc) if isinstance(exc, OSError) else ''}"
 
 
 def _run_job(work: Callable[[], object], on_done: Callable[[object], None]) -> None:
@@ -388,7 +399,9 @@ def open_folder(path: str) -> bool:
     if command is None or '"' in str(path):
         return False
     try:
-        subprocess.Popen(command)
+        # The full path: by name alone Windows looks in the current folder before its own.
+        windows = os.environ.get("SystemRoot") or r"C:\Windows"
+        subprocess.Popen(command, executable=ntpath.join(windows, "explorer.exe"))
         return True
     except OSError:
         return False
@@ -489,6 +502,25 @@ def _folder_label(folder: str) -> str:
     return os.path.basename(os.path.normpath(folder)) or folder
 
 
+_folder_checks: dict[str, tuple[threading.Thread, list[bool]]] = {}  # the latest check per folder (UI thread only)
+_FOLDER_CHECK_S = 0.3
+
+
+def _folder_usable(folder: str) -> bool:
+    """False when the folder is not there. A network drive that is offline can take many seconds to
+    answer, so the question is asked in a thread; with no answer in time the folder is offered (True),
+    and save_copy checks it again in its own thread. A check that still runs is not started twice."""
+    thread, answer = _folder_checks.get(folder, (None, []))
+    if thread is None or not thread.is_alive():
+        answer = []
+        thread = threading.Thread(target=lambda: answer.append(os.path.isdir(folder)),
+                                  name="posematch-folder-check", daemon=True)
+        _folder_checks[folder] = (thread, answer)
+        thread.start()
+    thread.join(_FOLDER_CHECK_S)
+    return answer[0] if answer else True
+
+
 def add_actions(
     menu: QMenu,
     entry: RankedEntry,
@@ -542,7 +574,7 @@ def add_actions(
     def add(text: str, slot: Callable[[], None]) -> None:
         menu.addAction(text).triggered.connect(lambda _checked=False: slot())
 
-    save_dir = settings.save_to_dir if settings.save_to_dir and os.path.isdir(settings.save_to_dir) else None
+    save_dir = settings.save_to_dir if settings.save_to_dir and _folder_usable(settings.save_to_dir) else None
     shown_dir = _folder_label(save_dir).replace("&", "&&") if save_dir else ""  # a single & marks a shortcut
 
     def original_group() -> None:
