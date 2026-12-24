@@ -428,7 +428,11 @@ class Train:
 
         job = self.job
         if carry is None:  # step 3: the name, as the WebUI settles it
-            waiting = {e.get("job", "") for e in q._read()["waiting"] if isinstance(e, dict)}
+            try:
+                waiting = {e.get("job", "") for e in q._read()["waiting"] if isinstance(e, dict)}
+            except OSError:  # (held by another program just now; nothing is started yet)
+                raise rj.JobError("failed", "The Trainer's queue cannot be read, so nothing was started.",
+                                  retry=True) from None
             runplan.settle_job_name(cfg, waiting, waiting)
         run_dir = cfg.job_dir().resolve()
         cfg_path = run_dir / "config.yaml"
