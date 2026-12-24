@@ -75,7 +75,8 @@ class QueueStore:
         self.path = Path(path)
         self._lock = threading.RLock()
         self.items: list[dict[str, Any]] = []
-        self.readonly = False  # written by a newer version: shown, never changed
+        self.readonly = False  # written by a newer version, or not readable: shown, never changed
+        self.readonly_why = ""  # what to tell the user then
         self.paused = False
         self._load()
         self.paused = any(i["state"] == "waiting" for i in self.items)  # a restart never starts by itself
@@ -92,7 +93,8 @@ class QueueStore:
             return
         except OSError as e:
             log.warning("could not read %s: %s", self.path, e)
-            self.readonly = True
+            self._lock_out(f"{self.path.name} could not be read ({e.strerror or type(e).__name__}), so the queue can't "
+                           "be changed. Close the program that is using the file, then restart the app.")
             return
         try:
             doc = json.loads(raw.decode("utf-8"))
@@ -100,7 +102,7 @@ class QueueStore:
             doc = None
         if isinstance(doc, dict) and isinstance(doc.get("items"), list):
             if _is_other_version(doc):
-                self.readonly = True
+                self._lock_out("The queue was saved by a newer version of the app; update the app to change it.")
                 self.items = [self._fresh(e) for e in doc["items"] if _item_ok(e)]
                 return
             if all(_item_ok(e) for e in doc["items"]):
@@ -110,9 +112,15 @@ class QueueStore:
             aside = move_aside(self.path)
         except OSError as e:
             log.warning("%s is damaged and could not be moved aside: %s", self.path, e)
-            self.readonly = True  # never overwritten
+            # never overwritten
+            self._lock_out(f"{self.path.name} is damaged and could not be moved aside, so the queue can't be changed. "
+                           "Move or delete the file, then restart the app.")
             return
         log.warning("%s could not be read as a queue file; moved to %s and starting empty", self.path, aside.name)
+
+    def _lock_out(self, why: str) -> None:
+        self.readonly = True
+        self.readonly_why = why
 
     @staticmethod
     def _fresh(e: dict[str, Any]) -> dict[str, Any]:
@@ -129,8 +137,7 @@ class QueueStore:
     def _write(self) -> None:
         """Atomic: beside the file, then put in place (retried while a reader holds it)."""
         if self.readonly:
-            raise QueueError(409, "The queue was saved by a newer version of the app, or could not be read; "
-                                  "update the app to change it.")
+            raise QueueError(409, self.readonly_why)
         tmp = self.path.with_name(self.path.name + ".part")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,12 +161,13 @@ class QueueStore:
                 "items": [{k: v for k, v in it.items() if k != "request"} for it in self.items],
                 "paused": self.paused,
                 "readonly": self.readonly,
+                "readonly_why": self.readonly_why,
             }
 
     def add(self, request: dict[str, Any], scheme_guessed: bool, label: str) -> dict[str, Any]:
         with self._lock:
             if self.readonly:
-                raise QueueError(409, "The queue was saved by a newer version of the app; update the app to change it.")
+                raise QueueError(409, self.readonly_why)
             if len(self.items) >= MAX_ITEMS:
                 done = sum(1 for it in self.items if it["state"] in FINISHED)
                 raise QueueError(409, f"The queue can hold at most {MAX_ITEMS} searches."

@@ -206,6 +206,9 @@ def race_config(cfg: dict, rows: list[dict], seed: int | None = None) -> tuple[d
     return out, notes
 
 
+ONE_SEED = 'This is one race on'
+
+
 def second_seed(seed) -> int:
     """The seed of the repeat race: 1234 after 42, else 42."""
     return SEEDS[1] if seed == SEEDS[0] else SEEDS[0]
@@ -558,6 +561,6 @@ def race_verdict(run) -> RaceVerdict | None:
                 lines.append(f"{', '.join(gone)} left the race before {when}: no "
                              f"verdict for {'it' if len(gone) == 1 else 'them'}.")
     seed_text = f'seed {seed}' if seed is not None else 'one seed'
-    lines.append(f'This is one race on {seed_text}: race again on seed {verdict.next_seed} and trust a row only if it '
+    lines.append(f'{ONE_SEED} {seed_text}: race again on seed {verdict.next_seed} and trust a row only if it '
                  f'is ahead (or behind) on both seeds.')
     return verdict

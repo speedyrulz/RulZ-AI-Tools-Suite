@@ -24,7 +24,7 @@ def read(path: Path, parse: Callable[[str], dict]) -> dict:
     next write moves it aside)."""
     try:
         return parse(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, UnicodeError, RecursionError):
         return {}
 
 
@@ -50,7 +50,7 @@ def read_for_write(path: Path, parse: Callable[[str], dict], unreadable: type[OS
     if text is not None:
         try:
             return parse(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
     _move_aside(path)
     return {}
