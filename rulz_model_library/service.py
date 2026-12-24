@@ -244,6 +244,7 @@ class Library:
         self._ready = threading.Event()
         self._shutdown = threading.Event()  # close() was called: nothing waits, nothing new starts
         self._startup_cancel = threading.Event()  # stops the distro search (timeout or close)
+        self._held_problems: list[str] = []  # why the last held() could not list a side
         self._unanswered = False  # the distro search timed out: WSL did not answer
         # the hash worker's wait for the startup ends when the queue is cancelled (cancel() + wait_idle())
         self._hash = HashQueue(self._index, lambda: self._wsl_distro(self._hash._cancel),
@@ -1192,6 +1193,7 @@ class Library:
             with self._lock:
                 self._scan.update(running=False, root='')
             self._files_changed()
+            self._start_pickle_check()  # it stopped for this scan
             self._release_index()
 
     def _scan_workflow_folders(self, only: list[str] | None) -> None:
@@ -1622,7 +1624,10 @@ class Library:
         except Exception:
             log.exception('the holding folders could not be listed for the space overview')
             held = []
-        return space_calc.space(records, held)
+        out = space_calc.space(records, held)
+        if self._held_problems:
+            out['holding']['unread'] = self.held_problems()
+        return out
 
     # ------------------------------------------------------------------ disk health re-check (0.6.0)
 
@@ -3327,12 +3332,22 @@ class Library:
                                               message)
         return ok, message, code, result
 
+    @staticmethod
+    def _index_row(done: str, write, *args, **kw) -> None:
+        """The index write after a file operation that worked. When it fails (the index is locked, the disk is full) the
+        message says what did happen to the file, not only 'database is locked'."""
+        try:
+            write(*args, **kw)
+        except Exception as e:
+            log.exception('the index row could not be updated after a file action')
+            raise OpFailed('index', '%sthe library list could not be updated (%s): rescan its folder.' % (done, e))
+
     def _do_rename(self, info: dict) -> tuple:
         row = info['row']
         res = self._op(info['side'], self._bound(info))
         fields = self._row_fields(info['side'], res['path'], info['root'], row, res.get('real_path'))
-        self._index.move_row(row['key'], fields)
         self._forget_restored(row['side'], row['path'])
+        self._index_row('The file was renamed to %s, but ' % res['path'], self._index.move_row, row['key'], fields)
         return {'path': res['path'], 'key': fields['key']}, \
             'Renamed to %s.' % posixpath.basename(res['path'].replace('\\', '/'))
 
@@ -3340,8 +3355,8 @@ class Library:
         row = info['row']
         res = self._op(info['side'], self._bound(info))
         fields = self._row_fields(info['side'], res['path'], info['dest'], row, res.get('real_path'))
-        self._index.move_row(row['key'], fields)
         self._forget_restored(row['side'], row['path'])
+        self._index_row('The file was moved to %s, but ' % res['path'], self._index.move_row, row['key'], fields)
         return {'path': res['path'], 'key': fields['key']}, 'Moved to %s.' % info['dest_dir']
 
     def _do_hold(self, info: dict) -> tuple:
@@ -3354,8 +3369,10 @@ class Library:
         res = self._op(info['side'], req)
         info['held_answer'] = {'id': res.get('id'), 'holding': res.get('holding')}  # moved: the batch needs this
         self._remember_holdings(info['side'], [res.get('holding')])
-        self._index.delete_key(row['key'])
         self._forget_restored(info['side'], row['path'])
+        # (a batch says itself that the file was moved)
+        self._index_row('' if info.get('hold_nonce') else 'The file is in the holding folder (%s), but '
+                        % res.get('holding'), self._index.delete_key, row['key'])
         result = {'id': res.get('id'), 'holding': res.get('holding')}
         msg = 'Moved to the holding folder (%s).' % res.get('holding')
         if res.get('warning'):
@@ -3470,11 +3487,16 @@ class Library:
             held = self._op(side, hold_req)
             self._remember_holdings(side, [held.get('holding')])
         except OpFailed as e:
-            self._index.move_row(row['key'], fields, keep_old=True)
-            raise OpFailed(e.code, 'Copied and verified, but the original could not be moved to the holding folder '
-                                   '(%s). Both copies are there now.' % e.message)
+            both = ('Copied and verified, but the original could not be moved to the holding folder (%s). Both copies '
+                    'are there now' % e.message)
+            try:
+                self._index_row(both + ', but ', self._index.move_row, row['key'], fields, keep_old=True)
+            except OpFailed as err:  # the hold's code: 'index' only when the whole move worked
+                raise OpFailed(e.code, err.message)
+            raise OpFailed(e.code, both + '.')
         self._forget_restored(side, row['path'])
-        self._index.move_row(row['key'], fields, carry_verify=False)
+        self._index_row('The file was copied, verified and moved to %s, and the original is in the holding folder, but '
+                        % target, self._index.move_row, row['key'], fields, carry_verify=False)
         result = {'path': target, 'key': fields['key'], 'sha256': expected, 'held': held.get('id')}
         msg = 'Copied, verified and moved to %s; the original is in the holding folder.' % info['dest_dir']
         if held.get('warning'):
@@ -3568,8 +3590,11 @@ class Library:
     def _entry_finished(e: dict) -> bool:
         """Empty (and Empty all) only for an entry whose move into the holding folder finished (state 'held'). One
         stuck in 'moving' can still be restored; the operation refuses to empty it too. An entry with files missing
-        can be emptied by hand (what is there, then the journal); the auto-empty leaves it alone."""
-        return e.get('state') == 'held'
+        can be emptied by hand (what is there, then the journal); the auto-empty leaves it alone. One in 'moving' with
+        none of its files there has nothing to restore: Empty takes it off the list."""
+        files = e.get('files') or []
+        return e.get('state') == 'held' or (e.get('state') == 'moving' and bool(files)
+                                            and not any(f.get('present') for f in files))
 
     def _bound(self, info: dict, key: str = 'path') -> dict:
         """The operation request with 'verify': exactly the files the plan listed, with the identity they had then
@@ -3750,19 +3775,22 @@ class Library:
     def _held_listing(self) -> tuple[list[dict], list[str]]:
         """(held(), the sides 'win' / 'wsl' whose holding folders could not be read: the listing failed, or WSL does not
         answer). The entries returned are the ones restore and empty accept until the next listing."""
-        out, seen, unread = [], {}, []
+        out, seen, unread, problems = [], {}, [], []
         unsafe: dict[str, str] = {}  # Windows holding folder -> why Restore refuses it
         # a settings problem: the real number of days is not known, and the default of 30 would be a false date
         days = 0 if self._inert else self._settings.holding_days
         for side in ('win', 'wsl'):
             if side == 'wsl' and not self._wsl_distro():
                 unread.append(side)
+                if self._unanswered and any(r.side == 'wsl' for r in self._settings.roots):
+                    problems.append('WSL: it did not answer when the app started')
                 continue
             try:
                 entries = self._list_held(side)
             except OpFailed as e:
                 log.warning('listing the %s holding folders failed: %s', side, e.message)
                 unread.append(side)
+                problems.append('%s: %s' % ('WSL' if side == 'wsl' else 'Windows', e.message))
                 continue
             for e in entries:
                 ent = '%s|%s|%s' % (side, e['holding'], e['id'])
@@ -3798,7 +3826,13 @@ class Library:
                             'check_pending': bool(e.get('check_pending'))})
         out.sort(key=lambda x: -(x['held_at'] or 0))
         self._held_seen = seen
+        self._held_problems = problems
         return out, unread
+
+    def held_problems(self) -> list[str]:
+        """The sides whose holding folders the last held() could not list, each with the reason: files deleted there are
+        still held, although the list does not show them."""
+        return list(self._held_problems)
 
     def _auto_empty(self) -> None:
         """Once per start, after the startup thread: held entries older than holding_days are removed for good.

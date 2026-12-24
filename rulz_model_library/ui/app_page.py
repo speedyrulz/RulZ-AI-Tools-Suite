@@ -772,7 +772,8 @@ class ModelLibraryPage:
                      *kept_lines,
                      'Then restart RulZ Model Library.']
             label = 'Start with default settings'
-        with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+        page = page_slot()
+        with page, ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
             ui.label(title).classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')
@@ -781,7 +782,8 @@ class ModelLibraryPage:
 
                 async def go(_=None) -> None:
                     dialog.close()
-                    await self._settings_way_out(which)
+                    with page:  # the dialog is deleted once it has closed, and a slow write ends after that
+                        await self._settings_way_out(which)
 
                 ui.button(label, color=None, on_click=go).props('unelevated dense no-caps color=primary')
         dialog.on('hide', lambda _=None: dialog.delete())  # made on each click: removed when it closes

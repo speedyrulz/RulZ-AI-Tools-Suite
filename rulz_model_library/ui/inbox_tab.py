@@ -211,7 +211,8 @@ class InboxMoveDialog(BatchDialog):
             return
         except Exception as exc:
             self._starting = False
-            notify_error(f'Could not start the move: {exc}')
+            with in_slot(self.page):  # the dialog may be closed, and deleted, by now
+                notify_error(f'Could not start the move: {exc}')
             if not self.closed:
                 self.refusal = 'Something went wrong, so this list cannot be used. Close this window and open it again.'
                 self._render()
