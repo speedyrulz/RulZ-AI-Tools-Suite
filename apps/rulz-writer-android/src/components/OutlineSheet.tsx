@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, ListPlus, Plus, Smartphone, Sparkles, Trash2, Undo2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, ListPlus, Plus, Share2, Smartphone, Sparkles, Trash2, Undo2 } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { NovelChapter, NovelOutline, NovelScene, SceneStatus } from '@shared/novel'
@@ -8,8 +8,10 @@ import { cn, formatNumber } from '../lib/format'
 import { needsComputerLine } from '../lib/waiting'
 import { startPlanChapters, startPlanScenes, startSummarizeChapter, startSummarizeScene } from '../stores/actions'
 import { useHasUnsent } from '../stores/draftSync'
+import { useManuscriptExport } from '../stores/manuscriptExport'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
+import { ExportSheet } from './ExportSheet'
 import { WhyOff } from './NeedsComputer'
 import { Badge, Button, Field, IconButton, Input, Select, Sheet, Textarea } from './ui'
 
@@ -252,6 +254,10 @@ export function OutlineSheet() {
             <Button size="sm" variant="ghost" disabled={fromCopy} onClick={() => setTrashOpen(true)}>
               <Trash2 size={15} /> Trash
             </Button>
+            {/* Reading only, so also for a project opened from the phone's copy. */}
+            <Button size="sm" variant="ghost" disabled={!outline.chapters.length} onClick={() => useManuscriptExport.getState().openSheet()}>
+              <Share2 size={15} /> Export
+            </Button>
           </div>
           {fromCopy && <WhyOff className="px-2">{needsComputerLine('outline')}</WhyOff>}
           {state.blocked && <p className="rounded-lg border border-danger-border bg-danger-bg p-3 text-[14px] text-danger-text">The computer couldn’t read this project’s files ({state.blocked}). It is read-only until that is fixed there.</p>}
@@ -326,6 +332,7 @@ export function OutlineSheet() {
 
       <AskSheet ask={ask} setAsk={setAsk} onSubmit={() => void submit()} onUseMine={() => void useMine()} sceneTitle={(id) => sceneOf(id)?.title ?? 'this scene'} chapterTitle={(id) => chapterOf(id)?.title ?? 'this chapter'} sceneCount={(id) => chapterOf(id)?.scenes.length ?? 0} />
       <TrashSheet open={trashOpen} onOpenChange={setTrashOpen} />
+      <ExportSheet />
     </>
   )
 }

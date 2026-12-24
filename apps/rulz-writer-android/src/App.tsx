@@ -27,6 +27,7 @@ import { anyJobRunning, useJobs } from './stores/jobs'
 import { useLink } from './stores/link'
 import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
+import { useResume } from './stores/resume'
 import { useUi } from './stores/ui'
 
 let started = false
@@ -44,6 +45,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useGoals.getState().init()
   void useChapterCheck.getState().init()
   void useOffline.getState().init()
+  void useResume.getState().ready()
   initDraftSync()
   listenForProjectChanges()
   listenForFileChanges()
@@ -76,6 +78,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     if (now) return
     void keepDraftsNow()
     void keepUnaddedNow()
+    void useResume.getState().flush()
   }
   if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
   else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))
