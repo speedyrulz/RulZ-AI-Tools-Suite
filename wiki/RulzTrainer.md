@@ -83,6 +83,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 | Version | What changed |
 | --- | --- |
 | 5.23.0 | RulZ AI Trainer can now test your LoRAs by itself when a run ends. |
+| 5.21.0 | **Signal correction noise (experimental, off by default).** New `signal_correction_noise` setting, from AI-Toolkit: a little of the inverted picture is mixed into the training noise, fading to none at pure noise, so the model learns to push harder toward the picture. Try 0.1; too high can oversaturate. It can be raced. Every model except Ostris MGIT. Not yet tried in a real training run here. See [Loss type](RulzTrainer-Training-options#loss-type-loss_type). |
 | 5.20.0 | Caption embedding noise (Conditional Embedding Perturbation). |
 | 5.16.0 | Copy to ComfyUI now writes an info card. |
 | 5.15.0 | Notifications can now carry a picture and a link. |

@@ -1,4 +1,4 @@
-// The vast.ai calls of the Rentals page: list every instance, show one, destroy one. A port of the LLM Suite's
+// The vast.ai calls of the Rentals page: list every instance, read the credit, show one, destroy one. A port of the LLM Suite's
 // apps/rulz-llm-suite/src/main/remote/vastApi.ts, with the stricter list of the Trainer's rulz_market.py.
 //
 // What nothing here ever does: keep or log a key (it is an argument of each call), pass on a raw answer or vast.ai's
@@ -90,6 +90,8 @@ export type DestroyReply =
 export interface RentalsApi {
   /** Every instance of the account; throws unless all of it was read. */
   list(key: string): Promise<VastInstance[]>
+  /** The account's credit in dollars; null when the answer does not say. Throws as `list` does. */
+  credit(key: string): Promise<number | null>
   /** One instance; null only when vast.ai itself answered 404. Throws for an answer that could not be read. */
   show(key: string, id: number): Promise<VastInstance | null>
   /** Exactly one DELETE, never repeated. Never throws. */
@@ -268,6 +270,16 @@ export class VastApi implements RentalsApi {
     throw new VastApiError('unreadable')
   }
 
+  /** The answer also holds the name, e-mail and billing address of the account: only the two amounts are touched. */
+  async credit(key: string): Promise<number | null> {
+    const json = this.objectOf(await this.read('/v0/users/current/', key))
+    const credit = num(json.credit)
+    const balance = num(json.balance)
+    // The formula of the AI Trainer: a positive balance is money on top of the credit.
+    if (balance !== null && balance > 0) return (credit ?? 0) + balance
+    return credit
+  }
+
   async show(key: string, id: number): Promise<VastInstance | null> {
     const r = await this.read(`/v0/instances/${checkedId(id)}/`, key)
     // A 404 that is not vast.ai's own JSON (a proxy's page, say) says nothing about the instance.
@@ -331,6 +343,7 @@ export function demoRentals(readRows: () => Promise<unknown>): { api: RentalsApi
     readKey: async () => ((await load()) ? 'demo' : null),
     api: {
       list,
+      credit: async () => 12.4,
       show: async (_key, id) => (await list()).find((i) => i.id === id) ?? null,
       destroy: async (_key, id) => {
         destroyed.add(id)
