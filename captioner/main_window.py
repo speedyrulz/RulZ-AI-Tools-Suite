@@ -10,7 +10,7 @@ from PySide6.QtCore import (QCoreApplication, QDateTime, QEvent, QItemSelection,
                             Qt, QTimer, Signal)
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
-                               QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
@@ -24,7 +24,7 @@ from .eta import Eta
 from .export_dialog import ExportDialog
 from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
-from .prompt_dialogs import PreviewDialog, RecaptionDialog
+from .prompt_dialogs import SET_LABELS, PreviewDialog, PromptCombo, RecaptionDialog, SaveAsDialog
 from .restore_dialog import RestoreDialog
 from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
@@ -91,6 +91,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.s = config.load_settings()
         self.prompts = config.load_prompts()
+        self._set_undo = None  # ({key: value before}, {key: value the pick gave}) of the settings a prompt replaced
         self.model = ImageModel()
         self.model.marks_problem.connect(self._marks_problem)  # before anything can ask for marks
         self.proxy = FilterProxy()
@@ -311,9 +312,16 @@ class MainWindow(QMainWindow):
         """The prompt, the output fields and the prompt buttons (a dock in the old look, a card in the new)."""
         w = self.prompt_widget = QWidget()
         v = QVBoxLayout(w)
-        self.prompt_combo = QComboBox()
+        self.prompt_combo = PromptCombo()
+        self.prompt_combo.view().setTextElideMode(Qt.ElideMiddle)  # a long name keeps its " + settings"
         guard_combo(self.prompt_combo)  # another entry replaces the prompt being typed
+        # a long name must not push the panel wider
+        self.prompt_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.prompt_combo.setMinimumContentsLength(16)
+        self.prompt_combo.setAccessibleName("Saved prompts")
         self.prompt_combo.currentIndexChanged.connect(self._prompt_selected)
+        # activated is the user's own pick only (mouse or keys): nothing the app selects changes a setting
+        self.prompt_combo.activated.connect(self._prompt_picked)
         self._sections = []  # (label, the old look's text, the new look's)
         v.addWidget(self._section("SAVED PROMPTS", "Saved prompts"))
         v.addWidget(self.prompt_combo)
@@ -342,15 +350,20 @@ class MainWindow(QMainWindow):
                 b.setObjectName("primary")
             row.addWidget(b)
             self.prompt_button[text] = b
-        # the new look keeps Save as and Delete in a menu behind this button
+        # the menu behind this button: in the new look Save as and Delete too
         self.prompt_more = QPushButton("…")
         self.prompt_more.setToolTip("More prompt actions")
         self.prompt_more.setAccessibleName("More prompt actions")
         more = QMenu(self.prompt_more)
-        more.addAction("Save as…", self.save_prompt_as)
-        more.addAction("Delete", self.delete_prompt)
+        more.setToolTipsVisible(True)
+        self.prompt_menu_new = [more.addAction("Save as…", self.save_prompt_as),
+                                more.addAction("Delete", self.delete_prompt), more.addSeparator()]
+        self.prompt_menu_builtins = more.addAction("Add built-in prompts", self.add_builtin_prompts)
+        self.prompt_menu_put_back = more.addAction("Put back the settings from before", self.put_back_settings)
+        self.prompt_menu_put_back.setToolTip("The settings as they were before picking a prompt changed them")
+        self.prompt_menu_put_back.setVisible(False)
+        more.aboutToShow.connect(self._update_prompt_menu)
         self.prompt_more.setMenu(more)
-        self.prompt_more.setVisible(False)
         row.addWidget(self.prompt_more)
         v.addLayout(row)
         v.addWidget(self._section("OUTPUT", "Output"))
@@ -389,9 +402,10 @@ class MainWindow(QMainWindow):
         self.prompt_button["Save"].setObjectName("" if new else "primary")  # the new look's one primary is Caption all
         self.prompt_button["Save As…"].setVisible(not new)
         self.prompt_button["Delete"].setVisible(not new)
-        self.prompt_more.setVisible(new)
+        for a in self.prompt_menu_new:
+            a.setVisible(new)
         self.prompt_more.setObjectName("more" if new else "")
-        self.prompt_more.setText("" if new else "…")
+        self.prompt_more.setText("" if new else "More")
         if new:
             from .ui.new import style
             side = style.size("icon-md")
@@ -472,49 +486,168 @@ class MainWindow(QMainWindow):
         self.frame.show_log()
 
     # ------------------------------------------------------------------ prompts
-    def _reload_prompt_combo(self, select=None):
+    def _reload_prompt_combo(self, select=None, texts=True):
+        """Fill the box again and select `select` (else the first). The name is each entry's data: the shown text
+        may say more. ``texts`` False keeps what is in the two prompt boxes."""
         self.prompt_combo.blockSignals(True)
         self.prompt_combo.clear()
-        self.prompt_combo.addItems([p["name"] for p in self.prompts])
-        i = max(0, self.prompt_combo.findText(select or ""))
+        for p in self.prompts:
+            self.prompt_combo.addItem(p["name"] + (" + settings" if p.get("settings") else ""), p["name"])
+            self.prompt_combo.setItemData(self.prompt_combo.count() - 1, self._set_tip(p), Qt.ToolTipRole)
+        i = max(0, self.prompt_combo.findData(select or ""))
         self.prompt_combo.setCurrentIndex(i)
         self.prompt_combo.blockSignals(False)
-        self._prompt_selected(i)
+        if texts:
+            self._prompt_selected(i)
+        else:
+            self.prompt_combo.setToolTip(self.prompt_combo.itemData(i, Qt.ToolTipRole) or "")
+
+    @staticmethod
+    def _set_tip(prompt):
+        keys = [SET_LABELS[k].lower() for k in config.SET_KEYS if k in prompt.get("settings", {})]
+        return f"Has remembered settings. Picking it sets: {', '.join(keys)}." if keys else ""
+
+    def prompt_name(self):
+        """The name of the selected saved prompt ("" for none), without what the box shows after it."""
+        return self.prompt_combo.currentData() or ""
 
     def _prompt_selected(self, i):
         if 0 <= i < len(self.prompts):
             self.sys_edit.setPlainText(self.prompts[i]["system"])
             self.user_edit.setPlainText(self.prompts[i]["user"])
+            self.prompt_combo.setToolTip(self._set_tip(self.prompts[i]))
+
+    def _prompt_picked(self, i):
+        """The user picked an entry: a prompt with remembered settings sets them and says what changed."""
+        if not 0 <= i < len(self.prompts):
+            return
+        wanted = self.prompts[i].get("settings") or {}
+        self.current_settings()
+        changed = {k: v for k, v in wanted.items() if self.s[k] != v}
+        if not changed:
+            return
+        # The way back holds the user's own values: a value an earlier pick put there, untouched since, keeps the
+        # one from before that pick (the arrow keys go through several prompts).
+        before, after = self._set_undo or ({}, {})
+        before = {k: v for k, v in before.items() if self.s[k] == after[k]}
+        after = {k: after[k] for k in before}
+        for k, v in changed.items():
+            before.setdefault(k, self.s[k])
+            after[k] = v
+        for k in [k for k in before if before[k] == after[k]]:
+            del before[k], after[k]
+        self._set_undo = (before, after) if before else None
+        self.prompt_menu_put_back.setVisible(bool(before))
+        self._change_settings(changed, f"Prompt '{self.prompts[i]['name']}'")
+
+    def _change_settings(self, values, lead):
+        """Set, save and show some settings at once, and say which changed. A job that runs keeps its own copy."""
+        parts = []
+        for k in config.SET_KEYS:
+            if k not in values:
+                continue
+            old, new, label = self.s[k], values[k], SET_LABELS[k]
+            label = label[0].lower() + label[1:]
+            if k in ("prefix", "suffix", "required_words"):
+                label = label.replace("caption ", "")
+                parts.append(f"{label} {'set' if new else 'cleared'}")
+            elif k == "single_line":
+                parts.append(f"one line {'on' if new else 'off'}")
+            else:
+                parts.append(f"{label} {old:g} to {new:g}")
+        self.s.update(values)
+        for k, box in (("prefix", self.prefix), ("suffix", self.suffix)):
+            if k in values:
+                box.setText(values[k])
+                box.setCursorPosition(0)
+        self._apply_review_options()
+        self.frame.show_settings(values)
+        self._save_settings()
+        message = f"{lead}: {', '.join(parts)}. Trigger word unchanged."
+        self.statusBar().showMessage(message, 12000)
+        self._log(message)
+
+    def put_back_settings(self):
+        """The prompt menu: the settings as they were before picking a prompt replaced them."""
+        if not self._set_undo:
+            return
+        before, after = self._set_undo
+        self.current_settings()
+        edited = [SET_LABELS[k].lower() for k in config.SET_KEYS if k in before and self.s[k] != after[k]]
+        if edited and QMessageBox.question(
+                self, "Put back the settings", f"Changed since the prompt was picked: {', '.join(edited)}. "
+                "Replace with the settings from before?") != QMessageBox.Yes:
+            return
+        self._set_undo = None
+        self.prompt_menu_put_back.setVisible(False)
+        values = {k: v for k, v in before.items() if self.s[k] != v}
+        if values:
+            self._change_settings(values, "Settings from before put back")
+
+    def _update_prompt_menu(self):
+        missing = config.missing_builtins(self.prompts)
+        self.prompt_menu_builtins.setEnabled(bool(missing))
+        self.prompt_menu_builtins.setToolTip("Adds " + ", ".join(p["name"] for p in missing) if missing
+                                             else "All built-in prompts are in the list")
+
+    def add_builtin_prompts(self):
+        """The prompt menu: the built-in prompts that are not in the list (by name). What is typed stays."""
+        missing = config.missing_builtins(self.prompts)
+        if not missing:
+            return
+        name = self.prompt_name()
+        self.prompts += missing
+        saved = self._save_prompts()
+        self._reload_prompt_combo(name, texts=False)
+        if saved:
+            message = "Added built-in prompts: " + ", ".join(p["name"] for p in missing)
+            self.statusBar().showMessage(message, 6000)
+            self._log(message)
+
+    def _settings_now(self):
+        """The settings a prompt would remember now."""
+        s = self.current_settings()
+        return config.prompt_settings({k: s[k] for k in config.SET_KEYS})
 
     def save_prompt(self):
         i = self.prompt_combo.currentIndex()
         if i < 0:
             return self.save_prompt_as()
-        self.prompts[i]["system"] = self.sys_edit.toPlainText()
-        self.prompts[i]["user"] = self.user_edit.toPlainText().strip()
+        p = self.prompts[i]
+        p["system"] = self.sys_edit.toPlainText()
+        p["user"] = self.user_edit.toPlainText().strip()
+        also = bool(p.get("settings"))
+        if also:
+            p["settings"] = self._settings_now()
         if self._save_prompts():
-            self.statusBar().showMessage(f"Saved prompt '{self.prompts[i]['name']}'", 3000)
+            self.statusBar().showMessage(f"Saved prompt '{p['name']}'" + (" and its settings" if also else ""), 3000)
 
     def save_prompt_as(self):
-        name, ok = QInputDialog.getText(self, "Save prompt", "Name:", text=self.prompt_combo.currentText())
-        name = name.strip()
+        current = self.prompt_name()
+        values = self._settings_now()
+        dlg = SaveAsDialog(self.prompts, current, values, self)
+        ok = dlg.exec()
+        name, remember = dlg.choice()
+        dlg.deleteLater()
         if not ok or not name:
             return
         # the prompt that is selected may be saved over, as with Save; another one only after a question
-        i = self.prompt_combo.currentIndex()
-        current = self.prompts[i]["name"] if 0 <= i < len(self.prompts) else None
         if name != current and any(p["name"] == name for p in self.prompts) and QMessageBox.question(
                 self, "Save prompt", f"Replace the saved prompt '{name}'?") != QMessageBox.Yes:
             return
         entry = {"name": name, "system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip()}
+        if remember:
+            entry["settings"] = values
         for i, p in enumerate(self.prompts):
             if p["name"] == name:
                 self.prompts[i] = entry
                 break
         else:
             self.prompts.append(entry)
-        self._save_prompts()
+        saved = self._save_prompts()
         self._reload_prompt_combo(name)
+        if saved:
+            self.statusBar().showMessage(f"Saved prompt '{name}'" + (" and its settings" if remember else ""), 3000)
 
     def delete_prompt(self):
         i = self.prompt_combo.currentIndex()
@@ -1639,7 +1772,7 @@ class MainWindow(QMainWindow):
     def current_settings(self):
         self.s.update(prefix=self.prefix.text(), suffix=self.suffix.text(), trigger=self.trigger.text().strip(),
                       skip_existing=self.skip.isChecked(), revise_existing=self.revise.isChecked(),
-                      last_prompt=self.prompt_combo.currentText())
+                      last_prompt=self.prompt_name())
         return dict(self.s)
 
     def open_settings(self):
@@ -1655,6 +1788,9 @@ class MainWindow(QMainWindow):
         """Use and save the settings from Settings (the dialog, or the new look's side panel)."""
         self.s = s
         self._apply_review_options()
+        self._save_settings()
+
+    def _save_settings(self):
         if not config.save_settings(self.s):
             QMessageBox.warning(self, "Settings not saved", f"{config.SETTINGS_FILE} couldn't be saved: it "
                                 "couldn't be read when the app started, so it isn't overwritten, or "
