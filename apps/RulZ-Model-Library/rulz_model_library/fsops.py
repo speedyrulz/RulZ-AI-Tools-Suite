@@ -1291,8 +1291,24 @@ def guard_test_path(path: str) -> None:
         raise OpError('unsafe', 'Test run: the holding folder %s is outside the test folders.' % path)
 
 
+def _linked_drive(path: str, drive: str) -> str:
+    """Windows: the drive a file is really on. `drive` (the one in its path), unless the file's volume is another one
+    because its folder is a junction or link that leads to another local drive."""
+    try:
+        dev = os.lstat(path).st_dev
+        if dev == os.stat(drive + '\\').st_dev:
+            return drive
+        real = os.path.splitdrive(os.path.realpath(os.path.dirname(path)))[0]
+        if len(real) == 2 and real[1] == ':' and os.stat(real + '\\').st_dev == dev:
+            if ctypes.windll.kernel32.GetDriveTypeW(real + '\\') != 4:  # DRIVE_REMOTE
+                return real
+    except (AttributeError, OSError):
+        pass
+    return drive
+
+
 def default_holding(path: str) -> str:
-    """The holding folder for a file: <drive>:\\.rulz-model-trash on Windows; on Linux /mnt/<x>/.rulz-model-trash
+    """The holding folder for a file: <drive>:\\.rulz-model-trash on Windows (the drive a junction leads to); on Linux /mnt/<x>/.rulz-model-trash
     when the file's real folder is under /mnt/<x>, else ~/.rulz-model-trash when it is on the home folder's
     filesystem."""
     p = check_path(path, 'That file')
@@ -1305,7 +1321,7 @@ def default_holding(path: str) -> str:
                 raise OpError('unsupported', 'No holding folder for network paths.')
         except (AttributeError, OSError):
             pass
-        return drive + '\\' + HOLDING_NAME
+        return _linked_drive(p, drive) + '\\' + HOLDING_NAME
     real_dir = os.path.realpath(os.path.dirname(p))  # a linked parent folder counts where it leads
     m = re.match(r'/mnt/([A-Za-z])(/|\Z)', real_dir)
     if m:
@@ -1601,9 +1617,10 @@ def _candidate_holdings(roots) -> list:
     out = []
     if IS_WINDOWS:
         for r in roots or []:
-            drive = os.path.splitdrive(os.path.abspath(r))[0]
-            if len(drive) == 2:
-                out.append(drive + '\\' + HOLDING_NAME)
+            for p in (os.path.abspath(r), os.path.realpath(r)):  # a junction may lead to another drive
+                drive = os.path.splitdrive(p)[0]
+                if len(drive) == 2:
+                    out.append(drive + '\\' + HOLDING_NAME)
     else:
         out.append(os.path.join(os.path.expanduser('~'), HOLDING_NAME))
         for r in roots or []:
@@ -1693,7 +1710,10 @@ def held_list(holdings, side: str) -> list:
                               'mtime': f.get('mtime'), 'sha256': f.get('sha256'), 'is_link': bool(f.get('is_link')),
                               'model': bool(f.get('model')), 'present': present, 'ident': ident})
             problem = unsafe
-            if not problem and j.get('state') != 'held':
+            if not problem and j.get('state') == 'moving' and files and len(missing) == len(files):
+                problem = ('The move into the holding folder did not finish and none of its files are here: they '
+                           'should still be in their old place. Empty only takes this entry off the list.')
+            elif not problem and j.get('state') != 'held':
                 problem = ('The move into the holding folder did not finish: some files may still be in their '
                            'old place.')
             elif not problem and missing:
@@ -1840,10 +1860,15 @@ def _check_expected(targets, expect) -> None:
                                  'again. Nothing was removed.')
 
 
-def _check_finished(j: dict) -> None:
+def _check_finished(j: dict, older_than, lstat_name) -> None:
     """Empty (by the user or automatic) only for an entry whose move into the holding folder finished (state
     'held'). One stuck in 'moving' can still be restored (Restore puts back what is there). An entry in state 'held'
-    with files missing can be emptied by hand: Empty removes what is there, then the journal."""
+    with files missing can be emptied by hand: Empty removes what is there, then the journal. So can one in 'moving'
+    with none of its files here (the app was stopped before the first file moved): there is nothing to restore, and
+    without this the entry would stay listed for good."""
+    if j.get('state') == 'moving' and older_than is None and j['files'] \
+            and all(lstat_name(_plain(f['name'])) is None for f in j['files']):
+        return
     if j.get('state') != 'held':
         raise OpError('incomplete', 'The move into the holding folder did not finish for this entry, so Empty is '
                                     'switched off for it (Restore puts back the files that are there). Nothing was '
@@ -2011,8 +2036,8 @@ def _clear_pending(holding: str, eid: str, j: dict, out: dict) -> dict:
 def empty(holding: str, side: str, eid, older_than=None, expect=None) -> dict:
     """The only permanent delete: unlink the files the journal lists, directly inside the entry folder, never
     following a link; then rmdir the entry folder and unlink the journal. The whole entry is checked before the
-    first unlink. An entry whose move into the holding folder did not finish (not 'held') is never emptied (code
-    'incomplete'); one with files missing is (what is there, then the journal). older_than (the auto-empty): the
+    first unlink. An entry whose move into the holding folder did not finish (not 'held') is not emptied while any of
+    its files is there (code 'incomplete'); one with files missing is (what is there, then the journal). older_than (the auto-empty): the
     entry must at this moment still be 'held', held before that time and complete, each file the very one that was
     held (journal size, mtime_ns and inode), else it is left alone. expect (Empty by the user): the
     files present must be exactly the ones the user confirmed, unchanged."""
@@ -2037,7 +2062,7 @@ def _empty_by_path(holding, eid, entry, j, older_than, expect=None) -> dict:
         except FileNotFoundError:
             return None
 
-    _check_finished(j)
+    _check_finished(j, older_than, lstat_name)
     if older_than is not None:
         held = _check_eligible(j, older_than, lstat_name)
         if expect is None:
@@ -2139,7 +2164,7 @@ def _empty_by_fd(holding, eid, j, older_than, expect=None) -> dict:
                 except FileNotFoundError:
                     return None
 
-            _check_finished(j)
+            _check_finished(j, older_than, lstat_name)
             if older_than is not None:
                 held = _check_eligible(j, older_than, lstat_name)
                 if expect is None:
@@ -2322,6 +2347,15 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
     if taken:
         raise OpError('exists', 'Files named like this copy are already there: %s. They were left alone.'
                       % ', '.join(taken))
+    near = nearest_existing(dest_dir)
+    for p, (_, d) in zip(partials, pairs):  # the partial's longer name must fit there too: asked of the file system
+        try:
+            os.lstat(os.path.join(near, os.path.basename(p)))
+        except OSError as e:
+            # Windows answers 123 (one name over 255), 206 or 3 (the whole path too long): `near` itself is there
+            if e.errno == errno.ENAMETOOLONG or getattr(e, 'winerror', None) in (3, 123, 206):
+                raise OpError('invalid', 'The name %s is too long to copy to another drive: rename it to something '
+                                         'shorter first.' % os.path.basename(d))
     plan = {'files': files, 'target': pairs[0][1], 'shared': shared, 'partials': partials}
     if dry:
         return plan
