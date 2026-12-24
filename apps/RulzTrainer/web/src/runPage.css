@@ -77,8 +77,9 @@
 
 /* key numbers: a tinted icon and the name on one line, the number under them, then one or two plain lines */
 .rp-nums { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin: 0; min-width: 0; }
-.rp-nums:has(.rp-num--clarity) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.rp-nums:has(.rp-num--clarity) .rp-num--like { grid-column: span 2; }
+.rp-nums:has(.rp-num--clarity, .rp-num--held) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rp-nums:has(.rp-num--clarity, .rp-num--held) .rp-num--like { grid-column: span 2; }
+.rp-nums:has(.rp-num--clarity):has(.rp-num--held) .rp-num--like { grid-column: auto; } /* six tiles fill two rows of three */
 .rp-num { min-width: 0; padding: var(--space-3) var(--space-3\.5); border-radius: var(--radius-xl); background: var(--panel-2); }
 .rp-num dt { display: flex; align-items: center; gap: var(--space-2\.5); margin: 0 0 var(--space-1\.5); font: var(--text-caption); color: var(--muted); }
 .rp-num dt .rz-tint { width: var(--control-sm); height: var(--control-sm); border-radius: var(--radius-md); }
@@ -175,8 +176,8 @@
    columns as fit, so that a number is never broken in two */
 @media (max-width: 1455.98px) {
   .rp-band { grid-template-columns: minmax(0, 1fr); }
-  .rp-nums, .rp-nums:has(.rp-num--clarity) { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
-  .rp-nums:has(.rp-num--clarity) .rp-num--like { grid-column: auto; }
+  .rp-nums, .rp-nums:has(.rp-num--clarity, .rp-num--held) { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .rp-nums:has(.rp-num--clarity, .rp-num--held) .rp-num--like { grid-column: auto; }
 }
 @media (max-width: 899.98px) {
   .rp-charts { grid-template-columns: minmax(0, 1fr); }
@@ -202,7 +203,7 @@
   .rp-band__wait { width: var(--control-lg); height: var(--control-lg); }
   .rp-band__wait .rz-icon { width: var(--icon-lg); height: var(--icon-lg); }
   .rp-band__h { font: var(--text-comfortable-card-title); font-weight: 700; }
-  .rp-nums, .rp-nums:has(.rp-num--clarity) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .rp-nums, .rp-nums:has(.rp-num--clarity, .rp-num--held) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .rp-num { padding: var(--space-2\.5); }
   .rp-num dd { font: var(--text-comfortable-card-title); font-weight: 700; }
   .rp-race { flex-direction: column; align-items: stretch; }

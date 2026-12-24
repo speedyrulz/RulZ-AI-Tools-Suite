@@ -991,7 +991,8 @@ how it ended.
    - A waiting run has a clock tile in place of the ring and its "Starts when" line.
    - Right: the key numbers, a `<dl>` of tiles, each with a tinted icon: Likeness (with the best score and its step,
      and the scale's note), Face and body, Loss (with the average, or "Not kept"), Learning rate (with the working
-     rate), and Clarity when the run has it. The Step and Stage tiles of before are the band's left half.
+     rate), Clarity when the run has it, and Held-out identity when photos are held out (since 5.24.0: the subject's
+     share of its starting error gone on them at the last sweep, with the best; in a race the highest configuration's). The Step and Stage tiles of before are the band's left half.
 2. Notices, the race's configurations (they wrap), the run's second-GPU note.
 3. Newest pictures: the newest samples large, the newest probes with their score, each group with its step.
 4. The Likeness and Loss charts side by side, 300 px high.
