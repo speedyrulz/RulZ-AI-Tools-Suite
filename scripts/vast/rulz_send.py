@@ -45,6 +45,7 @@ import rulz_remote as remote  # noqa: E402
 from rulz_fleet import Fleet, Refused  # noqa: E402
 from rulz_market import MarketError  # noqa: E402
 
+from rulztrainer import ignoremask  # noqa: E402  (standard library only)
 from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
 
 STEPS = (("rent", "Rent the instance"), ("boot", "Instance starting"), ("reach", "Connect"),
@@ -838,6 +839,7 @@ class SendManager:
                         "ours": row.get("ours", False), "is_rulz": row["is_rulz"], "selectable": selectable,
                         "reason": reason, "free_gb": snap.get("disk_free_gb"),
                         "version": (snap.get("trainer") or {}).get("version"), "job": job, "waiting": waiting,
+                        "ignore_masks": snap.get("ignore_masks"),  # does its Trainer know them? None: not looked at
                         "sends": by_instance.get(iid, [])})
         return out
 
@@ -892,6 +894,13 @@ class SendManager:
         if plan.blockers:
             raise SendError("It cannot be sent: " + "; ".join(f"{b['reason']}: {b['path'] or b['key']}"
                                                               for b in plan.blockers[:4]))
+        if instance and not update:  # ignored areas and a Trainer that does not know them: said before anything bills
+            painted = ignoremask.painted_datasets(plan.datasets, config.get("reg_dir"))
+            if painted:
+                snap = self._look(instance, fresh=True) if row["status"] == "running" else \
+                    self.fleet.snapshots().get(str(instance)) or {}
+                if snap.get("ignore_masks") is False:
+                    raise SendError(ignoremask.refusal(painted))
         for entry in plan.files:
             if entry.get("kind") == "link":  # the instance downloads it from its signed address (no choice)
                 continue
@@ -1795,6 +1804,13 @@ class SendManager:
     def _w_files(self, s: dict) -> None:
         sid = s["id"]
         plan = self._plan(s)
+        painted = ignoremask.painted_datasets(plan.datasets, s["config_in"].get("reg_dir"))
+        if painted:  # an instance create() could not look at, or one whose update brought nothing newer
+            snap = self._look(s["instance"], fresh=True)
+            if not snap.get("ok"):
+                raise _Retry(snap.get("error") or "the instance did not answer")
+            if snap.get("ignore_masks") is False:
+                raise _Fatal(ignoremask.refusal(painted))
         todo = []
         for entry in plan.files:
             choice = choice_for(entry, s["choices"]) or {}

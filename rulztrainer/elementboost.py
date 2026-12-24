@@ -91,9 +91,10 @@ def item_big_enough(item) -> bool:
 
 
 def gains_for(item, rm, cfg, factor: float) -> dict | None:
-    """One picture's {region: weight}, or None: not boosted now, a regularisation picture, a side-by-side pair, no parts
-    map, or no face found in it."""
-    if (factor == 1.0 or getattr(item, "reg", False) or getattr(item, "pair_side", "") or rm is None
+    """One picture's {region: weight}, or None: not boosted now, a regularisation picture, a side-by-side pair, a photo
+    with ignored areas, no parts map, or no face found in it."""
+    if (factor == 1.0 or getattr(item, "reg", False) or getattr(item, "pair_side", "")
+            or getattr(item, "ignore_mask", None) is not None or rm is None
             or rm.parts is None or rm.face_cells is None or not item_big_enough(item)):
         return None
     return {a: factor for a in parse_areas(cfg.element_boost_areas)}

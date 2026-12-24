@@ -53,7 +53,7 @@ from rulztrainer import gpubusy as rulz_gpubusy  # "a GPU of this run is already
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
-from rulztrainer import modellink
+from rulztrainer import ignoremask, modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
@@ -9251,7 +9251,8 @@ def make_thumbs(images: list[Path], root: Path) -> list[Path]:
 DATASETS_ROOT = ROOT / "datasets"  # where Create dataset puts new datasets (git-ignored)
 DATASETS_REGISTRY = ".rulz_datasets.json"  # in DATASETS_ROOT: dataset folders elsewhere that were added to the list
 CAPTION_EXTS = {".txt", ".json"}
-DATASET_FILE_EXTS = IMAGE_EXTS | CAPTION_EXTS | set(VIDEO_EXTS) | set(AUDIO_EXTS)  # what an upload or a folder copy takes
+# what an upload or a folder copy takes (.mask: a picture's ignored areas, ignoremask.py)
+DATASET_FILE_EXTS = IMAGE_EXTS | CAPTION_EXTS | set(VIDEO_EXTS) | set(AUDIO_EXTS) | {ignoremask.EXT}
 _RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
@@ -9951,12 +9952,20 @@ def merge_loras_block(cfg, verb: str = "Not started", issues=None) -> str | None
 def upload_target(dest, name: str) -> Path | None:
     """Where an uploaded file goes in a dataset folder: its own file name (a same-named file is replaced), for images,
     video clips (PAN 2 and MiniMax H3 train them), sound recordings (MiniMax H3 trains a voice from them) and
-    .txt / .json captions only; None for any other kind of file.
+    .txt / .json captions only; None for any other kind of file. A picture's ignored areas (<picture name>.mask) go
+    into the dataset's ignore_masks folder, where the trainer looks for them: a browser sends the names alone.
     The folder is created."""
     fname = Path(str(name).replace("\\", "/")).name  # the name only: never a folder from the browser
     if not fname or fname.startswith(".") or Path(fname).suffix.lower() not in DATASET_FILE_EXTS:
         return None
     dest = Path(dest)
+    if Path(fname).suffix.lower() == ignoremask.EXT:
+        picture = fname[:-len(ignoremask.EXT)]
+        target = ignoremask.mask_path(dest, picture)
+        if Path(picture).suffix.lower() not in IMAGE_EXTS or not target.parent.resolve().is_relative_to(dest.resolve()):
+            return None  # (no picture's, or ignore_masks is a link out of the dataset)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target
     dest.mkdir(parents=True, exist_ok=True)
     return dest / fname
 
@@ -10117,6 +10126,8 @@ def write_upload_piece(dest, name: str, offset: int, total: int, data: bytes, ta
     if target is None:
         shown = Path(str(name).replace("\\", "/")).name or str(name)
         raise ValueError(f"{shown}: not an image, a video clip or a .txt / .json caption")
+    if target.suffix.lower() == ignoremask.EXT and int(total) > ignoremask.MAX_BYTES:
+        raise ValueError(f"{target.name}: too large to be the ignored areas of a picture")
     if os.name == "nt" and _WINDOWS_BAD_NAME.search(target.name):
         raise ValueError(f"{target.name}: Windows cannot store a file with that name; rename it and upload it again")
     if not re.fullmatch(r"[A-Za-z0-9]{6,40}", str(tag)):
@@ -10155,7 +10166,7 @@ def clean_upload_parts(folder, max_age: float = UPLOAD_PART_MAX_AGE, now: float 
     now = time.time() if now is None else now
     gone = 0
     try:
-        for p in Path(folder).glob(".*.part"):
+        for p in (*Path(folder).glob(".*.part"), *(Path(folder) / ignoremask.FOLDER).glob(".*.part")):
             try:
                 if p.is_file() and now - p.stat().st_mtime > max_age:
                     p.unlink()
@@ -10216,9 +10227,10 @@ def copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=No
 
 
 def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=None) -> dict:
-    """Copy the images, video clips and captions (.txt, .json) of a folder on this machine into a dataset, sub-folders included
-    and kept; files the dataset already has stay as they are. Returns {"copied", "kept", "ignored"} counts (files inside
-    the control folder are copied along without being counted as images). The new UI's copy job passes
+    """Copy the images, video clips, captions (.txt, .json) and ignored areas (ignore_masks) of a folder on this machine
+    into a dataset, sub-folders included and kept; files the dataset already has stay as they are.
+    Returns {"copied", "kept", "ignored"} counts (files inside the control folder are copied along without being
+    counted as images). The new UI's copy job passes
     progress(done, total) (called after each file looked at) and cancel() -> True to stop before the next file (the
     answer then has "cancelled": True; the files copied so far stay)."""
     src, dest = Path(src), Path(dest)
@@ -10243,7 +10255,15 @@ def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=N
             if not in_control:
                 out["ignored"] += 1
             continue
-        target = dest / p.relative_to(src)
+        rel = p.relative_to(src)
+        if p.suffix.lower() == ignoremask.EXT:
+            if ignoremask.FOLDER not in rel.parts[:-1]:  # (some other program's .mask file)
+                out["ignored"] += not in_control
+                continue
+            # a folder that holds several datasets: their masks belong in this one's own ignore_masks folder
+            at = rel.parts.index(ignoremask.FOLDER)
+            rel = Path(ignoremask.FOLDER, *rel.parts[:at], *rel.parts[at + 1:])
+        target = dest / rel
         if target.exists():
             if not in_control:
                 out["kept"] += 1
