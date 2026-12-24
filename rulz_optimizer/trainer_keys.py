@@ -2,7 +2,7 @@
 
 import re
 
-TRAINER_VERSION = '5.19.0'
+TRAINER_VERSION = '5.21.0'
 
 KEYS = {'preset': 'str',
  'job_name': 'str',
@@ -87,6 +87,7 @@ KEYS = {'preset': 'str',
  'trigger_word': 'str',
  'caption_dropout': 'float',
  'caption_dropout_keep_trigger': 'bool',
+ 'cep_gamma': 'float',
  'caption_lines': 'bool',
  'max_token_length': 'int',
  'cache_dir': 'str',
@@ -547,6 +548,7 @@ DEFAULTS = {'preset': '',
  'trigger_word': '',
  'caption_dropout': 0.05,
  'caption_dropout_keep_trigger': True,
+ 'cep_gamma': 0.0,
  'caption_lines': False,
  'max_token_length': 1024,
  'cache_dir': '',
