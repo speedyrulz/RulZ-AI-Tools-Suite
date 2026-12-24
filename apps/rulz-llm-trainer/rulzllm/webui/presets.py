@@ -17,7 +17,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -250,7 +250,7 @@ def _there(name: str, cwd: str | Path | None) -> bool:
 
 
 def use_run(form: dict[str, Any], run_dir: str | Path, output_root: str | Path, *, cwd: str | Path | None = None,
-            llama_cpp_dir: str | None = None) -> list[tuple[str, str]]:
+            llama_cpp_dir: str | None = None, reserved: Collection[str] = ()) -> list[tuple[str, str]]:
     """Fill `form` in place with the settings of the run in `run_dir`, under a free run name and the current output
     folder. Returns what to tell the user as (`"info"` or `"warn"`, text). Raises LoadError and leaves `form` alone when
     the run's config cannot be used."""
@@ -260,7 +260,7 @@ def use_run(form: dict[str, Any], run_dir: str | Path, output_root: str | Path, 
         new = runconfig.form_from_dict(raw, str(output_root))
     except (rcfg.ConfigError, TypeError, ValueError, AttributeError, OverflowError) as e:
         raise LoadError(f"{Path(run_dir) / CONFIG_FILE} is not a usable config: {e}") from None
-    new["name"] = suggest_free_name(output_root, cfg.name)
+    new["name"] = suggest_free_name(output_root, cfg.name, reserved)  # (queued names count)
 
     notes = [("info", f"Loaded the settings of {Path(run_dir).name}. The new run is named {new['name']}.")]
     ids = len(cfg.data.held_out.ids or [])

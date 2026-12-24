@@ -14,6 +14,9 @@ Long conversations (plan section 3: at 16k most RE sessions are longer than the 
   off by default. A turn is an assistant message with its tool results; a later user message starts the turn it is
   answered in, so a kept answer always keeps its question. A template that needs strict user/assistant alternation
   refuses head-user + window-user; then (only then) the two user messages are merged into one (`_alternating`).
+- `parts`: the sample of `cut` (encode_conversation gives exactly that one), then further samples that train the turns
+  after the cut (`later_parts`). Every assistant turn is trained in one part at most. A row of LLM Suite's chat export
+  (formats.is_chat_export) gets further samples for its last reply only: the others have rows of their own.
 Each of them renders what it keeps with the chat template and applies the prefix rule (template.py) to that render.
 
 Plain text: windows of `window` tokens; each window after the first repeats the previous window's last `overlap`
@@ -23,12 +26,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .template import (IGNORE, SKIP_TEMPLATE_ERROR, Labelled, Pieces, Renderer, TemplateError, label_turns,
-                       refusal_reason)
+from .template import (IGNORE, SKIP_TEMPLATE_ERROR, Labelled, Pieces, Renderer, TemplateError, answer_start,
+                       label_turns, refusal_reason)
 
 CUT_AT_TURN = "cut_at_turn"
 MIDDLE_DROPPED = "middle_dropped"
-LONG_SESSIONS = ("cut", "drop", "middle")
+LATER_PART = "later_part"  # `parts`: every part after the first
+LONG_SESSIONS = ("cut", "drop", "middle", "parts")
 
 REFUSE_LONG = "longer than max_tokens"
 REFUSE_LONG_FIRST_TURN = "longer than max_tokens (not even the first assistant turn fits)"
@@ -43,9 +47,9 @@ class Encoded:
     input_ids: list[int]
     labels: list[int]
     n_trained: int
-    cut: str | None           # None | "cut_at_turn" | "middle_dropped"
+    cut: str | None           # None | "cut_at_turn" | "middle_dropped" | "later_part"
     full_length: int          # tokens of the whole conversation before any cut
-    turns_total: int          # assistant messages in the whole conversation
+    turns_total: int          # assistant messages in the whole conversation (a later part: the turns it took)
     turns_trained: int
     turns_unstable: int       # kept but not prefix-stable, so untrained
     turns_cut_off: int        # removed by the cut (or dropped from the middle)
@@ -62,8 +66,9 @@ class Refusal:
 
 def encode_conversation(tokenizer, messages: list[dict], tools: list | None, *, max_tokens: int,
                         long_sessions: str = "cut", pieces: Pieces | None = None) -> Encoded | Refusal:
-    """Render, fit and label one conversation (see the module docstring for the three long-session modes). `pieces`:
-    template.Pieces of this tokenizer, for a caller with many conversations (emptied here)."""
+    """Render, fit and label one conversation (see the module docstring for the long-session modes; `parts` gives part
+    one, later_parts the others). `pieces`: template.Pieces of this tokenizer, for a caller with many conversations
+    (emptied here)."""
     if long_sessions not in LONG_SESSIONS:
         raise ValueError(f"long_sessions must be one of {', '.join(LONG_SESSIONS)}, not {long_sessions!r}")
     if pieces is None:
@@ -79,7 +84,7 @@ def encode_conversation(tokenizer, messages: list[dict], tools: list | None, *, 
         return _finish(full, label_turns(r, full, limit=max_tokens), None, len(full), total, 0, messages)
     if long_sessions == "drop":
         return Refusal(REFUSE_LONG, len(full))
-    if long_sessions == "cut":
+    if long_sessions in ("cut", "parts"):
         return _cut(r, full, total, max_tokens)
     return _middle(tokenizer, messages, tools, full, total, max_tokens, pieces)
 
@@ -99,7 +104,18 @@ CUT_LOOKAHEAD = 3  # assistant turns measured past the limit before `cut` stops 
 
 
 def _cut(r: Renderer, full, total: int, max_tokens: int) -> Encoded | Refusal:
-    """End at the last assistant turn whose own render (messages up to and including it) fits.
+    """End at the last assistant turn whose own render fits (_last_fitting)."""
+    last = _last_fitting(r, r.assistant_indices(), max_tokens)
+    if last is None:
+        return Refusal(REFUSE_LONG_FIRST_TURN, len(full))
+    ids = r.render(last + 1)
+    kept_turns = len(r.assistant_indices(last + 1))
+    return _finish(ids, label_turns(r, ids, last + 1, limit=max_tokens), CUT_AT_TURN, len(full), total,
+                   total - kept_turns, r.messages)
+
+
+def _last_fitting(r: Renderer, turns: list[int], max_tokens: int) -> int | None:
+    """The last of `turns` (assistant messages, in order) whose own render (messages up to and including it) fits.
 
     The turns' ends are measured in order and the scan stops once CUT_LOOKAHEAD turns in a row have overflowed (none
     shorter than the render before it) AND the overshoot is larger than the largest growth one turn has added so far
@@ -114,7 +130,7 @@ def _cut(r: Renderer, full, total: int, max_tokens: int) -> Encoded | Refusal:
     prev_len = None
     longest_step = 0
     over = 0  # turns measured since the last one that fit or shrank, all over the limit
-    for i in r.assistant_indices():
+    for i in turns:
         try:
             n = len(r.render(i + 1))
         except TemplateError:
@@ -129,19 +145,14 @@ def _cut(r: Renderer, full, total: int, max_tokens: int) -> Encoded | Refusal:
         over = 0 if shrank else over + 1
         if over >= CUT_LOOKAHEAD and n - max_tokens > longest_step:
             break
-    if last is None:
-        return Refusal(REFUSE_LONG_FIRST_TURN, len(full))
-    ids = r.render(last + 1)
-    kept_turns = len(r.assistant_indices(last + 1))
-    return _finish(ids, label_turns(r, ids, last + 1, limit=max_tokens), CUT_AT_TURN, len(full), total,
-                   total - kept_turns, r.messages)
+    return last
 
 
 def turn_units(messages: list[dict]) -> tuple[int, list[list[int]]]:
-    """(head length, units) for `middle`: the head is every message before the first assistant message; a unit is a
-    run of message indices that is kept or dropped whole. A user or system message starts a unit, an assistant
-    message starts one unless it answers the user/system message just before it, and tool results join the unit of
-    the assistant message that called them."""
+    """(head length, units) for `middle` and `parts`: the head is every message before the first assistant message; a
+    unit is a run of message indices that is kept or dropped whole. A user or system message starts a unit, an
+    assistant message starts one unless it answers the user/system message just before it, and tool results join the
+    unit of the assistant message that called them."""
     head = next((i for i, m in enumerate(messages) if m.get("role") == "assistant"), len(messages))
     units: list[list[int]] = []
     for i in range(head, len(messages)):
@@ -155,12 +166,13 @@ def turn_units(messages: list[dict]) -> tuple[int, list[list[int]]]:
 
 
 def _alternating(msgs: list[dict], head: int) -> list[dict] | None:
-    """The head's last user message and a window that starts with a user message, made one user turn; None when the
-    messages are not in that shape. Used only after the template refused the plain version (Gemma-style templates
-    need strict user/assistant alternation), so a template that takes two user turns in a row sees the sample
-    unchanged. The two texts are joined by a blank line, so no content is lost. Message parts (a list) are not
-    concatenated: then the head's user message is dropped and the window's first one stays (the system message is
-    kept). The window never starts at an assistant turn here: that turn answered a different question."""
+    """The head's last user message and the user message after it (the window's first, or the question `parts` puts
+    before the window), made one user turn; None when the messages are not in that shape. Used only after the template
+    refused the plain version (Gemma-style templates need strict user/assistant alternation), so a template that takes
+    two user turns in a row sees the sample unchanged. The two texts are joined by a blank line, so no content is lost.
+    Message parts (a list) are not concatenated: then the head's user message is dropped and the other one stays (the
+    system message is kept). A `middle` window never starts at an assistant turn here: that turn answered a different
+    question."""
     if head < 1 or head >= len(msgs) or msgs[head - 1].get("role") != "user" or msgs[head].get("role") != "user":
         return None
     a, b = msgs[head - 1], msgs[head]
@@ -207,6 +219,117 @@ def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: in
         if kept_turns:  # a count with no assistant turn left says nothing about why the long one did not fit
             refusal = enc
     return refusal
+
+
+CONTEXT_SHARE = 4  # a later part fills at most 1/CONTEXT_SHARE of its free room with more earlier turns
+
+
+def later_parts(tokenizer, messages: list[dict], tools: list | None, part_one: Encoded, *, max_tokens: int,
+                last_reply: bool = False, pieces: Pieces | None = None) -> tuple[list[Encoded], int]:
+    """`parts`: the samples after `part_one` (encode_conversation's, cut at a turn) and how many turns were taken but
+    are in no sample because their template left nothing to train.
+
+    The turns after the cut are taken in order, each once. A part is the head (every message before the first assistant
+    message), the question being answered when the window does not start with one (the last user message before it),
+    earlier turns as context (untrained) and new turns:
+    - Context: always the unit just before the first new turn, which holds the tool result that turn answers (not when
+      a user message of its own starts the turn), then more earlier units while they add at most a quarter of the room
+      that is left.
+    - End: the last new turn that fits, or the last one before a user message that makes the template hide the reasoning
+      of new turns already in the part (they could not be trained then); the next part goes on from there.
+    A new turn that does not fit even with only the unit before it is left out and stays cut off. Nothing marks what
+    was left out between the question and the window: neither `middle` nor LLM Suite's own trimming does.
+
+    `last_reply` (a chat-export row, whose last reply is the one it is there for): of the turns after the cut, only
+    those since the last question are taken: the last answer and the tool calls that led to it. They are the ones that
+    still have their reasoning, and the calls have no row of their own. All turns before that question stay cut off.
+
+    These rules decide the data of every run made with `parts`: changing any of them makes those runs refuse to
+    resume (tests/test_data_parts.py pins a fingerprint)."""
+    if pieces is None:
+        pieces = Pieces(tokenizer)
+    head, units = turn_units(messages)
+    turns = [u for u, unit in enumerate(units) if any(messages[i].get("role") == "assistant" for i in unit)]
+
+    def open_part(u: int, s: int):
+        return _open_part(tokenizer, messages, tools, head, units, u, s, max_tokens, pieces)
+
+    out: list[Encoded] = []
+    unstable = 0
+    t = part_one.turns_total - part_one.turns_cut_off  # a unit holds at most one assistant message
+    if last_reply and t < len(turns):
+        start = len(turns) - 1
+        while start > t and all(messages[i].get("role") != "user" for i in units[turns[start]]):
+            start -= 1
+        t = start
+    while t < len(turns):
+        u = turns[t]
+        least = u if messages[units[u][0]].get("role") == "user" else u - 1
+        best = open_part(u, least)
+        if best is None or best[2] > max_tokens:
+            t += 1
+            continue
+        n = best[2]
+        room = (max_tokens - n) // CONTEXT_SHARE
+        for s in range(least - 1, -1, -1):
+            wider = open_part(u, s)
+            if wider is None or wider[2] - n > room:
+                break
+            best = wider
+        r, first, _ = best
+        new = [i for i in r.assistant_indices() if i >= first]
+        last = _part_end(r, new, max_tokens)
+        ids = r.render(last + 1)
+        lab = label_turns(r, ids, last + 1, limit=max_tokens, first=first)
+        t += new.index(last) + 1
+        if lab.n_trained:
+            out.append(_finish(ids, lab, LATER_PART, part_one.full_length, lab.turns_trained + lab.turns_unstable, 0,
+                               r.messages))
+        else:
+            unstable += lab.turns_unstable
+    return out, unstable
+
+
+def _open_part(tokenizer, messages: list[dict], tools: list | None, head: int, units: list[list[int]], u: int, s: int,
+               max_tokens: int, pieces: Pieces) -> tuple[Renderer, int, int] | None:
+    """(renderer, index of the first new turn in its messages, tokens up to that turn's end) of the head, the question
+    and everything from unit `s` on, where the first new turn is unit `u`'s; None when the template refuses it."""
+    start = units[s][0]
+    ask = []
+    if messages[start].get("role") != "user":
+        ask = [i for i in range(head, start) if messages[i].get("role") == "user"][-1:]
+    keep = [*range(head), *ask, *range(start, len(messages))]
+    msgs = [messages[i] for i in keep]
+    first = keep.index(next(i for i in units[u] if messages[i].get("role") == "assistant"))
+    r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens, pieces=pieces)
+    try:
+        return r, first, len(r.render(first + 1))
+    except TemplateError:
+        merged = _alternating(msgs, head)
+    if merged is None:
+        return None
+    first -= len(msgs) - len(merged)
+    r = Renderer(tokenizer, merged, tools, cache_limit=2 * max_tokens, pieces=pieces)
+    try:
+        return r, first, len(r.render(first + 1))
+    except TemplateError:
+        return None
+
+
+def _part_end(r: Renderer, turns: list[int], max_tokens: int) -> int:
+    """The one of `turns` (a part's new turns, the first of which fits) to end at: the part goes on, turn by turn, while
+    the next one fits and leaves everything before it as it was. A turn that would hide the reasoning of the ones
+    before it (they could not be trained then) starts the next part, so none is given up for another."""
+    last, before = turns[0], r.render(turns[0] + 1)
+    for i in turns[1:]:
+        try:
+            b = r.render(i + 1)
+        except TemplateError:
+            continue
+        if len(b) > max_tokens or b[:len(before)] != before:
+            break
+        last, before = i, b
+    return last
 
 
 # ----------------------------------------------------------------------------------------------- plain text
