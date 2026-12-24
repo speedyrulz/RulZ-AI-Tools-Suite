@@ -28,7 +28,7 @@ from ..filters import ADJUSTMENTS, BEST, is_noop
 from . import theme
 from .ai_setup import ensure_ready
 from .theme import C
-from .workers import ImageItem, make_emitter, output_paths, without_traceback
+from .workers import ImageItem, make_emitter, output_paths, problem_list, without_traceback
 
 SETTINGS_KEY = "autocrop/settings"
 DIR_KEY = "autocrop/last_dir"
@@ -150,7 +150,7 @@ class CropAll(QThread):
             except ai_jpeg.Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
                 break
             except Exception as e:  # noqa: BLE001
-                errors.append((it.path.name, str(e)))
+                errors.append((it.path.name, batch.problem_text(e)))
         if self.release_after:
             ai_jpeg.release()
             if _open_screens == 0:
@@ -567,7 +567,7 @@ class AutoCropDialog(QDialog):
                 pix = self.preview._pix if same and self.preview._pix is not None else \
                     QPixmap.fromImage(imageio.to_qimage(it.thumb))
         if isinstance(result, Exception):
-            self.preview.show_picture(pix, None, None, f"Couldn't check this picture: {result}")
+            self.preview.show_picture(pix, None, None, f"Couldn't check this picture: {batch.problem_text(result)}")
         elif result is None:
             busy = self._finder is not None and fresh
             hint = "Looking…" if busy else (
@@ -749,7 +749,7 @@ class AutoCropDialog(QDialog):
                 msg += f"\n\nNothing found for “{f.prompt}” in {len(empty)}, so they weren't saved:\n" + \
                        "\n".join(f"• {n}" for n in empty[:10]) + ("\n…" if len(empty) > 10 else "")
             if errors:
-                msg += "\n\nProblems:\n" + "\n".join(f"• {n}: {e}" for n, e in errors[:10])
+                msg += problem_list(errors)
             box = QMessageBox(QMessageBox.Warning if (errors or empty) else QMessageBox.Information, "Auto crop", msg,
                               parent=self)
             open_btn = box.addButton("Open folder", QMessageBox.ActionRole)
