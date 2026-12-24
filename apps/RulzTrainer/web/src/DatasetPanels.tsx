@@ -7,7 +7,7 @@ import { draftStore } from './trainData'
 import { JobBar, PlanDialog } from './DatasetParts'
 import { useJobStore } from './useDatasets'
 import type { JobStore } from './datasetStore'
-import { FINDING_LABEL, countOf, dsPath, errText, moveErrors, plural, thumbUrl, worstFirst, type CheckReport, type LookData, type LookMode, type MoveAnswer, type NearDupGroup, type Plan } from './datasetModel'
+import { FINDING_LABEL, countOf, dsPath, errText, moveErrors, plural, thumbUrl, worstFirst, type CaptionFindings, type CheckReport, type LookData, type LookMode, type MoveAnswer, type NearDupGroup, type Plan } from './datasetModel'
 
 function entriesOf(v: unknown): [string, string][] {
   if (!v) return []
@@ -17,6 +17,30 @@ function entriesOf(v: unknown): [string, string][] {
 }
 
 // ---------------------------------------------------------------- check
+
+/** The caption findings: worked out at every read, so there with or without a saved check. */
+function CaptionsBlock({ found, onShow }: { found: CaptionFindings; onShow: (names: string[]) => void }) {
+  const rows: { key: string; title: string; text: string; pictures: string[] }[] = [
+    ...found.repeated.map((r, i) => ({ key: `r${i}`, title: `Same caption on ${plural(r.pictures.length, 'picture')}`, text: r.text, pictures: r.pictures })),
+    ...(found.too_long.length ? [{ key: 'long', title: 'Probably too long', text: `${plural(found.too_long.length, 'caption')} may be cut off: the model reads about ${found.limit} tokens.`, pictures: found.too_long.map((t) => t.name) }] : []),
+    ...found.common.map((c) => ({ key: `w${c.word}`, title: 'In nearly every caption', text: `"${c.word}" is in ${c.count} of ${c.of} captions, so the LoRA may tie it to the subject.`, pictures: c.pictures }))
+  ]
+  return (
+    <div className="ds-caps">
+      <h2 className="ds-h3">Captions</h2>
+      <p className="rz-muted">Read from the caption files now; no model is needed. Token counts are estimates.</p>
+      {rows.length === 0 && <p className="ds-ok"><I.Check className="rz-icon" aria-hidden />No caption problems found.</p>}
+      <ul className="ds-find">
+        {rows.map((r) => (
+          <li key={r.key} className="ds-find__item">
+            <span className="ds-find__text"><I.Warn className="rz-icon" aria-hidden /><span><b>{r.title}: </b>{r.text}</span></span>
+            <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => onShow(r.pictures)}>Show {plural(r.pictures.length, 'picture')}</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 export function CheckPanel({ id, store, inUse, onShow, onChanged }: { id: string; store: JobStore; inUse: string | null; onShow: (names: string[]) => void; onChanged: () => void }) {
   const [report, setReport] = useState<CheckReport | null>(null)
@@ -120,6 +144,7 @@ export function CheckPanel({ id, store, inUse, onShow, onChanged }: { id: string
           )}
         </>
       )}
+      {report?.captions && <CaptionsBlock found={report.captions} onShow={onShow} />}
       {plan && (
         <PlanDialog title={`Move ${plural(plan.count ?? moveCount, 'picture')} out?`} plan={plan} what="pictures" names={plan.names}
           lead={plan.text ? [] : ['These pictures are moved into the excluded_by_look folder inside the dataset. Nothing is deleted, and they are removed from the face and body reference lists. "Move all back" in the Look panel returns them.']}

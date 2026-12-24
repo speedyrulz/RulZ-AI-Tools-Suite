@@ -3,7 +3,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
-import { childPids } from './childPids'
+import { childPids, windowsPowerShell } from './childPids'
 
 /** Cap for one tool result sent to the model. */
 export const MAX_RESULT_CHARS = 20_000
@@ -160,7 +160,7 @@ export async function leftoverChildren(pid: number, since: number): Promise<{ pi
     `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | ` +
     `ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds(), $_.Name }`
   const out = await new Promise<string>((resolve) =>
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 20_000 }, (_err, stdout) =>
+    execFile(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 20_000 }, (_err, stdout) =>
       resolve(String(stdout ?? ''))
     )
   )
@@ -219,7 +219,7 @@ export const EXIT_GRACE_MS = 3000
 export const STOP_GIVE_UP_MS = 5000
 
 export function startShell(command: string, cwd: string, opts: { waitForStarted?: boolean } = {}): ChildProcess {
-  const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh'
+  const shell = process.platform === 'win32' ? windowsPowerShell() : 'pwsh'
   return spawn(shell, powershellArgs(command, opts), {
     cwd,
     env: commandEnv(),

@@ -90,7 +90,7 @@ With **Thinking** set to **Off**, the effort and budget settings are hidden and 
 
 ### Attachments
 
-Attach images (for models loaded with a vision projector), text files and PDFs with the paperclip, by dragging or pasting.
+Attach images (for models loaded with a vision projector), text files, PDFs and Word, Excel or PowerPoint files with the paperclip, by dragging or pasting.
 
 <details>
 <summary>More details</summary>
@@ -103,6 +103,11 @@ Click the paperclip, drag files onto the window, or paste.
   - The text is cut at 400,000 characters, with a note.
   - A scanned PDF has no text to read, so nothing is attached (there is no OCR).
   - A long PDF fills the context quickly; let the model read parts of it with the [`read_pdf` tool](LLM-Suite-MCP-Tools#reading-pdfs) instead.
+- **Word, Excel and PowerPoint files** (`.docx`, `.xlsx`, `.pptx` and their macro versions, up to 50 MB, since 0.96.0): their text is inserted the same way, with a marker for each slide or sheet.
+  - The text is cut at 400,000 characters, with a note.
+  - Only text is read: no pictures, charts, comments, speaker notes, headers, footers or footnotes.
+  - Excel cells give the stored value, so a date or a percentage appears as a plain number.
+  - Save an old `.doc`, `.xls` or `.ppt` in the new format first, and take the password off a protected file.
 
 </details>
 
@@ -225,13 +230,13 @@ RulZ LLM Trainer reads the folder as it is.
 
 ## Document folders (0.80.0)
 
-A chat can draw on folders of your own files: notes, Markdown, text, code and PDFs (scanned PDFs have no text).
+A chat can draw on folders of your own files: notes, Markdown, text, code, PDFs (scanned PDFs have no text) and, since 0.96.0, Word, Excel and PowerPoint files (their text only). Folders you added before pick up their Office files by themselves.
 
 1. In **Settings ▸ Document folders**, choose an **embedding model**: a small GGUF embedding model from your models folder, such as nomic-embed-text, bge-small or multilingual-e5.
 2. **Add folder**. The app splits the files into parts and indexes them.
 3. In a chat's settings panel, tick the folders under **Document folders**.
 
-Each message then gets the parts of those files most related to it, placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages); click it for the list and scores.
+Each message then gets the parts of those files most related to it, placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages and slides); click it for the list and scores.
 
 <details>
 <summary>Indexing and settings</summary>
