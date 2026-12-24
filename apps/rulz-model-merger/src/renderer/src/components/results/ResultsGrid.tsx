@@ -1,10 +1,13 @@
+import { Film } from 'lucide-react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cellAt, gridDims } from '../../lib/grid'
+import { cellClip } from '../../lib/clips'
 import { cn } from '../../lib/format'
 import { rowCardText } from '../../lib/twoGpu'
 import { cellTitle, columnLabel, pageRows, rowLabel, slotOf, starredCells, yRowLabel } from '../../lib/results'
 import { useFavourites, useResults } from '../../stores/results'
 import { CellImage, StarButton } from './parts'
+import { LikenessLine } from './LikenessLine'
 import { ScoreLine } from './ScoreLine'
 
 /** One cell: the picture opens large, the A/B button picks it for comparing, the star saves it as a favourite. */
@@ -15,19 +18,26 @@ function Tile({ job, cell }: { job: GridJob; cell: GridCellRef }) {
   const slot = slotOf(selection, cell)
   const done = cellAt(job, cell.col, cell.row)?.status === 'done'
   const title = cellTitle(job, cell)
+  const clip = cellClip(job, cell) !== null
   return (
     <div className={cn('relative rounded-lg border bg-panel-2 p-1.5', slot ? 'border-accent' : 'border-border')}>
       <button
         type="button"
         disabled={!done}
-        aria-label={`Open ${title} full size`}
+        aria-label={`Open ${title} full size${clip ? ', with its video clip' : ''}`}
         title="Click to open full size. Ctrl+click picks it for comparing."
         onClick={(e) => (e.ctrlKey || e.metaKey ? toggleSelect(cell) : setOpen(cell))}
-        className="block w-full rounded-md text-left disabled:cursor-default"
+        className="relative block w-full rounded-md text-left disabled:cursor-default"
       >
         <CellImage job={job} cell={cell} />
+        {clip && (
+          <span title="Has a video clip. It plays in full size." className="absolute right-1.5 bottom-1.5 inline-flex size-6 items-center justify-center rounded-md border border-border bg-panel/90 text-muted">
+            <Film size={14} />
+          </span>
+        )}
       </button>
       <ScoreLine job={job} cell={cell} />
+      <LikenessLine job={job} cell={cell} />
       <div className="absolute top-2.5 right-2.5 left-2.5 flex items-start justify-between">
         <button
           type="button"

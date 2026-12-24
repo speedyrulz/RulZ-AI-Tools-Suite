@@ -76,6 +76,28 @@ def _no_real_port_probe_or_gpu_reading(monkeypatch):
     monkeypatch.setattr(main_window, "read_gpus_once", lambda timeout_seconds=5.0: None)
 
 
+class _Done:
+    """A reading that has finished (see ``_no_real_drive_check``)."""
+
+    def is_alive(self):
+        return False
+
+    def join(self, timeout=None):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _no_real_drive_check(monkeypatch):
+    """The drive and folder check asks WSL or Windows before every start. No test may: it gets no answer,
+    at once and in the calling thread. A test of the check puts its own fakes in its place."""
+    try:
+        from rulz_comfy_launcher.ui import drive_check
+    except Exception:   # noqa: BLE001 - tests that do not need Qt still run
+        return
+    monkeypatch.setattr(drive_check, "read_drives", lambda requests, timeout_seconds: "")
+    monkeypatch.setattr(drive_check, "spawn", lambda work: work() or _Done())
+
+
 @pytest.fixture(autouse=True)
 def _not_background(monkeypatch):
     """Claude's shell sets RULZ_BACKGROUND=1; the app's window tests expect the normal show/raise."""
