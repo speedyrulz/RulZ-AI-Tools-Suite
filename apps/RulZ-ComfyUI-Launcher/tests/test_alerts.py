@@ -315,7 +315,7 @@ def test_secrets_never_in_any_text(tmp_path, serve, make_alerts, caplog, capfd):
     channels = [ntfy(server, token=TOKEN),
                 A.Channel(A.WEBHOOK, url=f"http://127.0.0.1:1/{SECRET}"),        # nothing listens there
                 A.Channel(A.COMMAND, command=f"definitely-not-a-program-xyz --key {TOKEN}")]
-    obj = make_alerts(*channels, on_problem=problems.append)
+    obj = make_alerts(*channels, on_problem=lambda sid, text: problems.append(text))
     obj.send(CRASH)
     until(lambda: len(problems) == 3)
     texts = problems + [repr(obj), repr(obj.channels), str(obj.channels), obj.load_problem]
@@ -340,7 +340,7 @@ def test_secrets_never_in_any_text(tmp_path, serve, make_alerts, caplog, capfd):
 def test_retries(serve, make_alerts, status, tries):
     server = serve((status, {}))
     problems = []
-    obj = make_alerts(ntfy(server), on_problem=problems.append)
+    obj = make_alerts(ntfy(server), on_problem=lambda sid, text: problems.append(text))
     obj.send(CRASH)
     until(lambda: problems)
     assert len(server.requests) == tries and str(status) in problems[0]
@@ -349,7 +349,7 @@ def test_retries(serve, make_alerts, status, tries):
 def test_429_then_ok_honours_retry_after(serve, make_alerts):
     server = serve((429, {"Retry-After": "1"}), (200, {}))
     problems = []
-    obj = make_alerts(ntfy(server), on_problem=problems.append)
+    obj = make_alerts(ntfy(server), on_problem=lambda sid, text: problems.append(text))
     start = time.monotonic()
     obj.send(CRASH)
     until(lambda: len(server.requests) == 2)
@@ -359,7 +359,7 @@ def test_429_then_ok_honours_retry_after(serve, make_alerts):
 def test_a_long_retry_after_is_not_waited_for(serve, make_alerts):
     server = serve((429, {"Retry-After": "3600"}))
     problems = []
-    obj = make_alerts(ntfy(server), on_problem=problems.append)
+    obj = make_alerts(ntfy(server), on_problem=lambda sid, text: problems.append(text))
     obj.send(CRASH)
     until(lambda: problems)
     assert len(server.requests) == 1
@@ -438,15 +438,43 @@ def test_not_responding_once_in_15_minutes_per_server(serve, make_alerts):
     assert b"1 more alert was held back" in server.requests[2][2]
 
 
-def test_job_failed_once_a_minute_per_server(serve, make_alerts):
-    server, clock = serve(), Clock()
-    obj = make_alerts(ntfy(server), clock=clock)
-    event = A.Event(A.JOB_FAILED, server="a")
-    assert obj.send(event) and not obj.send(event)
-    clock.now += 60
-    assert obj.send(event)
-    until(lambda: len(server.requests) == 2)
-    assert b"1 more alert was held back" in server.requests[-1][2]
+def test_several_failed_jobs_in_one_message():
+    text = lambda **kw: A.build_message(A.Event(A.JOB_FAILED, server="A", **kw)).text
+    assert text(failed=3, error_type="RuntimeError", node_type="KSampler") == \
+        "3 jobs failed on A. The last one: RuntimeError in KSampler."
+    assert text(failed=2) == "2 jobs failed on A."
+    assert text(failed=2, node_type="VAEDecode") == "2 jobs failed on A. The last one: an error in VAEDecode."
+    assert text(failed=1, error_type="KeyError") == "A job failed on A: KeyError."
+
+
+def test_a_failing_channel_is_reported_once_per_server_and_reason(serve, make_alerts):
+    server, clock = serve((404, {})), Clock()
+    problems = []
+    obj = make_alerts(ntfy(server), clock=clock, on_problem=lambda sid, text: problems.append(sid))
+    for sid in ("a", "a", "a", "b"):
+        obj.send(A.Event(A.CRASHED, server=sid, server_id=sid, exit_code=1))
+    until(lambda: len(server.requests) == 4 and len(problems) == 2)
+    assert problems == ["a", "b"]
+    clock.now += 600
+    obj.send(A.Event(A.CRASHED, server="a", server_id="a", exit_code=1))
+    until(lambda: len(problems) == 3)
+
+
+def test_a_file_that_could_not_be_read_is_kept_aside_when_replaced(tmp_path, make_alerts):
+    (tmp_path / "config.alerts.json").write_bytes(b"{ damaged")
+    obj = make_alerts()
+    assert obj.load_problem
+    obj.configure([A.Channel(A.NTFY, url="https://ntfy.sh/t")])
+    aside = list(tmp_path.glob("config.alerts.unreadable-*.json"))
+    assert len(aside) == 1 and aside[0].read_bytes() == b"{ damaged" and is_user_only(aside[0])
+    assert obj.load_problem == ""
+
+
+def test_a_channel_that_cannot_be_read_is_said(tmp_path, make_alerts):
+    (tmp_path / "config.alerts.json").write_text(json.dumps({"channels": [
+        {"kind": "ntfy", "url": "https://ntfy.sh/t", "enabled": True}, {"kind": "sms"}]}), encoding="utf-8")
+    obj = make_alerts()
+    assert len(obj.channels) == 1 and obj.load_problem
 
 
 def test_a_crash_loop_cannot_flood(serve, make_alerts):

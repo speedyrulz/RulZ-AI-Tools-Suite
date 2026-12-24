@@ -37,6 +37,8 @@ options, environment), then start one or several with a click and watch their lo
 - **Queue finished and job failed:** a message when a queue of a minute or more is done, and at once when a job
   fails; each finished job gets a line in the log. Jobs from RulZ Render count too, so both apps may show a message.
   New in 2.4.0.
+- **Phone alerts:** a message through ntfy, Discord, a webhook or your own command when a server crashes, is not
+  restarted, stops answering, a job fails or a queue has finished. Off by default. New in 2.8.0.
 - **RAM:** how much RAM WSL has left (Windows RAM while only Windows servers run), next to the GPU readings, and a
   warning before a start when it is low.
 - **Server status:** each running server shows its queue and the VRAM it holds, and **Not responding** when it
@@ -80,6 +82,7 @@ options, environment), then start one or several with a click and watch their lo
 
 | Version | Highlights |
 | --- | --- |
+| **2.8.0** | **Phone alerts.** **Preferences** > **Phone alerts** > **Set up…** sends a message through ntfy, a Discord webhook, a JSON webhook or your own command when a server crashes, is not restarted again or stops answering, when a job fails and when a queue has finished, each with its own tick box, and a **Send a test** button. Only the server's name, counts, times, the node and error type and the exit code are sent. Off by default. |
 | **2.7.0** | **Switch to this server.** Right click a configuration (or use its submenu in the tray) to stop the servers that share a GPU or the port with it and start it. A rendering server is asked about first: now, **When the queue is done**, or **Cancel**. The same menus have **Start**, **Stop**, **Restart** and **Open in browser**. |
 | **2.6.0** | **Drive and folder check** before every start and restart. When a folder is on a drive that is not mounted (for example `/mnt/f` without drive F:), the start is refused and the message says what to do. A missing folder, or less free space than set in **Preferences** (20 GB, 0 is off), is a warning: a start by hand asks first, the others write it in the server's log. |
 | **2.5.0** | **Custom node start-up report.** When custom nodes fail to load, a line under the server's name says how many. **Start-up report** beside the tabs shows the failed ones with their reasons, the 10 slowest, what is new since the last start and the total import time, with **Copy**. Lines about failed nodes are red in the log. **Open folder** beside the tabs opens the Output, Input, Models or Custom nodes folder, following `--base-directory` and the folder options; for ComfyUI in WSL, WSL finds the folder. |

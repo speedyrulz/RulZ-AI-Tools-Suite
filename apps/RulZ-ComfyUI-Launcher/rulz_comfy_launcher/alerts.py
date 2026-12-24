@@ -3,13 +3,14 @@ webhook, a JSON webhook or a command of your own. The sending side only: no wind
 
 The window owns one ``Alerts``::
 
-    alerts = Alerts(secrets_path(store.path), on_problem=some_signal.emit)
+    alerts = Alerts(secrets_path(store.path), on_problem=some_signal.emit)   # Signal(str, str)
     alerts.configure([Channel("ntfy", url="https://ntfy.sh/my-topic")])     # validates and saves
     alerts.send(Event(CRASHED, server="Flux", server_id=pid, exit_code=1))  # never blocks, never raises
     alerts.test(channel, test_signal.emit)                                  # test_signal = Signal(bool, str)
     alerts.close()                                                          # at exit: at most about 2 seconds
 
-Both callbacks are called from a background thread: hand them a Qt signal's ``emit``, never a widget method.
+``on_problem(server_id, text)`` and the test's callback are called from a background thread: hand them a
+Qt signal's ``emit``, never a widget method.
 
 **Secrets.** An address, access token or command is a secret. The settings live only in their own private file
 next to the config (privatefile.py, the way the control token is stored), never in config.json. No error text,
@@ -23,9 +24,11 @@ address or error text can get in (a node or error type that does not look like o
 or the Windows proxy settings), where it stays encrypted end to end. A loopback or private address, and so
 every plain http address, is reached directly: an unencrypted token must not pass through a proxy.
 
-**Flood limits.** "Not responding" once in 15 minutes and "job failed" once a minute for each server, and at
+**Flood limits.** "Not responding" once in 15 minutes for each server (the window keeps "job failed" to once
+a minute, with jobs.FailureLimiter), and at
 most 10 messages in 10 minutes altogether ("gave up restarting" may use 3 more, being the last word of a
-crash loop). The next message that goes out says how many were held back.
+crash loop). The next message that goes out says how many were held back. A channel that fails is reported once in 10
+minutes for each server and reason.
 
 **Your own command** is an argument list, never a shell string. It gets the message in the environment
 variables RULZ_ALERT_EVENT, _SERVER, _TITLE, _MESSAGE, _JOBS, _FAILED, _SECONDS, _NODE_TYPE, _ERROR_TYPE,
@@ -78,7 +81,7 @@ _TITLES = {CRASHED: "Server crashed", GAVE_UP: "Not restarted", NOT_RESPONDING: 
 FILE_SUFFIX = ".alerts.json"
 MAX_CHANNELS = 8
 NOT_RESPONDING_GAP = 15 * 60.0
-JOB_FAILED_GAP = 60.0
+PROBLEM_GAP = 10 * 60.0
 WINDOW, WINDOW_LIMIT, GAVE_UP_EXTRA = 10 * 60.0, 10, 3
 QUEUE_SIZE = 50
 CLOSE_WAIT = 2.0
@@ -134,6 +137,7 @@ class Message:
     text: str
     discord_text: str
     data: dict
+    server_id: str = ""
 
 
 def secrets_path(config_path: Path) -> Path:
@@ -340,12 +344,14 @@ def build_message(event: Event, held: int = 0) -> Message:
         elif kind == NOT_RESPONDING:
             text = f"{name} is not answering. It may be loading a model, or stuck."
         elif kind == JOB_FAILED:
-            text = f"A job failed on {name}"
-            if error:
-                text += f": {quote(error)}"
-            if node:
-                text += f" in {quote(node)}"
-            text += "."
+            what = ": ".join([quote(error)] if error else [])
+            where = f" in {quote(node)}" if node else ""
+            if failed > 1:
+                text = f"{failed} jobs failed on {name}."
+                if what or where:
+                    text += f" The last one: {what or 'an error'}{where}."
+            else:
+                text = f"A job failed on {name}{': ' + what if what else ''}{where}."
         elif kind == QUEUE_FINISHED:
             parts = [f"{jobs} {'job' if jobs == 1 else 'jobs'}"]
             if failed:
@@ -365,14 +371,15 @@ def build_message(event: Event, held: int = 0) -> Message:
     if kind == QUEUE_FINISHED:
         data.update(jobs=jobs, failed=failed, seconds=seconds)
     elif kind == JOB_FAILED:
-        data.update(node_type=node, error_type=error)
+        data.update(node_type=node, error_type=error, failed=max(1, failed))
     elif kind == CRASHED:
         data.update(exit_code=code)
     elif kind == GAVE_UP:
         data.update(tries=tries)
     if held > 0:
         data.update(held_back=held)
-    return Message(kind, title, text, f"**{title}**\n{words(_discord_escape)}"[:DISCORD_LIMIT], data)
+    return Message(kind, title, text, f"**{title}**\n{words(_discord_escape)}"[:DISCORD_LIMIT], data,
+                   str(event.server_id))
 
 
 # ---------------------------------------------------------------------- sending over HTTP
@@ -518,10 +525,10 @@ class _Running:
 
 # ---------------------------------------------------------------------- the object the window owns
 class Alerts:
-    """See the module's text. ``path`` is ``secrets_path(config path)``. ``on_problem`` gets one safe sentence
-    when a message could not be sent. The other arguments are for tests."""
+    """See the module's text. ``path`` is ``secrets_path(config path)``. ``on_problem`` gets the server's id and
+    one safe sentence when a message could not be sent. The other arguments are for tests."""
 
-    def __init__(self, path: Path, on_problem: Callable[[str], None] | None = None, *,
+    def __init__(self, path: Path, on_problem: Callable[[str, str], None] | None = None, *,
                  clock: Callable[[], float] = time.monotonic, timeout: float = 10.0,
                  command_timeout: float = 30.0, retry_delays: tuple = (1.0, 4.0), max_retry_after: float = 30.0):
         self.path = Path(path)
@@ -541,6 +548,7 @@ class Alerts:
         self._sent: collections.deque = collections.deque()   # times of the messages let through
         self._last: dict[tuple[str, str], float] = {}
         self._held = 0
+        self._problems: dict[tuple[str, str, str], float] = {}   # when each was last reported
         self._channels: tuple[Channel, ...] = self._load()
 
     # -- settings ------------------------------------------------------------
@@ -564,22 +572,26 @@ class Alerts:
         except Exception:  # noqa: BLE001
             self.load_problem = "The phone alert settings could not be read, so phone alerts are off."
             return ()
-        found = []
+        found, skipped = [], False
         for raw in raws:
             try:
                 texts = [raw.get(k, "") for k in ("kind", "url", "token", "command")]
                 if not all(isinstance(t, str) for t in texts):
+                    skipped = True
                     continue
                 events = raw.get("events", list(EVENTS))
                 found.append(validate(Channel(*texts, events=frozenset(e for e in events if isinstance(e, str)),
                                               enabled=raw.get("enabled") is True)))
             except Exception:  # noqa: BLE001
-                continue
+                skipped = True
+        if skipped:
+            self.load_problem = "Some saved phone alert settings could not be read and are not used."
         return tuple(found)
 
     def configure(self, channels: Iterable[Channel]) -> None:
         """Check and save the channels (none removes the file). Raises AlertError for a value that is not
-        usable and OSError when the file cannot be written privately; nothing changes then."""
+        usable and OSError when the file cannot be written privately; nothing changes then. A saved file that
+        could not be read is copied aside (``...unreadable-<time>``) before it is replaced."""
         channels = list(channels)
         if len(channels) > MAX_CHANNELS:
             raise AlertError(f"At most {MAX_CHANNELS} channels.")
@@ -592,6 +604,9 @@ class Alerts:
                 break
         if problem:
             raise AlertError(problem)
+        if self.load_problem and self.path.is_file():
+            aside = self.path.with_name(f"{self.path.stem}.unreadable-{int(time.time())}.json")
+            write_private_file(aside, self.path.read_bytes())
         if clean:
             data = {"version": 1, "channels": [
                 {"kind": c.kind, "url": c.url, "token": c.token, "command": c.command,
@@ -604,6 +619,7 @@ class Alerts:
             self._channels = tuple(clean)
             self._generation += 1          # what still waits was meant for the old settings
             self._queue.clear()
+            self._problems.clear()
             self.load_problem = ""
 
     # -- sending -------------------------------------------------------------
@@ -638,7 +654,7 @@ class Alerts:
         """The flood limits. Counts what is held back."""
         now = self._clock()
         key = (event.kind, str(event.server_id or event.server))
-        gap = {NOT_RESPONDING: NOT_RESPONDING_GAP, JOB_FAILED: JOB_FAILED_GAP}.get(event.kind, 0.0)
+        gap = NOT_RESPONDING_GAP if event.kind == NOT_RESPONDING else 0.0
         while self._sent and now - self._sent[0] >= WINDOW:
             self._sent.popleft()
         limit = WINDOW_LIMIT + (GAVE_UP_EXTRA if event.kind == GAVE_UP else 0)
@@ -661,11 +677,21 @@ class Alerts:
                 if generation != self._generation:
                     continue
             reason = self._deliver(channel, message, self._retry_delays)
-            if reason and self._on_problem is not None and not self._closing.is_set():
-                try:
-                    self._on_problem(f"Phone alert ({KINDS[channel.kind]}) was not sent: {reason}")
-                except Exception:  # noqa: BLE001
-                    pass
+            if reason:
+                self._report(message.server_id, channel.kind, reason)
+
+    def _report(self, server_id: str, kind: str, reason: str) -> None:
+        now = self._clock()
+        key = (server_id, kind, reason)
+        with self._lock:
+            last = self._problems.get(key)
+            if self._on_problem is None or self._closing.is_set() or (last is not None and now - last < PROBLEM_GAP):
+                return
+            self._problems[key] = now
+        try:
+            self._on_problem(server_id, f"Phone alert ({KINDS[kind]}) was not sent: {reason}")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _deliver(self, channel: Channel, message: Message, delays: tuple) -> str:
         """Send one message; "" or the reason it was not sent. Never raises."""

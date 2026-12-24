@@ -90,6 +90,9 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   first looked are not reported, and the times are only as exact as the launcher's readings (5 seconds, 15 in the
   tray). After very many jobs between two readings (about 10 on an old ComfyUI without `/api/jobs`), or when
   ComfyUI's history is cleared, some are not counted.
+- **Phone alerts.** A message on your phone or in a chat when a server crashes, is not restarted again, stops
+  answering, a job fails or a queue has finished, through ntfy, a Discord webhook, a JSON webhook or a command of your
+  own. Off by default. See "Phone alerts" below.
 - **WSL RAM.** The status bar shows how much RAM WSL has available while a server in WSL is active
   (while only servers on Windows run, it shows Windows RAM, labelled "RAM"), and turns red with the
   word "low" under the limit set in Preferences. Before a start, the launcher also warns when that
@@ -182,6 +185,7 @@ The **Command** box always shows what will run.
 | --- | --- |
 | Notify when a queue has finished, when a job fails | The two job messages (see **Queue finished and job failed**). A queue under a minute gives no message unless a job failed. Both on by default. |
 | Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages about the servers to show. Of these, only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning a minute before an idle stop. |
+| Phone alerts: **Set up…** | The channels and what each one tells you about (see **Phone alerts**). Saved in that dialog, also if you then cancel Preferences. Off by default. |
 | Warn when a drive has less free than | In GB (default 20, 0 = off). For the drives a server writes to: output, input, temp, user and the ComfyUI folder. See **Drive and folder check**. |
 | Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
@@ -190,6 +194,39 @@ The **Command** box always shows what will run.
 | Start the launcher when I sign in to Windows | Adds or removes a shortcut in your Startup folder. It opens the launcher in the tray (`--minimized --autostart`). Shown ticked only when the shortcut starts this copy of the launcher; if the Startup folder has a shortcut for another copy, the box is unticked with a note, and ticking it replaces that shortcut. Unticking removes only a shortcut of this copy. A launcher started with `--config` manages its own shortcut. Off by default. |
 | Then start the checked configurations | Only available while the box above is ticked. At sign-in the launcher waits for WSL when a ticked configuration runs in WSL (up to 2 minutes; every distro the ticked configurations use must answer), then starts the ticked configurations with the same checks as `rcl`: one that would have needed a question (low WSL RAM, two servers on one GPU, a port in use, an option error), or whose drive is not mounted, is not started. A missing folder or little free disk space is only written in its log. It says so in a tray message (always shown, whatever the notification settings, once the tray icon is there) and in that configuration's log. If WSL does not answer, nothing is started and a tray message says so. Off by default. |
 | Let programs on this PC control the launcher, Port, Token | The HTTP control service. See **Remote control**. Off by default. |
+
+## Phone alerts
+
+**Preferences** > **Phone alerts** > **Set up…**. Add a channel, choose where it sends, tick what it tells you about
+and press **Send a test**. The test sends what is in the dialog now, saved or not. You can have up to 8 channels and
+switch each off without removing it.
+
+| Send to | How to set it up |
+| --- | --- |
+| ntfy | Install the ntfy app on your phone, subscribe to a topic, and enter the address with that topic, for example `https://ntfy.sh/<your topic>`. **On ntfy.sh the topic name works like a password:** anyone who knows it can read your messages and send you their own, so make it long and hard to guess. For your own ntfy server with access control, also enter an access token. |
+| Discord webhook | In Discord, open the channel's settings, **Integrations**, **Webhooks**, make a webhook and copy its URL. |
+| JSON webhook | Any address that accepts a POST. The body is `{"title": ..., "text": ..., "event": {"kind": ..., "server": ..., ...}}`. |
+| Your own command | A program and its arguments; put quotes around a path with spaces. The message is in the variables `RULZ_ALERT_EVENT`, `_SERVER`, `_TITLE`, `_MESSAGE`, `_JOBS`, `_FAILED`, `_SECONDS`, `_NODE_TYPE`, `_ERROR_TYPE`, `_EXIT_CODE` and `_TRIES`, and `{event}`, `{server}`, `{title}` and `{message}` in the arguments are replaced. cmd, `.bat` and `.cmd` files, PowerShell, sh, bash and wsl would read a placeholder as code, so they take the variables only; for cmd and batch files the values also lose the characters cmd acts on. A script needs its program in front, for example `powershell -File C:\Tools\alert.ps1`. The command runs without a window and is ended after 30 seconds. |
+
+An address starts with `https://`. Plain `http://` is accepted only for this PC (`localhost`) and private network
+addresses such as `192.168.1.5`.
+
+**What is sent:** the server's name, the number of jobs and failures, how long a queue took, the type of the node and
+of the error, the exit code and the number of restart tries. **Never sent:** prompts, file paths, addresses or the
+text of an error. Addresses, tokens and commands are kept in `config.alerts.json` next to the config file, readable
+only by your Windows user, and never in `config.json` or a log. If that file is damaged, the dialog says so and keeps
+a copy when you save over it.
+
+- The messages do not depend on the Windows notification settings or on whether the window is open. A server you stop
+  yourself sends nothing.
+- Job messages follow the same rules as **Queue finished and job failed**.
+- "Not answering" is sent at most once in 15 minutes for each server, and at most 10 messages go out in 10 minutes
+  (a server that is given up on gets 3 more). The next message says how many were held back.
+- A message that cannot be sent is noted in that server's log, once in 10 minutes for the same reason.
+- Alerts are sent only while the launcher runs. One about something that happened just before you close it may be
+  lost: closing waits about 2 seconds for a message being sent and drops the others.
+- A public `https` address goes through the Windows proxy settings; this PC and private addresses are reached
+  directly. Redirects are not followed.
 
 ## Remote control
 
@@ -472,7 +509,7 @@ differently:
   deleted)", a tray message says so, and **Stop all** stops it, as does `rcl --stop` (or `POST /stop`)
   with its name or id. It is never stopped by itself.
 - While the launcher is closed nothing looks after the server: no crash restart, no idle stop,
-  no notifications. The log file in WSL keeps growing meanwhile; it is moved to `comfyui.log.1`
+  no notifications and no phone alerts. The log file in WSL keeps growing meanwhile; it is moved to `comfyui.log.1`
   at each start.
 - If such a server ends while the launcher runs and its exit code cannot be known (it was
   re-attached and Windows could not give the old `wsl.exe` back), the log says so and a tray
@@ -497,6 +534,7 @@ differently:
 | `%APPDATA%\RulZ ComfyUI Launcher\config.startreports.json` | The custom node names of each configuration's last start (named after the config file). |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs. |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. Also what a quiet start (`--minimized`, `--autostart`) could not show in a box. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.alerts.json` | The phone alert channels (named after the config file); readable only by your Windows user. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
 | Startup folder (`shell:startup`), `RulZ ComfyUI Launcher.lnk` | The sign-in shortcut from Preferences. A launcher with `--config` uses a name with a short code after it. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.detached.json` | The servers that keep running when the launcher closes (named after the config file). Readable only by your Windows user. An unreadable file is renamed to `config.detached.unreadable-<time>.json` and reported. |
@@ -521,6 +559,7 @@ differently:
 | `rulz_comfy_launcher/startreport.py`, `folders.py` | Reads the custom node table and keeps the names of the last one; where ComfyUI's folders are. |
 | `rulz_comfy_launcher/startcheck.py`, `ui/drive_check.py` | The drive and folder check: the reading in WSL or Windows and what it means; its place in the window. |
 | `rulz_comfy_launcher/control.py`, `ipc.py`, `pipename.py`, `rcl.py` | The one command handler behind `rcl` and the control service, the local pipe between the launcher and `rcl`, the pipe name rule, and the `rcl` program (`rcl_main.py` starts it). |
+| `rulz_comfy_launcher/alerts.py`, `ui/alerts_ui.py` | Phone alerts: the channels, the private file and the sending; what the window's events send and the dialog. |
 | `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |
 | `rulz_comfy_launcher/switcher.py`, `ui/switch.py`, `ui/server_menu.py` | **Switch to this server**: what is in the way and the order of the steps; its place in the window; the menus of a configuration. |
 | `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
