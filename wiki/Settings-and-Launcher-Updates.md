@@ -12,6 +12,8 @@ Open Settings with the gear button in the top bar. Most people never need to cha
 | Close the launcher when an app is opened | Closes the launcher after **Launch** starts an app. With the tray on it is called **Hide the launcher when an app is opened** and hides the window instead | Off |
 | Keep the launcher in the tray | Closing the window keeps the launcher running next to the clock (about 200 MB of memory) | Off |
 | Warn about idle rentals | Works while the tray is on. The launcher checks vast.ai every 5 minutes and shows a Windows notification when a rented GPU was under 5% for 30 minutes. It never destroys anything. See [Rentals](#rentals) | On |
+| Warn about money on vast.ai | Works while the tray is on. A Windows notification when your vast.ai credit lasts less than 2 hours, and when a rental is still billed after its job ended. It only reads your account. See [Money warnings](#money-warnings) | As **Warn about idle rentals**, until you change it |
+| Keep this PC awake while an app is working | Windows does not go to sleep by itself while an app reports a job; the screen can still turn off, and closing the lid or choosing Sleep still works. Needs the launcher open or in the tray. For RulZ AI Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Huggingface Manager and Image Crawler. Runs on vast.ai, waiting queues and a run picked up again after the app restarted do not count; a paused Image Crawler search does. If an app stops answering during a job, the PC is kept awake for up to 10 more minutes | On |
 | Notify me when a job ends | A Windows notification and a line in the list behind the bell when a job ends in one of six apps, with a switch for each app. **Send a test notification** shows whether Windows lets them through. See [Job notifications](#job-notifications) | On |
 | Start with Windows | Shown while the tray is on. Starts the launcher in the tray when you sign in, without a window, so the quick-launch shortcut works right away | Off |
 | Quick-launch shortcut | A key combination that opens a small search box over any program, to start an app | None |
@@ -72,7 +74,10 @@ The cloud button in the top bar opens **Rentals**: every instance on the vast.ai
 - **Labelled by** names the RulZ app whose label the instance carries. One you rented yourself on vast.ai has no such
   label.
 - **Idle warning**: shown after 30 minutes with the GPU under 5%. The instance may be idle, or downloading or uploading.
-  While the page is closed, the launcher only checks with the tray on (**Warn about idle rentals** in Settings).
+  While the page is closed, the launcher only checks with the tray on (**Warn about idle rentals** or **Warn about money
+  on vast.ai** in Settings).
+- **Credit**, in the header: what is left on the account and about how long it lasts at the present price per hour, with
+  the disks of stopped instances counted. "At most" means that vast.ai did not report every price.
 - **Ignore machine** adds the machine to the ignored list the RulZ apps share, so it is not offered again.
 
 **Destroy** asks first and handles one instance at a time. It deletes everything on the instance, and results that were
@@ -85,6 +90,20 @@ not downloaded are lost. The request is sent once and never repeated. The result
 | Unclear | It could not be confirmed. Look at your instances on vast.ai |
 
 The launcher never destroys an instance by itself.
+
+### Money warnings
+
+**Warn about money on vast.ai** in Settings sends two kinds of notification while the launcher stays in the tray. A click
+opens **Rentals**. Nothing is stopped or destroyed.
+
+- **Credit is running low**: less than 2 hours are left at the present price. It is sent once, and again only after there
+  was enough for 3 hours, or nothing was billed.
+- **Still billed**: a job on vast.ai ended, and 10 and 20 minutes later a rental of that app still runs with its GPU
+  under 5%. It is also listed behind the bell. This covers jobs of RulZ AI Trainer, RulZ Music Trainer, Rulz Training
+  Captioner and RulZ Model Merger.
+
+What it can't see: rentals on another account than the one of the key in Settings, which of an app's rentals the job
+used, and the cost of traffic. The app has to be open when its job ends, or the launcher does not hear of it.
 
 ## Send to
 
@@ -172,8 +191,10 @@ apps in one file, and puts them back on this PC or another one.
 ![The restore list](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/settings-restore.png)
 
 1. Press **Back up settings** and choose where to save the file. Not in an app's settings folder: the launcher refuses that.
-2. To put settings back, install the apps, close them, and press **Restore...**. Some apps must have been started once, so
-   that their settings exist; the list says which.
+2. Press **Restore...** and open the file. Apps from the backup that are missing on this PC are listed with a tick:
+   **Install** installs the ticked ones, one after another (see [Installing the apps of a backup](#installing-the-apps-of-a-backup)).
+   Installed apps must be closed. Some must have been started once, so that their settings exist: the list says which and
+   has **Start it** for them. Close the app again, then choose **Check again**.
 3. Look through the list. Ordinary settings come back with their app. Tick the others one by one.
 4. Press **Restore**. **Undo** takes the last restore back, also after the launcher was restarted.
 
@@ -189,8 +210,6 @@ apps in one file, and puts them back on this PC or another one.
 - **These need a tick:** what belongs to one PC (ports, graphics cards, program folders), addresses outside this PC, and
   switches that let an app act by itself, open it to other devices, or ask you less. Each shows the value now and the value
   in the backup.
-- The list of installed apps is only a note for now: the launcher does not install from it. A backup with only that list
-  has nothing to restore.
 - Only the listed settings change. Everything else in an app's settings stays, and nothing is deleted.
 - A folder that is not on this PC is left out, and the list says so. Network folders (`\\server\share`) are left out too.
 - A setting you changed after the restore stays as you have it when you press **Undo**.
@@ -198,6 +217,19 @@ apps in one file, and puts them back on this PC or another one.
 - For Image Tournament, Image Grid and Pose and Body Match, the choice of old or new UI and the page size of the new UI are
   not in the backup either.
 - Enter your keys again on a new PC: **Settings**, then **Keys**, and in the apps that have their own.
+
+### Installing the apps of a backup
+
+- Every app goes to its default folder, with the optional parts and shortcuts it had. Nothing is started.
+- An app that was **held** is installed at its newest version first, then switched to the version you had, and held there. If
+  that release is gone, the nearest older one is offered. If your version was not found or could not be looked up, the app is not
+  ticked: tick it to get the newest version, not held.
+- An app you had added by hand is not ticked, because you may keep it somewhere else.
+- The launcher warns once when a drive is short of space for all ticked apps together.
+- You can close the window: installing goes on, and **Show progress** on the Maintenance page brings it back.
+  **Cancel installing** stops the current app and leaves out the rest.
+- **Update all** and an install from a backup never run at the same time. Settings can be restored once installing is done.
+- At the end you see how many apps were installed, and every app that was not, or not at its saved version, with the reason.
 
 ## Launcher updates
 
@@ -223,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.61.0 | **Update an app that is open.** **Update** offers to close the app, update it and open it again; **Update all** asks once for all open apps with a tray icon. Apps are only asked to close, never forced, and are left alone while a job runs in them. See [When the app is open](Installing-and-Updating-Apps#when-the-app-is-open).<br>**Install apps from a settings backup.** On a new PC, **Restore...** offers to install the apps that are missing, one after another, and holds the versions you had held. See [Installing the apps of a backup](#installing-the-apps-of-a-backup).<br>**vast.ai credit.** **Rentals** shows your credit and about how long it lasts. **Warn about money on vast.ai** tells you when less than 2 hours are left, and when a rental is still billed after its job ended. See [Money warnings](#money-warnings).<br>**Keep this PC awake while an app is working**, a new setting that is on by default: Windows does not go to sleep by itself while an app reports a job. The app's mark says what it is doing, for example **Working: A training run**. |
 | 1.60.0 | A [settings backup](#settings-backup) now also holds three options of [RulZ Image Tournament](Image-Tournament): **Flip view**, **Hide names until there is a champion** and **Show generation settings**. Backups made before still work; they just don't have these three. |
 | 1.59.5 | New pictures on RulZ Image Grid's page. They show the app as it looks now, with its new icon and the **Try the new UI** button at the right end of the status bar. The launcher itself works as before. |
 | 1.59.4 | Only corrects the notes in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Grid](Image-Grid) and [RulZ Pose and Body Match](Pose-Match): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |
