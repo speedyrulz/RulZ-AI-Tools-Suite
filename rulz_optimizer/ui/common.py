@@ -222,6 +222,20 @@ def clean_path(text: str) -> str:
     return (text or "").strip().strip('"').strip("'")
 
 
+def showable(path: Any) -> bool:
+    """False for a path whose name is not UTF-8 (Linux): a page cannot send it, and one such text loses a whole update."""
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def shown(text: Any) -> str:
+    """Text for the page: the bytes of a name that is not UTF-8 become "?"."""
+    return str(text).encode("utf-8", "replace").decode("utf-8")
+
+
 def parse_folders(text: str) -> list[Path]:
     return [settings.expand(clean_path(line)) for line in (text or "").splitlines() if clean_path(line)]
 
@@ -597,7 +611,10 @@ def probe_url(run_path: Path, image: Path) -> str | None:
         return None
     if rel.suffix.lower() not in IMAGE_SUFFIXES:
         return None
-    return f"/run-file/{token}/{urllib.parse.quote(rel.as_posix())}"  # '#', '?', '%' in names stay in the path
+    try:
+        return f"/run-file/{token}/{urllib.parse.quote(rel.as_posix())}"  # '#', '?', '%' in names stay in the path
+    except UnicodeEncodeError:  # a name that is not UTF-8 (Linux) has no URL the browser can ask for: leave it out
+        return None
 
 
 def thumb_url(url: str) -> str:

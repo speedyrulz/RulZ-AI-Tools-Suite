@@ -465,10 +465,10 @@ VERDICT_ICONS = {race.AHEAD: "trending_up", race.BEHIND: "trending_down", race.C
                  race.LEFT: "logout"}
 
 
-def race_verdict_section(verdict: Any) -> None:
+def race_verdict_section(verdict: Any, both: bool = False) -> None:
     """The "Race verdict" card of a race run (race.race_verdict): each row's second-half mean combined score, its gap
     to the reference row, the ruler and the words ahead / behind / too close to call, then the verdict's own lines
-    (they always say it is one seed and name the second seed)."""
+    (they always say it is one seed and name the second seed, unless both: the other seed is shown below)."""
     with common.section("Race verdict", "compare_arrows",
                         f"The mean combined likeness of each row over the second half of the run (from step "
                         f"{verdict.from_step:g}), against {verdict.reference}.", view="overview"):
@@ -493,7 +493,8 @@ def race_verdict_section(verdict: Any) -> None:
         ui.label(f"Ruler: {verdict.ruler:.1f} points" + (" (set by the twin row)" if verdict.ruler_from_twin else "")
                  + ". A row counts only when it is further than that from the reference.").classes("text-xs rulz-muted")
         for line in verdict.lines:
-            ui.label(line).classes("text-sm")
+            if not (both and line.startswith(race.ONE_SEED)):
+                ui.label(line).classes("text-sm")
 
 
 PAIRS_LOADED = 3  # other-seed runs tried until one can be read as a race
@@ -1099,10 +1100,15 @@ def build(state: AppState) -> None:
         finally:
             find_btn.enable()
             spinner.set_visibility(False)
+        unnamed = [p for p in paths if not common.showable(p)]  # a page cannot hold such a path
+        paths = [p for p in paths if common.showable(p)]
         options = {str(p): f"{p.name}  ({p.parent})" for p in paths}
         run_select.set_options(options, value=None)
         run_select.set_visibility(True)
         found_label.set_text(f"{len(paths)} run folder(s) found." if paths else "No runs found in these folders.")
+        if unnamed:
+            ui.notify(f"{len(unnamed)} run folder(s) left out: the name or path is not valid UTF-8 text. Rename the folder: "
+                      + ", ".join(common.shown(p) for p in unnamed[:3]), type="warning")
 
     find_btn.on_click(find)
 
@@ -1189,7 +1195,8 @@ def build(state: AppState) -> None:
                 detail_box.clear()
                 drop_retheme()
                 with detail_box:
-                    common.banner(f"Could not read this run: {e}", "error", "info")
+                    common.banner(f"Could not read this run: {common.shown(e)}", "error", "info")
+                    common.secondary_button("Try again", "refresh", lambda: open_run(path_text))
             return
         state.run, state.findings, state.focus = run, findings, "run"
         head["changed"] = changed
@@ -1207,8 +1214,23 @@ def build(state: AppState) -> None:
         state.changed()
         state.goto("advisor")
 
-    run_select.on_value_change(lambda e: open_run(e.value))
-    state.open_run = open_run
+    picking = {"quiet": False}  # the picker follows a run opened elsewhere: its change must not open it again
+
+    def pick(e: Any) -> Any:
+        return None if picking["quiet"] else open_run(e.value)
+
+    async def open_from_elsewhere(path_text: str) -> None:
+        """Open a run from the rail's recent runs, with the picker on it (empty when it is not in the list), so that
+        picking the run that was open before is a change again."""
+        picking["quiet"] = True
+        try:
+            run_select.set_value(path_text if path_text in run_select.options else None)
+        finally:
+            picking["quiet"] = False
+        await open_run(path_text)
+
+    run_select.on_value_change(pick)
+    state.open_run = open_from_elsewhere
 
     def model_of(run: Any) -> str | None:
         return run.arch or run.config.get("model_arch")
@@ -1325,7 +1347,7 @@ def build(state: AppState) -> None:
             verdict = None
             ui.label(f"Could not read the race verdict: {e}").classes("text-xs rulz-muted rz-v-overview")
         if verdict is not None:
-            race_verdict_section(verdict)
+            race_verdict_section(verdict, both=bool(seeds and seeds["joint"]))
             if seeds is not None:
                 both_seeds_section(seeds)
 
@@ -1751,6 +1773,8 @@ def usable_notes(found: Any, point: Any) -> list[str]:
                        key=lambda p: getattr(p, f"{name}_clarity"), default=None)
         if value is not None and sharpest is not None:
             top = getattr(sharpest, f"{name}_clarity")
+            if value >= top:
+                continue
             notes.append(f"Note: {name} sharpness at this step is {value:.3g}; the highest in this run is {top:.3g}, "
                          f"at step {sharpest.step}.")
     return notes
