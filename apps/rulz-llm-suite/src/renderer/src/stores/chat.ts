@@ -283,10 +283,14 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 }
 
+/** Saves every chat whose save is still waiting; false when one could not be saved. */
+export async function saveWaiting(): Promise<boolean> {
+  return !(await Promise.all([...unsaved.values()].map((c) => persistNow(c)))).includes(false)
+}
+
 /** Saves every chat whose save is still waiting, so an export reads what the window shows. */
 async function flushUnsaved(): Promise<void> {
-  const saved = await Promise.all([...unsaved.values()].map((c) => persistNow(c)))
-  if (saved.includes(false)) throw new Error('A chat could not be saved, so the export was stopped. Try again once the chat saves.')
+  if (!(await saveWaiting())) throw new Error('A chat could not be saved, so the export was stopped. Try again once the chat saves.')
 }
 
 // ---- Persistence (debounced per conversation) ----

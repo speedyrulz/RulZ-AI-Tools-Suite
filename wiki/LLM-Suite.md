@@ -35,6 +35,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.99.0** | **Search inside chats.** The search box in [Chat](LLM-Suite-Chat) also finds text in messages, thinking, tool results and attached files, and opens the chat at the match. **Ctrl+F** searches the open chat. |
 | **0.98.0** | **Versions of a reply in [Chat](LLM-Suite-Chat).** A regenerated reply shows "2 of 3" with arrows to read the earlier versions, and **Use this reply** brings one back. |
 | **0.96.0** | **Word, Excel and PowerPoint files in chats and document folders.** [Attach](LLM-Suite-Chat#attachments) a `.docx`, `.xlsx` or `.pptx` and the model gets its text, as with a PDF. [Document folders](LLM-Suite-Chat#document-folders-0800) index these files too, and sources name the slide. Before, some Word files were attached as unreadable data. |
 | **0.95.10** | **Less memory for small embedding models.** The server for [document folders](LLM-Suite-Chat) is sized for the chosen embedding model's own context instead of always for 8192 tokens, so a small model with GPU layers set reserves less VRAM. The search results stay the same, and folders are not indexed again. |

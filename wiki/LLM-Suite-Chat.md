@@ -8,8 +8,18 @@ The Chat page (Ctrl+1) has your chats on the left, the conversation in the middl
 
 - **New chat** (Ctrl+N) starts an empty chat with your default system prompt and sampling settings, or the selected model's own [Chat settings](LLM-Suite-Loading-Models#settings-per-mode). A chat is saved as you go.
 - Each chat has a **⋯** button with rename (double-clicking the chat also renames it), pin, move to a folder, duplicate and delete. **Delete moves the chat to the Recycle Bin.**
-- Use **New folder** to group chats, and the search box to filter by title. Pinned chats stay at the top. A folder's **⋯** menu has **Delete folder (keeps chats)**.
+- Use **New folder** to group chats, and the search box to find one. Pinned chats stay at the top. A folder's **⋯** menu has **Delete folder (keeps chats)**.
 - Click the chat's title above the conversation to rename it.
+
+## Search
+
+*(0.99.0)* The search box above the chat list filters titles as you type, and after a short pause also lists **messages** that contain the text, newest chat first, with a few words around each match. Click one to open the chat at that message, with the words highlighted.
+
+- It looks in messages, thinking, tool calls and their results, and the text of attached files. A match outside the visible text says so (Thinking, Tool or File), and opens the folded block for you.
+- It finds the words as they are written, whatever the capitals; a space also matches a line break, and bold or italic marks around it. Type at least two characters.
+- A reply still being written is found once it is finished.
+
+**Ctrl+F** searches the open chat: it counts the messages and blocks that match, and **Enter** and **Shift+Enter** go through them, including parts that are folded or not on screen yet. **Esc** closes it; while it is open, a reply being written is stopped by the next **Esc**.
 
 ## Sending messages
 

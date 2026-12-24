@@ -3,6 +3,7 @@
 import { act, createElement, type ComponentType, type ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PlaceRef } from '@shared/chatSearch'
 import type { ChatMessage, Conversation } from '@shared/types'
 import { focused, miniDom, type MiniNode } from './helpers/miniDom'
 
@@ -21,10 +22,10 @@ let root: Root
 let useChat: typeof import('../src/renderer/src/stores/chat').useChat
 let useVoice: typeof import('../src/renderer/src/stores/voice').useVoice
 
-const show = async (isLast = true): Promise<void> => {
-  const { MessageItem } = await load<{ MessageItem: ComponentType<{ message: ChatMessage; isLast: boolean; streaming: boolean; promptProgress: null }> }>('../src/renderer/src/components/chat/MessageItem.tsx')
+const show = async (isLast = true, reveal: PlaceRef | null = null): Promise<void> => {
+  const { MessageItem } = await load<{ MessageItem: ComponentType<{ message: ChatMessage; isLast: boolean; streaming: boolean; promptProgress: null; reveal: PlaceRef | null }> }>('../src/renderer/src/components/chat/MessageItem.tsx')
   const { TooltipProvider } = await load<{ TooltipProvider: ComponentType<{ children: ReactNode }> }>('../src/renderer/src/components/ui.tsx')
-  await act(async () => root.render(createElement(TooltipProvider, null, createElement(MessageItem, { message, isLast, streaming: false, promptProgress: null }))))
+  await act(async () => root.render(createElement(TooltipProvider, null, createElement(MessageItem, { message, isLast, streaming: false, promptProgress: null, reveal }))))
 }
 const click = (label: string): Promise<void> => act(async () => {
   const b = box.button(label)!
@@ -82,6 +83,22 @@ describe('the version control', () => {
     await click('Back')
     expect(box.textContent).toContain('3 of 3')
     expect(focused()?.getAttribute('aria-label')).toBe('Previous version')
+  })
+
+  it('shows the reply in the chat when a search jumps to it, also twice, and leaves the versions free after that', async () => {
+    const jump = (): PlaceRef => ({ messageId: 'c', field: 'content' })
+    await show()
+    await click('Previous version')
+    expect(box.textContent).toContain('Second.')
+    for (let i = 0; i < 2; i++) {
+      const place = jump()
+      await show(true, place)
+      expect(box.textContent).toContain('Third.')
+      expect(box.textContent).not.toContain('Second.')
+      await click('Previous version')
+      await show(true, place)
+      expect(box.textContent).toContain('Second.')
+    }
   })
 
   it('is announced as a whole', async () => {

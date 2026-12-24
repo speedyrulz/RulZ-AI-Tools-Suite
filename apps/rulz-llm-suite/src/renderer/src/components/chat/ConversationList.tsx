@@ -2,10 +2,12 @@ import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, Copy, Database, Ellipsis, FileJson, FileText, Folder, FolderInput, FolderPlus, Pencil, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react'
 import { memo, useMemo, useRef, useState } from 'react'
 import type { ChatExportScope, ConversationSummary } from '@shared/types'
+import { SEARCH_MAX_CHARS } from '@shared/chatSearch'
 import { cn, relativeTime } from '../../lib/format'
 import { useGrowing } from '../../hooks/useGrowing'
 import { useChat } from '../../stores/chat'
 import { Button, Dialog, DropdownMenu, IconButton, Input, Select, type MenuItem } from '../ui'
+import { SearchResults } from './SearchResults'
 
 export function ConversationList() {
   const summaries = useChat((s) => s.summaries)
@@ -38,7 +40,7 @@ export function ConversationList() {
       <div className="px-3 pb-2">
         <div className="relative">
           <Search size={13} className="absolute top-1/2 left-2.5 -translate-y-1/2 text-faint" />
-          <Input className="h-8 pl-7.5" placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input className="h-8 pl-7.5" placeholder="Search chats" aria-label="Search chats" maxLength={SEARCH_MAX_CHARS} value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2 pb-3">
@@ -51,7 +53,8 @@ export function ConversationList() {
           )
         })}
         <Section title={folders.length || pinned.length ? 'Chats' : undefined} items={loose} folders={folders} />
-        {filtered.length === 0 && <div className="px-3 py-6 text-center text-xs text-faint">{query ? 'No matching chats' : 'No chats yet'}</div>}
+        {filtered.length === 0 && <div className="px-3 py-6 text-center text-xs text-faint">{query ? 'No matching titles' : 'No chats yet'}</div>}
+        <SearchResults query={query} />
       </div>
 
       <Dialog

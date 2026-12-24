@@ -1,20 +1,13 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { Ban, Check, ChevronRight, CircleX, LoaderCircle, Wrench } from 'lucide-react'
-import { useState } from 'react'
-import { META_LOAD, META_SEARCH, META_UNLOAD } from '@shared/tools'
+import { useEffect, useState } from 'react'
+import type { PlaceRef } from '@shared/chatSearch'
+import { META_LOAD, META_SEARCH, META_UNLOAD, prettyJson } from '@shared/tools'
 import type { ToolCall } from '@shared/types'
 import { cn } from '../../lib/format'
 import { useChat, type ToolDecision } from '../../stores/chat'
 import { findTool } from '../../stores/mcp'
 import { Button, Dialog } from '../ui'
-
-function prettyJson(text: string): string {
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2)
-  } catch {
-    return text
-  }
-}
 
 const META_LABELS: Record<string, string> = {
   [META_SEARCH]: 'Search tools',
@@ -38,15 +31,20 @@ const STATUS = {
   denied: { icon: <Ban size={13} />, text: 'Skipped', cls: 'text-faint' }
 } as const
 
-export function ToolCallBlock({ call }: { call: ToolCall }) {
+export function ToolCallBlock({ call, reveal }: { call: ToolCall; /** A search jumped to this block: open it. */ reveal?: PlaceRef | null }) {
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (reveal) setOpen(true)
+  }, [reveal])
   const { tool, server } = toolLabel(call.name)
   const s = STATUS[call.status]
   return (
-    <Collapsible.Root open={open} onOpenChange={setOpen} className="my-2 overflow-hidden rounded-lg border border-border bg-panel">
+    <Collapsible.Root open={open} onOpenChange={setOpen} data-block={call.id} className="my-2 overflow-hidden rounded-lg border border-border bg-panel">
       <Collapsible.Trigger className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover/50">
         <Wrench size={13} className="text-accent" />
-        <span className="font-medium">{tool}</span>
+        <span className="font-medium" data-find="tool">
+          {tool}
+        </span>
         {server && <span className="text-faint">· {server}</span>}
         <span className={cn('ml-auto flex items-center gap-1', s.cls)}>
           {s.icon}
@@ -57,12 +55,14 @@ export function ToolCallBlock({ call }: { call: ToolCall }) {
       <Collapsible.Content className="space-y-2 border-t border-border px-3 py-2">
         <div>
           <div className="mb-1 text-[11px] text-faint">Arguments</div>
-          <pre className="max-h-48 overflow-auto rounded bg-code p-2 font-mono text-[11.5px] whitespace-pre-wrap">{prettyJson(call.arguments) || '{}'}</pre>
+          <pre data-find="tool" className="max-h-48 overflow-auto rounded bg-code p-2 font-mono text-[11.5px] whitespace-pre-wrap">
+            {prettyJson(call.arguments) || '{}'}
+          </pre>
         </div>
         {call.result !== undefined && (
           <div>
             <div className="mb-1 text-[11px] text-faint">Result</div>
-            <pre className={cn('max-h-72 overflow-auto rounded bg-code p-2 font-mono text-[11.5px] whitespace-pre-wrap', call.status === 'error' && 'text-danger')}>
+            <pre data-find="tool" className={cn('max-h-72 overflow-auto rounded bg-code p-2 font-mono text-[11.5px] whitespace-pre-wrap', call.status === 'error' && 'text-danger')}>
               {call.result}
             </pre>
           </div>
