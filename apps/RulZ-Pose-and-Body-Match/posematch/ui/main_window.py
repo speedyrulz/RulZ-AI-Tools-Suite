@@ -16,6 +16,9 @@ engine; the host also drops replies that are no longer current):
     a result opened (double-click, Enter) -> the compare view shows it; a click on another input
     person, a slider or the mirror switch scores it again there; any change above clears it
     a right-click on a result (grid or compare view) -> the hand-over menu; a drag -> the file
+    a right-click on a result, or the compare view's input -> the pose skeleton (copy, save)
+    library chosen, edited, analysed or cleared, engine changed, window active again -> the
+    library is checked for new files (``new_files``); never during an analysis, removal or clear
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QWidget
 
@@ -54,8 +57,10 @@ from .dialogs import (
 from .engine_host import EngineHost
 from .errors import HostError
 from .input_panel import InputPanel
+from .inputs import is_own_pasted
 from .library_panel import LibraryPanel
 from .names import device_label, engine_label
+from .new_files import NewFiles
 from .results import ResultsPanel, tile_size
 from .settings import Settings
 from .layout import UiLayout
@@ -171,7 +176,9 @@ class MainWindow(QMainWindow):
         self._note_timer.setSingleShot(True)
         self._note_timer.timeout.connect(self._clear_note)
         self._index_state: tuple = (False, 0, 0, "")  # running, done, total, library: for a new frame
+        self.new_files = NewFiles(self._new_files_target, self)
         self._build_panels()
+        self.new_files.changed.connect(self.library_panel.show_new_files)
         self.ui: UiLayout | None = None
         self._install_layout(new)
 
@@ -179,6 +186,7 @@ class MainWindow(QMainWindow):
         self._sync_theme_button()
         self._update_badge()
         self._apply_filters()
+        self.new_files.check()
 
     # -- building -------------------------------------------------------------------------
     def _build_panels(self) -> None:
@@ -282,6 +290,7 @@ class MainWindow(QMainWindow):
         h.index_progress.connect(self._on_index_progress)
         h.index_finished.connect(self._on_index_finished)
         h.index_failed.connect(self._on_index_failed)
+        h.old_run_ended.connect(self.new_files.check)  # it may have saved one more image
         h.references_ready.connect(self._on_references_ready)
         h.references_failed.connect(self._on_references_failed)
         h.ranked.connect(self._on_ranked)
@@ -294,6 +303,7 @@ class MainWindow(QMainWindow):
         self.library_panel.analyse_requested.connect(self._start_index)
         self.library_panel.stop_requested.connect(h.stop_index)
         self.library_panel.removing_changed.connect(self._sync_clear_button)
+        self.library_panel.removing_changed.connect(self._on_removing_changed)
         self.library_panel.remove_failed.connect(self._on_remove_failed)
         self.controls.changed.connect(self._request_score)
         self.controls.changed.connect(self._update_compare)
@@ -307,7 +317,15 @@ class MainWindow(QMainWindow):
         self.flipped_copies.ready.connect(self._on_flipped_ready)
         self.flipped_copies.failed.connect(self._on_flipped_failed)
 
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            checks = getattr(self, "new_files", None)  # (None while the window is being built)
+            if checks is not None:
+                checks.window_activated()
+
     def closeEvent(self, event) -> None:  # noqa: N802
+        self.new_files.close()  # never waited for: it may hang on a drive
         self.controls.flush_pending()
         # Every wait below stays (nothing is cut off), but the window is hidden first with a wait
         # cursor, so it does not sit there looking hung.
@@ -346,7 +364,9 @@ class MainWindow(QMainWindow):
             compare = CompareWindow(self)
             compare.context_menu_requested.connect(
                 lambda entry, flipped, menu: self._fill_menu(
-                    menu, entry, flipped, compare, self._compare_notifier(compare, entry.path)))
+                    menu, entry, flipped, compare, self._compare_notifier(compare, entry.path),
+                    compare.reference_pick()))
+            compare.input_menu_requested.connect(self._fill_input_menu)
             compare.drag_mime_provider = self._compare_drag_mime
             compare.flipped_shown.connect(self._on_compare_flipped)
             theme.adopt(compare)  # its margins, so a page-size switch sets them again
@@ -416,16 +436,64 @@ class MainWindow(QMainWindow):
         if self.compare is not None and self.compare.current_entry() is not None:
             self.compare.clear(COMPARE_CLEARED)
 
-    def _fill_menu(self, menu: QMenu, entry: RankedEntry, flipped: bool, parent: QWidget, notify) -> None:
+    def _fill_menu(
+        self, menu: QMenu, entry: RankedEntry, flipped: bool, parent: QWidget, notify, person: int = 0,
+    ) -> None:
         """The hand-over actions for a right-click in the grid or the compare view. ``parent``
-        (a window, never the menu, which is deleted when it closes) owns the folder dialog."""
+        (a window, never the menu, which is deleted when it closes) owns the folder dialog.
+        ``person`` is the saved person of the reference the pose skeleton is drawn of (the list
+        ranks by the first; the compare view has the one picked there)."""
         if flipped and not entry.mirrored:
             # The compare view shows a re-picked person flipped: offer the flipped copy too.
             entry = dataclasses.replace(entry, mirrored=True)
-        handover.add_actions(
+        save_dir = handover.add_actions(
             menu, entry, flipped_shown=flipped, settings=self.settings, save_settings=self._save_settings,
             copies=self.flipped_copies, parent=parent, notify=notify,
         )
+        menu.addSeparator()
+        versions = (False,) if not entry.mirrored else (True, False) if flipped else (False, True)
+        handover.add_skeleton_actions(
+            menu.addMenu("Pose skeleton"), self._saved_pose_source(entry, person), entry.path,
+            versions=versions, save_dir=save_dir, settings=self.settings,
+            save_settings=self._save_settings, parent=parent, notify=notify,
+        )
+
+    def _saved_pose_source(self, entry: RankedEntry, person: int):
+        """Reads the saved pose when an action runs (in its thread), for the engine of the menu."""
+        data_dir, engine_id = self.data_dir, self.host.engine_id
+
+        def source():
+            if self.host.engine_id != engine_id:
+                raise handover.HandoverError(handover.POSE_GONE)
+            return handover.saved_pose(data_dir, engine_id, entry.file_id, entry.key, person)
+
+        return source
+
+    def _fill_input_menu(self, path: str, person, size: tuple[int, int], menu: QMenu) -> None:
+        """The pose skeleton of the input person, from the compare view's input picture."""
+        compare = self.compare
+        entry = compare.current_entry()
+        # a pasted input lies in the app's own folder, which is no place to save to
+        pictures = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+        handover.add_skeleton_actions(
+            menu, lambda: (person, *size), path, save_dir=handover.remembered_folder(self.settings),
+            settings=self.settings, save_settings=self._save_settings, parent=compare,
+            start_dir=pictures if is_own_pasted(path, self.data_dir) else None,
+            notify=self._compare_notifier(compare, entry.path),
+        )
+
+    # -- the new-files notice -------------------------------------------------------------
+    def _new_files_target(self):
+        """What may be checked for new files now, or None."""
+        library = self.library_panel.current_library()
+        if (not self.settings.check_new_files or not library or self.library_panel.is_running()
+                or self.library_panel.removing or self.clearing):
+            return None
+        return self.data_dir, library, self.host.engine_id
+
+    def _on_removing_changed(self, removing: bool) -> None:
+        if removing:
+            self.new_files.invalidate()  # (afterwards the library is read again, which checks)
 
     def _compare_drag_mime(self, entry: RankedEntry, flipped: bool) -> QMimeData | None:
         """A drag out of the compare view: the original file, or the flipped copy when the flipped
@@ -646,6 +714,7 @@ class MainWindow(QMainWindow):
         self.results.clear(self._no_match_reason())
         self.ui.header_changed()
         self._request_score()
+        self.new_files.check()
 
     def _no_match_reason(self) -> str | None:
         """What the empty results say when it is not the library that is missing."""
@@ -667,10 +736,13 @@ class MainWindow(QMainWindow):
         self.library_panel.set_running(running)
         self._sync_clear_button()
         self._index_state = (running, 0, 0, library)
+        if running:
+            self.new_files.invalidate()
         self.ui.index_changed(*self._index_state)
 
     def _on_remove_failed(self) -> None:
         """The library stays. What is shown stays too, unless something could not be read meanwhile."""
+        self.new_files.check()
         if self._refs_skipped:
             self._reload_and_rescore()
 
@@ -734,6 +806,7 @@ class MainWindow(QMainWindow):
             self._on_library_selected(self.library_panel.current_library() or "")
         if self._input_path:
             self._start_search(self._input_path)
+        self.new_files.check()
 
     def _adopt_dialog(self, attr: str, dialog) -> None:
         """Keep ``dialog`` in ``self.<attr>`` while it is open; when it finishes the attribute goes
@@ -751,7 +824,7 @@ class MainWindow(QMainWindow):
         if self.ui.open_side("settings"):
             return  # the new look's settings panel
         running = {"engine": self.engine, "device": self.device,
-                   "idle_minutes": self.idle_minutes, "theme": self.mode}
+                   "idle_minutes": self.idle_minutes, "theme": self.mode}  # the rest is as saved
         dialog = SettingsDialog(self.settings, self._card_lister, self, running,
                                 clear_enabled=not (self.library_panel.is_running() or self.library_panel.removing))
         dialog.applied.connect(self._on_settings_applied)
@@ -810,6 +883,7 @@ class MainWindow(QMainWindow):
         self._note_timer.stop()  # the note stays until the clearing ends
         self._clear_thread = threading.Thread(target=work, name="posematch-clear", daemon=False)
         self._clear_thread.start()
+        self.new_files.invalidate()
 
     def _on_clear_finished(self, result, error) -> None:
         if self._clear_done_at_close:
@@ -818,6 +892,7 @@ class MainWindow(QMainWindow):
         # so the window keeps what it shows. After a clear, _reload_and_rescore drops the old results.
         self._clear_thread = None
         if error is not None:
+            self.new_files.check()
             if isinstance(error, LockHeldError):
                 self.show_note("error", CLEAR_BUSY_NOTE)
             elif isinstance(error, sqlite3.Error):  # raised before or at the commit: nothing changed
@@ -848,7 +923,7 @@ class MainWindow(QMainWindow):
         and only a changed engine or card restarts the engine: a new idle time goes to the one
         that is running, so its loaded model, a running analysis and the results stay."""
         s = self.settings
-        for key in ("engine", "device", "idle_minutes", "theme"):
+        for key in ("engine", "device", "idle_minutes", "theme", "check_new_files"):
             if key in changed:
                 if key == "device" and engine_cpu_only(changed.get("engine", self.engine)):
                     continue  # "cpu" comes with the engine; the chosen card stays remembered
@@ -857,6 +932,8 @@ class MainWindow(QMainWindow):
             self.set_theme(changed["theme"], save=False)
         if changed:
             self._save_settings()
+        if "check_new_files" in changed:
+            self.new_files.check()
         if "engine" not in changed and "device" not in changed:
             if "idle_minutes" in changed:
                 self.idle_minutes = changed["idle_minutes"]

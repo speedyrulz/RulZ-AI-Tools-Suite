@@ -16,6 +16,15 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.5.0**: a notice for new images, and pose skeletons for ControlNet.
+
+- **New images**: the Library panel says how many images are new or changed since the last **Analyse**, for example *12
+  new images, 3 changed*. A folder or drive that cannot be read is named, and nothing is analysed by itself. **Look for
+  new images** in Settings turns it off.
+- **Pose skeleton**: right-click a result, or the input or the reference in the compare view, to copy or save the OpenPose
+  picture that ControlNet reads. A mirrored match also offers it flipped.
+- The old look's Settings window is tall enough for its text.
+
 **0.4.0**: **Search options**, a new button by the sliders. Everything in it is off at the start, and the results are then
 the same as before.
 
@@ -193,6 +202,9 @@ To search for something else than the input shows, click **Search options** by t
 - **Match mirrored poses** also finds mirror-image poses.
 - A minimum score and top-N limit trim the list.
 - Right-click a match to copy the image or its path, open its folder or save a copy.
+- **Pose skeleton** in the same menu copies or saves the matched person as an OpenPose picture for ControlNet
+  (`<name>-pose.png`). It has no hands and no face, and a hidden limb is the model's guess.
+- The panel says how many images are new or changed, when you choose a library and when you come back to the window.
 
 </details>
 
