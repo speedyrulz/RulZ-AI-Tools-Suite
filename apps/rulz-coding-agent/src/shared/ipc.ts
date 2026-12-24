@@ -24,6 +24,7 @@ import type {
   ProjectInfo,
   ProjectState,
   PromptAnswer,
+  ReadOnlyMode,
   QueueState,
   ReOverview,
   ReStartRequest,
@@ -100,7 +101,9 @@ export interface IpcInvoke {
    * project (pdf:attachPath or pdf:upload*); the text may be empty when there are some. Attachments only go with the message that
    * starts a task. A message with pictures is refused unless the model in use can see them.
    */
-  'task:start': (projectPath: string, text: string, attachments?: string[]) => void
+  'task:start': (projectPath: string, text: string, attachments?: string[], readOnly?: ReadOnlyMode) => void
+  /** "Build this": starts a normal task with the request of the "Plan first" task `taskId`, its attachments and the plan as the owner approved it (this computer only). */
+  'task:buildPlan': (projectPath: string, taskId: string, plan: string) => void
   /** Attaches a PDF or a picture (PNG, JPEG or WebP, told by its first bytes) from a path on this computer (this computer only); the open project only. A picture comes back scaled down (kind 'image'). */
   'pdf:attachPath': (projectPath: string, path: string) => PdfAttachment
   /** Starts an upload of a PDF (the phone, or a dropped file without a path): 512 KB chunks in order, base64, at most one per connection. Only this computer's window may upload a picture. */

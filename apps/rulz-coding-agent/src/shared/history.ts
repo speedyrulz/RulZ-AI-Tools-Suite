@@ -27,6 +27,9 @@ export function whyNotDelete(timeline: TimelineItem[], tasks: TaskRecord[], item
   return null
 }
 
+/** A "Just ask" or "Plan first" task: it cannot change anything, so it has no restore point and every Undo passes over it. */
+export const isReadOnlyTask = (task: TaskRecord): boolean => !!task.request?.readOnly
+
 /** Why the request can't be edited and run again, or null when it can. Only the latest request can. */
 export function whyNotRedo(timeline: TimelineItem[], tasks: TaskRecord[], itemId: string, running: boolean): string | null {
   const item = timeline.find((i) => i.id === itemId)
