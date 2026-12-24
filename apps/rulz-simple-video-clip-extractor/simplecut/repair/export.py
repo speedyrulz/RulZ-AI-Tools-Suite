@@ -175,6 +175,17 @@ class RepairExport:
         return out
 
 
+class _NoStart(Exception):
+    """ffmpeg could not be started (missing, or blocked by a virus scanner)."""
+
+
+def _start(cmd: list[str], **kw) -> subprocess.Popen:
+    try:
+        return subprocess.Popen(cmd, creationflags=NO_WINDOW, **kw)
+    except OSError as e:
+        raise _NoStart(f"Could not start {cmd[0]}: {e}") from e
+
+
 class PipedExportJob(QObject):
     progress = Signal(float)
     finished = Signal(bool, str)   # ok, log tail
@@ -351,11 +362,11 @@ class PipedExportJob(QObject):
                 fail(traceback.format_exc())
 
         self.frames = 0
+        no_start = False   # ffmpeg itself couldn't be started: another attempt can't either
         try:
             r, wr = _pipe()
             try:
-                dec = subprocess.Popen(dec_cmd, stdin=subprocess.DEVNULL, stdout=wr, stderr=dec_err,
-                                       creationflags=NO_WINDOW)
+                dec = _start(dec_cmd, stdin=subprocess.DEVNULL, stdout=wr, stderr=dec_err)
             except BaseException:
                 os.close(r)
                 raise
@@ -366,8 +377,7 @@ class PipedExportJob(QObject):
                 self._procs = [dec]
             r, wr = _pipe()
             try:
-                enc = subprocess.Popen(enc_cmd, stdin=r, stdout=subprocess.DEVNULL, stderr=enc_err,
-                                       cwd=self.cwd, creationflags=NO_WINDOW)
+                enc = _start(enc_cmd, stdin=r, stdout=subprocess.DEVNULL, stderr=enc_err, cwd=self.cwd)
             except BaseException:
                 os.close(wr)
                 raise
@@ -396,6 +406,9 @@ class PipedExportJob(QObject):
                 if not put(outq, out):
                     break
             put(outq, None)
+        except _NoStart as e:
+            no_start = True
+            fail(str(e))
         except Exception:  # noqa: BLE001
             fail(traceback.format_exc())
         finally:
@@ -441,7 +454,7 @@ class PipedExportJob(QObject):
         ok = not error and not self._cancel.is_set() and frames > 0 and dec_code == 0 and enc_code == 0
         # (only the decoder's own failure is worth a retry without GPU decoding: when the encoder
         # gave up first, killing the decoder must not look like one and hide the encoder's error)
-        decoder_failed = dec_code != 0 and not self._cancel.is_set() and not dec_killed[0]
+        decoder_failed = dec_code != 0 and not self._cancel.is_set() and not dec_killed[0] and not no_start
         return ok, frames, decoder_failed, "\n\n".join(logs)
 
     # ---------------------------------------------------------------- main thread

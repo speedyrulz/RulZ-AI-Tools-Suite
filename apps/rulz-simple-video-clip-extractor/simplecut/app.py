@@ -1,8 +1,10 @@
 """RulZ Simple Video Clip Extractor: frame/keyframe-accurate trimming with lossless or NVENC export."""
 from __future__ import annotations
 
+import functools
 import math
 import os
+import re
 import shutil
 from bisect import bisect_left, bisect_right
 import sys
@@ -10,12 +12,13 @@ import threading
 import time
 import traceback
 
+import av
 import numpy as np
 try:
     import cv2
 except ImportError:  # OpenCV is optional (an old source-install .venv): numpy does the colour tables then
     cv2 = None
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer
+from PySide6.QtCore import Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer, QIODevice, QSaveFile
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtGui import QImage, QKeySequence, QAction, QActionGroup, QShortcut, QTransform
 from PySide6.QtWidgets import (
@@ -69,6 +72,39 @@ def same_file(a: str, b: str) -> bool:
     except OSError:
         pass
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def bad_name_chars(path: str) -> bool:
+    """Whether a typed Windows path holds a character no file or folder name can have. A colon is the worst one:
+    "scene 1:23.mp4" would put the clip into a hidden stream of a file called "scene 1"."""
+    rest = re.sub(r'^(\\\\[?.]\\)?([A-Za-z]:(?=[\\/]))?', "", path)
+    return any(c in '<>:"|?*' for c in rest)
+
+
+def save_png(img: QImage, path: str) -> bool:
+    """Write a PNG. False when it isn't complete (a full disk), and then no file is left: QImage.save()
+    by itself can miss an error at the very end."""
+    f = QSaveFile(path)
+    if not f.open(QIODevice.OpenModeFlag.WriteOnly):
+        return False
+    if not img.save(f, "PNG"):
+        f.cancelWriting()
+        return False
+    return f.commit()
+
+
+def reads_video(slot):
+    """For the window's slots that decode: a video that can't be read any more (drive unplugged, network share
+    gone) is reported in the status bar. In a slot the error would only end up in a console nobody sees."""
+    n = slot.__code__.co_argcount - 1
+
+    @functools.wraps(slot)
+    def run(self, *args):
+        try:
+            return slot(self, *args[:n])   # (Qt also hands over a button's "checked" when a slot takes any arguments)
+        except (OSError, av.error.FFmpegError) as e:
+            self._read_failed(e)
+    return run
 
 
 # Extensions kept as typed in the export dialog; after anything else ("my clip", "clip v1.2") the default
@@ -180,7 +216,10 @@ class ProbeThread(_ProcThread):
     def run(self):
         try:
             info = probe_streams(self.path)
-        except Exception as e:  # noqa: BLE001
+        except (RuntimeError, ValueError, OSError) as e:   # (what a file that is no usable video gives)
+            self.failed.emit(f"{os.path.basename(self.path) or self.path} can't be opened:\n\n{e}", self.token)
+            return
+        except Exception as e:  # noqa: BLE001 - a bug: with the details to report
             self.failed.emit(f"{e}\n{traceback.format_exc()}", self.token)
             return
         self.done.emit(info, self.token)
@@ -306,8 +345,11 @@ class ExportDialog(QDialog):
             note = QLabel(text)
             note.setObjectName("note")
             lay.addWidget(note)
+        # (a clip from an AVI keeps the frame in an MP4 as well: its frames have no times of their own to hide it by)
+        self._extra_stays = "avi" in info.container.split(",")
         self.extra_note = QLabel("      The clip will end with one extra frame: the frames just before Out can't be\n"
-                                 "      shown without it. Saved as .mp4 or .mov, that frame is hidden.")
+                                 "      shown without it." + (" Re-encode with NVENC for an exact end." if self._extra_stays
+                                                              else " Saved as .mp4 or .mov, that frame is hidden."))
         self.extra_note.setObjectName("note")
         self.extra_note.setVisible(False)   # (see _update_extra_note)
         lay.addWidget(self.extra_note)
@@ -357,6 +399,7 @@ class ExportDialog(QDialog):
         lay.addWidget(self.buttons)
 
         self.rb_lossless.toggled.connect(self._mode_changed)
+        self._suggested = ""   # the last name _mode_changed filled in
         self._mode_changed()
         self.job: ExportJob | None = None
         self._replace_ok: str | None = None
@@ -370,16 +413,23 @@ class ExportDialog(QDialog):
         mode = self._mode()
         self.form_widget.setEnabled(mode == "nvenc")
         # never suggest the name of a clip exported earlier: ffmpeg runs with -y
-        self.out_path.setText(unique_path(default_output_path(self.info, self.start, self.end, mode,
-                                                              output_dir(), cropped=self.crop is not None,
-                                                              repaired=self.repair is not None,
-                                                              rotation=self.rotation)))
+        new = unique_path(default_output_path(self.info, self.start, self.end, mode,
+                                              output_dir(), cropped=self.crop is not None,
+                                              repaired=self.repair is not None, rotation=self.rotation))
+        cur = self.out_path.text().strip()
+        root, ext = os.path.splitext(cur)
+        if not cur or cur == self._suggested:
+            self.out_path.setText(new)
+        elif ext.lower() == os.path.splitext(self._suggested)[1].lower():
+            # a folder or name the user chose stays; only the suggested file type follows the mode
+            self.out_path.setText(root + os.path.splitext(new)[1])
+        self._suggested = new
         self._update_extra_note()
 
     def _update_extra_note(self):
         """Whether a lossless cut ends with an extra frame depends on the type of file it is saved as."""
         self.extra_note.setVisible(self._mode() == "lossless" and has_extra_frame(self.info, self.end)
-                                   and not can_hide_frame(self.out_path.text().strip()))
+                                   and (self._extra_stays or not can_hide_frame(self.out_path.text().strip())))
 
     def _browse(self):
         filt = "MP4 video (*.mp4)" if self._mode() == "nvenc" else "Video (*.*)"
@@ -406,12 +456,19 @@ class ExportDialog(QDialog):
         if not out:
             QMessageBox.warning(self, "Export", "Choose an output file.")
             return
+        if os.name == "nt" and bad_name_chars(out):
+            QMessageBox.warning(self, "Export", "A file or folder name can't contain any of these characters:\n"
+                                '<  >  :  "  |  ?  *')
+            return
         if not os.path.isabs(out):
             # a bare name goes where the suggested one does, not to the folder the app was started in
             out = os.path.abspath(os.path.join(
                 output_dir() or os.path.dirname(os.path.abspath(self.info.path)), out))
         if not os.path.basename(out) or os.path.isdir(out):
             QMessageBox.warning(self, "Export", "Choose an output file: this is a folder.")
+            return
+        if not os.path.isdir(os.path.dirname(out)):
+            QMessageBox.warning(self, "Export", f"This folder doesn't exist:\n{os.path.dirname(out)}")
             return
         # ("x": splitext sees no extension in a name that is only one, such as ".mp4")
         ext = os.path.splitext("x" + os.path.basename(out))[1].lower()
@@ -496,7 +553,8 @@ class ExportDialog(QDialog):
             self.accept()
         else:
             QMessageBox.critical(self, "Export failed",
-                                 f"ffmpeg failed.\n\nCommand:\n{self.cmd_text}\n\nLog:\n{log}")
+                                 f"{getattr(self.job, 'reason', '') or 'ffmpeg failed.'}\n\n"
+                                 f"Command:\n{self.cmd_text}\n\nLog:\n{log}")
 
     def reject(self):
         """Cancel, Esc and the close button: stop a running export first."""
@@ -526,7 +584,6 @@ class MainWindow(QMainWindow):
         self.rotation = 0  # clockwise degrees added by the user, on top of the source flag
         self.flip = False  # mirror horizontally, applied after rotation
         self.color_tables = None       # (3, 256) uint8 lookup tables from the skin-tone match, or None
-        self.color_lut_path: str | None = None
         self.color_desc = ""
         # Distortion repair adjustments saved for the open video (None = off). Screen transform
         # with them = D o corrections o base orientation; see repair/pipeline.py.
@@ -630,7 +687,8 @@ class MainWindow(QMainWindow):
         self.timeline.selectionMoveRequested.connect(self._move_selection)
         self.timeline.scrubFinished.connect(self._scrub_finished)
         self._scrub_t: float | None = None  # exact position still owed after a fast scrub
-        self.wave = WaveformStrip(self.timeline, settings().value("waveform_span", DEFAULT_SPAN, type=float))
+        span = settings().value("waveform_span", DEFAULT_SPAN, type=float)
+        self.wave = WaveformStrip(self.timeline, span if math.isfinite(span) else DEFAULT_SPAN)
         self.wave.seekRequested.connect(self.seek_to)
         self.wave.scrubFinished.connect(self._scrub_finished)
         self.wave.spanChanged.connect(lambda s: settings().setValue("waveform_span", s))
@@ -1151,7 +1209,6 @@ class MainWindow(QMainWindow):
     def _set_color(self, tables, desc: str, show: bool = True):
         """show=False: the caller draws the frame itself afterwards (opening a video)."""
         self.color_tables = tables
-        self.color_lut_path = write_cube_1d(tables) if tables is not None else None
         self.color_desc = desc
         self.color_label.setText("colour matched" if tables is not None else "")
         self.color_label.setToolTip(desc)
@@ -2129,12 +2186,26 @@ class MainWindow(QMainWindow):
             self.kf_label.setStyleSheet(f"color:{theme.ACCENT_TEXT};font-weight:bold" if on_kf else "")
 
     # ------------------------------------------------------------ playback
+    def _read_failed(self, e: Exception):
+        self.stop()
+        if self.dec is not None and self.dec.current is not None and self.dec.current is not self._shown_frame:
+            self._show_current()   # (the read got part of the way: marks go by the frame the decoder holds)
+        self.status.showMessage(f"The video can't be read ({e}). Is its drive or network folder still there?", 10000)
+
+    def _read_again(self):
+        """After a failed read, start afresh at the frame on screen (raises again while the file is gone). Without
+        it the failure would look like the end of the video."""
+        if self.dec.failed:
+            self.dec.seek(self.dec.time)
+
+    @reads_video
     def toggle_play(self):
         if not self.dec:
             return
         if self.play_timer.isActive():
             self.stop()
             return
+        self._read_again()
         if self.fixed:
             eps = self.info.frame_duration * 0.25
             if self.dec.time < self.sel_start - eps or self._at_selection_end() or self._on_last_frame():
@@ -2207,6 +2278,7 @@ class MainWindow(QMainWindow):
             return self._wall_origin
         return self._wall_origin + self._wall.elapsed() / 1000
 
+    @reads_video
     def _play_tick(self):
         info = self.info
         fd = info.frame_duration
@@ -2244,6 +2316,7 @@ class MainWindow(QMainWindow):
             t = self._clamp_to_selection(t)
         self._seek_and_show(t)
 
+    @reads_video
     def _seek_and_show(self, t: float):
         """Seek, and draw the frame unless it is the one on screen already (mouse moves within one
         frame's width on the timeline)."""
@@ -2266,6 +2339,7 @@ class MainWindow(QMainWindow):
         """The mouse is dragging the playhead on the timeline or the sound strip."""
         return self.timeline.scrubbing or self.wave.scrubbing
 
+    @reads_video
     def _scrub_finished(self):
         t, self._scrub_t = self._scrub_t, None
         if t is not None and self.dec:
@@ -2273,10 +2347,12 @@ class MainWindow(QMainWindow):
             self._show_current()
         self._queue_end_view()   # (the exact last frame, if the drag left a keyframe there)
 
+    @reads_video
     def step_forward(self):
         if not self.dec:
             return
         self.stop()
+        self._read_again()
         if self.fixed:
             if self.dec.time < self.sel_start - self.info.frame_duration * 0.25:
                 self.seek_to(self.sel_start)
@@ -2286,10 +2362,12 @@ class MainWindow(QMainWindow):
         if self.dec.step_forward() is not None:
             self._show_current()
 
+    @reads_video
     def step_back(self):
         if not self.dec:
             return
         self.stop()
+        self._read_again()
         if self.fixed:
             if self.dec.time <= self.sel_start + self.info.frame_duration * 0.25:
                 return
@@ -2326,6 +2404,7 @@ class MainWindow(QMainWindow):
         if self.dec:
             self.seek_to(self.sel_start if self.fixed else self.info.start_time)
 
+    @reads_video
     def go_end(self):
         if not self.dec:
             return
@@ -2354,9 +2433,11 @@ class MainWindow(QMainWindow):
             self.mark_out = None
         self._selection_changed()
 
+    @reads_video
     def set_out(self):
         if not self.dec:
             return
+        self._read_again()
         t = self.dec.time
         if self.fixed:
             # Out is exclusive: the selection's last frame is the one before the current frame.
@@ -2446,6 +2527,9 @@ class MainWindow(QMainWindow):
         img = self._frame_image(f)
         crop, out_size = self._export_geometry()
         if crop:
+            size = self._rotated_frame_size()   # (the box is in these pixels; a recording can change size halfway)
+            if (img.width(), img.height()) != tuple(size):
+                img = img.scaled(*size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             img = img.copy(QRect(*crop))
             if out_size:
                 img = img.scaled(out_size[0], out_size[1], Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
@@ -2459,7 +2543,7 @@ class MainWindow(QMainWindow):
         # PNG compression of a 4K frame takes seconds: it runs in the background, the UI stays live.
         self._saving.add(path)
         self.status.showMessage(f"Saving frame: {path}…")
-        th = threading.Thread(target=lambda: self._frame_saved.emit(path, img.save(path, "PNG")),
+        th = threading.Thread(target=lambda: self._frame_saved.emit(path, save_png(img, path)),
                               name="save-frame", daemon=True)
         self._save_threads = [x for x in self._save_threads if x.is_alive()] + [th]
         th.start()
@@ -2472,6 +2556,18 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save frame", f"Could not write:\n{path}")
 
     # -------------------------------------------------------------- export
+    def _source_changed(self, title: str) -> bool:
+        """The file on disk is not the one that was opened (replaced, or still being recorded), and the user
+        would rather not export from it."""
+        if self.clips is None or self.clips.stamp is None or self.clips.matches_file():
+            return False
+        info = self.info
+        answer = QMessageBox.question(self, title, "The video file was changed or replaced since it was opened, so the "
+                                      "clip may not hold what the preview shows.\n\nExport anyway?",
+                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        # (another video can finish opening behind the question: the marks read before it are not that one's)
+        return answer != QMessageBox.Yes or self.info is not info
+
     def quick_export(self):
         """Export the selection (or the whole video) with the default settings, no dialog."""
         if not self.info or self.quick_job is not None:
@@ -2485,13 +2581,20 @@ class MainWindow(QMainWindow):
         if whole:
             rng = (self.info.start_time, self.info.end_time)
         crop, out_size = self._export_geometry()
+        try:
+            lut = self._lut_for_export()
+        except OSError as e:
+            self._lut_failed("Quick export", e)
+            return
+        if self._source_changed("Quick export"):
+            return
         s = load_quick_defaults()
         lossless = (quick_lossless_when_possible() and crop is None and out_size is None
-                    and not self.flip and self.color_lut_path is None and self.repair is None
+                    and not self.flip and self.color_tables is None and self.repair is None
                     and self._cuts_losslessly(rng))
         mode = "lossless" if lossless else "nvenc"
         s.mode, s.rotation, s.hflip, s.crop, s.out_size = mode, self.rotation, self.flip, crop, out_size
-        s.lut_path = self._lut_for_export()
+        s.lut_path = lut
         s.repair = self._repair_export() if mode == "nvenc" else None
         out = unique_path(default_output_path(self.info, rng[0], rng[1], mode, output_dir(),
                                               cropped=crop is not None, whole=whole,
@@ -2534,7 +2637,7 @@ class MainWindow(QMainWindow):
         self._show_export_progress(False)
         job = self.quick_job
         cmd_text = job.cmd_text if job else ""
-        warning = getattr(job, "warning", "") if job else ""
+        warning, reason = getattr(job, "warning", ""), getattr(job, "reason", "")
         self.quick_job = None
         if job is not None:
             job.deleteLater()   # (a repair job holds the full-size remap tables)
@@ -2551,7 +2654,7 @@ class MainWindow(QMainWindow):
         else:
             remove_partial(self._quick_out)   # (its name was free before: unique_path)
             QMessageBox.critical(self, "Quick export failed",
-                                 f"ffmpeg failed.\n\nCommand:\n{cmd_text}\n\nLog:\n{log}")
+                                 f"{reason or 'ffmpeg failed.'}\n\nCommand:\n{cmd_text}\n\nLog:\n{log}")
 
     # ---------------------------------------------------------- every frame as PNG
     def _frames_name(self, start: float, repaired: bool, cropped: bool) -> str:
@@ -2593,8 +2696,15 @@ class MainWindow(QMainWindow):
             return
         self.stop()
         crop, out_size = self._export_geometry()
+        try:
+            lut = self._lut_for_export()
+        except OSError as e:
+            self._lut_failed("Frames as PNG", e)
+            return
+        if self._source_changed("Frames as PNG"):
+            return
         s = ExportSettings(mode="nvenc", rotation=self.rotation, hflip=self.flip, crop=crop, out_size=out_size,
-                           lut_path=self._lut_for_export(), repair=self._repair_export())
+                           lut_path=lut, repair=self._repair_export())
         name = self._frames_name(rng[0], s.repair is not None, crop is not None)
         self._start_frames([FramesItem(self.info, rng[0], rng[1], s, name)])
 
@@ -2609,6 +2719,8 @@ class MainWindow(QMainWindow):
                                            for t in self._probe_threads):
             self.status.showMessage("The keyframes of this video are still being read; try again in a moment.",
                                     5000)
+            return
+        if self._source_changed("Frames as PNG"):
             return
         self.stop()
         chosen = {id(e) for e in entries}
@@ -3542,8 +3654,11 @@ class MainWindow(QMainWindow):
         instance's clean-up may have removed it after a day."""
         if self.color_tables is None:
             return None
-        self.color_lut_path = write_cube_1d(self.color_tables)
-        return self.color_lut_path
+        return write_cube_1d(self.color_tables)
+
+    def _lut_failed(self, title: str, e: OSError):
+        QMessageBox.critical(self, title, f"The colour match could not be written to the temp folder, so nothing "
+                                          f"was exported.\n\n{e}")
 
     def export_clip(self):
         self._commit_typed()
@@ -3554,9 +3669,16 @@ class MainWindow(QMainWindow):
         if self._export_running():
             return
         self.stop()
+        try:
+            lut = self._lut_for_export()
+        except OSError as e:
+            self._lut_failed("Export", e)
+            return
+        if self._source_changed("Export"):
+            return
         crop, out_size = self._export_geometry()
         dlg = ExportDialog(self.info, rng[0], rng[1], self._lossless_possible(),
-                           self.rotation, crop, out_size, self.flip, self._lut_for_export(), self,
+                           self.rotation, crop, out_size, self.flip, lut, self,
                            repair=self._repair_export())
         dlg.exported.connect(self._note_export)
         dlg.exec()
@@ -3601,8 +3723,8 @@ def main():
     theme.apply_mode(app, ensure_theme_chosen(app))
     w = MainWindow()
     w.showMinimized() if background_mode() else w.show()
-    if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
-        w.open_file(sys.argv[1])
+    if len(sys.argv) > 1:   # (a missing file gets the usual "Open failed"; absolute, so "-clip.mp4" is no option)
+        w.open_file(os.path.abspath(sys.argv[1]))
     sys.exit(app.exec())
 
 

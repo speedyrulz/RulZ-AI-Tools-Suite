@@ -335,6 +335,8 @@ class VideoView(QWidget):
             if w < MIN_SIZE or h < MIN_SIZE:
                 w = max(MIN_SIZE, MIN_SIZE * a)
                 h = w / a
+                k = min(1.0, W / w, H / h)   # (a very wide or tall aspect: never larger than the frame)
+                w, h = w * k, h * k
         else:
             w = min(max(w, MIN_SIZE), max_w)
             h = min(max(h, MIN_SIZE), max_h)

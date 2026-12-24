@@ -611,7 +611,7 @@ class BatchExport(QObject):
             e.status = PENDING
         else:
             _remove(self._out)
-            self._fail(it, f"ffmpeg failed.\n\nCommand:\n{job.cmd_text}\n\nLog:\n{log}")
+            self._fail(it, f"{getattr(job, 'reason', '') or 'ffmpeg failed.'}\n\nCommand:\n{job.cmd_text}\n\nLog:\n{log}")
         job.deleteLater()   # (a repair job holds the full-size remap tables)
         if cancelled:
             self._finish_run(True)
