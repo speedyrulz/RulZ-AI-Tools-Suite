@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -146,7 +147,9 @@ def in_child(spec: dict, job: Job, tmp: Path | None = None) -> Any:
             if _closing or job.cancelling:
                 raise JobCancelled(changed=False)
         clean = False
-        child = _Child(spec, job, tmp, hub.current_token())
+        token = hub.current_token()
+        job.runs_as(token)
+        child = _Child(spec, job, tmp, token)
         with _lock:
             _children.add(child)
             if _closing:  # the app began to close while this one started
@@ -194,21 +197,57 @@ def _leave(folder: Path, unfinished: list[str], cut_off_since: float | None) -> 
         del _folders[key]
         since = _leftovers.pop(key, None)
         if since is not None:
-            notes = folder / '.cache' / 'huggingface' / 'download'
-            for root, _dirs, files in os.walk(hub.long_path(notes, 0)):  # (it may hold longer paths than its own)
-                for name in files:
-                    if name.endswith('.incomplete'):
-                        _unlink(os.path.join(root, name), since - 60)
+            _clear_library(folder, since)
 
 
-def _unlink(path: str, since: float = 0.0) -> None:
+def _clear_library(folder: Path, since: float, until: float = math.inf) -> None:
+    notes = folder / '.cache' / 'huggingface' / 'download'
+    for root, _dirs, files in os.walk(hub.long_path(notes, 0)):  # (it may hold longer paths than its own)
+        for name in files:
+            if name.endswith('.incomplete'):
+                _unlink(os.path.join(root, name), since - 60, until)
+
+
+def _unlink(path: str, since: float = 0.0, until: float = math.inf) -> bool:
+    """Remove an unfinished file last written between the two times. False when that failed."""
     try:
-        if os.stat(path).st_mtime >= since:
+        if since <= os.stat(path).st_mtime <= until:
             os.unlink(path)
     except FileNotFoundError:
         pass  # in its place already, or never begun
     except OSError as e:
         log.info('Unfinished file not removed: %s', e)
+        return False
+    return True
+
+
+_app_started = time.time()
+
+
+def clear_after_crash(job: Job) -> None:
+    """Remove what a job of an earlier run left unfinished when the app was killed: a bucket download's files by the
+    list it had made, the library's as ``_leave`` does. A folder that is not there now (a drive that is off) stays on
+    the list, for the next start or the Retry. Reads the disk."""
+    if job.status != 'interrupted':  # the others were cleared when they ended
+        return
+    left: dict[str, list[str]] = {}
+    ending = hub.part_suffix(job.mark)
+    for folder, names in job.parts.items():
+        if not os.path.isdir(hub.long_path(folder)):
+            left[folder] = names
+        elif stay := [n for n in names if not _unlink(hub.long_path(os.path.join(folder, n + ending)))]:
+            left[folder] = stay
+    if left != job.parts:
+        job.parts = left
+        job.save(parts=left)
+    redo = job.redo
+    if redo and redo['op'] == 'download' and redo['kind'] != 'bucket' and job.started:
+        folder = Path(redo['target'])
+        with _folders_lock:
+            if _folders.get(str(folder)):  # a download runs there: the last one to end clears it
+                _leftovers[str(folder)] = min(job.started, _leftovers.get(str(folder), job.started))
+            else:  # nothing newer than this run of the app: that would be another program's
+                _clear_library(folder, job.started, _app_started)
 
 
 # ---------------------------------------------------------------- the child process, seen from here
@@ -340,6 +379,8 @@ class _Child:
                 self._apply(event)
             elif kind == 'writing':
                 self.job.writing(event['paths'])
+            elif kind == 'parts':
+                self.job.will_write(event['parts'])
             elif kind == 'saving':
                 saving = event['saving']
             elif kind in ('done', 'error'):
