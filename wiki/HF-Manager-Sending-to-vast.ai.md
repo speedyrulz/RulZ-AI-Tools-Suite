@@ -140,6 +140,34 @@ no checksum the instance can check, so they are compared by size only.
 
 </details>
 
+## Setup kits
+
+Do you send the same models to every new rental? Save them once as a kit, and send the kit to the next instance.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.18.0.
+
+1. Fill in the **Send to vast.ai** dialog as usual: what to send, the folder, the layout and the filters.
+2. Click **Save as kit** and give it a name. You do not have to send anything.
+3. On a new instance, click **Send** on the kit's card under **Setup kits** on the vast.ai page. The dialog opens filled in,
+   with the sizes and the free space; nothing goes until you click **Send** there. You can still change everything.
+
+Good to know:
+
+- A kit sends the **newest files** of its repos, not those of the day you saved it. A repo you picked at a fixed commit
+  stays at that commit, and the card says so.
+- **Something is not there any more** (deleted, renamed, or no access): the dialog names it, and **Send** stays off until you
+  click **Go on with the rest** or **Cancel**. When the Hub just cannot be reached, it offers **Try again**.
+- **Into the Hugging Face cache**: the kit uses the `HF_HOME` of each instance, unless you typed a folder of your own.
+- To change a kit, click **Send** on its card, change the dialog, and **Save as kit** under the same name. The app asks
+  first, and names what the kit would lose. The pencil renames a kit, the bin deletes it. Neither touches your files.
+- Kits are in the app's settings file on your computer. They hold no token and no instance. An older version of the app
+  removes them from that file when it saves its settings.
+
+</details>
+
 ## Save files from the instance
 
 Before you end a rental, save what you made there (checkpoints, LoRAs, images) to a model, dataset or bucket of yours.
