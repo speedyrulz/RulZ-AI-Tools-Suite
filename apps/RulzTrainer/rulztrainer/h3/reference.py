@@ -229,6 +229,11 @@ QUANT_SUFFIXES = (".comfy_quant", ".weight_scale", ".weight_scale_2", ".input_sc
                   ".weight_s_rel", ".weight_s_channel", ".weight_codebook", ".weight_correction")
 
 
+def _rotary_name(tower) -> str:
+    """The attribute that holds the tower's rotary embedding: rotary_pos_emb, renamed in a newer transformers."""
+    return "rotary_emb" if hasattr(tower, "rotary_emb") else "rotary_pos_emb"
+
+
 def _rotary_donor(cfg):
     """The tower's rotary embedding module built for real (on the CPU) from a tower of the same config with no blocks:
     its inv_freq is a non-persistent buffer, so a tower built on the meta device has none, and how the module is
@@ -240,7 +245,8 @@ def _rotary_donor(cfg):
     small = copy.deepcopy(cfg)
     small.depth, small.deepstack_visual_indexes = 0, []
     with torch.device("cpu"):
-        return Qwen3VLVisionModel(small).rotary_pos_emb
+        donor = Qwen3VLVisionModel(small)
+        return getattr(donor, _rotary_name(donor))
 
 
 def build_vision_tower(state: dict | None = None, config: dict | None = None, dtype=torch.float32, device="cpu"):
@@ -271,9 +277,9 @@ def build_vision_tower(state: dict | None = None, config: dict | None = None, dt
     state.clear()
     for mod_name, mod in model.named_modules():  # the non-persistent buffers (the rotary inv_freq) built for real
         if any(b is not None and b.device.type == "meta" for b in mod._buffers.values()):
-            if mod is not model.rotary_pos_emb:
+            if mod is not getattr(model, _rotary_name(model)):
                 raise ValueError(f"the vision tower's {mod_name} has buffers this loader cannot rebuild")
-            model.rotary_pos_emb = _rotary_donor(cfg).to(device)
+            setattr(model, _rotary_name(model), _rotary_donor(cfg).to(device))
     left = [n for n, p in list(model.named_parameters()) + list(model.named_buffers()) if p.device.type == "meta"]
     if left:
         raise ValueError(f"the vision tower's {left[:3]} were not loaded")

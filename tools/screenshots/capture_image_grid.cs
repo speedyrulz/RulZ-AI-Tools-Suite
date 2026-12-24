@@ -128,8 +128,8 @@ static class CaptureImageGrid
         export.Close();
         Pump(300);
 
-        // Light look, switched with the toolbar's own checkbox (it saves to the RULZ_IMAGEGRID_DATA folder).
-        ((CheckBox)Field(win, "lightCheck")).IsChecked = true;
+        // Light look, switched with the old look's toolbar checkbox (OldLayout, MainWindow's ui; it saves to the RULZ_IMAGEGRID_DATA folder).
+        ((CheckBox)Field(Field(win, "ui"), "lightCheck")).IsChecked = true;
         Pump(1000);
         Save(Capture(win), Path.Combine(outDir, "02-light.png"));
         if (readme != null) Save(Capture(win), Path.Combine(readme, "02-light.png"));

@@ -8,6 +8,7 @@ import {
   BENCH_TEXT_KINDS,
   benchBuildLabels,
   benchRequestProblem,
+  comboCount,
   buildNameFor,
   headlineSpread,
   isNoisy,
@@ -17,6 +18,7 @@ import {
   NOISY_SPREAD,
   type BenchAxis,
   type BenchAxisKey,
+  type BenchCompareRow,
   type BenchGpuChoice,
   type BenchKindResult,
   type BenchmarkRequest,
@@ -344,6 +346,117 @@ export function buildBenchRequest(
     label: form.label.trim()
   }
   return { request, problem: parseProblem ?? benchRequestProblem(request) }
+}
+
+// ---- several models ----
+
+/** The models a queue can take besides `page`: local ones whose file can be read. */
+export function queueCandidates(models: ModelEntry[], pageId: string): ModelEntry[] {
+  return models.filter((m) => m.id !== pageId && !m.remote && !m.cloud && !m.error && !!m.info)
+}
+
+/** One model of a queue as the form would start it. */
+export interface QueueEntry {
+  model: ModelEntry
+  /** Its own saved load settings; null while they are read. */
+  base: LoadConfig | null
+  request: BenchmarkRequest | null
+  /** Why it cannot start, or null. */
+  problem: string | null
+  /** Settings varied on the form that this model cannot use: they are left out for it. */
+  leftOut: BenchAxisKey[]
+}
+
+/**
+ * The requests of a queue: the same varied settings and prompts for every model, each from its own saved load settings.
+ * `bases`: the settings by model id, or the reason they could not be read. `offered`: the settings the form shows.
+ */
+export function buildQueue(form: BenchForm, models: ModelEntry[], bases: Record<string, LoadConfig | string | undefined>, offered: BenchAxisKey[], library: ModelEntry[], ctx: AxisContext): QueueEntry[] {
+  return models.map((model) => {
+    const base = bases[model.id]
+    if (base === undefined) return { model, base: null, request: null, problem: null, leftOut: [] }
+    if (typeof base === 'string') return { model, base: null, request: null, problem: `Could not read its load settings: ${base}`, leftOut: [] }
+    const own = availableAxes({ moe: !!model.info?.expertCount, hasDraft: benchHasDraft(model, base, library), gpuCount: ctx.gpus?.length, buildCount: ctx.builds?.filter((b) => b.ok).length })
+    const { request, problem } = buildBenchRequest(form, { modelId: model.id, base, available: offered.filter((k) => own.includes(k)), ...ctx })
+    return { model, base, request, problem, leftOut: offered.filter((k) => form.axes[k].vary && !own.includes(k)) }
+  })
+}
+
+/** The first problem of a queue, naming the model; null when it can start or is still being read. */
+export function queueProblem(queue: QueueEntry[]): string | null {
+  const bad = queue.find((q) => q.problem)
+  return bad ? `${bad.model.name}: ${bad.problem}` : null
+}
+
+/** What a queue costs, for the line beside Start. */
+export function queueSizeNote(queue: QueueEntry[], repeats: number, kinds: number): string {
+  const combos = queue.reduce((n, q) => n + (q.request ? comboCount(q.request.axes) : 0), 0)
+  return `${queue.length} models, ${runSizeNote(combos, repeats, kinds)}`
+}
+
+export type CompareKey = 'model' | 'size' | 'status' | 'gen' | BenchTextKind | 'prompt' | 'ttft' | 'vram' | 'context' | 'load'
+
+export interface CompareSort {
+  key: CompareKey
+  dir: 'asc' | 'desc'
+}
+
+const HIGHER_IS_BETTER: readonly CompareKey[] = ['gen', ...BENCH_TEXT_KINDS, 'prompt', 'context']
+
+/** The order after a click on a column: its best values first, the other way round on the next click. */
+export function nextCompareSort(cur: CompareSort | null, key: CompareKey): CompareSort {
+  if (cur?.key === key) return { key, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
+  return { key, dir: HIGHER_IS_BETTER.includes(key) ? 'desc' : 'asc' }
+}
+
+function compareValue(row: BenchCompareRow, key: CompareKey, text: { name: string; status: string }): string | number | null | undefined {
+  const b = row.best
+  switch (key) {
+    case 'model':
+      return text.name
+    case 'status':
+      return text.status
+    case 'size':
+      return row.run?.modelSize
+    case 'gen':
+      return b?.genTps
+    case 'prompt':
+      return b?.promptTps
+    case 'ttft':
+      return b?.ttftMs
+    case 'vram':
+      return b?.peakVramMiB
+    case 'context':
+      return b?.contextLength
+    case 'load':
+      return b?.loadMs
+    default:
+      return b?.kinds?.[key]?.genTps.median
+  }
+}
+
+/** Sorted rows; the ones without a value come last in both directions, and equal ones keep the order of the queue. */
+export function sortCompareRows<T extends BenchCompareRow>(rows: T[], sort: CompareSort | null, text: (row: T) => { name: string; status: string }): T[] {
+  if (!sort) return rows
+  const sign = sort.dir === 'asc' ? 1 : -1
+  return rows
+    .map((row) => ({ row, v: compareValue(row, sort.key, text(row)) }))
+    .sort((a, b) => {
+      if (a.v == null || b.v == null) return (a.v == null ? 1 : 0) - (b.v == null ? 1 : 0)
+      return sign * (typeof a.v === 'string' ? a.v.localeCompare(String(b.v)) : a.v - Number(b.v))
+    })
+    .map((x) => x.row)
+}
+
+/** The queues this model was part of, newest first, each as its newest run. */
+export function seriesOfModel(runs: BenchmarkRun[], modelId: string): BenchmarkRun[] {
+  const seen = new Map<string, BenchmarkRun>()
+  for (const r of runs) {
+    if (!r.series?.modelIds.includes(modelId)) continue
+    const cur = seen.get(r.series.id)
+    if (!cur || r.startedAt > cur.startedAt) seen.set(r.series.id, r)
+  }
+  return [...seen.values()].sort((a, b) => b.startedAt - a.startedAt)
 }
 
 /** Ticks or unticks a kind of text. The last ticked one stays: a run has to write something. */

@@ -31,6 +31,7 @@ import type { GridFinishPlan } from './gridFinish'
 import type { ZoomChanges } from './zoom'
 import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
+import type { LikenessJobState, LikenessPhoto, LikenessStatus, LikenessView } from './likeness'
 import type { QueueAddRequest, QueueState } from './queue'
 import type { TestSetContent, TestSetList, TestSetOpened } from './testSets'
 import type {
@@ -175,6 +176,8 @@ export interface IpcInvoke {
   'grid:list': () => GridJob[]
   /** One cell image as a data: URL (image/png or the type ComfyUI returned). */
   'grid:image': (gridId: string, file: string) => string
+  /** The bytes of one cell's clip (an mp4). Rejects with a plain message when it is missing or damaged. */
+  'grid:clip': (gridId: string, file: string) => Uint8Array
   /** Saves a PNG the renderer composed (data: URL) through a save dialog; returns the path, or null if cancelled. */
   'grid:saveImage': (dataUrl: string, suggestedName: string) => string | null
   /** Opens the grid's folder in Explorer. */
@@ -305,6 +308,19 @@ export interface IpcInvoke {
   'grid:scoreCancel': (gridId: string) => ScoreJobState | null
   /** The running job, or the last one that ended in this session (for a page opened later); null when none. */
   'grid:scoreState': () => ScoreJobState | null
+  /** Whether RulZ AI Trainer can score likeness (runs its `check`), and the reference photos chosen last. */
+  'likeness:status': () => LikenessStatus
+  /** Opens a file dialog for the reference photos; the last list stays when it is cancelled. */
+  'likeness:pickPhotos': () => LikenessPhoto[]
+  /** The saved likeness scores of a grid, as far as they fit its images now. Read only. */
+  'likeness:view': (gridId: string) => LikenessView
+  /** Downloads the missing scoring models with the Trainer's own code. */
+  'likeness:download': () => LikenessJobState
+  /** Scores the finished images of a grid against the chosen photos, on the CPU. One run at a time. */
+  'likeness:start': (gridId: string) => LikenessJobState
+  'likeness:cancel': () => LikenessJobState | null
+  /** The run that is going, or the last one that ended in this session; null when none. */
+  'likeness:state': () => LikenessJobState | null
   /** Whether LPIPS is installed in the app's own folder (<app data>\python-libs\lpips), and whether an install runs. */
   'lpips:status': () => LpipsStatus
   /** Installs the lpips package into the app's own folder with ComfyUI's Python (`pip install --target`, no dependencies),
@@ -362,6 +378,8 @@ export interface IpcEvents {
   'server2:log': ServerLogEvent
   /** The state of the scoring or reference render changed. */
   'grid:score': ScoreJobState
+  /** The likeness scoring or the download of its models changed. */
+  'likeness:job': LikenessJobState
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */
   'history:changed': null
   'quant:job': QuantJob
