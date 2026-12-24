@@ -399,6 +399,31 @@ one** buttons sit in the **Votes** panel, outside blind mode.
 
 </details>
 
+## Knockout (0.30.0)
+
+Find one favorite among 2 to 8 checkpoints by ear, one blind pair at a time.
+
+<details>
+<summary>More details</summary>
+
+The **Knockout** card on the **Compare** page plays the probe renders your runs already made, so it uses no GPU.
+
+1. Pick a run and tick its steps, or pick a race and a step, and tick its runs. Up to 8 steps spread over the run are
+   ticked for you. Once you change a tick, no more are ticked for you and what is ticked stays when you pick another run,
+   so entrants can come from different runs (a continued run and the one it came from, say). Step 0, the untrained model,
+   cannot enter. Steps without a checkpoint on this PC are marked: they can take part, but cannot be kept until the
+   checkpoint is downloaded.
+2. Press **Start knockout** and vote **X is better**, **Y is better** or **Same** (keys 1, 2, 3). A match is up to three
+   different probes or seeds and ends as soon as the rest cannot change it, so 8 entrants need at most 21 votes. A level
+   match goes to the earlier step. At the same step, two runs of one race go by the race's order, other runs by name.
+3. Names appear at the end, with every match and **Keep this one** for the winner.
+
+While you vote, the page shows no run or step names. **Leave for now** (or closing the page) keeps the knockout, and
+**Resume** goes on from the same song. Until it is finished or discarded, the **Votes** panel is hidden, because it would
+say who was who. The votes also count in that panel. A song whose render file is gone is skipped.
+
+</details>
+
 ## Try it (0.19.0)
 
 The **Try it** page renders a run's LoRA from your own prompts without a training run: pick a run and a checkpoint,
@@ -768,6 +793,10 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.30.0:** **Blind knockout.** A **Knockout** card on the Compare page: tick 2 to 8 checkpoints or race runs, vote on
+  one blind pair at a time, and see the names only at the end, with **Keep this one** for the winner. You can leave and
+  resume. See [Knockout](#knockout-0300).
+  - Tested on the CPU only, with test tones in a browser on Linux, not yet on Windows or with the renders of a real run.
 - **0.29.0:** **Exclude and trim songs.** Tick **Exclude** on the Dataset page to leave a song out, also right at a possible
   duplicate or a health check finding, or give a song a start and an end so only that part is used; a button fills them from
   the silence. The files are not changed, and only a song whose trim changed is encoded again. It applies to runs, races, the
