@@ -3,7 +3,7 @@
 RACE_KEYS: what a race configuration (a race_configs row) may change, by group; ALLOWED: all of them;
 NAME_PATTERN: a row name (re.fullmatch)."""
 
-TRAINER_VERSION = '5.2.0'
+TRAINER_VERSION = '5.5.0'
 
 RACE_KEYS = {'LR & optimizer': ('learning_rate',
                     'optimizer',
@@ -86,6 +86,7 @@ RACE_KEYS = {'LR & optimizer': ('learning_rate',
                       'mgit_feature_cutoff',
                       'loss_weighting',
                       'loss_type',
+                      'signal_correction_noise',
                       'sigma_min',
                       'sigma_max',
                       'content_power',
@@ -320,6 +321,7 @@ ALLOWED = ('adam_beta1',
  'sigma_max',
  'sigma_min',
  'sigmoid_scale',
+ 'signal_correction_noise',
  'timestep_buckets',
  'timestep_sampling',
  'timestep_shift',
