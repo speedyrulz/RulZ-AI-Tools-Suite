@@ -7694,6 +7694,30 @@ it:
   least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
   missing-trigger warning: the Trainer adds the trigger itself.
 
+**Ignore areas (new UI).** *Ignore areas* on a picture opens an editor the size of the window. Paint over what
+training should not learn from (a watermark, a hand, another person, a logo); painted parts add nothing to the
+training loss and the rest of the picture trains as usual. **The photo file is never changed.** The model still sees a
+painted area as context around the rest, so this strongly reduces learning it and **guarantees nothing**.
+- *Brush* and *Eraser* with a size slider, *Undo*, *Clear* and *Save* (Ctrl+S). Closing with unsaved paint asks first.
+- Mouse, pen and touch paint. From the keyboard, with the painting area focused: arrow keys move the brush, Space or
+  Enter paints a dot, Shift with an arrow paints a line; B and E pick the tool, `[` and `]` the size.
+- The card shows the share, such as *12% ignored*. **Above 75% the editor warns**: the rest of that photo then trains
+  several times harder in each spot, since every picture counts the same. A photo painted over completely is left
+  out of the run.
+- The areas follow the picture through face and bust crops, mirroring, every training size and `background_kept`, on
+  one GPU, several and a parallel race. They go along with *Set aside* and *Restore*, *Copy from a folder* and a send
+  to vast.ai; an upload takes a `<picture name>.mask` file picked with the picture. An instance whose Trainer is too old
+  to know them would train the painted parts too, so a send, a queued run and a split race **do not start there**:
+  update it first (the Send dialog offers it and warns beforehand). A queued run goes on to the next instance.
+- Each mask is `ignore_masks/<picture name with its ending>.mask` in the dataset folder (a 1-bit PNG, black is
+  ignored). A photo replaced after painting has its mask left unused, and its card says so.
+  Paint never lands on a photo that was replaced while the editor was open: the save is refused.
+- **Masked photos are left out of the identity loss, the element boost and the Isolation pairs**; the run's log says
+  so. The region watch and the region sweeps (training and held-out photos) read the unpainted part alone. Videos,
+  edit pairs (FIBO 2.0) and regularisation pictures do not use masks, and the log says that too. Likeness references
+  still read the whole photo.
+- *Not tried yet on a real GPU or a rented instance: tested with small runs on the CPU.*
+
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
 - **Baselines.** Tick *Baseline* on a few pictures that nail the look; 3 is a good number, since one photo would bake
