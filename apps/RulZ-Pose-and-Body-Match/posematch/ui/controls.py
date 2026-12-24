@@ -2,7 +2,8 @@
 
 Pose, Facing and the mirror switch change the ranking (``changed``: the window re-scores
 through the host, which only does arithmetic). Minimum score and top N only filter what is
-shown (``filters_changed``). The "Search options" part at the bottom (``search_options``) sends
+shown (``filters_changed``). The "Search options" part (``search_options``: its button ends the
+row under the sliders, the options open below) sends
 the same two signals. Every change is saved to the settings after about 500 ms.
 """
 
@@ -74,6 +75,8 @@ class ControlsPanel(QFrame):
         self.top_n_spin.setAccessibleName("Show top")
         self.top_n_stepper = Stepper(self.top_n_spin, "Show top")
         row.addWidget(self._group(Label("Show top", "ui", "text"), self.top_n_stepper))
+        self.search = SearchOptions(settings)
+        row.addWidget(self.search.toggle_button)  # last: it costs no height while the row has room
         col.addLayout(row)
         self.row = row
 
@@ -81,8 +84,11 @@ class ControlsPanel(QFrame):
         self.hint.setVisible(False)
         col.addWidget(self.hint)
 
-        self.search = SearchOptions(settings)
         col.addWidget(self.search)
+        self._sync_search()
+        # Tab: the row, the button, then "Reset options" or the unfolded options.
+        QWidget.setTabOrder(self.top_n_stepper.plus_button, self.search.toggle_button)
+        QWidget.setTabOrder(self.search.toggle_button, self.search.reset_button)
         # The height this panel may take with room left for a row of results (the window sets it).
         self.room_provider: Callable[[], int] | None = None
         self.compact = False  # True while the unfolded options take the sliders' place
@@ -104,6 +110,7 @@ class ControlsPanel(QFrame):
         self.top_n_spin.valueChanged.connect(self._on_filters)
         self.search.changed.connect(self._on_query_options)
         self.search.filters_changed.connect(self._on_filters)
+        self.search.layout_changed.connect(self._sync_search)
         self.search.layout_changed.connect(self.schedule_fit)
 
     # -- building ---------------------------------------------------------------------------
@@ -186,9 +193,13 @@ class ControlsPanel(QFrame):
     def schedule_fit(self) -> None:
         self._fit_timer.start()
 
+    def _sync_search(self) -> None:
+        self.search.setVisible(self.search.has_content())  # hidden: no gap under the row either
+
     def _basic_widgets(self) -> list[QWidget]:
-        """The sliders and the row under them."""
+        """The sliders and the row under them, without the "Search options" button."""
         row = [self.row.itemAt(i).widget() for i in range(self.row.count())]
+        row.remove(self.search.toggle_button)
         return [self.pose_label, self.pose_slider, self.pose_value,
                 self.facing_label, self.facing_slider, self.facing_value, *row]
 
@@ -200,7 +211,7 @@ class ControlsPanel(QFrame):
         heights = [max(w.sizeHint().height() for w in line) for line in lines]
         height = max(heights) if theme.NEW_LOOK else sum(heights) + self.grid.verticalSpacing()
         x, line, rows = 0, 0, []
-        for group in self._basic_widgets()[6:]:
+        for group in [*self._basic_widgets()[6:], self.search.toggle_button]:
             size = group.sizeHint()
             if x and x + size.width() > width:
                 rows.append(line)
@@ -216,33 +227,42 @@ class ControlsPanel(QFrame):
         return height
 
     def fit_options(self) -> None:
-        """Give the unfolded options the height that leaves a full row of results. They scroll
+        """Keep a full row of results. Unfolded options get the height that leaves one and scroll
         when that is less than they need; in a window too short even for that, they take the
-        sliders' place until they are folded."""
-        height, compact = 0, False
+        sliders' place until they are folded. Folded with a summary line, the old look's
+        "Controls" header gives way when the line would not fit beside that row."""
+        height, compact, header = 0, False, not theme.NEW_LOOK
+        margins = self.contentsMargins()
+        inner = self.layout().contentsMargins()
+        edges = margins.top() + margins.bottom() + inner.top() + inner.bottom()
+        width = self.width() - margins.left() - margins.right() - inner.left() - inner.right()
+        gap = self.layout().spacing()
+        room = None if self.room_provider is None or not self.isVisible() else self.room_provider()
         if self.search.expanded():
-            margins = self.contentsMargins()
-            inner = self.layout().contentsMargins()
-            width = self.width() - margins.left() - margins.right() - inner.left() - inner.right()
             natural = height = self.search.body_height(width)
-            room = None if self.room_provider is None or not self.isVisible() else self.room_provider()
             if room is not None:
-                edges = margins.top() + margins.bottom() + inner.top() + inner.bottom()
-                around = edges + theme.CONTROL_SM + self.search.layout().spacing()  # the header row
-                left = room - around - self.layout().spacing() - self._basic_height(width)
+                left = room - edges - gap - self._basic_height(width)
                 usable = 3 * theme.CONTROL_SM  # less than this is no use to scroll in
                 if left >= min(natural, usable):
                     height = min(natural, left)
                 else:
                     compact = True
+                    around = edges + theme.CONTROL_SM + gap  # the row with the button alone
+                    if not self.hint.isHidden():  # the weights hint stays
+                        around += gap + self.hint.sizeHint().height()
                     height = min(natural, max(room - around, 2 * theme.CONTROL_SM))
             bar = self.search.body.verticalScrollBar()
             if height < natural:  # the scroll bar takes width, so the content may need more lines
                 height = min(height, self.search.body_height(width - bar.sizeHint().width()))
+        elif header and room is not None and self.search.has_content():
+            line = self.search.head.layout()
+            line.activate()
+            tall = line.totalHeightForWidth(width) if line.hasHeightForWidth() else line.sizeHint().height()
+            header = edges + self._basic_height(width) + gap + tall <= room
         self.compact = compact
         for widget in self._basic_widgets():
             widget.setVisible(not compact)
-        self.header.setVisible(not compact and not theme.NEW_LOOK)
+        self.header.setVisible(header and not compact)
         if self.search.expanded():
             self.search.body.setFixedHeight(height)
 

@@ -112,6 +112,18 @@ Double-click `RulZ Pose and Body Match.exe`.
    poses**, or set a minimum score and top-N limit. Mirrored matches carry a **Mirrored** mark.
    Images that cannot be ranked appear under chips above the grid (**No person found**,
    **Not enough body visible**, **Could not read file**, and so on).
+5. **Search for something else than the input shows:** click **Search options**. Everything in it
+   is off at the start, and what you choose is remembered. **Reset options** puts it all back.
+   - **Facing wanted** keeps the pose but looks for references that face another way: front,
+     three-quarter, profile, back three-quarter or back. Left and right are the image's.
+   - **Compare** leaves the arms, the legs or the head out of the score. A part stays on when too
+     little of the input would be left to compare.
+   - **Show only** hides results by the way they face, when the arms or legs are not in frame, or
+     when fewer limbs were compared than you ask for. *In frame* means inside the picture; with the
+     NLF engine a limb hidden behind something still counts.
+
+![Search options](docs/images/search-options.png)
+*Search options unfolded, taken with the built-in test engine and drawn stick figures.*
 
 ![Main window](docs/images/main-window.png)
 *Main window showing a library, controls, and ranked results. Taken with the built-in test

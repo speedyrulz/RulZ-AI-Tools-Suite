@@ -10,6 +10,11 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.4.0**: **Search options**, a new button by the sliders. **Facing wanted** looks for your input's pose from another
+  side, for example in profile or from behind. **Compare** leaves the arms, the legs or the head out of the score.
+  **Show only** keeps the results that face a chosen way, have the arms or legs in frame, or had enough limbs to
+  compare. The compare view follows the same choices. Everything is off at the start, and the results are then the
+  same as before.
 - **0.3.7**: NLF-L needs less graphics memory, with the same results. The parts of the model that the app never uses
   are let go of after loading (about 160 MiB), and spare memory is given back after each image: while the model
   waits, PyTorch keeps about 450 MiB instead of up to 1,100 MiB (measured on an RTX 5060 Ti; the driver's own share
@@ -95,8 +100,23 @@ Outside the launcher, run `install.bat`, then `Setup models.bat`, then `start-wi
    match.
 4. **Review the results:** the **Pose** and **Facing** sliders change how much each part counts, **Match mirrored
    poses** also finds mirror-image poses, and a minimum score and top-N limit trim the list.
-5. **Use a match:** double-click it for the compare view, drag it onto ComfyUI, or right-click it to copy the image
+5. **Narrow the search:** click **Search options** (see below).
+6. **Use a match:** double-click it for the compare view, drag it onto ComfyUI, or right-click it to copy the image
    or its path, open its folder or save a copy.
+
+## Search options
+
+Click **Search options** by the sliders. Your choices are remembered, a line under the sliders shows what is on while
+the options are folded away, and **Reset options** puts everything back. In a small window the options take the place
+of the sliders until you fold them again.
+
+- **Facing wanted**: keep the pose but look for references that face another way: front, three-quarter, profile, back
+  three-quarter or back. Left and right are the image's. **Same as input** is the default.
+- **Compare**: turn **Arms**, **Legs** or **Head** off to leave them out of the score. A part stays on when too little of
+  the input would be left to compare, and the app says so.
+- **Show only**: hide results by the way they face, or when their legs or arms are not in frame, or when fewer limbs
+  were compared than you ask for. The counts show how many results face each way. *In frame* means inside the picture;
+  with the NLF engine a limb hidden behind something still counts.
 
 ## The new look (preview)
 

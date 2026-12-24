@@ -189,6 +189,7 @@ class MainWindow(QMainWindow):
         self.results.empty_action_provider = self._empty_action
         self.results.reset_requested.connect(self.controls.search.reset)
         self.results.facing_counts_changed.connect(self.controls.set_facing_counts)
+        self.controls.search.expanded_changed.connect(self.results.set_counting)
         self.controls.room_provider = self._controls_room
         self.controls.watch_room(self.results.stack)
         # a name that matches the old attribute, kept for the panels' own drop zone
