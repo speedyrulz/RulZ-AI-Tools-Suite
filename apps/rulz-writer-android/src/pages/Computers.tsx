@@ -4,7 +4,7 @@ import { linkProblem } from '../components/LinkStatus'
 import { LogoWordmark } from '../components/Logo'
 import { Button, Field, IconButton, Input, Spinner } from '../components/ui'
 import { ForgetComputerSheet } from '../components/WaitingTexts'
-import { cleanHost, DEFAULT_PORT, parsePairingLink, validPort, type Computer } from '../lib/computers'
+import { cleanHost, DEFAULT_PORT, parsePairingLink, validHost, validPort, type Computer } from '../lib/computers'
 import { cn } from '../lib/format'
 import { link } from '../lib/remote'
 import { WORK_OFFLINE_LINE } from '../lib/waiting'
@@ -81,7 +81,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
   const fromFields = (): void => {
     const h = cleanHost(host)
     const p = Number(port)
-    if (!h) return setError('Type the computer’s Tailscale address, like 100.88.114.32.')
+    if (!validHost(h)) return setError('Type the computer’s Tailscale address, like 100.88.114.32.')
     if (!validPort(p)) return setError('The port is a number, usually 7421.')
     if (!token.trim()) return setError('Type the pairing code shown on the computer.')
     void add({ name: name.trim() || h.split('.')[0], host: h, port: p, token: token.trim() })

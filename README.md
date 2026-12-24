@@ -69,8 +69,8 @@ Update one app or all of them, read what changed first, or go back to an older r
 <summary>More details</summary>
 
 - **Updates** (a chip on the home page) lists each app with an update: your version and the new one, its date and size,
-  and one line from the notes of up to five releases in between. **Full notes** opens the rest on GitHub. Apps
-  installed from git show **New commits** instead.
+  and one line from the notes of up to five releases in between. **Full notes** opens the rest on GitHub; for apps
+  installed from source, **New commits** lists every change since your copy.
 - **Other versions**, on an app's page, lists its 10 newest releases. **Install this version** puts one in place of
   yours. Settings saved by a newer version may not load in an older one.
 - **Hold:** installing any release but the newest holds the app, and **Hold at this version** holds the one you have. A

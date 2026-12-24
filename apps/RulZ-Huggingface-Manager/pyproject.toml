@@ -7,9 +7,9 @@ name = "rulz-hf-manager"
 version = "1.18.0"
 description = "RulZ Huggingface Manager: a friendly local web app to browse and manage your Hugging Face models, datasets, spaces and buckets."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "nicegui>=4.0,<5",
+    "nicegui>=4.2,<5",
     "huggingface_hub>=2.4,<3",
     "pillow>=10; sys_platform == 'win32'",
     "pystray>=0.19; sys_platform == 'win32'",
