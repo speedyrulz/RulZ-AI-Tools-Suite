@@ -24,6 +24,8 @@ NO_LOSS = {"absent": "This run has no per-image loss results.",
 LOSS_NOTE = "A low loss alone does not show that a photo was copied."
 NO_PICTURE = {
     "no_folder": "No picture: this dataset's folder was not found on this PC.",
+    "unplaced": "No picture: the run gives this dataset's folder as a relative path, and the app cannot tell which "
+                "folder on this PC that is.",
     "unlisted": "No picture: the run's dataset folder is on this PC, but it was not scanned or saved in this app.",
     "common": "No picture: this folder name is too common to tell whose photos it holds.",
     "not_found": "No picture: no file with this name in the folders looked in.",
@@ -130,7 +132,8 @@ class PhotoList:
                     common.image_element(url, photo.name, loading="lazy").style("cursor: default")
                 ui.label(f"Picture from {place.folder}").classes("text-xs rulz-muted rulz-mono")
             else:
-                _status(NO_PICTURE[place.state], "image_not_supported", "rulz-muted")
+                _status(NO_PICTURE["unplaced" if place.unplaced else place.state], "image_not_supported",
+                        "rulz-muted")
             for other, score in photo.partners:
                 value = "" if score is None else f", match {score:.2f}"
                 _status(f"Near-duplicate: the trainer paired a photo of this file name with {other}{value}.",

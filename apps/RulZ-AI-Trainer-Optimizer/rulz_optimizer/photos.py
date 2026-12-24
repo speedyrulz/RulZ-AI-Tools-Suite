@@ -21,7 +21,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import diagnose, jsonstore, settings, thumbs
+from . import bridge, diagnose, jsonstore, settings, thumbs
+from .advisor import _NOT_NAMES
 from .dataset_scan import IMAGE_EXTS
 
 log = logging.getLogger("rulz_optimizer")
@@ -32,10 +33,11 @@ MAX_FILES = 100_000  # files looked through in one folder before giving up on be
 MAX_LOSS_FILE = 20 * 1024 * 1024
 # What a vast.ai push adds to a dataset name that was taken. A letter is required: 8 digits are read as a date.
 _DIGEST = re.compile(r"_(?=\d*[a-f])[0-9a-f]{8}$")
-# Folder names that say nothing about whose photos they hold (compared without a "10_" repeat count, any case)
-COMMON_NAMES = {"", "dataset", "datasets", "data", "images", "image", "img", "imgs", "photos", "photo", "pictures",
-                "pics", "train", "training", "input", "raw", "crops", "source", "selected", "final", "face", "faces",
-                "person", "subject", "lora", "new folder"}
+# Words that say nothing about whose photos a folder holds: a name made of these alone is never matched by name
+GENERIC_WORDS = _NOT_NAMES | frozenset((
+    "source selected final women men girls boys male female lady guy child children kid kids adult persons characters "
+    "subjects reg regularization regularisation class sample samples copy backup export edit control v px x k mp "
+    "ohwx sks").split())
 
 LOSS_WORDS = {
     "new": "not judged yet",
@@ -59,6 +61,7 @@ class Photo:
     steps: list[int] = field(default_factory=list)
     own: list[str] = field(default_factory=list)  # the run's config paths of that dataset, as written
     shared_name: bool = False  # the run has two datasets of this name (or names only a vast.ai suffix tells apart)
+    named: bool = False  # the photo's path itself names one of the run's dataset folders (own holds just that one)
     key: str = ""  # what the folder the user gives is kept under
     common_name: bool = False  # the dataset's name does not say whose it is: never matched by name
     partners: list[tuple[str, float | None]] = field(default_factory=list)  # near-duplicates the trainer listed
@@ -75,6 +78,7 @@ class Report:
     listed: int = 0
     count: int = 0
     loss: str = "absent"  # 'absent' | 'ok' | 'race' | 'unreadable'
+    root: Path | None = None  # the trainer folder the run's relative dataset paths start from, None when not known
 
 
 def _parts(text: str) -> list[str]:
@@ -102,8 +106,33 @@ def local_name(folder: str) -> str:
 
 
 def common_name(name: str) -> bool:
-    name = re.sub(r"^\d+_", "", name.strip()).casefold()
-    return name in COMMON_NAMES or name.isdigit()
+    """Is every word of a folder name a generic one? Digits, brackets and separators are no words."""
+    return all({word, word.removesuffix("s"), word.removesuffix("es")} & GENERIC_WORDS
+               for word in re.findall(r"[^\W\d_]+", name.casefold()))
+
+
+def _relative(folder: str) -> bool:
+    return not folder.startswith(("/", "\\")) and not re.match(r"[A-Za-z]:", folder)
+
+
+def _trainer_root(run_path: Path) -> Path | None:
+    """The trainer folder of a local run, which lies under <trainer>/output/. None when that cannot be known."""
+    try:
+        for folder in Path(os.path.abspath(run_path)).parents:  # links kept: output may be one to another drive
+            if os.path.normcase(folder.name) == "output" and bridge.is_trainer_root(folder.parent):
+                return folder.parent
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _placed(folder: str, root: Path | None) -> str:
+    """A dataset folder of a config as a full path: a relative one starts in the trainer folder (the trainer runs
+    there), never in this process's current directory. '' when it cannot be placed."""
+    if not _relative(folder):
+        return folder
+    parts = _parts(folder)
+    return str(root.joinpath(*parts)) if root and parts and ".." not in parts else ""
 
 
 def _config_folders(cfg: dict) -> tuple[list[str], list[str]]:
@@ -124,7 +153,7 @@ def _holds(folder: str, photo: list[str]) -> int:
     n = len(parts)
     if not n or n >= len(photo):
         return 0
-    if folder.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", folder):
+    if not _relative(folder):
         return n if photo[:n] == parts else 0
     return n if any(photo[i:i + n] == parts for i in range(len(photo) - n)) else 0
 
@@ -140,7 +169,8 @@ def _place(photo: Photo, datasets: list[str], others: list[str]) -> None:
     elif len(parts) > 1:
         photo.dataset = dataset_name("/".join(parts[:-1]))
     photo.own = [f for f in datasets if dataset_name(f) == photo.dataset]
-    if best in photo.own:  # the folder the path itself names
+    photo.named = best in photo.own and _holds(best, parts) > 0
+    if photo.named:  # the folder the path itself names
         photo.own = [best]
     photo.shared_name = len({tuple(_parts(f)) for f in datasets + others if dataset_name(f) == photo.dataset}) > 1
 
@@ -230,6 +260,8 @@ def build(run) -> Report:
     if not report.photos:
         return report
     datasets, others = _config_folders(run.config)
+    if any(map(_relative, datasets)):
+        report.root = _trainer_root(run.path)
     pairs = _pairs(run.status, report)
     for photo in report.photos:
         photo.steps.sort()
@@ -321,6 +353,7 @@ class Found:
     state: str
     path: Path | None = None
     folder: Path | None = None  # the allowed folder the file lies in
+    unplaced: bool = False  # 'no_folder', but the run's relative path could not be placed: it may well be on this PC
 
 
 def _walk(folder: Path) -> tuple[dict[str, list[Path]], bool]:
@@ -381,7 +414,7 @@ def locate(report: Report, known: list[str], picked: dict[str, str]) -> list[Fou
     user (picked) are looked in. The run's own dataset folder comes first, when it lies in one of those; then the folder
     the user gave for that dataset; then (only when the run's own folder is not on this PC) known folders that carry the
     dataset's name, unless it is a common one. With two datasets of one name only the run's own folder can tell them
-    apart. Blocking."""
+    apart. A relative folder of the run is read from its trainer folder (report.root). Blocking."""
     walked: dict = {}
     opened: dict[str, Path | None] = {}
 
@@ -397,7 +430,8 @@ def locate(report: Report, known: list[str], picked: dict[str, str]) -> list[Fou
     allowed = folders(known + list(picked.values()))
     results = []
     for photo in report.photos:
-        here = folders(photo.own)  # named by the run: looked at only as far as "is it here"
+        placed = [_placed(t, report.root) for t in photo.own]
+        here = folders(placed)  # named by the run: looked at only as far as "is it here"
         own = [f for f in here if any(f.is_relative_to(a) for a in allowed)]
         result = _look(photo.name, own, walked) if own else None
         looked = bool(own)
@@ -410,13 +444,13 @@ def locate(report: Report, known: list[str], picked: dict[str, str]) -> list[Fou
                     if other := _look(photo.name, tier, walked):
                         result = other
                         break
-        if photo.shared_name:
+        if photo.shared_name and not photo.named:  # which folder is meant cannot be told
             missing = "shared"
         elif looked:
             missing = "not_found"
         else:
             missing = "unlisted" if here else "common" if photo.common_name and photo.dataset else "no_folder"
-        results.append(result or Found(missing))
+        results.append(result or Found(missing, unplaced=missing == "no_folder" and "" in placed))
     return results
 
 

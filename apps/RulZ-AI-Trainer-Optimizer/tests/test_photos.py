@@ -168,7 +168,7 @@ def test_twice_missing_and_two_datasets_of_one_name(tmp_path):
     assert [f.state for f in look(path, [str(ds), str(saved)])[1]] == ['not_found']  # the run's own folder is here
     path = write_run(tmp_path, ['datasets/anna', 'datasets/anna_1a2b3c4d'],
                      [row(100, 0.8, 'datasets/anna/a.jpg')], name='two')
-    assert [f.state for f in look(path, [str(saved.parent / 'anna')], {'anna': str(ds)})[1]] == ['shared']
+    assert [f.state for f in look(path, [str(saved.parent / 'anna')], {'anna': str(ds)})[1]] == ['no_folder']
 
 
 def test_a_date_suffix_is_part_of_the_name(tmp_path):
@@ -208,6 +208,87 @@ def test_a_common_folder_name_never_matches_another_persons_folder(tmp_path, nam
     assert [f.state for f in look(first, [], {key: str(local)})[1]] == ['found']
     second = write_run(tmp_path, [remote], [row(100, 0.8, remote + '/1.jpg')], name='runB')
     assert [f.state for f in look(second, [str(local)], {key: str(local), name: str(local)})[1]] == ['common']
+
+
+@pytest.mark.parametrize('name', ['woman', 'man', '10_woman', '1_person woman', 'dataset1', 'images (2)', 'dataset_2',
+                                  'girl', 'boy', 'person', 'people', '[img]-03', 'New folder (3)', '10_ohwx woman',
+                                  'dataset_v2', '2024-05-01', '10_portraits', 'closeups', 'woman_portraits'])
+def test_class_style_and_numbered_names_are_common(name):
+    assert photos.common_name(name)
+
+
+@pytest.mark.parametrize('name', ['anna', 'anna_v2', '10_anna woman', 'anna (2)', 'dataset_anna', 'anna2'])
+def test_a_real_name_is_not_common(name):
+    assert not photos.common_name(name)
+
+
+def test_a_class_name_never_matches_another_persons_folder(tmp_path):
+    local = tmp_path / 'bob' / '10_woman'
+    picture(local / '1.jpg')
+    path = write_run(tmp_path, ['datasets/10_woman'], [row(100, 0.8, 'datasets/10_woman/1.jpg')])
+    assert [f.state for f in look(path, [str(local)])[1]] == ['common']
+
+
+def test_two_datasets_of_one_name_give_the_true_reason_when_the_path_says_which(tmp_path):
+    first, second = tmp_path / 'p' / 'anna', tmp_path / 'q' / 'anna'
+    a = picture(first / 'a.jpg')
+    picture(second / 'a.jpg')
+    path = write_run(tmp_path, [first, second], [row(100, 0.8, a)])
+    assert [f.state for f in look(path, [])[1]] == ['unlisted']
+    assert [f.state for f in look(path, [str(second)])[1]] == ['unlisted']  # never the other dataset's folder
+    a.unlink()
+    assert [f.state for f in look(path, [str(first), str(second)])[1]] == ['not_found']
+    first.rmdir()  # deleted or moved: the path still says which one it was
+    assert [f.state for f in look(path, [str(second)])[1]] == ['no_folder']
+
+
+def test_two_datasets_of_one_name_stay_shared_when_the_path_names_neither(tmp_path):
+    first, second = tmp_path / 'p' / 'anna', tmp_path / 'q' / 'anna'
+    picture(first / 'a.jpg')
+    picture(second / 'b.jpg')
+    path = write_run(tmp_path, [first, second], [row(100, 0.8, '/workspace/datasets/anna/a.jpg')])
+    report, (found,) = look(path, [])
+    assert (report.photos[0].own, found.state) == ([str(first), str(second)], 'shared')
+
+
+def trainer(root: Path) -> Path:
+    (root / 'rulztrainer').mkdir(parents=True)
+    (root / 'rulztrainer' / 'config.py').write_text('', encoding='utf-8')
+    return root
+
+
+@pytest.mark.parametrize('written', ['datasets/anna', 'datasets\\anna', './datasets/anna'])
+def test_a_local_runs_relative_folder_is_read_from_its_trainer(tmp_path, written):
+    root = trainer(tmp_path / 'trainer')
+    own = root / 'datasets' / 'anna'
+    a = picture(own / 'a.jpg')
+    other = tmp_path / 'sets' / 'anna'
+    picture(other / 'a.jpg', colour='blue')
+    path = write_run(root / 'output', [written], [row(100, 0.8, written + '/a.jpg')])
+    assert [f.state for f in look(path, [str(other)])[1]] == ['unlisted']
+    (found,) = look(path, [str(other), str(root / 'datasets')])[1]
+    assert (found.state, found.path, found.folder) == ('found', a.resolve(), own.resolve())
+
+
+def test_a_relative_folder_is_never_read_from_the_current_directory_or_through_dots(tmp_path, monkeypatch):
+    here = tmp_path / 'cwd'
+    picture(here / 'datasets' / 'anna' / 'a.jpg')
+    monkeypatch.chdir(here)
+    loose = write_run(tmp_path / 'elsewhere' / 'output', ['datasets/anna'], [row(100, 0.8, 'datasets/anna/a.jpg')])
+    report, (found,) = look(loose, [str(here)])  # the folder under the current directory is not the run's
+    assert (report.root, found.state, found.unplaced) == (None, 'no_folder', True)
+    root = trainer(tmp_path / 'trainer')
+    picture(tmp_path / 'private' / 'a.jpg')
+    path = write_run(root / 'output', ['../private'], [row(100, 0.8, '../private/a.jpg')])
+    (found,) = look(path, [str(tmp_path)])[1]
+    assert (found.state != 'found', found.path) == (True, None)
+
+
+def test_a_known_trainer_folder_without_the_dataset_says_it_is_not_here(tmp_path):
+    root = trainer(tmp_path / 'trainer')
+    path = write_run(root / 'output' / 'sub', ['datasets/anna'], [row(100, 0.8, 'datasets/anna/a.jpg')])
+    (found,) = look(path, [])[1]
+    assert (found.state, found.unplaced) == ('no_folder', False)
 
 
 @pytest.mark.parametrize('spoil', ['twice', 'outside'])
@@ -365,5 +446,16 @@ def test_no_probe_over_the_limit_is_said(env):
     async def scenario(h):
         await open_run(h)
         await wait_for(lambda: photos_section.NONE_OVER in h.labels('runs'), what='the line')
+
+    env(scenario)
+
+
+def test_an_unplaced_relative_folder_is_not_said_to_be_missing(env):
+    write_run(env.tmp / 'runs', ['datasets/anna'], [row(100, 0.8, 'datasets/anna/a.jpg')])
+
+    async def scenario(h):
+        await open_run(h)
+        assert photos_section.NO_PICTURE['unplaced'] in h.labels('runs')
+        assert photos_section.NO_PICTURE['no_folder'] not in h.labels('runs')
 
     env(scenario)
