@@ -3,9 +3,10 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { trayNames, type ProcLink, type TrayNames } from '@shared/running'
+import { trayNames, type ActItem, type ActOutcome, type ProcLink, type TrayNames } from '@shared/running'
 import {
   actOnProcesses,
+  capture,
   killTreeAndWait,
   listingScript,
   listProcessesIn,
@@ -240,28 +241,33 @@ describe.runIf(process.platform === 'win32')('actOnProcesses (identity-checked, 
     await copyFile(join(sys, 'PING.EXE'), exe)
     const child = spawn(exe, ['-n', '60', '127.0.0.1'], { stdio: 'ignore', windowsHide: true })
     const alive = (): boolean => child.exitCode === null && child.signalCode === null
+    // (a run that failed says why, in place of its null)
+    const act = async (item: ActItem): Promise<ActOutcome[] | string> => {
+      const why: string[] = []
+      return (await actOnProcesses([item], (line) => why.push(line))) ?? why.join()
+    }
     try {
       await new Promise((r) => setTimeout(r, 1500))
       const listed = (await listProcessesIn([dir], true))?.find((p) => p.pid === child.pid)
       expect(listed?.created).toMatch(/^\d{4}-\d\d-\d\dT/)
       const item = { pid: child.pid!, path: listed!.path, created: listed!.created, mode: 'kill' as const }
       // Another start time (the id was handed out again), another program file: skipped, and the program lives.
-      expect(await actOnProcesses([{ ...item, created: '2001-01-01T00:00:00.0000000Z' }])).toEqual([{ pid: child.pid, status: 'mismatch' }])
-      expect(await actOnProcesses([{ ...item, path: join(sys, 'cmd.exe') }])).toEqual([{ pid: child.pid, status: 'mismatch' }])
+      expect(await act({ ...item, created: '2001-01-01T00:00:00.0000000Z' })).toEqual([{ pid: child.pid, status: 'mismatch' }])
+      expect(await act({ ...item, path: join(sys, 'cmd.exe') })).toEqual([{ pid: child.pid, status: 'mismatch' }])
       // One second off is another process now: the tolerance is milliseconds, not seconds.
       const off = new Date(new Date(listed!.created).getTime() + 1000).toISOString()
-      expect(await actOnProcesses([{ ...item, created: off }])).toEqual([{ pid: child.pid, status: 'mismatch' }])
-      expect(await actOnProcesses([{ ...item, created: '' }])).toEqual([{ pid: child.pid, status: 'unverified' }])
+      expect(await act({ ...item, created: off })).toEqual([{ pid: child.pid, status: 'mismatch' }])
+      expect(await act({ ...item, created: '' })).toEqual([{ pid: child.pid, status: 'unverified' }])
       expect(alive()).toBe(true)
       // A program with no window cannot be asked to close, and is not ended by it.
-      expect(await actOnProcesses([{ ...item, mode: 'close' }])).toEqual([{ pid: child.pid, status: 'nowindow' }])
+      expect(await act({ ...item, mode: 'close' })).toEqual([{ pid: child.pid, status: 'nowindow' }])
       expect(alive()).toBe(true)
       // The right identity (the path in any letter case): ended.
       const done = new Promise((r) => child.once('exit', r))
-      expect(await actOnProcesses([{ ...item, path: item.path.toUpperCase() }])).toEqual([{ pid: child.pid, status: 'done' }])
+      expect(await act({ ...item, path: item.path.toUpperCase() })).toEqual([{ pid: child.pid, status: 'done' }])
       await done
       // Now there is no such process.
-      expect(await actOnProcesses([item])).toEqual([{ pid: child.pid, status: 'gone' }])
+      expect(await act(item)).toEqual([{ pid: child.pid, status: 'gone' }])
     } finally {
       if (child.exitCode === null) {
         child.kill()
@@ -284,7 +290,9 @@ describe.runIf(process.platform === 'win32')('a listing or act that errors is nu
 
   it('an act round whose items cannot be read fails (null) instead of reporting success', async () => {
     const { ACT_SCRIPT } = await import('../src/main/process')
-    expect(await powershell(ACT_SCRIPT, 30_000, { RULZ_ACT: 'not json' })).toBeNull()
+    const why: string[] = []
+    expect(await powershell(ACT_SCRIPT, 30_000, { RULZ_ACT: 'not json' }, (w) => why.push(w))).toBeNull()
+    expect(why).toEqual([expect.stringMatching(/^exit code 1; stderr: .*JSON/i)])
   }, 60_000)
 })
 
@@ -385,4 +393,25 @@ describe.runIf(process.platform === 'win32')('the tray script (named mutex and i
       await endChild(tray.child)
     }
   }, 90_000)
+})
+
+describe('a command that gives no answer', () => {
+  const failing = async (script: string, ms?: number, file = process.execPath): Promise<[string | null, string[]]> => {
+    const why: string[] = []
+    return [await capture(file, ['-e', script], ms, undefined, false, (w) => why.push(w)), why]
+  }
+
+  it('says how it ended and what it wrote, without the command itself', async () => {
+    const [out, why] = await failing("console.log('half'); console.error('bad'); process.exitCode = 7")
+    expect([out, why]).toEqual([null, ['exit code 7; stderr: bad; stdout: half']])
+  })
+
+  it('says when it ran out of time or could not be started', async () => {
+    expect((await failing('setTimeout(() => undefined, 60_000)', 300))[1]).toEqual(['ended after its limit of 300 ms; stderr: (empty); stdout: (empty)'])
+    expect((await failing('', 300, join(tmpdir(), 'no-such-program.exe')))[1]).toEqual(['ENOENT; stderr: (empty); stdout: (empty)'])
+  })
+
+  it('says nothing when it worked', async () => {
+    expect(await failing("console.log('fine')")).toEqual(['fine', []])
+  })
 })

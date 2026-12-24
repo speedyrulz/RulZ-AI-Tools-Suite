@@ -19,6 +19,11 @@ export function rentalApp(label: string): RentalApp | null {
   return LABELS.find(([re]) => re.test(label))?.[1] ?? null
 }
 
+/** The apps that write job notes and whose rentals can be told by their label: only these are checked after a job. */
+export function checkedAfterJob(app: string): boolean {
+  return app === 'rulz-trainer' || app === 'music-trainer' || app === 'training-captioner' || app === 'model-merger'
+}
+
 export interface RentalView {
   id: number
   /** 0 = vast.ai did not say. */
@@ -66,6 +71,10 @@ export interface RentalsState {
   problem: RentalsProblem | null
   /** One plain sentence for `problem`; never a raw answer. */
   message: string | null
+  /** The account's credit in dollars, read after the list; null = not known (never shown as $0). */
+  credit: number | null
+  /** Epoch ms of that reading; null = none. */
+  creditAt: number | null
   /** Why the favorite / ignored lists could not be read; null = fine. */
   listError: string | null
   /** Ids a Destroy is under way for. */
@@ -105,3 +114,74 @@ export const VAST_INSTANCES_URL = 'https://cloud.vast.ai/instances/'
 /** An instance counts as idle after this long with every reading under IDLE_UTIL percent. */
 export const IDLE_MS = 30 * 60_000
 export const IDLE_UTIL = 5
+
+/** The money warnings: their own setting, else as the idle warning, so turning that off brings no background checks back. */
+export function moneyWarningOn(settings: { warnVastMoney?: boolean; warnIdleRentals?: boolean }): boolean {
+  return settings.warnVastMoney ?? settings.warnIdleRentals !== false
+}
+
+// ---------- how long the credit lasts ----------
+
+/** The credit counts as low under this many hours. */
+export const LOW_CREDIT_HOURS = 2
+/** A warning that was given is given again only after the time left was back at this many hours. */
+export const LOW_CREDIT_CLEAR_HOURS = 3
+
+export interface CreditLeft {
+  /** What is billed per hour, as far as the prices are reported. */
+  perHour: number
+  /** How many billed prices were not reported (then `perHour` is too low and `hours` is an upper bound). */
+  unknownPrices: number
+  /** null = nothing is billed, or no price is known. */
+  hours: number | null
+  low: boolean
+}
+
+type Billed = Pick<RentalView, 'billing' | 'dollarsPerHour' | 'storagePerHour'>
+
+/** Whether anything costs money now. A price that was not reported counts as billed: it is not known to be free. */
+export function somethingBilled(rentals: readonly Billed[]): boolean {
+  return rentals.some((r) => r.billing || r.storagePerHour !== 0)
+}
+
+export function creditLeft(credit: number, rentals: readonly Billed[]): CreditLeft {
+  let perHour = 0
+  let unknownPrices = 0
+  for (const r of rentals) {
+    // (the full price has the disk in it)
+    const price = r.billing ? r.dollarsPerHour : r.storagePerHour
+    if (price === null) unknownPrices++
+    else perHour += price
+  }
+  const hours = !somethingBilled(rentals) ? null : credit <= 0 ? 0 : perHour > 0 ? credit / perHour : null
+  return { perHour, unknownPrices, hours, low: hours !== null && hours < LOW_CREDIT_HOURS }
+}
+
+/** "5 min", "2 h 10 min", "3 d 4 h". Never negative, never rounded up. */
+export function duration(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 60_000))
+  if (total < 1) return 'less than a minute'
+  if (total < 60) return `${total} min`
+  const hours = Math.floor(total / 60)
+  if (hours < 24) {
+    const m = total % 60
+    return m ? `${hours} h ${m} min` : `${hours} h`
+  }
+  const days = Math.floor(hours / 24)
+  const h = hours % 24
+  return h ? `${days} d ${h} h` : `${days} d`
+}
+
+/** "about 1 h 20 min", "at most 12 days" (when some price is not reported) or "less than a minute". */
+export function timeLeft(hours: number, unknownPrices: number): string {
+  if (hours * 60 < 1) return 'less than a minute'
+  const time = hours >= 48 ? `${Math.floor(hours / 24)} days` : duration(hours * 3_600_000)
+  return `${unknownPrices ? 'at most' : 'about'} ${time}`
+}
+
+/** The sentence of the low-credit warning, on the page and in the notification. */
+export function lowCreditLine(left: CreditLeft): string {
+  return left.hours === 0 ? 'Your vast.ai credit is used up' : `Your vast.ai credit lasts ${timeLeft(left.hours ?? 0, left.unknownPrices)}`
+}
+
+export const LOW_CREDIT_ADVICE = 'Add credit on vast.ai, or destroy instances you no longer need.'

@@ -53,6 +53,38 @@ const inStatement = (command: string, program: RegExp, option: RegExp): boolean 
     return at >= 0 && option.test(s.slice(at))
   })
 
+/**
+ * Whether `option` starts after `program` on the same line (or at its line break). The same as
+ * `program[^\n]*option` in one regex, which starts over at every `program` and so took seconds for a
+ * very long command. Goes through the text once.
+ */
+export function laterInLine(command: string, program: RegExp, option: RegExp): boolean {
+  const name = new RegExp(program.source, 'gi')
+  const later = new RegExp(option.source, 'gi')
+  let found = -1
+  for (let m = name.exec(command); m; m = name.exec(command)) {
+    const end = m.index + m[0].length
+    if (found < end) {
+      later.lastIndex = end
+      const next = later.exec(command)
+      if (!next) return false
+      found = next.index
+    }
+    const line = command.indexOf('\n', end)
+    if (line < 0 || found <= line) return true
+    name.lastIndex = line + 1
+  }
+  return false
+}
+
+/** Downloads that send something along: a program and what makes it send. */
+const SENDS: [RegExp, RegExp][] = [
+  [/\bcurl\b/, /\s(?:-d|--data\S*|-F|--form|-T|--upload-file|-X\s*['"]?(?:POST|PUT|PATCH|DELETE))\b/],
+  [/\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b/, /-method[\s:]+['"]?(?:post|put|patch|delete)\b|-body\b|-infile\b/],
+  // Something worked out in the address. From its last `http://`, so that a long row of them is read once.
+  [/\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b/, /https?:\/\/(?:(?!https?:\/\/)[^\s'"])*\$\(/]
+]
+
 const MKDIR = new RegExp(String.raw`${START}(mkdir|md)(?=$|\s)`, 'i')
 const GOES_TO = new RegExp(String.raw`${START}(cd|chdir|sl|pushd|set-location|push-location)\s`, 'i')
 
@@ -642,8 +674,8 @@ const ASK: (Rule & { kind: RiskKind })[] = [
   },
   {
     kind: 'internet',
-    re: /\b(npm|yarn|pnpm)(\.cmd)?\s+publish\b|\btwine\s+upload\b|\bgh(\.exe)?\s+\w|\bdocker\s+push\b|\b(vercel|netlify|surge|firebase)(\.cmd)?\s+(deploy|publish|login|--prod)\b|\bnpx\s+(vercel|netlify|surge)\b|\bgh-pages\b|\b(scp|sftp|ftp|rsync|ssh)(\.exe)?\s|\bcurl(\.exe)?\b[^\n]*\s(-d|--data\S*|-F|--form|-T|--upload-file|-X\s*['"]?(POST|PUT|PATCH|DELETE))\b|\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*(-method[\s:]+['"]?(post|put|patch|delete)\b|-body\b|-infile\b)|\b(iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^\n]*https?:\/\/[^\s'"]*\$\(|\bsend-mailmessage\b/i,
-    test: (c) => gitCommand(c, 'push'),
+    re: /\b(npm|yarn|pnpm)(\.cmd)?\s+publish\b|\btwine\s+upload\b|\bgh(\.exe)?\s+\w|\bdocker\s+push\b|\b(vercel|netlify|surge|firebase)(\.cmd)?\s+(deploy|publish|login|--prod)\b|\bnpx\s+(vercel|netlify|surge)\b|\bgh-pages\b|\b(scp|sftp|ftp|rsync|ssh)(\.exe)?\s|\bsend-mailmessage\b/i,
+    test: (c) => gitCommand(c, 'push') || SENDS.some(([program, option]) => laterInLine(c, program, option)),
     reason: 'This sends something to the internet.'
   },
   {
@@ -662,6 +694,8 @@ const ASK: (Rule & { kind: RiskKind })[] = [
 
 /** pip for the whole computer: a bare `pip`/`python -m pip` (not one inside a virtual environment's folder, and none activated). */
 const GLOBAL_PIP = /(?:^|[;&|'"(\n{])\s*(?:(?:py|python3?)(?:\.exe)?\s+(?:-\S+\s+)*?-m\s+pip3?|pip3?(?:\.exe)?)\s+install\b/i
+/** In every text VERSION_PIP matches. Asked first, because VERSION_PIP is slow on a very long one. */
+const PIP_INSTALL = /pip[\d.]*(?:\.exe)?\s+install\b/i
 /** The same with a version in the name: `pip3.11`, `python3.11 -m pip`. */
 const VERSION_PIP = /(?:^|[;&|'"(\n{])\s*(?:(?:py|python[\d.]*)(?:\.exe)?\s+(?:-\S+\s+)*?-m\s+pip[\d.]*|pip[\d.]*(?:\.exe)?)\s+install\b/i
 
@@ -1137,7 +1171,8 @@ export function outsidePaths(command: string, root: string): string[] {
   }
   for (const m of rest.matchAll(ROOT_PATH)) if (!isInside(root, resolve(root, m[1]))) found.push(m[1])
   for (const m of rest.matchAll(SLASH_UNC)) found.push(m[1])
-  for (const m of rest.matchAll(PARENT_PATH)) if (!isInside(root, resolve(root, m[1]))) found.push(m[1])
+  // Asked first, because the regex is slow on a very long text without a space.
+  if (rest.includes('..')) for (const m of rest.matchAll(PARENT_PATH)) if (!isInside(root, resolve(root, m[1]))) found.push(m[1])
   for (const m of command.matchAll(BARE_DRIVE)) found.push(m[1])
   // On the whole command: a quoted `"/Program Files/x"` was taken out of `rest` above only when it starts with a drive.
   // Quoted ones are checked whole (they may contain spaces) and then left out of the unquoted check.
@@ -1247,7 +1282,7 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
   if (cut === 'unclear' || (deletes && outside.length)) add('hidden', 'This deletes files at a place worked out while it runs, so it can’t be checked first.')
   for (const r of ASK) if (hits(r)) add(r.kind, r.reason)
   if (mention === 'argument') add('system-settings', 'This has the word “shutdown” in it. Check that it only stops your app and not the computer.')
-  if ((GLOBAL_PIP.test(text) || VERSION_PIP.test(code)) && !/\bactivate(\.ps1|\.bat)?\b/i.test(text)) {
+  if ((GLOBAL_PIP.test(text) || (PIP_INSTALL.test(code) && VERSION_PIP.test(code))) && !/\bactivate(\.ps1|\.bat)?\b/i.test(text)) {
     add('install-global', 'This installs Python packages for your whole computer, not just this project.')
   }
   if (outside.length) add('outside-project', `This touches something outside the project folder (${outside[0]}).`)

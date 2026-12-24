@@ -5,6 +5,9 @@ import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } f
 import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
 import type { BackupAnswer, PreviewAnswer, RestoreChoice, RestorePreview, RestoreResult, UndoResult, UndoView } from './settingsBackup'
 import type { SpaceWarning } from './space'
+import type { UpdateAllPlan, UpdateAllState } from './updateAll'
+import type { ReopenInfo, ReopenOutcome } from './updateReopen'
+import type { HeldAsk, HeldVersion } from './versions'
 import type {
   AppView,
   InstallOptions,
@@ -119,17 +122,34 @@ export interface IpcInvoke {
   'apps:defaultDir': (appId: string) => string
   'apps:install': (appId: string, opts: InstallOptions) => void
   'apps:update': (appId: string) => void
+  /** What "Update it and open it again?" needs: the question with its id, or why it can't be done. Looks at the PC (a few seconds); closes nothing. */
+  'apps:reopenInfo': (appId: string) => ReopenInfo
+  /** Closes the running app, updates it and starts it again, as one job, on the question `confirmId`. `saved`: the tick was set. */
+  'apps:updateReopen': (appId: string, confirmId: string, saved: boolean) => void
+  /** The launcher ended last time while an app was closed for its update: told once. */
+  'apps:reopenMissed': () => ReopenOutcome[]
+  /** Which apps with an update are open, and what Update all would do with each. Looks at the PC (a second or more); closes nothing. */
+  'apps:updateAllInfo': () => UpdateAllPlan
+  /** The user's answer to that plan's dialog, good once: updates its apps one at a time in the main process, the ticked open ones closed and opened again. */
+  'apps:updateAll': (planId: string, ticked: string[]) => void
+  /** Whether such an Update all runs, and the summaries the user has not closed yet (also after a reload of the page). */
+  'apps:updateAllState': () => UpdateAllState
+  /** The window showed this summary to somebody; `closed`: it is gone again. */
+  'apps:updateAllSeen': (summaryId: string, closed: boolean) => void
   /** Drives short of space: with `dir` for an install into that folder, without for an update. Never throws. */
   'apps:space': (items: { appId: string; dir?: string }[]) => SpaceWarning[]
   'apps:repair': (appId: string) => void
   /** The app's "Other versions": up to 10 releases, newest first. Asks GitHub when called (the page's list is opened). Throws a plain error text. */
   'apps:versions': (appId: string) => VersionList
+  /** For a backup's held apps, installed or not: whether the saved version can still be installed. Only reads. Never throws. */
+  'apps:heldVersions': (items: HeldAsk[]) => HeldVersion[]
   /** Installs one release (a tag from 'apps:versions') through the update job; any but the newest turns Hold on. */
   'apps:installVersion': (appId: string, tag: string) => void
   /** Holds the app at its version (no updates offered), or releases the hold. */
   'apps:setHold': (appId: string, held: boolean) => void
   'apps:cancel': (appId: string) => void
-  'apps:launch': (appId: string) => void
+  /** `stay`: the launcher stays open also with "close on launch" on. */
+  'apps:launch': (appId: string, stay?: boolean) => void
   /** Takes away the notice that the app closed right after starting. */
   'apps:dismissClosed': (appId: string) => void
   /** Removes the app; files go to the Recycle Bin. For installs the launcher didn't make, only forgets them. */
@@ -205,6 +225,13 @@ export interface IpcInvoke {
   'settingsBackup:undo': (confirmId: string, closedByOwner: string[]) => UndoResult
   /** Looks again at which apps run, for the same confirm id. Null when the confirm id is old. */
   'settingsBackup:check': (confirmId: string) => RestorePreview | null
+  /**
+   * A new preview, with a new confirm id, of the file read for `backupId` (after its apps were installed, or when a preview
+   * has run out). The confirm ids before it stay invalid. Null when another file was opened or the preview was closed.
+   */
+  'settingsBackup:again': (backupId: string) => RestorePreview | null
+  /** Forgets the file read for `backupId`, and its confirm id. */
+  'settingsBackup:close': (backupId: string) => void
 
   /** The launcher's page says whether other windows cover it completely: the look at the running programs waits meanwhile. */
   'window:covered': (covered: boolean) => void
@@ -219,6 +246,8 @@ export interface IpcInvoke {
   'rentals:destroy': (confirmId: string) => DestroyResult
   /** Adds the machine of this instance to the shared ignored list, or takes it off. Never throws. */
   'rentals:setIgnored': (id: number, ignored: boolean) => RentalsAnswer<RentalsState>
+  /** True once when a rentals notification was clicked before the window could show the page. */
+  'rentals:takeOpen': () => boolean
 
   /** The news list of finished jobs as it is now. */
   'jobnews:state': () => JobNewsState
@@ -235,12 +264,18 @@ export interface IpcInvoke {
 /** Push channels (webContents.send → ipcRenderer.on). */
 export interface IpcEvents {
   'rentals:changed': RentalsState
+  /** A notification about rentals was clicked: show the Rentals page. */
+  'rentals:open': true
   'jobnews:changed': JobNewsState
   /** A notification about several jobs was clicked: show the news list. */
   'jobnews:openPanel': true
   'self:progress': number
   'apps:changed': AppView[]
   'job:update': JobState
+  /** How an update that opens the app again ended: its one message, sent after the job. */
+  'apps:reopened': ReopenOutcome
+  /** An Update all of the main process began or ended, or a summary was closed. */
+  'apps:updateAllState': UpdateAllState
   /** A drive is short of space for an update that has just started. */
   'apps:spaceWarning': SpaceWarning[]
   /** Lines in order, sent in batches. */

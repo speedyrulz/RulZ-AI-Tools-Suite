@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_PDF_ATTACH_BYTES, MAX_PDFS_PER_MESSAGE } from '../src/shared/pdf'
 import { base64Of, createPdfStore, type PdfDeps } from '../src/lib/pdfUpload'
-import { bytesOfBase64, checkShared, mergeSharedText, parseShared, sharedSource, waitingFor, type SharedPdf } from '../src/lib/share'
+import { bytesOfBase64, mergeSharedText, parseShared, readableShared, sharedSource, waitingFor, type SharedPdf } from '../src/lib/share'
 
 const pdf = (name: string, size: number, id = name): SharedPdf => ({ id, name, size, type: 'application/pdf' })
-const data = (n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (i * 13 + 5) & 255)
+const data = (n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (i < 5 ? '%PDF-'.charCodeAt(i) : (i * 13 + 5) & 255))
 
 /** A fake native reader over `bytes`, honouring the 1 MB cap native puts on one call. */
 function reader(bytes: Uint8Array) {
@@ -53,22 +53,36 @@ describe('mergeSharedText', () => {
   })
 })
 
-describe('checkShared', () => {
-  it('accepts PDFs within the limits', () => {
-    const r = checkShared([pdf('a.pdf', 1000), pdf('b.pdf', MAX_PDF_ATTACH_BYTES)], 0)
-    expect(r.accepted.map((f) => f.id)).toEqual(['a.pdf', 'b.pdf'])
-    expect(r.problems).toEqual([])
+describe('shared PDFs against the limits', () => {
+  /** Adds them as the app does; what is taken (by name) and what is said, at once and after a look at the files. */
+  async function add(files: SharedPdf[], have = 0): Promise<{ accepted: string[]; problems: string[] }> {
+    const problems: string[] = []
+    const store = createPdfStore({
+      begin: async () => ({ uploadId: 'u', chunkBytes: 1024 }),
+      chunk: () => new Promise(() => undefined),
+      end: async () => ({ id: 'a'.repeat(16), name: 'x.pdf', pages: 1, bytes: 1 }),
+      remove: async () => undefined,
+      onProblem: (t) => void problems.push(t)
+    })
+    store.getState().setScope({ computer: 'c', project: 'p' })
+    const { read } = reader(data(4096))
+    const all = [...Array.from({ length: have }, (_, i) => pdf(`had${i}.pdf`, 10)), ...files]
+    const { readable, problems: unreadable } = readableShared(all)
+    const atOnce = store.getState().add(readable.map((f) => sharedSource(f, read)))
+    await new Promise((r) => setTimeout(r, 20))
+    const names = store.getState().chips.map((c) => c.name)
+    return { accepted: names.filter((n) => !n.startsWith('had')), problems: [...unreadable, ...atOnce, ...problems] }
+  }
+  it('accepts PDFs within the limits', async () => {
+    expect(await add([pdf('a.pdf', 1000), pdf('b.pdf', MAX_PDF_ATTACH_BYTES)])).toEqual({ accepted: ['a.pdf', 'b.pdf'], problems: [] })
   })
-  it('refuses a PDF over 50 MB and an empty one, with the picker sentences', () => {
-    const r = checkShared([pdf('big.pdf', MAX_PDF_ATTACH_BYTES + 1), pdf('empty.pdf', 0), pdf('ok.pdf', 5)], 0)
-    expect(r.accepted.map((f) => f.id)).toEqual(['ok.pdf'])
-    expect(r.problems).toEqual(['big.pdf is bigger than 50 MB.', 'empty.pdf is empty.'])
+  it('refuses a PDF over 50 MB and an empty one, with the picker sentences', async () => {
+    const r = await add([pdf('big.pdf', MAX_PDF_ATTACH_BYTES + 1), pdf('empty.pdf', 0), pdf('ok.pdf', 5)])
+    expect(r).toEqual({ accepted: ['ok.pdf'], problems: ['empty.pdf is empty.', 'big.pdf is bigger than 50 MB.'] })
   })
-  it('counts PDFs already on the message against the limit of 10', () => {
-    const files = Array.from({ length: 4 }, (_, i) => pdf(`f${i}.pdf`, 10))
-    const r = checkShared(files, MAX_PDFS_PER_MESSAGE - 2)
-    expect(r.accepted.map((f) => f.id)).toEqual(['f0.pdf', 'f1.pdf'])
-    expect(r.problems).toEqual([`A message can have at most ${MAX_PDFS_PER_MESSAGE} PDFs, so f2.pdf was left out.`, `A message can have at most ${MAX_PDFS_PER_MESSAGE} PDFs, so f3.pdf was left out.`])
+  it('counts PDFs already on the message against the limit of 10', async () => {
+    const r = await add(Array.from({ length: 4 }, (_, i) => pdf(`f${i}.pdf`, 10)), MAX_PDFS_PER_MESSAGE - 2)
+    expect(r).toEqual({ accepted: ['f0.pdf', 'f1.pdf'], problems: [`A message can have at most ${MAX_PDFS_PER_MESSAGE} PDFs, so f2.pdf and f3.pdf were left out.`] })
   })
 })
 

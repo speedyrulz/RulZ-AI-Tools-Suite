@@ -62,7 +62,7 @@ export const SECTION_HINT = 'Saves the settings of your installed apps in one fi
 export const INCLUDED_TITLE = 'What is included'
 export const INCLUDED_LINES: readonly string[] = [
   'Settings: only switches, numbers, names and folders that you can also change inside each app.',
-  "A list of your installed apps with their versions, but not where they are installed. The launcher can't install from it yet.",
+  'A list of your installed apps with their versions, but not where they are installed. The apps that are missing on a PC can be installed from it.',
   'Never a key, token or password. Keys that are on this PC stay as they are.',
   'Never commands, models, outputs, chats or libraries.',
   'A restore never deletes anything. Settings you do not tick stay as they are, and the last restore can be undone.'
@@ -160,8 +160,11 @@ export function stateInfo(state: RestoreState): { tone: StateTone; word: string 
   }
 }
 
+export const NEVER_STARTED = 'It has not made its settings yet. Start it, close it, then choose Check again.'
+
 /** What to do about a state that stops a restore (nothing for a ready one). */
-export function stateHelp(view: Pick<RestoreAppView, 'state' | 'reason'>): string | null {
+export function stateHelp(view: Pick<RestoreAppView, 'state' | 'reason'> & { neverStarted?: boolean }): string | null {
+  if (view.state === 'blocked' && view.neverStarted) return NEVER_STARTED
   const reason = view.reason ? endSentence(view.reason) : ''
   switch (view.state) {
     case 'running':
@@ -228,7 +231,7 @@ export function previewDescription(p: Pick<RestorePreview, 'fileName' | 'created
 export function listOnlyText(p: Pick<RestorePreview, 'apps' | 'installs'>): string | null {
   const n = p.installs.length
   if (p.apps.length > 0 || n === 0) return null
-  return `This backup holds no settings, only a list of ${installedApps(n)}. There is nothing to restore, and the launcher can't install from the list yet.`
+  return `This backup holds no settings, only a list of ${installedApps(n)}. There is nothing to restore.`
 }
 
 /** The quiet states go together at the end, one line each. */
@@ -346,9 +349,14 @@ export function restoreButtonText(n: number): string {
 /**
  * The ticks after "Check again". The owner's own choices stay: rows that still say the same, "I closed it" and "Restore anyway"
  * while they still apply, and the app's tick when it was ready before and still is. An app that has just become ready
- * (it was running and is closed now) starts ticked like any other.
+ * (it was running and is closed now) starts ticked like any other. "I closed it" is only kept in the same list (same confirm
+ * id): a new one may come hours later, after a batch of installs, and the app may be running again.
  */
-export function keepPicks(before: Pick<RestorePreview, 'apps'>, picks: Picks, after: Pick<RestorePreview, 'apps'>): Picks {
+export function keepPicks(
+  before: Pick<RestorePreview, 'apps'> & { confirmId?: string },
+  picks: Picks,
+  after: Pick<RestorePreview, 'apps'> & { confirmId?: string }
+): Picks {
   const old = new Map(before.apps.map((a) => [a.appId, a]))
   const out: Picks = {}
   for (const view of after.apps) {
@@ -363,7 +371,7 @@ export function keepPicks(before: Pick<RestorePreview, 'apps'>, picks: Picks, af
     const ids = new Set(view.rows.filter((r) => was.get(r.id)?.mark === r.mark && was.get(r.id)?.current === r.current && was.get(r.id)?.next === r.next).map((r) => r.id))
     const kept = {
       rows: prev.rows.filter((id) => ids.has(id)),
-      closed: view.state === 'cantTell' && prev.closed,
+      closed: view.state === 'cantTell' && before.confirmId === after.confirmId && prev.closed,
       newerOk: view.newer && prev.newerOk
     }
     let on = false

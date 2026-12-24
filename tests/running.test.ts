@@ -33,6 +33,8 @@ import {
   targetUsable,
   TRAY_WAIT_MS,
   trayNames,
+  workLine,
+  workText,
   trayPortCandidates,
   trayPresent,
   trayToken,
@@ -533,5 +535,29 @@ describe('the tile menu of a running app', () => {
       'remove'
     ])
     expect(tileMenu(view({}), null, true)).not.toContain('stop')
+  })
+})
+
+describe('the line about an app\'s work', () => {
+  const app = CATALOG.find((a) => a.webui)!
+  const view = (over: object) => ({ app, running: true, ...over }) as unknown as Parameters<typeof workLine>[0]
+
+  it('puts the name on one line of at most 80 characters', () => {
+    expect(workText('  Training\n  run  ')).toBe('Training run')
+    expect(workText('a'.repeat(80))).toHaveLength(80)
+    expect(workText('a'.repeat(81))).toBe(`${'a'.repeat(77)}...`)
+  })
+
+  it('says what is known, never "Idle"', () => {
+    expect(workLine(view({ work: { state: 'busy', what: 'Crawl' } }))).toBe('Working: Crawl')
+    expect(workLine(view({ work: { state: 'none' } }))).toBe('No job reported')
+    expect(workLine(view({ work: { state: 'unknown' } }))).toBe("Can't tell whether a job is running")
+  })
+
+  it('says nothing when it does not run, has no page or nothing is known', () => {
+    expect(workLine(view({ running: false, work: { state: 'none' } }))).toBeNull()
+    expect(workLine(view({ app: CATALOG.find((a) => !a.webui), work: { state: 'none' } }))).toBeNull()
+    expect(workLine(view({ work: null }))).toBeNull()
+    expect(workLine(view({}))).toBeNull()
   })
 })

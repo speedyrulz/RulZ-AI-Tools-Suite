@@ -28,6 +28,7 @@ three more Settings tabs (Video clips, Caption check, vast.ai machines).
 | --- | --- | --- |
 | [Caption check](#caption-check) | **Needs review** filter | Marks captions that look wrong |
 | [Review progress, sort](#review-progress-and-sorting) | **Edit** menu, toolbar | Mark captions as checked, also over days; sort and filter |
+| Check against image | **Captions** menu | The model lists caption details that don't match the image. It changes nothing |
 | [Re-caption flagged](#caption-check) | **Captions** menu | Captions only the marked images again |
 | [Placeholders](#placeholders-and-folder-settings) | Prompts, prefix, suffix | `{folder}`, `{filename}`, `{trigger}` per image |
 | Two prompts in one run | **Second prompt** box | The second prompt refines the first answer (`{previous}`), or both are joined |
