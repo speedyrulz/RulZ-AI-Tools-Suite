@@ -91,6 +91,7 @@ class EditorPage(QWidget):
     navigate = Signal(int)  # -1 previous, +1 next
     itemChanged = Signal(object)  # ImageItem whose settings changed
     modeRequested = Signal(str)
+    looked = Signal(object)  # ImageItem that has loaded here, so the user sees it
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -378,6 +379,7 @@ class EditorPage(QWidget):
         self.mode_switch.set_mode(mode)
         self._leave()
         self._shown_key = None
+        self.message.setWordWrap(False)
         self.message.setText("")
         self.title.setText(item.path.name)
         self.title.setToolTip(str(item.path))
@@ -544,17 +546,19 @@ class EditorPage(QWidget):
             self._show_ai_busy()
 
     def _on_loaded(self, key, result):
-        gen, _item = key
+        gen, item = key
         if gen != self._gen:
             return  # a picture left since
         if isinstance(result, Exception):
             self.view.set_busy(False)
+            self.message.setWordWrap(True)  # on one line, a long reason made the whole window wider
             self.message.setText(f"Couldn't open: {problem_text(result)}")
             return
         self._full, image = result
         self.view.set_images(QPixmap.fromImage(image), None)
         self.view.set_busy(True)
         self._request()
+        self.looked.emit(item)
 
     def _on_draft(self, key, result):
         gen, drafted = key

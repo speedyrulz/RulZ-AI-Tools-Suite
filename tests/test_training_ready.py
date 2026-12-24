@@ -27,12 +27,13 @@ config.settings = lambda: _settings  # never the real registry
 
 from rulz import jobs  # noqa: E402
 from rulz.crop import CropSettings  # noqa: E402
-from rulz.ui import saving  # noqa: E402
+from rulz.ui import auto_crop, saving  # noqa: E402
 from rulz.ui.auto_crop import AutoCropDialog, CropAll, FindSettings  # noqa: E402
 from rulz.ui.main_window import MainWindow  # noqa: E402
 from rulz.ui.workers import ImageItem, SaveAll, output_paths, plan_captions  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
+auto_crop.ensure_crop_ready = lambda _parent: True  # SAM is not set up here: the tests put their own search in its place
 
 ZERO = {"color": 0, "jpeg": 0, "detail": 0}
 COLOR = {"color": 40, "jpeg": 0, "detail": 0}  # forces a re-save of a color picture
@@ -557,8 +558,6 @@ class Setting(_Dir):
         self.assertEqual(saving.stored_file_types(), batch.TRAINING)
 
     def test_the_window_shows_what_was_picked_on_the_auto_crop_screen(self):
-        from rulz.ui import main_window
-
         win = MainWindow()
         self.addCleanup(win.close)
         win.add_paths([str(self.jpg())])
@@ -567,9 +566,7 @@ class Setting(_Dir):
             dlg.file_types.setCurrentIndex(1)
             dlg.done(0)
 
-        with mock.patch.object(main_window, "ensure_crop_ready", return_value=True), \
-                mock.patch.object(AutoCropDialog, "exec", exec_), \
-                mock.patch.object(ai_mask, "warm_up_task", return_value=lambda: None):
+        with mock.patch.object(AutoCropDialog, "exec", exec_):
             win._auto_crop()
         self.assertEqual(win.file_types.value(), batch.KEEP)
 
