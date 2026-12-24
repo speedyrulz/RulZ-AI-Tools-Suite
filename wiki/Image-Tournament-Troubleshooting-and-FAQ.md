@@ -29,8 +29,14 @@ Yes. A pick needs a fresh key press or click, so a held-down key can't decide ma
 ### Does the order of the images matter?
 Slightly. Images are paired in file-name order (or random order with **Shuffle**), so the first pairs are neighbors. After that, it's decided by who wins. See [How the Tournament Works](Image-Tournament-How-the-Tournament-Works).
 
+### Many of my images are clearly bad. Must I compare them all?
+No. Use [Quick cull](Image-Tournament-How-the-Tournament-Works#quick-cull) before the first pick to take them out in one go. Their files stay where they are.
+
 ### Can I find my top few, not only the single best?
-The tournament finds one champion. For a short list, run it with *Leave in place*, move the champion into a "keepers" folder, and run it again on the rest. The second champion is a strong pick, though not strictly the second best, because it never faced the first one.
+Yes. Once there is a champion, [Standings](Image-Tournament-How-the-Tournament-Works#standings) shows how far every image got and copies the best ones to a folder. It isn't a strict ranking: a strong image can go out early against the champion. To rank more carefully, put the champion in a "keepers" folder and run the rest again.
+
+### Can I see which model or LoRA wins most?
+Yes, for PNG files that hold their generation settings. Open **Standings** once there is a champion and choose [Wins by group](Image-Tournament-How-the-Tournament-Works#wins-by-group). For other files, put the images of each model in a folder of their own and look at the wins by folder.
 
 ### Can I compare images from different folders?
 Yes. Drag them all in together, or add them one batch at a time. With the default settings, each loser goes to a `Losers` folder next to its own image. Set the Losers box to a single full path to gather them all in one place.
@@ -58,7 +64,10 @@ When you resume, some images aren't where they were. (The new look's title is "N
 You chose *Delete permanently* in an earlier session. The app checks once before it deletes anything in a new session. **No** (**Cancel** in the new look) switches to *Move to Losers folder*.
 
 ### "Couldn't move the image back" on undo
-Something else now uses the original location, for example a file with the same name. Rename or move that file and try undo again.
+Something else now uses the original location, for example a file with the same name. Rename or move that file and try undo again. The message also appears while the drive with the Losers folder isn't connected.
+
+### "Undo the pick without this image?"
+The image that lost is no longer in the Losers folder, for example because you emptied it. **Yes** takes the pick back without that image, **No** keeps the pick.
 
 ### The **Send to Image Preparer** button is missing
 It appears when the tournament is decided, and only if:

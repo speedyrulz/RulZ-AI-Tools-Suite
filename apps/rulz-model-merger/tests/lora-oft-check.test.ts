@@ -69,6 +69,23 @@ describe('describeLoraFile: names ComfyUI changes', () => {
   })
 })
 
+describe('describeLoraFile: rarer forms ComfyUI also loads', () => {
+  const t = { dtype: 'F32', shape: [8, 8], offsets: [0, 0] as [number, number] }
+  const file = (tensors: SafetensorsHeader['tensors']): SafetensorsHeader => ({ tensors, metadata: {}, headerBytes: 10, headerSha256: 'x', fileBytes: 1000 })
+  const base = file({ 'blocks.0.attn.weight': t, 'blocks.1.attn.weight': t })
+  const x = 'diffusion_model.blocks.0.attn'
+
+  it('a GLoRA file fits the model its layers are in, and not another one', () => {
+    const glora = (m: string): SafetensorsHeader => file({ [`${m}.a1.weight`]: t, [`${m}.a2.weight`]: t, [`${m}.b1.weight`]: t, [`${m}.b2.weight`]: t, [`${m}.alpha`]: t })
+    expect(describeLoraFile('g', glora(x), base, null)).toMatchObject({ format: 'GLoRA', modules: 1, match: 1 })
+    expect(describeLoraFile('g', glora('diffusion_model.other.0'), base, null)).toMatchObject({ modules: 1, match: 0 })
+  })
+
+  it('a file that replaces whole weights', () => {
+    expect(describeLoraFile('s', file({ [`${x}.set_weight`]: t }), base, null)).toMatchObject({ modules: 1, match: 1 })
+  })
+})
+
 describe('describeLoraFile: OFT and BOFT', () => {
   it('reads a plain OFT file with its block size and fits it against A', () => {
     const d = describeLoraFile('o.safetensors', oft(4, { b: 32 }), A, null)

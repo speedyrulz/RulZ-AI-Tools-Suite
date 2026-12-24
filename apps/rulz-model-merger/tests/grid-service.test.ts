@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import * as nativePath from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GridAxis, GridJob, GridRecord, GridRequest, GridTemplateInfo } from '@shared/grid'
 import { DEFAULT_RECIPE, type MergeRecipe } from '@shared/merge'
 import type { ComfyEventHandlers, HistoryEntry, HistoryImage } from '../src/main/comfy/client'
+import type { OwnFolders } from '../src/main/grid/inputs'
 import { GridService, type GridClient } from '../src/main/grid/service'
 import type { MergeConnection } from '../src/main/merge/runner'
 
@@ -15,7 +18,9 @@ vi.mock('../src/main/merge/graph', () => ({
 }))
 // The inputs of the block node the server reports; null = the server gives none (the node is not listed).
 let blockInputsReported: string[] | null = ['input', 'middle', 'out']
-vi.mock('../src/main/merge/inspect', () => ({
+vi.mock('../src/main/merge/inspect', async (importOriginal) => ({
+  // A sweep with LoRAs on the own server reads their headers: the real reader of them.
+  describeLoraFile: (await importOriginal<typeof import('../src/main/merge/inspect')>()).describeLoraFile,
   blockNodeOptions: () => (blockInputsReported ? [{ node: 'ModelMergeBlocks', inputs: blockInputsReported }] : [])
 }))
 
@@ -1497,5 +1502,118 @@ describe('second setting: reading records', () => {
     const rec = JSON.parse(await readFile(join(gridsDir, 'v05', 'grid.json'), 'utf8')) as Record<string, unknown>
     expect('version' in rec).toBe(false)
     expect(Object.keys((rec.job as GridJob).request)).toEqual(Object.keys(old))
+  })
+})
+
+describe('input files and file records', () => {
+  const sha = (text: string): string => createHash('sha256').update(text).digest('hex')
+  const inputName = (content: string, name: string): string => `rulz_${sha(content).slice(0, 16)}_${name}`
+  const sent = (): unknown[] => fake.client.queued.map((q) => (q.prompt['3'] as { inputs: { image: string } }).inputs.image)
+  const template = {
+    inspectTemplate: (_json: unknown, path: string) => info(path),
+    checkTemplateForRecipe: () => null,
+    checkTemplateForModelFile: () => null,
+    buildGridPrompt: () => ({ '3': { class_type: 'LoadImage', inputs: { image: 'a.png' } } }),
+    buildModelFilePrompt: () => ({ '3': { class_type: 'LoadImage', inputs: { image: 'a.png' } } })
+  }
+  let folders: OwnFolders
+
+  const put = async (file: string, content: string | Buffer): Promise<void> => {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, content)
+  }
+  const model = (tag: string): Buffer => {
+    const header = Buffer.from(JSON.stringify({ __metadata__: { tag }, w: { dtype: 'U8', shape: [1], data_offsets: [0, 1] } }))
+    const length = Buffer.alloc(8)
+    length.writeBigUInt64LE(BigInt(header.length))
+    return Buffer.concat([length, header, Buffer.from([1])])
+  }
+  const withInputs = (extra: Partial<ConstructorParameters<typeof GridService>[0]> = {}): GridService => service({ template, ownFolders: () => folders, ...extra })
+  const gridFolders = async (): Promise<string[]> => readdir(gridsDir).catch(() => [])
+  const saved = async (id: string): Promise<GridRecord> => JSON.parse(await readFile(join(gridsDir, id, 'grid.json'), 'utf8')) as GridRecord
+
+  beforeEach(async () => {
+    folders = { base: join(root, 'base'), comfy: join(root, 'ComfyUI'), models: join(root, 'models'), path: nativePath }
+    await put(join(folders.comfy, 'input', 'a.png'), 'picture')
+    await put(join(folders.models, 'diffusion_models', 'a.safetensors'), model('a'))
+    await put(join(folders.models, 'diffusion_models', 'b.safetensors'), model('b'))
+  })
+
+  it('copies the input file over, sends the copy’s name and keeps the workflow’s name in template.json', async () => {
+    const svc = withInputs()
+    const job = await svc.start(req({ prompts: ['one'] }))
+    await waitDone(svc, job.id)
+    const name = inputName('picture', 'a.png')
+    expect(sent()).toEqual([name, name])
+    expect(await readFile(join(folders.base, 'input', name), 'utf8')).toBe('picture')
+    expect(await readFile(join(gridsDir, job.id, 'template.json'), 'utf8')).toBe(JSON.stringify(TEMPLATE))
+  })
+
+  it('records the models and input files, and keeps the records through a reload and favourites', async () => {
+    const svc = withInputs()
+    const job = await svc.start(req({ prompts: ['one'] }))
+    const records = [
+      { kind: 'model', name: 'a.safetensors' },
+      { kind: 'model', name: 'b.safetensors' },
+      { kind: 'input', name: 'a.png', size: 7, hash: sha('picture') }
+    ]
+    expect(job.files).toMatchObject(records)
+    expect((await saved(job.id)).job.files).toEqual(job.files)
+    // The layout version does not change: older apps go on showing the sweep.
+    expect((await saved(job.id)).version).toBeUndefined()
+    await waitDone(svc, job.id)
+    expect((await svc.setFavourites(job.id, [{ col: 0, row: 0 }])).files).toEqual(job.files)
+    const later = withInputs()
+    expect((await later.list())[0].files).toEqual(job.files)
+    expect((await later.setFavourites(job.id, [{ col: 1, row: 0 }])).files).toEqual(job.files)
+    expect((await saved(job.id)).job.files).toEqual(job.files)
+  })
+
+  it('records only what the recipe loads, and a file that cannot be read never stops the sweep', async () => {
+    const svc = withInputs()
+    const loras = [{ name: 'gone.safetensors', strength: 1, clipStrength: 1 }]
+    const job = await svc.start(req({ recipe: { ...recipe, mode: 'bake', loras }, axis: loraAxis(0), prompts: ['one'] }))
+    expect(job.files?.map((f) => `${f.kind} ${f.name}`)).toEqual(['model a.safetensors', 'input a.png'])
+    expect((await waitDone(svc, job.id)).status).toBe('done')
+  })
+
+  it('does the same for a Model file sweep and records its model files', async () => {
+    const svc = withInputs({ listModelFiles: async () => ['a.safetensors', 'b.safetensors'] })
+    const job = await svc.start(req({ axis: { kind: 'modelFile', loraIndex: null, values: [0, 1], models: ['a.safetensors', 'b.safetensors'] }, prompts: ['one'] }))
+    await waitDone(svc, job.id)
+    expect(sent()).toEqual([inputName('picture', 'a.png'), inputName('picture', 'a.png')])
+    expect(job.files?.map((f) => `${f.kind} ${f.name}`)).toEqual(['model a.safetensors', 'model b.safetensors', 'input a.png'])
+  })
+
+  it('refuses the start when a file is found nowhere, and leaves nothing behind', async () => {
+    await rm(join(folders.comfy, 'input', 'a.png'))
+    await expect(withInputs().start(req())).rejects.toThrow('The workflow reads files that were not found: "a.png"')
+    expect(await gridFolders()).toEqual([])
+    expect(fake.client.queued).toEqual([])
+  })
+
+  it('makes no sweep when the app closes while the files are brought over', async () => {
+    let svc: GridService | null = null
+    svc = withInputs({
+      ownFolders: () => {
+        svc?.close()
+        return folders
+      }
+    })
+    await expect(svc.start(req())).rejects.toThrow('The app is closing.')
+    expect(await gridFolders()).toEqual([])
+    expect(fake.client.queued).toEqual([])
+  })
+
+  it('leaves a sweep on a server by URL as it was', async () => {
+    fake.conn = { ...fake.conn, own: false }
+    const ownFolders = vi.fn(() => folders)
+    const svc = withInputs({ ownFolders })
+    const job = await svc.start(req({ prompts: ['one'] }))
+    await waitDone(svc, job.id)
+    expect(ownFolders).not.toHaveBeenCalled()
+    expect(sent()).toEqual(['a.png', 'a.png'])
+    expect(job.files).toBeUndefined()
+    expect(await readdir(join(folders.base, 'input')).catch(() => null)).toBeNull()
   })
 })

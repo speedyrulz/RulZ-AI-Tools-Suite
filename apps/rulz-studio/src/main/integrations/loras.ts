@@ -3,9 +3,10 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { LoraEntry } from '@shared/loraFiles'
 import type { AdapterType, Family, LoraInfo } from '@shared/types'
 import type { LoraCatalog, ServerHandle } from '../contracts'
-import { fileSize, modelFilePath, readSafetensorsHeader, type SafetensorsHeader } from './wslFiles'
+import { fileInfo, modelFilePath, readSafetensorsHeader, type FileInfo, type SafetensorsHeader } from './wslFiles'
 import { readModelLibraryTriggers, splitTriggerWords, type ModelLibraryQuery } from './modelLibrary'
 
 // ---- family ------------------------------------------------------------------------------------------------------
@@ -196,12 +197,12 @@ export interface LoraCatalogDeps {
   /** Replaceable for tests. */
   readHeader?: (path: string) => Promise<SafetensorsHeader>
   readModelLibrary?: (q: ModelLibraryQuery) => string[]
-  fileSizeOf?: (path: string) => Promise<number | undefined>
+  fileInfoOf?: (path: string) => Promise<FileInfo | undefined>
   concurrency?: number
 }
 
 interface Entry {
-  info: LoraInfo
+  info: LoraEntry
   /** Trigger words from the other sources, used when Studio's own list has none. */
   other: { triggers: string[]; source: LoraInfo['triggerSource'] }
 }
@@ -212,7 +213,7 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
   const library =
     deps.readModelLibrary ?? ((q: ModelLibraryQuery) => (deps.modelLibraryIndexPath ? readModelLibraryTriggers(deps.modelLibraryIndexPath, q) : []))
   const concurrency = deps.concurrency ?? 8
-  const sizeOf = deps.fileSizeOf ?? fileSize
+  const infoOf = deps.fileInfoOf ?? fileInfo
   const entries = new Map<string, Entry>()
 
   function studioWords(file: string, hash: string | undefined): string[] {
@@ -223,7 +224,7 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
     return byFile && byFile.length > 0 ? byFile : []
   }
 
-  function applyTriggers(e: Entry): LoraInfo {
+  function applyTriggers(e: Entry): LoraEntry {
     const own = studioWords(e.info.file, e.info.headerHash)
     if (own.length > 0) return { ...e.info, triggers: own, triggerSource: 'studio' }
     return { ...e.info, triggers: e.other.triggers, triggerSource: e.other.triggers.length > 0 ? e.other.source : 'none' }
@@ -242,22 +243,23 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
       /* the server may not answer for this file */
     }
     let header: SafetensorsHeader | undefined
-    let sizeBytes: number | undefined
+    let onDisk: FileInfo | undefined
     if (unc) {
       try {
         header = await readHeader(unc)
       } catch {
         /* unreadable (a WSL or drive that does not answer): family and adapter come from the other rules */
       }
-      sizeBytes = await sizeOf(unc)
+      onDisk = await infoOf(unc)
     }
     if (!notes && header && Object.keys(header.metadata).length > 0) notes = header.metadata
     const keys = header?.keys ?? []
     const { family, source } = resolveFamily(notes, file, keys)
-    const info: LoraInfo = { file, familySource: source, adapter: adapterFromKeys(keys), triggers: [], triggerSource: 'none' }
+    const info: LoraEntry = { file, familySource: source, adapter: adapterFromKeys(keys), triggers: [], triggerSource: 'none' }
     if (family) info.family = family
     if (header) info.headerHash = header.headerHash
-    if (sizeBytes !== undefined) info.sizeBytes = sizeBytes
+    if (onDisk) info.sizeBytes = onDisk.size
+    if (onDisk?.addedAt !== undefined) info.addedAt = onDisk.addedAt
 
     let other: Entry['other'] = { triggers: [], source: 'none' }
     const fromLibrary = linuxPath ? library({ linuxPath }) : comfyRoot && unc ? library({ winPath: unc }) : []
@@ -269,7 +271,7 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
     return { info, other }
   }
 
-  async function list(server: ServerHandle): Promise<LoraInfo[]> {
+  async function list(server: ServerHandle): Promise<LoraEntry[]> {
     const files = await server.client.listModels('loras')
     const results: Entry[] = new Array(files.length)
     let next = 0
@@ -288,12 +290,12 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
   return {
     list,
 
-    get(file: string): LoraInfo | undefined {
+    get(file: string): LoraEntry | undefined {
       const e = entries.get(file)
       return e ? applyTriggers(e) : undefined
     },
 
-    async setTriggers(file: string, words: string[]): Promise<LoraInfo> {
+    async setTriggers(file: string, words: string[]): Promise<LoraEntry> {
       const clean = words.map((w) => w.trim()).filter((w, i, a) => w && a.indexOf(w) === i)
       let e = entries.get(file)
       if (!e) {
