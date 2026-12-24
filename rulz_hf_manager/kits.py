@@ -140,6 +140,27 @@ def save(kit: Kit) -> Kit:
     return stored
 
 
+def unreadable() -> int:
+    """How many stored kits ``list_kits`` leaves out: the page says that they are there, not what they held."""
+    with config.lock():
+        return sum(_read(item) is None for item in config.get().vast_kits)
+
+
+def rename(old: str, new: str) -> bool:
+    """Give the kit another name, where it stands; False when there is no kit named ``old``. ValueError when the new
+    name will not do or is another kit's (a rename never replaces one), OSError when the file cannot be written."""
+    name = check_name(new)
+    with config.lock():
+        items = config.get().vast_kits
+        if not any(_is_named(item, old) for item in items):
+            return False
+        if name.casefold() != old.strip().casefold() and any(_is_named(item, name) for item in items):
+            raise ValueError('Another kit has this name.')
+        # A new dict, never the stored one changed: a failed save puts the old list back.
+        _store([{**item, 'name': name} if _is_named(item, old) else item for item in items])
+    return True
+
+
 def delete(name: str) -> bool:
     """Remove the kit of that name; False when there is none. OSError when the settings file cannot be written."""
     with config.lock():
