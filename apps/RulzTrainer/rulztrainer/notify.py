@@ -33,6 +33,8 @@ LOCAL_KINDS = {
     "run_stopped": "A run on this PC was stopped",
     "run_slow": "A run on this PC is getting slower",
     "queue_empty": "The queue is empty",
+    "test_finished": "An automatic LoRA test finished (names the winner)",
+    "test_failed": "An automatic LoRA test failed or could not start",
 }
 FLEET_KINDS = {
     "fleet_run_done": "A vast.ai run finished",
@@ -50,7 +52,7 @@ SPEND_KINDS = {
 }
 EVENT_LABELS = {**LOCAL_KINDS, **FLEET_KINDS, **SPEND_KINDS}
 DEFAULT_EVENTS = ["run_finished", "run_failed", "fleet_run_done", "fleet_run_failed", "fleet_run_lost",
-                  "queue_empty", "fleet_watch", "budget", "credit_low"]
+                  "queue_empty", "fleet_watch", "budget", "credit_low", "test_finished", "test_failed"]
 
 DEFAULTS = {"channels": [], "fleet_cursor_owner": ""}
 RETRIES = 2  # after the first try
@@ -184,13 +186,18 @@ def message(event: dict) -> tuple[str, str]:
     inst = event.get("instance")
     on = f" on instance {inst}" if inst not in (None, "") else ""
     extra = _plain(event.get("message"))
+    untested = f". Not tested: {_plain(event.get('not_tested'))}" if event.get("not_tested") else ""
     if not fleet:
         if kind == "run_finished":
-            return "Run finished", f"Run {job} finished{at}"
+            return "Run finished", f"Run {job} finished{at}{untested}"
         if kind == "run_failed":
             return "Run failed", f"Run {job} failed{at}"
-        if kind == "run_stopped":
-            return "Run stopped", f"Run {job} was stopped{at}"
+        if kind == "run_stopped":  # (untested: one that ended early by its own rule)
+            return "Run stopped", f"Run {job} was stopped{at}{untested}"
+        if kind == "test_finished":
+            return "LoRA test finished", f"Run {job}: {extra}"
+        if kind == "test_failed":
+            return "LoRA test failed", f"Run {job}: {extra}"
         if kind == "run_slow":
             sec, ratio = event.get("seconds"), event.get("ratio")
             try:

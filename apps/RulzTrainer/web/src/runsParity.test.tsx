@@ -525,6 +525,17 @@ describe('Import old runs on the Runs page', () => {
   const importButton = (): HTMLButtonElement =>
     ([...document.querySelectorAll('.rn-bar button')].find((b) => /^Import/.test(b.textContent ?? '')) as HTMLButtonElement | undefined) ?? button('Import old runs')
 
+  it('says beside the queue that the next run waits for an automatic LoRA test', async () => {
+    const s = runsServer(true)
+    const hold = 'Waiting for the automatic LoRA test of a to start.'
+    const waiting = [{ id: 'queue:q1', entry: 'q1', job: 'b', label: '', added: 1, position: 0, steps: 5, model: 'm', adapter: 'lora', race: false }]
+    s.on('GET /api/v1/runs', () => ({ status: 200, body: { rev: '1', runs: [row('history:a')], queue: { paused: false, hold, waiting, recent: [], after: null, autostop: null }, history: { folder: '', missing: false, moving: false } } }))
+    install(s)
+    await mount(createElement(RunsPage))
+    await until(() => !!document.querySelector(`.rn-grp__ops [title="${hold}"]`), 'the badge')
+    expect(document.querySelector(`.rn-grp__ops [title="${hold}"]`)?.textContent).toBe('Waits for a LoRA test')
+  })
+
   it('starts the job, follows it, says what was imported and reads the list again', async () => {
     const s = runsServer(true)
     let polled = 0

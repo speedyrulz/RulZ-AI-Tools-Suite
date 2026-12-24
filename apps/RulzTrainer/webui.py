@@ -48,6 +48,7 @@ from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import notify_media
 from rulztrainer import awake as rulz_awake  # Windows' "do not sleep" while this PC works
+from rulztrainer import autotest as rulz_autotest  # a LoRA test of a run's saves when it ends (off by default)
 from rulztrainer import gpubusy as rulz_gpubusy  # "a GPU of this run is already in use" (a warning only)
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
@@ -413,7 +414,22 @@ def pc_work(waiting: int, remote: dict | None = None) -> list[str]:
     return rulz_power.blockers(run_active=_running(), waiting=waiting,
                                # (a Score sample folders run counts as a test here: the PC must not sleep under it)
                                lora_test=lt_live_test() is not None or scoreruns.holder(sf_root()) is not None,
-                               remote_render=rendering, **remote)
+                               auto_tests=len(auto_tests_waiting()), remote_render=rendering, **remote)
+
+
+AUTO_TESTS = rulz_autotest.AutoTests(ROOT / "output" / "_autotests.json")  # the automatic tests waiting and running
+
+
+def auto_tests_waiting() -> list[str]:
+    """The runs whose automatic test has not started yet (autotest_tick starts it). While there is one the queue waits
+    and the PC stays on. Never raises: what cannot be read must not hold the queue."""
+    if VAST_INSTANCE is not None:
+        return []
+    try:
+        return AUTO_TESTS.waiting()
+    except Exception as e:  # noqa: BLE001
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+        return []
 
 
 def after_queue_blockers(remote: dict | None = None) -> list[str]:
@@ -1928,14 +1944,15 @@ def _queue_tick_locked() -> None:
                 ended_run = (job_dir, JOB.watched.get("created") if JOB.watched.get("created_pid") == seen else None,
                              seen, ended_status)
             running = _running()
+        auto_test_ended(ended, ended_run)  # (noted under the lock: no moment in which the queue looks free)
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab); so does a Score
-        # sample folders run on a GPU (4d)
+        # sample folders run on a GPU (4d), and an automatic test that has not started yet
         held: list[bool] = []  # whether a LoRA test or a Score run holds a GPU: looked at once per tick, when first needed
         # (a start of either takes the start lock this tick holds, and starting the queued run touches neither)
 
         def other_holds() -> bool:
             if not held:
-                held.append(lt_live_test() is not None or sf_holder_text() is not None)
+                held.append(bool(auto_tests_waiting()) or lt_live_test() is not None or sf_holder_text() is not None)
             return held[0]
 
         aside = QUEUE.moved_aside
@@ -1961,6 +1978,9 @@ def _queue_tick_locked() -> None:
     if done is not None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
     if ended is not None:
+        why = auto_test_skipped(ended_run)
+        if why:
+            ended = {**ended, "not_tested": why}
         media = run_media(ended, ended_run[0], ended_run[3], ended_run[1]) if ended_run is not None else {}
         notify_post(ended, **media)
         if ended_run is not None and VAST_INSTANCE is None:  # the launcher's note (never raises; nothing without a launcher folder)
@@ -1998,6 +2018,210 @@ def slow_notify() -> None:
         print(f"[notify] {type(e).__name__}", flush=True)
 
 
+# ---------------------------------------------------------------- the automatic test when a run ends (autotest.py)
+
+def auto_test_ended(ended: dict | None, run: tuple | None) -> None:
+    """A watched run of this PC ended (queue_tick, under its locks: only small files are touched). With the switch on a
+    finished run's test waits from this moment; for a stopped or failed one the reason is kept. Never raises."""
+    if ended is None or run is None or VAST_INSTANCE is not None:
+        return
+    try:
+        if not rulz_autotest.load(SETTINGS_FILE):
+            return
+        job_dir, created, pid, status = run
+        why = rulz_autotest.end_reason(status, (Path(job_dir) / "STOP").exists(), pid in JOB.killed_pids)
+        if why:
+            AUTO_TESTS.note(Path(job_dir).name, "skipped", f"Not tested: {why}.")
+        else:
+            AUTO_TESTS.add(job_dir, f"{job_dir}|{pid}|{created}")
+    except Exception as e:  # noqa: BLE001  (the run goes untested; the queue goes on)
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+
+
+def _auto_test_skip(entry: dict) -> str:
+    """Why this waiting run cannot be tested after all ("" when it can). It is dropped then, with the reason kept."""
+    cfg = TrainConfig.load_report(Path(entry["job_dir"]) / "config.yaml")[0]
+    why = rulz_autotest.run_reason(cfg, entry["job_dir"])
+    if why:
+        AUTO_TESTS.finish(entry, "skipped", f"Not tested: {why}.")
+        print(f"[auto test] {entry['job']}: not tested: {why}", flush=True)
+    return why
+
+
+def auto_test_skipped(run: tuple | None) -> str:
+    """For the message about a run that has just ended: why it is not tested ("" when it is, or with the switch off).
+    Never raises."""
+    if run is None:
+        return ""
+    try:
+        entry = next((e for e in AUTO_TESTS.pending() if e["job_dir"] == os.fspath(run[0])), None) \
+            if VAST_INSTANCE is None else None
+        return _auto_test_skip(entry) if entry is not None else ""
+    except Exception as e:  # noqa: BLE001  (autotest_tick looks again, and drops it when that fails too)
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+        return ""
+
+
+AUTO_TEST_REFUSED = "The LoRA test could not start. The reason is under Test the LoRAs when a run ends in Settings."
+
+
+def _auto_test_tell(entry: dict, kind: str, text: str, detail: str = "") -> None:
+    """The entry is over: keep the sentence and send it, once (another WebUI on this folder may have done so). detail:
+    an error's own words, for the line beside the switch and the console only: they can hold folder names, and a message
+    leaves this PC."""
+    here = f"{text} {detail}".strip()
+    if AUTO_TESTS.finish(entry, "done" if kind == "test_finished" else "failed", here):
+        print(f"[auto test] {entry['job']}: {here}", flush=True)
+        notify_post({"kind": kind, "source": "local", "job": entry["job"], "message": text})
+
+
+def _run_unsettled() -> bool:
+    """A training run goes, or a watched one has ended and queue_tick has not dealt with that yet: out-of-memory
+    recovery may start it again, and does not beside a LoRA test."""
+    return _running() or JOB.watched.get("pid") is not None
+
+
+def _auto_test_start(entry: dict) -> None:
+    """Start the waiting test, or leave it waiting while something else has the GPU: as long as it takes for what holds
+    the queue by itself, up to autotest.START_LIMIT for the rest."""
+    if entry.get("test_id") and (lt_root() / entry["test_id"]).is_dir():  # started just before the WebUI went away
+        AUTO_TESTS.started(entry)
+        return
+    if not rulz_autotest.load(SETTINGS_FILE):
+        AUTO_TESTS.finish(entry, "skipped", "Not tested: the automatic test was switched off.")
+        return
+    if _run_unsettled() or lt_live_test() is not None or sf_holder_text() is not None:
+        AUTO_TESTS.unblocked(entry)  # a run started by hand, another test or a scoring run: the queue waits for them too
+        return
+    cfg = TrainConfig.load_report(Path(entry["job_dir"]) / "config.yaml")[0]
+    if _auto_test_skip(entry):
+        return
+    # (before the saves are compared, which can read whole files: not at every look while the GPU is taken)
+    busy = next(iter(lt_local_busy([rulz_autotest.device_of(cfg)]).values()), None)
+    if not busy:
+        status = job_state.read_status(entry["job_dir"])
+        saves = rulz_autotest.pick_saves(entry["job_dir"], cfg.job_name, status=status, resume_state=cfg.resume_state)
+        if not saves:
+            AUTO_TESTS.finish(entry, "skipped", "Not tested: no saved LoRA was found.")
+            return
+        run_id = status.get("run_id") if isinstance(status, dict) else None
+        picks = [{**s, "config": Path(entry["job_dir"]) / "config.yaml",
+                  "run_id": run_id if lt_valid_run_id(run_id) else None} for s in saves]
+        spec, problem, _ = lt_form_spec(f"Automatic test: {entry['job']}", picks,
+                                        rulz_autotest.prompts(cfg, lt_preset_prompt), list(rulz_autotest.SEEDS),
+                                        list(rulz_autotest.STRENGTHS), [], [rulz_autotest.device_of(cfg)], no_lora=True)
+        if spec is None:
+            _auto_test_tell(entry, "test_failed", AUTO_TEST_REFUSED, problem)
+            return
+        spec["auto"] = True  # (a marker only: the tester ignores it)
+        spec["test_id"] = entry.get("test_id") or loratest.new_test_id()
+        AUTO_TESTS.starting(entry, spec["test_id"])
+        names = spec["devices"]
+        state, _, text = lt_start_result(spec, {}, held_fn=lambda: (
+            {d: "a training run uses it" for d in names} if _run_unsettled() else lt_local_busy(names)))
+        if state == "started":
+            AUTO_TESTS.started(entry)
+            print(f"[auto test] {entry['job']}: {text}", flush=True)
+            return
+        if state == "launch_failed":
+            _auto_test_tell(entry, "test_failed", "The LoRA test did not start. Open it in Test LoRAs for the reason.",
+                            text)
+            return
+        if state != "busy":
+            _auto_test_tell(entry, "test_failed", AUTO_TEST_REFUSED, text)
+            return
+        busy = text
+    if AUTO_TESTS.blocked(entry) >= rulz_autotest.START_LIMIT:
+        _auto_test_tell(entry, "test_failed", f"The LoRA test was dropped: it could not start within "
+                                              f"{rulz_autotest.START_LIMIT / 60:.0f} minutes ({busy}).")
+
+
+def _auto_test_watch(entry: dict) -> None:
+    """Has a started test ended? Then tell what it found. It never holds anything: a live test does that by itself."""
+    d = lt_root() / str(entry.get("test_id") or "")
+    if not entry.get("test_id") or not d.is_dir():
+        AUTO_TESTS.finish(entry, "stopped", "Its LoRA test was deleted.")
+        return
+    try:
+        status, age = loratest.read_json(d / "status.json"), time.time() - (d / "status.json").stat().st_mtime
+    except (OSError, ValueError):
+        return  # (being written)
+    state = loratest.effective_state(status, age)
+    if state == "done":
+        try:
+            results = loratest.read_json(d / "results.json")
+        except (OSError, ValueError):
+            results = None
+        _auto_test_tell(entry, "test_finished", rulz_autotest.result_text(results))
+    elif state == "stopped":
+        AUTO_TESTS.finish(entry, "stopped", "You stopped its LoRA test.")
+    elif state in loratest.FINAL_STATES:
+        _auto_test_tell(entry, "test_failed", rulz_autotest.failure_text(status))
+
+
+def autotest_tick() -> None:
+    """Start the automatic test that waits and tell about the ones that ended (queue_loop calls it, outside the queue's
+    locks). Never raises, and a waiting test that meets an error is dropped: it holds the queue while it waits."""
+    if VAST_INSTANCE is not None:
+        return
+    try:
+        for entry in AUTO_TESTS.watching():
+            try:
+                _auto_test_watch(entry)
+            except Exception as e:  # noqa: BLE001  (results.json is odd)
+                print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+                _auto_test_tell(entry, "test_finished", rulz_autotest.result_text(None))
+    except Exception as e:  # noqa: BLE001  (on its own: the waiting test below must still be started or dropped)
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+    try:
+        entry = next(iter(AUTO_TESTS.pending()), None)
+        if entry is None:
+            return
+        try:
+            _auto_test_start(entry)
+        except Exception as e:  # noqa: BLE001
+            print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+            _auto_test_tell(entry, "test_failed", f"The LoRA test could not start ({type(e).__name__}).")
+    except Exception as e:  # noqa: BLE001  (auto_tests_waiting then reads nothing either: the queue is not held)
+        print(f"[auto test] {type(e).__name__}: {e}", flush=True)
+
+
+def auto_test_hold() -> str:
+    """What the queue waits for while an automatic test has not started yet ("" when none waits)."""
+    waiting = auto_tests_waiting()
+    return f"Waiting for the automatic LoRA test of {waiting[0]} to start" if waiting else ""
+
+
+def auto_test_view() -> dict | None:
+    """For both Settings pages: {"note", "state"}: waiting, testing, or how the last one went (done, failed, stopped,
+    skipped); an empty note before the first. None on a vast.ai instance, which has no automatic test."""
+    if VAST_INSTANCE is not None:
+        return None
+    hold = auto_test_hold()
+    if hold:
+        return {"note": f"{hold}.", "state": "waiting"}
+    try:
+        going, last = AUTO_TESTS.watching(), AUTO_TESTS.last()
+    except Exception:  # noqa: BLE001
+        going, last = [], {}
+    if going:
+        return {"note": f"Testing the LoRAs of {going[0]['job']} now.", "state": "testing"}
+    if not isinstance(last.get("text"), str):
+        return {"note": "", "state": ""}
+    return {"note": f"Last run, {last.get('job')}: {last['text']}", "state": str(last.get("state") or "")}
+
+
+def auto_test_review(cfg: TrainConfig) -> str:
+    """What the summary before a start says while the switch is on: that this run will be tested, or why not."""
+    if VAST_INSTANCE is not None or not rulz_autotest.load(SETTINGS_FILE):
+        return ""
+    why = rulz_autotest.config_reason(cfg)
+    if why:
+        return f"When this run ends, its LoRAs are not tested: {why}."
+    return ("When this run ends, its LoRAs are tested before the next queued run starts (up to "
+            f"{lt_estimate_text(rulz_autotest.MAX_PICTURES, 1)}).")
+
+
 def autostop_tick() -> tuple[bool, str] | None:
     """One look for "stop this instance when the runs are done": a LoRA test and a Score sample folders run hold it
     off (as they do for after_queue_blockers), else the instance would stop in the middle of one."""
@@ -2018,6 +2242,7 @@ def queue_loop() -> None:
             gpu_own_tick()  # before queue_tick: it starts the next run, which must know what the last one held
         except Exception as e:  # noqa: BLE001
             print(f"[gpu] {type(e).__name__}: {e}", flush=True)
+        autotest_tick()  # before queue_tick: what a test found is told before the next run starts (never raises)
         try:
             if not started:  # before the first tick, which would start a waiting run; tried again when it fails
                 if QUEUE.on_startup(_running()):
@@ -12995,6 +13220,9 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         out.append(("warning", taken))
     if not remote:  # this PC's GPUs: nothing to a run on vast.ai
         out += [("warning", w) for w in (gpu_busy_warnings(cfg, fresh=False) if gpu is None else gpu)]
+        tested = auto_test_review(cfg)
+        if tested:
+            out.append(("info", tested))
     try:
         cfg.validate()
     except ValueError as e:
@@ -16588,39 +16816,47 @@ def lt_spec_key(spec: dict) -> str:
 
 def lt_start(spec: dict, held: dict[str, str], base: Path | None = None, launch=None,
              held_fn=None) -> tuple[str | None, str]:
-    """Write the spec (loratest.cmd_new) and start the run detached. (test id, message); the id is None when nothing
-    was started. All under the start lock the queue and Start training use, with the live-test and GPU checks made
-    again inside it (held_fn() gives the GPUs a training job holds right now; else `held` is used): a test and a
-    training run cannot both start in the same moment. A second test is not started beside a live one."""
+    """lt_start_result for a page: (test id, message); the id is None when nothing was started."""
+    return lt_start_result(spec, held, base, launch, held_fn)[1:]
+
+
+def lt_start_result(spec: dict, held: dict[str, str], base: Path | None = None, launch=None,
+                    held_fn=None) -> tuple[str, str | None, str]:
+    """Write the spec (loratest.cmd_new) and start the run detached. (state, test id, message); the state is "started",
+    "busy" (a test, a run or a model deletion is in the way: it can work later), "refused" (the spec) or
+    "launch_failed" (the test is saved, failed, and has an id). All under the start lock the queue and Start training
+    use, with the live-test and GPU checks made again inside it (held_fn() gives the GPUs a training job holds right
+    now; else `held` is used): a test and a training run cannot both start in the same moment. A second test is not
+    started beside a live one."""
     base = Path(base) if base is not None else ROOT
     try:  # a deletion of downloaded models (a rental) must not run beside a test's start; its lock comes first
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
             return _lt_start_checked(spec, held, base, launch, held_fn)
     except modelstore.CleanupBusy as e:
-        return None, f"Not started: {e}"
+        return "busy", None, f"Not started: {e}"
 
 
-def _lt_start_checked(spec: dict, held: dict[str, str], base: Path, launch, held_fn) -> tuple[str | None, str]:
-    """lt_start's checks and start (the caller holds the start lock and the model cleanup lock)."""
+def _lt_start_checked(spec: dict, held: dict[str, str], base: Path, launch, held_fn) -> tuple[str, str | None, str]:
+    """lt_start_result's checks and start (the caller holds the start lock and the model cleanup lock)."""
     live = lt_live_test(loratest.tests_root(base))
     if live:
-        return None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
+        return "busy", None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
     busy = held_fn() if held_fn is not None else held
     clash = [d for d in spec.get("devices") or [] if d in busy]
     if clash:
-        return None, f"Not started: {clash[0]} is busy ({busy[clash[0]]}). Pick another GPU."
+        return "busy", None, f"Not started: {clash[0]} is busy ({busy[clash[0]]}). Pick another GPU."
     try:
         tid = loratest.cmd_new(json.dumps(spec), base)
     except loratest.SpecError as e:
-        return None, f"Not started: {e}"
+        return "refused", None, f"Not started: {e}"
     test_dir = loratest.tests_root(base) / tid
     try:
         (launch or lt_launch)(test_dir, base)
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001  (whatever it was, the test must not be left "queued": that holds the queue)
         loratest.write_json(test_dir / "status.json", {"state": "failed", "test_id": tid, "pid": None,
                                                          "error": f"could not start: {e}"})
-        return tid, f"The test was saved but did not start: {e}"
-    return tid, f"Started test {tid}."
+        return "launch_failed", tid, f"The test was saved but did not start: {e}"
+    return "started", tid, f"Started test {tid}."
 
 
 def lt_launch(test_dir: Path, base: Path | None = None) -> int:
@@ -27318,6 +27554,26 @@ def build_page(local: bool = True):
                             hint("Windows does not go to sleep by itself during a run, a queue that is not paused, a "
                                  "LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can "
                                  "still turn off.")
+                    auto_test_note = None
+                    if VAST_INSTANCE is None and local:
+                        def auto_test_changed(e):
+                            try:
+                                rulz_autotest.save(SETTINGS_FILE, bool(e.value))
+                            except OSError as err:
+                                ui.notify(f"Could not save the setting: {err}", type="negative")
+
+                        with ui.column().classes("rz-intro w-full gap-2"):
+                            ui.switch("Test the LoRAs when a run ends", value=rulz_autotest.load(SETTINGS_FILE),
+                                      on_change=auto_test_changed)
+                            hint("When a run on this PC finishes, its best, final and 2 newest saves are tested at "
+                                 "strengths 0.8, 1.0 and 1.2, and once without a LoRA, before the next queued run "
+                                 f"starts (up to {lt_estimate_text(rulz_autotest.MAX_PICTURES, 1)}). Sleep or shutdown "
+                                 "waits for it.")
+                            hint("Not tested: runs you stopped, failed runs, video, races, fine-tunes, LoRA Isolation "
+                                 "and per-person runs, and runs with block swap but no Sampling model. For a message "
+                                 "with the winner, tick the two automatic test events under Notifications.")
+                            auto_test_note = hint("")
+                            auto_test_note.visible = False
                     if local:
                         def busy_warn_changed(e):
                             if not rulz_gpubusy.valid(e.value):  # an empty or out-of-range box saves nothing
@@ -27881,18 +28137,19 @@ def build_page(local: bool = True):
 
             def queue_draw(force: bool = False):
                 q = QUEUE.snapshot()
-                test_hold = bool(q["waiting"]) and not q["paused"] and lt_live_test() is not None
+                waits = bool(q["waiting"]) and not q["paused"]
+                hold_text = (auto_test_hold() or ("Waiting for the LoRA test to finish" if lt_live_test() is not None
+                                                  else "")) if waits else ""
                 sig = json.dumps([[e["id"] for e in q["waiting"]], q["paused"], [r.get("started") or r.get("error")
-                                                                                  for r in q["recent"][:5]], test_hold])
+                                                                                  for r in q["recent"][:5]], hold_text])
                 if sig == queue_shown["sig"] and not force:
                     return
                 queue_shown["sig"] = sig
                 n = len(q["waiting"])
-                hold_text = "Waiting for the LoRA test to finish"
                 queue_state.text = (f"{n} run{'s' if n != 1 else ''} waiting" if n else "Nothing queued") + \
-                    (" · paused" if q["paused"] else "") + (f" · {hold_text}" if test_hold else "")
+                    (" · paused" if q["paused"] else "") + (f" · {hold_text}" if hold_text else "")
                 queue_note.text = (f"Queue: {n} waiting" + (", paused" if q["paused"] else "") +
-                                   (f". {hold_text}" if test_hold else "")) if n else ""
+                                   (f". {hold_text}" if hold_text else "")) if n else ""
                 queue_pause.text = "Resume queue" if q["paused"] else "Pause queue"
                 queue_exp.props["caption"] = (f"{n} waiting" + (", paused" if q["paused"] else "")) if n else \
                     "Nothing queued. Runs added with Add to queue start one after another"
@@ -27935,6 +28192,9 @@ def build_page(local: bool = True):
                     queue_exp.value = True
 
             def after_draw():
+                if auto_test_note is not None:
+                    auto_test_note.text = (auto_test_view() or {}).get("note", "")
+                    auto_test_note.visible = bool(auto_test_note.text)
                 left = AFTER_QUEUE.seconds_left()
                 after_box.visible = AFTER_QUEUE.counting()
                 if left is not None:
@@ -30354,7 +30614,7 @@ def new_ui_hooks():
                  request_race_drop=lambda d, n: request_race_drop(d, n),
                  request_race_pick=lambda d, n: request_race_pick(d, n),
                  busy_job_names=lambda: busy_job_names(), dispose_folder=lambda folder: dispose_run_folder(folder),
-                 queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE,
+                 queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE, auto_test=lambda: auto_test_view(),
                  settings_file=SETTINGS_FILE, notifier=lambda: notifier(), history_blocked=history_blocked,
                  tk_dialog=lambda kind, initial="": tk_dialog(kind, initial), native_dialogs=HAS_DISPLAY,
                  comfy_settings_path=ROOT / ".rulz_settings.json",
