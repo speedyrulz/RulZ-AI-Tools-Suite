@@ -49,7 +49,7 @@ on:
 
 permissions:
   contents: write
-  actions: read   # trainer-already-tested reads the earlier main run's jobs
+  actions: read   # trainer-already-tested reads the earlier main run's jobs, plan the queue
 
 # A new push to a pull request cancels that pull request's older run. Every other run (a push to main, a tag) gets a
 # group of its own (the run id), so it is never cancelled and never queued behind another one: a shared group would
@@ -75,6 +75,7 @@ jobs:
       llm_suite_shard_count: ${{ steps.shards.outputs.llm_suite_count }}
       clip_shards: ${{ steps.shards.outputs.clip_list }}
       clip_shard_count: ${{ steps.shards.outputs.clip_count }}
+      local: ${{ steps.runners.outputs.local || '[]' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -153,6 +154,30 @@ jobs:
           done
           echo "apps=[$(IFS=,; echo "${picked[*]}")]" >> "$GITHUB_OUTPUT"
           echo "Building: ${picked[*]:-nothing}"
+      # GitHub's runners come first. Only when many runs are waiting do some test shards go to the owner's own two
+      # Windows runners: `local` lists them by job name, [] on any doubt. The repository variable LOCAL_RUNNERS=off stops
+      # that, LOCAL_RUNNERS_QUEUE is how many waiting runs are still fine (5 without it).
+      - id: runners
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPS: ${{ steps.pick.outputs.apps }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          SWITCH: ${{ vars.LOCAL_RUNNERS }}
+          QUEUE: ${{ vars.LOCAL_RUNNERS_QUEUE }}
+          SHARDS: '{"rulz-trainer": ${{ steps.shards.outputs.count }}, "music-trainer": ${{ steps.shards.outputs.music_count }}, "llm-trainer": ${{ steps.shards.outputs.llm_count }}}'
+        run: |
+          result=$(python3 .github/scripts/pick_runners.py --repo "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" \
+            --head-repo "$HEAD_REPO" --attempt "$GITHUB_RUN_ATTEMPT" --apps "$APPS" --shards "$SHARDS" --switch "$SWITCH" --queue-limit "$QUEUE") || result='local=[]'
+          echo "$result" | tee -a "$GITHUB_OUTPUT"
+      # How later runs find out that the owner's runners have work (pick_runners.py).
+      - if: steps.runners.outputs.local != '[]'
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-runner-claim
+          path: LICENSE
+          retention-days: 2
+        continue-on-error: true
 
   # RulZ AI Trainer's tests run on Windows in the trainer-tests jobs, where the Hugging Face zip unpacking's Linux route (the
   # system unzip through a pseudo-terminal, which a vast.ai instance takes) cannot run. This runs those tests on
@@ -262,7 +287,8 @@ jobs:
   trainer-tests:
     needs: [plan, trainer-already-tested]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer') && needs.trainer-already-tested.outputs.passed != 'true' }}
-    runs-on: windows-latest
+    # The owner's own runner for the shards plan picked for it, never in a re-run (see pick_runners.py).
+    runs-on: ${{ github.run_attempt == 1 && contains(fromJSON(needs.plan.outputs.local), format('trainer-tests ({0})', matrix.shard)) && fromJSON('["self-hosted", "Windows", "X64"]') || 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -273,7 +299,11 @@ jobs:
         working-directory: apps/RulzTrainer
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - if: runner.environment == 'self-hosted'
+        name: Set up Python apart from the PC's own
+        run: ../../.github/scripts/own_runner_setup.ps1
+      - if: runner.environment != 'self-hosted'
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
@@ -314,7 +344,8 @@ jobs:
   music-tests:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'music-trainer') }}
-    runs-on: windows-latest
+    # The owner's own runner for the shards plan picked for it, never in a re-run (see pick_runners.py).
+    runs-on: ${{ github.run_attempt == 1 && contains(fromJSON(needs.plan.outputs.local), format('music-tests ({0})', matrix.shard)) && fromJSON('["self-hosted", "Windows", "X64"]') || 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -326,7 +357,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The install lists are in this file, so the pip cache is keyed on it: it only saves downloads.
-      - uses: actions/setup-python@v5
+      - if: runner.environment == 'self-hosted'
+        name: Set up Python apart from the PC's own
+        run: ../../.github/scripts/own_runner_setup.ps1
+      - if: runner.environment != 'self-hosted'
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
@@ -360,7 +395,8 @@ jobs:
   llm-tests:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'llm-trainer') }}
-    runs-on: windows-latest
+    # The owner's own runner for the shards plan picked for it, never in a re-run (see pick_runners.py).
+    runs-on: ${{ github.run_attempt == 1 && contains(fromJSON(needs.plan.outputs.local), format('llm-tests ({0})', matrix.shard)) && fromJSON('["self-hosted", "Windows", "X64"]') || 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -371,7 +407,11 @@ jobs:
         working-directory: apps/rulz-llm-trainer
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - if: runner.environment == 'self-hosted'
+        name: Set up Python apart from the PC's own
+        run: ../../.github/scripts/own_runner_setup.ps1
+      - if: runner.environment != 'self-hosted'
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
