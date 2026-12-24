@@ -230,7 +230,37 @@ function liftReadOnlyRules(messages: WireMessage[]): void {
 /** The app's own notes to the model, in front of the text of a request. */
 const withNotes = (notes: string[], text: string): string => (notes.length ? `${notes.map((n) => `[Note: ${n}]`).join('\n')}\n\n${text}` : text)
 
-/** A task that only ran the saved checks, or ended before its request was sent, never spoke to the model: there is nothing for it to forget. */
+/** Earlier requests that never reached the model are told with the next one: at most this many, and this much text in all. */
+const MAX_UNSENT_TOLD = 3
+const MAX_UNSENT_CHARS = 4000
+
+/** The start and end of such a note, around the request's text (cut off with a … when it is long). */
+const UNSENT_START = 'The owner\'s earlier request "'
+const UNSENT_END = '" never reached you, because the task ended before it was sent. It was not carried out. Do it only if the owner\'s message below asks for it.'
+
+/** Whether a note tells of the request with this text. */
+function tellsUnsent(note: string, text: string): boolean {
+  if (!note.startsWith(UNSENT_START) || !note.endsWith(UNSENT_END)) return false
+  const told = note.slice(UNSENT_START.length, -UNSENT_END.length)
+  return told === text || (told.endsWith('…') && text.startsWith(told.slice(0, -1)))
+}
+
+/** A message's text without one of the notes in front of it (see withNotes). */
+function withoutNote(text: string, note: string): string {
+  const line = `[Note: ${note}]\n`
+  const at = text.indexOf(line)
+  if (at < 0) return text
+  const before = text.slice(0, at)
+  const after = text.slice(at + line.length)
+  if (!after.startsWith('\n')) return before + after
+  // The last note of its group: the empty line after it goes only when no note is left above it.
+  return before === '' || before.endsWith('\n\n') ? before + after.slice(1) : before + after
+}
+
+/**
+ * A task that only ran the saved checks, or ended before its request was sent, never spoke to the model: there is nothing
+ * for it to forget, unless the next request told of it (see forgetUnsent).
+ */
 const neverSent = (task: TaskRecord): boolean => !!task.request?.savedChecks || !!task.unsent
 
 /** What a coding practice task hears when it reaches for a command or an outside tool. */
@@ -448,6 +478,10 @@ export class ProjectSession {
   private modelCheck: StartOptions['modelCheck'] | null = null
   /** See lastErrorRetryable. */
   private errorRetryable = false
+  /** See endedStuck. */
+  private stuckEnd = false
+  /** A save failed and the owner was told; cleared by the next save that works, so each run of failures is told once. */
+  private saveFailedTold = false
   /** Set when the server refused the last task's requests for a rental (a batch run stops on it). */
   private refusal: string | null = null
   /** The refusal was a fatal OpenRouter error (a batch run keeps that task pending, since it never got its try). */
@@ -521,6 +555,11 @@ export class ProjectSession {
     return this.errorRetryable
   }
 
+  /** The last task was a batch or practice task that ended because the model got stuck (going round in circles, or the step limit): that is the model's doing. */
+  get endedStuck(): boolean {
+    return this.stuckEnd
+  }
+
   /** How many replies of the running (or else the last) task called tools, counted as they come: tidying up the history doesn't change it. */
   get taskToolRounds(): number {
     return this.toolRounds
@@ -590,7 +629,7 @@ export class ProjectSession {
     this.saveTimer = setTimeout(
       () => {
         this.saveTimer = null
-        void this.deps.store.save(this.data).catch(() => undefined)
+        void this.saveNow().catch((e) => this.tellSaveFailed(e))
       },
       this.running ? SAVE_DELAY_RUNNING_MS : SAVE_DELAY_MS
     )
@@ -600,6 +639,18 @@ export class ProjectSession {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
     await this.deps.store.save(this.data)
+    this.saveFailedTold = false
+  }
+
+  /** A save nobody waits for failed: the conversation says so once, until a save works again. */
+  tellSaveFailed(e: unknown): void {
+    if (this.saveFailedTold || this.closed) return
+    // Set first: the notice asks for a save itself.
+    this.saveFailedTold = true
+    this.notice(
+      `I couldn't save this project (${e instanceof Error ? e.message : String(e)}). Check that the disk isn't full. Until saving works again, new messages, tasks and restore points are lost when the app closes.`,
+      'warn'
+    )
   }
 
   // ---------- public actions ----------
@@ -683,6 +734,7 @@ export class ProjectSession {
     this.practiceOnly = opts.batch === true && opts.practice === true
     this.modelCheck = opts.modelCheck ?? null
     this.errorRetryable = false
+    this.stuckEnd = false
     this.rentalOk = opts.batch === true && opts.rentalOk === true
     this.refusal = null
     this.refusalCloud = false
@@ -1049,14 +1101,44 @@ export class ProjectSession {
         next.notes = [...opening.notes, ...(next.notes ?? [])]
       } else this.data.notes.unshift(...opening.notes)
     }
+    const summarised = !!task?.unsent && this.forgetUnsent(task, text)
     // Already folded into the summary, as a whole (or saved by an older version) or in part.
-    if ((!dropped && !modelFree) || opening?.folded) {
+    if ((!dropped && !modelFree) || opening?.folded || summarised) {
       this.data.notes.push(
         again
           ? `The owner is running their earlier request "${text.slice(0, 200)}" again (it may be changed, see below). The first try no longer counts, whatever the summary of earlier work says about it.`
           : `The owner deleted their earlier request "${text.slice(0, 200)}" and its replies from the conversation. Don't act on it any more.`
       )
     }
+  }
+
+  /** Takes the note about a request the model never got out of the later one that told of it. True: the summary may hold it too. */
+  private forgetUnsent(task: TaskRecord, text: string): boolean {
+    const waiting = this.data.notes.findIndex((n) => tellsUnsent(n, text))
+    if (waiting >= 0) {
+      this.data.notes.splice(waiting, 1)
+      return false
+    }
+    for (const m of this.data.messages) {
+      const note = m.notes?.find((n) => tellsUnsent(n, text))
+      if (!note) continue
+      const at = m.notes!.indexOf(note)
+      m.notes = m.notes!.filter((_n, i) => i !== at)
+      if (!m.notes.length) delete m.notes
+      if (typeof m.content === 'string') m.content = withoutNote(m.content, note)
+      else {
+        const part = m.content.findIndex((p) => p.type === 'text' && p.text.includes(`[Note: ${note}]`))
+        m.content = m.content.flatMap((p, i) => {
+          if (i !== part || p.type !== 'text') return [p]
+          const rest = withoutNote(p.text, note)
+          return rest ? [{ ...p, text: rest }] : []
+        })
+      }
+      return !!m.folded
+    }
+    // The request that would have told of it, when that is no longer in the history itself.
+    const sent = this.data.tasks.slice(this.data.tasks.indexOf(task) + 1).find((t) => !neverSent(t))
+    return !!this.data.summary.trim() && !!sent && !sent.re?.practice && !task.re?.practice && !exchangeRange(this.data.messages, sent.id) && requestItem(this.data.timeline, sent.id)?.text !== text
   }
 
   async diff(taskId: string, rel: string): Promise<FileDiff> {
@@ -1085,6 +1167,30 @@ export class ProjectSession {
   }
 
   // ---------- the task ----------
+
+  /**
+   * Notes about the owner's requests right before this one that never reached the model (it couldn't be loaded, or Stop
+   * came first): the conversation shows them, so "try again" must make sense to the model too. Each is told once, since
+   * the search ends at the first task that was sent. A practice task's prompt stays as it was measured.
+   */
+  private unsentRequests(task: TaskRecord, text: string): string[] {
+    if (this.unattended || task.re?.practice) return []
+    const shown = requestItem(this.data.timeline, task.id)?.text
+    const told: string[] = []
+    let left = MAX_UNSENT_CHARS
+    for (let i = this.data.tasks.indexOf(task) - 1; i >= 0 && told.length < MAX_UNSENT_TOLD && left > 0; i--) {
+      const t = this.data.tasks[i]
+      if (!neverSent(t)) break
+      if (t.request?.savedChecks || t.re?.practice) continue
+      const item = requestItem(this.data.timeline, t.id)
+      // Deleted or run again; or the same request sent once more.
+      if (!item || item.text === shown || item.text === text || t.request?.text === text) continue
+      const cut = item.text.slice(0, Math.min(MAX_UNSENT_CHARS / 2, left))
+      left -= cut.length
+      told.unshift(`${UNSENT_START}${cut}${cut.length < item.text.length ? '…' : ''}${UNSENT_END}`)
+    }
+    return told
+  }
 
   private async run(
     task: TaskRecord,
@@ -1167,7 +1273,7 @@ export class ProjectSession {
       // What the history last told the model: commands may have ended since (Undo, a crash, reopening).
       this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
 
-      const notes = this.data.notes.splice(0)
+      const notes = [...this.data.notes.splice(0), ...this.unsentRequests(task, text)]
       const plan = task.request?.approvedPlan
       const typed = howToRun ? HOW_TO_RUN_TASK : readOnly === 'ask' ? askTask(text) : readOnly === 'plan' ? planTask(text) : plan ? buildPlanTask(text, plan) : text
       // The model's copy of a message with PDFs starts with a note naming them; the conversation shows only what was typed.
@@ -1312,7 +1418,7 @@ export class ProjectSession {
       } catch {
         // Same: the state is already reset; what is left is only telling the screens.
       }
-      await this.saveNow().catch(() => undefined)
+      await this.saveNow().catch((e) => this.tellSaveFailed(e))
     }
   }
 
@@ -2335,7 +2441,10 @@ export class ProjectSession {
   private async handleStuck(task: TaskRecord, message: string, reason: GuardTrip | 'limit', signal: AbortSignal): Promise<void> {
     this.notice(message, 'warn', task.id)
     // Nobody is watching a batch task: stuck ends it as an error instead of waiting for a decision.
-    if (this.unattended) throw new FriendlyError('Stopped: the agent got stuck.')
+    if (this.unattended) {
+      this.stuckEnd = true
+      throw new FriendlyError('Stopped: the agent got stuck.')
+    }
     // Asked again after a refused or failed "Get help from another model".
     for (;;) {
       const others = this.helperModels(task, reason)
@@ -2353,7 +2462,7 @@ export class ProjectSession {
       }
       if (answer.decision === 'change') {
         const said = answer.text?.trim()
-        if (said) this.addItem({ id: randomUUID(), kind: 'user', text: said, taskId: task.id })
+        if (said) this.addItem({ id: randomUUID(), kind: 'user', text: said, taskId: task.id, answer: true })
         this.data.messages.push({
           role: 'user',
           content: said
@@ -3325,7 +3434,7 @@ export class ProjectSession {
         this.addItem({ id: randomUUID(), kind: 'assistant', text: question, taskId: task.id })
         const answer = await this.ask({ kind: 'question', question }, signal)
         if (!answer || answer.kind !== 'question') throw new StopTask()
-        this.addItem({ id: randomUUID(), kind: 'user', text: answer.text, taskId: task.id })
+        this.addItem({ id: randomUUID(), kind: 'user', text: answer.text, taskId: task.id, answer: true })
         return { text: `The owner answered: ${answer.text}`, isError: false }
       }
     }

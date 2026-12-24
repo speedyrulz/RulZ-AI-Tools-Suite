@@ -24,8 +24,8 @@ import {
   type GridStatus,
   type GridTemplateInfo
 } from '@shared/grid'
-import type { MergeCheck, MergeRecipe } from '@shared/merge'
-import { PER_BLOCK_UNAVAILABLE_TEXT, groupBlockInputs, loraSummary, perBlockState, splitName } from './merge'
+import { loraRules, type MergeCheck, type MergeRecipe } from '@shared/merge'
+import { PER_BLOCK_UNAVAILABLE_TEXT, groupBlockInputs, loraNames, loraSummary, perBlockState, splitName } from './merge'
 import { twoGpuBusyReason, twoGpuKey, twoGpuReason, type TwoGpuSlice } from './twoGpu'
 
 export const TEMPLATE_STORAGE_KEY = 'rulz-merger.grid.template'
@@ -720,6 +720,8 @@ export interface GridBlockState {
   activeInputs?: string[] | null
   /** The Merge page says Per block is not available for this model (no block node fits it). */
   perBlockUnavailable?: boolean
+  /** What the Merge page's check has against the LoRAs of this merge; null or absent when nothing, or not checked. */
+  loraProblem?: string | null
   /** Why a sweep on two cards cannot go (the option is on and something is missing), or null/absent. */
   twoGpuReason?: string | null
   /** Why no sweep can start now: the second server is being checked, started or stopped. */
@@ -748,7 +750,7 @@ export interface GridFormSlice extends TwoGpuSlice {
 
 /** What gridBlockReason needs, from the form, the Merge page's recipe and its check. The Sweep page and Re-run both use
  *  it, so neither can leave out a field of the form. */
-export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: MergeRecipe, check: (Pick<MergeCheck, 'blockNodes'> & Partial<Pick<MergeCheck, 'a'>>) | null): GridBlockState {
+export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: MergeRecipe, check: (Pick<MergeCheck, 'blockNodes'> & Partial<Pick<MergeCheck, 'a' | 'loras'>>) | null): GridBlockState {
   const axis = resolveAxisOption(recipe, f.axisKey)
   return {
     connected,
@@ -762,6 +764,7 @@ export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: Me
     blockKeys: f.blockKeys,
     blockKeysY: f.blockKeysY,
     activeInputs: activeBlockInputs(check, recipe),
+    loraProblem: sweepLoraProblem(recipe, check),
     perBlockUnavailable: perBlockState(check) === 'unavailable',
     rowKind: f.rowKind,
     prompts: f.prompts,
@@ -774,6 +777,17 @@ export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: Me
       ? { twoGpuReason: twoGpuReason(f, twoGpuKeyOfForm(f, recipe)), twoGpuBusy: twoGpuBusyReason(f.twoState) }
       : {})
   }
+}
+
+/**
+ * The Merge page's LoRA problems, as the reason a sweep of this recipe cannot start; null when there is none. The check
+ * counts only when it names exactly the recipe's model A and LoRAs (the Merge store drops it when any of them changes).
+ */
+export function sweepLoraProblem(recipe: MergeRecipe, check: Partial<Pick<MergeCheck, 'a' | 'loras'>> | null): string | null {
+  const names = loraNames(recipe.loras)
+  if (!check?.a || check.a.name !== recipe.a || !check.loras?.length || check.loras.length !== names.length) return null
+  if (!check.loras.every((l, i) => l.name === names[i])) return null
+  return loraRules(check.loras, recipe.kind).problems.join(' ') || null
 }
 
 /** A request for the two-card check from a form that may be unfinished (no workflow, empty prompts, bad values): the check only
@@ -834,6 +848,8 @@ export function gridBlockReason(s: GridBlockState): string | null {
   if (ready) return ready
   const fit = templateFit(s.template, s.recipe, modelFile ? 'modelFile' : null)
   if (fit) return modelFile ? 'The workflow needs a Load Diffusion Model node.' : 'The workflow does not fit the merge.'
+  // A sweep of model files uses no LoRA of the Merge page.
+  if (!modelFile && s.loraProblem) return s.loraProblem
   if (!s.axis) return 'The merge has nothing to vary. Use a ratio, a multiplier or a LoRA.'
   const ve = modelFile ? modelsError(s.models ?? []) : settingProblem(s.axis, s.valuesText, s.blockKeys, s.activeInputs)
   if (ve) return ve
@@ -862,6 +878,25 @@ export function gridBlockReason(s: GridBlockState): string | null {
 }
 
 // ---- jobs ----
+
+/**
+ * The warnings of a sweep, for its result card and the Results page. A saved file may hold anything, so what is not as
+ * expected is left out. Nothing is said when ComfyUI skipped no weight it logged: that does not mean all of them were
+ * applied (ComfyUI keeps a loaded LoRA and does not log it again).
+ */
+export function sweepWarnings(job: Pick<GridJob, 'notes' | 'loraNotLoaded'>): string[] {
+  const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string' && t !== '') : [])
+  const out = texts(job.notes)
+  const count = job.loraNotLoaded?.count
+  if (typeof count === 'number' && Number.isInteger(count) && count > 0) {
+    const sample = texts(job.loraNotLoaded?.sample).slice(0, 3)
+    const example = sample.length ? ` (for example ${sample.join(', ')})` : ''
+    out.push(
+      `While this sweep ran, ComfyUI reported ${count} LoRA ${count === 1 ? 'weight' : 'weights'} it did not load${example}. Its log does not say which LoRA or job they belong to: it can be a LoRA of this sweep (it may be for another model), a LoRA loader in the workflow, or another job on the same server.`
+    )
+  }
+  return [...new Set(out)]
+}
 
 export const GRID_STATUS: Record<GridStatus, { label: string; tone: 'ok' | 'warn' | 'danger' | 'idle'; busy: boolean }> = {
   running: { label: 'Running', tone: 'warn', busy: true },

@@ -15,6 +15,7 @@ import {
   needsConfirm,
   runBlocker,
   subjectFor,
+  promptsFor,
   dateStamp,
   defaultTestName,
   type AxisDraft,
@@ -44,6 +45,8 @@ export interface SpecDeps {
   y: AxisDraft | null
   promptSets: PromptSet[]
   promptSetId: string
+  /** The prompts of the test being set up again. */
+  testPrompts?: string[] | null
   seeds: number[]
   gpu: GpuChoice
   name: string | null
@@ -65,7 +68,7 @@ export function buildSpecCached(deps: SpecDeps): { input: SpecInput; result: Spe
     strength: { slot: deps.strengthSlot, values: deps.strengthValues },
     checkpoints: { slot: deps.ckptSlot, files: deps.ckptFiles, includeNone: deps.ckptNone },
     xy: { x: deps.x, y: deps.y },
-    prompts: deps.promptSets.find((p) => p.id === deps.promptSetId)?.prompts ?? [],
+    prompts: promptsFor(deps.promptSets, deps.promptSetId, deps.testPrompts),
     seeds: deps.seeds,
     gpu: deps.gpu,
     name: deps.name,
@@ -127,6 +130,7 @@ export function useTestSpec(): { input: SpecInput; result: SpecResult; preview: 
   const y = useTests((s) => s.y)
   const promptSets = useTests((s) => s.promptSets)
   const promptSetId = useTests((s) => s.promptSetId)
+  const testPrompts = useTests((s) => s.testPrompts)
   const seeds = useTests((s) => s.seeds)
   const card = useTests((s) => s.card)
   const name = useTests((s) => s.name)
@@ -141,7 +145,7 @@ export function useTestSpec(): { input: SpecInput; result: SpecResult; preview: 
   const hasTarget = onlineCount > 0 || isRentalId(gpu)
 
   const { input, result } = buildSpecCached({
-    mode, base, strengthSlot, strengthValues, ckptSlot, ckptFiles, ckptNone, x, y, promptSets, promptSetId, seeds, gpu, name, loras, recipes,
+    mode, base, strengthSlot, strengthValues, ckptSlot, ckptFiles, ckptNone, x, y, promptSets, promptSetId, testPrompts, seeds, gpu, name, loras, recipes,
     day: dateStamp(new Date())
   })
   const key = specKeyOf(result)

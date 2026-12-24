@@ -296,6 +296,8 @@ export type TimelineItem =
       taskId: string
       /** Sent while the task ran; `cut` when it cut the model's reply short. */
       note?: 'queued' | 'cut'
+      /** The owner's answer to a question of the running task, not a request of its own (missing in older files). */
+      answer?: boolean
       /** PDFs attached to this request (older app versions and the older phone app ignore the field). */
       attachments?: PdfAttachment[]
     }

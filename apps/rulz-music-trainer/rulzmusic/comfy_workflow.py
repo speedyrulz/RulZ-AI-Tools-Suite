@@ -127,7 +127,7 @@ def _note(lines: list[str]) -> str:
 
 def ace_workflow(variant: str, lora_name: str, caption: str, lyrics: str, *, bpm: Any = None, keyscale: Any = None,
                  seconds: float = DEFAULT_SECONDS, seed: int = 0, strength: float = 1.0, language: str = "en",
-                 steps: int = 50, cfg: float = 6.0, timesignature: Any = None) -> dict:
+                 steps: int = 50, cfg: float = 6.0, timesignature: Any = None, note: str = "") -> dict:
     """The ACE-Step 1.5 graph for a LoRA trained on `variant`."""
     dit = ACE_DIT.get(variant, ACE_DIT["base"])
     lm = ACE_TEXT_LM_XL if variant.startswith("xl") else ACE_TEXT_LM_2B
@@ -171,12 +171,14 @@ def ace_workflow(variant: str, lora_name: str, caption: str, lyrics: str, *, bpm
     if not variant.endswith("turbo"):
         lines += ["", f"A LoRA trained on {variant} also loads on the turbo model ({ACE_DIT['xl-turbo' if variant.startswith('xl') else 'turbo']}): "
                       "then use 8 steps and CFG 1."]
+    if note:
+        lines += ["", note]
     g.node("MarkdownNote", [_note(lines)], pos=(0, 520), size=(340, 300))
     return g.dump()
 
 
 def sa3_workflow(variant: str, lora_name: str, caption: str, *, seconds: float = DEFAULT_SECONDS, seed: int = 0,
-                 strength: float = 1.0, steps: int = 50, cfg: float = 7.0) -> dict:
+                 strength: float = 1.0, steps: int = 50, cfg: float = 7.0, note: str = "") -> dict:
     """The Stable Audio 3 graph for a LoRA trained on `variant`."""
     ckpt_name = SA3_CKPT.get(variant, SA3_CKPT["small-music-base"])
     g = _Graph()
@@ -208,6 +210,8 @@ def sa3_workflow(variant: str, lora_name: str, caption: str, *, seconds: float =
              f"Model files ({SA3_REPO}):", f"- checkpoints: {ckpt_name}", f"- text_encoders: {SA3_TEXT}", "",
              "The weights are under the Stability AI Community License: keep the NOTICE and LICENSE files with the "
              "LoRA when you share it. Powered by Stability AI."]
+    if note:
+        lines += ["", note]
     g.node("MarkdownNote", [_note(lines)], pos=(0, 380), size=(340, 300))
     return g.dump()
 
@@ -256,11 +260,19 @@ def _first_prompt(cfg: Any) -> dict[str, Any]:
 
 
 def workflow_for(cfg: Any, lora_file: str | Path, *, strength: float = 1.0, seconds: float | None = None,
-                 seed: int | None = None) -> dict | None:
-    """The workflow of a run's LoRA file, or None for a family without one."""
+                 seed: int | None = None, caption: str | None = None, lyrics: str = "", steps: int | None = None,
+                 guidance: float | None = None, note: str = "") -> dict | None:
+    """The workflow of a run's LoRA file, or None for a family without one. With `caption` it is for that prompt (and
+    `lyrics`) instead of the run's first one; BPM, key, time signature and language stay the first prompt's, as
+    ComfyUI's ACE-Step node needs them. `steps` and `guidance` are the sampler's (None: the ComfyUI template's)."""
     model = dict(getattr(cfg, "model", None) or {})
     variant = str(model.get("variant") or "")
     prompt = _first_prompt(cfg)
+    if caption is not None:
+        prompt.update(caption=caption, lyrics=lyrics)
+    sampler: dict[str, Any] = {} if steps is None else {"steps": int(steps)}
+    if guidance is not None:
+        sampler["cfg"] = float(guidance)
     samples = getattr(cfg, "samples", None) or {}
     seed = int(samples.get("seed", 42)) if seed is None else int(seed)
     name = Path(lora_file).name
@@ -268,14 +280,14 @@ def workflow_for(cfg: Any, lora_file: str | Path, *, strength: float = 1.0, seco
         return ace_workflow(variant or "base", name, prompt["caption"], prompt["lyrics"], bpm=prompt["bpm"],
                             keyscale=prompt["keyscale"], timesignature=prompt["timesignature"],
                             language=prompt["language"], seconds=float(seconds or DEFAULT_SECONDS),
-                            seed=seed, strength=strength)
+                            seed=seed, strength=strength, note=note, **sampler)
     if cfg.family == "stableaudio3":
         from .families.stableaudio3.settings import variant_max_seconds
 
         variant = variant or "small-music-base"
         longest = variant_max_seconds(variant) if variant in SA3_CKPT else DEFAULT_SECONDS
         return sa3_workflow(variant, name, prompt["caption"], seconds=min(float(seconds or DEFAULT_SECONDS), longest),
-                            seed=seed, strength=strength)
+                            seed=seed, strength=strength, note=note, **sampler)
     return None
 
 

@@ -41,7 +41,7 @@ The model's reply was cut off in the middle of a tool call, and the server rejec
 ## The agent keeps repeating itself or stops early
 
 - Check the Memory meter. If it's nearly full, raise the context length.
-- In [How it writes](Coding-Agent-Model-Settings#how-it-writes), try **Back to recommended**. A very low temperature can make some models loop.
+- In [How it writes](Coding-Agent-Model-Settings#how-it-writes), try **Back to recommended** (it is called **Use LLM Suite's Coding values** when the Suite has its own for the model). A very low temperature can make some models loop.
 - Qwen3-Coder gives the best results.
 
 ## I don't see the GPU split or draft settings
@@ -49,8 +49,7 @@ The model's reply was cut off in the middle of a tool call, and the server rejec
 - The **GPU split** only shows with two or more GPUs.
 - **Fill GPU n first** needs RulZ LLM Suite **0.83.0 or later** and RulZ Coding Agent **0.32.0 or later** (on the phone: Android app 0.24.0).
 - The **draft** settings only show when **Speed up with a draft model** is on and the model has a draft, or there's a draft file to pick. With RulZ LLM Suite older than 0.3.9, a model whose MTP layers are built into the file shows "This model has no draft (MTP) head". Update RulZ LLM Suite to use them.
-- **Draft model** needs RulZ LLM Suite **0.3.9 or later**.
-- Both need RulZ LLM Suite **0.3.7 or later**.
+- The GPU split and the draft settings need RulZ LLM Suite **0.3.7 or later**; choosing a **Draft model** needs **0.3.9 or later**.
 
 ## It only says "Thinking…" and no thoughts appear
 
@@ -60,9 +59,28 @@ Open [Model Settings → Thinking](Coding-Agent-Model-Settings#thinking) for the
 
 The model's chat template must support thinking. Coder models such as Qwen3-Coder don't think, so these settings have no effect on them.
 
+## Undo says new files are still there
+
+Another program has those files open, so they couldn't be removed. The other files were put back. Close that program and undo again (since 0.35.0).
+
+## "3 tasks in a row failed with a server or connection error"
+
+A batch run or a Coding practice run stopped, usually because RulZ LLM Suite was closed or its server stopped. Start the server again, then start a new run.
+
+- In a [batch run](Coding-Agent-Extra-Tools-MCP#practice-tasks-and-batch-runs) (since 0.35.0) those tasks count as not tried.
+- In [Coding practice](Coding-Agent-Coding-Practice) they show as errors and are not counted in the score.
+
+## "I couldn't save this project"
+
+The project's history could not be written, usually because the disk is full (the message gives the reason, since 0.35.0). Until saving works again, new messages, tasks and restore points are lost when the app closes, so free some space first. The message shows once, and again only if saving fails after it worked in between.
+
+## "The backup of the task is missing or damaged"
+
+Without Git for Windows, Undo uses copies of the files. Some of that task's copies are gone, so none of its files were put back (since 0.35.0; before, Undo could say it had worked). Install [Git for Windows](https://git-scm.com/download/win) for safer restore points in later tasks.
+
 ## My settings went back to the defaults
 
-The settings file couldn't be read (it was cut short or damaged). Since 0.15.0 it is kept as `settings.json.corrupt-<time>` in `%APPDATA%\RulZ Coding Agent` instead of being overwritten, so you can copy your instructions or API key back out of it. Project history files are kept the same way.
+The settings file couldn't be read (it was cut short or damaged). Since 0.15.0 it is kept as `settings.json.corrupt-<time>` in `%APPDATA%\RulZ Coding Agent` instead of being overwritten, so you can copy your instructions or API key back out of it. Project history files are kept the same way, and since 0.35.0 a project file with damaged parts still opens, without those parts.
 
 ## "Choose it again" or "Not on a rental now" in the top bar
 
@@ -77,6 +95,7 @@ RulZ LLM Suite's daily spending limit, the key, the credits or the rate limit re
 See [Phone Access](Coding-Agent-Phone-Access) and [Android App](Coding-Agent-Android-App#pair-with-the-computer). Make sure Tailscale is connected on both devices, that RulZ Coding Agent is running on the computer with **Let my phone connect** on, and that Windows was allowed to let the app use your networks.
 
 - If **Settings → Phone access** says *Tailscale isn't connected on this computer*, start Tailscale and sign in. The app checks again every 15 seconds, so you don't need to switch phone access off and on.
+- *Port 7420 is already used by another program*: close that program. Phone access tries again by itself.
 - *The pairing code doesn't match*: the code was changed on the computer (**Make a new code**), or typed wrong. Scan the QR code in **Settings → Phone access** again.
 - *Too many wrong codes*: after 10 wrong pairing codes, that device is locked out for 10 minutes. Check the code (the eye button in Settings shows it), wait, and tap **Try again** on the phone.
 - *This app needs an update* or *The computer needs an update*: the phone app and RulZ Coding Agent are too far apart in version. Update the one it names. After updating the computer, open the phone app again or tap **Try again** (since phone app 0.24.6).

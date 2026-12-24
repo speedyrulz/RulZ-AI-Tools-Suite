@@ -18,7 +18,11 @@ Web servers get an **Open in browser** button. **Stop my app** in the top bar (o
 
 If the app can't tell how to run the project, the panel says so and offers **Ask the AI to work it out**, which has the agent find the command and remembers it, or **I know the command**, where you type a PowerShell command and click **Save and run**. **Show details** in the panel shows the command in use, and **Reset how to run** forgets a saved one.
 
-Since 0.19.0 the start command is checked like the agent's own commands. One the agent would refuse is never started or saved, whoever wrote it, and the panel asks for the right one. One the AI worked out is also turned down when it hides what it runs, and a page it names must be an `.html` file in the project. When a saved command carries a risk the agent would normally ask about (such as installing something for the whole PC), the notice that saves it names that risk.
+Since 0.19.0 the start command is checked like the agent's own commands.
+
+- One the agent would refuse is never started or saved, whoever wrote it, and the panel asks for the right one.
+- One the AI worked out is also turned down when it hides what it runs, and a page it names must be an `.html` file in the project.
+- When a saved command carries a risk the agent would normally ask about (such as installing something for the whole PC), the notice that saves it names that risk.
 
 </details>
 
@@ -52,7 +56,7 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 - One check can have up to 20 steps. The agent names buttons and fields by the labels the report lists.
 - The report says what each step did, stops at the first step that fails (a hidden, disabled or covered button), lists errors after each step, and shows which text appeared or went away.
 - Pop-ups (`alert`, `confirm`, `prompt`) are answered without showing anything, and since 0.34.0 so are printing and file pickers: the report says they were opened. Links and windows that would leave the app are reported, not followed.
-- A page may send data only to its own server or other servers on this computer. Requests that send data to the internet (fetch, forms, beacons, WebSockets) are blocked. Pictures, styles and scripts from the web still load.
+- A page may send data only to its own server or other servers on this computer. Requests that send data to the internet (fetch, forms, beacons, WebSockets) are blocked. Pictures, styles and scripts from the web still load. Files on a network address (`file://server/…`) don't (since 0.35.0).
 - A whole check, steps included, takes at most 60 seconds.
 - At the **careful** level the agent asks before clicking and typing in the page (see [Approvals and Safety](Coding-Agent-Approvals-and-Safety#saved-checks)). Afterwards the task's changed files are checked again, because a local server may save what a click sends it.
 
@@ -75,7 +79,8 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 <summary>More details</summary>
 
 - A check is a page (a local address or an HTML file in the project), a few steps (type, click, ...) and texts that must then be on the page, with no errors. It is saved only if it passes right away.
-- After every later coding task that changes files, the app runs the project's checks, one at a time, two minutes at most each. It then posts one notice, such as "3 of 4 saved checks still work.", with a line for each broken check and for each one that could not run (the app could not start, or time ran out).
+- After every later coding task that changes files, the app runs the project's checks, one at a time, at most one minute for each and two minutes for all of them together (waiting for your answer to a question doesn't count).
+  - It then posts one notice, such as "3 of 4 saved checks still work.", with a line for each broken check and for each one that could not run (the app could not start, or time ran out).
 - **Fix these** starts a task that fixes the broken checks.
 - **This changed on purpose** retires the checks that failed because you asked for that change.
 - **Checks** in the top bar lists the checks with their last result. There you can use **Run now**, **Run all now** and **Delete**. Not while a task is running, and not from the phone.
@@ -108,6 +113,8 @@ Click **Package it** to confirm. A running app is stopped first. The file goes i
 
 The app finds both on the computer's PATH, never in the project folder. It runs Git without any of your own Git settings.
 
+**Before you rely on the check:** it looks for common kinds of keys, so it can't find every secret. Look over what you save. A secret that was already saved to GitHub stays in the repository's history when you take it out later: change that password or key.
+
 **How it goes:**
 
 - The first save asks for a repository name (the project folder's name, tidied up) and makes a new private repository. If you already have a repository with that name, pick another: the app only saves into a repository it made itself.
@@ -117,9 +124,28 @@ The app finds both on the computer's PATH, never in the project folder. It runs 
 <details>
 <summary>More details</summary>
 
-**Always left out:** `node_modules`, `.env` files, key and certificate files (`*.pem`, `*.key`, `*.pfx` and similar), password vaults, `.npmrc`, `.netrc`, `.ssh`, `.aws` and `.gnupg` folders, Terraform state, Python environments and cache folders, and `.github/workflows` (workflows would run on GitHub on your Actions minutes). **Databases are never saved** (`*.db`, `*.sqlite`, `*.sqlite3`), because they often hold people's data and sign-ins. If a `.gitignore` lets one of these back in, the save stops instead of sending it. Folders that are Git projects of their own are left out and named.
+**Always left out:**
 
-**The password and key check:** every file that would be sent is read first (files over 50 MB are never sent). The check looks for private keys, common service keys (AWS, GitHub, OpenAI, Anthropic, Slack, Google, Stripe, Hugging Face and others), web addresses with a password in them, and long random values given to names like `password`, `secret`, `token` or `api_key`. If it finds one, the save stops and names the file and line, showing only the first 4 characters. Then either take the secret out, or press **Leave this file out**. That list is kept in the app's own data, not in your project, and holds at most 500 files and folders (leave out a whole folder instead). **Put back** brings a file back.
+- `node_modules`, `.env` files, Python environments and cache folders
+- key and certificate files (`*.pem`, `*.key`, `*.pfx` and similar) and password vaults
+- `.npmrc`, `.netrc`, `.ssh`, `.aws` and `.gnupg` folders, and Terraform state
+- `.github/workflows` (workflows would run on GitHub on your Actions minutes)
+- **Databases are never saved** (`*.db`, `*.sqlite`, `*.sqlite3`), because they often hold people's data and sign-ins
+- folders that are Git projects of their own; these are named
+
+If a `.gitignore` lets one of these back in, the save stops instead of sending it.
+
+**The password and key check:** every file that would be sent is read first (files over 50 MB are never sent). The check looks for:
+
+- private keys
+- common service keys (AWS, GitHub, OpenAI, Anthropic, Slack, Google, Stripe, Hugging Face and others; GitLab tokens since 0.35.0)
+- Slack and Discord webhook addresses (since 0.35.0)
+- web addresses with a password in them
+- long random values given to names like `password`, `secret`, `token` or `api_key`, and since 0.35.0 `secret_key`, `private_key`, `encryption_key` and `db_pass`
+
+Django's own generated key (`django-insecure-…`), which every new Django project has, does not stop the save.
+
+If it finds one, the save stops and names the file and line, showing only the first 4 characters. Then either take the secret out, or press **Leave this file out**. That list is kept in the app's own data, not in your project, and holds at most 500 files and folders (leave out a whole folder instead). **Put back** brings a file back.
 
 The save also stops for folder and file links, a file that changes while it is being checked, and binary files the check can't read. Pictures, PDFs, archives, fonts, sound and video are sent after being checked.
 
@@ -131,7 +157,11 @@ The save also stops for folder and file links, a file that changes while it is b
 
 The app never makes a repository public and never forces a push. If the app's data folder is lost (a new PC), the next save carries on from what is on GitHub.
 
-**Known limits:** the check looks for common kinds of keys, so it can't find every secret. Short plain passwords (`hunter2`, `password = summer2024`) and long passwords made only of letters (`password = correcthorsebatterystaple`) look like ordinary words and are not found. A hard link (a second name for a file somewhere else on the disk) can't be told apart from an ordinary file. A secret that was already saved to GitHub stays in the repository's history when you take it out later: change that password or key. Look over what you save.
+**Known limits of the check:**
+
+- Short plain passwords (`hunter2`, `password = summer2024`) and long passwords made only of letters (`password = correcthorsebatterystaple`) look like ordinary words and are not found.
+- Keys written in these ways are not found: `define('DB_PASSWORD', '…')`, an `Authorization: Bearer …` header, and `<add key="…" value="…">` in XML config files.
+- A hard link (a second name for a file somewhere else on the disk) can't be told apart from an ordinary file.
 
 **Computer only.** The phone can't start a save or see its dialog. While a save is going, nothing else (a task, the queue, a practice run, Undo, a check) runs. See also [Approvals and Safety](Coding-Agent-Approvals-and-Safety#save-to-github-and-coding-practice).
 

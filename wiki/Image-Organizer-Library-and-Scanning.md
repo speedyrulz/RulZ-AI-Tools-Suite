@@ -1,15 +1,25 @@
 # Library and Scanning
 
-The **Library** page controls which folders RulZ watches and how it groups faces. Further down it also has the [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]] card, **Appearance** (see [[Appearance|Image-Organizer-Appearance]]) and **About**. A line under **Scan now** counts your photos, faces and people.
+The **Library** page controls which folders RulZ watches and how it groups faces. A line under **Scan now** counts your photos, faces and people.
 
 ![Library page](images/image-organizer/library-dark.jpg)
+
+Further down the page:
+
+- **Videos**: find people in videos or not, see [[Videos|Image-Organizer-Videos]]
+- **Duplicates**: see [[Duplicates|Image-Organizer-Duplicates]]
+- **Face grouping**: see [Face grouping sensitivity](#face-grouping-sensitivity)
+- **Other photo programs**: write [[XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]]
+- **AI tagging and search**: see [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]
+- **Appearance**: see [[Appearance|Image-Organizer-Appearance]]
+- **About**: the version and the [data folder](#where-your-data-lives)
 
 ## Folders
 - **Add folder...** adds a folder and everything inside it. Adding a folder that is already covered by another one is refused; adding a parent folder absorbs its sub-folders.
 - **Remove from library** stops showing a folder's photos and deletes RulZ's face tags for them. **The files on your PC are never deleted.** It runs in the background (the folder shows **Removing…**); a scan that is running stops first and carries on with your other folders afterwards.
 - Double-click a folder (or select it and click **Open**) to open it in Explorer.
 - Each folder shows how many photos it holds, or **folder not found** if it isn't there right now.
-- Files and folders whose names start with `.` or `$` are skipped.
+- Files and folders whose names start with `.` or `$` are skipped, and so are RulZ's own thumbnails if its data folder is inside a library folder.
 
 RulZ never edits your photos and never deletes them for good. It sends photos to the Recycle Bin only when you ask, with **Move to Recycle Bin...** (below) or under [[Duplicates|Image-Organizer-Duplicates]], and only copies or moves them when you ask with **Copy to folder...** (below) or an [[export|Image-Organizer-Exports-and-Sidecars]]. It adds `.xmp` files next to them only when you ask for [[sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]].
 
