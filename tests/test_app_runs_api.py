@@ -697,12 +697,13 @@ def test_the_keep_awake_box_is_for_windows_only(world, monkeypatch):
 
 def test_comfyui_folder_settings(world, tmp_path):
     first = get(world, "/settings/comfyui").json()
-    assert first == {"folder": "", "subfolders": first["subfolders"], "available": True}
+    assert first == {"folder": "", "subfolders": first["subfolders"], "card": True, "available": True}
     folder = tmp_path / "comfy-loras"
     folder.mkdir()
     r = post(world, "/settings/comfyui", {"folder": str(folder), "subfolders": True}, method="PUT")
     assert r.status_code == 200 and r.json() == {"ok": True, "message": "ComfyUI LoRA folder saved"}
-    assert get(world, "/settings/comfyui").json() == {"folder": str(folder), "subfolders": True, "available": True}
+    assert get(world, "/settings/comfyui").json() == {"folder": str(folder), "subfolders": True, "card": True,
+                                                      "available": True}
     # not a folder: 400 and nothing saved
     bad = post(world, "/settings/comfyui", {"folder": str(tmp_path / "nope"), "subfolders": False}, method="PUT")
     assert bad.status_code == 400 and bad.json()["error"] == "bad_request" and "Nothing was saved" in bad.json()["message"]

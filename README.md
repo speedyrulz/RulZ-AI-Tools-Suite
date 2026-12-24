@@ -2337,6 +2337,35 @@ A part whose files are missing is left out, so a run without probes or maps stil
 are the run's own (dataset photos and probe renders); it is written next to the run and sent nowhere. Needs
 matplotlib, which `requirements.txt` installs; an install from before 3.5.0 gets it with `pip install matplotlib`.
 
+## Copy to ComfyUI and the info card
+
+**Copy to ComfyUI** (on a run's Files) copies the picked LoRA into your ComfyUI `models/loras` folder. Beside the copy
+it writes two files, so the folder itself says how to use the LoRA:
+
+- `<name>.rulz.json`: the trigger word, the strength, steps and CFG, a turbo or sample LoRA, and the companion LoRAs
+  you tested with.
+- `<name>.preview.png`: one picture of what the LoRA was trained to make.
+
+`<name>` is the name the copy got (with **Keep both** its number too). A pair of expert files gets one card.
+
+- **Strength** is the one you picked in Test LoRAs: open **Pick** on a column, then press **Download** or **Copy to
+  ComfyUI** (in the classic tab, **Pick** is enough). It is remembered by the file's fingerprint, so a file that changed
+  since the test does not inherit it. Without a pick the card says 1.0, **not tested**.
+- **Steps and CFG** are those your picked test rendered with, else the run's sample settings. The card says so when they
+  belong to a separate sampling model or a distilled model, and it names no turbo LoRA for an already distilled one.
+  With Wan 2.2's Lightning pair they are the pair's own 4 steps at CFG 1, which is what the trainer renders with, and
+  the pair is named with its release folder. A sample LoRA's strength is given when it is not 1.0. A test run on a
+  vast.ai instance gives its steps and CFG only; the turbo and sample LoRAs come from the run's own settings.
+- **Trigger word:** a LoRA Isolation run that read its class word from the captions gets no trigger word in the card,
+  with a note, because the saved settings hold only the plain trigger.
+- The card holds no folder paths, prompts or scores. The preview **is a picture of your subject**: if the ComfyUI folder
+  is shared or synced, the picture goes with it.
+- Only files this app wrote are overwritten. A card that cannot be written never fails the copy.
+- **To switch it off:** untick **Write an info card beside each copy** in the ComfyUI folder settings (on by default).
+  Cards already there are left as they are.
+
+The card has not been tried with a real ComfyUI or LoRA manager yet.
+
 ## Send to other RulZ apps (with the suite launcher)
 
 With the RulZ AI Tools Suite launcher on this PC, apps hand things to each other.
@@ -3732,7 +3761,8 @@ too.
   column means (face, body, gold, combined), the best strength per LoRA and the winner. Scores use the run's own scale
   when every LoRA comes from runs with the same face model, body score and gold face and the run's recorded scale can
   be read; otherwise they use the references' own scale and the page says so. **Pick** puts a label on that run in
-  Previous Runs; nothing is moved. **Blind compare** (since 4.17.0) takes two columns (a LoRA at a strength) and shows
+  Previous Runs; nothing is moved. The picked strength is also remembered for the file's ComfyUI info card (see
+  Copy to ComfyUI above). **Blind compare** (since 4.17.0) takes two columns (a LoRA at a strength) and shows
   their pictures of the same prompt and seed side by side with the order shuffled and the names hidden; you vote
   X, Y or Same, and your votes and how often each automatic score agreed with you appear under **Your votes** on
   Previous Runs (see there).
