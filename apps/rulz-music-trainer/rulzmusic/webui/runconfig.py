@@ -324,6 +324,9 @@ def _parse_seed_item(value: Any) -> int:
     return int(number)
 
 
+MAX_PROBE_SEEDS = 64  # each one renders every probe again
+
+
 def seeds_of(form: dict) -> list[int]:
     """Turn `probes_seeds` (a seed count like 4, or a list / comma-separated string of seeds) into a seed list."""
     raw = form["probes_seeds"] if "probes_seeds" in form else 4
@@ -343,6 +346,8 @@ def seeds_of(form: dict) -> list[int]:
     count = _int({"probes_seeds": raw}, "probes_seeds")
     if count < 1:
         raise ValueError("probes seeds must be at least 1")
+    if count > MAX_PROBE_SEEDS:
+        raise ValueError(f"probes seeds is how many seeds each probe is rendered at, not a seed: at most {MAX_PROBE_SEEDS}")
     seeds = list(SEED_POOL[:count])
     candidate = 1000
     while len(seeds) < count:
@@ -568,7 +573,7 @@ def form_from_config(cfg: dict[str, Any], hf_cache_dir: str = "") -> tuple[dict[
         values["prompts"] = samples["prompts"]
     values["probes_enabled"] = probes is not None
     if probes is not None:
-        values.update(probes_seeds=len(probes["seeds"]), probes_neutral=probes["neutral"],
+        values.update(probes_seeds=min(len(probes["seeds"]), MAX_PROBE_SEEDS), probes_neutral=probes["neutral"],
                       probes_scores=list(probes["scores"]), probes_device=probes["device"])
     values["ft_enabled"] = ft is not None
     if ft is not None:

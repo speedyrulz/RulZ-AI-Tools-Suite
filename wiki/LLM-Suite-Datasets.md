@@ -26,6 +26,19 @@ Since 0.97.0 the app also flags outputs by itself, without a model; the **Flagge
 
 A flag never changes your verdict. Duplicates and cut-off outputs need no rejecting: the export leaves them out.
 
+## Suggestions from a judge model
+
+*(0.102.0)* **Judge…** lets a model read the undecided outputs and suggest **Keep** or **Reject**, with a one-line reason. Choose the model and write what it should judge on. Outputs flagged as a duplicate, a refusal or cut off are skipped.
+
+- A suggestion is never a verdict. **Accept** takes one, **Accept suggested keeps** and **Accept suggested rejects** take all of them in the run, with **Undo**. The export looks only at your verdicts.
+- The filters **Suggested keep** and **Suggested reject** show what the judge thinks, so you can check before accepting.
+- Judging runs in the background, one output at a time, and a chat gets the model between two outputs. **Stop judging** keeps the suggestions made so far, and **Judge…** goes on with the rest. A run is either written or judged, not both at once.
+- When you change what to judge on, older suggestions are shown as out of date and can't be accepted until they are judged again.
+- Editing an output, or writing it again, removes its suggestion.
+- A judge from **OpenRouter** gets the prompts and outputs as they are written here. The dialog says how many would be sent, and nothing is sent before you agree.
+
+A judge can be wrong, and a model tends to favour its own outputs. Check some suggestions before accepting all of them.
+
 ## Export
 
 **Export training data…** writes into a new folder:
