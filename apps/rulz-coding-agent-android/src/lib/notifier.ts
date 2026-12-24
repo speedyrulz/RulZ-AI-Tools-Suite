@@ -196,6 +196,7 @@ export class Notifier {
     const out: AlertAction[] = []
     if (seen.kind !== 'queue') {
       t.runs.learning = false
+      t.runs.stale = seen.kind === 'unlearned'
       // The practice tasks that waited for this: the owner's own still notify, before the batch's end.
       const held = t.held
       t.held = []

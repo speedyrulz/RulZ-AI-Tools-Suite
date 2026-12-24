@@ -53,6 +53,23 @@ describe('the queue', () => {
     expect(texts(seeQ(n, { ...queue('idle', []), items: [{ id: 'r3', text: '', status: 'done' }, { id: 'r4', text: '', status: 'done' }] }))).toEqual(['Queue finished · shop | 1 request done.'])
   })
 
+  it('gives no number when it was going, with ended requests on its list, when first seen', () => {
+    const n = new Notifier()
+    seeQ(n, queue('running', ['done', 'failed', 'running']))
+    expect(texts(seeQ(n, queue('idle', ['done', 'failed', 'done'])))).toEqual(['Queue finished · shop | All its requests have run.'])
+    // From the next time round it can count.
+    seeQ(n, queue('running', ['done', 'failed', 'done', 'running']))
+    expect(texts(seeQ(n, queue('idle', ['done', 'failed', 'done', 'done'])))).toEqual(['Queue finished · shop | 1 request done.'])
+  })
+
+  it('stopped and emptied by the owner while the phone was away is not "finished"', () => {
+    for (const left of [[], ['stopped']] as QueueItemStatus[][]) {
+      const n = new Notifier()
+      seeQ(n, queue('running', ['running', 'waiting']))
+      expect(seeQ(n, queue('idle', left))).toEqual([])
+    }
+  })
+
   it('tells why it paused by itself, in plain words, and says so for a queue that went on after that', () => {
     const n = new Notifier()
     seeQ(n, queue('running', ['running', 'waiting']))
@@ -275,6 +292,21 @@ describe('the tasks of a practice batch', () => {
     n.observe('a', ended, ctx())
     n.observe('a', ended, ctx({ quiet: true }))
     expect(seeB(n, batch(null, []))).toEqual([])
+  })
+
+  it('the owner’s own practice task notifies when the batch state never comes, also one that ends after that', () => {
+    const n = new Notifier()
+    const o = (running: string | null, tasks: TaskRecord[]): Observation => ({ project: { path: P, name: 'shop' }, running: !!running, runningTaskId: running, prompt: null, tasks, timeline: [] })
+    seeB(n, batch('R1', [run({ items: [item('running', 'b1')] })]))
+    n.seeRuns('a', { kind: 'learning' }, ctx())
+    n.observe('a', o('mine', [practice('mine', 'running', 5000)]), ctx())
+    expect(texts(n.observe('a', o(null, [practice('mine', 'done', 5000)]), ctx()))).toEqual([])
+    expect(texts(n.seeRuns('a', { kind: 'unlearned' }, ctx()))).toEqual(['Done: Task mine | Finished in shop.'])
+    n.observe('a', o('mine2', [practice('mine2', 'running', 6000)]), ctx())
+    expect(texts(n.observe('a', o(null, [practice('mine2', 'done', 6000)]), ctx()))).toEqual(['Done: Task mine2 | Finished in shop.'])
+    // A task the batch is known to have run still doesn't.
+    n.observe('a', o('b1', [practice('b1', 'running', 2000)]), ctx())
+    expect(texts(n.observe('a', o(null, [practice('b1', 'done', 2000)]), ctx()))).toEqual([])
   })
 
   it('a batch that went when last heard of says nothing about a practice task started since', () => {

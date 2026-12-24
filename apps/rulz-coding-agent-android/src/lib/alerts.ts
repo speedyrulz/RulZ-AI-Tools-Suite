@@ -173,7 +173,7 @@ export function runAlert(r: RunEnd, ctx: Pick<AlertContext, 'prefs' | 'finishedC
   ]
   if (r.run === 'queue') {
     if (r.ended === 'paused') return show('Queue paused', plainText(r.why) || 'Something went wrong. Open the app to have a look.')
-    if (!r.total) return show('Queue finished', 'Nothing is waiting in it any more.')
+    if (!r.total) return show('Queue finished', 'All its requests have run.')
     if (r.done < r.total) return show('Queue finished', `${r.done} of ${r.total} requests done.`)
     return show('Queue finished', r.total === 1 ? '1 request done.' : `All ${r.total} requests done.`)
   }

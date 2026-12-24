@@ -211,7 +211,7 @@ describe('a press that answered nothing', () => {
     look = 'hold'
     await pass(5.5)
     look = 'waiting'
-    r.pressed('a')
+    r.attended('a')
     await pass(4.9)
     expect(sounds).toEqual([])
     await pass(60)

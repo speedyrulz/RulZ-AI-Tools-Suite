@@ -200,7 +200,7 @@ final class WaitingNotification {
         NotificationManagerCompat.from(context).notify(s.id, buildButtons(context, b, false));
     }
 
-    /** Starts the time in which Allow does nothing (ALLOW_GUARD_MS) again. Always before the post it is for. */
+    /** Starts the time in which Allow and Keep going do nothing (ALLOW_GUARD_MS) again. Always before the post it is for. */
     private static void markPosted(Buttons b) {
         // Caller holds the lock.
         String key = postedKey(b.id, b.promptId);
@@ -320,11 +320,12 @@ final class WaitingNotification {
                     fallback(context, s, null, "Open the app to allow this one.");
                     return;
                 }
-                Long at = postedAt.get(postedKey(id, promptId));
-                if (at != null && SystemClock.elapsedRealtime() - at < ALLOW_GUARD_MS) {
-                    reshow(context, s);
-                    return;
-                }
+            }
+            // A tap meant for something else as it popped up (or sounded again) must not let the agent go on.
+            Long at = "allow".equals(decision) || "continue".equals(decision) ? postedAt.get(postedKey(id, promptId)) : null;
+            if (at != null && SystemClock.elapsedRealtime() - at < ALLOW_GUARD_MS) {
+                reshow(context, s);
+                return;
             }
             // Reply and Keep going need the phone unlocked, which Android can require only from Android 12; below
             // that their buttons open the app, so a press of either can't be one of ours.

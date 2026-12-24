@@ -18,6 +18,7 @@ vi.mock('zustand', async () => {
   }
 })
 
+let html = ''
 const switchTag = async (prefs: object): Promise<string> => {
   const { useAlerts } = await import('../src/stores/alerts')
   const { useApp } = await import('../src/stores/app')
@@ -25,7 +26,7 @@ const switchTag = async (prefs: object): Promise<string> => {
   const { Settings } = await import('../src/pages/Settings')
   useAlerts.setState((s) => ({ prefs: { ...s.prefs, ...prefs } }))
   useApp.setState({ settings: DEFAULT_SETTINGS as never })
-  const html = renderToString(createElement(Settings))
+  html = renderToString(createElement(Settings))
   expect(html).toContain('After 5 and 15 minutes, if I&#x27;m still waiting')
   return /<button[^>]*aria-label="Remind me again"[^>]*>/.exec(html)?.[0] ?? ''
 }
@@ -40,5 +41,12 @@ describe('the "Remind me again" switch', () => {
     const tag = await switchTag({ waiting: false })
     expect(tag).toContain('aria-checked="false"')
     expect(tag).toContain('disabled=""')
+  })
+  it('says what it needs when the background connection is off', async () => {
+    const needs = 'While the app is closed, this needs'
+    await switchTag({ waiting: true, background: true })
+    expect(html).not.toContain(needs)
+    await switchTag({ waiting: true, background: false })
+    expect(html).toContain(needs)
   })
 })

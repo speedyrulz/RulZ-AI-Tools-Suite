@@ -393,7 +393,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
       notifier.pressEnd(press.computerId, press.token, !unknown)
       if (unknown && press.computerId === useLink.getState().currentId) observeSelected()
       // It didn't go through: the question is still open, so its reminders go on.
-      reminders.pressed(press.computerId)
+      reminders.attended(press.computerId)
     }
   }
 
@@ -486,6 +486,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
             void show(notifier.forget(c.id, c.slot ?? 0), undefined, true)
           }
         }
+        // Another computer was chosen in the app: the question on the one before was just seen.
+        if (s.currentId !== prev.currentId && prev.currentId && active) reminders.attended(prev.currentId)
         if (s.currentId !== prev.currentId || (s.computers.length > 0) !== (prev.computers.length > 0)) void syncBackground()
         else if (s.state !== prev.state || s.computers !== prev.computers) refreshOngoing()
       })

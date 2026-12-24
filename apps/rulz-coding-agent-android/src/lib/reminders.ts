@@ -43,8 +43,8 @@ interface Entry {
   /** Reminders used up: sounded, or missed and made up for by a later one. */
   used: number
   lastAt: number | null
-  /** When a press on the notification last ended without an answer: the owner was there, so it is left alone for a while. */
-  pressedAt: number | null
+  /** When the owner last had to do with it without answering (see attended): it is left alone for a while. */
+  attendedAt: number | null
   timer: unknown
   /** A sound is on its way. */
   busy: boolean
@@ -63,7 +63,7 @@ export class Reminders {
     const old = this.entries.get(computerId)
     if (old) this.stopTimer(old)
     const same = old?.promptId === promptId ? old : null
-    this.entries.set(computerId, { computerId, id, promptId, postedAt: this.deps.now(), used: same?.used ?? 0, lastAt: same?.lastAt ?? null, pressedAt: null, timer: null, busy: false, over: false })
+    this.entries.set(computerId, { computerId, id, promptId, postedAt: this.deps.now(), used: same?.used ?? 0, lastAt: same?.lastAt ?? null, attendedAt: null, timer: null, busy: false, over: false })
     this.check(computerId)
   }
 
@@ -84,10 +84,13 @@ export class Reminders {
     else if (look === 'waiting') void this.remind(e)
   }
 
-  /** A button press on the notification ended. If it answered nothing, the reason it shows stays readable before a reminder takes its place. */
-  pressed(computerId: string): void {
+  /**
+   * The owner was just there and didn't answer: a button press ended (the reason it failed stays readable for a while), or
+   * they went on to another computer with the app open. No reminder for the next minutes.
+   */
+  attended(computerId: string): void {
     const e = this.entries.get(computerId)
-    if (e) e.pressedAt = this.deps.now()
+    if (e) e.attendedAt = this.deps.now()
     this.check(computerId)
   }
 
@@ -108,8 +111,8 @@ export class Reminders {
     // The phone's clock was set back: counted from now, rather than waiting for the old time to come round again.
     if (e.postedAt > now) e.postedAt = now
     if (e.lastAt !== null && e.lastAt > now) e.lastAt = now
-    if (e.pressedAt !== null && e.pressedAt > now) e.pressedAt = now
-    return Math.max(e.postedAt + REMIND_AFTER_MS[e.used], e.lastAt === null ? 0 : e.lastAt + REMIND_GAP_MS, e.pressedAt === null ? 0 : e.pressedAt + REMIND_AFTER_MS[0]) - now
+    if (e.attendedAt !== null && e.attendedAt > now) e.attendedAt = now
+    return Math.max(e.postedAt + REMIND_AFTER_MS[e.used], e.lastAt === null ? 0 : e.lastAt + REMIND_GAP_MS, e.attendedAt === null ? 0 : e.attendedAt + REMIND_AFTER_MS[0]) - now
   }
 
   private async remind(e: Entry): Promise<void> {

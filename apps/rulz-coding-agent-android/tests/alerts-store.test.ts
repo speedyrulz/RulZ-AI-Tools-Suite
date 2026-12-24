@@ -143,8 +143,11 @@ const ask = async (host: string, prompt: PendingPrompt | null): Promise<void> =>
   event(host, 'agent:event', { type: 'prompt', projectPath: 'C:\\p', prompt })
   await pass(0)
 }
+/** Every request has its own id, as on the computer: a queue started afresh holds new ones. */
+let queueRound = 0
 const setQueue = async (host: string, state: QueueState['state'], done: number, pausedWhy?: string): Promise<void> => {
-  pcs[host].queue = { projectPath: 'C:\\p', state, items: [0, 1].map((i) => ({ id: `r${i}`, text: 'x', status: i < done ? 'done' : 'waiting' })), ...(pausedWhy ? { pausedWhy } : {}) }
+  if (state === 'running' && done === 0) queueRound++
+  pcs[host].queue = { projectPath: 'C:\\p', state, items: [0, 1].map((i) => ({ id: `r${queueRound}-${i}`, text: 'x', status: i < done ? 'done' : 'waiting' })), ...(pausedWhy ? { pausedWhy } : {}) }
   event(host, 'queue:changed', pcs[host].queue)
   await pass(0)
 }
@@ -257,6 +260,19 @@ describe('remind me again', () => {
     expect(agains()).toEqual(['again 1'])
     await pass(60)
     expect(agains()).toHaveLength(1)
+  })
+
+  it('not as another computer is chosen in the app: the question was just on screen', async () => {
+    const { links } = await boot()
+    await open(false)
+    await ask(A, question('q1'))
+    await open(true)
+    await pass(6)
+    links.getState().select('b')
+    await pass(4.8)
+    expect(agains()).toEqual([])
+    await pass(0.4)
+    expect(agains()).toEqual(['again 1'])
   })
 
   it('the app open past 5 minutes, then left: one now, the other 10 minutes later', async () => {

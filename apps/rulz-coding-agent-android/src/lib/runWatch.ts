@@ -1,5 +1,5 @@
 import { summarize } from '@shared/batch'
-import type { BatchRun, BatchState, QueueState, TaskRecord } from '@shared/types'
+import type { BatchRun, BatchState, QueueItem, QueueState, TaskRecord } from '@shared/types'
 import { samePath } from './projectState'
 import type { LinkState, RemoteLink } from './remote'
 import { BATCH_MIN_VERSION, computerAtLeast, QUEUE_MIN_VERSION } from './version'
@@ -22,7 +22,7 @@ export type RunSeen =
 
 /** A run that ended (or paused) by itself, for its notification (runAlert in alerts.ts). */
 export type RunEnd =
-  | { run: 'queue'; ended: 'finished'; projectPath: string; /** Requests done, of those that ran. */ done: number; total: number }
+  | { run: 'queue'; ended: 'finished'; projectPath: string; /** Requests done, of those that ran; `total` 0: how many isn't known. */ done: number; total: number }
   | { run: 'queue'; ended: 'paused'; projectPath: string; why: string }
   | {
       run: 'batch'
@@ -55,6 +55,8 @@ interface KnownQueue {
   /** Requests that ended since, kept here too: the owner may clear them off the list while the queue runs. */
   done: Set<string>
   undone: Set<string>
+  /** False when first seen going with ended requests on its list: whether those are from an earlier time isn't known. */
+  counted: boolean
 }
 
 interface KnownRun {
@@ -74,16 +76,20 @@ export interface RunMemory {
   runs: Map<string, KnownRun>
   /** See RunSeen's 'learning'. */
   learning: boolean
+  /** The batch state never came on this connection: a run that went when last heard of may be over. */
+  stale: boolean
 }
 
-export const newRunMemory = (): RunMemory => ({ queue: null, batch: null, runs: new Map(), learning: false })
+export const newRunMemory = (): RunMemory => ({ queue: null, batch: null, runs: new Map(), learning: false, stale: false })
 
 /** How many batch runs are remembered; of a state's up to 200, only this many of the newest are read. */
 const MAX_KNOWN_RUNS = 10
 
+const ended = (i: QueueItem): boolean => i.status === 'done' || i.status === 'failed' || i.status === 'stopped'
+
 /** Takes in the queue's state; says when it finished or paused by itself. */
 export function seeQueue(m: RunMemory, s: QueueState): RunEnd | null {
-  if (!m.queue || !samePath(m.queue.projectPath, s.projectPath)) m.queue = { projectPath: s.projectPath, running: false, before: new Set(), done: new Set(), undone: new Set() }
+  if (!m.queue || !samePath(m.queue.projectPath, s.projectPath)) m.queue = { projectPath: s.projectPath, running: false, before: new Set(), done: new Set(), undone: new Set(), counted: s.state === 'idle' || !s.items.some(ended) }
   const q = m.queue
   for (const i of s.items) {
     if (q.before.has(i.id)) continue
@@ -93,12 +99,15 @@ export function seeQueue(m: RunMemory, s: QueueState): RunEnd | null {
   const was = q.running
   q.running = s.state === 'running'
   if (s.state === 'idle') {
-    const end: RunEnd = { run: 'queue', ended: 'finished', projectPath: s.projectPath, done: q.done.size, total: q.done.size + q.undone.size }
+    // A queue only finishes when its last request is done. With none done, the owner stopped it and emptied the list.
+    const finished = was && q.done.size > 0
+    const end: RunEnd = { run: 'queue', ended: 'finished', projectPath: s.projectPath, done: q.counted ? q.done.size : 0, total: q.counted ? q.done.size + q.undone.size : 0 }
     // The next start is another time round: what is on the list now has been told.
-    q.before = new Set(s.items.filter((i) => i.status === 'done' || i.status === 'failed' || i.status === 'stopped').map((i) => i.id))
+    q.before = new Set(s.items.filter(ended).map((i) => i.id))
     q.done = new Set()
     q.undone = new Set()
-    return was ? end : null
+    q.counted = true
+    return finished ? end : null
   }
   if (!was || q.running) return null
   const why = s.pausedWhy?.trim() ?? ''
@@ -166,7 +175,8 @@ export function batchTask(m: RunMemory, task: TaskMark, projectPath: string): bo
   const during = runs.filter((r) => r.until !== null && samePath(r.projectPath, projectPath) && task.startedAt >= r.createdAt && task.startedAt <= r.until)
   if (during.some((r) => r.until !== Infinity)) return true
   // A run that went when last heard of may have ended before this task started.
-  return m.learning ? 'unknown' : during.length > 0
+  // When that can't be learned, one alert too many is better than none for the owner's own task.
+  return m.learning ? 'unknown' : !m.stale && during.length > 0
 }
 
 // ---------- One connection ----------
@@ -178,7 +188,7 @@ export type RunLink = Pick<RemoteLink, 'on' | 'onState' | 'invoke' | 'state'>
 
 /** An answer or event that isn't what it should be is left out: telling the owner about a run is never worth an error. */
 const isQueue = (s: QueueState | null): s is QueueState => typeof s?.projectPath === 'string' && Array.isArray(s.items)
-const isBatch = (s: BatchState | null): s is BatchState => Array.isArray(s?.runs)
+const isBatch = (s: BatchState | null): s is BatchState => Array.isArray(s?.runs) && s.runs.every((r) => Array.isArray(r?.items))
 
 const goes = (s: RunSeen): boolean => (s.kind === 'queue' ? s.state.state === 'running' : s.kind === 'batch' && !!s.state.activeId)
 
@@ -238,7 +248,9 @@ export class RunWatch {
         if (conn === this.conn && this.asked === path && queueSeq === this.queueSeq && isQueue(state)) this.tell({ kind: 'queue', state })
       },
       // Another project was opened meanwhile, or the connection dropped: the next state asks again. Never the owner's concern.
-      () => undefined
+      () => {
+        if (conn === this.conn && this.asked === path) this.asked = null
+      }
     )
   }
 
