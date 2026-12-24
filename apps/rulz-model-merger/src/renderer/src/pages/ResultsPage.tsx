@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { call } from '../lib/api'
 import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
+import { addedText } from '../lib/addTo'
 import { pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
 import { shownGridId } from '../lib/blind'
@@ -16,6 +17,7 @@ import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
 import { ScoreCard } from '../components/results/ScoreCard'
 import { ScoreCharts } from '../components/results/ScoreCharts'
+import { AddToSweepButton } from '../components/results/AddToSweep'
 import { ZoomInButton } from '../components/results/ZoomIn'
 import { useScores } from '../stores/scores'
 import { VerifyResults } from '../components/results/VerifyResults'
@@ -144,6 +146,7 @@ function GridResults() {
   const list = viewableGrids(grids)
   const noMix = columnValueUnavailable(job)
   const noSave = saveGridImageReason(job, starredOnly)
+  const added = addedText(job, grids)
 
   return (
     <div className="space-y-5">
@@ -186,6 +189,7 @@ function GridResults() {
               Open folder
             </Button>
             <ZoomInButton job={job} picks={picks} />
+            <AddToSweepButton job={job} />
             <Button
               size="sm"
               variant="primary"
@@ -228,6 +232,7 @@ function GridResults() {
           </div>
         </div>
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+        {added && <p className="mt-3 text-[13px] text-muted">{added}</p>}
         <SweepWarnings job={job} className="mt-3" />
         {job.lanes && (
           <div className="mt-3">

@@ -499,10 +499,10 @@ export interface SweepEstimate {
   cards?: 2
 }
 
-/** Median seconds of the finished images (done, with a time) of a grid; null when there are none. */
+/** Median seconds of the images a grid made (done, with a time; not the ones copied from another sweep); null when there are none. */
 export function medianCellSeconds(job: GridJob): number | null {
   const s = (job.cells ?? [])
-    .filter((c) => c.status === 'done' && typeof c.seconds === 'number' && Number.isFinite(c.seconds) && c.seconds > 0)
+    .filter((c) => c.status === 'done' && !c.reused && typeof c.seconds === 'number' && Number.isFinite(c.seconds) && c.seconds > 0)
     .map((c) => c.seconds as number)
     .sort((a, b) => a - b)
   if (s.length === 0) return null

@@ -373,6 +373,8 @@ function registerIpc(): void {
   handle('grid:finishPlan', (id) => grids.finishPlan(id))
   handle('grid:finish', (id, confirmed) => grids.finishMissing(id, confirmed))
   handle('grid:zoom', (id, changes) => grids.zoom(id, changes))
+  handle('grid:addPlan', (id, changes) => grids.addPlan(id, changes))
+  handle('grid:addTo', (id, changes, confirmed) => grids.addTo(id, changes, confirmed))
   handle('grid:filesChanged', (id) => grids.filesChanged(id))
   handle('grid:checkTwoGpus', (req, secondIndex) => grids.checkTwoGpus(req, secondIndex))
   handle('grid:cancelStart', () => grids.cancelStart())

@@ -23,6 +23,7 @@ import type { CombineCheck, CombineInspectRequest, CombineJob, CombineRecipe } f
 import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from './grid'
+import type { GridAddChanges, GridAddPlan } from './gridAdd'
 import type { GridFinishPlan } from './gridFinish'
 import type { ZoomChanges } from './zoom'
 import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
@@ -142,13 +143,19 @@ export interface IpcInvoke {
   'grid:finish': (gridId: string, confirmed: string[]) => GridJob
   /** "Zoom in": starts a new sweep from a saved one, with its request and workflow and only these changes. */
   'grid:zoom': (sourceId: string, changes: ZoomChanges) => GridJob
+  /** What "Add to this sweep" would copy and make with these changes, and what is in its way. Changes nothing. */
+  'grid:addPlan': (sourceId: string, changes: GridAddChanges) => GridAddPlan
+  /** "Add to this sweep": starts a new sweep from a saved one with these changes, copies the images that exist already and makes
+   *  the rest. Checks everything again; rejects for a block, or a confirm of the plan whose code is not in `confirmed`. The
+   *  source is never changed. While the images are copied grid:cancelStart stops it. */
+  'grid:addTo': (sourceId: string, changes: GridAddChanges, confirmed: string[]) => GridJob
   /** True when the models, LoRAs or input files are known to have changed since this sweep was made. */
   'grid:filesChanged': (gridId: string) => boolean
   /** Whether this sweep can run on two cards, how its pages are split, and what the user must confirm. Starts nothing. The
    *  request may be unfinished. `secondIndex` picks the second card (default: the first other one). */
   'grid:checkTwoGpus': (req: GridRequest, secondIndex?: number | null) => GridTwoGpuCheck
-  /** Cancels a grid:start with twoGpus that has not answered yet (it then rejects with GRID_START_CANCELLED) and stops the
-   *  second server. False when there is no such start. */
+  /** Cancels a grid:start with twoGpus or a grid:addTo that has not answered yet (it then rejects with GRID_START_CANCELLED) and
+   *  stops the second server. False when there is no such start. */
   'grid:cancelStart': () => boolean
   /** What the second server is doing for a sweep right now (for a page opened later); null when nothing. */
   'grid:twoGpuState': () => GridTwoGpuState | null

@@ -149,6 +149,8 @@ export interface GridCell {
   /** When the image was made, only for one that "Finish missing images" made after the sweep's own run. Scores that are
    *  older than this do not count for it. */
   madeAt?: number
+  /** The image was copied from an earlier sweep ("Add to this sweep"), with its seconds. */
+  reused?: true
 }
 
 export interface GridProgress {
@@ -218,6 +220,9 @@ export interface GridJob {
   loraNotLoaded?: { count: number; sample: string[] }
   /** The sweep this one zoomed in from ("Zoom in"); it may have been deleted since. */
   sourceId?: string
+  /** The sweep this one was added to ("Add to this sweep"), and how many images were copied from it. It may have been deleted
+   *  since. This sweep then has the versions, the server and the notes of that one: those of its oldest images. */
+  continuedFrom?: { id: string; reused: number }
 }
 
 export interface GridCellRef {

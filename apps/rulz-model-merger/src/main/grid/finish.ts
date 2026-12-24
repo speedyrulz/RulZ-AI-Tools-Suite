@@ -99,14 +99,21 @@ export function laterNote(found: FinishDifference[]): string | null {
   return found.length ? `Some images were made later, with Finish missing images, and not under the same conditions as the others: ${found.map((f) => f.note).join('; ')}.` : null
 }
 
+/** Throws when the user has not agreed to every difference. */
+export function mustAgree(found: FinishDifference[], confirmed: string[]): void {
+  const open = found.filter((d) => !confirmed.includes(d.code))
+  if (open.length) throw new Error(`Agree to this first: ${open.map((d) => d.message).join(' ')}`)
+}
+
 // ---------------------------------------------------------------- app
 
 function versionParts(version: string): number[] | null {
   return /^\d+\.\d+\.\d+$/.test(version) ? version.split('.').map(Number) : null
 }
 
-/** What is different about the app itself. `was`: the version in the sweep's record, which may hold any text. */
-export function appDifferences(was: string, now: string): FinishDifference[] {
+/** What is different about the app itself. `was`: the version in the sweep's record, which may hold any text. `images`: what the
+ *  images are called that would be made now ("Add to this sweep" makes new ones). */
+export function appDifferences(was: string, now: string, images = 'missing images'): FinishDifference[] {
   const made = versionParts(was)
   const limit = versionParts(CELLS_BUILT_ALIKE_SINCE) as number[]
   const first = made ? made.findIndex((n, i) => n !== limit[i]) : -1
@@ -117,7 +124,7 @@ export function appDifferences(was: string, now: string): FinishDifference[] {
   return [
     difference(
       'app',
-      `${message} With the same settings, the missing images can look different from the others.`,
+      `${message} With the same settings, the ${images} can look different from the others.`,
       `${made ? `version ${was}` : 'an unknown version'} of this app before, version ${now} later, which can build the images in another way`
     )
   ]
@@ -128,7 +135,7 @@ export function appDifferences(was: string, now: string): FinishDifference[] {
 const versionText = (v: string | null): string => (v ? `ComfyUI ${v}` : 'an unknown ComfyUI version')
 
 /** What is different about the server. `job` says where the sweep was made. */
-export function serverDifferences(job: Pick<GridJob, 'own' | 'serverUrl'>, was: string | null, now: { own: boolean; url: string; version: string | null }): FinishDifference[] {
+export function serverDifferences(job: Pick<GridJob, 'own' | 'serverUrl'>, was: string | null, now: { own: boolean; url: string; version: string | null }, images = 'missing images'): FinishDifference[] {
   const out: FinishDifference[] = []
   const clean = (url: unknown): string | null => {
     try {
@@ -143,11 +150,11 @@ export function serverDifferences(job: Pick<GridJob, 'own' | 'serverUrl'>, was: 
   const moved = typeof job.own === 'boolean' && (job.own !== now.own || (!now.own && before !== null && before !== clean(now.url)))
   if (moved) {
     const [from, to] = [place(job.own, before), place(now.own, clean(now.url))]
-    out.push(difference('server', `This sweep was made on ${from}. The missing images would be made on ${to}.`, `another server (${from} before, ${to} later)`))
+    out.push(difference('server', `This sweep was made on ${from}. The ${images} would be made on ${to}.`, `another server (${from} before, ${to} later)`))
   }
   if (!was || !now.version || was !== now.version) {
     const [from, to] = [versionText(was), versionText(now.version)]
-    out.push(difference('version', `This sweep was made with ${from}, and the server now runs ${to}. The missing images can look a little different.`, `${from} before, ${to} later`))
+    out.push(difference('version', `This sweep was made with ${from}, and the server now runs ${to}. The ${images} can look a little different.`, `${from} before, ${to} later`))
   }
   return out
 }
@@ -155,7 +162,7 @@ export function serverDifferences(job: Pick<GridJob, 'own' | 'serverUrl'>, was: 
 // ---------------------------------------------------------------- files
 
 /** The records of a saved sweep that can be used (a saved file may hold anything). */
-function soundRecords(files: unknown): GridFileRecord[] {
+export function soundRecords(files: unknown): GridFileRecord[] {
   if (!Array.isArray(files)) return []
   return files.filter((f): f is GridFileRecord => {
     if (f === null || typeof f !== 'object') return false

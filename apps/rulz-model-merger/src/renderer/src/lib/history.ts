@@ -198,6 +198,12 @@ function sweepOmit(a: GridAxis | undefined): SweepOmit | null {
   return a ? { kind: a.kind, loraIndex: a.loraIndex ?? null, blockKeys: asArr(a.blockKeys).filter((k) => typeof k === 'string') } : null
 }
 
+/** Said of a sweep made with "Add to this sweep". */
+function addedSummary(job: GridJob): string {
+  const n = job.continuedFrom?.reused
+  return typeof n === 'number' ? ` Added to an earlier sweep, with ${n} copied ${n === 1 ? 'image' : 'images'}.` : ''
+}
+
 /** A short recipe summary (sources and numbers) for any entry; '' when it cannot be read. */
 export function entrySummary(e: HistoryEntry): string {
   return safe(() => {
@@ -212,14 +218,14 @@ export function entrySummary(e: HistoryEntry): string {
     if (req?.axis?.kind === 'modelFile') {
       const rows = gridRows(req)
       const names = asArr(req.axis.models).map((m) => stem(m)).join(', ')
-      return `Model file (${asArr(req.axis.models).length} files), ${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} row${rows === 1 ? '' : 's'}. ${names}${twoGpuSummary(req)}`
+      return `Model file (${asArr(req.axis.models).length} files), ${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} row${rows === 1 ? '' : 's'}. ${names}${twoGpuSummary(req)}${addedSummary(e.job)}`
     }
     const rows = gridRows(req)
     // With a second setting every prompt or seed is a page of X across and Y down.
     const rowText = `${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} ${req?.axisY ? 'page' : 'row'}${rows === 1 ? '' : 's'}`
     const settings = req?.axisY ? `${axisSummary(req.axis, req.recipe)} by ${axisSummary(downAxis(req), req.recipe)}` : axisSummary(req?.axis, req?.recipe)
     const omit = [sweepOmit(req?.axis), sweepOmit(req?.axisY)].filter((o): o is SweepOmit => o !== null)
-    return `${settings}, ${rowText}. ${mergeRecipeSummary(req?.recipe as MergeRecipe, omit)}${twoGpuSummary(req)}`
+    return `${settings}, ${rowText}. ${mergeRecipeSummary(req?.recipe as MergeRecipe, omit)}${twoGpuSummary(req)}${addedSummary(e.job)}`
   }, '')
 }
 
