@@ -58,9 +58,10 @@ async def look_up_pasted(lines: list[str]) -> tuple[list, list[str]]:
 
 
 def in_page(action):
-    """``action`` of a button in a card or row that can be drawn anew while the action waits for the instance or for an
-    answer, run in the page's own slot and not in the button's: a question asked there would then close by itself
-    (nothing happens, without a word), and what comes after the wait would fail ("parent element deleted")."""
+    """``action`` of a button in a card or list that is drawn anew, run in the page's own slot and not in the button's.
+    That happens when any transfer changes state, or by the action itself (Test), also while it waits for the instance
+    or for an answer: a question asked in the card would then close by itself (nothing happens, without a word), and
+    what comes after the wait would fail."""
     async def run_it(*args, **kwargs) -> None:
         with ui.context.client.content:
             await action(*args, **kwargs)

@@ -106,7 +106,7 @@ class XetHub(FakeHub):
                 handler.answer(json.dumps({'success': not failed, 'processed': len(rows), 'succeeded': len(rows)
                                            - len(failed), 'failed': failed}).encode(), 422 if failed else 200)
         else:
-            handler.answer(json.dumps({'id': REPO, 'private': self.private, 'createdAt': '2026-01-01T00:00:00.000Z',
+            handler.answer(json.dumps({'id': REPO, 'private': self.live_private, 'createdAt': '2026-01-01T00:00:00.000Z',
                                        'size': 1, 'totalFiles': 1}).encode())
 
 

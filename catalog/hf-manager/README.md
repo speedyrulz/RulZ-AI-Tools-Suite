@@ -180,6 +180,8 @@ commit (or a pull request); a bucket keeps no earlier version.
 <summary>What the file browser does</summary>
 
 - Folder navigation with breadcrumbs, multi-select, filter, sizes, LFS/Xet badges.
+- **Search all folders**: press Enter in the filter box to search the open folder and everything below it (`*` and `?`
+  work). Tick results and download, delete or send them to vast.ai with their folders kept.
 - Dates: **Updated** for every file (in a repo: its last commit, filled in a moment after the list shows, for the
   first 3,000 items of a folder; the Hub keeps no date for when a file was first added), plus **Uploaded** in a bucket. The repo header shows when it was
   created. The file picker on this computer shows **Created** and **Modified**, the vast.ai folder browser the
@@ -194,6 +196,10 @@ commit (or a pull request); a bucket keeps no earlier version.
 - **Preview and edit** text files (README, JSON, YAML, Python...) with syntax highlighting, and preview images.
   Saving creates a commit (or PR). A previewed README stays in its place: it cannot cover or restyle the app, or show
   a form.
+- **Look inside a `.safetensors` file**: click it, or its eye button, to see its precision, the number of parameters,
+  its tensors and the training info saved in it (a LoRA's base model, learning rate, tags...). Only the start of the
+  file is read, not the weights. For a model split over several files, **Whole model** adds them all up and says when a
+  part is missing or could not be read.
 - **New folder**: create (nested) folders, then upload into them.
 - Repos: switch **branches**, create branches, see the **commit history** (the newest 200 commits).
 - Copy the `hf://` path of any folder for use with the `hf` CLI or Python.
@@ -383,6 +389,13 @@ The card's two helper files, `card.json` and `civitai.txt`, are never uploaded:
   card says that part of it may be there. A move, a delete, a copy inside a repo or a sync to this computer can be
   cancelled only while it waits, because stopping half way could leave things in a mess. Quitting the app ends its
   transfers.
+- **Retry a transfer**: a download, upload, folder push, copy or sync to a bucket that failed or was cancelled has a
+  **Retry** button, also after a restart: what was cut off when the app or the PC stopped shows as **Interrupted**.
+  Nothing restarts by itself. Files that arrived are skipped, a half-finished one starts again. Before anything is
+  written to the Hub the app looks again and asks: which files would be replaced, whether the place is public now, and
+  what changed on your computer meanwhile. A Retry never runs under another Hugging Face account. The list is kept in
+  `transfers.json` next to the settings, without any token. No Retry for uploads or zips through the browser, or for
+  anything that deletes files.
 - **Windows notifications and no sleep**: with the tray icon, a Windows notification says when a transfer failed, or
   finished after 30 seconds or more, also with every browser tab closed. While files transfer, Windows does not go to
   sleep by itself (the screen may still turn off; a transfer that runs on a vast.ai instance does not keep this PC
@@ -459,6 +472,9 @@ rulz_hf_manager/
   jobs.py            background jobs with progress and Cancel
   transfers.py       runs a transfer in a process of its own, so that it can be stopped
   transfer_child.py  that process
+  unfinished.py      the list of unfinished transfers, for Retry after a restart
+  search.py          searches a whole repo or bucket
+  safetensors_info.py  what is inside a .safetensors file, from its header
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon
   power.py           keeps Windows awake while files transfer

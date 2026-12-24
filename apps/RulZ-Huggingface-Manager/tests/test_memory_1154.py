@@ -163,7 +163,7 @@ def test_a_closed_preview_lets_go_of_the_file(monkeypatch, name, edit):
     import asyncio
 
     from nicegui import ui
-    from test_audit_1213_ui import Browse, callback_of, event
+    from test_audit_1213_ui import Browse, callback_of, event, own_slot
     image = name.endswith('.png')
     if image and edit:
         pytest.skip('a picture has no Edit')
@@ -175,7 +175,7 @@ def test_a_closed_preview_lets_go_of_the_file(monkeypatch, name, edit):
 
     async def main():
         await page.open_browser()
-        with page.client:
+        with own_slot(page.table):
             await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': name}}))
         shown = page.find(ui.image if image else ui.codemirror)
         dialog = next(d for d in page.dialogs() if any(e is shown[0] for e in d.descendants()))
@@ -215,7 +215,7 @@ def test_a_closed_tab_lets_go_of_its_listing_but_a_started_job_keeps_its_files(m
     import asyncio
 
     from nicegui import ui
-    from test_audit_1213_ui import callback_of
+    from test_audit_1213_ui import callback_of, own_slot
 
     from rulz_hf_manager.ui import browser
     page, jobs, got = _browse(monkeypatch), [], []
@@ -229,7 +229,7 @@ def test_a_closed_tab_lets_go_of_its_listing_but_a_started_job_keeps_its_files(m
         page.table.selected[:] = page.table.rows[:2]
         item = next(m for m in page.find(ui.menu_item)
                     if any(getattr(d, 'text', '') == 'To my download folder' for d in (m, *m.descendants())))
-        with page.client:
+        with own_slot(item):
             await callback_of(item)()
         page.client.delete()
         assert not (page.table.rows or page.table.selected or state['entries'] or state['dates'])
@@ -242,7 +242,7 @@ def test_a_listing_that_arrives_after_the_tab_closed_is_dropped(monkeypatch):
     import asyncio
 
     from nicegui import ui
-    from test_audit_1213_ui import callback_of
+    from test_audit_1213_ui import callback_of, own_slot
     page, gate, asked = _browse(monkeypatch), threading.Event(), threading.Event()
 
     async def main():
@@ -255,7 +255,7 @@ def test_a_listing_that_arrives_after_the_tab_closed_is_dropped(monkeypatch):
             return list(entries)
         page.fs.list_dir = slow
         refresh = page.find(ui.button, lambda b: b.props.get('icon') == 'refresh')[0]
-        with page.client:
+        with own_slot(refresh):
             going = asyncio.ensure_future(callback_of(refresh)())
         assert await asyncio.to_thread(asked.wait, 5)
         page.client.delete()
@@ -269,13 +269,13 @@ def test_previews_left_open_go_with_their_tab(monkeypatch):
     import asyncio
 
     from nicegui import ui
-    from test_audit_1213_ui import event
+    from test_audit_1213_ui import event, own_slot
     page = _browse(monkeypatch, files={'f0.txt': b'q' * 3000, 'f1.txt': b'r' * 3000})
 
     async def main():
         await page.open_browser()
         for name in ('f0.txt', 'f1.txt'):  # the second one opens on top of the first
-            with page.client:
+            with own_slot(page.table):
                 await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': name}}))
         viewers = page.find(ui.codemirror)
         assert [len(v.value) for v in viewers] == [3000, 3000]
@@ -288,7 +288,7 @@ def test_a_preview_still_loading_when_the_tab_closes_is_not_made(monkeypatch):
     import asyncio
 
     from nicegui import ui
-    from test_audit_1213_ui import event
+    from test_audit_1213_ui import event, own_slot
     page, gate, asked, made = _browse(monkeypatch), threading.Event(), threading.Event(), []
 
     def slow(path):
@@ -301,7 +301,7 @@ def test_a_preview_still_loading_when_the_tab_closes_is_not_made(monkeypatch):
         await page.open_browser()
 
         async def look() -> None:
-            with page.client:
+            with own_slot(page.table):
                 await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': 'f0.txt'}}))
         going = asyncio.ensure_future(look())
         assert await asyncio.to_thread(asked.wait, 5)

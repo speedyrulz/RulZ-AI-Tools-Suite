@@ -43,7 +43,7 @@ class FakeApi:
     def __getattr__(self, name):
         def record(*args, **kwargs):
             self.calls.append((name, args, kwargs))
-            return types.SimpleNamespace(pr_revision=None)
+            return types.SimpleNamespace(pr_revision=None, operations=[])
         return record
 
 

@@ -52,6 +52,7 @@ Once saved, the token itself is never shown again: the box shows `Saved: hf_...a
 | --- | --- |
 | Settings and token (Windows) | `%APPDATA%\RulZ-HF-Manager\settings.json` |
 | Settings and token (WSL / Linux) | `~/.config/rulz-hf-manager/settings.json`, readable only by you |
+| Unfinished transfers, for **Retry** (since 1.20.0) | `transfers.json` next to the settings file. It holds repo names, file names and folders, never a token |
 | ssh known-hosts files for vast.ai instances | `ssh` folder next to the settings file, one file per instance |
 | The program (launcher install) | `%LOCALAPPDATA%\Programs\RulZ AI Tools\RulZ Huggingface Manager` |
 

@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 from . import config, hub, vast
 
 VERSION = 1
+# A kit with a source that has a base (search results: the files keep their folders). 1.18.0 to 1.21.0 would send its
+# files to other places, so it has a version that they refuse. All other kits stay readable for them.
+WITH_BASE = 2
 NAME_LIMIT = 80
 
 
@@ -29,7 +32,8 @@ class Kit:
     v: int = VERSION
 
     def to_dict(self) -> dict:
-        return {'v': self.v, 'name': self.name, 'sources': [s.to_dict() for s in self.sources], 'layout': self.layout,
+        v = WITH_BASE if any(s.base is not None for s in self.sources) else self.v
+        return {'v': v, 'name': self.name, 'sources': [s.to_dict() for s in self.sources], 'layout': self.layout,
                 'include': self.include, 'exclude': self.exclude, 'dest': self.dest,
                 'overrides': copy.deepcopy(self.overrides)}
 
@@ -39,7 +43,8 @@ class Kit:
         optional entries get their default, but nothing is guessed that would change which files go where."""
         if not isinstance(data, dict):
             raise ValueError('This kit is damaged.')
-        if data.get('v', VERSION) != VERSION:
+        v = data.get('v', VERSION)
+        if v not in (VERSION, WITH_BASE):
             raise ValueError('This kit was saved by a newer version of the app.')
         name = check_name(data.get('name'))
         sources = data.get('sources')
@@ -62,19 +67,22 @@ class Kit:
         if overrides:  # sent without them, files would land elsewhere than saved; saved again, they would be lost
             raise ValueError('This kit was saved by a newer version of the app.')
         # One bad source fails the whole kit: sending the rest would look like the whole setup.
-        return cls(name, [_source(s) for s in sources], layout, **texts)
+        kit = cls(name, [_source(s) for s in sources], layout, **texts)
+        if (v == WITH_BASE) != any(s.base is not None for s in kit.sources):  # not written by this version
+            raise ValueError('This kit was saved by a newer version of the app.')
+        return kit
 
 
 def _source(data: object) -> vast.Source:
     if not isinstance(data, dict):
         raise ValueError('This kit is damaged (source).')
     kind, repo_id, revision = data.get('kind'), data.get('repo_id'), data.get('revision')
-    paths, dirs = data.get('paths', []), data.get('dirs', [])
+    paths, dirs, base = data.get('paths', []), data.get('dirs', []), data.get('base')
     if not (isinstance(kind, str) and kind in hub.KIND_LABEL and isinstance(repo_id, str) and repo_id
-            and (revision is None or isinstance(revision, str))
+            and (revision is None or isinstance(revision, str)) and (base is None or isinstance(base, str))
             and all(isinstance(x, list) and all(isinstance(p, str) and p for p in x) for x in (paths, dirs))):
         raise ValueError('This kit is damaged (source).')
-    return vast.Source(kind, repo_id, revision, list(paths), list(dirs))
+    return vast.Source(kind, repo_id, revision, list(paths), list(dirs), base)
 
 
 def check_name(name: object) -> str:

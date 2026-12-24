@@ -326,9 +326,14 @@ def test_the_activity_panel_opens_from_the_card_and_closes_on_escape(monkeypatch
         assert fr._panel.visible
         keyboard = page.find(ui.keyboard)[0]
         assert 'button' not in keyboard._props.get('ignore', [])  # Esc works while the card has focus
+        esc = SimpleNamespace(action=SimpleNamespace(keydown=True), key=SimpleNamespace(escape=True))
         with page.client:
-            fr._on_key(SimpleNamespace(action=SimpleNamespace(keydown=True), key=SimpleNamespace(escape=True)))
-        assert not fr._panel.visible
+            fr._on_key(esc)
+        assert not fr._panel.visible and common.esc_was_used(page.client)  # what lies under it stays open
+        page.client.rz_esc_used -= 1
+        with page.client:
+            fr._on_key(esc)
+        assert not common.esc_was_used(page.client)
     asyncio.run(main())
 
 

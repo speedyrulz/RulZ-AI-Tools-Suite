@@ -72,6 +72,9 @@ class Report:
     def writing(self, paths: list[str]) -> None:
         self.events.send('writing', paths=paths)  # at once: this process can be killed as soon as the files are there
 
+    def will_write(self, parts: dict[str, list[str]]) -> None:
+        self.events.send('parts', parts=parts)
+
     def _loop(self) -> None:
         while True:
             self.changed.wait()

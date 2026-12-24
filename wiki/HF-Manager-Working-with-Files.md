@@ -12,7 +12,7 @@ Click folders to open them, filter and sort the list, and tick files to work on 
 <summary>More details</summary>
 
 - Click a folder to open it; the path under the toolbar takes you back up (the house is the top level).
-- **Filter…** narrows the list as you type. Click a column heading to sort.
+- **Filter…** narrows the list as you type; Enter [searches all folders](#search-all-folders). Click a column heading to sort.
 - Tick files and folders to work on several at once. The bottom line shows how many and how big.
 - **Xet** and **LFS** badges mark large files stored the Hub's way for big files.
 - **Updated** shows when each file last changed; hover a date to see how long ago that was.
@@ -28,6 +28,30 @@ Click folders to open them, filter and sort the list, and tick files to work on 
   **Branch** picker; the star adds it to your favorites; **Open on HF** opens it on huggingface.co; the gear has
   Rename / transfer, Change visibility, Create branch, Duplicate and Delete (Create branch and Duplicate only for
   repos).
+
+</details>
+
+## Search all folders
+
+Type in the filter box and press **Enter**, or click **Search all folders**. The matches from the open folder and
+everything below it take the place of the file list, with their full paths.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.22.0, in repos and buckets.
+
+- **What matches:** every word you type must be in the path. `*` and `?` work too, such as `*.safetensors`.
+- **What you can do:** tick files, then **Download**, **Delete** or **Send to vast.ai**. Their folders are kept. Each row
+  can also be previewed, renamed or opened in its folder. Move and Copy are not there, because they would put files of
+  different folders into one.
+- **Tick all** ticks what the filter box shows now, on all pages. Ticks that a later filter hides stay, but nothing
+  happens to those files until you see them again.
+- **Deleting:** a file that changed on the Hub since the search is left, and the app says so. From 50 files in a bucket, or
+  501 in a repo, you type the number to confirm.
+- **Limits:** a search stops after 200,000 files and shows the first 5,000 matches. The page says so when that happens;
+  open a subfolder to search only that.
+- **Back to the folder:** the X or **Esc**.
 
 </details>
 
@@ -102,6 +126,9 @@ delete.
 On Windows, a file whose name Windows cannot store (ending in a dot or a space, or containing `< > : " | ? *`) stops the
 download before anything is saved. The message names the first such file; download the other files by ticking them.
 
+On Windows, `Lora.bin` and `lora.bin` are the same file. When a download, a copy through your computer or a bucket sync
+would need both, nothing is downloaded and the app names the two (since 1.22.0).
+
 <details>
 <summary>How a download is checked</summary>
 
@@ -153,6 +180,25 @@ Files over 5 MB can't be previewed: download them instead. Other file types (mod
 size and a **Download** button.
 
 ![Previewing a README](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/hf-manager/screenshots/03-preview.png)
+
+## Look inside a safetensors file
+
+Click a `.safetensors` file, or its eye button, to see what is in it without downloading it.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.21.0, in repos and buckets. Only the start of the file is read (up to 25 MB, mostly far less).
+
+- **Precision:** how many parameters are stored as `BF16`, `F16`, `F32`..., and how much room they take.
+- **Training info:** what the trainer saved in the file, such as the base model, the learning rate or the tags of a LoRA.
+  **Show** opens a long value in full, the copy button copies it. Many files carry none.
+- **Tensors:** name, type, shape and size. The first 1,000 are listed; type in the search box to find others.
+- **Whole model:** for a model split over several files (`model-00001-of-00004.safetensors`), this adds up all parts. It is
+  also a button on the model's `.safetensors.index.json`. When a part is missing, cannot be read, or does not match the
+  index, the page says so and marks the totals.
+
+</details>
 
 ## Branches and history (repos)
 
@@ -225,3 +271,19 @@ Since 1.19.0 a job's card has a **Cancel** button:
   between two parts of a big one, the card says that part of it may be there: look in the repo.
 - Cancelling never deletes anything on the Hub.
 - **Quit** from the tray icon asks first when a transfer runs, and then ends the transfers.
+
+### Retry a transfer
+
+Since 1.20.0 a transfer that failed, was cancelled or was cut off has a **Retry** button on its card. After a restart of the
+app or the PC, what was still running or waiting shows as **Interrupted**. Nothing starts again by itself.
+
+- **Downloads:** files that arrived are skipped; a half-finished file starts again. The free space is checked again.
+- **Uploads, folder pushes, copies and syncs to a bucket** ask first, with a fresh look: how many files, which ones are there
+  already and would be replaced, whether the place is public now, and what changed or is gone on your computer.
+- **Pull requests:** when the first try may have opened one already, the question says so.
+- **Your account:** a Retry runs only under the Hugging Face account the transfer ran with. Did you switch to another one,
+  it stops and says so.
+- **No Retry** for uploads and .zip downloads through the browser, a sync to this computer, a Mirror push, and a sync that
+  deletes files. Start those again yourself.
+
+The list keeps up to 100 transfers of the last 30 days. **Clear finished** also clears the cards with a Retry button.

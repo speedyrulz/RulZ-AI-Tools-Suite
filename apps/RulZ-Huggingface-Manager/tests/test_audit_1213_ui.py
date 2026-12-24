@@ -28,6 +28,13 @@ UTC = timezone.utc
 
 # ---------------------------------------------------------------- a page without a browser
 
+def own_slot(element):
+    """Where NiceGUI runs an element's handlers: the slot the element sits in. A handler that deletes it (a button in a
+    banner that is drawn again, or in a dialog that closes) has no slot after that, and ``ui.notify`` and the like
+    raise. In the page's own slot (``with page.client:``) such a bug stays hidden."""
+    return element.parent_slot or element.client.layout.default_slot
+
+
 class Page:
     """A page function run in a NiceGUI Client. One-shot timers wait in ``pending`` until ``settle`` runs them;
     repeating ones are only collected."""
@@ -84,7 +91,7 @@ class Page:
                 continue
             handler = listener.handler
             fn = handler.__closure__[handler.__code__.co_freevars.index('callback')].cell_contents
-            with self.client:
+            with own_slot(element):
                 r = fn()
                 if inspect.isawaitable(r):
                     await r
@@ -95,7 +102,7 @@ class Page:
         """Deliver a browser event to an element: its handler gets the event as NiceGUI would build it. (NiceGUI's
         own dispatch starts async handlers on the server's loop, which a test client does not have.)"""
         handler = self.handler(element, event_type)
-        with self.client:
+        with own_slot(element):
             e = events.GenericEventArguments(sender=element, client=element.client, args=args)
             r = handler(e) if events_expect_args(handler) else handler()
             if inspect.isawaitable(r):
@@ -118,13 +125,13 @@ def callback_of(element):
     return handler.__closure__[handler.__code__.co_freevars.index('callback')].cell_contents
 
 
-async def double_click(client, element) -> None:
+async def double_click(element) -> None:
     """Two clicks on the same element, the second one while the first is still being handled. (The first can redraw
-    the element: both clicks use the callback it had.)"""
-    fn = callback_of(element)
+    the element: both clicks use the callback and the slot it had.)"""
+    fn, slot = callback_of(element), own_slot(element)
 
     async def one():
-        with client:
+        with slot:
             r = fn()
             if inspect.isawaitable(r):
                 await r
@@ -166,6 +173,7 @@ def no_ui_warnings(caplog):
 
 class FakeFS:
     kind = 'model'
+    repo_id = 'u/r'
     is_bucket = False
     revision = None
 
@@ -335,7 +343,7 @@ def test_u3_the_image_preview_is_deleted_after_it_is_closed(monkeypatch, no_ui_w
         await page.open_browser()
         base = page.elements(skip='Notification')
         for _ in range(5):
-            with page.client:
+            with own_slot(page.table):
                 await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview',
                                                                                  'row': {'path': 'pic.png'}}))
             dialog = next(d for d in page.dialogs())
@@ -492,7 +500,7 @@ def test_u7_a_double_click_on_a_toolbar_action_opens_one_dialog(monkeypatch, lab
         await page.open_browser()
         page.table.selected[:] = [page.table.rows[0]]
         button = page.button(label)
-        clicks = asyncio.ensure_future(double_click(page.client, button))
+        clicks = asyncio.ensure_future(double_click(button))
         await asyncio.sleep(0.15)
         assert len(page.dialogs()) == 1, 'a double click opened two dialogs'
         await page.close(page.dialogs()[0], None)
@@ -506,13 +514,13 @@ def test_u7_a_double_click_on_save_commits_once(monkeypatch, no_ui_warnings):
 
     async def main():
         await page.open_browser()
-        with page.client:
+        with own_slot(page.table):
             await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview',
                                                                              'row': {'path': 'notes.txt'}}))
         await page.press(page.button('Edit'))
         page.find(ui.codemirror)[0].value = 'hello world'
         save = page.button('Save')
-        clicks = asyncio.ensure_future(double_click(page.client, save))
+        clicks = asyncio.ensure_future(double_click(save))
         await asyncio.sleep(0.15)
         commit_dialogs = [d for d in page.dialogs() if page.find(ui.input, lambda i: i.props.get('label') == 'Commit message')
                           and any(isinstance(c, ui.input) and c.props.get('label') == 'Commit message'
@@ -549,7 +557,7 @@ def test_u7_the_vast_buttons_ignore_a_double_click(monkeypatch):
         await page.open('/t-u7-vast-1213')
         # Attach
         attach = page.button('Attach')
-        await double_click(page.client, attach)
+        await double_click(attach)
         assert attaches == [111]
         # Test
         vast.save_attached(A)
@@ -562,12 +570,12 @@ def test_u7_the_vast_buttons_ignore_a_double_click(monkeypatch):
             return await real_info(*a, **kw)
         monkeypatch.setattr(vast_page, 'instance_info', counting_info)
         test = page.button('Test')
-        await double_click(page.client, test)
+        await double_click(test)
         assert len(asked) == 1
         # Connect
         page.find(page.ui.input, lambda e: 'ssh -p' in str(e.props.get('placeholder')))[0].value = 'root@3.3.3.3:2222'
         connect = page.button('Connect')
-        await double_click(page.client, connect)
+        await double_click(connect)
         assert len(manual) == 1
     asyncio.run(main())
 
@@ -797,10 +805,9 @@ def inside_dialog(slot) -> bool:
 
 
 async def press_in_slot(element) -> None:
-    """Run the callback of a button or menu item the way NiceGUI does: in the slot the element sits in (``Page.press``
-    runs it in the page's, which hides what a dialog's own buttons create)."""
+    """``Page.press`` for a page that has another one."""
     fn = callback_of(element)
-    with element.parent_slot:
+    with own_slot(element):
         r = fn()
         if inspect.isawaitable(r):
             await r
@@ -876,7 +883,7 @@ def test_r2_the_reload_after_a_save_is_made_outside_the_preview(monkeypatch, no_
 
     async def main():
         await page.open_browser()
-        with page.client:
+        with own_slot(page.table):
             await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview',
                                                                              'row': {'path': 'notes.txt'}}))
         await page.press(page.button('Edit'))

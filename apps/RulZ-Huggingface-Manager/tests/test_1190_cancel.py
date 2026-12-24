@@ -280,7 +280,7 @@ def test_the_cancel_button_is_read_out_with_the_title_as_it_is(activity, title):
 def test_a_cancelled_card_is_grey_and_shows_no_waiting(activity):
     texts, buttons = cards(Job(1, 'never ran', status='cancelled', message='Cancelled.'))
     assert 'block' in texts and 'Cancelled.' in texts and 'queued' not in texts and 'error' not in texts
-    assert not buttons
+    assert [b.props['aria-label'] for b in buttons] == ['Remove never ran from the list']
 
 
 # ---------------------------------------------------------------- the file browser
@@ -370,7 +370,7 @@ async def from_the_browser(page, monkeypatch, tmp_path):
     async def save(target):
         Path(target).write_bytes(b'x')
     drop = page.find(ui.upload)[0]
-    with page.client:
+    with drop.parent_slot:
         await drop._upload_handlers[0](NS(file=NS(name='m.bin', save=save)))
     await page.press(page.button('Continue'))
     await asyncio.sleep(0.2)
