@@ -37,6 +37,7 @@ this default when `--data-dir` is not given; an empty `--data-dir` is refused. E
 | `library.sqlite` | The database (SQLite, WAL mode; the files `library.sqlite-wal` and `-shm` belong to it) |
 | `thumbs/` | Thumbnails, section 7 |
 | `index.lock` | The lock file, section 6 |
+| `marks.json`, `marks.lock` | What the user marked, and its lock file, section 13 |
 
 The window also keeps `settings.json`, `inputs/`, `handover/` and `logs/` in this folder.
 
@@ -314,7 +315,7 @@ in `posematch/library/rank.py`, which returns a `RankResult`.
 `rank_library` is two steps, which a window that re-scores one library on every slider move calls
 itself: `load_reference_set(data_dir, library_name, engine_id, has_joint_conf)` does everything
 that does not depend on the query (the read transaction, the `os.stat` calls, the groups, stacking
-the saved first person of each scorable file, and the references' facing) and returns a
+the saved people of each scorable file, and their facing) and returns a
 `ReferenceSet`; `rank_references(refset, query, *, weights, allow_mirror)` scores it and builds
 the `RankResult`. The set keeps no database connection and its arrays are read-only;
 `rank_references` never changes it, so one set can be scored again and again, from any thread.
@@ -359,7 +360,8 @@ wins:
    is `not_enough_body` (docs/scoring.md section 9), the file goes to group `not_enough_body`,
    "Not enough body visible"; otherwise it is ranked.
 
-Only person `idx 0` of a reference is scored; `people_in_reference` says how many were saved.
+Only person `idx 0` of a reference is scored, unless everyone is asked for (below);
+`people_in_reference` says how many were saved.
 The input image is analysed live; `--person N` chooses which of its people is the query (0 is
 the most prominent, as for references).
 
@@ -373,6 +375,34 @@ the equivalence test. So two references whose totals differ by less than those t
 most 0.00001 points, near a facing angle of 0 or 180 degrees) can be in the opposite order from a
 ranking made with `score_pair`. A reference's result does not depend on the other references, so
 two identical references always tie and are ordered by `key`.
+
+### Everyone in a picture
+
+`rank_references(..., everyone=True)` also scores the other saved people. The default is off, and
+off nothing differs from a ranking that knows only the main people (`idx 0`). The command line and
+its JSON file have no such option.
+
+- **Who is scored.** `load_reference_set` always loads everyone: the main people first, in key
+  order, then the others by key and `idx`. `ReferenceSet.main_people` is the number of main people
+  and `file_of[i]` the row of the main person of row `i`'s file. Another person is left out when
+  the longer side of their box is less than `MIN_OTHER_SIZE` (0.25, a starting value) of the main
+  person's; the longer side, so that someone lying beside a standing person counts. A box that is not
+  usable (not finite, no width or height) leaves nobody out.
+- **On their own.** Each person has their own score, mirrored state, facing and in-frame values.
+- **The result.** `RankResult.people` has every person that could be compared, best first; equal
+  totals are ordered by the file's `key`, and within one file by `idx`. `RankResult.ranked` has the
+  best person of each file, in the same order. With `everyone` off, `people` is the list `ranked`.
+- **Counts.** `scored`, `members` and the groups count files. A file is in `not_enough_body`, once,
+  only when nobody in it could be compared.
+- **Damage.** A saved main person whose joints have the wrong length is a `ValueError` when the set is
+  loaded; another person like that is left out.
+- **Again.** `LastComparison` keeps one comparison and makes a new one when `everyone` changes; a
+  change of the weights reuses it, on or off.
+
+`RankedEntry.person` is the `idx`, `box` the person's box (x0, y0, x1, y1) and `image_size` the
+width and height of the picture, both in pixels of the upright picture and `None` when not usable
+or not saved. `row` is the person's row in the arrays of the `ReferenceSet`; a ranking looks the box
+and the size up there when they are read. None of the four is part of `to_dict()` or the JSON file.
 
 ### The order of work
 
@@ -420,19 +450,22 @@ strings, and the file has no NaN (a number that is not finite is written as `nul
 
 ## 11. View filters
 
-`posematch/library/view.py` chooses which ranked entries are shown. It scores nothing again and
-changes no order. `ViewFilters` has `min_score`, `facings` (of `FACING_GROUPS`; empty means all),
-`arms_in_frame`, `legs_in_frame` and `min_limbs` (compared limbs).
+`posematch/library/view.py` chooses which ranked entries are shown, given `RankResult.people`. It
+scores nothing again and changes no order. `ViewFilters` has `min_score`, `facings` (of
+`FACING_GROUPS`; empty means all), `arms_in_frame`, `legs_in_frame` and `min_limbs` (compared limbs).
 
-- `visible_entries(entries, filters, top_n)`: the first `top_n` entries that pass every filter.
+- `visible_entries(entries, filters, top_n)`: the people that pass every filter, of those the best
+  one of each file, and of those the first `top_n`. So a file is shown when any of its scored people
+  passes, with that person.
 - `facing_group(yaw)`: by the size of the yaw, so left and right, and a mirrored match, are the
   same group: below 22.5 `front`, below 67.5 `three_quarter`, below 112.5 `profile`, otherwise
   `back`. An entry without a facing is in no group and is hidden when `facings` is not empty.
-- `facing_counts(entries, filters)`: entries per group under every filter except the facing one,
-  without `top_n`.
+- `facing_counts(entries, filters)`: for each group, the number of files `visible_entries` would show
+  with only that group picked, under every other filter and without `top_n`. A file whose people face
+  different ways counts in several groups.
 
-`RankedEntry.arms_in_frame` is true when the reference shows both shoulders, elbows and wrists,
-`legs_in_frame` when it shows both hips, knees and ankles (confidence at or above
+`RankedEntry.arms_in_frame` is true when the person shows both shoulders, elbows and wrists,
+`legs_in_frame` when they show both hips, knees and ankles (confidence at or above
 `CONF_THRESHOLD`). Neither is part of `to_dict()` or the JSON file.
 
 ## 12. New-files check
@@ -460,7 +493,33 @@ no model. The connection is closed while the folders are listed, so the database
 or the library removed meanwhile; a library that is gone at the end raises `LibraryError`.
 `cancelled()` is called on the calling thread, between sources and every few hundred files.
 
-## 13. Grouping similar poses
+## 13. Marks
+
+`posematch/library/marks.py` remembers what the user marked on reference pictures: **pinned**,
+**hidden** and **used**. They are kept in `marks.json` in the data folder, not in the database, so
+`prune`, `remove_library` and `clear_analyses` leave them alone. The keys are the database's file
+keys (`store.file_key` of the path), so a mark belongs to the picture in every library. A picture
+that is moved or renamed has no marks under its new path.
+
+```json
+{"version": 1, "files": {"<key>": {"pinned": true, "used": true}}}
+```
+
+Only true marks are written, and a key without marks is removed. Pinned and hidden exclude each
+other: setting one removes the other. Unknown fields and marks are kept.
+
+`Marks.load(data_dir)` returns `(marks, warnings)` and never raises. A `Marks` object does not
+change: `get(key)` returns a `Mark`, `keys("hidden")` a `frozenset`, `len()` counts the marked
+pictures. `change(keys, pinned=True)` and `clear("used")` take `marks.lock` (not `index.lock`, so
+marking works during an analysis; waited for up to 2 seconds), read the file again, apply only that
+change, replace the file atomically and return a new `Marks`. When nothing would change, nothing is
+written. They raise `MarksError` (a `LibraryError`) with a sentence for the user.
+
+A damaged file is moved aside as `marks.json.corrupt-<UTC time>`, never deleted or overwritten; if
+it cannot be moved it stays and nothing is saved. A file of a newer `version` is read as far as it
+is understood and never overwritten.
+
+## 14. Grouping similar poses
 
 `group_similar(ids, joints3d, conf, ...)` in `posematch/library/grouping.py` folds bursts of
 near-identical results. It reads no database and no file. `ids` are the results after the filters,
