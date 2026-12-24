@@ -5,8 +5,8 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import (QCoreApplication, QEvent, QItemSelection, QItemSelectionModel, QObject, Qt, QTimer,
-                            Signal)
+from PySide6.QtCore import (QCoreApplication, QDateTime, QEvent, QItemSelection, QItemSelectionModel, QLocale, QObject,
+                            Qt, QTimer, Signal)
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
 
 import rulz_events
 from . import (backend, check, config, edits, export, folder_settings, ignore_ui, placeholders, receive, rulz_sendto,
-               theme, vast, video)
+               restore, theme, vast, video)
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .compare_dialog import CompareDialog
@@ -23,6 +23,8 @@ from .export_dialog import ExportDialog
 from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
 from .prompt_dialogs import PreviewDialog, RecaptionDialog
+from .restore_dialog import RestoreDialog
+from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
 from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, caption_clashes,
@@ -70,6 +72,10 @@ class SendBridge(QObject):
     scanned = Signal(object)  # (folder, normcase'd paths of the images in it, folders that could not be read)
 
 
+class PointsBridge(QObject):
+    found = Signal(object)  # (number of the look, restore.Info of the newest run or None)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -99,6 +105,18 @@ class MainWindow(QMainWindow):
         self.snapshots = {}  # path -> caption when it was queued, to spot edits made meanwhile
         self.job_group = None  # the captions one job writes are undone together
         self.job_saved = set()  # images whose caption the current job saved
+        # Restore points (restore.py): every caption a job writes is logged to job_point first.
+        self.job_point = None  # None while no job runs, or when the user chose to go on without one (job_no_point)
+        self.job_no_point = False
+        self.job_started = False  # the engine took the job: its end is _on_finished (else the server start's end)
+        self.job_wrote = 0  # captions the job changed
+        self._last_run = None  # restore.Info of the run "Review last run" shows
+        self._review_new = 0  # captions the run that just ended changed: "Review changes (12)"
+        self._put_point = self._put_group = None  # of the review window that is open (see put)
+        self._row_keys = (None, 0, {})  # see _row_of
+        self._points_gen = 0  # number of the latest look for the newest run: older answers are ignored
+        self._points_bridge = PointsBridge()
+        self._points_bridge.found.connect(self._points_found)
         self.job_note = None  # what the job note needs, set by _begin_job (None: no note for this end)
 
         self.grid = ImageGrid()
@@ -165,6 +183,7 @@ class MainWindow(QMainWindow):
         self.grid.setFocus()  # start on the content, not on a control
         if vast.open_runs():  # a vast.ai run the app was closed during (no box and no API call otherwise)
             QTimer.singleShot(0, lambda: self.open_vast_runs(at_start=True))
+        QTimer.singleShot(0, lambda: self._look_for_points(prune=True))  # once the window is up, off this thread
 
     # ------------------------------------------------------------------ UI
     def _act(self, text, slot, shortcut=None):
@@ -183,6 +202,8 @@ class MainWindow(QMainWindow):
         self.a_cap_all = self._act("Caption All", lambda: self.caption("all"), "Ctrl+Return")
         self.a_cap_sel = self._act("Caption Selected", lambda: self.caption("selected"), "Ctrl+Shift+Return")
         self.a_recap = self._act("Re-caption flagged…", self.recaption_flagged)
+        self.a_review = self._act("Review last run…", self.review_last_run)
+        self.a_restore = self._act("Restore points…", self.open_restore_points)
         self.a_compare = self._act("Compare prompts…", self.compare_prompts)
         self.a_folders = self._act("Folder settings…", self.open_folder_settings)
         self.a_export = self._act("Export dataset…", self.export_dataset)
@@ -363,6 +384,7 @@ class MainWindow(QMainWindow):
         self.prompt_look(new)
         self.grid.card.set_look(new)
         self._update_stats()
+        self._update_review()
 
     def switch_look(self, new, save=True):
         """Switch between the old and the new look, live: the list, the selection, the filter, the prompt, a caption
@@ -950,7 +972,10 @@ class MainWindow(QMainWindow):
         rows = self._selected_rows()
         if not rows or QMessageBox.question(self, "Clear captions", f"Empty the caption of {len(rows)} image(s)?") != QMessageBox.Yes:
             return
-        _, failed, skipped = self._apply_changes([(r, "") for r in rows], "clear captions")
+        result = self._apply_changes([(r, "") for r in rows], "clear captions")
+        if result is None:
+            return
+        _, failed, skipped = result
         if failed or skipped:
             msg = (f"{len(failed)} caption file(s) couldn't be written (see View ▸ Log):\n\n"
                    + "\n".join(failed[:5])) if failed else ""
@@ -967,36 +992,41 @@ class MainWindow(QMainWindow):
         A caption file that another program changed since it was loaded is not written over: the new
         text is computed from the old one. It is skipped, and shown as it is on disk now.
 
+        All changes go into a restore point before the first is written. Returns None, with nothing changed, when that
+        can't be saved and the user cancels.
+
         Thousands of files take a minute, so the cursor waits, and a dialog shows the progress for
         many. The dialog's events can reach the window (a folder scan adding images), so the row of each
         image is looked up when its turn comes, never trusted from the start."""
         if self.writing:
             return 0, [], []
-        group = self.model.history.group(label)
         changed, failed, skipped = 0, [], []
         # with the caption each new text was planned from: one that changes during the loop (a job's
         # caption arriving while the progress dialog lets events in) is not written over
-        todo = [(self.model.items[r]["path"], text, self.model.items[r]["caption"]) for r, text in changes]
+        items = self.model.items
+        todo = [(items[r]["path"], text, items[r]["caption"]) for r, text in changes]
+        go, point = self._open_point(restore.EDIT, label, len(todo), changes=[
+            (items[r]["path"], items[r]["caption"], items[r]["has_file"], tidy(text), True) for r, text in changes])
+        if not go:
+            return None
+        skip = point.skip if point else lambda path: None  # for each one that is not written after all
+        group = self.model.history.group(label)
         progress = None
         self.writing = True
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             if len(todo) > PROGRESS_FROM:
-                progress = QProgressDialog(f"Saving {len(todo):,} captions…", None, 0, len(todo), self)
-                progress.setWindowTitle(label.capitalize())
-                # the whole app: Window modality left the Find and Replace dialog (a sibling) clickable
-                progress.setWindowModality(Qt.ApplicationModal)
-                progress.setMinimumDuration(0)
-                progress.setAutoClose(False)
-                progress.setAutoReset(False)
+                progress = self._saving_box(len(todo), label)
             for n, (path, text, planned_from) in enumerate(todo):
                 if progress and n % PROGRESS_EVERY == 0:
                     progress.setValue(n)
                 row = self.model.index_of.get(path)
                 if row is None:  # taken off the list meanwhile
+                    skip(path)
                     continue
                 if self.model.items[row]["caption"] != planned_from:
                     name = os.path.basename(caption_path(path))
+                    skip(path)
                     skipped.append(name)
                     self._log(f"{name} got a new caption while the edit was saving, so it was left as it is")
                     continue
@@ -1005,14 +1035,21 @@ class MainWindow(QMainWindow):
                     if disk is not None:
                         name = os.path.basename(caption_path(path))
                         self.model.show_caption(row, disk, os.path.exists(caption_path(path)))
+                        skip(path)
                         skipped.append(name)
                         self._log(f"{name} was changed by another program since it was loaded, so it was left as it is")
                         continue
-                    changed += bool(self.model.set_caption(row, text, stats=False, group=group))
-                except RuntimeError as e:
+                    if self.model.set_caption(row, text, stats=False, group=group):
+                        changed += 1
+                    else:
+                        skip(path)  # it was so already
+                except (RuntimeError, UnicodeEncodeError) as e:  # the second: a character no file can hold
+                    skip(path)
                     failed.append(str(e))
                     self._log(str(e))
         finally:
+            if point:
+                point.close()
             if progress:
                 progress.close()
                 progress.deleteLater()
@@ -1021,6 +1058,17 @@ class MainWindow(QMainWindow):
         self.model.stats_changed.emit()
         self._update_undo()  # "Undo find and replace (12)": the count, now that the step is whole
         return changed, failed, skipped
+
+    def _saving_box(self, n, title):
+        """The progress of saving `n` captions."""
+        box = QProgressDialog(f"Saving {n:,} captions…", None, 0, n, self)
+        box.setWindowTitle(title.capitalize())
+        # the whole app: Window modality left the Find and Replace dialog (a sibling) clickable
+        box.setWindowModality(Qt.ApplicationModal)
+        box.setMinimumDuration(0)
+        box.setAutoClose(False)
+        box.setAutoReset(False)
+        return box
 
     def _captions(self, scope):
         """[(row, caption)] of the selected images, or of the ones the grid shows. Captions that
@@ -1080,7 +1128,255 @@ class MainWindow(QMainWindow):
             n = len(steps[-1]["changes"]) if steps else 0
             a.setText(f"{name} {steps[-1]['label']}" + (f" ({n:,})" if n > 1 else "") if steps else name)
             a.setToolTip("Not while captioning" if self.a_stop.isEnabled() else "")
+        self._update_review()  # it changes with the start and the end of a run too
 
+    # ------------------------------------------------------------------ restore points and review
+    def _open_point(self, kind, label, total, run_id=None, changes=None):
+        """(go on, restore point) for captions that are about to be written; `changes` are logged to it at once. When
+        that can't be saved, a box asks whether to go on without: (True, None), or not: (False, None). Other things may
+        have happened while the box was open, so look rows up again by path afterwards."""
+        point = None
+        try:
+            point = restore.begin(kind, label, total, run_id)
+            point.log(changes or [])
+            return True, point
+        except OSError as e:
+            if point is not None:
+                point.close()
+            reason = str(e.strerror or e).rstrip(".")
+        self._log(f"The restore point for {label} can't be saved: {reason}")
+        box = QMessageBox(QApplication.activeModalWidget() or self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Restore point not saved")
+        box.setText(f"The restore point can't be saved ({reason}). Without it these changes can only be undone while "
+                    "the app is open.")
+        go = box.addButton("Go on without it", QMessageBox.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        box.deleteLater()
+        return box.clickedButton() is go, None
+
+    def _open_job_point(self, kind, label, rows, run_id=None):
+        """The restore point of a job that is about to begin. Returns the job's rows as they are now, or None when the
+        job must not begin."""
+        paths = [self.model.items[r]["path"] for r in rows]
+        go, point = self._open_point(kind, label, len(paths), run_id)
+        rows = [self.model.index_of[p] for p in paths if p in self.model.index_of]
+        if not go or not rows or self._busy():
+            if point:
+                point.close()
+            self.statusBar().showMessage("Captioning was not started", 4000)
+            return None
+        self._set_job_point(point)
+        return rows
+
+    def _set_job_point(self, point, asked=True):
+        """Captions of the job that begins now go into `point` (None: the user goes on without one, when asked)."""
+        self._end_job_point()  # of a job whose last signal is still on its way
+        self.job_point, self.job_no_point = point, point is None and asked
+        self._review_new = 0
+
+    def _end_job_point(self):
+        """The job is over (or never began): close its restore point, and offer the captions it wrote for review."""
+        point, self.job_point = self.job_point, None
+        wrote, self.job_wrote = self.job_wrote, 0
+        self.job_no_point = self.job_started = False
+        if point is not None:
+            point.close()
+        if wrote and (point is None or point.count):
+            self._points_gen += 1  # newer than what a look that is still going will find
+            self._last_run = point.info if point is not None else None
+            self._review_new = point.count if point is not None else 0
+
+    def _look_for_points(self, prune=False):
+        """Find the newest run that can be reviewed (after a start, or when points were deleted), and with `prune`
+        delete old points first. On a thread of its own: thousands of files on a slow drive must not hold the window."""
+        self._points_gen += 1
+        gen, bridge = self._points_gen, self._points_bridge
+
+        def run():
+            info = None
+            try:
+                if prune:
+                    restore.prune()
+                info = next((i for i in restore.points() if i.kind in (restore.RUN, restore.VAST) and not i.active),
+                            None)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                bridge.found.emit((gen, info))
+            except RuntimeError:  # the window is gone
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def _points_found(self, result):
+        gen, info = result
+        if gen != self._points_gen:
+            return
+        if info is None or self._last_run is None or info.id != self._last_run.id:
+            self._review_new = 0  # that run's point was deleted
+        self._last_run = info
+        self._update_review()
+
+    def _update_review(self):
+        running = self.a_stop.isEnabled()
+        n = 0 if running else self._review_new
+        self.a_review.setText(f"Review changes ({n:,})…" if n else "Review last run…")
+        self.a_review.setEnabled(not running and self._last_run is not None)
+        self.a_review.setToolTip("Not while captioning" if running else "Step through the captions of a run: keep, "
+                                 "revert or edit each" if self._last_run else "There is no run to review")
+        self.a_restore.setEnabled(not running)
+        self.a_restore.setToolTip("Not while captioning" if running else "Bring back the captions from before a run or "
+                                  "a bulk change")
+        if self.frame is not None:
+            self.frame.review_changed(n)
+
+    def review_last_run(self):
+        """Captions > Review last run: step through the captions the newest run wrote."""
+        info = self._last_run
+        if self.a_stop.isEnabled() or self.writing or info is None:
+            return
+        self._commit_open_editors()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            changes, why = restore.load(info.id), "Its restore point is no longer there."
+        except OSError as e:
+            changes, why = [], f"Its restore point can't be read ({e.strerror or e})."
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not changes:
+            QMessageBox.information(self, "Review changes", f"This run can't be reviewed. {why}")
+            self._look_for_points()
+            return
+        when = QLocale().toString(QDateTime.fromSecsSinceEpoch(int(info.created)), QLocale.ShortFormat)
+        w = ReviewWindow(changes, f"Review changes: {info.label}, {when}", self, self)
+        try:
+            w.exec()
+        finally:
+            self.put_done()
+            w.deleteLater()
+
+    def open_restore_points(self):
+        """Captions > Restore points: bring back captions from before a run or a bulk change."""
+        if self.a_stop.isEnabled() or self.writing:
+            return
+        self._commit_open_editors()
+        dlg = RestoreDialog(self, self)
+        try:
+            dlg.exec()
+        finally:
+            self.put_done()
+            dlg.deleteLater()
+        self._look_for_points()  # they may have been deleted there
+
+    # what the review window and the restore points dialog write captions with (their `host`)
+    def put(self, path, text, has_file, expect, expect_file, label):
+        """Make `text` the caption of `path` (has_file=False: take its caption file away), but only while the caption is
+        still `expect`. Returns "" when done, else why not. All that one review window writes is one undo step (a step
+        for each would push the run out of what can be undone) and one restore point, until put_done()."""
+        why = self._put_refused()
+        if why:
+            return why
+        if self._put_group is None:
+            self._commit_open_editors()
+            go, point = self._open_point(restore.RESTORE, label, 0)
+            if not go:
+                return "Nothing was changed, because the restore point can't be saved"
+            self._put_point, self._put_group = point, self.model.history.group(label)
+        if self._put_point is not None:
+            try:
+                self._put_point.log([(path, expect, expect_file, text, bool(has_file or tidy(text)))])
+            except OSError as e:
+                return f"Nothing was changed, because the restore point can't be written ({e.strerror or e})"
+        why = self._put_one(path, text, has_file, expect, expect_file, self._put_group)
+        if why and self._put_point is not None:
+            self._put_point.skip(path)
+        self.model.stats_changed.emit()
+        self._update_undo()
+        return why
+
+    def put_done(self):
+        """The window that used put() is closed."""
+        point, self._put_point, self._put_group = self._put_point, None, None
+        if point is not None:
+            point.close()
+
+    def put_many(self, items, label):
+        """put() for many [(path, text, has_file, expect, expect_file)]: one undo step and one restore point. Returns
+        (captions written, [why each other one was not]), or None when the user cancelled and nothing was changed."""
+        why = self._put_refused()
+        if why:
+            return 0, [why]
+        self._commit_open_editors()
+        go, point = self._open_point(restore.RESTORE, label, len(items), changes=[
+            (path, expect, expect_file, text, bool(has_file or tidy(text)))
+            for path, text, has_file, expect, expect_file in items])
+        if not go:
+            return None
+        group = self.model.history.group(label)
+        done, problems, progress = 0, [], None
+        self.writing = True
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if len(items) > PROGRESS_FROM:
+                progress = self._saving_box(len(items), label)
+            for n, (path, *change) in enumerate(items):
+                if progress and n % PROGRESS_EVERY == 0:
+                    progress.setValue(n)
+                why = self._put_one(path, *change, group)
+                if why:
+                    if point:
+                        point.skip(path)
+                    problems.append(why)
+                    self._log(why)
+                else:
+                    done += 1
+        finally:
+            if point:
+                point.close()
+            if progress:
+                progress.close()
+                progress.deleteLater()
+            QApplication.restoreOverrideCursor()
+            self.writing = False
+        self.model.stats_changed.emit()
+        self._update_undo()
+        return done, problems
+
+    def _put_refused(self):
+        if self._closing:
+            return "Nothing was changed: the app is closing"
+        if self.a_stop.isEnabled():
+            return "Nothing was changed: captioning is running. Wait for it or stop it first"
+        return "Nothing was changed: other captions are being saved" if self.writing else ""
+
+    def _put_one(self, path, text, has_file, expect, expect_file, group):
+        row = self._row_of(path)
+        if row is not None:
+            return self.model.put_back(row, text, has_file, expect, expect_file, group)
+        # not in the list: straight to its file, when that still holds `expect` (as the "before" of a change: SAME)
+        name = os.path.basename(caption_path(path))
+        state = restore.state(restore.Change(path, expect, expect_file, text, has_file))[0]
+        if state != restore.SAME:
+            return f"{name} was left as it is: " + {
+                restore.GONE: "its image is no longer there",
+                restore.UNREADABLE: "it couldn't be read"}.get(state, "its caption was changed since")
+        try:
+            restore.put_file(path, text, has_file)
+        except OSError as e:
+            return f"{name} couldn't be written: {e}"
+        return ""
+
+    def _row_of(self, path):
+        """The row of the image, also when the list has its path in another case (one file on Windows), or None."""
+        index = self.model.index_of
+        if path in index:
+            return index[path]
+        if self._row_keys[0] is not index or self._row_keys[1] != len(index):  # the list changed since
+            self._row_keys = (index, len(index), {os.path.normcase(p): p for p in index})
+        return index.get(self._row_keys[2].get(os.path.normcase(path)))
     def _apply_review_options(self):
         self.model.set_review_options(check.flag_words(self.s["flag_words"]),
                                       [c for c in self.s["review_skip"].split(",") if c],
@@ -1244,6 +1540,8 @@ class MainWindow(QMainWindow):
         """A server start ended without a job to run: the controls go back to idle, unless a job runs elsewhere
         (vast.ai or an external server). The rows, the progress bar and Stop are that job's then."""
         if not self.engine.active and not self.vast.active:
+            if not self.job_started:  # the job that waited for the model (one that ran ends in _on_finished)
+                self._end_job_point()
             self._controls_idle()
 
     def _controls_idle(self):
@@ -1385,6 +1683,10 @@ class MainWindow(QMainWindow):
 
     def _start_local_job(self, rows, paths, system, user, s, label):
         """Queue `rows` and start them on the servers (loading the model first when it isn't)."""
+        rows = self._open_job_point(restore.RUN, label, rows)
+        if rows is None:
+            return
+        paths = [self.model.items[r]["path"] for r in rows]
         self._begin_job(rows, self.engine, label)
         self.run_managed = s["backend"] == "managed"
         # the settings go with the job: ones changed while the model loads apply to the next job, not
@@ -1591,6 +1893,7 @@ class MainWindow(QMainWindow):
         if not self.engine.active:  # no endpoints: nothing ran
             self._on_finished()
             return
+        self.job_started = True
         self.a_start_srv.setEnabled(not self.run_managed)
 
     def stop_caption(self):
@@ -1611,6 +1914,8 @@ class MainWindow(QMainWindow):
         row = self.model.index_of.get(path)
         if row is None or self.job_engine.is_dropped(path):  # removed during the job (maybe added again)
             return True
+        if self._closing:  # a reply that came just as the window closed: the run's restore point is closed too
+            return False
         self._commit_preview_of(path)
         # an inline editor open on this card holds the old text: commit it now, so it can't
         # overwrite the model's caption later and any typing in it counts as an edit below
@@ -1641,13 +1946,50 @@ class MainWindow(QMainWindow):
                       f"{os.path.basename(path)} was being captioned (model caption not saved): {text}")
             return True
         try:
-            self.model.set_caption(row, text, force=True, group=self.job_group)
+            self._write_logged(path, on_disk, exists, text, lambda: self.model.set_caption(
+                row, text, force=True, group=self.job_group))
             self.job_saved.add(path)
             return True
         except RuntimeError as e:  # captioned, but the .txt couldn't be written: that image failed
             self.failures += 1
             self._log(f"FAILED {os.path.basename(path)}: {e}")
             return False
+
+    def _write_logged(self, path, before, had_file, text, write):
+        """Save a job's caption `text` with write(), after what the file holds now went into the job's restore point.
+        Raises RuntimeError when it is not saved, also when that can't be logged: nothing is written then."""
+        text = tidy(text)
+        # a caption that comes back as it was has nothing to restore or review (undo doesn't count it either)
+        changes = not (had_file and tidy(before) == text)
+        logged = made = False
+        try:
+            if changes and not self.job_no_point:
+                try:
+                    if self.job_point is None:  # a caption outside a job begun here: never written unlogged
+                        remote = self.job_engine is self.vast
+                        self.job_point = restore.begin(
+                            restore.VAST if remote else restore.RUN, self.job_group[1] if self.job_group else
+                            "captioning", 1, self.vast_job_run if remote else None)
+                        made = True
+                    self.job_point.log([(path, before, had_file, text, True)])
+                    logged = True
+                except OSError as e:
+                    self.model.set_status(path, ERROR)
+                    raise RuntimeError(f"the restore point couldn't be written ({e.strerror or e}), so the caption "
+                                       f"was left as it is. Model caption not saved: {text}") from None
+            try:
+                write()
+            except (RuntimeError, OSError, UnicodeEncodeError) as e:
+                if logged:
+                    self.job_point.skip(path)
+                if isinstance(e, UnicodeEncodeError):  # a character no file can hold: nothing was written
+                    self.model.set_status(path, ERROR)
+                raise RuntimeError(str(e)) from None
+            self.job_wrote += changes
+        finally:
+            if made and not self.a_stop.isEnabled():  # no job runs whose end would close it
+                self._end_job_point()
+                self._update_review()
 
     def _keep_unsaved(self, row, text):
         """Text the user typed for this image that could not be saved earlier wins over the model's caption `text`, as
@@ -1686,8 +2028,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Captioning {done}/{total}")
 
     def _on_finished(self):
-        if self.job_engine.active:  # late signal of the previous job, after the next one started
+        # late signal of the previous job, after the next one started (or while that one waits for the model)
+        if self.job_engine.active or (self.pending_job and self.job_engine is self.engine):
             return
+        self._end_job_point()  # every caption of the job was handled before this signal
         self._controls_idle()
         self.a_start_srv.setEnabled(True)
         notes = [f"{self.failures} failed"] if self.failures else []
@@ -1739,6 +2083,8 @@ class MainWindow(QMainWindow):
                 video.shutdown()  # kill ffmpeg runs for frames and thumbnails; waiting ones never start
                 self.model.drop_queued_thumbs()
                 self.servers.stop()
+                self._end_job_point()  # captions still on their way are not saved any more (_closing)
+                self.put_done()
         e.accept()
 
     # ------------------------------------------------------------------ Caption on vast.ai
@@ -1770,6 +2116,10 @@ class MainWindow(QMainWindow):
         if not rows:
             self.statusBar().showMessage("Nothing to caption", 3000)
             return
+        run_id = uuid.uuid4().hex[:12]
+        rows = self._open_job_point(restore.VAST, "captioning on vast.ai", rows, run_id)
+        if rows is None:
+            return
         self._begin_job(rows, self.vast, "captioning on vast.ai")
         self.run_managed = False
         self.progress.setVisible(True)
@@ -1778,9 +2128,12 @@ class MainWindow(QMainWindow):
         paths = [self.model.items[r]["path"] for r in rows]
         self._log(f"Caption on vast.ai: {len(paths)} image(s), {job['offer']['n']}x {job['offer']['gpu']} at "
                   f"${job['offer']['dph']:.3f}/h, {job['model']['repo']}/{job['model']['file']}, after: {job['after']}")
-        self.vast_job_run = uuid.uuid4().hex[:12]
-        self.vast.start(dict(job, run_id=self.vast_job_run, paths=paths, system=self.sys_edit.toPlainText(),
-                             user=self.user_edit.toPlainText().strip(), s=self._with_revise(s, rows)))
+        self.vast_job_run = run_id
+        self.job_started = True
+        if self.vast.start(dict(job, run_id=run_id, paths=paths, system=self.sys_edit.toPlainText(),
+                                user=self.user_edit.toPlainText().strip(), s=self._with_revise(s, rows))) is False:
+            self._no_job_note()
+            self._on_finished()  # it did not start: nothing else would end the job
 
     def _stop_vast(self):
         box = QMessageBox(self)
@@ -1897,9 +2250,23 @@ class MainWindow(QMainWindow):
         self._recover_vast(run, key, "destroy" if clicked is destroy else "download")
 
     def _recover_vast(self, run, key, action):
-        if not self.vast.recover(run, key, action):  # its signals arrive after this method
+        if vast.run_in_use(run["run_id"]):  # before its restore point is asked for, which that window has too
             QMessageBox.warning(self, "vast.ai runs", IN_USE.format(f"The run {run['label']} is"))
             return
+        go, point = True, None
+        if action != "destroy":  # which writes no caption, so nothing may hold it up
+            go, point = self._open_point(restore.VAST, "captions from vast.ai", len(run.get("ids") or {}),
+                                         run["run_id"])
+        if not go or self._busy():  # the list and the runs may have changed while the box was open
+            if point:
+                point.close()
+            return
+        self._set_job_point(point, action != "destroy")
+        if not self.vast.recover(run, key, action):  # its signals arrive after this method
+            self._end_job_point()
+            QMessageBox.warning(self, "vast.ai runs", IN_USE.format(f"The run {run['label']} is"))
+            return
+        self.job_started = True
         self.failures = self.warnings = 0
         self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
         self.snapshots = {}
@@ -2012,6 +2379,8 @@ class MainWindow(QMainWindow):
         text = tidy(text)  # as set_caption saves it, so "already written" compares like with like
         if self.vast.is_dropped(path):
             return True
+        if self._closing:  # not acknowledged: the next recovery of the run hands it over again
+            return False
         self._commit_preview_of(path)
         row = self.model.index_of.get(path)
         if row is not None:  # an open caption box holds what is being typed: that counts as the caption now
@@ -2042,13 +2411,14 @@ class MainWindow(QMainWindow):
             return True
         try:
             if row is not None:
-                self.model.set_caption(row, text, force=True, group=self.job_group)
+                self._write_logged(path, on_disk, exists, text, lambda: self.model.set_caption(
+                    row, text, force=True, group=self.job_group))
                 self.job_saved.add(path)
             else:
-                write_caption(path, text)
+                self._write_logged(path, on_disk, exists, text, lambda: write_caption(path, text))
                 self._log(f"Wrote the caption of {path} (the image is not in the list): {text}")
             return True
-        except (RuntimeError, OSError) as e:
+        except RuntimeError as e:
             self.failures += 1
             self._log(f"FAILED {name}: {e}")
             return False
