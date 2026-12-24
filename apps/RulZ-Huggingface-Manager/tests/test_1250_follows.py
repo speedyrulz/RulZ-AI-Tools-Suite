@@ -275,6 +275,20 @@ def test_one_lost_before_its_first_status_is_taken_up_again(world, monkeypatch):
     asyncio.run(main())
 
 
+def test_a_clock_that_stands_still_or_goes_back_loses_no_transfer(world, monkeypatch):
+    """Those of Windows move in steps of 16 ms, and the time of day can be set back while the app runs."""
+    lose_sight(monkeypatch, TIMEOUT, seen=False)
+
+    async def main():
+        world.end(done('t1'))
+        job = follows.start('t1', 'To vast.ai: x', A, False)
+        job.created += 3600
+        await until(lambda: not remembered())
+        await ended()
+        assert [state for _t, state, _m in cards()] == ['done']
+    asyncio.run(main())
+
+
 def test_one_that_can_never_be_watched_is_left_alone_after_a_few_rounds(world, monkeypatch):
     lose_sight(monkeypatch, *[TIMEOUT] * 50, seen=False)
 

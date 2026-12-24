@@ -154,10 +154,11 @@ def _waiting(conn: vast.Conn | None) -> list[dict]:
             if key == _key(conn, f['id']) and running(conn, f['id']) is None]
 
 
-def heard(conn: vast.Conn, jobs: Any, asked: float) -> None:
+def heard(conn: vast.Conn, jobs: Any, asked: float, had: frozenset[str] = frozenset()) -> None:
     """``conn`` answered with its transfer list, asked for at ``asked`` (monotonic): follow again what is remembered of
     it. A page calls this with every list it reads, so that an instance that was off at the start, or is attached again
-    later, is caught up with then."""
+    later, is caught up with then. ``had``: the marks of follows known to be older than the question, whatever the
+    clocks say (those of Windows move in steps of 16 ms)."""
     now = vast.attached()  # its newest address
     if not isinstance(jobs, list) or now is None or _key(conn, '') != _key(now, ''):
         return
@@ -165,7 +166,8 @@ def heard(conn: vast.Conn, jobs: Any, asked: float) -> None:
     began = time.time() - (time.monotonic() - asked)
     for f in _waiting(now):
         lost = _following.get(_key(now, f['id']))
-        if lost is not None and lost.created >= began:  # this list may be older than the transfer
+        # This list may be older than the transfer.
+        if lost is not None and lost.mark not in had and lost.created >= began:
             continue
         st = states.get(f['id'], {'state': 'stopped'})
         start(f['id'], f['title'], now, f['kind'] == 'save', since=f['since'],
@@ -194,7 +196,7 @@ async def _ask_again() -> None:
         conn = vast.attached()  # each time anew: only what the user has attached now is ever asked
         if not _waiting(conn) or manager.closing:
             return
-        asked, why = time.monotonic(), None
+        asked, had, why = time.monotonic(), frozenset(j.mark for j in _following.values()), None
         try:
             answer = await own_thread(lambda: vast.shared_jobs(conn, fresh=True, timeout=60), 'follows')  # noqa: B023
             if not isinstance(answer.get('jobs'), list):
@@ -203,7 +205,7 @@ async def _ask_again() -> None:
             log.info('Followed transfers: %s', e)
             why = e
         else:
-            heard(conn, answer['jobs'], asked)
+            heard(conn, answer['jobs'], asked, had)
             if not _again:
                 return
             wait = WAITS[0]  # lost while the instance was being asked: this answer may be older than that
