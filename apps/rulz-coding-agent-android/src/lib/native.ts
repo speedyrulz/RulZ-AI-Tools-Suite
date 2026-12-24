@@ -32,6 +32,19 @@ export async function loadPrefStrict<T>(key: string, fallback: T): Promise<T> {
   return raw ? (JSON.parse(raw) as T) : fallback
 }
 
+/**
+ * As loadPref, but storage that can't be read throws: what is stored may be fine, so it must not be written over.
+ * A value that is there but damaged gives the fallback.
+ */
+export async function loadPrefKept<T>(key: string, fallback: T): Promise<T> {
+  try {
+    return await loadPrefStrict(key, fallback)
+  } catch (e) {
+    if (e instanceof SyntaxError) return fallback
+    throw e
+  }
+}
+
 /** As savePref, but a failed save throws: for callers that may act only once the value is kept. */
 export async function savePrefStrict(key: string, value: unknown): Promise<void> {
   const raw = JSON.stringify(value)

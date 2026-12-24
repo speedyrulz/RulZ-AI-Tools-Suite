@@ -7,7 +7,7 @@ import type { ApiReSession, ReExportOptions, ReExportResult, ReKind, ReSession, 
 import { describedTools } from '@shared/tools'
 import type { RecordedRound } from '../chat/service'
 import { LineSink, readRawLines } from '../novel/records'
-import { writeTextAtomic } from '../util/jsonFile'
+import { readJson, writeTextAtomic } from '../util/jsonFile'
 
 const ID_RE = /^[\w-]{1,64}$/
 /** The part of an email address before the "@", one character. */
@@ -135,12 +135,13 @@ export class TraceStore {
       await fs.mkdir(dir, { recursive: true })
       let st = this.state.get(conversationId)
       if (!st) {
-        const old = await readJsonFile<RequestFile | null>(join(dir, 'request.json'), null)
+        // Throws while a file stays locked: taking it as missing would write its data over with blanks.
+        const old = await readJson<RequestFile | null>(join(dir, 'request.json'), null)
         st = {
           trimmedEver: !!old?.trimmedEver,
           messages: Array.isArray(old?.messages) ? old.messages.length : null,
           models: modelsOf(old),
-          tools: await readJsonFile<Record<string, unknown>>(join(dir, 'tools.json'), {})
+          tools: await readJson<Record<string, unknown>>(join(dir, 'tools.json'), {})
         }
       }
       const req: RequestFile = {
@@ -192,7 +193,7 @@ export class TraceStore {
     const dir = this.folder(id)
     return this.enqueue(id, async () => {
       await fs.mkdir(dir, { recursive: true })
-      const old = await readJsonFile<ApiReSession | null>(join(dir, 'session.json'), null)
+      const old = await readJson<ApiReSession | null>(join(dir, 'session.json'), null)
       const defined = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Partial<ApiReSession>
       const result: ApiReSession = { client: '', title: '', target: '', goal: '', outcome: 'unrated', createdAt: Date.now(), ...old, ...defined }
       await writeTextAtomic(join(dir, 'session.json'), JSON.stringify(result))
@@ -207,7 +208,8 @@ export class TraceStore {
   ensureApiSession(id: string, defaults: Partial<ApiReSession>): Promise<void> {
     const dir = this.folder(id)
     return this.enqueue(id, async () => {
-      if (await readJsonFile<ApiReSession | null>(join(dir, 'session.json'), null)) return
+      // A file that stays locked is a description too: it is left alone, and the round is still recorded.
+      if (await readJson<ApiReSession | boolean | null>(join(dir, 'session.json'), null).catch(() => true)) return
       await fs.mkdir(dir, { recursive: true })
       const fresh: ApiReSession = { client: '', title: '', target: '', goal: '', outcome: 'unrated', createdAt: Date.now(), ...defaults }
       await writeTextAtomic(join(dir, 'session.json'), JSON.stringify(fresh))
@@ -322,6 +324,7 @@ export class TraceStore {
   }
 }
 
+/** For showing only: a file that cannot be read counts as missing. Use readJson before writing one back. */
 async function readJsonFile<T>(path: string, fallback: T): Promise<T> {
   const text = await fs.readFile(path, 'utf8').catch(() => null)
   if (text === null) return fallback
