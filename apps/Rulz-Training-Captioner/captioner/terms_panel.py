@@ -301,6 +301,8 @@ class TermsPanel(QWidget):
         fresh = [(row, text) for row, text in changes if now.get(row) == before.get(row)]
         stale = len(changes) - len(fresh)
         result = self.apply(fresh, label) if fresh else None
+        if fresh and result is None:  # cancelled, nothing was changed: the panel and its filter stay as they are
+            return
         errors, skipped = (result[1], result[2]) if result and len(result) >= 3 else ([], [])
         if self.active == old:  # the grid showed the old term: follow the rename, or stop after a delete
             self.active = ""

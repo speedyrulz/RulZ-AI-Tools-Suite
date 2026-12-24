@@ -87,7 +87,7 @@ def _runs(rows):
 class History:
     """Caption changes made in the app, as steps that are undone together: one edit typed in a box, one
     find and replace, the captions one job wrote. A change is (image path, caption before, whether it
-    had a caption file, caption after)."""
+    had a caption file, caption after, whether it has a caption file after)."""
 
     def __init__(self):
         self.undo, self.redo = [], []
@@ -607,7 +607,7 @@ class ImageModel(QAbstractListModel):
             it["status"] = IDLE
         self._changed(row)
         if self._recording and (tidy(before) != text or not had_file):
-            if self.history.record(group, (it["path"], before, had_file, text)):
+            if self.history.record(group, (it["path"], before, had_file, text, True)):
                 self.history_changed.emit()
         if stats:
             self.stats_changed.emit()
@@ -631,8 +631,9 @@ class ImageModel(QAbstractListModel):
         self._recording = False
         try:
             for change in (reversed(step["changes"]) if back else step["changes"]):
-                path, before, had_file, after = change
-                now, to = (after, (before, had_file)) if back else (before, (after, True))
+                path, before, had_file, after = change[:4]
+                has_file = change[4] if len(change) > 4 else True  # (a change of four: it wrote a caption file)
+                now, to = (after, (before, had_file)) if back else (before, (after, has_file))
                 row = self.index_of.get(path)
                 try:
                     if row is None or not self._holds(row, now):
@@ -701,6 +702,56 @@ class ImageModel(QAbstractListModel):
             it["status"] = IDLE
         self._changed(row)
         self._stale()
+
+    def check_put_back(self, row, expect, expect_file):
+        """Why put_back() would leave the caption of `row` alone, in plain words; "" when it would not. Writes nothing
+        (put_back asks again itself: the caller logs the change to a restore point in between)."""
+        it = self.items[row]
+        name = os.path.basename(caption_path(it["path"]))
+        if it.get("unsaved") is not None:
+            return f"{name} was left as it is: text typed for this caption isn't saved yet"
+        if it.get("unreadable"):
+            return f"{name} was left as it is: it couldn't be read ({it['unreadable']})"
+        try:
+            disk = self.changed_on_disk(row)
+        except RuntimeError as e:
+            return str(e)
+        exists = os.path.exists(caption_path(it["path"]))
+        if disk is not None:
+            self.show_caption(row, disk, exists)
+            return f"{name} was left as it is: another program changed it. What it holds now is shown"
+        if exists != it["has_file"]:  # an empty caption, whose file was made or deleted elsewhere
+            self.show_caption(row, it["caption"], exists)
+        # "no caption file" is also true of an empty one: neither holds anything
+        if tidy(it["caption"]) != tidy(expect) or (expect_file and not exists):
+            return f"{name} was left as it is: its caption was changed since"
+        return ""
+
+    def put_back(self, row, text, has_file, expect, expect_file, group=None):
+        """Make `text` the caption of `row` again, or with has_file=False take its caption file away, but only while the
+        caption is still `expect` (expect_file: it has a file). Returns "" when done, else why not, in plain words. It
+        can be undone, together with the other changes of `group`; with a group, stats_changed is left to the caller."""
+        why = self.check_put_back(row, expect, expect_file)
+        if why:
+            return why
+        it = self.items[row]
+        before, had_file = it["caption"], it["has_file"]
+        has_file = bool(has_file or tidy(text))  # as _put does: text is never thrown away
+        recording, self._recording = self._recording, False  # set_caption can't record a file that is taken away
+        try:
+            self._put(row, text, has_file)
+        except RuntimeError as e:
+            return str(e)
+        except UnicodeEncodeError as e:  # raised before the file is touched
+            return f"{os.path.basename(caption_path(it['path']))} has a character that can't be saved: {e}"
+        finally:
+            self._recording = recording
+        if self._recording and (tidy(before) != tidy(text) or had_file != has_file):
+            if self.history.record(group, (it["path"], before, had_file, it["caption"], has_file)):
+                self.history_changed.emit()
+        if group is None:
+            self.stats_changed.emit()
+        return ""
 
     def _recheck_unreadable(self, row, text):
         """Before replacing a caption file that couldn't be read: it is shown empty, so the user would

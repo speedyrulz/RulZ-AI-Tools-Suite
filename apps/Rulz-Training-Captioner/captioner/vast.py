@@ -6,7 +6,6 @@ its reaper.py (destroy with confirmation), rulz-llm-suite src/main/remote/script
 CONTAINER_* lookup) and rulz-music-trainer's rulz_agent.py (an instance stopping itself with CONTAINER_API_KEY).
 """
 import base64
-import errno
 import gzip
 import hashlib
 import json
@@ -21,7 +20,7 @@ import uuid
 from collections import namedtuple
 from pathlib import Path
 
-from . import config, vast_ignore, winjob
+from . import config, filelock, vast_ignore, winjob
 from .lazy_requests import requests
 
 BASE = "https://console.vast.ai/api/v0/"
@@ -842,41 +841,19 @@ def lock_run(run_id):
     """Hold vast_runs/<run>/run.lock while a window works on the run; the system frees it when the app ends or
     crashes. Returns what unlock_run takes; None when no lock can be made here (that must never block a recovery).
     Raises RunInUse only when it is really held."""
-    fd = None
     try:
         path = run_dir(run_id) / "run.lock"
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT)
-    except OSError:  # a denied file is not a held lock
+    except OSError:
         return None
     try:
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return fd
-    except OSError as e:
-        os.close(fd)
-        if e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK):
-            raise RunInUse(run_id) from None
-        return None
+        return filelock.take(path)
+    except filelock.Held:
+        raise RunInUse(run_id) from None
 
 
 def unlock_run(fd):
-    if fd is None:
-        return
-    try:
-        if os.name == "nt":  # at once: after a bare close Windows may take a moment
-            import msvcrt
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-    except OSError:
-        pass
-    try:
-        os.close(fd)
-    except OSError:
-        pass
+    filelock.release(fd)
 
 
 def run_in_use(run_id):

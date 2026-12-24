@@ -388,7 +388,10 @@ class CompareDialog(QDialog):
             return
         cut = [(self.paths[i], self.texts[k]) for i in range(len(self.groups))
                for k in [(i, self.choice(i))] if k in self.cut and k in self.texts]
-        changed, errors, skipped = self.apply(changes, "compare prompts")
+        result = self.apply(changes, "compare prompts")
+        if result is None:  # cancelled, nothing was saved: the captions made here stay to be saved
+            return
+        changed, errors, skipped = result
         for path, text in cut if self.cut_saved else ():
             self.cut_saved(path, text)
         if errors or skipped:

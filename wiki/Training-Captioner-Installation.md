@@ -69,9 +69,10 @@ See [Models and Backends](Training-Captioner-Models-and-Backends). In short: dow
 | --- | --- |
 | `%APPDATA%\RulzCaptioner\settings.json` | all settings, theme choice, last folder |
 | `%APPDATA%\RulzCaptioner\prompts.json` | your saved prompts |
+| `%APPDATA%\RulzCaptioner\restore\` | restore points: the captions from before runs and bulk changes (2.9.0) |
 
 Set the environment variable **`RULZ_CAPTIONER_DIR`** to use a different folder (portable installs, or testing with a clean profile). Delete the folder to reset everything.
 
 ## Uninstalling
 
-Uninstall it in the launcher (or delete the app folder), then delete `%APPDATA%\RulzCaptioner` if you don't want to keep your settings and prompts. Nothing else is installed system-wide.
+Uninstall it in the launcher (or delete the app folder), then delete `%APPDATA%\RulzCaptioner` if you don't want to keep your settings, prompts and restore points. Nothing else is installed system-wide.

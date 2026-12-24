@@ -79,6 +79,15 @@ Windows desktop app for captioning image datasets with a local vision LLM.
 - **Edit ▸ Find and Replace** (Ctrl+H) and **Edit ▸ Add Text to Captions** change many captions at once, on the
   selected images or on all images the grid shows: plain text or a regular expression, match case, whole
   words, and a live count of what would change before you apply it.
+- **Review changes** after a captioning run (**Captions ▸ Review last run…**, or the button that appears when the run
+  ends) steps through only the captions it changed: the image, the old and the new text with the changed words marked.
+  `K` keeps, `R` reverts, `E` edits. It also works after a restart, and for captions recovered from vast.ai whose
+  images are not in the list. A caption changed since the run is marked and never overwritten by a revert.
+- **Captions ▸ Restore points…** brings back the captions from before a run or a bulk change, also after the app was
+  closed or crashed: pick one, compare before and now, tick what to bring back. One is made by every captioning run,
+  bulk edit, tag rename or delete, **Clear captions**, **Remove banned words** and **Compare prompts** save. The old
+  text is on disk before a caption file is written. Points are kept for 30 days, and always the last 10. Restoring can
+  be undone and makes its own restore point. Typing in a single caption box makes none.
 - **Undo and redo** (Ctrl+Z / Ctrl+Y) for caption changes: typing, bulk edits, clearing captions and captions
   written by a captioning run, one step per edit or per run (the last 30 steps).
 - **Large preview**: press **Space** on the grid, double-click a thumbnail, or use **View ▸ Preview** (or

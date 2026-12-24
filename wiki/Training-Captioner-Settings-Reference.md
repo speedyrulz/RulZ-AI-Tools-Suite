@@ -90,7 +90,7 @@ These live in the left panel and toolbar rather than the dialog:
 | --- | --- |
 | **File** | Add Images, Add Folder, Add Folder (with subfolders), Remove Selected, Clear List, Exit |
 | **Edit** | Undo, Redo, Find and Replace, Add Text to Captions, Remove banned words (1.11.0), Mark Selected as Checked |
-| **Captions** | Caption All, Caption Selected, Re-caption flagged (1.11.0), Stop |
+| **Captions** | Caption All, Caption Selected, Re-caption flagged (1.11.0), Stop, Review last run and Restore points (2.9.0), Compare prompts, Folder settings |
 | **Server** | Start Servers, Stop Servers, Settings, then (since 1.8.0) Caption on vast.ai and vast.ai runs, and (since 1.9.0) Favorite this vast.ai machine and Ignore this vast.ai machine. See [Caption on vast.ai](Training-Captioner-vast.ai) |
 | **View** | Log, Light mode |
 
