@@ -275,7 +275,7 @@ describe("the script's lines", () => {
   })
 
   it("keeps the base model's metadata but not what is wrong for the result", () => {
-    expect(combineMetadata({ format: 'pt', 'modelspec.title': 'T', 'modelspec.hash_sha256': 'h', sshs_model_hash: 'h', rulz_model_merger: 'old', recipe: 'old' }, 'new')).toEqual({
+    expect(combineMetadata({ format: 'pt', 'modelspec.title': 'T', 'modelspec.hash_sha256': 'h', sshs_model_hash: 'h', rulz_model_merger: 'old', modelmerger_recipe: 'old', recipe: 'old' }, 'new')).toEqual({
       format: 'pt',
       'modelspec.title': 'T',
       rulz_model_merger: 'new'

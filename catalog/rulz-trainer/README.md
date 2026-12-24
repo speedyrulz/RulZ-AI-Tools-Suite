@@ -555,11 +555,23 @@ was lost is told at once as failed, also when the Fleet then carries it on; the 
 type. It works once: when the queue next runs empty, a 60 s countdown starts (a banner on the Monitor, with *Cancel*,
 and a message to channels that want "the queue is empty"), then the action runs and the setting goes back to *Do
 nothing*, as it does when you cancel. Nothing happens, and you are told why, if a run, a LoRA test, a vast.ai run or
-send, or rendering on this PC is still going when the countdown ends. It is not offered on a vast.ai instance, which
-has its own stop switch.
+send, or rendering on this PC is still going when the countdown ends. A download from vast.ai is different: the
+countdown waits for it, the action stays chosen, and a full countdown starts when the download has finished. It is not
+offered on a vast.ai instance, which has its own stop switch.
 
-Both are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command runs
-on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
+*Keep this PC awake while it works* (Windows only; on by default; the *Queue* section, and *Settings* > *This PC* in
+the new UI) stops Windows from going to sleep by itself while this PC has work: a training run, waiting runs in a queue
+that is not paused, a LoRA test or scoring, a vast.ai run (active, or waiting in a Fleet queue that is not paused),
+a send or a download, and the after-queue countdown. *Render on this PC* counts for as long as it is switched on, also
+between its rounds, so turn it off when you are done with it. The screen can still turn off,
+and the sleep button and the lid work as before. When the work ends, and just before the after-queue action, the PC may sleep again. A training run also
+keeps the PC awake by itself, so a run that goes on after the WebUI is closed is covered; switching the setting off
+does not change a run that is already going. Fleet work done only from the command line, without the WebUI, is not
+covered. A vast.ai run or send that stays listed as going keeps the PC awake until it ends or you switch this off. Not
+yet tried on a real Windows PC.
+
+These are shown only on a page opened on the PC the WebUI runs on (not over Tailscale or the network): the command
+runs on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
 dialog shows it masked, and you type a new one to replace it.
 
 **One name, one run.** A new run never goes into a folder that already holds an earlier run's files. Since 4.140.0
@@ -768,7 +780,8 @@ instance.
 ends (finished, stopped or failed) with nothing left in the queue, the instance stops itself. The GPU's billing ends,
 the disk and its storage charge stay, and *Start* on vast.ai brings it back with every file. The run strip counts the
 three minutes down; switching it off or starting a run cancels, **Kill** switches it off, and runs waiting in a paused
-queue keep the instance running. It waits for a run to have run since you switched it on, so it never stops an instance you have only just
+queue keep the instance running. So does a LoRA test or a *Score sample folders* run: the three minutes start when it
+ends. It waits for a run to have run since you switched it on, so it never stops an instance you have only just
 opened. *Stop the instance now* does the same at once, after a confirmation. Both use `CONTAINER_API_KEY`, the key
 vast.ai gives every instance for itself (start, stop and destroy of that one instance); the WebUI only ever sends
 "stop". The switch is kept in `output/_autostop.json` and is switched off before the stop is sent, so a restarted

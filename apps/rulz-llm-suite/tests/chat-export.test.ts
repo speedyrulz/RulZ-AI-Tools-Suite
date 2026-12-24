@@ -423,3 +423,15 @@ describe('review fixes', () => {
     expect(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).unreadable).toEqual([{ id: 'bad', reason: 'locked' }])
   })
 })
+
+describe('a chat without a valid date', () => {
+  it.each([undefined, null, 'yesterday', 9e15])('is exported with the others, its date left empty (%j)', async (bad) => {
+    const date = bad as number
+    const odd = chat([m('user', 'Capital?'), m('assistant', ANSWER_A, { rating: 'up', createdAt: date })], { id: 'odd', createdAt: date, updatedAt: date })
+    expect(chatToJsonObject(odd)).toMatchObject({ createdAt: null, updatedAt: null, messages: [{}, { createdAt: null }] })
+    expect(chatToMarkdown(odd)).toContain(ANSWER_A)
+    const { train } = chatRows(odd)
+    expect(train).toHaveLength(1)
+    expect(train[0].meta.at).toBeNull()
+  })
+})

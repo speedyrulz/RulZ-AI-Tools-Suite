@@ -8,7 +8,8 @@
   menu quits. While the window is in the tray, the GPU readings pause and ports are checked less often; both pick up
   again when you open the window.
 - **Notifications:** when a server is ready, crashes or is restarted (on by default), stops, or when WSL RAM runs low.
-  They need a notification area.
+  The crash setting also covers "is not answering" and "is not running any more" (a server that keeps running); the
+  stopped setting also covers the warning a minute before an idle stop. They need a notification area.
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
   start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
 - **Start the launcher when I sign in to Windows** and **Then start the checked configurations**: a shortcut
@@ -35,11 +36,13 @@
 
 ## Good to know
 
-- **Exiting the launcher stops the servers it started.** It asks first while something runs: **Stop all and exit**,
+- **Exiting the launcher stops the servers it started**, except those with **Keep running when the launcher closes**
+  ticked. It asks first while something runs: **Stop all and exit**,
   **Keep running in the tray** (when Windows offers a system tray) or Cancel. If the launcher crashes or is ended from Task Manager, Windows ends the
-  servers with it. There is no "detach and come back later". When you sign out of Windows or shut down, the
-  launcher saves its configuration, sends Ctrl+C to its servers (a forced stop after a few seconds) and closes without
-  asking.
+  servers with it, again except those that keep running: the next launcher finds them again. See
+  [Servers that keep running](ComfyUI-Launcher-Keep-Running) (ComfyUI in WSL only). When you sign out of Windows or
+  shut down, the launcher saves its configuration, sends Ctrl+C to all of them (a forced stop after a few
+  seconds) and closes without asking.
 - **Stop** sends Ctrl+C to ComfyUI. After the waiting time from **Preferences** it sends a stronger stop, and the button
   reads **Force stop** while it waits.
 - ComfyUI on Windows (**Runs in**: **Windows**) has not been tried yet against a real install with a GPU. A Windows
@@ -63,6 +66,7 @@
 | RulZFlow opens but the page does not load | The server did not answer within 3 seconds. Check the **Log** tab, then use **Open in browser** again. |
 | No GPUs are listed | Install the NVIDIA driver on Windows, so that `nvidia-smi` works. |
 | A server fails at start | The **Log** tab has ComfyUI's own message. Check the folder and the Python path. |
+| The log says ComfyUI does not know an option | It may have been removed by an update. Untick it under **ComfyUI options** (or remove it from **Extra arguments**) and start again. The launcher reads the option list again by itself, and does not crash-restart this failure. |
 | A Windows configuration says Python was not found | Look at the **Found:** line under **Python**. With the field empty, the launcher looks for `venv\Scripts\python.exe` and `.venv\Scripts\python.exe` in the ComfyUI folder, then `..\python_embeded\python.exe`. Check that **ComfyUI folder** is the one that holds `main.py` (for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`), or type the path of the Python. |
 | **Stop** does not end a Windows server | The launcher sends Ctrl+C, and after the waiting time in **Preferences** it ends the server and every process it started. If it still shows as running, press **Force stop**, or end the Python process in Task Manager. |
 | **Cannot start** says a port is already in use | A program that was not started from this launcher, probably another ComfyUI, holds the port. Stop that one, or pick another port. |
@@ -72,6 +76,6 @@
 | Nothing started at sign-in | Read the tray message and the configuration's **Log** tab. "WSL did not answer" means a distro did not answer within 2 minutes; otherwise the log says which check refused it. |
 | `rcl` exits with 5 | The launcher could not be reached, is closing, or has a question open in its window. Answer it, or check that `rcl.exe` is from the same version. |
 | A server that should keep running shows as gone | Its log and a tray message say "was not running any more when the launcher started". It ended while the launcher was closed (a crash, `wsl --shutdown`, a restart of Windows, or WSL stopping a distro nobody else used). Its own log is `comfyui.log` (and `comfyui.log.1`) in its folder under `~/.cache/rulz-comfy-launcher/` inside WSL. |
-| "(configuration deleted)" in the status | A server that keeps running belongs to a configuration that is no longer in the list. **Stop all** stops it. |
+| "(configuration deleted)" in the status | A server that keeps running belongs to a configuration that is no longer in the list. **Stop all** stops it, as does `rcl --stop` with its name or id. |
 | The control service stays off | Preferences shows why: the port is taken, or the token file could not be made readable only by you. Pick another port, or move the config to a folder of your own. |
 | Updating says the app is running | Exit it from its tray icon first. |

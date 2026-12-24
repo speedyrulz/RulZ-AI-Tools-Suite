@@ -28,7 +28,7 @@ RulZ AI Trainer sets up a run, watches it, and helps you judge the result. This 
 
 Two more things sit beside them:
 
-- **Settings** (the gear): notifications, what happens when the queue ends, the ComfyUI folder, the Previous Runs folder and **Keys**.
+- **Settings** (the gear): notifications, what happens when the queue ends, keeping this PC awake (on Windows), the ComfyUI folder, the Previous Runs folder and **Keys**.
 - **Help**: this panel. Every setting has an info button that opens its full explanation.
 
 ## Guided or All settings

@@ -70,6 +70,25 @@ Above the cards:
 - **Send to Image Preparer**, on a finished search, opens every kept picture in RulZ Image Preparer; the slider does
   not change what is sent. At most 20,000 pictures at once ([what it needs](Settings-and-Launcher-Updates#send-to)).
 
+## Remove wrong matches
+
+Since 1.19.0. On a finished search, each match has a **Remove** button. A removed match is left out of the match count,
+the zip, **Export as training dataset**, **Send to Image Preparer** and **Re-check this run**.
+
+- Nothing is deleted: the picture stays in the search's folder. **Show removed** shows the removed ones, and **Restore**
+  puts one back.
+- With several descriptions, Remove takes the picture out of the whole search.
+- Remove does not mark the picture **Wrong**. In **Review** it stays visible with a "Removed" label, so you can still
+  mark it.
+- **Run again, new images only** still counts a removed picture as seen, so it does not come back.
+- The list is kept in `removed.json` in the search's folder. If that file is damaged or can't be read, the page says so,
+  shows every picture, and gives out no zip or export until it is fixed.
+
+## Sort the matches
+
+Since 1.19.0. **Sort by** above the cards changes the order of the matches, also while a search runs. Your choice is
+remembered in the browser. It does not change the zip or the export.
+
 ## Where the files are
 
 Every search gets its own folder inside the app's `output` folder, named after the date, the site or folder, and
@@ -125,6 +144,12 @@ side by side.
 - **Export labels** downloads your marks with their pictures, ready for the accuracy check
   `image_detection\scripts\eval_labeled.py`. That check is for advanced users: it also needs the separate detection
   service running ([README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-image-crawler/README.md#readme)).
+
+**Suggested confidence** (since 1.19.0). Once at least 3 pictures are marked Right and 3 Wrong for a description, Review
+shows two figures for the confidence the search used: how many of the kept pictures are right, and how many of the
+right pictures were kept. Next to it is the confidence that gives the best balance of the two on your marks.
+**Use this confidence** sets the slider and is used by **Re-check this run**. The figures only cover the pictures you
+marked, so mark a fair mix; with few marks they are a rough guide.
 
 Searches made before 1.12.0 have no near-misses, but their matches can still be marked and re-checked.
 

@@ -421,7 +421,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     stop: () => {
       const project = get().project
-      if (project) void invoke('task:stop', project.path)
+      if (project) void invoke('task:stop', project.path).catch((e) => toast.error(errorMessage(e)))
     },
 
     addNote: async (text, interrupt) => {
@@ -438,12 +438,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     cancelNote: (id) => {
       const project = get().project
-      if (project) void invoke('task:cancelNote', project.path, id)
+      if (project) void invoke('task:cancelNote', project.path, id).catch((e) => toast.error(errorMessage(e)))
     },
 
     interrupt: () => {
       const project = get().project
-      if (project) void invoke('task:interrupt', project.path)
+      if (project) void invoke('task:interrupt', project.path).catch((e) => toast.error(errorMessage(e)))
     },
 
     answer: (answer) => {

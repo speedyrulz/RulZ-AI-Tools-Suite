@@ -6,9 +6,9 @@ import type { TaskRecord, TimelineItem, WireMessage } from './types'
 /** What the model sees in place of a reply the owner deleted (kept so roles still alternate). */
 export const DELETED_REPLY = '(The owner deleted this reply.)'
 
-/** The request that started a task (later user items of the same task are notes). */
+/** The request that started a task (later user items of the same task are notes and answers). */
 export function requestItem(timeline: TimelineItem[], taskId: string): Extract<TimelineItem, { kind: 'user' }> | undefined {
-  return timeline.find((i): i is Extract<TimelineItem, { kind: 'user' }> => i.kind === 'user' && i.taskId === taskId && !i.note)
+  return timeline.find((i): i is Extract<TimelineItem, { kind: 'user' }> => i.kind === 'user' && i.taskId === taskId && !i.note && !i.answer)
 }
 
 const isRequest = (timeline: TimelineItem[], item: TimelineItem): boolean => item.kind === 'user' && requestItem(timeline, item.taskId)?.id === item.id

@@ -147,6 +147,17 @@ def classify_vram_failure(exc: BaseException) -> VramFailure | None:
     return None
 
 
+_CUDA_FAILURES = ("cuda error", "cudnn error", "cublas", "cufft error", "device-side assert")
+
+
+def is_cuda_failure(message: str) -> bool:
+    """Does this engine error mean that CUDA failed in the process (a driver reset, a failed kernel)?
+    Every later call in that process then fails too. Matched on the text: TorchScript gives a plain
+    RuntimeError or torch.jit.Error. "Out of memory" is decided before, by classify_vram_failure."""
+    text = message.lower()
+    return any(part in text for part in _CUDA_FAILURES)
+
+
 def build_vram_error(
     failure: VramFailure, phase: str, engine_id: str | None = None
 ) -> NotEnoughVramError:

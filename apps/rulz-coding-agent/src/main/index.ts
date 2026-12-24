@@ -30,15 +30,15 @@ import { phoneDiff, projectFileHandlers } from './project/projectFiles'
 import { checkPageInWindow } from './project/pageWindow'
 import { PreviewWindow, registerPreviewScheme } from './project/previewWindow'
 import { AppRunner } from './project/runApp'
-import { CopySnapshots, GitSnapshots, gitInstalled, type Snapshotter } from './project/snapshots'
+import { CopySnapshots, GitSnapshots, gitInstalled, gitUsable, type Snapshotter } from './project/snapshots'
 import { cleanupPractice, insideRoot, removeRunFolders } from './project/practiceCleanup'
 import { ProjectSwitcher } from './project/projectSwitch'
 import { projectKey, ProjectStore } from './project/store'
 import { PhoneAccess } from './remote/access'
-import { findServer, normalizeUrl, RulzClient } from './rulz/client'
+import { findServer, normalizeUrl, RulzClient, withPlainErrors } from './rulz/client'
 import { modelAdmin } from './rulz/modelAdmin'
 import { ModelPoll } from './rulz/modelPoll'
-import { SettingsStore } from './settings'
+import { cleanApiKey, SettingsStore } from './settings'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -71,7 +71,42 @@ function isDarkTheme(theme: Theme): boolean {
 }
 const windowBackground = (theme: Theme): string => (isDarkTheme(theme) ? '#050505' : '#ffffff')
 
-function createWindow(theme: Theme): BrowserWindow {
+/** The window's page is loaded again after this many crashes within a minute at most; then the owner is asked. */
+const MAX_CRASHES = 2
+const CRASH_WINDOW_MS = 60_000
+
+/** A window whose page crashed shows its page again; the task, the queue and the commands ran on meanwhile. */
+function recoverFromCrashes(win: BrowserWindow, quitting: () => boolean): void {
+  let crashes: number[] = []
+  const usable = (): boolean => !win.isDestroyed() && !quitting()
+  win.webContents.on('render-process-gone', (_e, details) => {
+    if (details.reason === 'clean-exit' || !usable()) return
+    const now = Date.now()
+    crashes = [...crashes.filter((t) => now - t < CRASH_WINDOW_MS), now]
+    if (crashes.length <= MAX_CRASHES) {
+      win.webContents.reload()
+      return
+    }
+    // Something on the page crashes it each time. Not showErrorBox: that would hold up this process, and the running task.
+    void dialog
+      .showMessageBox(win, {
+        type: 'error',
+        title: 'RulZ Coding Agent',
+        message: 'The window keeps crashing.',
+        detail: 'A running task goes on in the background. Show the window again, or close the app and start it again.',
+        buttons: ['Show the window again', 'Not now'],
+        defaultId: 0,
+        cancelId: 1
+      })
+      .then(({ response }) => {
+        crashes = []
+        if (response === 0 && usable()) win.webContents.reload()
+      })
+      .catch(() => undefined)
+  })
+}
+
+function createWindow(theme: Theme, quitting: () => boolean): BrowserWindow {
   const win = new BrowserWindow({
     width: 1360,
     height: 880,
@@ -90,6 +125,7 @@ function createWindow(theme: Theme): BrowserWindow {
     }
   })
   win.setMenuBarVisibility(false)
+  recoverFromCrashes(win, quitting)
   // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
   win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
 
@@ -370,7 +406,7 @@ async function main(): Promise<void> {
   // Built from the root the calling session passes, never from whichever project is open now: an Undo that was still
   // running when the project was switched must not restore the old project's files into the new one.
   const snapshotter = async (kind: 'git' | 'copy' | 'auto', root: string): Promise<Snapshotter> => {
-    const useGit = kind === 'git' || (kind === 'auto' && (await hasGit))
+    const useGit = kind === 'git' || (kind === 'auto' && (await gitUsable(root)))
     return useGit ? new GitSnapshots(store.snapshotDir(root), root) : new CopySnapshots(store.backupDir(root), root, trash)
   }
 
@@ -549,6 +585,8 @@ async function main(): Promise<void> {
     const before = settings.get()
     // Whether the chosen model is a rental's is worked out here, from the model list, never taken from the caller.
     const { modelRental: _ignored, modelCloud: _ignoredCloud, ...patch } = rawPatch
+    // As it will be saved, so the key compared below is the one kept.
+    if (typeof patch.apiKey === 'string') patch.apiKey = cleanApiKey(patch.apiKey)
     // The queue's yes was given for the model and server it started with: those wait until it is paused.
     const refused = queueRefusesSettings(queue.running, before, patch)
     if (refused) throw new Error(refused)
@@ -567,6 +605,8 @@ async function main(): Promise<void> {
       void connect()
     }
     if (next.model !== before.model) client.reset()
+    // The window follows a change made from the phone.
+    broadcast('settings:changed', next)
     return next
   })
   handle('dialog:pickFolder', async ({ title, defaultPath }) => {
@@ -627,11 +667,11 @@ async function main(): Promise<void> {
     },
     refreshModels: () => void refreshModels()
   })
-  handle('models:loadSettings', (model, mode) => admin.loadSettings(model, mode))
-  handle('models:previewLoadSettings', (model, config, mode) => admin.previewLoadSettings(model, config, mode))
-  handle('models:setLoadSettings', (model, config, mode) => admin.setLoadSettings(model, config, mode))
-  handle('models:modes', (model) => admin.modes(model))
-  handle('models:reloadMode', (model, mode) => admin.reloadMode(model, mode))
+  handle('models:loadSettings', (model, mode) => withPlainErrors(() => admin.loadSettings(model, mode)))
+  handle('models:previewLoadSettings', (model, config, mode) => withPlainErrors(() => admin.previewLoadSettings(model, config, mode)))
+  handle('models:setLoadSettings', (model, config, mode) => withPlainErrors(() => admin.setLoadSettings(model, config, mode)))
+  handle('models:modes', (model) => withPlainErrors(() => admin.modes(model)))
+  handle('models:reloadMode', (model, mode) => withPlainErrors(() => admin.reloadMode(model, mode)))
 
   handle('projects:recent', async () => (await store.recent()).filter((p) => !insideRoot(practiceRoot, p.path)))
   handle('projects:current', () => currentState())
@@ -684,11 +724,11 @@ async function main(): Promise<void> {
   handle('files:read', (path, rel) => projectFiles.read(path, rel))
   handle('task:stop', (path) => requireSession(path).stop())
   // The skills are read next to the overview, and a failed read never fails the overview: it is said in `skills.reason`.
-  handle('re:overview', (model) => reOverviewWithSkills(client, typeof model === 'string' && model ? model : undefined))
+  handle('re:overview', (model) => withPlainErrors(() => reOverviewWithSkills(client, typeof model === 'string' && model ? model : undefined)))
   handle('re:setKit', (kitDir) => {
     // A run's tasks were planned from the kit it started with (and nothing changes under the queue either).
     assertIdle()
-    return client.setReKit(kitDir)
+    return withPlainErrors(() => client.setReKit(kitDir))
   })
   handle('batch:state', () => batch.state())
   handle('batch:start', (path, label, options, record, rentalOk) => {
@@ -718,7 +758,7 @@ async function main(): Promise<void> {
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     // Decides whether the task gets skills, too (a practice task that asks for them and cannot have them is refused here).
-    const t = await buildReTask(req, s.root, client)
+    const t = await withPlainErrors(() => buildReTask(req, s.root, client))
     // Preparing the copy takes a moment: a batch run or another task may have started meanwhile.
     assertIdle()
     if (s !== session) throw new Error('The project was closed.')
@@ -961,7 +1001,7 @@ async function main(): Promise<void> {
     }
   })
 
-  mainWindow = createWindow(settings.get().theme)
+  mainWindow = createWindow(settings.get().theme, () => shuttingDown)
   mainWindow.on('focus', () => attention.dismiss())
   // Back from RulZ LLM Suite, where the owner may just have started the server or loaded a model: shown at once.
   mainWindow.on('focus', () => modelPoll.now())
