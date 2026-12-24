@@ -137,6 +137,10 @@ jobs:
             echo "apps=[\"$id\"]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # A pull request is checked out merged into main, so its first parent is the main it was merged with, and the
+          # difference is what the pull request changes. Not pull_request.base.sha first: that can be days behind, and
+          # then every app that changed on main meanwhile was built and tested too.
+          if [[ -n "$BASE" ]] && git rev-parse -q --verify 'HEAD^2' > /dev/null; then BASE=$(git rev-parse 'HEAD^1'); fi
           base="${BASE:-$BEFORE}"
           if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base" 2>/dev/null; then base=HEAD~1; fi
           changed=$(git diff --name-only "$base" HEAD)
