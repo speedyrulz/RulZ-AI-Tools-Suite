@@ -904,7 +904,14 @@ namespace RulZImageGrid
         // ───────────────────────── sharper tiles when zoomed in ─────────────────────────
         // Each image keeps only a small preview (ImageLoader.ThumbSide). Tiles near the visible area that are shown
         // bigger than their preview get a sharper copy loaded in the background; the copy is dropped again when
-        // the tile scrolls away or shrinks, so memory stays around one screenful.
+        // the tile scrolls away or shrinks, so memory stays around one screenful. Images are loaded whole, so with a crop
+        // that shows little of each it could be many times that: then SharpBytes is the limit.
+
+        /// <summary>The most that the sharp copies of cropped images take together; the ones furthest from the middle keep their preview.</summary>
+        internal static long SharpBytes = 512L << 20;
+
+        /// <summary>With headroom, so the next few zoom steps don't each need a reload.</summary>
+        static int SharpWidth(int need, ImageRecord image) => Math.Min(image.PixelW, (int)Math.Ceiling(need * 1.5));
 
         void ScheduleSharpen()
         {
@@ -1075,6 +1082,19 @@ namespace RulZImageGrid
                 }
             }
 
+            if (S.CropShape != 0)
+            {
+                long left = SharpBytes;
+                bool first = true; // always gets its copy, however big
+                foreach (int id in want.Keys.OrderBy(k => distance[k]).ToList())
+                {
+                    var image = cells[IndexOf(id)].Image;
+                    left -= Renderer.BytesOf(image.PixelW, image.PixelH, SharpWidth(want[id], image));
+                    if (left < 0 && !first) want.Remove(id);
+                    first = false;
+                }
+            }
+
             wanted = want;
             foreach (int id in sharp.Keys.Where(k => !want.ContainsKey(k)).ToList())
             {
@@ -1083,13 +1103,13 @@ namespace RulZImageGrid
                 RefreshTile(id);
             }
 
-            // Load with headroom so the next few zoom steps don't each need a reload; swap a copy that's far bigger
+            // Load with headroom; swap a copy that's far bigger
             // than needed (after zooming out a lot) for a smaller one. The tiles in view come first, from the middle out.
             var jobs = want
                 .Where(kv => !sharp.TryGetValue(kv.Key, out var b) || b.PixelWidth < kv.Value || b.PixelWidth > kv.Value * 4)
                 .OrderBy(kv => distance[kv.Key])
                 .Select(kv => (id: kv.Key, image: cells[IndexOf(kv.Key)].Image, need: kv.Value))
-                .Select(j => (j.id, j.image, width: Math.Min(j.image.PixelW, (int)Math.Ceiling(j.need * 1.5))))
+                .Select(j => (j.id, j.image, width: SharpWidth(j.need, j.image)))
                 .ToList();
             sharpenCancel?.Cancel(); // a running batch stops before its next image
             sharpenCancel = null;

@@ -621,11 +621,11 @@ namespace RulZImageGrid
                         textH = Math.Max(textH, TextMetrics.CaptionHeight(caption(i), s.CaptionFont, L.CellW, L.CaptionLines));
                 return L.CaptionGap + Math.Ceiling(textH);
             }
-            if (s.FitRows) L.FitRows(shown, TextRoom);
-            else L.captionH = TextRoom(0, sizes.Count);
-
             L.LabelGap = Math.Max(L.P, Math.Round(s.LabelFont * 0.4));
             L.LabelLineH = Math.Ceiling(TextMetrics.LineHeight(s.LabelFont, true));
+            if (s.FitRows) L.FitRows(shown, TextRoom, r => s.ShowRowLabels && s.RowLabel(r).Length > 0);
+            else L.captionH = TextRoom(0, sizes.Count);
+
             if (s.ShowColLabels)
                 L.ColHeaderH = L.LabelLineH + L.LabelGap;
             if (s.ShowRowLabels)
@@ -648,8 +648,8 @@ namespace RulZImageGrid
             return L;
         }
 
-        /// <summary>Gives every row the height of its own images and texts.</summary>
-        void FitRows(IList<Size> shown, Func<int, int, double> textRoom)
+        /// <summary>Gives every row the height of its own images and texts, and at least that of its label if it has one.</summary>
+        void FitRows(IList<Size> shown, Func<int, int, double> textRoom, Func<int, bool> hasLabel)
         {
             starts = new double[Rows + 1];
             heights = new double[Rows + 1];
@@ -667,6 +667,9 @@ namespace RulZImageGrid
             for (int r = 0; r <= Rows; r++)
             {
                 if (heights[r] == 0) heights[r] = highest; // only empty slots
+                // Labels beside very low images would be drawn over each other. Not for the editor's placeholders: they aren't
+                // exported, so the rows would differ. And never higher than without the option.
+                if (r < Rows && hasLabel(r)) heights[r] = Math.Max(heights[r], Math.Min(CellH, LabelLineH));
                 if (r > 0) starts[r] = starts[r - 1] + heights[r - 1] + captions[r - 1] + P;
             }
         }

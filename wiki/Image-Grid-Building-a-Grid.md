@@ -241,7 +241,7 @@ Grids look as before until you change them.
 
 - **Row height** > **Fit each row** makes each row only as high as its own pictures (and the text under them). This
   removes the empty space above wide pictures. All columns keep the same width, and a row of empty slots is as high as
-  the highest row.
+  the highest row, and a row with a label is at least as high as the label.
 - **Crop to shape** shows the **middle** of each picture in the shape you pick (width:height), so all tiles look alike.
   It works the same in the editor and in the saved picture, and **your files are never changed**. Pick **Off** to see the
   whole pictures again.

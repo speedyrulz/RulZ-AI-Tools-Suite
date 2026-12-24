@@ -147,7 +147,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
   keep their original resolution. Smaller ones are enlarged to fit their tile while **Enlarge smaller images to fill
   tiles** is on.
 - **Row height** is *Same for every row* (at first) or *Fit each row*: each row is only as high as its own images (and
-  texts), which removes the empty space above wide images. A row of empty slots is as high as the highest row.
+  texts), which removes the empty space above wide images. A row of empty slots is as high as the highest row,
+  and a row with a label is at least as high as the label.
 - **Crop to shape** is *Off* (at first), *1:1*, *4:5*, *3:4*, *2:3*, *3:2*, *4:3*, *16:9* or *9:16*. It shows the middle
   of each image in that shape, in the editor and the export alike; the files are never changed. Tile sizes then go by
   the cropped images.

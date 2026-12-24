@@ -294,6 +294,9 @@ namespace RulZImageGrid
         internal static int WidthToLoad(GridLayout layout, int i, ImageItem it, double scale) =>
             layout.Parts(i, it.PixelW, it.PixelH).Max(p => p.WidthToLoad(p.At.Width * scale));
 
+        /// <summary>What an image of this size takes once it is loaded <paramref name="w"/> pixels wide.</summary>
+        internal static long BytesOf(int imageW, int imageH, double w) => (long)(w * w * imageH / Math.Max(1, imageW) * 4);
+
         /// <summary>
         /// Roughly the memory an export needs: the band (or the whole picture), the source images loaded ahead and the
         /// drawn ones that wait for a garbage collection. Cheap: it lays out no text.
@@ -309,7 +312,7 @@ namespace RulZImageGrid
                 if (it.IsEmpty) continue;
                 double bytes = tile;
                 // An image is loaded whole, however little of it is shown.
-                if (layout.Parts(i, it.PixelW, it.PixelH).Any(p => !p.IsWhole)) bytes = LoadAhead.BytesOf(it, WidthToLoad(layout, i, it, scale));
+                if (layout.Parts(i, it.PixelW, it.PixelH).Any(p => !p.IsWhole)) bytes = BytesOf(it.PixelW, it.PixelH, WidthToLoad(layout, i, it, scale));
                 all += bytes;
                 biggest = Math.Max(biggest, bytes);
             }
@@ -497,12 +500,9 @@ namespace RulZImageGrid
                     Index = index;
                     Item = item;
                     Width = width;
-                    Bytes = BytesOf(item, width > 0 ? width : item.PixelW);
+                    Bytes = BytesOf(item.PixelW, item.PixelH, width > 0 ? width : item.PixelW);
                 }
             }
-
-            /// <summary>What an image takes once it is loaded this wide.</summary>
-            internal static long BytesOf(ImageItem item, double w) => (long)(w * w * item.PixelH / Math.Max(1, item.PixelW) * 4);
 
             internal const long MaxBytes = 256L << 20;
             const int MaxThreads = 4;

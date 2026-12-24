@@ -160,6 +160,22 @@ static partial class FitTests
         Check(W.RowY(1) == W.Y0 + 200 + W.CaptionHeight(0) + 20, "with the texts between the rows");
         Check(W.CaptionRect(0) == new Rect(W.X0, W.Y0 + 200 + W.CaptionGap, 800, W.CaptionHeight(0) - W.CaptionGap) && W.SlotRect(0).Bottom == W.CaptionRect(0).Bottom, "right below their images");
 
+        // Very low images: a row is at least as high as its label, so labels aren't drawn over each other.
+        var strips = new List<Size> { new Size(1920, 10), new Size(1920, 10), new Size(1920, 1080), new Size(1920, 10) };
+        var low = new GridSettings { Columns = 1, Padding = 0, ShowCaptions = false, ShowColLabels = false, LabelFont = 60, FitRows = true, RowLabels = new List<string> { "a", "b", "", "" } };
+        var S = GridLayout.Compute(low, strips);
+        double line = S.LabelLineH;
+        Check(line > 10 && S.RowHeight(0) == line && S.RowHeight(1) == line && S.RowY(1) == S.RowY(0) + line, $"rows of strips have room for their labels ({S.RowHeight(0)}, {line})");
+        Check(S.RowHeight(2) == 1080 && S.RowHeight(3) == 10, "a high row and one without a label stay as high as their images");
+        Check(S.ImageRect(0, 1920, 10).Bottom == S.CellRect(0).Bottom && S.ImageRect(0, 1920, 10).Height == 10, "the image is as big as before, at the bottom of its row");
+        low.ShowRowLabels = false;
+        Check(GridLayout.Compute(low, strips).RowHeight(0) == 10, "labels that aren't shown take no room");
+        low.ShowRowLabels = true;
+        low.RowLabels.Clear();
+        Check(GridLayout.Compute(low, strips).Height == GridLayout.Compute(low.ForExport(strips.Count), strips).Height, "nor do the placeholders, which the export hasn't got");
+        low.RowLabels.Add("a");
+        Check(GridLayout.Compute(low, strips.Take(2).ToList()).RowHeight(0) == 10, "and a row is never higher than without the option");
+
         // No images, and none at all.
         s = Plain(2, 5);
         s.FitRows = true;

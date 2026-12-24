@@ -77,8 +77,16 @@ static partial class WindowTests
         Is(MainWindow.Backgrounds[w.bgCombo.SelectedIndex].Color == s.Background && w.textColorCombo.SelectedIndex == s.TextColorMode, "colours");
         // On a screen with high scaling a tile can already show its sharp copy.
         var sharp = Get<Dictionary<int, BitmapSource>>(w, "sharp");
+        var layout = Get<GridLayout>(w, "layout");
+        // The whole copy, or exactly the area of it that the crop shows.
+        bool Shows(int i, BitmapSource copy)
+        {
+            var part = layout.Parts(i, cells[i].Image.PixelW, cells[i].Image.PixelH).Single();
+            return part.IsWhole ? tiles[i].Source == copy
+                : tiles[i].Source is CroppedBitmap c && c.Source == copy && c.SourceRect == part.AreaIn(copy.PixelWidth, copy.PixelHeight);
+        }
         Is(tiles.Count == cells.Count && thumbs.Count == cells.Count(c => !c.IsEmpty) && cells.Select((c, i) => c.IsEmpty ? tiles[i].Source == null
-            : thumbs.TryGetValue(c.Id, out var t) && CopyOf(tiles[i].Source) == (sharp.TryGetValue(c.Id, out var b) ? b : t)).All(x => x), "tiles");
+            : thumbs.TryGetValue(c.Id, out var t) && Shows(i, sharp.TryGetValue(c.Id, out var b) ? b : t)).All(x => x), "tiles");
         wrong = string.Join(", ", bad);
         return bad.Count == 0;
     }

@@ -24,6 +24,7 @@ static partial class WindowTests
         FitOnScreen(files);
         DraggingBetweenRows(files);
         SharpCrops(folder);
+        SharpCropsLimit(folder);
         AutoSizeOfCrops(folder);
         FitInGridFiles(folder, files);
         Directory.Delete(folder, true);
@@ -211,6 +212,43 @@ static partial class WindowTests
         finally
         {
             MainWindow.SharpenLoad = ImageLoader.Load;
+            w.Close();
+        }
+    }
+
+    // Cropped images are loaded whole, so their sharp copies have a limit; the tile nearest to the middle always gets its own.
+    static void SharpCropsLimit(string folder)
+    {
+        long usual = MainWindow.SharpBytes;
+        var w = WithImages(Enumerable.Range(0, 3).Select(i => FitTests.Picture(folder, $"limit {i}.png", 2000, 500, FitTests.Pattern)).ToList());
+        try
+        {
+            var sharp = Get<Dictionary<int, BitmapSource>>(w, "sharp");
+            var timer = Get<DispatcherTimer>(w, "sharpenTimer");
+            bool Settled() => PumpUntil(() => !timer.IsEnabled && !Get<bool>(w, "sharpenBusy") && !Get<bool>(w, "rebuildPending"), 15000);
+            w.columnsBox.Value = 3;
+            w.cropCombo.SelectedIndex = 1;
+            Pump(50);
+            // Small enough for all three to be in view, big enough for each to need more than its preview.
+            double dpi = VisualTreeHelper.GetDpi(w).DpiScaleX;
+            Call(w, "SetZoom", 0.4 / dpi, true);
+            Check(Settled() && PumpUntil(() => sharp.Count == 3, 10000), $"three cropped tiles get sharp copies ({sharp.Count})");
+            int width = (int)Math.Ceiling(Get<Dictionary<int, int>>(w, "wanted").Values.Max() * 1.5); // loaded with headroom
+            MainWindow.SharpBytes = 2 * Renderer.BytesOf(2000, 500, width) + 100;
+            Call(w, "RefreshSharpness");
+            Check(Settled() && sharp.Count == 2, $"two when there is room for two ({sharp.Count})");
+            MainWindow.SharpBytes = 1;
+            Call(w, "RefreshSharpness");
+            Check(Settled() && sharp.Count == 1, $"one, however little there is ({sharp.Count})");
+            Check(InStep(w, out string wrong), "the others show their preview again: " + wrong);
+            w.cropCombo.SelectedIndex = 0;
+            Pump(50);
+            Call(w, "SetZoom", 0.6 / dpi, true);
+            Check(Settled() && PumpUntil(() => sharp.Count == Get<Dictionary<int, int>>(w, "wanted").Count && sharp.Count > 0, 10000), "without a crop there is no limit: the window is one");
+        }
+        finally
+        {
+            MainWindow.SharpBytes = usual;
             w.Close();
         }
     }
