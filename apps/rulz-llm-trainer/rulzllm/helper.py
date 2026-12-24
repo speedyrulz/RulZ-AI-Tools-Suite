@@ -10,7 +10,8 @@ job's own `config.yaml` (the trainer's copy: eval settings, LoRA shape, data.max
 the trainer prepared (the pinned commit the trainer passes; the prepared int8 / 4-bit folder the trainer wrote) onto its
 card with no block swap and a LoRA of the same shape, and then:
 
-* answers the probes and scores the pairs for the base model (LoRA off) once, before any checkpoint exists;
+* answers the probes and scores the pairs for step 0 once, before any checkpoint exists: the base model (LoRA off) or,
+  for a run that continues from an earlier one, the adapter it started from (`<job>/start`);
 * watches `checkpoints/step-N`. It takes a checkpoint only once `is_complete`, reads its `lora.safetensors` whole into
   memory and closes it, and loads those tensors into its own LoRA before it uses them, so the trainer's pruning
   (`keep_checkpoints`) can delete the folder at any moment (a read that fails because the folder went is recorded and
@@ -62,6 +63,7 @@ import torch
 from . import __version__
 from . import checkpoint as ckptio
 from . import config as rcfg
+from . import starting
 from .evals import EvalStop, Evaluator, scan
 from .evals import probes as eprobes
 
@@ -278,7 +280,8 @@ class Helper:
         build = None
         try:  # the run's own split (the trainer's data cache): which requests it trains on, so no such pair is scored
             if cfg.eval.pairs:  # (only the pairs need it, and it is the whole tokenized dataset)
-                build = train.build_data(cfg, self.job, write=False, src=src)
+                build = train.build_data(cfg, self.job, write=False, src=src,
+                                         start=starting.read(self.job) if cfg.start.run else None)
         except Exception as e:  # noqa: BLE001  (pairs beside a training source are then not scored; probes go on)
             self.errors.append(f"the run's data split could not be read: {type(e).__name__}: {e}"[:300])
             log.warning("%s", self.errors[-1])
@@ -302,8 +305,17 @@ class Helper:
             self.current = None
 
     def run_base(self) -> None:
-        """The base model (LoRA off) once: probes and pairs for step 0 (a restarted helper finds them on disk)."""
+        """Probes and pairs for step 0 once (a restarted helper finds them on disk): the base model, or the adapter a
+        continued run started from, which goes into this card's LoRA first."""
         ev = self.evaluator
+        if self.cfg.start.run and not self._outputs_complete(0):
+            try:
+                starting.apply(starting.read(self.job), self.lora)
+            except starting.StartRefused as e:  # (nothing else needs that file once the run has a checkpoint)
+                self.errors.append(f"step 0 is not evaluated: {e}"[:300])
+                log.warning("%s", self.errors[-1])
+                self.write(state="idle")
+                return
         if ev.has_probes and not ev.probes_done(0):
             self.timed("probes", 0, lambda: ev.run_probes(0))
         if ev.has_pairs and not ev.preference_done(0):

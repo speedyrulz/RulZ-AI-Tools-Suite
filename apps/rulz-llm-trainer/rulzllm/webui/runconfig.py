@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from rulzllm import config as rcfg
+from rulzllm import starting
 
 DEFAULT_VRAM_LIMIT_GB = 14.8  # what a 16 GB card here has free for a run (the display and a browser take the rest)
 VRAM_LIMIT_NOTE = ("A 16 GB card has about 14.8 GiB free for a run; the desktop keeps the rest. The trainer treats "
@@ -42,6 +43,20 @@ GPU_MODE_NOTES = {
                     "preference pairs at checkpoints.",
 }
 BALANCE_CHOICES = {"auto": "Auto (more samples to the faster card)", "even": "Even (equal shares)"}
+START_DATA_CHOICES = {"all": "All rows (recommended)", "new": "Only new rows"}  # as config.START_DATA
+# what a run that continues from an earlier one takes over from it and cannot change: the LoRA's shape and base format
+START_LOCKED = ("base_format", "rank", "alpha", "rslora", "targets", "target_list", "exclude")
+_START_WORDS = (  # rulzllm.starting names config keys; the pages name what is on them
+    ("Set start.unchecked to true to continue anyway, or choose another run.",
+     "To go on anyway, press Continue without this check on the Train page, or choose another run."),
+    ("Set start.data to all, or choose another run.",
+     "Set Rows to train to All rows on the Train page, or choose another run."),
+    ("Set lora.targets and lora.exclude as in", "Set Layers and Leave out as in"),
+    ("lora.rank is", "Rank is"), ("lora.alpha is", "Alpha is"), ("lora.rslora is", "rsLoRA is"),
+    ("model.base_format is", "Base weights is"), ("Set model.revision to", "Set Revision to"),
+    ("model.revision ", "Revision "), ("model.path is", "Model is"),
+    ("Give the new run another output folder", "Give the new run another name"),
+)
 
 
 @dataclass
@@ -87,8 +102,10 @@ FIELD_OF = {
     "eval.probes": "eval_probes", "eval.probe_every": "eval_probe_every", "eval.max_new_tokens": "eval_max_new_tokens",
     "eval.pairs": "eval_pairs", "eval.pairs_every": "eval_pairs_every",
     "export.gguf": "export_gguf", "export.logits_check": "logits_check", "export.llama_cpp_dir": None,
+    "start.run": "start_run", "start.step": "start_step", "start.data": "start_data",
+    "start.unchecked": "start_unchecked",
 }
-_KEY_RE = re.compile(r"\b((?:model|data|lora|train|memory|export|gpus|eval)\.[a-z_]+(?:\[\d+\])?(?:\.[a-z_]+)?|output_dir|name)\b")
+_KEY_RE = re.compile(r"\b((?:model|data|lora|train|memory|export|gpus|eval|start)\.[a-z_]+(?:\[\d+\])?(?:\.[a-z_]+)?|output_dir|name)\b")
 
 
 def problem_field(message: str) -> str | None:
@@ -110,6 +127,14 @@ def problem_field(message: str) -> str | None:
             return FIELD_OF[cand]
         parts.pop()
     return None
+
+
+def plain_start(text: Any) -> str:
+    """A trainer message about the run it continues from, in the pages' words."""
+    text = str(text or "")
+    for theirs, ours in _START_WORDS:
+        text = text.replace(theirs, ours)
+    return text
 
 
 def _defaults() -> rcfg.RunConfig:
@@ -144,6 +169,9 @@ def form_defaults(output_root: str = "", name: str = "") -> dict[str, Any]:
         "eval_probes": d.eval.probes, "eval_probe_every": d.eval.probe_every,
         "eval_max_new_tokens": d.eval.max_new_tokens, "eval_pairs": list(d.eval.pairs),
         "eval_pairs_every": d.eval.pairs_every,
+        # a run that continues from an earlier one (rulzllm.starting); start_run "" is the base model
+        "start_run": d.start.run, "start_step": d.start.step, "start_data": d.start.data,
+        "start_unchecked": d.start.unchecked,
     }
 
 
@@ -226,6 +254,7 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
     if form.get("held_out_stable"):
         held_out["stable"] = True
     duplicates = {"duplicates": "drop"} if form.get("drop_duplicates") else {}
+    start = _start_raw(form)
     return {
         "gpus": _gpus_raw(form),
         "name": str(form.get("name") or "").strip() or Path(str(job_dir)).name,
@@ -278,7 +307,22 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
             "pairs": _path_list(form.get("eval_pairs")),
             "pairs_every": _num(form, "eval_pairs_every", "Pairs every", integer=True),
         },
+        **({"start": start} if start else {}),
     }
+
+
+def _start_raw(form: dict[str, Any]) -> dict[str, Any] | None:
+    """The `start` section, only for a run that continues from an earlier one: without it the config stays one that
+    versions before 0.15.0 can read."""
+    parent = str(form.get("start_run") or "").strip()
+    if not parent:
+        return None
+    step = _num(form, "start_step", "The checkpoint step", integer=True, optional=True)
+    out: dict[str, Any] = {"run": parent, **({} if step is None else {"step": step}),
+                           "data": form.get("start_data") or "all"}
+    if form.get("start_unchecked"):
+        out["unchecked"] = True
+    return out
 
 
 def build(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | None = None) -> ConfigResult:
@@ -310,6 +354,51 @@ def eval_file_problem(form: dict[str, Any], cwd: str | Path | None = None) -> Co
             return ConfigProblem(f"The preference pairs file {name} is not a file. Pick it again or remove it.",
                                  "eval_pairs")
     return None
+
+
+def config_of(folder: str | Path) -> rcfg.RunConfig | None:
+    """The config of a run or a check folder, or None."""
+    import yaml
+
+    try:
+        return rcfg.from_dict(yaml.safe_load((Path(folder) / "config.yaml").read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, yaml.YAMLError):
+        return None  # (ConfigError is a ValueError)
+
+
+def _form_config(form: dict[str, Any], job_dir: str | Path) -> rcfg.RunConfig:
+    """Only what starting.problem reads, so a mistake elsewhere in the form does not hide a problem here."""
+    cfg = rcfg.RunConfig()
+    step = form.get("start_step")
+    cfg.start = rcfg.StartConfig(run=str(form.get("start_run") or "").strip(),
+                                 step=int(step) if isinstance(step, (int, float)) else None)
+    for key, kind in (("rank", int), ("alpha", float)):
+        try:
+            setattr(cfg.lora, key, kind(float(form.get(key))))
+        except (TypeError, ValueError, OverflowError):
+            pass  # an empty or half-typed field: its own check says it
+    cfg.lora.rslora = bool(form.get("rslora"))
+    cfg.model.path = str(form.get("model_path") or "").strip()
+    cfg.model.base_format = form.get("base_format")
+    cfg.model.revision = str(form.get("model_revision") or "").strip() or None
+    cfg.output_dir = str(job_dir)
+    return cfg
+
+
+def start_problem(form: dict[str, Any], job_dir: str | Path) -> str | None:
+    """What keeps the form's run from continuing from the run it names, as far as it shows without reading the data
+    (starting.problem); None without a start."""
+    if not str(form.get("start_run") or "").strip():
+        return None
+    cfg = _form_config(form, job_dir)
+    if not cfg.model.path:  # nothing to compare yet: the model field says it at Start
+        cfg.model.path = _parent_model(cfg.start.run) or ""
+    return starting.problem(cfg, job_dir)
+
+
+def _parent_model(parent: str) -> str | None:
+    cfg = config_of(parent)
+    return cfg.model.path if cfg else None
 
 
 def to_yaml(raw: dict) -> str:
@@ -361,6 +450,8 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     ev = cfg.eval
     form.update(eval_probes=ev.probes, eval_probe_every=ev.probe_every, eval_max_new_tokens=ev.max_new_tokens,
                 eval_pairs=list(ev.pairs), eval_pairs_every=ev.pairs_every)
+    s = cfg.start
+    form.update(start_run=s.run, start_step=s.step, start_data=s.data, start_unchecked=s.unchecked)
     return form
 
 
@@ -394,6 +485,6 @@ def check_config_text(form: dict[str, Any], work_dir: str | Path, *, llama_cpp_d
 
 
 __all__ = ["BALANCE_CHOICES", "BASE_FORMAT_CHOICES", "ConfigProblem", "ConfigResult", "DEFAULT_VRAM_LIMIT_GB", "FIELD_OF", "FormError",
-           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "VRAM_LIMIT_NOTE", "build", "check_config_text",
-           "dropped_settings", "eval_file_problem", "form_defaults", "form_from_dict", "problem_field",
-           "to_raw", "to_yaml"]
+           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "START_DATA_CHOICES", "START_LOCKED", "VRAM_LIMIT_NOTE", "build",
+           "check_config_text", "config_of", "dropped_settings", "eval_file_problem", "form_defaults", "form_from_dict", "plain_start",
+           "problem_field", "start_problem", "to_raw", "to_yaml"]

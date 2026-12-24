@@ -65,6 +65,12 @@ def test_base_loss_and_beats_base():
     assert keep.beats_base(held[1:], 5) is None
 
 
+def test_what_step_0_is():
+    for status in (None, "damaged", {}, {"start": None}, {"start": {}}, {"start": {"run": ""}}):
+        assert keep.zero_name(status) == "the base model"
+    assert keep.zero_name({"start": {"run": "run-a", "step": 150}}) == "the adapter of run-a, step 150"
+
+
 def test_since_best_and_early_stop_due():
     held = [[0, 1.0], [5, 3.0], [10, 2.0], [15, 2.0], [20, NAN]]
     assert keep.since_best(held) == 2  # the tie and the one that is no number are no improvement

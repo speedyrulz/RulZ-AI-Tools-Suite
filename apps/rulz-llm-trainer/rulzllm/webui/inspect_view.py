@@ -111,6 +111,11 @@ def filter_samples(samples: list[dict], *, source: int | None = None, split: str
     return found
 
 
+def continued(index: dict) -> bool:
+    """Whether the checked run continues from an earlier one, whose history leaves samples out."""
+    return bool((index.get("report") or {}).get("start"))
+
+
 def refused_and_cut(index: dict) -> list[dict]:
     """The refused rows and the samples that were cut, in source and row order: {source, line, document, window,
     reason (readable), length (tokens before a cut; None when unknown)}. A session split into parts is one row, also
@@ -120,8 +125,10 @@ def refused_and_cut(index: dict) -> list[dict]:
               "reason": CUT_TEXT.get(s["cut"], str(s["cut"])), "length": s["full_length"]}
              for s in index["samples"] if s["cut"] and not s.get("part")]
     lost = {(s["source"], s["line"]): s["full_length"] for s in index["samples"] if s.get("part")}
-    rows += [{"source": source, "line": line, "document": None, "window": None,
-              "reason": "Split into parts, the first left out as a repeat", "length": lost[source, line]}
+    why = ("Split into parts, the first left out as trained or held out before, or as a repeat" if continued(index)
+           else "Split into parts, the first left out as a repeat")
+    rows += [{"source": source, "line": line, "document": None, "window": None, "reason": why,
+              "length": lost[source, line]}
              for source, line in first_left_out(index["samples"])]
     return sorted(rows, key=lambda r: (r["source"], r["line"] or 0, r["document"] or "", r["window"] or 0))
 
@@ -392,7 +399,8 @@ class InspectView:
         if later_parts_unused(index, s):
             facts.append("Held out: its later parts are not used")
         if s.get("part") and (s["source"], s["line"]) in first_left_out(index["samples"]):
-            facts.append("Its first part repeats another row's, so it is left out")
+            facts.append("Its first part is left out: an earlier run trained or held it out, or it repeats another "
+                         "row's" if continued(index) else "Its first part repeats another row's, so it is left out")
         if s.get("shortened"):
             facts.append(f"{s['shortened']:,} trained turn(s) after a shortened tool result")
         self.meta.set_text(". ".join(facts) + f". Sample ID {s['id']}")

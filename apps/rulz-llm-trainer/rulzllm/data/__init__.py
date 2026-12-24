@@ -30,6 +30,10 @@ word (`duplicates`), and `data.duplicates: drop` leaves them out. That happens b
 last copy to the other side of it, and it is a sample that is left out, not its row: the later parts and windows of a
 repeated beginning stay when they stand nowhere else. `data.held_out.stable` groups the split by chat and content
 (heldout.by_chat). At their defaults neither setting changes a sample, its order, its side or the fingerprint.
+
+A run that continues from an earlier one (config `start`, rulzllm.starting) builds with a `history` (history.py): what
+the earlier runs trained stays in training, what they held out stays held out, and only what they never saw is split
+anew. `only_new` leaves out what was trained already. Everything that builds a run's data has to pass on the same two.
 """
 from __future__ import annotations
 
@@ -82,6 +86,7 @@ class DatasetBuild:
     report: dict
     fingerprint: str
     rows: dict | None = None  # rows.Ledger.rows: every row and its side, for data_rows.json
+    history: object | None = None  # history.History of a run that continues from an earlier one
 
 
 def sample_id(source_name: str, index: int, content: str) -> str:
@@ -170,26 +175,33 @@ def held_out_key(held_out: list[Sample]) -> str | None:
     return _held_out_hash((s.sample_id, _int_bytes(s.input_ids), _int_bytes(s.labels)) for s in held_out)
 
 
-def build_dataset(cfg_data, tokenizer, *, max_tokens: int, cache_dir=None, cache_write: bool = True) -> DatasetBuild:
+def build_dataset(cfg_data, tokenizer, *, max_tokens: int, cache_dir=None, cache_write: bool = True, history=None,
+                  only_new: bool = False) -> DatasetBuild:
     """Read every source of `cfg_data` (a DataConfig or a `data:` mapping), render and label the conversations with
     the tokenizer's chat template, fit them into `max_tokens` (`long_sessions`), window plain text, split train /
     held out and report. Bad rows are refused and counted, never fatal; a source that cannot be read raises
     DataError. With `cache_dir` the result is loaded from / stored in that folder (rulzllm.data.cache; `cache_write`
-    False only reads) and the report says `cache`: hit | miss | off."""
+    False only reads) and the report says `cache`: hit | miss | off. `history` and `only_new`: a run that continues
+    from an earlier one (module docstring)."""
+    start = {} if history is None else {"history": history, "only_new": only_new}
     if cache_dir is not None:
         from . import cache
 
-        return cache.cached_build(_build, cfg_data, tokenizer, max_tokens=max_tokens, cache_dir=cache_dir,
-                                  write=cache_write)
-    return _build(cfg_data, tokenizer, max_tokens=max_tokens)
+        build = cache.cached_build(_build, cfg_data, tokenizer, max_tokens=max_tokens, cache_dir=cache_dir,
+                                   write=cache_write, **start)
+    else:
+        build = _build(cfg_data, tokenizer, max_tokens=max_tokens, **start)
+    build.history = history
+    return build
 
 
-def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBuild:
+def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None, history=None,
+           only_new: bool = False) -> DatasetBuild:
     """build_dataset without the cache. `collector` (rulzllm.datainspect.Collector) is told what became of every row:
     source(src) as each source starts, then keep_conversation / keep_window per sample and refuse per refused row or
     document; keep_part per later part of a long session, once the split is known (with keep_conversation's `left_out`
-    before, when only the later parts of a row are used). It only watches: samples, report and fingerprint are the same
-    with and without it."""
+    before, when only the later parts of a row are used), and leave_out per sample that a `history` leaves out. It only
+    watches: samples, report and fingerprint are the same with and without it."""
     cfg = _data_config(cfg_data)
     max_tokens = int(max_tokens)
     if max_tokens < 2:
@@ -197,7 +209,7 @@ def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBu
     window = min(int(cfg.text_window), max_tokens)
     overlap = int(cfg.text_overlap)
 
-    firsts: list[_First] = []
+    made: list[_Row] = []
     seen: set[str] = set()
     ledger = rows.Ledger(cfg.duplicates)
     ints = SharedInts()
@@ -225,22 +237,37 @@ def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBu
             if overlap >= window or window < 2:  # only a text source windows (the chat kinds ignore both)
                 raise DataError(f"data.text_overlap ({overlap}) must be below the text window ({window}: "
                                 f"text_window capped at max_tokens)")
-            firsts += _text_samples(src, tokenizer, rep, seen, ledger, window=window, overlap=overlap,
-                                    ints=ints, collector=collector)
+            made += _text_samples(src, tokenizer, rep, seen, ledger, window=window, overlap=overlap, ints=ints,
+                                  collector=collector, history=history)
         else:
-            firsts += _conversation_samples(src, kind, tokenizer, rep, seen, ledger, max_tokens=max_tokens,
-                                            long_sessions=cfg.long_sessions, ints=ints, later=later,
-                                            collector=collector)
+            made += _conversation_samples(src, kind, tokenizer, rep, seen, ledger, max_tokens=max_tokens,
+                                          long_sessions=cfg.long_sessions, ints=ints, later=later,
+                                          collector=collector, history=history)
 
     # Only part ones are split, as with `cut`; the id of a later part stands for its session, and that of a sample
     # left out for the kept one it repeats.
-    samples = [f.sample for f in firsts if f.left_out is None]
-    documents = [f.document for f in firsts if f.left_out is None]
+    samples = [s for row in made if row.repeats is None for s in row.samples]
+    documents = [row.document for row in made if row.repeats is None for _ in row.samples]
     keys = [(s.sample_id, s.task_id, doc) for s, doc in zip(samples, documents)]
     stands_for = {p.sample.sample_id: sid for sid, more in later.items() for p in more.parts}
     kept_as = ledger.stand_ins(documents)
     ids = [kept_as.get(x, x) for x in (stands_for.get(str(x), str(x)) for x in cfg.held_out.ids or [])]
-    if cfg.held_out.stable:
+    gone: dict[str, str] = {}  # what a history leaves out: sample id -> why
+    if history is not None:
+        from . import history as hist
+
+        toks = {x.sample_id: hist.tokens_key(x.input_ids)
+                for x in [*samples, *(p.sample for more in later.values() for p in more.parts)]}
+        found = hist.split(keys, ledger.entries, ledger.row_of, toks,
+                           {sid: [p.sample.sample_id for p in more.parts] for sid, more in later.items()}, history,
+                           every=int(cfg.held_out.every), ids=ids, only_new=only_new,
+                           names=None if cfg.held_out.stable else
+                           [heldout.group_key(g, *k[1:]) for g, k in zip(heldout.first_ids(samples, documents), keys)])
+        held, gone, info = found.held, found.gone, found.info
+        counts = info["start"]
+        counts.update(dict.fromkeys(("trained_before", "held_out_before", "new_train", "new_held_out", "mixed",
+                                     "samples_left_out"), 0))
+    elif cfg.held_out.stable:
         held, info = heldout.by_chat(keys, ledger.entries, {s.sample_id: s.input_ids for s in samples},
                                      every=int(cfg.held_out.every), ids=ids)
         if "copies_held_out" in info:
@@ -259,48 +286,72 @@ def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBu
     held_ids = {samples[i].sample_id for i in held}
     train, held_out = [], []
     added: set[tuple] = set()  # (input_ids, labels) of the later parts in `train`
-    for f in firsts:
-        s, rep, more = f.sample, f.rep, later.get(f.sample.sample_id)
-        is_held = (s.sample_id if f.left_out is None else f.left_out.kept_id) in held_ids
-        if f.left_out is None:
-            (held_out if is_held else train).append(s)
-            rep.split(is_held, s.n_trained)
-        elif is_held or all((p.sample.input_ids, p.sample.labels) in added for p in more.parts):
-            f.left_out.refuse()  # nothing of the row is used
-            continue
+    gone_rows: dict[str, str] = {}  # of the rows not used for that: sample id -> rows.LEFT_OUT or TRAINED_BEFORE
+    for row in made:
+        first, rep = row.samples[0].sample_id, row.rep
+        more = later.get(first)
+        is_held = (row.repeats or first) in held_ids
+        use = [] if row.repeats is not None else row.samples
+        if history is not None:
+            of_row = use + [p.sample for p in more.parts] if more is not None else use
+            known = (history.look("content", row.entry.content) is not None
+                     or all(history.look("tokens", toks[s.sample_id]) for s in (use if is_held else of_row)))
+            for s in use:
+                if s.sample_id in gone and collector is not None:
+                    collector.leave_out(s)
+            use = [s for s in use if s.sample_id not in gone]
+            if more is not None:
+                more.parts = [p for p in more.parts if p.sample.sample_id not in gone]
+        if use:
+            row.keep(use)
+            for s in use:
+                to_held = s.sample_id in held_ids
+                (held_out if to_held else train).append(s)
+                rep.split(to_held, s.n_trained)
+        elif is_held or more is None or all((p.sample.input_ids, p.sample.labels) in added for p in more.parts):
+            if row.repeats is not None:
+                row.refuse(row.why)
+            else:
+                row.refuse(gone[first])
+                gone_rows.update(dict.fromkeys((s.sample_id for s in row.samples), rows.LEFT_OUT if
+                                               gone[first] == hist.OUT_MIXED else rows.TRAINED_BEFORE))
+                counts["mixed" if gone[first] == hist.OUT_MIXED else "trained_before"] += 1
+            continue  # nothing of the row is used
         else:
-            rep.keep_rest(f.left_out.turns, f.left_out.full_length)
+            row.keep_rest()
+        if history is not None:
+            counts[("held_out_before" if known else "new_held_out") if is_held else
+                   "trained_before" if known else "new_train"] += 1
+            counts["samples_left_out"] += sum(s.sample_id in gone for s in of_row)
         if more is not None:
-            _add_later(more, s, is_held, rep, train, added, collector)
+            _add_later(more, row.samples[0], is_held, rep, train, added, collector)
 
     settings = {"max_tokens": max_tokens, "long_sessions": cfg.long_sessions, "text_window": window,
                 "text_overlap": overlap, "held_out_every": int(cfg.held_out.every)}
     rep_dict = report.assemble(reports, settings=settings, held_out=info, max_tokens=max_tokens)
-    twice = rep_dict["duplicates"] = ledger.report(held_ids)
+    twice = rep_dict["duplicates"] = ledger.report(held_ids, gone_rows)
     if twice["split_chats"] and not cfg.held_out.stable:  # whether data.held_out.stable could hold anything out
         _, unit = heldout.linked_groups(ledger.entries, {s.sample_id: s.input_ids for s in samples})
         twice["all_linked"] = len(set(unit.values())) == 1
     fp = fingerprint(train, held_out, cfg, getattr(tokenizer, "chat_template", None), max_tokens=max_tokens)
-    return DatasetBuild(train=train, held_out=held_out, report=rep_dict, fingerprint=fp, rows=ledger.rows(held_ids))
+    return DatasetBuild(train=train, held_out=held_out, report=rep_dict, fingerprint=fp,
+                        rows=ledger.rows(held_ids, gone_rows))
 
 
 @dataclass
-class _LeftOut:
-    """A long conversation whose first part is left out as a repeat (data.duplicates: drop), waiting for the split:
-    its later parts may still be of use."""
-    kept_id: str              # the sample it repeats, whose side it shares
-    turns: int
-    full_length: int
-    refuse: Callable[[], None]  # what to do when they are not
-
-
-@dataclass
-class _First:
-    """A conversation's sample (`parts`: its first) or a text document's window, in build order."""
-    sample: Sample
+class _Row:
+    """A conversation or a text document in build order, waiting for the split."""
+    samples: list[Sample]     # a conversation's one (`parts`: its first), a document's windows
     rep: report.SourceReport
-    document: str | None = None        # a window's document name (its held-out group)
-    left_out: _LeftOut | None = None
+    entry: rows.Entry
+    keep: Callable[[list[Sample]], None]  # tell the report that the row is used, with these of its samples
+    refuse: Callable[[str], None]         # ... that nothing of it is used, and why
+    keep_rest: Callable[[], None] | None = None  # ... that only later parts of a long conversation are
+    document: str | None = None  # a document's name (the held-out group of its windows)
+    # A long conversation whose first part is left out as a repeat (data.duplicates: drop); its later parts may still be
+    # of use. The sample it repeats, whose side it shares, and why the row is refused when they are not
+    repeats: str | None = None
+    why: str = ""
 
 
 @dataclass
@@ -343,7 +394,7 @@ def _add_later(more: _Later, first: Sample, is_held: bool, rep: report.SourceRep
 
 def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: report.SourceReport, seen: set[str],
                           ledger: rows.Ledger, *, max_tokens: int, long_sessions: str, ints: SharedInts,
-                          later: dict[str, _Later], collector=None) -> list[_First]:
+                          later: dict[str, _Later], collector=None, history=None) -> list[_Row]:
     """The first sample of every kept row. With `parts` the samples after it go into `later`."""
     def refuse(index: int, reason: str, full_length: int | None = None, *, source: int = ledger.here) -> None:
         rep.refuse(reason, full_length)
@@ -367,20 +418,23 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
         s = Sample(sample_id=sid, source=str(src.file), kind=kind, task_id=row.task_id, input_ids=ints(enc.input_ids),
                    labels=ints(enc.labels), n_trained=enc.n_trained, cut=enc.cut)
         repeats = ledger.repeats(s)
-        copy = ledger.note(rows.Entry(ledger.here, row.index, *rows.content_keys(row.messages, row.tools),
-                                      *rows.ids_of(row.meta), row.task_id), [s], [repeats])
-        left_out = None
-        if repeats is not None and ledger.drop:
-            give_up = partial(refuse, row.index, REFUSE_COPY if copy else REFUSE_SAME, enc.full_length)
-            if not has_parts:
-                give_up()
-                continue
-            left_out = _LeftOut(repeats, enc.turns_total, enc.full_length, give_up)
-        else:
-            rep.keep_conversation(enc)
-        out.append(_First(s, rep, left_out=left_out))
+        entry = rows.Entry(ledger.here, row.index, *rows.content_keys(row.messages, row.tools),
+                           *rows.ids_of(row.meta), row.task_id)
+        if history is not None and history.look("content", entry.content) is None:
+            entry.earlier = history.earlier(rows.shorter_conversations(row.messages, row.tools))
+        copy = ledger.note(entry, [s], [repeats])
+        why = REFUSE_COPY if copy else REFUSE_SAME
+        dropped = repeats is not None and ledger.drop
+        if dropped and not has_parts:
+            refuse(row.index, why, enc.full_length)
+            continue
+        light = dataclasses.replace(enc, input_ids=s.input_ids, labels=s.labels, messages=[], spans=[])
+        out.append(_Row([s], rep, entry, lambda _, enc=light, rep=rep: rep.keep_conversation(enc),
+                        partial(refuse, row.index, full_length=enc.full_length),
+                        partial(rep.keep_rest, enc.turns_total, enc.full_length),
+                        repeats=repeats if dropped else None, why=why))
         if collector is not None:
-            collector.keep_conversation(s, row.index, enc, left_out=left_out is not None)
+            collector.keep_conversation(s, row.index, enc, left_out=dropped)
         if has_parts:
             encs, unstable = cutting.later_parts(tokenizer, row.messages, row.tools, enc, max_tokens=max_tokens,
                                                  last_reply=formats.is_chat_export(row.meta), pieces=pieces)
@@ -394,12 +448,12 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
 
 
 def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, seen: set[str], ledger: rows.Ledger,
-                  *, window: int, overlap: int, ints: SharedInts, collector=None) -> list[_First]:
+                  *, window: int, overlap: int, ints: SharedInts, collector=None, history=None) -> list[_Row]:
     """The windows of every kept document; the document's name is the held-out group of all of them."""
-    def refuse(doc, reason: str, full_length: int) -> None:
+    def refuse(doc, reason: str, full_length: int, *, source: int = ledger.here) -> None:
         rep.refuse(reason, full_length)
         if collector is not None:
-            collector.refuse(doc.name, reason, full_length)
+            collector.refuse(doc.name, reason, full_length, source)
 
     out = []
     for doc in src.docs:
@@ -421,7 +475,10 @@ def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, 
             continue
         seen.update(s.sample_id for s in made)
         repeats = [ledger.repeats(s) for s in made]
-        copy = ledger.note(rows.Entry(ledger.here, doc.name, rows.text_key(doc.text)), made, repeats)
+        entry = rows.Entry(ledger.here, doc.name, rows.text_key(doc.text))
+        if history is not None and history.look("content", entry.content) is None:
+            entry.earlier = history.earlier(rows.shorter_texts(doc.text))
+        copy = ledger.note(entry, made, repeats)
         if ledger.drop:  # as with a longer version above: the windows that say something new stay
             new = [x for x, of in zip(new, repeats) if of is None]
             made = [s for _, s in new]
@@ -431,6 +488,7 @@ def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, 
         if collector is not None:
             for w, s in new:
                 collector.keep_window(s, doc.name, w)
-        rep.keep_document(len(ids), [(len(s.input_ids), s.n_trained) for s in made])
-        out += [_First(s, rep, doc.name) for s in made]
+        out.append(_Row(made, rep, entry, lambda use, n=len(ids): rep.keep_document(
+            n, [(len(s.input_ids), s.n_trained) for s in use]),
+            lambda reason, doc=doc, n=len(ids): refuse(doc, reason, n), document=doc.name))
     return out

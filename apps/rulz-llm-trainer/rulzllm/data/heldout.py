@@ -19,7 +19,8 @@ held-out sample of a task.
 `by_chat` is the other rule (data.held_out.stable), with names that do not change when a file is exported again: a
 sample id holds the line number, so every new export of chats without task ids is another set of groups to `split`.
 Its naming and linking decide the data of every run made with it: changing them makes those runs refuse to resume
-(tests/test_data_stable_split.py pins fingerprints).
+(tests/test_data_stable_split.py pins fingerprints). A run that continues from an earlier one (start.run) names and
+links its groups in the same way, and only picks among those no earlier run has seen (rulzllm.data.history.split).
 """
 from __future__ import annotations
 
@@ -127,6 +128,13 @@ def linked_groups(entries: list, tokens: dict) -> tuple[list[str], dict[str, str
     whatever they are, and so do rows of one session under two tasks; directly or through others. The name is the
     linked group with the smallest hash. `entries`: rows.Ledger.entries; `tokens`: sample id -> input_ids."""
     groups = chat_groups(entries)
+    return groups, link(groups, ((e.content, ("session", e.session or e.content), *(tokens[s] for s in e.samples))
+                                 for e in entries))
+
+
+def link(groups: list[str], texts) -> dict[str, str]:
+    """group -> the name of the linked groups it belongs to: the one of them with the smallest hash. `groups`: one per
+    row; `texts`: what each of these rows holds. Groups that hold one thing alike are linked."""
     first: dict = {}  # what a row holds -> the first group that has it
     parent = {g: g for g in groups}
 
@@ -135,13 +143,13 @@ def linked_groups(entries: list, tokens: dict) -> tuple[list[str], dict[str, str
             parent[g] = g = parent[parent[g]]
         return g
 
-    for e, g in zip(entries, groups):
-        for text in (e.content, ("session", e.session or e.content), *(tokens[s] for s in e.samples)):
+    for g, held in zip(groups, texts):
+        for text in held:
             parent[root(g)] = root(first.setdefault(text, g))
     name: dict[str, str] = {}
     for g in sorted(parent, key=key_hash):
         name.setdefault(root(g), g)
-    return groups, {g: name[root(g)] for g in parent}
+    return {g: name[root(g)] for g in parent}
 
 
 def by_chat(keys: list[tuple], entries: list, tokens: dict, *, every: int, ids=()) -> tuple[set[int], dict]:

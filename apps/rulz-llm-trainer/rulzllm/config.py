@@ -24,6 +24,7 @@ SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
 LONG_SESSIONS = ("cut", "drop", "middle", "parts")  # as rulzllm.data.cutting has them
 DETECT_RULES = ("head", "all")
 DUPLICATE_RULES = ("keep", "drop")  # as rulzllm.data.rows has them
+START_DATA = ("all", "new")  # as rulzllm.data.history has them
 SCHEDULES = ("cosine", "linear", "constant")
 LOSSES = ("liger", "chunked")
 GPU_MODES = ("one", "two_copies", "split", "train_helper")
@@ -150,6 +151,16 @@ class EvalConfig:
 
 
 @dataclass
+class StartConfig:
+    """Start from the LoRA of an earlier run instead of from nothing (rulzllm.starting). The section is only written for
+    such a run, so every other config and its hash stay as they were."""
+    run: str = ""            # the folder of the earlier run; empty: a normal run
+    step: int | None = None  # its checkpoint; empty: its best one (else its newest), set to its number at the start
+    data: str = "all"        # "new" leaves out the samples an earlier run trained
+    unchecked: bool = False  # start although it is not known what the earlier run trained and held out
+
+
+@dataclass
 class RunConfig:
     name: str = "run"
     output_dir: str = ""
@@ -161,6 +172,7 @@ class RunConfig:
     export: ExportConfig = field(default_factory=ExportConfig)
     gpus: GpusConfig = field(default_factory=GpusConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
+    start: StartConfig = field(default_factory=StartConfig)
 
 
 def _number(kind: str, val: Any, key: str):
@@ -209,7 +221,8 @@ def _switch(val: Any, key: str):
 # clipping), lora.exclude and the switches (off) had a meaning of their own before, which existing runs rely on.
 _BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan"),
                      (TrainConfig, "keep_best"), (ExportConfig, "best"), (DataConfig, "detect"),
-                     (DataConfig, "duplicates"), (HeldOutConfig, "stable")}
+                     (DataConfig, "duplicates"), (HeldOutConfig, "stable"), (StartConfig, "run"),
+                     (StartConfig, "data"), (StartConfig, "unchecked")}
 
 
 def _blank(cls, f, raw: dict):
@@ -262,6 +275,7 @@ _NESTED = {
     (RunConfig, "model"): ModelConfig, (RunConfig, "data"): DataConfig, (RunConfig, "lora"): LoraConfig,
     (RunConfig, "train"): TrainConfig, (RunConfig, "memory"): MemoryConfig, (RunConfig, "export"): ExportConfig,
     (RunConfig, "gpus"): GpusConfig, (RunConfig, "eval"): EvalConfig, (DataConfig, "held_out"): HeldOutConfig,
+    (RunConfig, "start"): StartConfig,
 }
 
 
@@ -360,6 +374,14 @@ def _check(cfg: RunConfig) -> None:
          "eval.pairs must be a list of pairs.jsonl file paths")
     need(isinstance(e.pairs_every, int) and not isinstance(e.pairs_every, bool) and e.pairs_every >= 0,
          "eval.pairs_every must be 0 (with the held-out loss) or more")
+    s = cfg.start
+    need_text(s.run, "start.run")
+    need(s.step is None or (isinstance(s.step, int) and not isinstance(s.step, bool) and s.step >= 1),
+         "start.step must be empty (the best checkpoint) or the number of a checkpoint")
+    need(s.data in START_DATA, f"start.data must be one of {', '.join(START_DATA)}")
+    need(isinstance(s.unchecked, bool), "start.unchecked must be true or false")
+    need(bool(str(s.run)) or s == StartConfig(run=s.run), "the other start settings need start.run, the folder of the "
+                                                          "run to continue from")
 
 
 def keeps_best(cfg: RunConfig) -> bool:
@@ -432,6 +454,8 @@ def without_defaults(data: dict) -> dict:
 def to_dict(cfg: RunConfig) -> dict:
     d = dataclasses.asdict(cfg)
     d["data"] = without_defaults(d["data"])
+    if not d["start"]["run"]:
+        del d["start"]
     return d
 
 
@@ -444,6 +468,8 @@ def to_dict(cfg: RunConfig) -> dict:
 # whose branch moved on still resumes on its own commit, and a model.revision naming another commit is refused.
 # train.early_stop only ends a run sooner: every step up to there is the one the longer run takes, and the learning rate
 # follows the planned steps either way. train.keep_best only decides which checkpoints stay on disk.
+# start.run, start.step and start.unchecked only say where the run's own copy (<job>/start) came from: a resume reads
+# that copy. start.data stays in: it decides which samples are trained.
 # gpus (M3) is out as a whole: one card, two copies and a split model train the same samples with the same N per step
 # (only the float summation order differs), so a resume may change the mode or the cards; leaving it out keeps every
 # 0.1.0 config's hash as it was (tests/test_scaffold.py pins one).
@@ -451,7 +477,8 @@ _NOT_TRAINING = {"name", "output_dir", "export", "gpus", "eval", ("train", "eval
                  ("train", "keep_checkpoints"), ("train", "keep_best"), ("train", "early_stop"),
                  ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
                  ("memory", "block_swap"), ("memory", "keep_blocks"), ("memory", "activation_offload"),
-                 ("memory", "tile_mlp"), ("memory", "vram_limit_gb")}
+                 ("memory", "tile_mlp"), ("memory", "vram_limit_gb"),
+                 ("start", "run"), ("start", "step"), ("start", "unchecked")}
 
 
 def _numbers_as_floats(v):
