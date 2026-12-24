@@ -114,6 +114,29 @@ _LOCAL_KEYS = {"datasets", "dataset_dir", "path", "face_refs", "body_refs", "con
 _ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]|[\\/]|~")
 
 
+# the endings that make the last part of a path a file; anything else is taken for a folder
+_FILE_NAME = re.compile(r"\.(?:safetensors|sft|gguf|pt|pth|bin|ckpt|ya?ml|jsonl?|txt|caption|log|py|csv|png|jpe?g|webp|bmp|gif"
+                        r"|tiff?|avif|heic|mp4|mov|mkv|webm|avi|m4v)(?!\w)", re.I)
+
+
+def _last_part(path: str) -> str:
+    """A path as an AI may see it: the file's name, or "(local folder)"."""
+    name = re.split(r"[\\/]", path.rstrip("\\/"))[-1]
+    return name if _FILE_NAME.search(name) else "(local folder)"
+
+
+def _scan_warning(text: str, folders: list[str]) -> str:
+    """A dataset scan's warning without folder names. Most are "<path>: <reason>", and the reason may repeat the path; a
+    relative path has nothing scrub_paths could know it by."""
+    path, colon, reason = text.partition(": ")
+    if colon and (path in folders or re.search(r"[\\/]", path)):
+        name = _last_part(path)
+        for form in (repr(path)[1:-1], path):
+            reason = reason.replace(form, name)
+        text = f"{name}: {reason}"
+    return scrub_paths(text)
+
+
 def _without_folders(value: Any, local: bool = False) -> Any:
     """A setting's value as an AI may see it: a path on this PC becomes its file name, or "(local folder)" when it is a
     folder (its name is often a person's). local: a value that is always a path here, also when it is a relative one."""
@@ -126,9 +149,7 @@ def _without_folders(value: Any, local: bool = False) -> Any:
     text = str(value).strip()
     if not local and not _ABSOLUTE.match(text):
         return value
-    name = re.split(r"[\\/]", text.rstrip("\\/"))[-1]
-    return name if re.search(r"\.(?:safetensors|sft|gguf|pt|pth|bin|ckpt|yaml|json|png|jpe?g|webp)$", name, re.I) \
-        else "(local folder)"
+    return _last_part(text)
 
 
 def _choice_confidence(c: Any) -> str:
@@ -241,7 +262,8 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
                 f"- near-duplicate pairs: {len(_g(scan, 'duplicates', []) or [])}, "
                 f"images under 512 px: {len(_g(scan, 'small', []) or [])}",
                 f"- trigger word found in captions: {_g(scan, 'trigger_found', None)}"]
-        out += [f"- warning: {scrub_paths(str(w))}" for w in (_g(scan, "warnings", []) or [])] + [""]
+        out += [f"- warning: {_scan_warning(str(w), [str(f) for f in (_g(scan, 'folders', []) or [])])}"
+                for w in (_g(scan, "warnings", []) or [])] + [""]
 
     if rec is not None:
         goals = _g(rec, "goals")
@@ -296,17 +318,17 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
 # the rest of a path: up to ": ", a quote or a table line; an apostrophe between two letters belongs to a name (O'Brien)
 _REST = r"(?:(?!: |[\"`|]|'(?!(?<=\w')\w)).)*"
 _WIN_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]" + _REST)
-_UNC_PATH = re.compile(r"\\\\+[^\s\\/'\"`|]+[\\/]" + _REST)  # a network share or a WSL folder; doubled backslashes too
+_UNC_PATH = re.compile(r"(?<!\\)\\\\+[^\s\\/'\"`|]+[\\/]" + _REST)  # a network share or a WSL folder; doubled backslashes too
 # any absolute path of two parts or more, where a word would start: not "3/4", "face / body", "org/model" or a web address
 _POSIX_PATH = re.compile(r"(?<![^\s'\"`(\[{=,])/[^\s\\/'\"`|]+[\\/]" + _REST)
+# the usual roots also right after a sign (file:///home/..., dir:/home/...), but not inside a web address
+_ROOT_PATH = re.compile(r"(?<![\w.~%-])/(?:home|Users|root|mnt|media|tmp|var)/" + _REST)
 
 
 def scrub_paths(text: str) -> str:
-    """Cut every file path in a text down to its file name, and hide the user's home folder."""
-    def short(match: re.Match) -> str:
-        return re.split(r"[\\/]", match.group(0).rstrip("\\/"))[-1]
-    for pattern in (_WIN_PATH, _UNC_PATH, _POSIX_PATH):
-        text = pattern.sub(short, text)
+    """Cut every file path in a text down to its file name (a folder to "(local folder)"), and hide the home folder."""
+    for pattern in (_WIN_PATH, _UNC_PATH, _POSIX_PATH, _ROOT_PATH):
+        text = pattern.sub(lambda match: _last_part(match.group(0)), text)
     return scrub_home(text)
 
 
@@ -316,7 +338,7 @@ def scrub_home(text: str) -> str:
     if not parts:
         return text
     windows = re.fullmatch(r"[A-Za-z]:", parts[0]) is not None
-    pattern = ("" if windows else r"[\\/]+") + r"[\\/]+".join(re.escape(p) for p in parts) + r"(?!\w)"
+    pattern = ("" if windows else r"(?<![\\/])[\\/]+") + r"[\\/]+".join(re.escape(p) for p in parts) + r"(?!\w)"
     return re.sub(pattern, "~", text, flags=re.I if windows else 0)
 
 
