@@ -5,9 +5,14 @@ The pictures come in as bytes (imageio.read), so a caller that has checked or fi
 """
 from __future__ import annotations
 
+import errno
+import os
+import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from . import ai_jpeg, ai_mask, imageio
@@ -16,6 +21,51 @@ from .filters import ADJUSTMENTS, is_gray, process, process_crop
 from .shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
 
 COPY_CHECK_SIDE = 64  # a picture copied as it is is decoded this small, just to check that it reads
+
+# The "File types" choice: save types RulZ Trainer takes, or give every picture back in its own type.
+TRAINING, KEEP = "training", "keep"
+# What the Trainer skips -> what it takes. TIFF goes to PNG, which loses nothing; .jpe and .jfif are JPEG already.
+TRAINING_EXTS = {".tif": ".png", ".tiff": ".png", ".jpe": ".jpg", ".jfif": ".jpg"}
+# Extensions that name one and the same kind of file
+_FAMILIES = {".jpeg": ".jpg", ".jpe": ".jpg", ".jfif": ".jpg", ".tiff": ".tif"}
+
+
+def output_ext(ext: str, file_types: str = TRAINING) -> str:
+    """The extension a picture with extension `ext` is saved with. Unchanged ones keep their letter case."""
+    return TRAINING_EXTS.get(ext.lower(), ext) if file_types == TRAINING else ext
+
+
+def _family(ext: str) -> str:
+    return _FAMILIES.get(ext.lower(), ext.lower())
+
+
+def _content_family(data: np.ndarray) -> str | None:
+    """The kind of file the bytes really are, as an extension, or None."""
+    head = data[:12].tobytes()
+    if head[:2] == b"\xff\xd8":
+        return ".jpg"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if head[:4] in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+        return ".tif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    return ".bmp" if head[:2] == b"BM" else None
+
+
+def _fits(data: np.ndarray, name: str, dst: Path) -> bool:
+    """True when the file's bytes may go to `dst` as they are: the type is kept (also .jfif -> .jpg), or the
+    content already is what dst's extension says (a PNG named .tif saved as .png)."""
+    out = _family(dst.suffix)
+    return out == _family(Path(name).suffix) or out == _content_family(data)
+
+
+def _without_mask(img: np.ndarray, data: np.ndarray, dst: Path) -> np.ndarray:
+    """A TIFF's fourth channel that isn't said to be transparency (a mask saved with the picture, as Photoshop
+    does) is left out of a PNG: there it would be transparency, and cut holes in an opaque picture."""
+    if _family(dst.suffix) == ".png" and img.ndim == 3 and img.shape[2] == 4 and imageio.has_plain_extra(data):
+        return np.ascontiguousarray(img[:, :, :3])
+    return img
 
 
 @dataclass(frozen=True)
@@ -44,16 +94,37 @@ class Found:
         return np.unpackbits(self.bits, count=h * w).reshape(h, w).view(bool)
 
 
-def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None, render=None):
+def problem_text(e: BaseException) -> str:
+    """Why a picture could not be read, cleaned or saved, for the user. Windows' own words come with an error number
+    and the name of a temporary file, OpenCV's with C++ details."""
+    if isinstance(e, MemoryError) or isinstance(e, cv2.error) and e.code == cv2.Error.StsNoMem:
+        return imageio.TOO_BIG
+    if isinstance(e, OSError):
+        writing = str(e.filename or "").endswith(".part")  # write_atomic()'s side file
+        if e.errno == errno.ENOSPC or getattr(e, "winerror", None) == 112:
+            return "The drive is full."
+        if isinstance(e, FileNotFoundError):
+            return "The output folder is not there any more." if writing else "The file is not there any more."
+        if isinstance(e, PermissionError):
+            if not writing:
+                return "The file can't be opened: another program has it open, or you have no permission."
+            return ("The file can't be written: another program has it open, or the file or folder is read-only."
+                    if e.filename2 else "The output folder can't be written to.")
+    return str(e) or type(e).__name__
+
+
+def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None, render=None,
+              dst: Path | None = None):
     """(copy, img, shadow) for one picture of Save all: whether its file can be copied as it is, the decoded
     picture (at COPY_CHECK_SIDE when it is only being checked for a copy), and the shadow areas to use.
-    `render` is the function that draws a shadow mask (render_mask when not given).
+    `render` is the function that draws a shadow mask (render_mask when not given), `dst` where the picture goes
+    (when not given, its type is taken to stay as it is).
 
     A copy is right when nothing would change: no slider up (color noise removal doesn't count on a grayscale
     picture, which has none), and no painted area left (one fully erased again doesn't count). Re-encoding
-    would only add loss and size."""
+    would only add loss and size. A file that becomes another type has to be written again."""
     render = render or render_mask
-    can = imageio.can_copy_unchanged(data)
+    can = imageio.can_copy_unchanged(data) and (dst is None or _fits(data, name, dst))
     others = any(settings.get(k, 0) > 0 for k in ADJUSTMENTS if k != "color")
     color = settings.get("color", 0) > 0
     painted = shadow is not None and shadow.active
@@ -89,11 +160,12 @@ def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: Sha
     caller keeps no reference (pass imageio.read() straight in)."""
     # Decoded also when it's copied, so a file that can't be read is reported, not copied; for that check a
     # big JPEG is decoded at 1/8 size, several times faster.
-    copy, img, shadow = plan(data, name, settings, shadow)
+    copy, img, shadow = plan(data, name, settings, shadow, dst=dst)
     if copy:
         imageio.write_atomic(dst, data)  # nothing to change: re-encoding would only add loss and size
     else:  # with the color profile and the camera details (no GPS location, thumbnails...)
         icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
+        img = _without_mask(img, data, dst)
         del data
         pics = [img]  # popped into the call: process() then holds the only reference and can drop it early
         del img
@@ -123,6 +195,7 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
     if box is None:
         return False
     icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
+    img = _without_mask(img, data, dst)
     del data
     if cleanup is not None:  # only the crop (plus a margin) when that gives the same picture
         pics = [img]  # as in save_one
@@ -136,3 +209,98 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
         raise ai_jpeg.Cancelled()
     imageio.save(dst, out, icc, exif)
     return True
+
+
+# ---- captions ------------------------------------------------------------------------------------------------
+
+def caption_key(stem: str) -> str:
+    """A name without extension as the file system compares it. Not casefold(): Windows keeps "straße" and
+    "strasse" apart, and one would get the other's caption."""
+    return stem.lower() if sys.platform == "win32" else stem
+
+
+def text_files(folder: Path) -> dict[str, Path]:
+    """The .txt files of a folder, by name without extension (as the file system compares names)."""
+    found: dict[str, Path] = {}
+    try:
+        with os.scandir(folder) as entries:
+            for e in entries:
+                stem, ext = os.path.splitext(e.name)
+                if ext.lower() == ".txt" and e.is_file():
+                    key = caption_key(stem)
+                    if ext == ".txt" or key not in found:
+                        found[key] = Path(e.path)
+    except OSError:  # not there (yet), or unreadable: none
+        pass
+    return found
+
+
+def find_captions(pictures) -> dict[Path, Path]:
+    """{picture: its caption} for those with a .txt of their name beside them. Each folder is listed once: a look
+    at the disk for every picture is slow with thousands of them."""
+    folders: dict = {}
+    found = {}
+    for p in pictures:
+        texts = folders.get(p.parent)
+        if texts is None:
+            texts = folders[p.parent] = text_files(p.parent)
+        caption = texts.get(caption_key(p.stem))
+        if caption is not None:
+            found[p] = caption
+    return found
+
+
+def copy_caption(src: Path, dst: Path, replace: bool = True) -> str | None:
+    """Copy the caption `src` to `dst` byte for byte: "copied" (also when it already has the same text), "kept" when
+    `dst` has other text and `replace` is off, None when both are one file. Looked at here, right before writing: a
+    long save leaves time to edit a caption that had the same text when the save was planned."""
+    there = os.path.exists(dst)
+    if there and os.path.samefile(src, dst):
+        return None
+    text = src.read_bytes()
+    if there and dst.read_bytes() == text:
+        return "copied"
+    if there and not replace:
+        return "kept"
+    imageio.write_atomic(dst, text)
+    return "copied"
+
+
+class Captions:
+    """What Save all and Crop all do about captions, worked out before they start, and counted as they go."""
+
+    def __init__(self, copy: dict | None = None, differ=(), there=()):
+        self.copy = dict(copy or {})  # destination picture -> its source's caption
+        self.differ = set(differ)  # those of them where the .txt already there has other text
+        self.there = set(there)  # destinations of pictures without a caption, with a .txt of their name there
+        self.keep_differing = False  # leave the captions with other text as they are
+        self.copied = self.kept = self.left = 0
+        self._lock = threading.Lock()  # Save all writes two pictures at once
+
+    def carry(self, dst: Path) -> str | None:
+        """Call after the picture `dst` was written: its caption goes with it. The problem to list, or None."""
+        source = self.copy.get(dst)
+        what = None
+        if source is None:
+            what = "left" if dst in self.there else None
+        else:
+            try:  # only a caption the user was asked about is replaced
+                what = copy_caption(source, dst.with_suffix(".txt"), dst in self.differ and not self.keep_differing)
+            except OSError as e:
+                return f"the picture was saved, but its caption could not be copied ({e.strerror or e})"
+        if what:
+            with self._lock:
+                setattr(self, what, getattr(self, what) + 1)
+        return None
+
+    def summary(self) -> str:
+        """The lines about captions for the message at the end, each starting on a new line."""
+        lines = []
+        if self.copied:
+            lines.append(f"Copied {self.copied} caption file(s) with them.")
+        if self.kept:
+            lines.append(f"Kept {self.kept} caption file(s) already in the folder.")
+        if self.left:
+            lines.append(f"{self.left} picture(s) had no caption of their own; a caption file with their name was "
+                         "already in the folder and was left as it is.")
+        return "".join("\n" + line for line in lines)

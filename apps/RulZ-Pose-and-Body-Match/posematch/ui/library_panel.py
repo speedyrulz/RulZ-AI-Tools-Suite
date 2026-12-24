@@ -6,6 +6,7 @@ engine host. While an index run is going every edit is disabled.
 
 from __future__ import annotations
 
+import html
 import sqlite3
 import threading
 from pathlib import Path
@@ -14,6 +15,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QListWidget, QMenu, QVBoxLayout, QWidget
 
 from posematch.library import LibraryError, remove_library, remove_source
+from posematch.library.check import CheckResult
 from posematch.library.datadir import DB_NAME
 from posematch.library.index import IndexSummary
 from posematch.library.lock import LockHeldError
@@ -23,8 +25,9 @@ from . import theme
 from .dialogs import ConfirmDialog, LibraryDialog
 from .errors import HostError
 from .names import engine_label
+from .new_files import counts_text, unchecked_short, unchecked_text
 from .settings import Settings
-from .widgets import Button, IconButton, Label, ProgressBar, SectionHeader
+from .widgets import Button, ElidedLabel, IconButton, ProgressBar, SectionHeader, WrappedLabel
 
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
@@ -71,15 +74,16 @@ class LibraryPanel(QFrame):
 
         pick = QHBoxLayout()
         self.combo = QComboBox()
+        # Its width does not follow the longest library name (the tooltip has the whole name).
+        self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setMinimumContentsLength(7)
         self.new_button = Button("New", "secondary", "sm", icon="folder-plus")
         pick.addWidget(self.combo, 1)
         pick.addWidget(self.new_button)
         col.addLayout(pick)
 
-        self.info = Label("", "ui", "muted")
-        self.info.setWordWrap(True)
-        self.hint = Label("", "caption", "warn-text")
-        self.hint.setWordWrap(True)
+        self.info = WrappedLabel("", "ui", "muted")
+        self.hint = WrappedLabel("", "caption", "warn-text")
         self.hint.setVisible(False)
         col.addWidget(self.info)
         col.addWidget(self.hint)
@@ -105,18 +109,22 @@ class LibraryPanel(QFrame):
         self.stop_button.setVisible(False)
         run.addWidget(self.analyse_button)
         run.addWidget(self.stop_button)
-        run.addStretch(1)
+        self._new_files: CheckResult | None = None
+        # The new-files notice takes the rest of the row, and wraps in what it gets.
+        self.new_files_note = WrappedLabel("", "caption", "muted")
+        run.addWidget(self.new_files_note, 1)
         col.addLayout(run)
+        self.unchecked_note = WrappedLabel("", "caption", "warn-text")
+        self.unchecked_note.setVisible(False)
+        col.addWidget(self.unchecked_note)
 
         self.progress = ProgressBar(0.0, with_percent=True)
         self.progress.setVisible(False)
-        self.current_file = Label("", "caption", "faint")
+        self.current_file = ElidedLabel("", "caption", "faint")
         self.current_file.setVisible(False)
-        self.summary = Label("", "ui", "muted")
-        self.summary.setWordWrap(True)
+        self.summary = WrappedLabel("", "ui", "muted")
         self.summary.setVisible(False)
-        self.message = Label("", "ui", "danger-text")
-        self.message.setWordWrap(True)
+        self.message = WrappedLabel("", "ui", "danger-text")
         self.message.setVisible(False)
         for w in (self.progress, self.current_file, self.summary, self.message):
             col.addWidget(w)
@@ -139,8 +147,14 @@ class LibraryPanel(QFrame):
         theme.set_margins(self.layout(), pad, pad, pad, pad, 12 if new else 10)
         self.remove_library_button.setVisible(not new)
         self.more_button.setVisible(new)
-        self.sources.setMinimumHeight(theme.pick(70, 84))
+        self.show_new_files(self._new_files)  # its words differ; sizes the source list too
         self.sources.setMaximumHeight(theme.pick(110, 132))
+
+    def _size_sources(self) -> None:
+        """The old look's left column does not scroll and is tight in a small window: while the
+        line about unchecked sources shows, the source list gives it the room."""
+        short = not theme.NEW_LOOK and not self.unchecked_note.isHidden()
+        self.sources.setMinimumHeight(44 if short else theme.pick(70, 84))
 
     def open_more_menu(self) -> None:
         """The new look's menu of library actions."""
@@ -218,6 +232,7 @@ class LibraryPanel(QFrame):
 
     def _show_info(self) -> None:
         info = self._info()
+        self.combo.setToolTip(self.current_library() or "")
         self.sources.clear()
         self.hint.setVisible(False)
         if info is None and self._read_failed:
@@ -258,6 +273,8 @@ class LibraryPanel(QFrame):
         self._show_info()
         self._sync_buttons()
         self.summary.setVisible(False)
+        if not self._read_failed:
+            self._show_error("")  # it was about the library chosen before
         self.library_selected.emit(self.current_library() or "")
 
     # -- editing ----------------------------------------------------------------------------
@@ -410,6 +427,21 @@ class LibraryPanel(QFrame):
         self.progress.setValue(done / total if total else 1.0)
         self.progress.setLabel(f"{done} of {total}  ·  {round(100 * done / total) if total else 100}%")
         self.current_file.setText(Path(path).name)
+        self.current_file.setToolTip(Path(path).name)
+
+    def show_new_files(self, result: CheckResult | None) -> None:
+        """What the new-files check found (None: nothing to say)."""
+        self._new_files = result
+        self.new_files_note.setText("" if result is None else counts_text(result.new, result.changed))
+        text = "" if result is None else unchecked_text(result.unchecked)
+        # The old look has room for one line only (the tooltip has the whole path). In the new look the
+        # path may break after each separator: it has no spaces to wrap at.
+        shown = text if theme.NEW_LOOK or result is None else unchecked_short(result.unchecked)
+        shown = shown.replace("\\", "\\\u200b").replace("/", "/\u200b")
+        self.unchecked_note.setText(shown)
+        self.unchecked_note.setToolTip(f"<qt>{html.escape(text)}</qt>" if text else "")
+        self.unchecked_note.setVisible(bool(text))
+        self._size_sources()
 
     def show_summary(self, summary: IndexSummary) -> None:
         a = summary.analysed
@@ -436,7 +468,8 @@ class LibraryPanel(QFrame):
     def _skipped(summary: IndexSummary) -> list[str]:
         """Sentences about what the run could not look at (the command line warns about the same)."""
         parts = [f"Not found: {path}. Its files were kept as they were." for path in summary.missing_sources]
-        parts += [f"Could not be listed completely: {path} ({problem}). Its files were kept as they were."
+        parts += [f"Could not be listed completely: {path} ({problem}). "
+                  "The images that were found were added, and files no longer seen were kept."
                   for path, problem in summary.incomplete_sources]
         if summary.not_listed:
             n = summary.not_listed
@@ -446,6 +479,9 @@ class LibraryPanel(QFrame):
             more = len(summary.unusable_names) - 3
             parts.append("Skipped, because the name has a character that cannot be saved: "
                          + names + (f" and {more} more" if more > 0 else "") + ". Rename to use.")
+        if summary.thumbnails_failed:
+            n = summary.thumbnails_failed
+            parts.append(f"{n} {'thumbnail' if n == 1 else 'thumbnails'} could not be written; the poses were saved.")
         return parts
 
     def show_error(self, error: HostError) -> None:

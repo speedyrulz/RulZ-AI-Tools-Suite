@@ -481,6 +481,8 @@ class Renderer:
         if probes:
             self.slot.model.eval()
             self._set_extras(True)  # it renders: the sampling LoRAs stay on
+            if not self.shared:  # a separate sampling model (sample_model_path) only ever renders, and has no switch
+                lora_mod.set_extras_enabled(self.slot.model, True)  # above: without this its LoRAs would stay off
         self.memory = gpu_memory_summary([device])
         log.info("Probe process models ready on %s in %.0fs (%s)%s", device, time.time() - t0, self.memory,
                  "" if self.analysis_error is None else "; the analysis model did not load")

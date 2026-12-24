@@ -273,7 +273,10 @@ def _failed(e: PlaywrightError) -> FetchError:
 
 def _same_picture(a: FetchedImage, b: FetchedImage) -> bool:
     """One picture in two sizes (the strict near-duplicate rule). Decodes both: call it in a worker thread."""
-    fa, fb = fingerprint(a.data), fingerprint(b.data)
+    try:
+        fa, fb = fingerprint(a.data), fingerprint(b.data)
+    except MemoryError:
+        return False
     return fa is not None and fb is not None and near(fa, fb, MAX_DISTANCE["strict"])
 
 

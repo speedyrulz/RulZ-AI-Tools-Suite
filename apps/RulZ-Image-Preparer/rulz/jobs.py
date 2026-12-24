@@ -17,7 +17,9 @@ CLEAN_UP = {"none": None, "light": {"color": 20, "jpeg": 20, "detail": 0},
 NO_CLEAN_UP = {"color": 0, "jpeg": 0, "detail": 0}
 # How much bigger a picture can get when it is written again: quality 97 and lossless WebP take far more room than the
 # usual web picture (measured: up to 3.5 times for JPEG, 15 for a lossy WebP; the disk check stops a step, so not more).
-GROWS = {".jpg": 4, ".jpeg": 4, ".jpe": 4, ".jfif": 4, ".webp": 10}
+# A TIFF is always written again, as PNG, and one with JPEG inside grows about as much as a lossy WebP.
+CONVERTED = (".tif", ".tiff")
+GROWS = {".jpg": 4, ".jpeg": 4, ".jpe": 4, ".jfif": 4, ".webp": 10, ".tif": 10, ".tiff": 10}
 NEEDS_SETUP = "Open Auto crop in RulZ Image Preparer once to set it up."
 
 
@@ -67,8 +69,9 @@ class Prepare(rj.Step):
             again = bool(words) or CLEAN_UP[request["settings"]["cleanUp"]] is not None  # else copied as they are
             for item in source.items:
                 try:
+                    ext = Path(item.file).suffix.lower()
                     size += ((source.folder / Path(*item.file.split("/"))).stat().st_size
-                             * (GROWS.get(Path(item.file).suffix.lower(), 2) if again else 2))
+                             * (GROWS.get(ext, 2) if again or ext in CONVERTED else 2))
                 except OSError:
                     pass
             disk = -(-size // 2 ** 20)
@@ -120,7 +123,7 @@ class Prepare(rj.Step):
             left = (time.monotonic() - started) / made * (total - n) if made else None
             job.progress(f"Preparing picture {n + 1} of {total}", n, total, left)
             ext = Path(item.file).suffix.lower()
-            name = item.id + {".jpe": ".jpg", ".jfif": ".jpg"}.get(ext, ext)  # (the Captioner takes JPEG as .jpg)
+            name = item.id + batch.output_ext(ext)  # always a type the Captioner and the Trainer take
             tmp = job.work / name
             try:
                 # in a list, to hand the only reference to the last step that reads the file's bytes
@@ -154,7 +157,7 @@ class Prepare(rj.Step):
 
 def _reason(e: BaseException) -> str:
     text = str(e)
-    if isinstance(e, MemoryError):
+    if isinstance(e, MemoryError) or getattr(e, "code", None) == -4:  # -4: OpenCV had too little memory
         return "This picture is too big for the memory of this PC."
     if text.startswith("Can't encode"):
         return "This picture could not be saved in its own type."

@@ -1,3 +1,4 @@
+import type { GalleryQuery } from '@shared/gallery'
 import type { Family, LibraryItem, LibraryQuery } from '@shared/types'
 
 // Pure logic of the Gallery page.
@@ -19,6 +20,8 @@ export interface GalleryFilters {
   videosOnly: boolean
   /** Only the pictures (and the grid) of this test; '' for all. */
   testId: string
+  /** Only the pictures queued together in this batch; '' for all. */
+  batchId: string
   minRating: number
   /** yyyy-mm-dd from a date input, local time; '' for open. */
   from: string
@@ -35,6 +38,7 @@ export const EMPTY_FILTERS: GalleryFilters = {
   gridsOnly: false,
   videosOnly: false,
   testId: '',
+  batchId: '',
   minRating: 0,
   from: '',
   to: '',
@@ -55,8 +59,8 @@ function endOfDay(ymd: string): number | undefined {
   return start === undefined ? undefined : start + 24 * 3600 * 1000 - 1
 }
 
-export function filtersToQuery(f: GalleryFilters, offset = 0, limit = PAGE_SIZE): LibraryQuery {
-  const q: LibraryQuery = { sort: f.sort, offset, limit }
+export function filtersToQuery(f: GalleryFilters, offset = 0, limit = PAGE_SIZE): GalleryQuery {
+  const q: GalleryQuery = { sort: f.sort, offset, limit }
   const text = f.text.trim()
   if (text) q.text = text
   if (f.scope.startsWith('family:')) q.family = f.scope.slice('family:'.length) as Family
@@ -67,6 +71,7 @@ export function filtersToQuery(f: GalleryFilters, offset = 0, limit = PAGE_SIZE)
   if (f.gridsOnly) q.kind = 'grid'
   else if (f.videosOnly) q.kind = 'video'
   if (f.testId) q.testId = f.testId
+  if (f.batchId) q.batchId = f.batchId
   if (f.minRating > 0) q.minRating = f.minRating
   const from = startOfDay(f.from)
   if (from !== undefined) q.from = from
@@ -104,6 +109,11 @@ export function nextSelection(
   }
   const has = selected.includes(id)
   return { selected: has ? selected.filter((s) => s !== id) : [...selected, id], anchor: id }
+}
+
+/** "1 picture", "3 pictures". */
+export function pictures(n: number): string {
+  return `${n} ${n === 1 ? 'picture' : 'pictures'}`
 }
 
 /** Distinct family and recipe options for the scope select, from the items' recipes. */

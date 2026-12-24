@@ -19,6 +19,21 @@ namespace RulZ.ImageTournament
     //   ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
     //   DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
     //   CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+    //
+    //   The MIT License (MIT) (for portions derived from Feather)
+    //   Copyright (c) 2013-2023 Cole Bemis
+    //   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+    //   documentation files (the "Software"), to deal in the Software without restriction, including without
+    //   limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+    //   Software, and to permit persons to whom the Software is furnished to do so, subject to the following
+    //   conditions:
+    //   The above copyright notice and this permission notice shall be included in all copies or substantial portions
+    //   of the Software.
+    //   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+    //   TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    //   THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+    //   CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    //   DEALINGS IN THE SOFTWARE.
     static class Icons
     {
         // Each icon is a list of elements: "P:<path data>", "C:cx cy r", "R:x y w h rx", "L:x1 y1 x2 y2".
@@ -32,6 +47,11 @@ namespace RulZ.ImageTournament
             { "columns-2", new[] { "R:3 3 18 18 2", "P:M12 3v18" } },
             { "square-split-horizontal", new[] { "P:M8 19H5c-1 0-2-1-2-2V7c0-1 1-2 2-2h3", "P:M16 5h3c1 0 2 1 2 2v10c0 1-1 2-2 2h-3",
                 "L:12 4 12 20" } },
+            { "list-ordered", new[] { "P:M10 12h11", "P:M10 18h11", "P:M10 6h11", "P:M4 10h2", "P:M4 6h1v4", "P:M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" } },
+            { "list-x", new[] { "P:M11 12H3", "P:M16 6H3", "P:M16 18H3", "P:m19 10-4 4", "P:m15 10 4 4" } },
+            { "clock", new[] { "C:12 12 10", "P:M12 6v6l4 2" } },
+            { "check-check", new[] { "P:M18 6 7 17l-5-5", "P:m22 10-7.5 7.5L13 16" } },
+            { "arrow-left-right", new[] { "P:M8 3 4 7l4 4", "P:M4 7h16", "P:m16 21 4-4-4-4", "P:M20 17H4" } },
             { "maximize", new[] { "P:M8 3H5a2 2 0 0 0-2 2v3", "P:M21 8V5a2 2 0 0 0-2-2h-3", "P:M3 16v3a2 2 0 0 0 2 2h3",
                 "P:M16 21h3a2 2 0 0 0 2-2v-3" } },
             { "undo-2", new[] { "P:M9 14 4 9l5-5", "P:M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" } },

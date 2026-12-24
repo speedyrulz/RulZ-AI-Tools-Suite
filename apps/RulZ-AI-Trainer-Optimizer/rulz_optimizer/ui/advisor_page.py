@@ -40,7 +40,9 @@ def build(state: AppState) -> None:
 
     with common.section("Ask an AI", "psychology",
                         "Sends the knowledge for your model and your own results to a coding assistant on this PC. "
-                        "It runs read-only in an empty temporary folder and never touches your files."):
+                        "It runs read-only in an empty temporary folder and never touches your files. Folder paths "
+                        "are left out, and <trigger> replaces your trigger word and dataset folder names. Your "
+                        "question is sent as you type it."):
         with ui.row().classes("items-center gap-3 w-full"):
             # Settings > Default provider "None" means: no provider is preselected, the user picks one
             default = cfg.advisor if cfg.advisor in advisor.PROVIDERS else (None if cfg.advisor == "none" else "claude")

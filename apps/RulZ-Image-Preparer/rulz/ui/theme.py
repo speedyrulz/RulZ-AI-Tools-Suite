@@ -6,6 +6,7 @@ from functools import lru_cache
 
 from PySide6.QtCore import QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QIconEngine, QImage, QPainter, QPalette, QPixmap
+from PySide6.QtWidgets import QWidget
 
 # surface = panel (bars, preview panel), card = panel-2 (raised: buttons, menus, tiles), input = panel,
 # select = accent-soft blended over panel, placeholder = progress/slider track.
@@ -174,7 +175,7 @@ def apply(app, dark: bool | None = None) -> None:
     app.setFont(f)
     app.setStyleSheet(stylesheet())
     for w in app.allWidgets():  # live switch: repaint what is already on screen
-        w.update()
+        QWidget.update(w)  # a list has no update() without an argument before PySide6 6.10.1
 
 
 def _check_image() -> str:
@@ -197,6 +198,7 @@ QMainWindow, #Page { background: %(bg)s; }
 #PageTitle { font-family: "%(display)s"; font-size: 18px; font-weight: 600; }
 #H2 { font-family: "%(display)s"; font-size: 14px; font-weight: 600; }
 #Muted { color: %(muted)s; }
+#FieldLabel { color: %(muted)s; font-size: 12px; }
 #Value { font-size: 14px; font-weight: 700; color: %(accent_text)s; min-width: 34px; }
 QSpinBox#Value { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 4px; min-height: 0px; }
 QSpinBox#Value:hover { border-color: %(border)s; background: %(input)s; }
@@ -220,6 +222,9 @@ QPushButton[primary="true"]:disabled { background: %(placeholder)s; border-color
 QPushButton[flat="true"] { background: transparent; border: none; border-radius: 6px; color: %(muted)s; }
 QPushButton[flat="true"]:hover { background: %(hover)s; color: %(text)s; }
 QPushButton[flat="true"]:focus { border: 2px solid %(accent)s; padding: 5px 12px; }
+
+#TopBar[compact="true"] QPushButton { padding-left: 8px; padding-right: 8px; }
+#TopBar[compact="true"] QPushButton:focus { padding-left: 7px; padding-right: 7px; }
 
 #Segment { background: %(input)s; border: 1px solid %(border)s; border-radius: 10px; }
 #Segment QPushButton { border: 2px solid transparent; border-radius: 8px; padding: 5px 13px; background: transparent; font-weight: 600; }
@@ -273,7 +278,7 @@ QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid %(border_str
                        background: %(card)s; }
 QCheckBox::indicator:hover { border-color: %(muted)s; }
 QCheckBox::indicator:focus { border: 2px solid %(accent)s; width: 14px; height: 14px; }
-QCheckBox::indicator:checked { background: %(accent)s; border-color: %(accent)s; image: url(%(check_img)s); }
+QCheckBox::indicator:checked { background: %(accent)s; border-color: %(accent)s; image: url("%(check_img)s"); }
 QCheckBox::indicator:checked:focus { border: 2px solid %(text)s; width: 14px; height: 14px; }
 #Section { color: %(muted)s; font-weight: 600; padding-top: 10px; }
 #PreviewPanel { background: %(surface)s; border: 1px solid %(border)s; border-radius: 12px; }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { DEFAULT_SETTINGS, REMOTE_PROTOCOL } from '../src/shared/defaults'
 import type { EventChannel } from '../src/shared/ipc'
-import { originAllowed, REMOTE_PATH, RemoteServer, settingsForPhone, settingsPatchFromPhone, type RemoteHost } from '../src/main/remote/server'
+import { isComputerOnly, originAllowed, REMOTE_PATH, RemoteServer, settingsForPhone, settingsPatchFromPhone, type RemoteHost } from '../src/main/remote/server'
 import { isTailscaleIPv4, tailscaleAddresses } from '../src/main/remote/tailscale'
 
 type Msg = Record<string, unknown>
@@ -198,13 +198,26 @@ describe('RemoteServer', () => {
     expect(t.calls).toEqual([])
   })
 
+  it("the picture of the app is for the phone, and one of the biggest size arrives whole", async () => {
+    expect(isComputerOnly('run:screenshot')).toBe(false)
+    const t = await start()
+    const jpegBase64 = Buffer.alloc(2 * 1024 * 1024, 7).toString('base64')
+    const invoke = t.host.invoke
+    t.host.invoke = async (channel, args) => (channel === 'run:screenshot' ? { jpegBase64, view: args[1] } : invoke(channel, args))
+    const p = await t.pair()
+    await p.next()
+    const got = await p.invoke('run:screenshot', 'C:\\x', 'phone')
+    expect(got.ok).toBe(true)
+    expect((got.value as { jpegBase64: string }).jpegBase64 === jpegBase64).toBe(true)
+  })
+
   it('never sends the pairing code and never lets the phone change phone access', async () => {
     const t = await start()
     const p = await t.pair()
     await p.next()
     const got = await p.invoke('settings:get')
     expect((got.value as { remoteToken: string }).remoteToken).toBe('')
-    await p.invoke('settings:update', { approval: 'careful', remoteEnabled: false, remoteToken: 'mine', remotePort: 80 })
+    await p.invoke('settings:update', { approval: 'careful', remoteEnabled: false, remoteToken: 'mine', remotePort: 80, remoteStayAwake: true })
     expect(t.calls.at(-1)).toEqual({ channel: 'settings:update', args: [{ approval: 'careful' }] })
     // Nor the RulZ LLM Suite address or API key: this computer would send its key to that server.
     await p.invoke('settings:update', { maxSteps: 60, serverUrl: 'http://100.64.0.9:1234', lastServerUrl: 'http://100.64.0.9:1234', apiKey: 'x' })
@@ -237,7 +250,7 @@ describe('RemoteServer', () => {
 
 describe('phone access helpers', () => {
   it('drops phone-access settings from changes the phone sends', () => {
-    expect(settingsPatchFromPhone({ theme: 'light', remoteEnabled: true, remoteToken: 'x' })).toEqual({ theme: 'light' })
+    expect(settingsPatchFromPhone({ theme: 'light', remoteEnabled: true, remoteToken: 'x', remoteStayAwake: true })).toEqual({ theme: 'light' })
     expect(settingsPatchFromPhone(null)).toEqual({})
     // The phone never sees the RulZ LLM Suite API key, and can't overwrite it with the blank it sees.
     expect(settingsForPhone({ ...DEFAULT_SETTINGS, apiKey: 'secret', remoteToken: 'tok' })).toMatchObject({ apiKey: '', remoteToken: '' })

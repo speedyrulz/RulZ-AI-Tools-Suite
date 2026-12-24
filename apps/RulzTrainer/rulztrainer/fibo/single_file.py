@@ -277,7 +277,8 @@ def _rebuild_ropes(model) -> None:
     lang = model.language_model
     lang.rotary_emb = type(lang.rotary_emb)(config=lang.config)
     vis = model.visual
-    vis.rotary_pos_emb = type(vis.rotary_pos_emb)(config=vis.config)
+    name = "rotary_emb" if hasattr(vis, "rotary_emb") else "rotary_pos_emb"  # (renamed in a newer transformers)
+    setattr(vis, name, type(getattr(vis, name))(config=vis.config))
 
 
 def build_vision_text_model(state: dict, quant: str, text_config: dict, vision_config: dict, work_device=None):

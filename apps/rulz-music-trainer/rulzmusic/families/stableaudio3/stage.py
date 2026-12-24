@@ -45,8 +45,11 @@ from torch.nn.utils import parametrize
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import (AUDIO_RULE, fingerprint, load_audio_stereo, mono_entry_current,
-                               resolve_device, torch_dtype, unfilled_weights, weight_files)
+from ...lorafile import LoraFile, check_fit
+from ...prep.textlength import warn_if_cut
+from ..acestep15.stage import (  # noqa: F401 - tools/sa3_real_check.py reads load_audio_stereo from here
+    AUDIO_RULE, fingerprint, load_audio_stereo, load_item_audio, mono_entry_current, resolve_device, torch_dtype,
+    unfilled_weights, weight_files)
 from .vendor.models.conditioners import Conditioner
 from .settings import (  # noqa: F401 - also read from here
     SAMPLE_RATE, DOWNSAMPLING, FRAME_RATE, LATENT_CHANNELS, TEXT_TOKENS, TEXT_DIM, VARIANTS, ADAPTERS, AUDIO_SOURCES,
@@ -186,6 +189,8 @@ class StableAudio3Stage(Stage):
         self._render_prompts: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
         self.model: nn.Module | None = None
         self.lora_layers: list[tuple[str, nn.Module]] = []
+        self._second_layers: list[tuple[str, nn.Module]] = []  # those of a second LoRA file (load_lora_files)
+        self._second_strength = 1.0
         self.trained_settings: SA3Settings | None = None
 
     # ---- shape
@@ -263,7 +268,7 @@ class StableAudio3Stage(Stage):
         s = self.settings
         wave = item.get("waveform")
         if wave is None:
-            wave = load_audio_stereo(item["audio_path"], SAMPLE_RATE)
+            wave = load_item_audio(item, SAMPLE_RATE)
         wave = torch.as_tensor(wave).float()
         if wave.ndim == 1:
             wave = wave.unsqueeze(0)
@@ -281,7 +286,10 @@ class StableAudio3Stage(Stage):
             raise ValueError(f"no audio in {item.get('audio_path', 'the item')}")
         with torch.no_grad():
             latents = self.get_codec().encode(wave)[0]  # [T, 256]
-            hidden, mask = self.encode_prompts([self.text_prompt(item)])
+            prompt = self.text_prompt(item)
+            hidden, mask = self.encode_prompts([prompt])
+            song = item.get("song_name") or Path(str(item.get("audio_path") or "a song")).name
+            warn_if_cut(log, self._tokenizer, prompt, mask[0], TEXT_TOKENS, f"the caption of {song}")
         return {
             "latents": latents.float().cpu().contiguous(),
             "silence_latents": self.silence_latents(),
@@ -355,6 +363,7 @@ class StableAudio3Stage(Stage):
         cached = self._render_prompts.get(caption)
         if cached is None:
             hidden, mask = self.encode_prompts([caption], device)
+            warn_if_cut(log, self._tokenizer, caption, mask[0], TEXT_TOKENS, "the caption of a sample prompt")
             cached = (hidden.detach().cpu(), mask.detach().cpu())
             self._render_prompts[caption] = cached
         return cached[0].to(device), cached[1].to(device)
@@ -395,6 +404,7 @@ class StableAudio3Stage(Stage):
         model.requires_grad_(False)
         model.eval()
         model.to(resolve_device(s.device))
+        self._second_layers = []
         from . import finetune as ft
 
         if ft.finetune_enabled(cfg):  # full fine-tune: the bare frozen model, no parametrizations
@@ -411,6 +421,44 @@ class StableAudio3Stage(Stage):
         log.info("adapter: %s rank %d alpha %g on %d layers", s.adapter, s.rank, s.alpha, len(self.lora_layers))
         self.model = model
         self.trained_settings = s
+        return {"dit": model}
+
+    def load_lora_files(self, files: list[LoraFile], second: float = 1.0) -> dict[str, nn.Module]:
+        """The frozen DiT with one or two LoRA files (rulzmusic.lorafile) on it, for renders: the official
+        parametrizations, one per file, on exactly the layers the file names. `set_strength` sets the first file's
+        strength; the second stays at `second`. Each file's layers must all be in the model."""
+        from .vendor.models.lora import LoRAParametrization
+
+        s = self.settings
+        weights = [file.tensors() for file in files]  # first: a damaged file is refused before the model loads
+        model = self._build_model(s)
+        model.requires_grad_(False)
+        model.eval()
+        layers = {n: m for root in (model.model, model.conditioner) for n, m in root.named_modules()
+                  if isinstance(m, (nn.Linear, nn.Conv1d))}
+        sizes = {n: (m.weight.shape[0], m.weight[0].numel()) for n, m in layers.items()}
+        for file in files:
+            check_fit(file, sizes)
+        model.to(resolve_device(s.device))
+        self.lora_layers, self._second_layers = [], []
+        for index, file in enumerate(files):
+            for name, tensors in weights[index].items():
+                layer = layers[name]
+                make = LoRAParametrization.from_conv1d if isinstance(layer, nn.Conv1d) else LoRAParametrization.from_linear
+                p = make(layer, rank=tensors["lora_A"].shape[0], lora_alpha=file.alpha, adapter_type=file.adapter,
+                         lora_index=index)
+                with torch.no_grad():
+                    for part, value in tensors.items():
+                        if part != "baked_vnorm_row":
+                            getattr(p, part).copy_(value)
+                parametrize.register_parametrization(layer, "weight", p, unsafe=True)
+                (self._second_layers if index else self.lora_layers).append((name, p))
+        model.requires_grad_(False)
+        self._second_strength = float(second)
+        self._finetune_mode = False
+        self.model = model
+        self.trained_settings = s
+        self.set_strength(1.0)
         return {"dit": model}
 
     # ---- examples
@@ -556,9 +604,12 @@ class StableAudio3Stage(Stage):
 
     def set_strength(self, value: float) -> None:
         """The adapter's strength for renders (the official parametrizations' lora_strength: W + s x delta, and for
-        DoRA the same blend inside the norm; 0 is the base model). 1.0 is how it trains."""
+        DoRA the same blend inside the norm; 0 is the base model). 1.0 is how it trains. With LoRA files
+        (load_lora_files) it is the first file's strength, and 0 leaves the second one out too."""
         for _, layer in self.lora_layers:
             layer.lora_strength.fill_(float(value))
+        for _, layer in self._second_layers:
+            layer.lora_strength.fill_(self._second_strength if value else 0.0)
 
     def render_all(self, *args, **kwargs) -> list[dict]:
         return list(self._render(*args, **kwargs))

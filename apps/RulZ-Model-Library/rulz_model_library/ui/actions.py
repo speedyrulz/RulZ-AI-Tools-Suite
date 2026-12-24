@@ -15,7 +15,7 @@ from typing import Any
 from nicegui import background_tasks, run, ui
 
 from .batch_dialog import BatchDialog
-from .common import fmt_size, notify_error, page_slot
+from .common import fmt_size, in_slot, notify_error, page_slot
 from .keep_one_dialog import KeepOneDialog
 
 DEBOUNCE_SECONDS = 0.35
@@ -180,6 +180,7 @@ class PlanDialog:
         self._token = 0
         self._confirming = False
         self.initial: Any = None  # the first plan, started when the dialog opens
+        self.page: Any = None  # the page's own layout, for messages after the dialog is gone
         self.closed = False  # the dialog was closed: nothing is drawn into it any more
         self.on_closed: Callable[[PlanDialog], None] | None = None
         self.untrusted = False  # an unexpected error: Confirm stays off, the user closes the dialog and opens it again
@@ -202,7 +203,8 @@ class PlanDialog:
             self.on_closed(self)
 
     def build(self, inputs: Callable[[], None] | None = None) -> PlanDialog:
-        with page_slot(), ui.dialog() as dlg, ui.card().classes('rulz-card w-[680px] max-w-full p-5 gap-3'):
+        self.page = page_slot()
+        with self.page, ui.dialog() as dlg, ui.card().classes('rulz-card w-[680px] max-w-full p-5 gap-3'):
             self.title_label = ui.label(self.title).classes('text-lg font-semibold')
             for line in self.intro:
                 ui.label(line).classes('text-sm rulz-muted')
@@ -322,7 +324,8 @@ class PlanDialog:
         try:
             await self.confirm_fn(dict(self.plan_inputs), dict(self.plan))
         except ValueError as exc:
-            notify_error(str(exc))
+            with in_slot(self.page):  # the dialog may be closed, and deleted, by now
+                notify_error(str(exc))
             self._confirming = False
             if self.closed:
                 return
@@ -334,7 +337,8 @@ class PlanDialog:
         except Exception as exc:
             # Unexpected: it is not known what state the Library is in, so this plan is not trusted any more.
             # Confirm stays off; the user closes the dialog and opens it again for a fresh plan.
-            notify_error(f'Could not start the action: {exc}')
+            with in_slot(self.page):  # the dialog may be closed, and deleted, by now
+                notify_error(f'Could not start the action: {exc}')
             self._confirming = False
             self.untrusted = True
             if not self.closed:

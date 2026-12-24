@@ -1,3 +1,4 @@
+import { isOfficeFile } from '@shared/office'
 import { MAX_PDF_ATTACH_BYTES } from '@shared/pdf'
 import type { Attachment } from '@shared/types'
 import { errorMessage, invoke } from './api'
@@ -15,9 +16,12 @@ const TEXT_EXTENSIONS = new Set(
 )
 
 function isTextFile(file: File): boolean {
-  if (file.type.startsWith('text/') || /json|xml|javascript|typescript|yaml|toml/.test(file.type)) return true
+  if (isOfficeFile(file)) return false
   const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : file.name.toLowerCase()
-  return TEXT_EXTENSIONS.has(ext)
+  if (TEXT_EXTENSIONS.has(ext)) return true
+  // Office types hold "xml" ("openxmlformats"), and such a file (a .dotx, say) is a zip, not text.
+  if (/openxmlformats|ms-word|ms-excel|ms-powerpoint|msword/i.test(file.type)) return false
+  return file.type.startsWith('text/') || /json|xml|javascript|typescript|yaml|toml/.test(file.type)
 }
 
 function readDataUrl(file: File): Promise<string> {
@@ -49,11 +53,27 @@ export async function pdfToAttachment(file: File, readKey: string): Promise<{ at
   }
 }
 
+/** The text of a Word, Excel or PowerPoint file as an attachment, read like a PDF (cancelPdfRead stops it too). */
+export async function officeToAttachment(file: File, readKey: string): Promise<{ attachment?: Attachment; error?: string; note?: string }> {
+  const name = file.name || 'document'
+  if (file.size > MAX_PDF_ATTACH_BYTES) return { error: `${name} is larger than 50 MB` }
+  try {
+    const r = await invoke('attachments:readOffice', name, new Uint8Array(await file.arrayBuffer()), readKey)
+    if (!r.ok) return { error: r.error }
+    return {
+      attachment: { id: uid(), kind: 'text', name, mime: file.type || 'application/octet-stream', sizeBytes: file.size, text: r.text },
+      note: r.cut ? `${name}: the file has more text than fits in an attachment (400,000 characters), so the rest is left out.` : undefined
+    }
+  } catch (e) {
+    return { error: `${name}: ${errorMessage(e)}` }
+  }
+}
+
 export function cancelPdfRead(readKey: string): void {
   void invoke('attachments:cancelPdf', readKey).catch(() => undefined)
 }
 
-/** Turns dropped/pasted/picked files (other than PDFs, see pdfToAttachment) into attachments; returns errors for unsupported ones. */
+/** Turns dropped/pasted/picked files (other than PDFs and Office files, see pdfToAttachment and officeToAttachment) into attachments; returns errors for unsupported ones. */
 export async function filesToAttachments(files: File[]): Promise<{ attachments: Attachment[]; errors: string[] }> {
   const attachments: Attachment[] = []
   const errors: string[] = []
@@ -73,7 +93,7 @@ export async function filesToAttachments(files: File[]): Promise<{ attachments: 
         }
         attachments.push({ id: uid(), kind: 'text', name, mime: file.type || 'text/plain', sizeBytes: file.size, text: await file.text() })
       } else {
-        errors.push(`${name}: only images, PDFs and text/code files can be attached`)
+        errors.push(`${name}: only images, PDFs, Word, Excel and PowerPoint files and text/code files can be attached`)
       }
     } catch (e) {
       // Deleted meanwhile, locked, or an online-only cloud file: the other files are still attached.

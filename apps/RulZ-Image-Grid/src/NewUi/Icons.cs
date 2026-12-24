@@ -46,8 +46,7 @@ namespace RulZImageGrid
                 "P:m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21", "C:9 9 2" } },
             { "image-minus", new[] { "P:M21 9v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7", "P:M16 5h6", "C:9 9 2",
                 "P:m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" } },
-            { "arrow-down-a-z", new[] { "P:m3 16 4 4 4-4", "P:M7 20V4", "P:M20 8h-5", "P:M15 10V6.5a2.5 2.5 0 0 1 5 0V10",
-                "P:M15 14h5l-5 6h5" } },
+            { "move", new[] { "P:M12 2v20", "P:m15 19-3 3-3-3", "P:m19 9 3 3-3 3", "P:M2 12h20", "P:m5 9-3 3 3 3", "P:m9 5 3-3 3 3" } },
             { "trash-2", new[] { "P:M10 11v6", "P:M14 11v6", "P:M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "P:M3 6h18",
                 "P:M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" } },
             { "download", new[] { "P:M12 15V3", "P:M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "P:m7 10 5 5 5-5" } },
@@ -64,6 +63,9 @@ namespace RulZImageGrid
             { "plus", new[] { "P:M5 12h14", "P:M12 5v14" } },
             { "info", new[] { "C:12 12 10", "P:M12 16v-4", "P:M12 8h.01" } },
             { "triangle-alert", new[] { "P:m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3", "P:M12 9v4", "P:M12 17h.01" } },
+            // Lucide draws the outer square as a rect (3 3 18 18, radius 2); this path is that rect.
+            { "grid-3x3", new[] { "P:M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "P:M3 9h18", "P:M3 15h18",
+                "P:M9 3v18", "P:M15 3v18" } },
             { "circle-x", new[] { "C:12 12 10", "P:m15 9-6 6", "P:m9 9 6 6" } },
         };
 

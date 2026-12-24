@@ -87,7 +87,7 @@ def _runs(rows):
 class History:
     """Caption changes made in the app, as steps that are undone together: one edit typed in a box, one
     find and replace, the captions one job wrote. A change is (image path, caption before, whether it
-    had a caption file, caption after)."""
+    had a caption file, caption after, whether it has a caption file after)."""
 
     def __init__(self):
         self.undo, self.redo = [], []
@@ -174,6 +174,10 @@ def read_caption(img_path):
 
 REPLACE_TRIES = 3        # a program reading the caption file (a trainer) blocks replacing it meanwhile
 REPLACE_WAIT = 0.05      # (on the UI thread, so short)
+
+
+class WriteFailed(RuntimeError):
+    """A caption file could not be written or removed. Unlike a refusal, it may be empty or cut short now."""
 
 
 def _write_in_place(path, data):
@@ -393,8 +397,9 @@ class ImageModel(QAbstractListModel):
         self._recording = True   # off while undo / redo write captions themselves
         self.review = 0          # images the "Needs review" filter shows
         self.failed = 0          # images whose status was ERROR at the last recheck
-        # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words
-        self._review_opts = ((), frozenset(), "", "", "", (), (), {})
+        # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words,
+        # folder settings, token limit
+        self._review_opts = ((), frozenset(), "", "", "", (), (), {}, 0)
         self._find_word = check.word_finder(())
         self._find_banned = check.word_finder(())
         self._opts_version = 0
@@ -479,6 +484,7 @@ class ImageModel(QAbstractListModel):
                 it["unsaved"] = text
             raise
         it.pop("unsaved", None)
+        it.pop("clash", None)
         if saved and disk is not None:
             self.disk_replaced.emit(it["path"])
         return saved
@@ -488,6 +494,7 @@ class ImageModel(QAbstractListModel):
         row = self.index_of.get(path)
         if row is not None:
             self.items[row].pop("unsaved", None)
+            self.items[row].pop("clash", None)
 
     # -- thumbnails
     def drop_queued_thumbs(self):
@@ -599,7 +606,7 @@ class ImageModel(QAbstractListModel):
         except OSError as e:
             it["status"] = ERROR
             self._changed(row)
-            raise RuntimeError(f"Could not write {caption_path(it['path'])}: {e}")
+            raise WriteFailed(f"Could not write {caption_path(it['path'])}: {e}")
         before, had_file = it["caption"], it["has_file"]
         self._store(it, text)
         it["stamp"] = _stamp(it["path"])
@@ -607,7 +614,7 @@ class ImageModel(QAbstractListModel):
             it["status"] = IDLE
         self._changed(row)
         if self._recording and (tidy(before) != text or not had_file):
-            if self.history.record(group, (it["path"], before, had_file, text)):
+            if self.history.record(group, (it["path"], before, had_file, text, True)):
                 self.history_changed.emit()
         if stats:
             self.stats_changed.emit()
@@ -631,8 +638,9 @@ class ImageModel(QAbstractListModel):
         self._recording = False
         try:
             for change in (reversed(step["changes"]) if back else step["changes"]):
-                path, before, had_file, after = change
-                now, to = (after, (before, had_file)) if back else (before, (after, True))
+                path, before, had_file, after = change[:4]
+                has_file = change[4] if len(change) > 4 else True  # (a change of four: it wrote a caption file)
+                now, to = (after, (before, had_file)) if back else (before, (after, has_file))
                 row = self.index_of.get(path)
                 try:
                     if row is None or not self._holds(row, now):
@@ -692,15 +700,68 @@ class ImageModel(QAbstractListModel):
         except FileNotFoundError:
             pass
         except OSError as e:
-            raise RuntimeError(f"Could not remove {cp}: {e}")
+            raise WriteFailed(f"Could not remove {cp}: {e}")
         self.captioned -= _has_text(it["caption"])
         it["caption"], it["has_file"] = "", False
-        for k in ("cut_off", "ok", "stamp", "unsaved"):
+        for k in ("cut_off", "ok", "stamp", "unsaved", "clash"):
             it.pop(k, None)
         if it["status"] == ERROR:
             it["status"] = IDLE
         self._changed(row)
         self._stale()
+
+    def check_put_back(self, row, expect, expect_file):
+        """Why put_back() would leave the caption of `row` alone, in plain words; "" when it would not. Writes nothing.
+        A list that is behind its file (another program changed it, or a write failed half way) is brought up to date;
+        `expect` is what the user was shown, so when the file holds that, putting back goes ahead."""
+        it = self.items[row]
+        name = os.path.basename(caption_path(it["path"]))
+        if it.get("unsaved") is not None:
+            return f"{name} was left as it is: text typed for this caption isn't saved yet"
+        if it.get("unreadable"):
+            return f"{name} was left as it is: it couldn't be read ({it['unreadable']})"
+        try:
+            disk = self.changed_on_disk(row)
+        except RuntimeError as e:
+            return str(e)
+        exists = os.path.exists(caption_path(it["path"]))
+        if disk is not None:
+            self.show_caption(row, disk, exists)
+            if tidy(disk) != tidy(expect):
+                return f"{name} was left as it is: another program changed it"
+        if exists != it["has_file"]:  # an empty caption, whose file was made or deleted elsewhere
+            self.show_caption(row, it["caption"], exists)
+        # "no caption file" is also true of an empty one: neither holds anything
+        if tidy(it["caption"]) != tidy(expect) or (expect_file and not exists):
+            return f"{name} was left as it is: its caption was changed since"
+        return ""
+
+    def put_back(self, row, text, has_file, expect, expect_file, group=None, checked=False):
+        """Make `text` the caption of `row` again, or with has_file=False take its caption file away, but only while the
+        caption is still `expect` (expect_file: it has a file). Returns "" when done, else why not, in plain words. It
+        can be undone, together with the other changes of `group`; with a group, stats_changed is left to the caller.
+        checked=True: check_put_back() was asked just now, so "why not" is a write that failed, not a refusal."""
+        why = "" if checked else self.check_put_back(row, expect, expect_file)
+        if why:
+            return why
+        it = self.items[row]
+        before, had_file = it["caption"], it["has_file"]
+        has_file = bool(has_file or tidy(text))  # as _put does: text is never thrown away
+        recording, self._recording = self._recording, False  # set_caption can't record a file that is taken away
+        try:
+            self._put(row, text, has_file)
+        except RuntimeError as e:
+            return str(e)
+        except UnicodeEncodeError as e:  # raised before the file is touched
+            return f"{os.path.basename(caption_path(it['path']))} has a character that can't be saved: {e}"
+        finally:
+            self._recording = recording
+        if self._recording and (tidy(before) != tidy(text) or had_file != has_file):
+            if self.history.record(group, (it["path"], before, had_file, it["caption"], has_file)):
+                self.history_changed.emit()
+        if group is None:
+            self.stats_changed.emit()
+        return ""
 
     def _recheck_unreadable(self, row, text):
         """Before replacing a caption file that couldn't be read: it is shown empty, so the user would
@@ -731,7 +792,7 @@ class ImageModel(QAbstractListModel):
     def _store(self, it, text):
         self.captioned += _has_text(text) - _has_text(it["caption"])
         it["caption"], it["has_file"] = text, True
-        for k in ("unreadable", "cut_off", "ok", "stamp", "unsaved"):  # those were about the caption it had
+        for k in ("unreadable", "cut_off", "ok", "stamp", "unsaved", "clash"):  # those were about the caption it had
             it.pop(k, None)
         self._stale()
 
@@ -744,15 +805,17 @@ class ImageModel(QAbstractListModel):
 
     # -- caption check
     def set_review_options(self, words=(), skip=(), suffix="", prefix="", trigger="", required=(), banned=(),
-                           folders=None):
+                           folders=None, limit=0):
         """What the caption check looks for: words to flag, the checks switched off (check.CODES) and
         the fixed texts the app adds to the end and the start of generated captions. `required` and
         `banned` are lists of words; the suffix, prefix and required words may hold placeholders, filled
         for each image with the `trigger` word. Every caption is looked at again, in slices (seconds at
         20,000 long captions). `folders` is the folder_settings table: an image in a folder with its own
-        prefix, suffix or trigger word is checked against those (the required words get its trigger word)."""
+        prefix, suffix or trigger word is checked against those (the required words get its trigger word).
+        `limit` is the token limit of what is trained for (0: none); a caption that lacks its image's trigger
+        word is counted with it."""
         opts = (tuple(words), frozenset(skip), suffix, prefix, trigger, tuple(required), tuple(banned),
-                copy.deepcopy(folders) if folders else {})
+                copy.deepcopy(folders) if folders else {}, max(0, int(limit or 0)))
         if opts != self._review_opts:
             self._review_opts = opts
             self._find_word = check.word_finder(opts[0])
@@ -772,6 +835,7 @@ class ImageModel(QAbstractListModel):
         version, find = self._opts_version, self._find_word
         suffix, prefix, trigger, required = self._review_opts[2:6]
         folders, seen = self._review_opts[7], {}
+        limit = self._review_opts[8]
         find_banned = self._find_banned
         n = len(self.items)
         start = self._look_from if self._look_from < n else 0
@@ -792,7 +856,7 @@ class ImageModel(QAbstractListModel):
                 it["own"] = (it["caption"], version, check.inspect(
                     it["caption"], find, placeholders.fill(suf, path, trig),
                     placeholders.fill(pre, path, trig),
-                    [placeholders.fill(w, path, trig) for w in required], find_banned))
+                    [placeholders.fill(w, path, trig) for w in required], find_banned, limit, trig))
                 looked += 1
         self._look_from = 0
         return True
@@ -823,6 +887,22 @@ class ImageModel(QAbstractListModel):
         if changed or review != self.review or failed != self.failed:  # a flagged image that fails is in review already
             self.review, self.failed = review, failed
             self.stats_changed.emit()
+
+    def token_note(self, row, text=None):
+        """For the preview: "about 92 of 77 tokens" for the caption of `row`, or for `text` being typed into it,
+        counted as the check counts it. "" with no limit set or nothing written."""
+        limit, trigger, folders = self._review_opts[8], self._review_opts[4], self._review_opts[7]
+        it = self.items[row]
+        text = (it["caption"] if text is None else text).strip()
+        if not limit or not text:
+            return ""
+        trigger = folder_settings.for_image(it["path"], folders).get("trigger", trigger)
+        return f"about {check.token_count(text, limit, trigger)} of {limit} tokens"
+
+    def only_too_long(self, row):
+        """True when the check flags `row` for its length in tokens and nothing else (not a failed image)."""
+        it = self.items[row]
+        return it["status"] != ERROR and check.only_too_long(it.get("issues", ()))
 
     def mark_cut_off(self, path):
         """The caption just saved for `path` was cut off by the token limit."""

@@ -219,7 +219,7 @@ stack_people(people) -> (joints, conf)
 `posematch/scoring/batch.py` is a second implementation of sections 2 to 10 for many references
 at once, on numpy arrays (`ref_joints` (N, 17, 3), `ref_conf` (N, 17)). The ranking uses it
 (`rank_library`), and so does `score_many`. `score_pair` and `facing_of` remain the reference:
-this document describes them, and the bake-off harness (and later the compare view) uses them.
+this document describes them, and the bake-off harness and the compare view use them.
 `BatchScores.pair_score(i)` and `FacingBatch.facing(i)` build the `PairScore` and `Facing` of
 one reference.
 
@@ -262,3 +262,27 @@ from the reference's in the last bits, most of all the facing angle near 0 or 18
 is bit-identical is each reference's own result wherever it sits in the batch. The library tests
 that compare a ranking or `score_many` with `score_pair` use the same rule, written once in
 `tests/scoring_equivalence.py`.
+
+## 14. Query options
+
+`posematch/query_options.py` changes the input person before it is scored; no scoring rule
+changes. `adjust_query(person, QueryOptions(facing, ignored))` returns the person to search with,
+and `person` itself when nothing changes.
+
+- **Facing.** `facing` is a key of `FACINGS`: `front` 0, `three_quarter_left` and `_right` -45 and
+  45, `profile_left` and `_right` -90 and 90, `back_three_quarter_left` and `_right` -135 and 135,
+  `back` 180 (yaw as in section 10; "right" is the image's right). `joints3d` is turned about the
+  vertical axis until `facing_of` gives that yaw. Pitch and the pose scores stay the same, up to
+  float32 rounding (below 0.0001 points). A person without a usable torso frame is not turned. With
+  `allow_mirror` the other variant of a reference may now win on the total, and its pose score is
+  then that variant's.
+- **Eyes after a turn.** The confidence of both eyes is held just below `FACE_HIGH_CONF` (never
+  raised), so the front/back check of section 8 does not mark an input that was turned away on
+  purpose. No limb reads the eyes.
+- **Ignored parts.** `ignored` holds `arms` (elbows, wrists), `legs` (knees, ankles) or `head`
+  (nose, eyes, ears); their confidence is set to 0. Shoulders and hips stay, so the facing score
+  is unchanged. When fewer than `MIN_LIMBS` limbs would be left for the input alone
+  (`limbs_left`), nothing is ignored (`effective_ignored`); `can_ignore` says so in advance. A
+  person without a torso frame (both shoulders) has no limbs left, as nothing is scored for them.
+  With the head left out, the front/back check has nothing to go on for the input, so an input
+  facing away is not marked uncertain.

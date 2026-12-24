@@ -49,9 +49,11 @@ How much each model's recommendations rest on, from **Strong** (many reports and
 <details>
 <summary>More details</summary>
 
-The knowledge files were last updated on 2026-12-19 (0.35.0), when every model was checked against the training
+Most knowledge files were last updated on 2026-12-19 (0.35.0), when they were checked against the training
 community's Discord logs (AI Toolkit, OneTrainer and banodoco, to December 2026) for character LoRAs and full
-fine-tunes. This is how much they stand on:
+fine-tunes. FLUX.2 Klein 9B is newer (2026-12-23); Ostris MGIT (2026-12-16) and PAN 2 (2026-11-16) are older.
+
+This is how much they stand on:
 
 | Model | Evidence |
 | --- | --- |
@@ -67,7 +69,8 @@ fine-tunes. This is how much they stand on:
 | **Z-Image** | **None** in RulZ AI Trainer. New in the trainer, never measured. The base and turbo recipes follow Fizgig's and ai-toolkit's published settings, and most settings are marked as guesses (a few as documented or reported). Since 0.35.0 Base trains at 2e-4, because many community trainers found 1e-4 never locked a face on Base. |
 | **FLUX.3 Klein** | **Poor.** Several people got no likeness or a poor one on it where other models worked on the same photos. The file gives the vendor's recipe with one optimizer change. None of it is a verified character recipe. Pick another model if you can. |
 | **FIBO 2** | **Thin.** A vendor recipe for objects, one object test and a few likeness reports. Many numbers are reasoned defaults. |
-| **P-H3-Image** | **None.** No proven recipe for a person. Everything is borrowed from the MiniMax-H3 family and marked as a guess. |
+| **P-H3-Image** | **None.** No proven recipe for a person. The recipe is borrowed from the MiniMax-H3 family, and much of it is marked as a guess. |
+| **Ostris MGIT** | **None from the community.** An experimental preview model whose weights will change. Memory use and a small likeness test come from our own runs; almost every setting is marked as a guess. |
 | **PAN 2** | **None from the community.** The only evidence is our own first run. |
 | **Anima** | **None.** New in the trainer, never run on real weights. The settings come from Fizgig's Anima presets and the model card; most are marked as guesses, a few as documented or reported. Train on Base; previews render on Anima Turbo. The licence is non-commercial. The community 2.9B model is a variant. |
 | **LTX-2.3** and **LTX-2.5** | **None** here. Never run on the real models. Since 0.35.0, community likeness reports set LTX-2.3's steps (1000-3000). The recipe is an untested starting point from Lightricks' documentation and trainer example; each setting is marked as documented or as a guess. |

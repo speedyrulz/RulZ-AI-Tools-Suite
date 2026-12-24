@@ -276,6 +276,12 @@ class DetachedInstance(QObject):
         return self._stop_requested
 
     @property
+    def ended_gently(self) -> bool:
+        """See ``Instance.ended_gently``. Here the output comes from its log file: the reader's end report says
+        that it has read all of it."""
+        return self._stop_requested and self._stop_stage == 0 and self._end_seen
+
+    @property
     def released(self) -> bool:
         return self._released
 
@@ -770,7 +776,10 @@ class DetachedInstance(QObject):
         except OSError:
             code = None
         if code is not None:
-            self._win_exit = int(code)
+            code = int(code)
+            # Popen gives the unsigned number. Qt's signals and is_crash() need the signed one, as the other
+            # servers have it (-1 is wsl.exe's own failure, not a crash of ComfyUI).
+            self._win_exit = code - (1 << 32) if code >= 1 << 31 else code
         return self._win_exit
 
     def _forget_windows_process(self) -> None:

@@ -5,6 +5,8 @@ There is no menu bar: its commands are the header's Add, Export and vast.ai menu
 selection bar and the side panels. They are the window's own actions, so every shortcut works as before. The frame
 arranges the window's controls and gives them back in ``teardown``, so a look switch keeps what they hold.
 """
+import html
+
 from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
@@ -14,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCh
 from ... import config, theme, vast
 from ...model import ERROR
 from ...settings_dialog import SettingsForm
+from ...wheel import NoWheel
 from . import style
 
 RAIL_W = 72
@@ -34,6 +37,9 @@ HELP = (
                    "as a .txt file next to its image. A caption you type in a card is saved when you leave the box."),
     ("Filters", "The chips under the title show all images, those missing a caption, the captioned ones, the ones the "
                 "caption check flags for review and the ones that failed. Search finds names and caption text."),
+    ("Review and restore", "After a run, Review changes steps through the captions it wrote: keep, revert or edit "
+                           "each. Edit, Restore points brings back the captions of earlier runs and bulk changes, also after "
+                           "the app was closed."),
     ("Side panels", "The rail opens Tags and words (count, filter, rename or delete tags), the Log, Help, the light or "
                     "dark theme and Settings. The ring at the top opens Activity: the run, the local servers and open "
                     "vast.ai runs."),
@@ -200,16 +206,6 @@ class _Keys(QObject):
         return False
 
 
-class _NoWheel(QObject):
-    """The wheel over a number or list without the focus scrolls the page instead of changing the value."""
-
-    def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Wheel and not obj.hasFocus():
-            ev.ignore()  # goes on to the scroll area
-            return True
-        return False
-
-
 class NewFrame(QObject):
     new = True
     side_changed = Signal(str)
@@ -315,9 +311,16 @@ class NewFrame(QObject):
         titles.addWidget(self.sub)
         h.addLayout(titles)
         h.addSpacing(px(16))
-        self.note = _label("", "pageNote")  # the status bar's messages: the new look shows no status bar
+        # the status bar's messages (the new look shows no status bar), on two lines in a narrow window
+        self.note = _label("", "pageNote", True)
+        self.note.setTextFormat(Qt.PlainText)  # part of it can come from a rented machine: never read as HTML
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.note, 1)
+        self.review_btn = _button("", w.a_review.trigger, None, "Step through the captions the run wrote: keep, "
+                                  "revert or edit each")
+        self.review_btn.hide()  # only after a run (see review_changed)
+        self.review_count = 0
+        h.addWidget(self.review_btn)
         self.undo = _icon_button("Undo (Ctrl+Z)", w.a_undo.trigger)
         self.redo = _icon_button("Redo (Ctrl+Y)", w.a_redo.trigger)
         self.icons += [[self.undo, "undo-2", "MUTED"], [self.redo, "redo-2", "MUTED"]]
@@ -383,8 +386,8 @@ class NewFrame(QObject):
         h.addWidget(_label("Thumbnails", "hint"))
         h.addWidget(w.thumb_slider)
         self._taken.append(w.thumb_slider)
-        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_folders,
-                                              w.a_compare, None, w.a_clear))
+        self.edit_btn = _menu_button("Edit", (w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_review,
+                                              w.a_restore, None, w.a_folders, w.a_compare, None, w.a_clear))
         h.addWidget(self.edit_btn)
         w.search.show()
         w.thumb_slider.show()
@@ -577,6 +580,7 @@ class NewFrame(QObject):
         self.act_bar.setAccessibleName("Run progress")
         v.addWidget(self.act_bar)
         self.act_now = _label("", "hint", True)
+        self.act_now.setTextFormat(Qt.PlainText)
         v.addWidget(self.act_now)
         self.act_fail = _label("", None, True)
         v.addWidget(self.act_fail)
@@ -585,6 +589,12 @@ class NewFrame(QObject):
         self.act_log = _button("Open the log", lambda: self.open_side("log"))
         row.addWidget(self.act_stop)
         row.addWidget(self.act_log)
+        row.addStretch(1)
+        v.addLayout(row)
+        row = QHBoxLayout()
+        self.act_review = _button("", w.a_review.trigger)
+        self.act_review.hide()
+        row.addWidget(self.act_review)
         row.addStretch(1)
         v.addLayout(row)
         v.addSpacing(style.px(8))
@@ -666,7 +676,7 @@ class NewFrame(QObject):
         row.addWidget(box)
         row.addStretch(1)
         v.addLayout(row)
-        no_wheel = _NoWheel(self.settings_form)
+        no_wheel = NoWheel(self.settings_form)
         for c in (*self.settings_form.findChildren(QAbstractSpinBox), *self.settings_form.findChildren(QComboBox), box):
             c.setFocusPolicy(Qt.StrongFocus)  # the wheel does not give it the focus either
             c.installEventFilter(no_wheel)
@@ -756,6 +766,7 @@ class NewFrame(QObject):
         self._fit()
 
     def _fit(self):
+        self._fit_review()
         if self.folded:
             self.left.setFixedWidth(style.px(FOLDED_W))
         else:
@@ -777,6 +788,19 @@ class NewFrame(QObject):
 
         if not w.a_stop.isEnabled():  # a run's end looks at it too (_poll), not each of its captions
             self._show_checked()
+
+    def review_changed(self, count):
+        """The run that just ended wrote `count` captions (0: none, or a run goes on now)."""
+        self.review_count = count
+        for b in (self.review_btn, self.act_review):
+            b.setText(self.w.a_review.text())
+        self.act_review.setVisible(count > 0)
+        self._fit_review()
+
+    def _fit_review(self):
+        """In a narrow window the header has no room for the button, which would push the window wider when a run ends:
+        Activity and the Edit menu have it then."""
+        self.review_btn.setVisible(self.review_count > 0 and self.w.width() >= style.px(NARROW_BELOW))
 
     def _show_checked(self):
         w = self.w
@@ -812,7 +836,7 @@ class NewFrame(QObject):
 
     def _status(self, text):
         self.note.setText(text)
-        self.note.setToolTip(text)
+        self.note.setToolTip(f"<p>{html.escape(text)}</p>" if "<" in text else text)
 
     def show_note(self, text, ms=2500):
         self.note.setText(text)
@@ -846,16 +870,18 @@ class NewFrame(QObject):
         running = w.a_stop.isEnabled()
         value, maximum = w.progress.value(), w.progress.maximum()
         if running:
-            self.act_state.setText(f"Captioning: {max(0, value):,} of {maximum:,} done" if maximum > 0 else
-                                   "Working…")
+            left = w.eta_text()
+            self.act_state.setText(f"Captioning: {max(0, value):,} of {maximum:,} done"
+                                   + (f", {left}" if left else "") if maximum > 0 else "Working…")
         else:
             self.act_state.setText("Nothing is running. Caption all starts a run.")
         self.act_bar.setVisible(running)
         self.act_bar.setRange(0, max(0, maximum))
         if maximum > 0:
             self.act_bar.setValue(max(0, value))
-        self.act_now.setText(self.note.text())
-        self.act_now.setVisible(bool(self.note.text()))
+        note = self.note.text()
+        self.act_now.setText(note)
+        self.act_now.setVisible(bool(note) and note != w.progress_line)  # the line above says that already
         fails = []
         if w.failures:
             fails.append(f"{w.failures} failed")

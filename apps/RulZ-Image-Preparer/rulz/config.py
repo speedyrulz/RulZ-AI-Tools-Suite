@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Preparer"
-APP_VERSION = "0.12.5"
+APP_VERSION = "0.13.0"
 
 
 def background_mode() -> bool:
@@ -30,16 +30,10 @@ def data_path() -> Path:
     return Path(base) / "RulZ" / "Image Preparer"
 
 
-def data_dir() -> Path:
-    path = data_path()
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
 def models_dir() -> Path:
-    path = data_dir() / "models"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    """Where the AI models go. Not made here: only a download makes it. The app asks at every start whether a model is
+    there, and a folder that can't be made (a link to a drive that is gone) kept it from starting."""
+    return data_path() / "models"
 
 
 @lru_cache(maxsize=1)

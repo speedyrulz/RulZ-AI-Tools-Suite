@@ -59,17 +59,26 @@ def read(path: str | Path) -> np.ndarray:
     return data
 
 
+TOO_BIG = "This picture is too big for the memory of this PC."
+FLOAT_MAX = 16.0  # the brightest value of a floating-point picture that is taken: white is 1, highlights go over it
+
+
 def decode(data: np.ndarray, name: str, max_side: int | None = None) -> np.ndarray:
     """load() of bytes from read(); `name` is the file's name for the error message."""
     try:
         img = _decode(data, max_side)
-    except cv2.error:  # OpenCV's own message is a wall of C++ details
+    except cv2.error as e:  # OpenCV's own message is a wall of C++ details
+        if e.code == cv2.Error.StsNoMem:  # nothing wrong with the file
+            raise MemoryError(TOO_BIG) from None
         img = None
     if img is None:
         raise ValueError(f"Can't read {name}")
     if img.dtype.kind in "iu" and img.dtype not in (np.uint8, np.uint16):
         # nothing here knows what is black and white in such a picture: cleaned up, it came out as 0s and 1s
         raise ValueError(f"Can't read {name}: only 8-bit and 16-bit pictures are supported")
+    if img.dtype.kind == "f" and np.max(img, initial=0.0, where=np.isfinite(img)) > FLOAT_MAX:
+        # 0 to 255, say: everything over 1 is cut off, so such a picture was saved as solid white
+        raise ValueError(f"Can't read {name}: its brightness values go far over 1; save it as a 16-bit picture first")
     return img
 
 
@@ -192,6 +201,12 @@ def _unpremultiply(img: np.ndarray) -> None:
         a = band[:, :, 3:].astype(np.uint32)
         c = band[:, :, :3].astype(np.uint32)
         band[:, :, :3] = np.minimum(255, (c * 255 + a // 2) // np.maximum(a, 1))
+
+
+def has_plain_extra(data: np.ndarray) -> bool:
+    """True for an RGB TIFF whose extra channel isn't said to be transparency (ExtraSamples 0)."""
+    return (data[:2].tobytes() in (b"II", b"MM") and _ifd_value(data, 0, len(data), _EXTRA_SAMPLES) == 0
+            and _ifd_value(data, 0, len(data), _PHOTOMETRIC) == 2)
 
 
 def can_copy_unchanged(src) -> bool:
@@ -344,9 +359,12 @@ def to_qimage(img: np.ndarray) -> QImage:
         code, fmt = cv2.COLOR_BGR2BGRA, QImage.Format_RGB32
     q = QImage(w, h, fmt)
     if q.isNull():
-        raise MemoryError("This picture is too big for the memory of this PC.")
+        raise MemoryError(TOO_BIG)
     cv2.cvtColor(img, code, dst=np.frombuffer(q.bits(), np.uint8).reshape(h, w, 4))  # 4 bytes a pixel: no padding
     return q
+
+
+ICC_MAX = 16 << 20  # bytes; real profiles are a few MB at most
 
 
 def icc_profile(src) -> bytes | None:
@@ -367,7 +385,10 @@ def icc_profile(src) -> bytes | None:
             for kind, start, size in _png_chunks(data):
                 if kind == b"iCCP":  # name, 0, compression method, zlib data
                     body = data[start:start + size].tobytes()
-                    return zlib.decompress(body[body.index(b"\0") + 2:])
+                    # with a limit: a small damaged or malicious file can unpack to gigabytes
+                    unpack = zlib.decompressobj()
+                    icc = unpack.decompress(body[body.index(b"\0") + 2:], ICC_MAX)
+                    return icc if unpack.eof else None
                 if kind == b"IDAT":
                     break
         elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
@@ -530,8 +551,9 @@ _KEEP_EXIF = {
 }
 
 
-def _exif_tiff(data: np.ndarray) -> bytes | None:
-    """The EXIF block (TIFF structure) of a JPEG, PNG or WebP file, or None. TIFF files: none taken."""
+def _exif_tiff(data: np.ndarray) -> bytes | memoryview | None:
+    """The EXIF block (TIFF structure) of a JPEG, PNG or WebP file, or None. A TIFF file is such a structure
+    itself: a view of it, as a copy of a big one would take hundreds of MB."""
     head = data[:12].tobytes()
     if head[:2] == b"\xff\xd8":
         for marker, start, end in _jpeg_segments(data):
@@ -546,6 +568,8 @@ def _exif_tiff(data: np.ndarray) -> bytes | None:
             if kind == b"EXIF":
                 block = data[start:start + size].tobytes()
                 return block[6:] if block[:6] == b"Exif\0\0" else block
+    elif head[:4] in (b"II*\0", b"MM\0*"):  # not BigTIFF
+        return memoryview(data)
     return None
 
 
@@ -574,7 +598,7 @@ def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int
         at = e + 8 if size <= 4 else struct.unpack_from(bo + "I", block, e + 8)[0]
         if at + size > n:
             raise ValueError("value outside the block")
-        raw = block[at:at + size]
+        raw = bytes(block[at:at + size])
         if kind == _ASCII:
             text = raw.split(b"\0", 1)[0].strip()  # nothing after the end of the text
             if text:
@@ -586,14 +610,14 @@ def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int
 
 
 def camera_exif(src) -> tuple[dict, dict] | None:
-    """The camera details of a JPEG, PNG or WebP file that a re-saved picture keeps (see _KEEP_IFD0 and
+    """The camera details of a JPEG, PNG, WebP or classic TIFF file that a re-saved picture keeps (see _KEEP_IFD0 and
     _KEEP_EXIF), for save(); None when there are none, or when its EXIF can't be read (then none is kept).
     src is the file's path or its bytes (read())."""
     try:
         block = _exif_tiff(_bytes(src))
         if not block:
             return None
-        bo = {b"II": "<", b"MM": ">"}[block[:2]]
+        bo = {b"II": "<", b"MM": ">"}[bytes(block[:2])]
         if struct.unpack_from(bo + "H", block, 2)[0] != 42:
             raise ValueError("not a TIFF structure")
         ifd0, pointer = _exif_ifd(block, bo, struct.unpack_from(bo + "I", block, 4)[0], _KEEP_IFD0)
@@ -706,6 +730,19 @@ def _tiff_params(img: np.ndarray) -> list[int]:
     return []
 
 
+SIDE_MAX = {".webp": 16383, ".jpg": 65500}  # longest side these formats (and OpenCV's writer) can hold
+
+
+def _float_to_16bit(img: np.ndarray) -> np.ndarray:
+    """A float picture (black 0, white 1) as 16-bit: values outside are cut off, "not a number" is black. OpenCV
+    writes a float PNG by rounding to whole 8-bit numbers, which left the picture black."""
+    out = np.empty(img.shape, np.uint16)
+    for y in range(0, len(img), 64):  # a few rows at a time: no second float copy of the whole picture
+        band = np.nan_to_num(img[y:y + 64], nan=0.0, posinf=1.0, neginf=0.0)
+        out[y:y + 64] = np.clip(band, 0.0, 1.0) * 65535.0 + 0.5
+    return out
+
+
 def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
          exif: tuple[dict, dict] | None = None) -> None:
     """Write in the format given by the file extension. `icc` is the source's color profile (icc_profile()),
@@ -727,14 +764,23 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
         img = to_8bit(img)
         params = [cv2.IMWRITE_WEBP_QUALITY, 101]  # >100 = lossless
     elif ext == ".png":
+        if img.dtype.kind == "f":  # a float TIFF saved as PNG
+            img = _float_to_16bit(img)
         params = _png_params(img)
     elif ext in (".tif", ".tiff"):
         params = _tiff_params(img)
     elif ext == ".bmp":
         img = to_8bit(img)
-    ok, buf = cv2.imencode(ext, img, params)
+    try:
+        ok, buf = cv2.imencode(ext, img, params)
+    except cv2.error as e:
+        if e.code == cv2.Error.StsNoMem:
+            raise MemoryError(TOO_BIG) from None
+        ok = False
     if not ok:
-        raise ValueError(f"Can't encode {Path(path).name}")
+        most = SIDE_MAX.get(ext)
+        why = f": this file type holds at most {most} pixels a side" if most and max(img.shape[:2]) > most else ""
+        raise ValueError(f"Can't encode {Path(path).name}{why}")
     icc = icc if icc and _icc_fits(icc, img) else None
     block = _exif_block(exif, img) if exif and ext in (".jpg", ".png", ".webp") else None
     if not (icc or block):

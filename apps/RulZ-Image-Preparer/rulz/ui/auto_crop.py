@@ -27,8 +27,9 @@ from ..crop import ASPECT_LIMITS, CropSettings, crop_box
 from ..filters import ADJUSTMENTS, BEST, is_noop
 from . import theme
 from .ai_setup import ensure_ready
+from .saving import FileTypesBox, confirm_replace
 from .theme import C
-from .workers import ImageItem, make_emitter, output_paths, without_traceback
+from .workers import ImageItem, make_emitter, output_paths, plan_captions, problem_list, without_traceback
 
 SETTINGS_KEY = "autocrop/settings"
 DIR_KEY = "autocrop/last_dir"
@@ -120,8 +121,9 @@ class CropAll(QThread):
     finished_all = Signal(int, list, list)  # saved count, [names with nothing found], [(name, error)]
 
     def __init__(self, jobs: list[tuple[ImageItem, Path, dict | None, Found | None]], find: FindSettings,
-                 crop: CropSettings, mode: str):
+                 crop: CropSettings, mode: str, captions: batch.Captions | None = None):
         super().__init__()
+        self.captions = captions or batch.Captions()
         self.jobs = jobs  # (item, destination, clean-up settings or None, mask already found or None)
         self.find, self.crop, self.mode = find, crop, mode
         self._cancel = False
@@ -145,12 +147,14 @@ class CropAll(QThread):
                                   it.shadow_edit(), found, lambda: self._cancel,
                                   lambda f, key=id(it): self.masks.__setitem__(key, f)):
                     saved += 1
+                    if problem := self.captions.carry(dst):
+                        errors.append((it.path.name, problem))
                 else:
                     empty.append(it.path.name)
             except ai_jpeg.Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
                 break
             except Exception as e:  # noqa: BLE001
-                errors.append((it.path.name, str(e)))
+                errors.append((it.path.name, batch.problem_text(e)))
         if self.release_after:
             ai_jpeg.release()
             if _open_screens == 0:
@@ -430,6 +434,13 @@ class AutoCropDialog(QDialog):
         self.cleanup_note = QLabel(objectName="Muted", wordWrap=True)
         v.addWidget(self.cleanup_note)
         self._describe_cleanup()
+
+        v.addWidget(QLabel("Saving", objectName="Section"))
+        saving = QFormLayout()
+        saving.setHorizontalSpacing(12)
+        self.file_types = FileTypesBox()
+        saving.addRow("File types", self.file_types)
+        v.addLayout(saving)
         v.addStretch(1)
 
         self.info = QLabel(objectName="Muted", wordWrap=True)
@@ -567,7 +578,7 @@ class AutoCropDialog(QDialog):
                 pix = self.preview._pix if same and self.preview._pix is not None else \
                     QPixmap.fromImage(imageio.to_qimage(it.thumb))
         if isinstance(result, Exception):
-            self.preview.show_picture(pix, None, None, f"Couldn't check this picture: {result}")
+            self.preview.show_picture(pix, None, None, f"Couldn't check this picture: {batch.problem_text(result)}")
         elif result is None:
             busy = self._finder is not None and fresh
             hint = "Looking…" if busy else (
@@ -699,12 +710,10 @@ class AutoCropDialog(QDialog):
             return
         config.settings().setValue(DIR_KEY, out)
         out_dir = Path(out)
-        dests = output_paths(self.items, out_dir, [it.path for it in self.library])
-        existing = [d for d in dests if d.exists()]
-        if existing and QMessageBox.question(
-            self, "Replace files?",
-            f"{len(existing)} file(s) with the same name already exist in that folder. Replace them?",
-        ) != QMessageBox.Yes:
+        others = [it.path for it in self.library]
+        dests = output_paths(self.items, out_dir, others, self.file_types.value())
+        captions = plan_captions(self.items, dests, out_dir, others)
+        if not confirm_replace(self, dests, captions):
             return
         known = self._found if self._found_for == f else {}
         jobs = []
@@ -717,7 +726,7 @@ class AutoCropDialog(QDialog):
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setMinimumWidth(420)
-        worker = CropAll(jobs, f, self.crop_settings(), self.mode)
+        worker = CropAll(jobs, f, self.crop_settings(), self.mode, captions)
         worker.progress.connect(lambda i, name: (dlg.setValue(i), dlg.setLabelText(f"Cropping {name}…") if name else None))
         dlg.canceled.connect(worker.cancel)
         # Cancel closes the progress window at once, while the picture it's on is still being worked on
@@ -744,12 +753,12 @@ class AutoCropDialog(QDialog):
             self._show_current()
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if the clean-up used it
-            msg = f"Saved {saved} of {len(jobs)} cropped picture(s) to\n{out_dir}"
+            msg = f"Saved {saved} of {len(jobs)} cropped picture(s) to\n{out_dir}" + captions.summary()
             if empty:
                 msg += f"\n\nNothing found for “{f.prompt}” in {len(empty)}, so they weren't saved:\n" + \
                        "\n".join(f"• {n}" for n in empty[:10]) + ("\n…" if len(empty) > 10 else "")
             if errors:
-                msg += "\n\nProblems:\n" + "\n".join(f"• {n}: {e}" for n, e in errors[:10])
+                msg += problem_list(errors)
             box = QMessageBox(QMessageBox.Warning if (errors or empty) else QMessageBox.Information, "Auto crop", msg,
                               parent=self)
             open_btn = box.addButton("Open folder", QMessageBox.ActionRole)

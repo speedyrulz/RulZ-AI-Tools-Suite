@@ -8,7 +8,7 @@ import type { PdfReader } from '../pdf/reader'
 import { readPdfTool } from '../pdf/tool'
 import type { AttachmentStore } from './attachments'
 import type { ToolOutcome } from './fileTools'
-import { PathError, resolveInProject } from './pathGuard'
+import { PathError, resolveInProject, unquotePath } from './pathGuard'
 
 export interface PdfTools {
   reader: PdfReader
@@ -30,7 +30,7 @@ function scrub(text: string, hide: string[], to: string): string {
 export async function runReadPdf(root: string, args: Record<string, unknown>, pdf: PdfTools | undefined, signal: AbortSignal): Promise<ToolOutcome> {
   if (!pdf) return fail('PDF reading is not available here.')
   if (typeof args.path !== 'string' || !args.path.trim()) return fail('Give the path of the PDF, like "docs/manual.pdf", or "attachment:<id>" for an attached one.')
-  const raw = args.path.trim().replace(/^["']|["']$/g, '')
+  const raw = unquotePath(args.path)
 
   if (PREFIX.test(raw)) {
     const id = raw.slice('attachment:'.length)
@@ -54,7 +54,8 @@ export async function runReadPdf(root: string, args: Record<string, unknown>, pd
 
   let target
   try {
-    target = await resolveInProject(root, raw)
+    // The path as it was given: the guard takes its quotes off itself, and doing that twice could change the name.
+    target = await resolveInProject(root, args.path)
   } catch (e) {
     return fail(e instanceof PathError ? e.message : `Couldn't use "${raw}": ${(e as Error).message}`)
   }

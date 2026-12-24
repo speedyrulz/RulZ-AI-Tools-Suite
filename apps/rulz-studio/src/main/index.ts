@@ -9,6 +9,7 @@ import { defaultLibraryFolder } from './dataFolder'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { clipRefFromMediaUrl, createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
+import { createDatasetExport } from './library/exportDataset'
 import { isVideoPath, videoResponse } from './media'
 import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
@@ -16,6 +17,7 @@ import { queueNote } from './queueNote'
 import { postJobNote } from './rulzEvents'
 import { createSendHandlers, SendReceiver, sendDir } from './rulzSendto'
 import { createTestService, type TestServiceImpl } from './tests'
+import { libraryForTests } from './tests/library'
 import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
 import { createLoraCatalog } from './integrations/loras'
@@ -39,6 +41,7 @@ import type { RentalApi } from '@shared/rental'
 import { createLocalLoras } from './localLoras'
 import type { RentalService } from './rental/contract'
 import { createRentalHandlers } from './rental/handlers'
+import { createNotificationHandlers, createPageOpener, createRentalNotifier, createToaster } from './rental/notify'
 import { askBeforeQuit } from './rental/quit'
 import { startRental } from './rental/start'
 import { createServerRegistry, detectWsl, forgetGoneRental } from './servers'
@@ -55,6 +58,10 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 protocol.registerSchemesAsPrivileged([
   { scheme: 'studio-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }
 ])
+
+// Windows shows notifications only for an app that says who it is: the appId of electron-builder.yml, which the
+// installer's shortcut carries too.
+if (process.platform === 'win32') app.setAppUserModelId('com.rulz.studio')
 
 const primary = app.requestSingleInstanceLock(backgroundLockData())
 if (!primary) app.quit()
@@ -73,6 +80,8 @@ let likeness: LikenessService | undefined
 let rental: RentalService | undefined
 /** "Send to": looks in this app's inbox of the launcher for a LoRA that another RulZ app handed over. */
 let sendReceiver: SendReceiver | undefined
+/** A page a notification was clicked for; it is held until the window's page listens. */
+const pageOpener = createPageOpener((page) => send('openPage', page))
 /** Whether phone access is on (closing the window then hides it to the tray), and the one-time tray note. */
 let phoneSettings: { phoneEnabled(): boolean; noteShown(): boolean; setNoteShown(): void } | undefined
 let tray: Tray | null = null
@@ -188,6 +197,10 @@ function createWindow(theme: 'dark' | 'light'): void {
     }
   })
   mainWindow = win
+  pageOpener.loading()
+  win.webContents.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) pageOpener.loading()
+  })
   if (b.maximized) win.maximize()
   win.setMenuBarVisibility(false)
   // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
@@ -366,6 +379,8 @@ async function main(): Promise<void> {
   const localLoras = createLocalLoras({ servers: () => servers.list(), modelLibraryIndexPath: modelLibraryIndexPath(appData) })
   const handoff = createHandoff({
     library: lib,
+    libraryDir: () => settings.get().libraryDir,
+    openPath: (p) => shell.openPath(p),
     openExternal: async (url) => {
       if (isAllowedExternal(url, serverUrls())) await shell.openExternal(url)
     },
@@ -406,6 +421,7 @@ async function main(): Promise<void> {
     fileSize: createFileSize(),
     rental: rented,
     readLoras: (serverId) => models.loras(serverId),
+    hasTest: (testId) => tests?.list().some((t) => t.run.id === testId) ?? true,
     onJobs: (jobs) => {
       send('jobs', jobs)
       phoneHost?.jobsChanged(jobs)
@@ -426,7 +442,10 @@ async function main(): Promise<void> {
     onLibraryAdded: (items) => {
       send('libraryAdded', items)
       phoneHost?.libraryAdded(items)
-      tests?.libraryChanged(items.map((i) => i.testId).filter((t): t is string => !!t))
+      tests?.libraryChanged(
+        items.map((i) => i.testId).filter((t): t is string => !!t),
+        items.map((i) => i.jobId)
+      )
     }
   })
   scheduler = sched
@@ -485,7 +504,10 @@ async function main(): Promise<void> {
     recipes,
     scheduler: sched,
     library: lib,
-    loras: (serverId) => models.loras(serverId),
+    loras: (serverId, fresh) => {
+      if (fresh) models.forgetLoras()
+      return models.loras(serverId)
+    },
     holdGrid: (testId) => likenessService.holdGrid(testId),
     onTests: (list) => {
       send('tests', list)
@@ -497,21 +519,7 @@ async function main(): Promise<void> {
     }
   })
   const testService = tests
-  // a picture trashed in the Gallery, or a rebuild, changes what the tests see in the library
-  const ipcLibrary: Library = {
-    ...lib,
-    async trash(ids) {
-      const testIds = ids.map((id) => lib.get(id)?.testId).filter((t): t is string => !!t)
-      const r = await lib.trash(ids)
-      testService.libraryChanged(testIds)
-      return r
-    },
-    async rebuild() {
-      const r = await lib.rebuild()
-      testService.libraryChanged()
-      return r
-    }
-  }
+  const ipcLibrary = libraryForTests(lib, testService)
 
   // RulZ Render's list of downloadable model files, read once when the Models check first needs it
   let fileList: Manifest | undefined | null = null
@@ -532,7 +540,20 @@ async function main(): Promise<void> {
     openPath: (p) => shell.openPath(p)
   })
 
+  const datasets = createDatasetExport({
+    getItem: (id) => lib.get(id),
+    recipeTask: (recipeId) => recipes.get(recipeId)?.task,
+    libraryDir: () => settings.get().libraryDir,
+    chooseDirectory: async () => {
+      const opts = { title: 'Choose the folder for the training pictures', properties: ['openDirectory' as const, 'createDirectory' as const] }
+      const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
+    },
+    openPath: (p) => shell.openPath(p)
+  })
+
   const handlers = createHandlers({
+    datasets,
     modelsCheck,
     servers,
     scheduler: sched,
@@ -642,7 +663,27 @@ async function main(): Promise<void> {
     get: () => () => Promise.reject(new Error('Renting is not available: a file of RulZ Render is missing or damaged. Install the app again.'))
   })
   const rentalHandlers = createRentalHandlers(rented ?? noRental)
-  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers }, (e) =>
+  // The page subscribes to the events before it loads anything, so this call says that it can hear 'openPage'.
+  const rentalState = rentalHandlers['rental.state']
+  rentalHandlers['rental.state'] = (...args) => {
+    pageOpener.ready()
+    return rentalState(...args)
+  }
+  const toaster = createToaster({
+    supported: () => Notification.isSupported(),
+    create: (options) => new Notification(options),
+    onClick: () => {
+      showMainWindow()
+      pageOpener.open('rental')
+    }
+  })
+  const notifier = createRentalNotifier({
+    userDataDir: userData,
+    enabled: () => settings.notifications().rental,
+    show: (note) => toaster.show(note)
+  })
+  const notificationHandlers = createNotificationHandlers(settings, toaster)
+  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers, ...notificationHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)
@@ -661,6 +702,7 @@ async function main(): Promise<void> {
       void sched.refresh().catch(() => undefined)
     }
     send('rental', state)
+    notifier.state(state)
   })
   await sched.start()
   // After the queue has its jobs back: the rental asks how many are open before it decides anything.

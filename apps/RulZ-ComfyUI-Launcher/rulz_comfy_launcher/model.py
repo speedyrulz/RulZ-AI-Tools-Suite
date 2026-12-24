@@ -33,6 +33,9 @@ THEME_DARK = "dark"
 THEME_LIGHT = "light"
 THEMES = (THEME_DARK, THEME_LIGHT)
 
+READ_TRIES = 5            # a config file another program holds for a moment is read again
+READ_RETRY_SECONDS = 0.2
+
 
 def _new_id() -> str:
     return uuid.uuid4().hex[:12]
@@ -55,6 +58,17 @@ def _clamped_int(data: dict, key: str, default: int, lo: int, hi: int) -> int:
         return max(lo, min(hi, int(value)))
     except (OverflowError, ValueError):
         return default
+
+
+def _clean_text(value):
+    """Parsed JSON with half characters (a lone surrogate such as "\\ud800") replaced: they cannot be saved."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, list):
+        return [_clean_text(v) for v in value]
+    if isinstance(value, dict):
+        return {_clean_text(k): _clean_text(v) for k, v in value.items()}
+    return value
 
 
 @dataclass
@@ -238,11 +252,15 @@ class Settings:
     notify_stopped: bool = False   # tray message when a server stops
     ram_warn_percent: int = 10     # warn when free RAM is below this share of the total (1..50)
     ram_notify: bool = False       # also send a tray message for the low-RAM warning
+    notify_queue_done: bool = True   # a tray message when a queue has finished
+    notify_job_failed: bool = True   # a tray message when a job fails
     log_file_max_mb: int = 20      # size of one log file before a new one is started (1..500)
     log_files_keep: int = 10       # how many log files are kept per configuration (1..100)
     control_http_enabled: bool = False   # the HTTP control service on 127.0.0.1 (off by default)
     control_http_port: int = 8799        # its port (1024..65535)
     autostart_checked: bool = False      # a start at sign-in (Startup shortcut) also starts the checked ones
+    keep_awake: bool = True              # the PC does not go to sleep while a server's queue is running
+    low_space_gb: int = 20               # warn when a drive a start writes to has less free (0 = off)
 
     def to_dict(self) -> dict:
         return {
@@ -256,11 +274,15 @@ class Settings:
             "notify_stopped": self.notify_stopped,
             "ram_warn_percent": self.ram_warn_percent,
             "ram_notify": self.ram_notify,
+            "notify_queue_done": self.notify_queue_done,
+            "notify_job_failed": self.notify_job_failed,
             "log_file_max_mb": self.log_file_max_mb,
             "log_files_keep": self.log_files_keep,
             "control_http_enabled": self.control_http_enabled,
             "control_http_port": self.control_http_port,
             "autostart_checked": self.autostart_checked,
+            "keep_awake": self.keep_awake,
+            "low_space_gb": self.low_space_gb,
             "last_profile": self.last_profile,
             "geometry": self.geometry,
             "splitter": list(self.splitter),
@@ -292,17 +314,24 @@ class Settings:
         s.notify_stopped = _flag(data, "notify_stopped", False)
         s.ram_warn_percent = _clamped_int(data, "ram_warn_percent", 10, 1, 50)
         s.ram_notify = _flag(data, "ram_notify", False)
+        s.notify_queue_done = _flag(data, "notify_queue_done", True)
+        s.notify_job_failed = _flag(data, "notify_job_failed", True)
         s.log_file_max_mb = _clamped_int(data, "log_file_max_mb", 20, 1, 500)
         s.log_files_keep = _clamped_int(data, "log_files_keep", 10, 1, 100)
         s.control_http_enabled = _flag(data, "control_http_enabled", False)
         s.control_http_port = _clamped_int(data, "control_http_port", 8799, 1024, 65535)
         s.autostart_checked = _flag(data, "autostart_checked", False)
+        s.keep_awake = _flag(data, "keep_awake", True)
+        s.low_space_gb = _clamped_int(data, "low_space_gb", 20, 0, 10000)
         s.last_profile = str(data.get("last_profile") or "")
-        s.geometry = str(data.get("geometry") or "")
+        geometry = data.get("geometry")
+        s.geometry = geometry if isinstance(geometry, str) and geometry.isascii() else ""   # base64
         splitter = data.get("splitter") or []
         if isinstance(splitter, list):
-            s.splitter = [int(x) for x in splitter
-                          if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)]
+            sizes = [x for x in splitter if isinstance(x, (int, float)) and not isinstance(x, bool)
+                     and not (isinstance(x, float) and not math.isfinite(x))]
+            if all(0 <= x <= 100000 for x in sizes):   # Qt takes 32-bit sizes only
+                s.splitter = [int(x) for x in sizes]
         return s
 
 
@@ -317,35 +346,57 @@ class ConfigStore:
         # Set when the unreadable config file could not be moved aside: save() must not
         # overwrite it until the move works.
         self._unsaved_backup: Path | None = None
+        # Set when the config file was there but another program or a lost drive kept it from being read
+        # ("unreadable"), or when there was none ("missing"). save() then never replaces a file whose
+        # content was not loaded.
+        self._not_loaded = ""
 
     # -- loading and saving -------------------------------------------------
+    def _read_text(self) -> str:
+        """The text of the config file. A read that fails (a backup or virus scanner holds the file, a network
+        drive is not back yet) is tried again for about a second; a missing file is not."""
+        for left in range(READ_TRIES - 1, -1, -1):
+            try:
+                return self.path.read_text(encoding="utf-8-sig")   # with or without a BOM
+            except FileNotFoundError:
+                raise
+            except OSError:
+                if not left:
+                    raise
+                time.sleep(READ_RETRY_SECONDS)
+        raise AssertionError("not reached")
+
     def load(self) -> None:
         self.profiles = []
         self.settings = Settings()
         self.load_error = ""
         self._unsaved_backup = None
-        if not self.path.exists():
+        self._not_loaded = ""
+        try:
+            text = self._read_text()
+        except FileNotFoundError:
+            self._not_loaded = "missing"   # the first start, or its drive is not there yet: see save()
             self.profiles.append(Profile())
             return
+        except OSError as exc:
+            # Not damaged as far as anyone knows, so it stays where it is.
+            self._not_loaded = "unreadable"
+            self.load_error = (f"The config file could not be read ({exc}). It was left as it is, and your "
+                               "configurations are not shown. Changes will not be saved. Close the launcher and "
+                               "start it again once no other program uses the file.")
+            self.profiles.append(Profile())
+            return
+        except UnicodeDecodeError as exc:
+            self._set_aside(exc)
+            return
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8-sig"))   # with or without a BOM
+            data = _clean_text(json.loads(text))
             if not isinstance(data, dict):
                 raise ValueError("the file does not hold a JSON object")
             if "profiles" in data and not isinstance(data["profiles"], list):
                 raise ValueError("'profiles' is not a list")
-        except (OSError, ValueError) as exc:
-            # Keep the unreadable file instead of overwriting it on the next save.
-            backup = self.path.with_name(f"{self.path.stem}.unreadable-{int(time.time())}.json")
-            try:
-                os.replace(self.path, backup)
-                self.load_error = (f"The config file could not be read ({exc}). "
-                                   f"It was kept as {backup.name} and a new one was started.")
-            except OSError:
-                self._unsaved_backup = backup
-                self.load_error = (f"The config file could not be read ({exc}) and could not be "
-                                   "set aside. Changes will not be saved until the file can be "
-                                   "set aside.")
-            self.profiles.append(Profile())
+        except (ValueError, RecursionError) as exc:   # RecursionError: lists nested thousands deep
+            self._set_aside(exc)
             return
         self.settings = Settings.from_dict(data.get("settings"))
         seen = set()
@@ -358,6 +409,39 @@ class ConfigStore:
         if not self.profiles:
             self.profiles.append(Profile())
 
+    def _set_aside(self, exc: Exception) -> None:
+        """Keep the damaged file instead of overwriting it on the next save, and start with a new one."""
+        backup = self.path.with_name(f"{self.path.stem}.unreadable-{int(time.time())}.json")
+        try:
+            os.replace(self.path, backup)
+            self.load_error = (f"The config file could not be read ({exc}). "
+                               f"It was kept as {backup.name} and a new one was started.")
+        except OSError:
+            self._unsaved_backup = backup
+            self.load_error = (f"The config file could not be read ({exc}) and could not be "
+                               "set aside. Changes will not be saved until the file can be "
+                               "set aside.")
+        self.profiles.append(Profile())
+
+    @property
+    def unreadable(self) -> bool:
+        """The config file is there but could not be read, so its configurations are not known."""
+        return self._not_loaded == "unreadable"
+
+    def _refuse_to_replace(self) -> None:
+        """Raise OSError when the config file is there but its content was never loaded."""
+        try:
+            os.stat(self.path)
+        except FileNotFoundError:
+            return   # nothing there to lose (a drive that is still away fails at the write)
+        except OSError:
+            pass     # it cannot be looked at: treat it as there
+        if self._not_loaded == "missing":
+            raise OSError("a config file that was not there when the launcher started is there now, so it was "
+                          "not overwritten. Close the launcher and start it again to use that file")
+        raise OSError("the config file could not be read when the launcher started, so it was not overwritten. "
+                      "Close the launcher and start it again")
+
     def to_dict(self) -> dict:
         return {
             "version": CONFIG_VERSION,
@@ -366,6 +450,8 @@ class ConfigStore:
         }
 
     def save(self) -> None:
+        if self._not_loaded:
+            self._refuse_to_replace()
         if self._unsaved_backup is not None:
             try:
                 if self.path.exists():
@@ -378,9 +464,10 @@ class ConfigStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         text = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
-        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        with open(tmp, "w", encoding="utf-8", errors="replace", newline="\n") as handle:
             handle.write(text + "\n")
         os.replace(tmp, self.path)
+        self._not_loaded = ""
 
     # -- profile helpers ----------------------------------------------------
     def find(self, profile_id: str) -> Profile | None:
