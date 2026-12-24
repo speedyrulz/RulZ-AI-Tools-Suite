@@ -11,8 +11,8 @@ const UPDATE_MS = 200
 const MAX_PER_BLOCK = 2000
 /** Text of these never runs on into the next one. */
 const BLOCKS = 'p, li, pre, td, th, h1, h2, h3, h4, h5, h6, blockquote, div, dt, dd'
-/** A button's label is not the message's text; the MathML of a formula is a hidden second copy. */
-const SKIPPED = 'button, .katex-mathml'
+/** A button's label and an error about a drawing are not the message's text; the MathML of a formula is a hidden second copy. */
+const SKIPPED = 'button, [role="alert"], .katex-mathml'
 
 /** The matches in one marked element. Static ranges: live ones would each be updated with every change of the page. */
 function rangesIn(root: Element, pattern: RegExp): StaticRange[] {

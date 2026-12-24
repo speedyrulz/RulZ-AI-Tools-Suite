@@ -255,3 +255,13 @@ DRY and XTC can also be set as a model's defaults in its load settings, and the 
 ## Markdown and code
 
 Replies render Markdown with tables, task lists and syntax-highlighted code blocks with a copy button. Maths written as `$…$`, `$$…$$`, `\(…\)` or `\[…\]` renders with KaTeX.
+
+### Diagrams
+
+*(0.105.0)* A finished **Mermaid** code block (a flowchart, sequence diagram, Gantt chart, pie chart and so on) has a **Draw** button beside **Copy**. It shows the diagram in place of the code; **Code** switches back. Nothing is drawn until you press it. Drawing works without internet.
+
+- The diagram uses the app's dark or light theme, also when the text asks for another one. A wide or tall diagram scrolls inside its block.
+- If a diagram can't be drawn, the reason stands above the code.
+- Very big diagrams are refused, because they could freeze the window: more than 20,000 characters or 300 connections, for example. One that takes longer than 5 seconds is stopped.
+- Pictures inside a diagram and animated lines are not drawn.
+- A search that finds words inside a drawn diagram switches it back to code to show them.

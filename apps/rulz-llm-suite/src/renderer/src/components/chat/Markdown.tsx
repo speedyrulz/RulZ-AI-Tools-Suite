@@ -1,13 +1,15 @@
 import hljs from 'highlight.js/lib/common'
-import { Check, Copy } from 'lucide-react'
-import { Children, isValidElement, memo, useMemo, useState, type ReactElement, type ReactNode } from 'react'
+import { Check, Code, Copy, LoaderCircle, TriangleAlert, Workflow } from 'lucide-react'
+import { Children, createContext, isValidElement, memo, useContext, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type Options } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import type { SearchField } from '@shared/chatSearch'
+import { type PlaceRef, type SearchField, searchPattern } from '@shared/chatSearch'
 import { cn } from '../../lib/format'
 import { liveBlocks, liveCodeHead } from '../../lib/mdBlocks'
+import { useFind } from '../../stores/find'
+import { canDraw, Drawing } from './Drawing'
 
 /**
  * Models often write LaTeX as \( … \) and \[ … \]; remark-math only knows $ and $$.
@@ -65,14 +67,38 @@ function LiveCode({ code, lang }: { code: string; lang?: string }) {
   )
 }
 
+/** The place in the text around it a search jumped to, a new object per jump (stores/find.ts, show). Not a prop of Markdown, which would parse the text again for each jump. */
+export const JumpContext = createContext<PlaceRef | null>(null)
+
+const codeButton = 'flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-hover hover:text-text'
+
 export function CodeBlock({ code, lang, live = false }: { code: string; lang?: string; live?: boolean }) {
   const [copied, setCopied] = useState(false)
+  // The diagram asked for, which goes when the code changes. Not remembered anywhere: nothing is drawn without a click.
+  const [asked, setAsked] = useState<{ code: string; shown?: boolean; error?: string } | null>(null)
+  const drawing = asked?.code === code ? asked : null
+  const on = !!drawing && !drawing.error
+
+  // A search that jumps to words in here has to show them: a drawing has no text on the page.
+  const jump = useContext(JumpContext)
+  const [seen, setSeen] = useState(jump)
+  if (jump !== seen) {
+    setSeen(jump)
+    if (jump && on && searchPattern(useFind.getState().query)?.test(code)) setAsked(null)
+  }
+
   return (
     <div className="group/code my-3 overflow-hidden rounded-lg border border-border bg-code">
-      <div className="flex items-center justify-between border-b border-border px-3 py-1 text-[11px] text-faint">
-        <span className="font-mono">{lang || 'text'}</span>
+      <div className="flex items-center border-b border-border px-3 py-1 text-[11px] text-faint">
+        <span className="mr-auto font-mono">{lang || 'text'}</span>
+        {!live && canDraw(lang) && (
+          <button className={codeButton} onClick={() => setAsked(on ? null : { code })}>
+            {!on ? <Workflow size={12} /> : drawing.shown ? <Code size={12} /> : <LoaderCircle size={12} className="animate-spin" />}
+            {!on ? 'Draw' : drawing.shown ? 'Code' : 'Drawing…'}
+          </button>
+        )}
         <button
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-hover hover:text-text"
+          className={codeButton}
           onClick={() => {
             void navigator.clipboard.writeText(code)
             setCopied(true)
@@ -83,9 +109,18 @@ export function CodeBlock({ code, lang, live = false }: { code: string; lang?: s
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre className="m-0 overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed">
-        {live ? <LiveCode code={code} lang={lang} /> : <CodeHtml code={code} lang={lang} />}
-      </pre>
+      {drawing?.error && (
+        <div role="alert" className="flex items-start gap-2 border-b border-border px-3 py-2 text-xs text-danger-text">
+          <TriangleAlert size={14} className="mt-px shrink-0" />
+          <span className="min-w-0 break-words">{drawing.error}</span>
+        </div>
+      )}
+      {on && <Drawing code={code} onShown={() => setAsked({ code, shown: true })} onFail={(error) => setAsked({ code, error })} />}
+      {!(on && drawing.shown) && (
+        <pre className="m-0 overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed">
+          {live ? <LiveCode code={code} lang={lang} /> : <CodeHtml code={code} lang={lang} />}
+        </pre>
+      )}
     </div>
   )
 }
