@@ -2,6 +2,7 @@
 venv/
 __pycache__/
 *.pyc
+/data_inspection/
 /output/
 /models/
 /llama.cpp/

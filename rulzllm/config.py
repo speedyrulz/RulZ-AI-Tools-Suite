@@ -20,6 +20,7 @@ NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 BASE_FORMATS = ("bf16", "int8", "4bit")
 SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
 LONG_SESSIONS = ("cut", "drop", "middle")
+DETECT_RULES = ("head", "all")
 SCHEDULES = ("cosine", "linear", "constant")
 LOSSES = ("liger", "chunked")
 GPU_MODES = ("one", "two_copies", "split", "train_helper")
@@ -58,6 +59,10 @@ class DataConfig:
     held_out: HeldOutConfig = field(default_factory=HeldOutConfig)
     text_window: int = 4096
     text_overlap: int = 256
+    # How `kind: auto` tells an RE export (rows with task ids) from plain chat: "head" by a file's first rows, "all" by
+    # searching the whole file for a task id. Runs made before 0.12.0 have no such key, so the default is their rule
+    # and "head" is left out wherever configs are written, hashed or compared; the WebUI writes "all" for new runs.
+    detect: str = "head"
 
 
 @dataclass
@@ -170,7 +175,8 @@ def _number(kind: str, val: Any, key: str):
 
 # Fields left blank in the YAML (null) that then mean their default. Not every null does: train.max_grad_norm (no
 # clipping), lora.exclude and the switches (off) had a meaning of their own before, which existing runs rely on.
-_BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan")}
+_BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan"),
+                     (DataConfig, "detect")}
 
 
 def _blank(cls, f, raw: dict):
@@ -244,6 +250,7 @@ def _check(cfg: RunConfig) -> None:
         need(s.kind in SOURCE_KINDS, f"data.sources[{i}].kind must be one of {', '.join(SOURCE_KINDS)}")
     need(int(cfg.data.max_tokens) >= 256, "data.max_tokens must be at least 256")
     need(cfg.data.long_sessions in LONG_SESSIONS, f"data.long_sessions must be one of {', '.join(LONG_SESSIONS)}")
+    need(cfg.data.detect in DETECT_RULES, f"data.detect must be one of {', '.join(DETECT_RULES)}")
     need(int(cfg.data.held_out.every) >= 0, "data.held_out.every must be 0 (none) or more")
     need(0 <= int(cfg.data.text_overlap) < int(cfg.data.text_window), "data.text_overlap must be below text_window")
     need(int(cfg.lora.rank) >= 1, "lora.rank must be at least 1")
@@ -317,8 +324,18 @@ def load(path: str | Path) -> RunConfig:
     return from_dict(raw)
 
 
+def without_default_detect(data: dict) -> dict:
+    """A `data` section as a dict without `detect` when it is "head" (changed in place): a config of a run made before
+    the setting existed then reads, hashes and compares as it always did, and those versions can still read it."""
+    if data.get("detect", "head") == "head":
+        data.pop("detect", None)
+    return data
+
+
 def to_dict(cfg: RunConfig) -> dict:
-    return dataclasses.asdict(cfg)
+    d = dataclasses.asdict(cfg)
+    without_default_detect(d["data"])
+    return d
 
 
 # Keys that do not change what a training step computes (where files go, how often things are saved or exported).
