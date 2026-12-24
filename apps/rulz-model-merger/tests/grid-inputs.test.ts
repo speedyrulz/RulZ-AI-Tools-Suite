@@ -132,6 +132,16 @@ describe('stageInputs', () => {
     expect(await inputFiles()).toEqual([])
   })
 
+  it('removes a partial copy of an earlier run, and nothing else', async () => {
+    await put(path.join(folders.base, 'input', '.rulz-input-0123456789abcdef.tmp'), 'half')
+    await put(path.join(folders.base, 'input', '.rulz-input-notes.tmp'), 'mine')
+    await put(path.join(folders.comfy, 'input', 'new.png'), 'new')
+    await stageInputs([{ '1': load('new.png') }], folders)
+    const left = await inputFiles()
+    expect(left).toHaveLength(2)
+    expect(left).toContain('.rulz-input-notes.tmp')
+  })
+
   it('refuses ".." and leaves full paths to ComfyUI', async () => {
     await put(path.join(folders.comfy, 'secret.png'), 'secret')
     for (const name of ['../secret.png', 'sub/../../secret.png', '.. [output]']) {
