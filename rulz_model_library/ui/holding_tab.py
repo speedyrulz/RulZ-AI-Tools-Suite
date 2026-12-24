@@ -75,7 +75,7 @@ def history_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
         else:
             text = 'Never finished'
         what = str(h.get('label') or h.get('op') or '')
-        if h.get('batch') and h.get('op') != 'batch':
+        if h.get('batch') and h.get('op') not in ('batch', 'backup-batch', 'backup-check'):  # not the batch's own row
             what += ' (in a batch)'  # one file of a batch move to Holding
         out.append({'id': n, 'when': fmt_date(h.get('time')), 'what': what,
                     'name': str(h.get('name') or ''), 'frm': str(h.get('from') or ''), 'to': str(h.get('to') or ''),
