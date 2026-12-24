@@ -2171,8 +2171,11 @@ No GPU and nothing written. `draft`:
 ```
 {target: "pc" | "<instance>", name, picks: [{key}] (order = c1, c2 ...), soups: [[pick index, ...]],
  prompts: [{text, kind: "face" | "body" | "both"}], seeds: [1, 2] or "1, 2", strengths: [0.8, 1.0] or "0.8 1",
- devices: ["cuda:0", ...]}
+ devices: ["cuda:0", ...], base: true | false}
 ```
+
+`base` ("Also render without the LoRA"; the page ticks it, a draft without the key means false; 400 when it is not a
+boolean) adds strength 0, rendered once for the whole test (`without_once`), and `pictures` counts it once.
 
 400 for an unknown or repeated key, a soup index out of range, a bad device or prompt kind. Answer:
 
@@ -2232,11 +2235,21 @@ asks an instance.
         strengths, devices, pictures},
  results: null | {complete, scale ("run" | "references" | null), scale_note, best_strength: {cid: strength | null},
                   winner: null | {contestant, strength, combined, label}, render: {width, height, steps, cfg, seconds,
-                  gpus}},
+                  gpus}, measures: null | {clarity, framing: {ok, note}, copy: {ok, note, limit, baseline}},
+                  suggested: null | {contestant, strength, label (null when nothing is suggested), why,
+                  not_checked: [..]}},
  grid: {columns: [{contestant, label, kind, strength, face, body, gold, combined, n, winner, best}],
         rows: [{prompt_index, prompt, kind, seed, cells: [null | {face, body, gold, combined, img}]}]},
  exports: {grid: ["grid.jpg" | "grid_01.jpg" ...], scores: bool, report: bool}}
 ```
+
+- A test with the extra measures (`docs/lora-test-contract.md`, section 4) also has, on each column, `clarity, soft,
+  framing: {kept, counted, base_miss} | null, copy, copied, copy_limit` and, on each cell, `clarity, frame, kept, copy,
+  copy_of` (a file name, never a folder). `measures` and `suggested` are null for a test of an older Trainer, and the
+  page then shows none of it. A suggestion naming an unknown contestant or strength 0 is shown as none.
+- The strength 0 column is shown as "No LoRA" with no Pick button; a winner at strength 0 reads "Winner: no LoRA
+  (strength 0) ... No save scored higher." (the last sentence only on a complete test). The suggestion is shown under the winner, labelled as advice, with what was
+  not checked. A pick's strength is null when the file's best strength is 0.
 
 - States: `queued`, `loading`, `rendering`, `scoring` (active), and `done`, `stopped`, `refused`, `failed`, `lost`
   ("Lost on the instance": the instance no longer has a test it had; not active, nothing to stop), `unknown`. A dead
