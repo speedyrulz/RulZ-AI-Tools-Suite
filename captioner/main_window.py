@@ -1182,8 +1182,9 @@ class MainWindow(QMainWindow):
 
     def _reason_changed(self, i):
         code = self.reason_box.itemData(i) or ""
-        self.model.recheck()  # as when Needs review is picked: list what is true now
+        # before the check: it can fill the box anew, which then shows the problem the grid is filtered by
         self._refilter(lambda: self.proxy.set_filter(reason=code))
+        self.model.recheck()  # as when Needs review is picked: list what is true now
         self._update_stats()
 
     def _sort_changed(self, i):

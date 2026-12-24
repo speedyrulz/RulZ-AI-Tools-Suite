@@ -789,6 +789,13 @@ class PreviewWindow(QDialog):
         if self.save_typed():
             self.step(1)
 
+    def _enter(self, e):
+        """Ctrl+Enter, or with Shift: a key held down must not mark image after image nobody looked at."""
+        if not e.modifiers() & Qt.ShiftModifier:
+            self.save_and_next()
+        elif not e.isAutoRepeat():
+            self.check_and_next()
+
     def check_and_next(self):
         """Save what was typed, mark the caption as checked and show the next image. Nothing is marked when the
         save fails."""
@@ -839,7 +846,7 @@ class PreviewWindow(QDialog):
                 self.step(1 if k == Qt.Key_PageDown else -1)
                 return True
             if k in (Qt.Key_Return, Qt.Key_Enter) and ev.modifiers() & Qt.ControlModifier:
-                self.check_and_next() if ev.modifiers() & Qt.ShiftModifier else self.save_and_next()
+                self._enter(ev)
                 return True
         return super().eventFilter(obj, ev)
 
@@ -847,7 +854,7 @@ class PreviewWindow(QDialog):
         k = e.key()
         ctrl = bool(e.modifiers() & Qt.ControlModifier)
         if k in (Qt.Key_Return, Qt.Key_Enter) and ctrl:
-            self.check_and_next() if e.modifiers() & Qt.ShiftModifier else self.save_and_next()
+            self._enter(e)
         elif k in (Qt.Key_PageDown, Qt.Key_Right):
             self.step(1)
         elif k in (Qt.Key_PageUp, Qt.Key_Left):
