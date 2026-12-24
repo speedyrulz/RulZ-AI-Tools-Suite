@@ -3,7 +3,7 @@
 Written 2026-12-20. Status: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
 runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Stage 2, the apps' step commands, is built
 (launcher 1.52.0) and described in `workflow-steps.md`; they have run through the runner with pretend models only, no
-real model, GPU or rental yet.
+real model, GPU or rental yet. Stage 3, the window, is built (launcher 1.53.0, behind the setting **Workflows (preview)**).
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
@@ -109,13 +109,13 @@ ended. Without it such a workflow keeps every other one from starting. Its drawi
 Decided by the owner on 2026-12-20:
 
 - The eight native apps get web screens, and everything new uses the new look.
-- The single app is called **RulZ AI Studio**. Today's RulZ Studio is renamed **RulZ Render**, so that the two are not
-  mixed up. Until that rename is done, this document and the contract use the old name for the app as it is today.
+- The single app is called **RulZ AI Studio**. RulZ Studio was renamed **RulZ Render** (launcher 1.49.0), so that the two are
+  not mixed up. Its folder and ids keep `rulz-studio`.
 
 Decided by the owner on 2026-12-21:
 
-- The PC is kept from going to sleep while a workflow works, from stage 3 on, with a switch to turn that off. Nothing does
-  this today, in any app.
+- The PC is kept from going to sleep while a workflow works, from stage 3 on, with a switch to turn that off. Built in
+  1.53.0 (`src/runner/awake.ts`).
 
 Open, each with what happens if nobody changes it:
 
@@ -183,7 +183,7 @@ Workflows window  --reads/writes-->  run folder  <--reads/writes--  runner  --st
 ## The job contract, version 1
 
 **The full text is [job-contract.md](job-contract.md); where this summary differs, that one counts.** It generalises what
-RulZ Studio and the Trainer already use (`apps/RulzTrainer/docs/score-contract.md`). Good and bad cases are in
+RulZ Render and the Trainer already use (`apps/RulzTrainer/docs/score-contract.md`). Good and bad cases are in
 `tests/fixtures/job-contract.json`, which every app runs, as `send-to.json` does today.
 
 ```

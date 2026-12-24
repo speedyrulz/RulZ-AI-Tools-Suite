@@ -69,8 +69,8 @@ Update one app or all of them, read what changed first, or go back to an older r
 <summary>More details</summary>
 
 - **Updates** (a chip on the home page) lists each app with an update: your version and the new one, its date and size,
-  and one line from the notes of up to five releases in between. **Full notes** opens the rest on GitHub. Apps
-  installed from git show **New commits** instead.
+  and one line from the notes of up to five releases in between. **Full notes** opens the rest on GitHub; for apps
+  installed from source, **New commits** lists every change since your copy.
 - **Other versions**, on an app's page, lists its 10 newest releases. **Install this version** puts one in place of
   yours. Settings saved by a newer version may not load in an older one.
 - **Hold:** installing any release but the newest holds the app, and **Hold at this version** holds the one you have. A
@@ -182,7 +182,8 @@ settings.
 
 - The install folder and program file are there, setup finished, and the Python environment runs.
 - PyTorch's CUDA is not newer than your NVIDIA driver's, and `onnxruntime` and `onnxruntime-gpu` are not both installed.
-- WSL has `Ubuntu-24.04` for the ComfyUI apps.
+- For RulZ ComfyUI Launcher, whether WSL has `Ubuntu-24.04`. It is only a warning: WSL is needed only for a ComfyUI that
+  runs there.
 - The drive has room: a warning below 20 GB, a problem below 5 GB.
 
 **Repair** appears when setup is unfinished or the Python environment does not run; nothing else is fixed for you. **Copy
@@ -239,6 +240,12 @@ More in the wiki: [Rentals](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wi
 
 </details>
 
+### Workflows (preview)
+
+Runs several apps one after the other: collect pictures, prepare and caption them, train a LoRA and test it. Off at first;
+turn on **Workflows (preview)** in Settings. It has not yet been tried with real models. More in the wiki:
+[Workflows](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflows).
+
 ### Keys and tokens
 
 Save your Hugging Face, vast.ai, Civitai and GitHub keys once in Settings.
@@ -289,7 +296,7 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [RulZ Simple Video Clip Extractor](apps/rulz-simple-video-clip-extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor) |
 | [RulZ LLM Suite](apps/rulz-llm-suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering and an API server | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite) |
 | [RulZ Coding Agent](apps/rulz-coding-agent) | LLM | Describe an app in plain English and a local model builds it | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent) |
-| [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) |
+| [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers in WSL or on Windows | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) |
 | [RulZ Model Merger](apps/rulz-model-merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger) |
 | [RulZ Render](apps/rulz-studio) | ComfyUI | Renders pictures and clips on your ComfyUI servers from recipes, edits pictures, tests LoRAs in grids and helps write prompts | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulZ-Render) |
 | [RulZ Workflow to Bucket Helper](apps/RulZ-Workflow-to-Bucket-Helper) | ComfyUI | Packs a ComfyUI workflow, its models and its custom nodes into a Hugging Face bucket you download onto a cloud GPU pod | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflow-to-Bucket) |

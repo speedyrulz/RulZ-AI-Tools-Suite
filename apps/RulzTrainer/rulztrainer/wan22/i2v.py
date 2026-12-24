@@ -8,7 +8,11 @@ posterior mode of the clip [first frame, zeros for frames 1..F-1], normalized wi
 A picture trains as a one-frame clip with itself as the start picture (ai-toolkit), frames = 1."""
 from __future__ import annotations
 
+import contextlib
+
 import torch
+
+from ..familycommon import still_vae_cache_disabled
 
 CONDITION_CHANNELS = 20  # 4 mask channels + 16 latent channels
 
@@ -34,7 +38,9 @@ def condition_latent(vae, first_frame: torch.Tensor, frames: int, height: int, w
     z_dim = vae.config.z_dim
     latents_mean = torch.tensor(vae.config.latents_mean).view(1, z_dim, 1, 1, 1).to(param.device, torch.float32)
     latents_std = 1.0 / torch.tensor(vae.config.latents_std).view(1, z_dim, 1, 1, 1).to(param.device, torch.float32)
-    latent = vae.encode(video).latent_dist.mode()  # diffusers' retrieve_latents(sample_mode="argmax")
+    # (a picture alone: no later chunk reads the causal features; a clip's chunks do)
+    with still_vae_cache_disabled(vae, "encoder") if frames == 1 else contextlib.nullcontext():
+        latent = vae.encode(video).latent_dist.mode()  # diffusers' retrieve_latents(sample_mode="argmax")
     latent = (latent.to(torch.float32) - latents_mean) * latents_std
 
     temporal = int(getattr(vae.config, "scale_factor_temporal", None) or 4)

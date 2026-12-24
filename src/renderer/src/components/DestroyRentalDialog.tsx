@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, CircleDashed, ExternalLink, Loader2, Trash
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { VAST_INSTANCES_URL, type DestroyAsk } from '@shared/rentals'
 import { errorMessage, invoke } from '../lib/api'
+import { openLink } from '../stores/apps'
 import { cn } from '../lib/format'
 import {
   askExpired,
@@ -148,7 +149,7 @@ export function DestroyRentalDialog({
     footer = (
       <>
         {shown?.outcome === 'unclear' && (
-          <Button onClick={() => void invoke('shell:openExternal', VAST_INSTANCES_URL)}>
+          <Button onClick={() => openLink(VAST_INSTANCES_URL)}>
             <ExternalLink className="size-4" /> Open vast.ai
           </Button>
         )}

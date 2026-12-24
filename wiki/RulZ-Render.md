@@ -8,6 +8,11 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.19.0**: sort through the gallery faster. In a picture's detail view the keyboard moves, rates, marks and deletes; Next
+  goes on past the loaded pictures; stars and tags can be set for a whole selection; **Show batch** lists what was queued
+  together. **Compare** shows an edit before and after with a divider to drag, also on the Edit page. RulZ Image Tournament
+  now gets copies: before, a tournament could move the losing pictures out of your gallery
+  (`RulZ-Render-Setup-0.19.0.exe`).
 - **0.18.1**: the setup no longer crashes now and then right after its start, before it installed anything. The app itself
   works as before (`RulZ-Render-Setup-0.18.1.exe`).
 - **0.18.0**: a job that waits for RAM while ComfyUI is idle now has a **Free ComfyUI's memory** button. Before, a video
@@ -142,6 +147,15 @@ your servers, shows live previews and files every result in a gallery that remem
    setting; **Use these settings** puts them back on the Create page (same seed, same card gives the same picture),
    **Same with a new seed** does the same with a new seed. Rate, tag, move to the Recycle Bin, send to Image
    Tournament or Image Grid, or **Open in ComfyUI**.
+   - **Keys in the detail view:** Left and Right move, 1 to 5 rate, 0 clears the rating, M marks (adds to the selection),
+     Delete moves to the Recycle Bin and opens the next picture. It asks first, unless you switch that off for as long as
+     the window is open.
+   - **Selected pictures** (Ctrl- or Shift-click, or M): rate them all, add or remove a tag, send them on, or delete them.
+   - **Show batch** lists the pictures queued together with this one.
+   - **Show original** and **Compare**, on pictures made on the Edit page: before and after in one frame with a divider to
+     drag, fitted or at 100%.
+   - **Image Tournament gets copies**, kept in the `Tournament` folder of your library folder, because it can move losing
+     pictures away. RulZ Render never deletes them; Settings shows their size and opens the folder.
 4. **Test:** try a LoRA in a grid.
    - **Strength sweep:** one LoRA at several strengths (0 to 1.25 by default), same seeds in every column.
    - **Checkpoint compare:** the files one training run saved, found by the step number at the end of their names,

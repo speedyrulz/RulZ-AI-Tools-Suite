@@ -30,8 +30,22 @@ export function statusFor(ref: RequirementRef, status: RequirementStatus | undef
   if (!status || !ref.minVersion) return status
   const label = requirementRefLabel(ref)
   if (!status.ok || !status.version || !olderThan(status.version, ref.minVersion)) return { ...status, label }
+  if (ref.viaPy && status.pyVersion && !olderThan(status.pyVersion, ref.minVersion)) {
+    return { ...status, label, detail: `Python ${status.pyVersion}` }
+  }
   const found = status.version.split('.').slice(0, 2).join('.')
   return { ...status, label, ok: false, detail: `Python ${found} is too old for this app` }
+}
+
+/**
+ * What an update or repair asks for. An app whose setup keeps its Python environment runs on the Python in there
+ * (`venvVersion` reads it), so the one on PATH only has to pass the general check.
+ */
+export function refsForInstalled(refs: RequirementRef[], venvVersion: (folder: string) => string | null): RequirementRef[] {
+  return refs.map((ref) => {
+    const has = ref.minVersion && ref.keepsVenv ? venvVersion(ref.keepsVenv) : null
+    return has && !olderThan(has, ref.minVersion!) ? { ...ref, minVersion: undefined } : ref
+  })
 }
 
 // What each prerequisite is and how to install it by hand, for when winget can't do it.

@@ -97,6 +97,14 @@ class _Thread(QThread):
             elif self.job in FILE_JOBS:
                 self.done.emit(f"Could not finish: {e}")
                 self._report_failure(f"Could not finish: {e}")
+            elif self.job == "remove":
+                self.done.emit(f"Couldn't remove the folder: {e}")
+                # shown in a window too: the scan that comes after a removal writes over the line in the sidebar
+                self.reported.emit("Remove folder", f"The folder couldn't be removed completely: {e}.\n\nPlease try "
+                                                    "again. The files on your PC are not affected.", [], "")
+                self.changed.emit()  # some of its photos may be gone from the library already
+            elif self.job == "regroup":
+                self.done.emit(f"Couldn't regroup the faces: {e}")
             else:
                 self.done.emit(f"Scan failed: {e}")
         finally:

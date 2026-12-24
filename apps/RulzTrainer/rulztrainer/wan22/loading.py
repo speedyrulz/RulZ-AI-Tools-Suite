@@ -24,6 +24,7 @@ accumulates variance in fp32 internally), keep each prompt's real tokens ([S_rea
 """
 from __future__ import annotations
 
+import functools
 import html
 import json
 import logging
@@ -137,29 +138,47 @@ def resolve_text_quant(quant: str) -> str:
 # ---------------------------------------------------------------- safetensors helper (scaled fp8 + comfy_quant)
 
 
-def _read_scaled_state(path: str | Path, dtype=torch.bfloat16) -> dict:
+def _rescaled(w, scale: torch.Tensor, dtype) -> torch.Tensor:
+    w = w.resolve() if isinstance(w, sf.LazyWeight) else w
+    return (w.to(torch.float32) * scale.to(torch.float32)).to(dtype)
+
+
+def _read_scaled_state(path: str | Path, dtype=torch.bfloat16, lazy=None) -> dict:
     """Read a ComfyUI single file via moss.single_file.read_state (bf16/fp16/fp32, weight_scale fp8, int8_convrot,
-    nvfp4), and also dequantize legacy ComfyUI `scaled_fp8` files whose per-layer scales are named `*.scale_weight`."""
-    state = sf.read_state(path, dtype)
+    nvfp4), and also dequantize legacy ComfyUI `scaled_fp8` files whose per-layer scales are named `*.scale_weight`.
+    lazy: read_state's (a LazyWeight takes its legacy scale along, applied when it is resolved)."""
+    state = sf.read_state(path, dtype, lazy)
     scale_keys = [k for k in state if k.endswith(".scale_weight")]
     if scale_keys:
         with safe_open(str(path), "pt") as f:
             for sk in scale_keys:
                 state.pop(sk, None)
                 wkey = sk[: -len(".scale_weight")] + ".weight"
-                if wkey in state and isinstance(state[wkey], torch.Tensor):
-                    scale = f.get_tensor(sk).to(torch.float32)
-                    state[wkey] = (state[wkey].to(torch.float32) * scale).to(dtype)
+                w = state.get(wkey)
+                if isinstance(w, sf.LazyWeight):
+                    scale = f.get_tensor(sk).clone()  # (a view would keep the file mapped a second time)
+                    state[wkey] = sf.LazyWeight(w.shape, dtype, functools.partial(_rescaled, w, scale, dtype))
+                elif isinstance(w, torch.Tensor):
+                    state[wkey] = _rescaled(w, f.get_tensor(sk), dtype)
     for k in list(state):
         if k == "scaled_fp8" or k.endswith((".scale_input", ".input_scale", ".comfy_attention.config")):
             state.pop(k, None)
     return state
 
 
+def _is_block_weight(key: str) -> bool:
+    """A transformer block's weight that may stay in its file until install_state's turn for the layer (a key of
+    either naming, with or without a prefix); the fp32 islands are read at once."""
+    name = wsf._convert(key.split("diffusion_model.", 1)[-1])
+    return name.endswith(".weight") and QUANT_FILTER(name) and not wsf.is_fp32_key(name)
+
+
 def _read_dit_state(path: str | Path, dtype=torch.bfloat16) -> dict:
     """_read_scaled_state, with the transformer's fp32 islands (wan22.single_file.is_fp32_key) read back from the
-    file unrounded, in fp32, where it stores them as plain fp32 / fp16 / bf16 (as pan2.single_file.read_state does)."""
-    state = _read_scaled_state(path, dtype)
+    file unrounded, in fp32, where it stores them as plain fp32 / fp16 / bf16 (as pan2.single_file.read_state does).
+    The blocks' 2-D weights that need converting (fp8, fp16, fp32) are LazyWeights: get_experts reads the second expert
+    with the first in RAM, where a whole bf16 copy of it (28.6 GB) beside its own quantized layers was the peak."""
+    state = _read_scaled_state(path, dtype, _is_block_weight)
     with safe_open(str(path), "pt") as f:
         for k in list(state):
             name = wsf._convert(k.split("diffusion_model.", 1)[-1])
@@ -286,9 +305,27 @@ def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=t
     return build_transformer(state, device, quant, dtype, quant_devices, name=name, family=family, auto_gb=auto_gb)
 
 
-def _read_diffusers_state(tdir: Path, dtype) -> dict:
+class _ShardReader:
+    """Reads tensors from safetensors shards with one shard open at a time: on Windows a mapped shard counts against
+    the commit limit with its whole size, and an fp32 expert's shards are 57 GB. Freed with the last LazyWeight that
+    reads through it."""
+
+    def __init__(self):
+        self.path = self.file = None
+
+    def read(self, path: Path, key: str, dtype) -> torch.Tensor:
+        if path != self.path:
+            self.path = self.file = None  # (closed before the next one opens)
+            self.file = safe_open(str(path), "pt")
+            self.path = path
+        return self.file.get_tensor(key).to(dtype)
+
+
+def _read_diffusers_state(tdir: Path, dtype, lazy: bool = False) -> dict:
     """A diffusers transformer folder's tensors under the port's names, one shard at a time: each tensor leaves its shard
-    as it is converted (to `dtype`, the fp32 islands unrounded in fp32), so a 57 GB fp32 expert never exists twice."""
+    as it is converted (to `dtype`, the fp32 islands unrounded in fp32), so a 57 GB fp32 expert never exists twice.
+    lazy: the blocks' 2-D weights that need converting come back as LazyWeights, read again from their shard when
+    install_state gets to them."""
     stem = "diffusion_pytorch_model"
     index = tdir / f"{stem}.safetensors.index.json"
     if index.exists():
@@ -296,13 +333,15 @@ def _read_diffusers_state(tdir: Path, dtype) -> dict:
         files = [moss_loading.shard_path(tdir, f) for f in sorted(set(mapping.values()))]
     else:
         files = [tdir / f"{stem}.safetensors"]
-    state = {}
+    state, reader = {}, _ShardReader()
     for path in files:
         shard = load_file(str(path))
         while shard:
             k, v = shard.popitem()
             name = wsf._convert(k)
-            if v.is_floating_point():
+            if lazy and v.ndim == 2 and v.is_floating_point() and v.dtype != dtype and _is_block_weight(name):
+                v = sf.LazyWeight(v.shape, dtype, functools.partial(reader.read, path, k, dtype))
+            elif v.is_floating_point():
                 v = v.to(torch.float32 if wsf.is_fp32_key(name) else dtype)
             state[name] = v
         del shard
@@ -317,7 +356,7 @@ def load_transformer_dir(tdir: Path, device, quant: str = "auto", dtype=torch.bf
     config = json.loads((tdir / "config.json").read_text(encoding="utf-8"))
     if config.get("_class_name") not in (*TRANSFORMER_CLASSES, None):
         raise ValueError(f"Not a Wan transformer: {config.get('_class_name')!r}")
-    state = _read_diffusers_state(tdir, dtype)
+    state = _read_diffusers_state(tdir, dtype, lazy=True)
     # (an A14B expert folder is named with its parent: transformer/ alone says nothing of Fun / Wan 2.1 folders)
     name = f"{tdir.parent.name}/{tdir.name}" if family else str(tdir)
     return build_transformer(state, device, quant, dtype, quant_devices, config=config, name=name,

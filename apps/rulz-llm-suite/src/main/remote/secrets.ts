@@ -1,5 +1,6 @@
 // The vast.ai key and the Hugging Face token (docs/vast-design.md, section 3). A key typed in the app is kept encrypted
 // (Electron safeStorage in production); without encryption it is refused, never written as text.
+import { promises as fs } from 'node:fs'
 import type { Secrets } from './contract'
 
 export interface SecretsDeps {
@@ -7,7 +8,7 @@ export interface SecretsDeps {
   available: () => boolean
   encrypt: (plain: string) => Buffer
   decrypt: (data: Buffer) => string
-  /** The text of a file, or null when it does not exist or cannot be read. */
+  /** The text of a file, or null when it does not exist. Throws when it exists but cannot be read (readTextFile in production). */
   readFile: (path: string) => Promise<string | null>
   /** Writes JSON atomically (writeJsonAtomic in production). */
   writeFile: (path: string, data: unknown) => Promise<void>
@@ -20,6 +21,29 @@ export interface SecretsDeps {
 
 type Kind = 'vast' | 'hf'
 const MIN_SCRUB_LENGTH = 8
+const READ_TRIES = 6
+
+/** Whether a key can be sent in a request header. With a line break or another odd character the request fails, quoting the key. */
+export const isSendable = (key: string): boolean => /^[\x21-\x7e]+$/.test(key)
+
+export const BAD_HF_TOKEN = 'The Hugging Face token has characters that are not allowed, such as a line break or a space. Set it again on the vast.ai page.'
+
+/** The Authorization header for Hugging Face; throws a sentence without the token when it cannot be sent. */
+export function hfBearer(token: string): string {
+  if (!isSendable(token)) throw new Error(BAD_HF_TOKEN)
+  return `Bearer ${token}`
+}
+
+/** The text of a file; null only when there is none, so a locked file is never taken for a missing one. */
+export async function readTextFile(path: string): Promise<string | null> {
+  try {
+    return await fs.readFile(path, 'utf8')
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null
+    throw err
+  }
+}
 
 export class SecretStore implements Secrets {
   /** Every secret value seen, so scrub() can remove it from log lines. */
@@ -29,11 +53,23 @@ export class SecretStore implements Secrets {
 
   constructor(private readonly deps: SecretsDeps) {}
 
+  /** remote-secrets.json, tried again while another program (antivirus, backup) has it open for a moment. */
+  private async readOwn(): Promise<string | null> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return (await this.deps.readFile(this.deps.filePath))?.replace(/^\uFEFF/, '') ?? null
+      } catch (err) {
+        if (attempt >= READ_TRIES) throw err
+        await new Promise((r) => setTimeout(r, 50 * attempt))
+      }
+    }
+  }
+
   private async readSaved(): Promise<Partial<Record<Kind, string>>> {
-    const text = await this.deps.readFile(this.deps.filePath)
+    const text = await this.readOwn().catch(() => null)
     if (!text) return {}
     try {
-      const raw = JSON.parse(text.replace(/^﻿/, '')) as Record<string, unknown>
+      const raw = JSON.parse(text) as Record<string, unknown>
       const out: Partial<Record<Kind, string>> = {}
       for (const k of ['vast', 'hf'] as const) {
         const b64 = raw?.[k]
@@ -52,7 +88,7 @@ export class SecretStore implements Secrets {
   }
 
   private async readTrimmed(path: string): Promise<string | null> {
-    const t = (await this.deps.readFile(path))?.trim()
+    const t = (await this.deps.readFile(path).catch(() => null))?.trim()
     return t ? t : null
   }
 
@@ -102,9 +138,15 @@ export class SecretStore implements Secrets {
 
   private async saveNow(kind: Kind, value: string): Promise<void> {
     const v = value.trim()
+    if (v && !isSendable(v)) {
+      this.remember(v)
+      throw new Error(`The ${kind === 'vast' ? 'vast.ai API key' : 'Hugging Face token'} has characters that are not allowed, such as a line break, a space or "…". Copy the whole key again.`)
+    }
     const file: Record<string, string> = {}
     // Keep the other secret's ciphertext as it is on disk.
-    const text = await this.deps.readFile(this.deps.filePath)
+    const text = await this.readOwn().catch(() => {
+      throw new Error(`The saved keys (${this.deps.filePath}) could not be read, so nothing was changed. Close other programs that have the file open, then try again.`)
+    })
     if (text) {
       try {
         const raw = JSON.parse(text) as Record<string, unknown>

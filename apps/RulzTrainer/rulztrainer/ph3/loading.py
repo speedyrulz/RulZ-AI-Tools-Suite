@@ -10,10 +10,9 @@ or the diffusers release (PrunaAI/P-H3-Image, a ModularPipeline):
     tokenizer/, vae/                                   load to rank 16; the 19 GB prompt upsampler is never fetched)
 
 Text features: diffusers' PH3ImageTextEncoderStep for a text-to-image prompt: the prompt verbatim, no chat template and
-no special tokens (an empty prompt is a single space, as H3's), through Qwen3-VL-4B's language model with every hidden
-state kept; the connector concatenates hidden_states[13, 19, 25, 31, 36] (the last is the final normed state),
-standardizes, projects to 5120, rescales, and replaces token 0 by its sink embedding -> [S, 5120] bf16, the width of
-H3's own conditioning.
+no special tokens (an empty prompt is a single space, as H3's), through Qwen3-VL-4B's language model; the connector
+concatenates hidden_states[13, 19, 25, 31, 36] (the last is the final normed state), standardizes, projects to 5120,
+rescales, and replaces token 0 by its sink embedding -> [S, 5120] bf16, the width of H3's own conditioning.
 
 The transformer runs H3's one-frame layout with two differences, set by configure(): the audio rows follow the video
 sigma (both of P-H3's schedulers sample the same sigmas: no shift-3 remap), and the audio placeholder is noised zeros
@@ -33,6 +32,7 @@ from torch import nn
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
+from ..familycommon import select_hidden_states
 from ..h3 import loading as HL
 from ..h3 import single_file as hsf
 from ..moss import loading as moss_loading
@@ -146,7 +146,7 @@ def load_any_transformer(path: str, device, quant: str = "auto", models_dir: str
 
 
 class TextConnector(nn.Module):
-    """diffusers' PH3ImageTextConnector: hidden states -> [B, S, 5120], computed in fp32."""
+    """diffusers' PH3ImageTextConnector: hidden states (indexed by layer) -> [B, S, 5120], computed in fp32."""
 
     def __init__(self, layers=HIDDEN_STATE_LAYERS, text_hidden_size: int = 2560, out_channels: int = TEXT_DIM):
         super().__init__()
@@ -162,8 +162,9 @@ class TextConnector(nn.Module):
     def forward(self, hidden_states) -> torch.Tensor:
         dev = self.proj.weight.device
         x = torch.cat([hidden_states[i].to(dev, torch.float32) for i in self.layers], dim=-1)
-        x = (x - self.input_mean.float()) / self.input_std.float()
-        x = nn.functional.linear(x, self.proj.weight.float()) * self.output_std.float() + self.output_mean.float()
+        x = x.sub_(self.input_mean.float()).div_(self.input_std.float())  # (in place: x is this function's own copy)
+        x = nn.functional.linear(x, self.proj.weight.float())
+        x = x.mul_(self.output_std.float()).add_(self.output_mean.float())
         sink = self.sink_embedding.float().expand(x.shape[0], 1, -1)
         return torch.cat([sink, x[:, 1:]], dim=1)
 
@@ -305,9 +306,10 @@ def encode_prompts(text_encoder, tokenizer, prompts: list[str], max_length: int 
     device = _input_device(text_encoder)
     b, n = ids.shape
     position_ids = torch.arange(n, device=device).view(1, 1, n).expand(3, b, n)  # text only: t = h = w
-    out = text_encoder(input_ids=ids.to(device), attention_mask=mask.to(device), position_ids=position_ids,
-                       output_hidden_states=True)
-    cond = text_encoder.text_connector(out.hidden_states).to(torch.bfloat16).cpu()
+    connector = text_encoder.text_connector
+    states = select_hidden_states(text_encoder, connector.layers, input_ids=ids.to(device),
+                                  attention_mask=mask.to(device), position_ids=position_ids, use_cache=False)
+    cond = connector(states).to(torch.bfloat16).cpu()
     return [cond[i, : r.numel()].clone() for i, r in enumerate(rows)]
 
 
