@@ -1737,7 +1737,7 @@ def test_an_original_that_stayed_in_downloads_is_never_listed_as_moved(libs, tre
     real = Library._op
 
     def op(self, side, req, *a, **k):
-        if req.get('op') == 'hold':
+        if req.get('op') == 'hold' and self._act.get('phase') == 'holding the original':  # not the plan's look
             raise OpFailed('busy', 'a file is in use')
         return real(self, side, req, *a, **k)
 

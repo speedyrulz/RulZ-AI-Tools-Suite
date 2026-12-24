@@ -528,6 +528,42 @@ def test_a_port_that_is_none_is_refused_in_one_line(port, capsys):
     assert e.value.code == 2 and 'is not a port number (1 to 65535)' in capsys.readouterr().err
 
 
+def test_a_copy_whose_original_stayed_is_not_called_done(libs, tmp_path, make_st, monkeypatch):
+    make_st(tmp_path / 'm' / 'a.safetensors')
+    (tmp_path / 'n').mkdir()
+    monkeypatch.setattr(fsops, 'same_fs', lambda a, b: False)
+    lib = libs(win(tmp_path / 'm'), win(tmp_path / 'n', 'n'))
+    rescan(lib)
+    key = lib._index.all_files()[0]['key']
+    lib.start_hashing([key])
+    wait_until(lambda: lib.file(key)['hash_state'] == 'done')
+    real = Library._op
+
+    def op(self, side, req, *a, **k):
+        if req.get('op') == 'hold' and self._act.get('phase') == 'holding the original':  # not the plan's look
+            raise OpFailed('busy', 'a file is in use')
+        return real(self, side, req, *a, **k)
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(Library, '_op', op)
+    monkeypatch.setattr(lib._index, 'move_row', locked)
+    run, codes = Library._run_one, []
+
+    def run_one(self, *a, **k):
+        out = run(self, *a, **k)
+        codes.append(out[2])  # (ok, message, code, result): what the inbox and the batch go by
+        return out
+
+    monkeypatch.setattr(Library, '_run_one', run_one)
+    lib.move(key, 'n', '')
+    wait_until(lambda: not lib.action_status()['running'])
+    last = lib.action_status()['last']
+    assert (tmp_path / 'm' / 'a.safetensors').exists() and (tmp_path / 'n' / 'a.safetensors').exists()
+    assert codes == ['busy'] and 'Both copies are there now, but the library list' in last['message'], (codes, last)
+
+
 # ---------------------------------------------------------------- the inbox
 
 def test_the_inbox_says_which_comfyui_folders_it_can_use(libs, tmp_path):
