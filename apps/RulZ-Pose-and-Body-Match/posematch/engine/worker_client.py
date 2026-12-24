@@ -542,7 +542,8 @@ class EngineWorker:
         kind = reply.get("kind")
         try:
             if kind == "unreadable":
-                raise ImageReadError(str(reply.get("message")))
+                raise ImageReadError(
+                    str(reply.get("message")), temporary=bool(reply.get("temporary")))
             if kind == "engine_error":
                 raise EngineAnalyseError(
                     str(reply.get("type_name")), str(reply.get("message")),

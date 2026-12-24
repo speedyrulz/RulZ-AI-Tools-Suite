@@ -17,8 +17,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-heif = ["pillow-heif>=0.16"]
-test = ["pytest>=8"]
+heif = ["pillow-heif>=1.3.0"]
+test = ["pytest>=9.0.3"]
 
 [project.scripts]
 image-detection = "image_detection.server:main"
