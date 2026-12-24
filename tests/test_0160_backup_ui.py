@@ -4,6 +4,7 @@ no drive is touched."""
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any
 
 from nicegui import ui
@@ -36,14 +37,16 @@ def item(n: int, name: str, **over: Any) -> dict[str, Any]:
     out = {'sha256': sha, 'key': 'wsl:' + path, 'name': name, 'path': path, 'side': 'wsl', 'size': 150 * MIB,
            'kind': 'lora', 'copies': 1, 'in_library': True, 'reason': 'trained', 'favourite': False, 'default': True,
            'why_not': '', 'status': 'none', 'backup_name': '', 'folder': '', 'copied_at': 0, 'checked_at': 0,
-           'uncached': True, 'error': ''}
+           'origin': None, 'uncached': True, 'error': ''}
     out.update(over)
     return out
 
 
 def backed(n: int, name: str, status: str = 'backed_up', **over: Any) -> dict[str, Any]:
-    return item(n, name, status=status, backup_name=name, folder=f'{n:016x}', copied_at=1766000000.0,
-                checked_at=1766000000.0, **over)
+    origin = {'side': 'wsl', 'path': '/home/user/ComfyUI/models/loras/styles/' + name}
+    kw = dict(status=status, backup_name=name, folder=f'{n:016x}', copied_at=1766000000.0,
+              checked_at=1766000000.0, origin=origin)
+    return item(n, name, **dict(kw, **over))
 
 
 def every_item() -> list[dict[str, Any]]:
@@ -539,6 +542,25 @@ def test_the_plan_says_the_facts_and_what_is_left_out() -> None:
     run_both(_run)
 
 
+def test_cancel_before_the_backup_started_cancels_it() -> None:
+    async def _run() -> None:
+        lib = LibBackup()
+        go, real = threading.Event(), lib.backup_run
+        lib.backup_run = lambda *a: (go.wait(5), real(*a))
+        async with user_simulation() as user:
+            h, _tab, bd = await open_dialog(user, lib)
+            click(find_button(bd.dialog, 'Back up'))
+            await until(lambda: bd._starting)
+            click(find_button(bd.dialog, 'Cancel'))
+            await until(lambda: bd.closed)
+            assert ('cancel',) not in lib.made
+            go.set()
+            await until(lambda: ('cancel',) in lib.made)
+            done(h)
+
+    asyncio.run(_run())
+
+
 def test_confirm_progress_cancel_and_result() -> None:
     async def _run() -> None:
         lib = LibBackup()
@@ -658,6 +680,24 @@ def test_copy_back_starts_in_the_folder_the_file_was_in_and_never_speaks_of_hold
     run_both(_run)
 
 
+def test_copy_back_goes_by_the_backup_not_by_the_file_there_now() -> None:
+    async def _run() -> None:
+        lib = LibBackup()
+        moved = '/home/user/ComfyUI/models/loras/elsewhere/renamed.safetensors'
+        lib.items = [dict(backed(5, 'saved.safetensors'), name='renamed.safetensors', path=moved)]
+        async with user_simulation() as user:
+            h, tab = await open_backup(user, lib)
+            click(find_button(row(tab, 'renamed.safetensors'), 'Copy back'))
+            pd = dialog_of(h)
+            await until(lambda: pd.plan.get('ok') and not pd.pending)
+            assert lib.planned[-1] == ('copy-back', f'{5:064x}', 'wsl-comfyui', 'loras/styles', '')
+            body = all_texts(pd.dialog)
+            assert 'saved.safetensors' in body and 'renamed' not in body
+            done(h)
+
+    asyncio.run(_run())
+
+
 def test_the_result_strip_for_a_copy_back() -> None:
     async def _run(look: str) -> None:
         lib = LibBackup()
@@ -671,7 +711,7 @@ def test_the_result_strip_for_a_copy_back() -> None:
                                'time': 2}, 'backup-mismatch')
             assert 'Hash the original again' not in names(page._result_card)
             click(find_button(page._result_card, 'Check the backup'))
-            assert lib.made[-1] == ('check', [f'{5:064x}'])
+            await until(lambda: lib.made and lib.made[-1] == ('check', [f'{5:064x}']))
             done(h)
 
     run_both(_run)

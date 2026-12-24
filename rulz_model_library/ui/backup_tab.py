@@ -334,7 +334,12 @@ class BackupDialog(BatchDialog):
             return
         self._starting = False
         self.actions._started()
-        if self.closed:
+        if self.closed:  # Cancel was pressed while the plan was made again
+            try:
+                self.library.cancel_action()
+            except Exception as exc:
+                with in_slot(self.page):
+                    notify_error(f'Could not cancel: {exc}')
             return
         self.stage = 'running'
         self._render()
@@ -417,8 +422,8 @@ class CopyBackDialog(PlanDialog):
 
 
 def open_copy_back_dialog(actions: ActionDialogs, item: dict[str, Any]) -> CopyBackDialog | None:
-    """item: {'sha256', 'name', 'side', 'path'} of a backup, and 'directory' (the folder a workflow names) when the
-    place it was in is not known."""
+    """item: a row of backup_list() ('origin' and 'backup_name' say where the backup came from; the file in the library
+    may be elsewhere by now), and 'directory' (the folder a workflow names) for when that place is not known."""
     library = actions.library
     sha = str(item.get('sha256') or '')
     roots = [r for r in (library.roots() or []) if r.enabled and r.kind != 'hf_cache']
@@ -426,10 +431,11 @@ def open_copy_back_dialog(actions: ActionDialogs, item: dict[str, Any]) -> CopyB
         notify_error('No source is turned on to copy the file into.')
         return None
     options = {r.id: f'{r.label} ({"WSL" if r.side == "wsl" else "Windows"})' for r in roots}
-    name = str(item.get('name') or '')
+    name = str(item.get('backup_name') or item.get('name') or '')
     stem, ext = posixpath.splitext(name)
-    path = str(item.get('path') or '')
-    home = original_place(roots, str(item.get('side') or ''), path)
+    origin = item.get('origin') or {}
+    path = str(origin.get('path') or '')
+    home = original_place(roots, str(origin.get('side') or ''), path)
     if home is not None:
         start, folder, note = home[0], home[1], 'The folder it was in is chosen.'
     else:
