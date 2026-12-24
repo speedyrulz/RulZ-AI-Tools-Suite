@@ -10,6 +10,10 @@ group shows its files instead of the grid.
 What the user marked (``library/marks.py``) shows as small badges on a tile. Hidden pictures leave
 the matches; the "Pinned" and "Hidden" chips after "Matches" show the tiles of the marked pictures
 of the ranking. Several tiles can be selected; what can be done with them is ``shortlist.py``.
+
+With "Group similar poses" on, a tile can stand for several nearly equal results (``grouping.py``
+says which): it has a "+4" badge, and the badge, Space or its menu open them in the same grid,
+with a bar to go back.
 """
 
 from __future__ import annotations
@@ -21,14 +25,17 @@ from collections.abc import Callable
 
 from PySide6.QtCore import (
     QAbstractListModel,
+    QEvent,
     QItemSelection,
     QItemSelectionModel,
     QMimeData,
     QModelIndex,
     QPoint,
+    QPointF,
     QRectF,
     QSize,
     Qt,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import QDrag, QFontMetrics, QPainter, QPen, QPixmap
@@ -43,15 +50,16 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from posematch.library.marks import Mark, Marks
-from posematch.library.rank import GROUP_ORDER, GROUP_TITLES, RankedEntry, RankResult
+from posematch.library.rank import GROUP_ORDER, GROUP_TITLES, RankedEntry, RankResult, ReferenceSet
 from posematch.library.view import ViewFilters, facing_counts, visible_entries
 
-from . import theme
+from . import grouping, theme
 from .search_options import filter_words
 from .widgets import Button, Chip, FlowLayout, IconLabel, Label, SectionHeader
 
@@ -75,6 +83,10 @@ OUTLINE_UNDER = 4.0
 _CHIP_TITLES = {**GROUP_TITLES, "not_analysed": "Not analysed yet", "engine_error": "Engine error"}
 EntryRole = Qt.ItemDataRole.UserRole
 MarkRole = Qt.ItemDataRole.UserRole + 1  # the Mark of a marked picture, else None
+GroupRole = Qt.ItemDataRole.UserRole + 2  # how many results a tile stands for, when several, else None
+# Back from a group, the controls and the grid get their heights again over a few passes of the
+# event loop: for this long the list is scrolled to its old place as soon as it can be.
+SCROLL_BACK_MS = 600
 # The chips of the marked pictures, after "Matches": they show tiles, not the table.
 MARK_CHIPS = {"pinned": "Pinned", "hidden": "Hidden"}
 ALL_HIDDEN = "Every match is hidden."
@@ -157,10 +169,32 @@ class ResultsModel(QAbstractListModel):
         self._matches = 0
         self.only: list[RankedEntry] | None = None
         self.marks: Marks | None = None
+        self.folds: dict[str, int] = {}  # by path: how many results such a tile stands for
 
     def set_entries(self, entries: list[RankedEntry]) -> None:
-        self._all = list(entries)
+        self.use_entries(entries)
         self.show_rows(self.next_rows())
+
+    def use_entries(self, entries: list[RankedEntry]) -> None:
+        """Take a new ranking; no row changes yet."""
+        self._all = list(entries)
+
+    def people(self) -> list[RankedEntry]:
+        """The scored people of the ranking: only to be read."""
+        return self._all
+
+    def filters(self) -> ViewFilters:
+        return self._filters
+
+    def top_n(self) -> int:
+        return self._top_n
+
+    def use_top_n(self, top_n: int) -> None:
+        self._top_n = int(top_n)
+
+    def set_matches(self, count: int) -> None:
+        """How many matches there are, when the rows are not ``next_rows`` (groups)."""
+        self._matches = count
 
     def set_filters(self, filters: ViewFilters | float, top_n: int) -> None:
         """``filters``, or just a minimum score."""
@@ -218,6 +252,8 @@ class ResultsModel(QAbstractListModel):
             return entry
         if role == MarkRole:
             return self.mark_of(entry)
+        if role == GroupRole:
+            return self.folds.get(entry.path)
         if role == Qt.ItemDataRole.DisplayRole:
             return os.path.basename(entry.path)
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -229,6 +265,19 @@ class ResultsModel(QAbstractListModel):
                 lines += [word for word, on in words if on]
             return "\n".join(lines)
         return None
+
+
+def _card(item: QRectF) -> QRectF:
+    inset = theme.pick(4, 7)  # half the gap between tiles: 8 px, 14 px (space-3.5) in the new look
+    return item.adjusted(inset, inset, -inset, -inset)
+
+
+def thumb_area(item: QRectF) -> QRectF:
+    """Where the thumbnail's frame is in a tile's rectangle."""
+    card, pad = _card(item), theme.pick(8, 12)
+    thumb_w, thumb_h = thumb_size()
+    width = card.width() - 2 * pad if theme.NEW_LOOK else thumb_w
+    return QRectF(card.left() + pad, card.top() + pad, width, thumb_h)
 
 
 class ResultDelegate(QStyledItemDelegate):
@@ -243,6 +292,14 @@ class ResultDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         return tile_size()
 
+    def helpEvent(self, event, view, option, index) -> bool:  # noqa: N802
+        count = index.data(GroupRole) if index.isValid() else None
+        if (count and event.type() == QEvent.Type.ToolTip
+                and grouping.on_badge(thumb_area(QRectF(option.rect)), count, QPointF(event.pos()))):
+            QToolTip.showText(event.globalPos(), grouping.badge_tip(count), view)
+            return True
+        return super().helpEvent(event, view, option, index)
+
     def paint(self, painter: QPainter, option, index) -> None:
         entry = index.data(EntryRole)
         if entry is None:
@@ -252,8 +309,7 @@ class ResultDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         new = theme.NEW_LOOK
-        inset = theme.pick(4, 7)  # half the gap between tiles: 8 px, 14 px (space-3.5) in the new look
-        card = QRectF(option.rect).adjusted(inset, inset, -inset, -inset)
+        card = _card(QRectF(option.rect))
         radius = theme.RADIUS_XL if new else theme.RADIUS_LG
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
@@ -265,8 +321,7 @@ class ResultDelegate(QStyledItemDelegate):
         painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
 
         pad = theme.pick(8, 12)
-        thumb_w, thumb_h = thumb_size()
-        thumb_rect = QRectF(card.left() + pad, card.top() + pad, card.width() - 2 * pad if new else thumb_w, thumb_h)
+        thumb_rect = thumb_area(QRectF(option.rect))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(t("media-bg"))
         painter.drawRoundedRect(thumb_rect, theme.RADIUS_MD, theme.RADIUS_MD)
@@ -283,6 +338,9 @@ class ResultDelegate(QStyledItemDelegate):
         mark = index.data(MarkRole)
         if mark is not None:
             self._mark_badges(painter, mark, thumb_rect)
+        count = index.data(GroupRole)
+        if count:
+            grouping.paint_badge(painter, thumb_rect, count)
 
         x = card.left() + pad
         width = card.width() - 2 * pad
@@ -375,12 +433,93 @@ class DragGrid(QListView):
     ``drag_wanted(index)``; the panel builds the drag. (Measured: ``setMovement(Static)``
     switches ``dragEnabled`` off, so ``setDragEnabled(True)`` must come after it; the model must also
     flag its rows draggable. Qt's own mime data is not used.) P and H ask to pin or hide the
-    selected tiles; the keys do this only while the grid has the focus."""
+    selected tiles; the keys do this only while the grid has the focus.
+
+    A click on the "+4" badge, or Space on such a tile, asks to open its group. A press on the
+    badge selects nothing and starts no drag, and a double-click there opens no result; with Ctrl
+    or Shift it is a click like any other. Esc asks to go back while a group is open."""
 
     drag_wanted = Signal(QModelIndex)
     mark_key = Signal(str)  # "pinned" or "hidden"
+    similar_wanted = Signal(QModelIndex)
+    back_wanted = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.group_open = False
+        # the last press was on a badge, and the path of its tile until the button is let go
+        self._on_badge = False
+        self._pressed: str | None = None
+
+    def _badge_at(self, position: QPoint) -> QModelIndex:
+        """The tile whose badge is at ``position``, else an invalid index."""
+        index = self.indexAt(position)
+        count = index.data(GroupRole) if index.isValid() else None
+        if count and grouping.on_badge(thumb_area(QRectF(self.visualRect(index))), count, QPointF(position)):
+            return index
+        return QModelIndex()
+
+    def _badge_pressed(self, event) -> QModelIndex:
+        """The tile whose badge this press is for; with Ctrl or Shift it is for the selection."""
+        selecting = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        if event.button() != Qt.MouseButton.LeftButton or event.modifiers() & selecting:
+            return QModelIndex()
+        return self._badge_at(event.position().toPoint())
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        index = self._badge_pressed(event)
+        self._on_badge = index.isValid()
+        self._pressed = index.data(EntryRole).path if self._on_badge else None
+        if self._on_badge:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._on_badge and event.buttons() & Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        if not event.buttons():
+            if self._badge_at(event.position().toPoint()).isValid():
+                self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                self.viewport().unsetCursor()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._on_badge and event.button() == Qt.MouseButton.LeftButton:
+            pressed, self._pressed = self._pressed, None
+            index = self._badge_at(event.position().toPoint())
+            event.accept()
+            if pressed is not None and index.isValid() and index.data(EntryRole).path == pressed:
+                self.viewport().unsetCursor()
+                self.similar_wanted.emit(index)
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        # The second click of one on a badge (its group is open already), or one that lands on a
+        # badge after "Back" was double-clicked: Qt would make a press of it and open that group.
+        if self._on_badge or self._badge_pressed(event).isValid():
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        plain = event.modifiers() == Qt.KeyboardModifier.NoModifier
+        if plain and self.group_open and event.key() == Qt.Key.Key_Escape:
+            event.accept()
+            self.back_wanted.emit()
+            return
+        if plain and event.key() == Qt.Key.Key_Space:
+            index = self.currentIndex()
+            if index.isValid() and index.data(GroupRole):
+                event.accept()
+                self.similar_wanted.emit(index)
+                return
+            if self.group_open and event.isAutoRepeat():  # the Space that opened it, held
+                event.accept()
+                return
         mark = MARK_KEYS.get(event.key())
         if mark is None or event.modifiers() != Qt.KeyboardModifier.NoModifier:
             super().keyPressEvent(event)
@@ -442,12 +581,31 @@ class ResultsPanel(QFrame):
         self.stop_button.setVisible(False)
         col.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignLeft)
 
+        self.group_bar = grouping.GroupBar()  # shown while a group of similar poses is open
+        col.addWidget(self.group_bar)
+
         self.cache = ThumbCache()
         self.model = ResultsModel(self)
+        self.similar = grouping.SimilarView(self.model, self)
+        self.similar.changed.connect(self._on_groups)
+        # while a group is open: the list's scroll position, current picture, selected pictures and
+        # the row of the group's tile
+        self._place: tuple[int, str | None, set[str], int] | None = None
         self.drag_mime_provider: Callable[[RankedEntry], QMimeData | None] | None = None
         self.grid = DragGrid()
         self.grid.drag_wanted.connect(self._on_drag_wanted)
         self.grid.mark_key.connect(self._on_mark_key)
+        self.grid.similar_wanted.connect(lambda index: self.open_similar(index.data(EntryRole).path))
+        self.grid.back_wanted.connect(self.close_similar)
+        self._scroll_back: int | None = None  # where the list should be once it is long enough
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.setInterval(SCROLL_BACK_MS)
+        self._scroll_timer.timeout.connect(self._forget_scroll)
+        bar = self.grid.verticalScrollBar()
+        bar.rangeChanged.connect(self._scroll_again)
+        bar.actionTriggered.connect(lambda _action: self._forget_scroll())  # the user scrolls
+        self.group_bar.back_button.clicked.connect(lambda _checked=False: self.close_similar())
         self.grid.setModel(self.model)
         self.grid.setItemDelegate(ResultDelegate(self.cache, self.grid))
         self.grid.setViewMode(QListView.ViewMode.IconMode)
@@ -539,6 +697,11 @@ class ResultsPanel(QFrame):
 
     def _set_summary(self, text: str) -> None:
         self.summary.setText(text)
+        # The words about groups are longer: in a narrow window the line gives way (the tooltip
+        # has all of it), rather than widening the panel.
+        grouped = self.similar.on and self.similar.grouped
+        self.summary.setMinimumWidth(1 if grouped else 0)
+        self.summary.setToolTip(text if grouped else "")
         if text != self._summary:
             self._summary = text
             self.summary_changed.emit(text)
@@ -572,8 +735,160 @@ class ResultsPanel(QFrame):
             filters = ViewFilters(min_score=filters)
         self._options = filters
         self._sync_view()
+        if self.similar.on and self._result is not None:
+            self.model.use_filters(self._filters)
+            self.model.use_top_n(top_n)
+            self._present(keep_place=True)  # the chip of marked pictures may have gone
+            self._sync_counts()
+            self.similar.update(keep_place=False)
+            self._refresh(counts=False)
+            return
         self._keeping_current(lambda: self.model.set_filters(self._filters, top_n))
         self._refresh()
+
+    def set_grouping(self, on: bool, limit: int) -> None:
+        """Whether nearly equal results share a tile, and how alike they must be (0 to 100). The
+        list shown stays until the groups are known."""
+        similar = self.similar
+        moved = limit != similar.limit
+        similar.limit = int(limit)
+        if on == similar.on:
+            if on and moved and self._result is not None:
+                similar.update(keep_place=True, rebuild=False)
+                self._refresh(counts=False)
+        elif on:
+            if self._result is None:
+                similar.on = True
+                return
+            similar.switch_on()
+            self._refresh(counts=False)
+        else:
+            self.close_similar()
+            similar.switch_off()
+            self.model.folds = {}
+            self._replace_rows(self.model.next_rows())
+            self._refresh(counts=False)
+
+    def release_references(self) -> None:
+        """The reference set is replaced or let go: no old array is kept."""
+        self.similar.release()
+
+    def open_similar(self, path: str, *, select_all: bool = False) -> None:
+        """Show the results the tile of the picture ``path`` stands for, the first one selected,
+        or all of them."""
+        similar = self.similar
+        members = similar.group_of(path)
+        if members is None or similar.anchor is not None or self.model.only is not None:
+            return
+        entry = self._entry_at(self.grid.currentIndex())
+        value = self.grid.verticalScrollBar().value() if self._scroll_back is None else self._scroll_back
+        self._forget_scroll()
+        self._place = (value, None if entry is None else entry.path,
+                       {e.path for e in self.selected_entries()},
+                       next((row for row, e in enumerate(similar.tiles) if e is members[0]), 0))
+        similar.anchor = path
+        self.grid.group_open = True
+        self.group_bar.show_count(len(members))
+        self.group_bar.setVisible(True)
+        self.model.folds = {}
+        self.model.show_rows(members)
+        flag = QItemSelectionModel.SelectionFlag
+        selection = self.grid.selectionModel()
+        selection.setCurrentIndex(self.model.index(0, 0), flag.ClearAndSelect)
+        if select_all:
+            selection.select(QItemSelection(self.model.index(0, 0), self.model.index(len(members) - 1, 0)),
+                             flag.ClearAndSelect)
+        self.grid.scrollToTop()
+        self.grid.setFocus()
+
+    def close_similar(self) -> None:
+        """Back from an opened group to the list, where it was."""
+        if not self.grid.group_open:
+            return
+        anchor, self.similar.anchor = self.similar.anchor, None
+        focus = self.grid.hasFocus() or self.group_bar.back_button.hasFocus()
+        self._leave_group(anchor)
+        if focus:
+            self.grid.setFocus()
+
+    def _leave_group(self, anchor: str | None, keep_place: bool = False) -> None:
+        """Show the tiles again, scrolled, current and selected as when the group was opened. A
+        picture that is in a group now passes that to its tile. When neither the current picture
+        nor the one the group was opened from is in the list any more, the next one of the group
+        is current, and selected if one was in the group and nothing else is. ``keep_place``: with all
+        of the group gone (hidden), that is the tile now in its place."""
+        value, current, chosen, old_row = self._place or (0, None, set(), 0)
+        members = [e.path for e in self.model.rows()]  # of the group, as last shown
+        had_selection = bool(self._selected_rows())
+        self._end_group()
+        self._present(keep_place=False)
+        self.layout().activate()  # the grid has its height back before it is scrolled
+        self.grid.doItemsLayout()
+        selection = self.grid.selectionModel()
+        selection.clear()
+        row_of = {e.path: row for row, e in enumerate(self.model.rows())}
+        tile_of = {e.path: tile for tile, group in self.similar.members.items() for e in group}
+
+        def row(path: str | None) -> int | None:
+            return row_of.get(tile_of.get(path, path))
+
+        wanted = next((r for r in map(row, (current, anchor)) if r is not None), None)
+        keep = {r for r in map(row, chosen) if r is not None}
+        if wanted is None:
+            wanted = next((r for r in map(row, members) if r is not None), None)
+            if wanted is None and keep_place and row_of:
+                wanted = min(old_row, len(row_of) - 1)
+            if wanted is not None and had_selection and not keep:
+                keep = {wanted}
+        if wanted is not None:
+            selection.setCurrentIndex(self.model.index(wanted, 0),
+                                      QItemSelectionModel.SelectionFlag.NoUpdate)
+        self._select_rows(sorted(keep))
+        self._scroll_back = value
+        self._scroll_timer.start()
+        self.grid.verticalScrollBar().setValue(value)
+
+    def _scroll_again(self, _low: int, _high: int) -> None:
+        if self._scroll_back is not None:
+            self.grid.verticalScrollBar().setValue(self._scroll_back)
+
+    def _forget_scroll(self) -> None:
+        self._scroll_back = None
+        self._scroll_timer.stop()
+
+    def _end_group(self) -> None:
+        self._forget_scroll()
+        self._place = None
+        self.grid.group_open = False
+        self.group_bar.setVisible(False)
+
+    def _present(self, keep_place: bool) -> None:
+        """Show the rows of the grouped list as they are known now: the marked pictures (never
+        folded), an opened group or the tiles."""
+        similar, model = self.similar, self.model
+        only = model.only
+        rows = list(only) if only is not None else similar.rows()
+        folded = only is None and similar.anchor is None
+        model.folds = {path: len(group) for path, group in similar.members.items()} if folded else {}
+        model.set_matches(len(similar.tiles))
+        if similar.anchor is not None:
+            self.group_bar.show_count(len(rows))
+        shown = model.rows()
+        if len(rows) == len(shown) and all(a is b for a, b in zip(rows, shown)):
+            self.grid.viewport().update()  # only badges may change
+        elif keep_place:
+            self._replace_rows(rows)
+        else:
+            self._keeping_current(lambda: model.show_rows(rows))
+
+    def _on_groups(self, keep_place: bool, closed: bool) -> None:
+        """The groups of the list as it is now are known."""
+        if closed:
+            anchor = self._entry_at(self.grid.currentIndex())
+            self._leave_group(None if anchor is None else anchor.path, keep_place)
+        else:
+            self._present(keep_place)
+        self._refresh(counts=False)
 
     def set_marks(self, marks: Marks) -> None:
         """What the user has marked. The scroll position and the selection stay."""
@@ -581,6 +896,12 @@ class ResultsPanel(QFrame):
         self.model.marks = marks
         self._sync_view()
         self.model.use_filters(self._filters)
+        if self.similar.on and self._result is not None:
+            self._present(keep_place=True)  # the badges, and the chip of marked pictures, at once
+            self._sync_counts()
+            self.similar.update(keep_place=True)
+            self._refresh(counts=False)
+            return
         rows = self.model.next_rows()
         old = self.model.rows()
         if len(rows) == len(old) and all(a is b for a, b in zip(rows, old)):
@@ -593,6 +914,10 @@ class ResultsPanel(QFrame):
         """Whether the result set next was scored with body parts left out (for its empty text)."""
         self._parts_left_out = left_out
 
+    def set_references(self, refset: ReferenceSet | None) -> None:
+        """The set the results set next were ranked from (for grouping similar poses)."""
+        self.similar.set_references(refset)
+
     def set_result(self, result: RankResult | None) -> None:
         self._result = result
         self._message = None
@@ -601,7 +926,18 @@ class ResultsPanel(QFrame):
                 and (result is None or not result.groups.get(self._group))):
             self._group = MATCHES_KEY
             self._empty_group_table()
+        if result is None:
+            self.close_similar()
+            self.similar.forget()
+            self.model.folds = {}
         self._sync_view()
+        if self.similar.on and result is not None:
+            self.model.use_entries(result.people)
+            self._present(keep_place=True)
+            self._sync_counts()
+            self.similar.update(keep_place=False)
+            self._refresh(counts=False)
+            return
         self._keeping_current(lambda: self.model.set_entries([] if result is None else result.people))
         self._refresh()
 
@@ -612,6 +948,9 @@ class ResultsPanel(QFrame):
         self._group = MATCHES_KEY
         self._message = message
         self.cache.forget_missing()
+        self._end_group()
+        self.similar.forget()
+        self.model.folds = {}
         self._sync_view()
         self.model.set_entries([])
         self._empty_group_table()
@@ -623,7 +962,8 @@ class ResultsPanel(QFrame):
     def entry_for(self, path: str) -> RankedEntry | None:
         """The match of a file as the list has it: the one its tile shows, or the file's best when
         no tile shows it. None when the file is not in the ranking."""
-        for entry in self.model.rows():
+        grouped = self.similar.on and self.model.only is None
+        for entry in self.similar.plain if grouped else self.model.rows():  # also the folded ones
             if entry.path == path:
                 return entry
         ranked = [] if self._result is None else self._result.ranked
@@ -639,12 +979,16 @@ class ResultsPanel(QFrame):
     def select_group(self, key: str) -> None:
         if key == MATCHES_KEY or (self._result is not None
                                   and (self._marked.get(key) or self._result.groups.get(key))):
+            self.close_similar()  # a click on a chip leaves an opened group
             shown = self.model.only
             self._group = key
             self._sync_view()
             if self.model.only is not shown:
-                rows = self.model.next_rows()
-                self._keeping_current(lambda: self.model.show_rows(rows))
+                if self.similar.on:
+                    self._present(keep_place=False)
+                else:
+                    rows = self.model.next_rows()
+                    self._keeping_current(lambda: self.model.show_rows(rows))
                 self.grid.scrollToTop()
             self._refresh()
 
@@ -681,7 +1025,9 @@ class ResultsPanel(QFrame):
     def _keeping_current(self, change: Callable[[], None]) -> None:
         """Run a model change (it resets the model), select again the tiles of the files that were
         selected and are still shown, and make the current tile current again when its file is.
+        A file that a tile of similar poses stands for now passes both to that tile.
         The scroll position is left as the reset made it."""
+        self._forget_scroll()
         view = self.grid
         entry = self._entry_at(view.currentIndex())
         rows = self.model.rows()
@@ -689,14 +1035,15 @@ class ResultsPanel(QFrame):
         change()
         if entry is None and not chosen:
             return
-        current, runs = None, []  # runs: [first, last] rows to select
+        folded = {e.path: tile for tile in self.model.folds
+                  for e in self.similar.members.get(tile, ())[1:]}
+        wanted = None if entry is None else folded.get(entry.path, entry.path)
+        chosen = {folded.get(path, path) for path in chosen}
+        current, keep = None, []  # keep: the rows to select
         for i, e in enumerate(self.model.rows()):
             if e.path in chosen:
-                if runs and runs[-1][1] == i - 1:
-                    runs[-1][1] = i
-                else:
-                    runs.append([i, i])
-            if entry is not None and current is None and e.path == entry.path:
+                keep.append(i)
+            if current is None and e.path == wanted:
                 current = i
         selection = view.selectionModel()
         if current is not None:
@@ -705,11 +1052,21 @@ class ResultsPanel(QFrame):
             index = self.model.index(current, 0)
             selection.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.NoUpdate)
             bar.setValue(value)
+        self._select_rows(keep)
+
+    def _select_rows(self, rows: list[int]) -> None:
+        """Select the tiles of ``rows``, ascending, and no other; nothing changes without rows."""
+        runs: list[list[int]] = []  # [first, last]
+        for i in rows:
+            if runs and runs[-1][1] == i - 1:
+                runs[-1][1] = i
+            else:
+                runs.append([i, i])
         if runs:
             keep = QItemSelection()
             for first, last in runs:  # one call at the end: a few thousand tiles stay quick
                 keep.select(self.model.index(first, 0), self.model.index(last, 0))
-            selection.select(keep, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+            self.grid.selectionModel().select(keep, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
     def _replace_rows(self, rows: list[RankedEntry]) -> None:
         """Show ``rows`` after a mark changed: the grid stays where it is, and when the current tile
@@ -740,9 +1097,15 @@ class ResultsPanel(QFrame):
             self._counts = counts
             self.facing_counts_changed.emit(counts)
 
-    def _refresh(self) -> None:
+    def _refresh(self, *, counts: bool = True) -> None:
+        """Chips, summary and the page shown. ``counts`` False: the facing counts are as they were."""
+        similar = self.similar
+        waiting = similar.on and similar.waiting
+        if waiting and not similar.ready:
+            return  # the first groups of a ranking: the page stays until they are known
         self._rebuild_chips()
-        self._sync_counts()
+        if counts:
+            self._sync_counts()
         result = self._result
         if result is None:
             self._set_summary("")
@@ -752,10 +1115,18 @@ class ResultsPanel(QFrame):
         hidden = len(self._marked["hidden"])
         aside = f" · {hidden} hidden" if hidden else ""
         scored = f"{shown} shown of {result.scored} scored{aside}"
+        if similar.on and similar.grouped:
+            scored = f"{grouping.summary_words(shown, similar.results, result.scored)}{aside}"
+            if similar.more:
+                scored += f" · {grouping.MORE_WORDS}"
         self._set_summary(f"{scored} · {result.members} in the library")
         if self._group != MATCHES_KEY and self._group not in MARK_CHIPS:
             self._fill_group(self._group)
             self.stack.setCurrentIndex(2)
+        elif self._group == MATCHES_KEY and shown == 0 and waiting:
+            if self.stack.currentIndex() == 2:
+                self.stack.setCurrentIndex(1)
+            # else the page stays as it is until the answer: the words there may be old ones
         elif self._group == MATCHES_KEY and shown == 0:
             reset = None
             if result.scored == 0:
@@ -886,6 +1257,14 @@ class ResultsPanel(QFrame):
             selection.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
         chosen = self.selected_entries()
         menu = QMenu(self)
+        count = index.data(GroupRole)
+        if count:
+            path = entry.path
+            menu.addAction(grouping.show_text(count)).triggered.connect(
+                lambda _checked=False: self.open_similar(path))
+            menu.addAction(grouping.select_all_text(count)).triggered.connect(
+                lambda _checked=False: self.open_similar(path, select_all=True))
+            menu.addSeparator()
         if len(chosen) > 1:
             self.selection_menu_requested.emit(chosen, menu)
         else:

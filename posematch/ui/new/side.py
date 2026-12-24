@@ -179,6 +179,15 @@ _HELP = [
         "engine, a limb hidden behind something still counts.",
         "Reset options puts all of this back.",
     ]),
+    ("Similar poses", [
+        "Group similar poses, in Search options, shows nearly the same poses, facing the same way, "
+        "as one tile: the best of them. Show top then counts tiles. Similar sets how alike they must "
+        "be: higher means more alike. Only the first 500 results are grouped.",
+        "A +4 badge marks a tile that stands for four more. Click the badge, press Space or choose "
+        "Show similar to see them; Back or Esc returns to the list. Copy, save, drag, pin and hide "
+        "act only on the tiles you selected: hide a group's tile and the next best takes its place. "
+        "Select all similar opens a group with every one selected.",
+    ]),
     ("Into ComfyUI", [
         "Right-click a result (or use the buttons in the compare window) to copy the image, copy its "
         "path, open its folder or save a copy, flipped when the match is mirrored. Drag a result "
@@ -210,7 +219,8 @@ _HELP = [
     ("Keys", [
         "Ctrl+V pastes an image as the input. Enter opens the current result. P pins and H hides "
         "the selected results; when all of them already are, it takes the mark away. Ctrl+A selects "
-        "every result shown. Esc closes a panel or dialog. Tab moves between the controls.",
+        "every result shown. Space opens a tile's similar poses and Esc goes back. Esc closes a panel or "
+        "dialog. Tab moves between the controls.",
     ]),
 ]
 

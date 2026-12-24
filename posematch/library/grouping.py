@@ -33,6 +33,9 @@ WORST_LIMB = 2.5
 MAX_ONE_SIDED = 1
 _BODY = [JOINT_INDEX[f"{side}_{part}"] for side in ("left", "right")
          for part in ("shoulder", "elbow", "wrist", "hip", "knee", "ankle")]
+# Where the hips are in _BODY. A picture that shows both is never close to one that does not: with a
+# hip unseen the lean of the upper body is not compared, so bending forward would pass for standing.
+_HIPS = [_BODY.index(JOINT_INDEX[f"{side}_hip"]) for side in ("left", "right")]
 MAX_GROUPED = 500  # only this many results, from the top, are grouped
 CACHE_SLOTS = 1500  # different results a GroupingCache holds before it starts again
 # A score this little under the limit still counts as at it. The scores carry rounding noise, the
@@ -146,8 +149,8 @@ def _compare(best: int, others: np.ndarray, joints: np.ndarray, conf: np.ndarray
     """How alike each of `others` is to the result `best` (the query), in one call: the highest
     limit at which the two still count as close. That is the lowest of the pose score, the facing
     score, and the worst limb's score with its distance from 100 divided by WORST_LIMB. NaN, close
-    at no limit, where a pair cannot be compared or more than MAX_ONE_SIDED joints of the body are
-    seen in only one of the two."""
+    at no limit, where a pair cannot be compared, more than MAX_ONE_SIDED joints of the body are
+    seen in only one of the two, or only one of the two shows both hips."""
     query = Person(  # scoring reads the 3D joints and the confidences only
         joints3d=joints[best], conf=conf[best], joints2d=np.zeros((NUM_JOINTS, 2), dtype=np.float32),
         bbox=(0.0, 0.0, 1.0, 1.0), det_score=1.0,
@@ -158,7 +161,8 @@ def _compare(best: int, others: np.ndarray, joints: np.ndarray, conf: np.ndarray
     worst = np.where(scores.limb_compared, scores.limb_score, 100.0).min(axis=1)
     alike = np.minimum(np.minimum(scores.pose, scores.facing), 100.0 - (100.0 - worst) / WORST_LIMB)
     one_sided = (seen[others] != seen[best]).sum(axis=1)
-    return np.where(one_sided <= MAX_ONE_SIDED, alike, np.nan)
+    hips = seen[:, _HIPS].all(axis=1)
+    return np.where((one_sided <= MAX_ONE_SIDED) & (hips[others] == hips[best]), alike, np.nan)
 
 
 def group_similar(
