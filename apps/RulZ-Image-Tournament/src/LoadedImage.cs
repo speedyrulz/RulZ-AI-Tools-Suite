@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
@@ -83,11 +84,26 @@ namespace RulZ.ImageTournament
             {
                 image.Dispose();
                 image.Error = ex is NotSupportedException || ex is FileFormatException || ex is COMException
-                    ? "Unsupported or damaged image."
+                    ? (NeedsExtension(path)
+                        ? "Windows couldn't read this image. HEIC, HEIF and AVIF need an extension from the Microsoft Store. If it is installed, the file may be damaged."
+                        : "Unsupported or damaged image.")
                     : ex is OverflowException || ex is OutOfMemoryException ? "The image is too large to open."
                     : ex.Message;
             }
             return image;
+        }
+
+        // The formats Windows only opens with a codec extension the user installs.
+        static bool NeedsExtension(string path)
+        {
+            return new[] { ".heic", ".heif", ".avif" }.Contains(System.IO.Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+        }
+
+        // GDI+ reports too little memory for the pixels as "Parameter is not valid."; the size itself is always valid here.
+        internal static Bitmap NewBitmap(int w, int h)
+        {
+            try { return new Bitmap(w, h, PixelFormat.Format32bppPArgb); }
+            catch (ArgumentException) { throw new OutOfMemoryException(); }
         }
 
         public void Dispose()
@@ -263,7 +279,7 @@ namespace RulZ.ImageTournament
             int w = src.PixelWidth, h = src.PixelHeight;
             // GDI+ holds at most 2 GB in a bitmap and reports more as "Parameter is not valid."
             if ((long)w * h * 4 > int.MaxValue) throw new OverflowException();
-            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var bmp = NewBitmap(w, h);
             try
             {
                 var bits = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
@@ -335,7 +351,7 @@ namespace RulZ.ImageTournament
         {
             if (src.Width < 2 || src.Height < 2 || src.PixelFormat != PixelFormat.Format32bppPArgb) return HalfGdi(src);
             int w = src.Width / 2, h = src.Height / 2;
-            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var bmp = NewBitmap(w, h);
             try
             {
                 BitmapData s = null, d = null;
@@ -385,7 +401,7 @@ namespace RulZ.ImageTournament
         internal static Bitmap HalfGdi(Bitmap src)
         {
             int w = Math.Max(1, src.Width / 2), h = Math.Max(1, src.Height / 2);
-            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var bmp = NewBitmap(w, h);
             try
             {
                 using (var g = Graphics.FromImage(bmp))

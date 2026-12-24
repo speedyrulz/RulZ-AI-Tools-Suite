@@ -48,4 +48,4 @@ npm run sync-shared  # copies src/shared from the desktop app
 
 The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. To try the phone app against a computer app on the same machine, start RulZ Coding Agent with `RULZ_AGENT_REMOTE_HOST=127.0.0.1` so phone access listens there, and add the computer as `127.0.0.1`.
 
-Pushing a tag named `coding-agent-android-v<version>` runs the same **Apps** workflow, which checks the version, runs the tests, builds the APK and attaches it to a GitHub Release as `RulZ-Agent-<version>.apk`. Before tagging, raise `version` in `package.json` and `versionName` in `android/app/build.gradle`, and `versionCode` there by one.
+To release, raise `version` in `package.json` and `package-lock.json`, `versionName` in `android/app/build.gradle`, and `versionCode` there by one, then merge to `main`. The **Auto tag** workflow pushes the tag `coding-agent-android-v<version>`, and the **Apps** workflow checks the version, runs the tests, builds the APK and attaches it to a GitHub Release as `RulZ-Agent-<version>.apk`. See [Development and Releases](Development-and-Releases).

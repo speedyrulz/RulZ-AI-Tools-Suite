@@ -255,6 +255,8 @@ def _better_than_shown(i: dict, sets: list[str], shown: str, base: str) -> str |
     best = max(((s, u) for o in own for u, s in parse_srcset(o) if not is_svg_url(u)), default=(0.0, shown))
     if best[0] <= density:
         best = (density, shown)
+    if density <= 0:  # the page says "0x": it tells nothing about the size
+        return best[1]
     pixels = i["nw"] * best[0] / density  # naturalWidth is already divided by the shown entry's density
     if any(score > pixels for s in wide for _, score in parse_srcset(s)):
         return best_from_srcsets(wide)
@@ -440,7 +442,11 @@ async def load_page(
         except PlaywrightError as e:
             raise PageError(f"page script failed: {str(e).splitlines()[0]}") from e
         final = normalize_page_url(page.url) or url  # scripts can change the address (history.pushState)
-        images, links = extract_candidates(raw, final, prefer_originals)
+        try:
+            images, links = extract_candidates(raw, final, prefer_originals)
+        except Exception as e:  # noqa: BLE001 - markup nobody thought of: it costs this page, never the whole search
+            log.exception("could not read the pictures and links of %s", final[:200])
+            raise PageError(f"could not read the page's pictures and links ({type(e).__name__})") from e
         return PageResult(final, images, links)
     finally:
         # Bounded like the context and browser closes (runs.close_quietly): a hung renderer must not hang the run.

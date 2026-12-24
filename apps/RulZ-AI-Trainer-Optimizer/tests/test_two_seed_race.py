@@ -442,6 +442,7 @@ def test_the_runs_tab_joins_both_seeds_and_saves_the_outcome(env):
         two(base)
         await open_first(h, base)
         labels = h.labels('runs')
+        assert not any('race again on seed' in t for t in labels), 'the other seed is already there'
         assert 'Both seeds' in labels and race.DISAGREE in labels and '+20.0' in labels and '+16.0' in labels
         assert 'lr2e-5 is ahead of current on both seeds.' in labels
         assert runs_page.OUTCOME_SAVED_LINE in labels and runs_page.PRELIMINARY_LINE not in labels

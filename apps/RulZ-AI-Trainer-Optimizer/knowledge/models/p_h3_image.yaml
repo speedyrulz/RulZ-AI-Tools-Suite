@@ -7,8 +7,8 @@ updated: 2026-12-19
 summary: >-
   There is no proven recipe for a person on this model: Pruna documents no LoRA trainer for it, and the community
   evidence is one developer adding direct training with a training adapter, one reporter's about-100-image test where
-  automagic v4 fried the run and v3 did not, and reports that H3 LoRAs work at low strength. Everything below is
-  borrowed from the MiniMax-H3 family and marked GUESS: treat the first run as an experiment, train with the P-H3
+  automagic v4 fried the run and v3 did not, and reports that H3 LoRAs work at low strength. The recipe is
+  borrowed from the MiniMax-H3 family and much of it is marked GUESS: treat the first run as an experiment, train with the P-H3
   adapter, stay on AdamW or automagic v3 (never v4), and save and probe often.
 model_preset: P-H3-Image
 model_path: PrunaAI/P-H3-Image

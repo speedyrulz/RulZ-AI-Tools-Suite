@@ -210,9 +210,14 @@ def make_run_dir(
     base = f"{now:%Y-%m-%d_%H%M}_{slug(label or site_key(start_url), 40)}_{slug(tag_id, 30)}"
     path = output_dir / base
     n = 2
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:  # not "that name is taken" below, which would try the next number forever
+        raise OSError(f"The output folder {output_dir} cannot be used: it is a file, or a link to a place that is "
+                      "not there (an unplugged drive?).") from None
     while True:
         try:
-            path.mkdir(parents=True)  # not exist_ok: two runs started together get a folder each
+            path.mkdir()  # not exist_ok: two runs started together get a folder each
             return path
         except FileExistsError:
             path = output_dir / f"{base}-{n}"
@@ -420,12 +425,12 @@ class RunStorage:
                 version = self._version
             doc = self._doc()
             tmp = self.folder / "matches.json.part"
-            with tmp.open("wb") as f:
-                for piece in joined(manifest_pieces(doc), WRITE_BYTES):
-                    f.write(piece)
             try:
+                with tmp.open("wb") as f:
+                    for piece in joined(manifest_pieces(doc), WRITE_BYTES):
+                        f.write(piece)
                 replace_retrying(tmp, self.folder / "matches.json")
-            except PermissionError:
+            except BaseException:  # a full disk too: the half-written file must not take up the last of it
                 _unlink_quietly(tmp)
                 raise
             # a save made while this was written leaves it dirty: written by the next flush
