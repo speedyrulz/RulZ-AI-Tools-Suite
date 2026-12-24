@@ -19,6 +19,7 @@
   1 failed, 2 h 10 min" when a queue is empty for at least 15 seconds, and a message with the node and the reason when
   a job fails (at most one a minute for each server). A queue under a minute gives no message unless a job failed.
   Cancelled jobs do not count. Jobs from RulZ Render count too, so both apps may show a message.
+- **Phone alerts** (off by default): **Set up…** opens the channels, see [Phone alerts](#phone-alerts).
 - **Warn when a drive has less free than** (20 GB by default, 0 is off): for the drives a server writes to.
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
   start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
@@ -34,6 +35,33 @@
   [Remote control](ComfyUI-Launcher-Remote-Control).
 - **Log files:** start a new file after a size (20 MB) and keep the last files of each configuration (10).
 
+## Phone alerts
+
+**Preferences** > **Phone alerts** > **Set up…**: add a channel, choose where it sends, tick what it tells you about,
+press **Send a test**, then **Save**. New in 2.8.0.
+
+- **ntfy:** install the ntfy app on your phone, subscribe to a topic and enter the address with that topic, for example
+  `https://ntfy.sh/<your topic>`. **On ntfy.sh the topic name works like a password:** anyone who knows it can read
+  your messages, so make it long and hard to guess. An access token is only needed for a protected topic.
+- **Discord webhook:** in Discord, open the channel's settings, **Integrations**, **Webhooks**, make a webhook and copy
+  its URL.
+- **JSON webhook:** an address that accepts a POST with `title`, `text` and `event`.
+- **Your own command:** a program with its arguments, for example
+  `powershell -NoProfile -ExecutionPolicy RemoteSigned -File C:\Tools\alert.ps1`. It reads the
+  message from the variable `RULZ_ALERT_MESSAGE` (also `_EVENT`, `_SERVER`, `_TITLE`, `_JOBS`, `_FAILED`, `_SECONDS`,
+  `_NODE_TYPE`, `_ERROR_TYPE`, `_EXIT_CODE`, `_TRIES`). Programs that do not read their arguments as code can also
+  take `{message}`, `{server}`, `{title}` and `{event}`. What it starts may finish too; after 30 seconds whatever is
+  left is ended.
+
+**Sent:** the server's name, counts, how long a queue took, the node and error type, the exit code and the number of
+restart tries. **Not sent:** prompts, file paths, addresses or error texts. A server you stop yourself sends nothing.
+
+Each channel is sent to on its own. A message is tried again only when it certainly did not arrive; when that is not
+known, the server's log says it "may not have been sent".
+
+Alerts are sent only while the launcher runs, and one from just before you close it may be lost. At most 10 go out in
+10 minutes (3 more for a server that is given up on), and "not answering" once in 15 minutes for each server.
+
 ## Where things are kept
 
 | Path | Content |
@@ -42,6 +70,7 @@
 | `%APPDATA%\RulZ ComfyUI Launcher\config.startreports.json` | The custom node names of each configuration's last start, for "new since the last start" |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.alerts.json` | The phone alert channels, readable only by your Windows user |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The control service's token, readable only by your Windows user (made when you switch the service on) |
 | Your Startup folder, `RulZ ComfyUI Launcher.lnk` | The shortcut of **Start the launcher when I sign in to Windows** (another config file gets its own, with a code in the name) |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.detached.json` | The servers that keep running when the launcher closes (one entry each; removed when a server ends) |

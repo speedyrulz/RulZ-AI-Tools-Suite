@@ -43,6 +43,7 @@ from ..startreport import SeenStore, seen_path
 from ..winmem import WinMemoryMonitor
 from ..wslmem import WslMemoryMonitor, is_low
 from . import theme
+from .alerts_ui import AlertsDialog, PhoneAlerts
 from .folder_menu import FolderOpener
 from .profile_editor import ProfileEditor
 from .page_opener import PageOpener
@@ -278,7 +279,8 @@ class _WslWaiter(QObject):
 
 class PreferencesDialog(QDialog):
     def __init__(self, settings, parent=None, control_service: HttpControlService | None = None,
-                 token_file: Path | None = None, startup_state: str | None = None):
+                 token_file: Path | None = None, startup_state: str | None = None,
+                 phone_alerts: PhoneAlerts | None = None):
         super().__init__(parent)
         self.setWindowTitle("Preferences")
         self.setMinimumWidth(460)
@@ -377,6 +379,10 @@ class PreferencesDialog(QDialog):
                                           "for each server.")
         self.ram_notify.setToolTip(self.ram_notify.toolTip() or "A message when the free RAM of WSL drops "
                                    "below the limit set here.")
+        # Only when the window passes it in (tests may build the dialog alone).
+        self.phone_alerts = phone_alerts
+        if phone_alerts is not None:
+            self._build_phone(form)
 
         form.addRow(self._heading("WSL memory"))
         self.ram_warn = NoWheelSpinBox()
@@ -466,6 +472,29 @@ class PreferencesDialog(QDialog):
         label = QLabel(text)
         label.setObjectName("sideTitle")
         return label
+
+    # -- phone alerts ---------------------------------------------------------
+    def _build_phone(self, form: QFormLayout):
+        self.phone_state = QLabel(self.phone_alerts.summary())
+        self.phone_setup = QPushButton("Set up\u2026")
+        self.phone_setup.setProperty("controlSize", "sm")
+        self.phone_setup.setAutoDefault(False)
+        self.phone_setup.setToolTip("Messages on your phone or in a chat: ntfy, Discord, a webhook or your own "
+                                    "command. Saved in that dialog, also if you then cancel Preferences.")
+        self.phone_setup.clicked.connect(lambda _checked=False: self._set_up_phone())
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.phone_state, 1)
+        row.addWidget(self.phone_setup)
+        form.addRow("Phone alerts", row)
+
+    def _set_up_phone(self):
+        dialog = AlertsDialog(self.phone_alerts, self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+        self.phone_state.setText(self.phone_alerts.summary())
 
     # -- control service ------------------------------------------------------
     def _build_control(self, form: QFormLayout, settings):
@@ -603,6 +632,8 @@ class MainWindow(QMainWindow):
         self.switch = SwitchControl(self)   # "Switch to this server"
         self._jobs: dict[str, JobTracker] = {}         # profile id -> the finished jobs of its run
         self._job_failures = FailureLimiter()
+        self.phone = PhoneAlerts(store.path, self)     # alerts to the phone, apart from the tray messages
+        self.phone.problem.connect(self._on_alert_problem)
         # profile id -> (ready lines of this run so far, the end of the last output): a second one is a restart
         self._ready_lines: dict[str, tuple[int, str]] = {}
         self._status_interval_ms = STATUS_INTERVAL_MS
@@ -700,6 +731,7 @@ class MainWindow(QMainWindow):
         self.manager.restart_scheduled.connect(self._on_restart_scheduled)
         self.manager.restart_gave_up.connect(self._on_restart_gave_up)
         self.manager.restart_refused.connect(self._on_restart_refused)
+        self.manager.restart_abandoned.connect(self._on_restart_abandoned)
         self.manager.queued_start_refused.connect(self._on_queued_start_refused)
         self.ram_monitor.updated.connect(self._on_ram)
         self.ram_monitor.unavailable.connect(self._on_ram_unavailable)
@@ -727,6 +759,8 @@ class MainWindow(QMainWindow):
         self.manager.reattach_gone.connect(self._on_reattach_gone)
         self.manager.detached_gone.connect(self._on_detached_gone)
         self._reattach_detached()
+        if self.phone.alerts.load_problem:
+            self.statusBar().showMessage(self.phone.alerts.load_problem, 30000)
 
         self.gpu_monitor.start()
         self._sync_watched_ports()
@@ -1069,6 +1103,7 @@ class MainWindow(QMainWindow):
         self._tray_notice(text)
 
     def _on_detached_gone(self, profile_id: str) -> None:
+        self.phone.crashed(profile_id, self._profile_name(profile_id), None)
         if self.notifier is not None:
             self.notifier.detached_gone(self._profile_name(profile_id))
 
@@ -2208,6 +2243,7 @@ class MainWindow(QMainWindow):
 
     def _on_crashed(self, profile_id: str, code: int):
         self.notifier.crashed(self._profile_name(profile_id), code)
+        self.phone.crashed(profile_id, self._profile_name(profile_id), code)
 
     def _on_unknown_option(self, profile_id: str):
         """ComfyUI refused an option at start, typically after an update: read its option list again."""
@@ -2218,9 +2254,23 @@ class MainWindow(QMainWindow):
 
     def _on_restart_gave_up(self, profile_id: str, tries: int):
         self.notifier.gave_up(self._profile_name(profile_id), tries)
+        self.phone.gave_up(profile_id, self._profile_name(profile_id), tries)
 
     def _on_restart_refused(self, profile_id: str, reason: str):
         self.notifier.refused(self._profile_name(profile_id), reason)
+        self.phone.gave_up(profile_id, self._profile_name(profile_id))   # the reason stays on this PC
+
+    def _on_restart_abandoned(self, profile_id: str):
+        self.phone.gave_up(profile_id, self._profile_name(profile_id))   # the tray's messages are as before
+
+    def _on_alert_problem(self, profile_id: str, text: str):
+        """A phone alert could not be sent (the text holds no address): said in that server's log."""
+        if self._closing_for_real:
+            return
+        if self.store.find(profile_id) is not None or self.manager.instance(profile_id) is not None:
+            self._log_launcher(profile_id, text)
+        else:
+            self.statusBar().showMessage(text, 15000)
 
     def _logs_dir(self) -> Path:
         """Log files go next to the config file, so a second launcher (--config) keeps its own."""
@@ -2329,6 +2379,7 @@ class MainWindow(QMainWindow):
         self.idle.stop(profile_id)
         self._jobs.pop(profile_id, None)   # its open queue ends without a "Queue finished"
         self._job_failures.forget(profile_id)
+        self.phone.forget(profile_id)
         if inst is None or not inst.active:
             self._ready_lines.pop(profile_id, None)
         self._statuses.pop(profile_id, None)
@@ -2378,6 +2429,7 @@ class MainWindow(QMainWindow):
             self._log_launcher(profile_id, f"ComfyUI has not answered for {seconds} s. It may be busy "
                                            "loading a model, or stuck.")
             self.notifier.not_responding(self._profile_name(profile_id))
+            self.phone.not_responding(profile_id, self._profile_name(profile_id))
         # No reading counts as no idle time: the clock starts again, and a fresh reading follows.
         self._apply_idle(profile_id, None, responding)
         self._refresh_status_views(profile_id)
@@ -2392,6 +2444,7 @@ class MainWindow(QMainWindow):
         held = self._job_failures.due(profile_id)
         if held and self.notifier is not None:
             self.notifier.job_failed(self._profile_name(profile_id), more_failed_message(held))
+        self.phone.held_failures(profile_id, self._profile_name(profile_id))
         if read and self.status_poller.read_jobs(profile_id):
             tracker.sent()
 
@@ -2408,10 +2461,15 @@ class MainWindow(QMainWindow):
             if more is not None and self.notifier.job_failed(self._profile_name(profile_id),
                                                              failed_message(failed[-1], more)):
                 tracker.failure_told(failed[-1].id)
+        if failed and self.phone.jobs_failed(profile_id, self._profile_name(profile_id), failed):
+            tracker.failure_told(failed[-1].id, phone=True)
         self._tell_queue_done(profile_id, tracker.finished())
 
     def _tell_queue_done(self, profile_id: str, summary):
-        if summary is None or not summary.worth_telling() or self.notifier is None:
+        if summary is None:
+            return
+        self.phone.queue_finished(profile_id, self._profile_name(profile_id), summary)
+        if not summary.worth_telling() or self.notifier is None:
             return
         if self.notifier.queue_finished(self._profile_name(profile_id), summary.text()):
             self._job_failures.forget(profile_id)
@@ -2848,7 +2906,7 @@ class MainWindow(QMainWindow):
     def _open_preferences(self):
         dialog = PreferencesDialog(self.store.settings, self, control_service=self.control_http,
                                    token_file=self._control_token_path(),
-                                   startup_state=self._startup_state())
+                                   startup_state=self._startup_state(), phone_alerts=self.phone)
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self._apply_preferences(dialog)
@@ -3042,6 +3100,7 @@ class MainWindow(QMainWindow):
             # Windows is ending the session: no tray, no question, no waiting.
             self._closing_for_real = True
             self.manager.release_detached()   # one that did not stop in time keeps its record
+            self.phone.close(0)               # Windows is not kept waiting for the network
             event.accept()
             return
         if self._quitting:
@@ -3220,6 +3279,7 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Retry:
                 break
         self._closing_for_real = True
+        self.phone.close()   # an alert being sent gets a moment; one still waiting is dropped
         self.folders.close()
         # What still runs and keeps running when the launcher closes is left running, with its record.
         self.manager.release_detached()

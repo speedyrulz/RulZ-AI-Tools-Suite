@@ -6,7 +6,8 @@ applies from the next start. New in 2.0.0.
 
 - **WSL only.** For ComfyUI on Windows the box is greyed out ("Only for ComfyUI in WSL."), its saved setting is kept,
   and the server always stops with the launcher.
-- **While the launcher is closed nothing looks after the server:** no crash restart, no idle stop, no notifications. Its
+- **While the launcher is closed nothing looks after the server:** no crash restart, no idle stop, no notifications,
+  no phone alerts. Its
   log in WSL keeps growing; it is moved to `comfyui.log.1` at each start.
 - **Closing** the window says how many servers keep running. **Exit** leaves them on, **Stop all and exit** stops them.
   A stop or restart that waits for a server's queue is dropped then, and the question says so.
