@@ -58,6 +58,8 @@ apps/RulZ-AI-Trainer-Optimizer/
     races.py                     # what each race compared and what its two seeds said (races.json)
     heldout.py                   # the trainer's held-out photo results (region_sweep*.jsonl)
     photos.py                    # the training photos behind "memorized" and where they are on this PC (photo_folders.json)
+    people.py                    # the people Recommend was pressed for (people.json)
+    readiness.py                 # the "Ready to train?" summary of the page's own checks (pure)
     marks.py                     # the user's own Good / OK / Bad mark per run (marks.json)
     flaws.py                     # the flaws the user ticked per run, and whether they looked at it (flaws.json)
     jsonstore.py                 # safe reading and writing of the app's small JSON files
@@ -524,6 +526,12 @@ def locate(report, known, picked) -> list[Found] # looks only inside known (scan
     # own folder, then the picked one, then a known one of the same name (never a common_name, never when the own folder is
     # here). A run's files are untrusted: paths are compared as text, network paths refused, pictures served as thumbnails
     # under random ids (/run-photo/{id}). ui/photos_section.py draws it
+
+# people.py   (settings.config_dir()/people.json: {id: {name, folders, trigger, model, variant, goal, focus, target, vram_gb,
+#              base_config, time}}; the same person = the same trigger and folders). ui/people_card.py. Picking one clears the
+#              scan, recommendation, export, undo and results of the person before, and drops their late answers
+# readiness.py   assess(...) -> Report(level, line, items): FIX / LOOK / NONE from results the page already has; every check
+#              that is not done and current is named, limits come from the scan and the model's rules. ui/ready_card.py
 
 # marks.py   (settings.config_dir()/marks.json: {key: {mark, folder, job, started, time}})
 MARKS = ('good', 'ok', 'bad'); MARKS_NAME = "marks.json"; FOLDER_PREFIX = "folder:"; RUN_TIME_SEP = "@"

@@ -8,6 +8,13 @@ The **Recommend** tab turns a model, a dataset and a goal into a table of starti
 > The recommendation is a starting point for **one person's character LoRA**. The app has never been checked
 > against a finished training run. Read the confidence rating on each row before you trust it.
 
+## Saved people
+
+Pressing **Recommend settings** with dataset folders saves the person (0.45.0): folders, trigger word, model and goals. Next
+time, pick them under **Saved people**. The page is cleared, filled for them, and their folders are scanned again.
+
+**Rename** and **Delete** change only this list, never your photos. The list stays on this PC and is not sent to Ask AI.
+
 ## 1. Pick a model
 
 Under **Model**, choose the RulZ AI Trainer model to train on. The model's summary appears under the list, with a
@@ -59,6 +66,11 @@ The scan is optional. Without one, the recommendation uses defaults for the data
 written into the config.
 
 </details>
+
+### Ready to train?
+
+After a scan, this summary (0.45.0) puts all checks on the page in one place: **Fix first**, **Worth a look** or **Nothing
+found**. It names any check that was not run, is still running or is out of date. It is advice and blocks nothing.
 
 ### Dataset check
 

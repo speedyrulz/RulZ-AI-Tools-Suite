@@ -85,6 +85,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
+| **0.45.0** | **Ready to train?, and saved people.** The **Recommend** tab sums up all its checks after a scan, says what to fix first and names every check that was not run. The people you train are saved, so picking one fills the page for them. See [Recommendations](Trainer-Optimizer-Recommendations#saved-people) |
 | **0.44.0** | **See which photos were copied.** Under `memorized`, the **Runs** tab now names the training photos the run copied, at which steps, and whether they are near-duplicates, with the pictures when their folder is known. Only folders you scanned, saved or gave are looked in. See [Run analysis](Trainer-Optimizer-Run-Analysis#what-the-numbers-show) |
 | **0.43.0** | **The step to use, not just the best score.** The **Runs** tab shows the **best usable step**: the highest score that copies no photo, loses no body and passes the prompt check, with a button to copy it to ComfyUI. Runs with held-out photos show where learning on them peaked, and `memorized` names the region. When a run went wrong after that step, a shorter run is offered, unticked |
 | **0.42.0** | **One answer from a two-seed race.** **Race these** can queue both seeds at once, with the cost of both, and **Queue seed 2 only** if just the first got in. The **Runs** tab joins the two into one verdict that counts only when both agree. The **Recommend** tab shows it beside the raced setting, with **Use this side** and **Undo** |

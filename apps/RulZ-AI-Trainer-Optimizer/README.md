@@ -31,6 +31,11 @@ can ask an AI assistant on your PC for a second opinion.
 
 - **Confidence:** the chip is a word such as Confirmed or Guess, never a code.
 - **Scan:** the dataset folders are scanned recursively; hidden folders are skipped.
+- **Saved people:** pressing *Recommend settings* saves the person (folders, trigger word, model and goals) in
+  `people.json` beside `settings.json`. Pick them later to clear the page, fill it for them and scan their folders again.
+  You can rename or delete an entry; that never touches your photos. The list stays on this PC and is not sent to Ask AI.
+- **Ready to train?** after a scan sums up every check on the page: *Fix first*, *Worth a look* or *Nothing found*. It
+  names each check that was not run, is running or is out of date. It blocks nothing.
 - **Caption checks** after a scan warn about captions that lack the trigger word, are very short or very long, or
   describe fixed traits such as hair or eye colour, with a *Show files* list of the file names.
 - **Time and cost:** under *Queue locally* and *Queue on vast.ai* a line says how long the run will train (and, on
