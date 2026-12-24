@@ -59,7 +59,8 @@ gone. With neither eval.probes nor eval.pairs no helper is started (a warning sa
 the Fit planner treat the training card as one card (the planner adds the helper card's inference estimate).
 
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
-`data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/`, `export/`, with export.best `exports/`,
+`data_cache/` (the built dataset, rulzllm.data.cache), `data_rows.json` (which rows are trained and which held out, by
+hashes and ids: rulzllm.data.rows), `checkpoints/step-N/`, `export/`, with export.best `exports/`,
 and with eval: `probes/`, `preference/` and, with a helper, `helper.json` and `helper.log`. `pins.json` there is the
 WebUI's (rulzllm.keep): the trainer reads it before it deletes a checkpoint; a fresh run removes an old one.
 `.run.lock` there is locked while a run or a resume is under way (rulzllm.runlock): a second trainer in the same folder
@@ -520,7 +521,9 @@ def config_changes(saved: dict, cfg) -> list[str]:
         if isinstance(out.get("data.sources"), list):  # only the kinds count, as in training_hash: a file may move
             out["data.sources"] = [{"kind": s.get("kind") if isinstance(s, dict) else None}
                                    for s in out["data.sources"]]
-        out.setdefault("data.detect", rcfg.DataConfig.detect)  # (left out of a config at its default)
+        for key, value in (("data.detect", rcfg.DataConfig.detect), ("data.duplicates", rcfg.DataConfig.duplicates),
+                           ("data.held_out.stable", rcfg.HeldOutConfig.stable)):
+            out.setdefault(key, value)  # (left out of a config at its default)
         return out
 
     now = flat(json.loads(json.dumps(rcfg.to_dict(cfg), default=str)))
@@ -1067,11 +1070,19 @@ class Trainer:
         if parts.get("samples"):
             log.info("  %d of the train samples are later parts of %d long sessions", parts["samples"],
                      parts["sessions"])
+        twice = build.report.get("duplicates") or {}
+        if twice.get("samples"):
+            log.info("  %d of the samples repeat an earlier one word for word (%d rows are exact copies of another "
+                     "row): %s", twice["samples"], twice["copies"], "left out" if twice["rule"] == "drop" else
+                     "they are used as well (data.duplicates: drop leaves them out)")
         if not build.train:
             raise TrainError("no training samples: every sample was refused or held out (data.held_out.ids), nothing "
                              "to train")
         if not build.held_out:
-            note = "no held-out samples (data.held_out.every 0 and no ids): no held-out loss is measured"
+            why = "data.held_out.every 0 and no ids"
+            if (build.report.get("held_out") or {}).get("by_chat") and int(self.cfg.data.held_out.every):
+                why = "data.held_out.stable: all rows belong to one chat or share text, so none can be kept apart"
+            note = f"no held-out samples ({why}): no held-out loss is measured"
             log.info(note)
             st.update(held_out_note=note)
         for warning in (rcfg.held_out_warning(self.cfg, len(build.held_out)),
@@ -2885,6 +2896,18 @@ class Trainer:
             return "the export finishes first, then the run stops"
         return f"stopping once {self.phase} is done, before training: nothing will be saved"
 
+    def write_rows(self) -> None:
+        """<job>/data_rows.json: every row of the data and its side (rulzllm.data.rows). A record only: a run goes on
+        without it."""
+        from rulzllm.data import rows
+
+        if getattr(self.build, "rows", None) is None:  # (a build passed in)
+            return
+        try:
+            rows.write(self.job, self.build)
+        except Exception as e:  # noqa: BLE001  (a full disk, a locked file)
+            log.warning("Could not write %s (%s: %s): the run goes on", rows.FILE, type(e).__name__, e)
+
     def _stopped_before_training(self) -> dict | None:
         """At a safe point before the first step: a Ctrl+C or a STOP file since the run began ends it here, state
         stopped, nothing saved (a resumed run's checkpoint stands). None to go on."""
@@ -2912,6 +2935,7 @@ class Trainer:
         with _CtrlC(self._ctrl_c_says) as self.ctrl_c:
             self.phase = "preparing the data"
             self.prepare_data(build)
+            self.write_rows()
             del build  # (self.build alone holds it: the export lets it go)
             if (early := self._stopped_before_training()) is not None:
                 return early

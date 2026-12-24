@@ -18,6 +18,24 @@ later parts are not used, and later parts left out as exact repeats. A row is st
 `samples`, the tokens and the sample lengths take in the later parts. Its "cut off" turns are those in no training
 sample: too long for any part, in a repeat, in a held-out session after its cut, or an earlier answer of a chat-export
 row (which has a row of its own when it was rated).
+
+`duplicates` (rows.Ledger) counts what stands in the data more than once, over all sources. A sample repeats an earlier
+one when it has the same tokens and labels; one whose row brings a task id the earlier ones lack is not counted.
+- rule: data.duplicates, "keep" (they are used as well) or "drop" (they were left out);
+- samples: how many samples repeat an earlier one, which is how many "drop" leaves out (the same under either rule; a
+  later part of a long session is never counted, repeated ones are left out anyway), and trained_tokens in them;
+- copies: rows that are exact copies of an earlier row (same messages and tools, or the same document text), of
+  rows_copied different rows, across_sources of them in another source than the first one;
+- same: samples that repeat one although their rows differ, mostly long chats cut to the same start. A text window
+  counts by itself, so samples == copies + same when there is no text source;
+- versions: rows with the id of an earlier row and another content (a session that went on). Never left out;
+- split_chats: chats and sessions with rows both in training and held out, which data.held_out.stable prevents. When
+  there are any without it, all_linked says that every row belongs to one chat or shares text, so it would hold out none;
+- examples: up to 20 [[source, at], [source, at]] each of copies, same and versions, the earlier row first; source is a
+  position in `sources`, at a line number (an element of a JSON array) or a document's name.
+Under "drop" a row that gives no sample any more is refused (REFUSE_COPY, REFUSE_SAME). A long conversation whose later
+parts are used although its first repeats another's is kept: one `kept`, one `cut`, no sample for its first part, whose
+turns count as cut off. `held_out` has `by_chat` when data.held_out.stable made the split.
 """
 from __future__ import annotations
 
@@ -100,6 +118,15 @@ class SourceReport:
         self.sample_lengths.append(len(enc.input_ids))
         self.tokens["total"] += len(enc.input_ids)
         self.tokens["trained"] += enc.n_trained
+
+    def keep_rest(self, turns: int, full_length: int) -> None:
+        """A long conversation of which only later parts are used (keep_part follows): its first part repeats another
+        row's and is left out, so its turns count as cut off until a part takes them."""
+        self.counts["kept"] += 1
+        self.counts["cut"] += 1
+        self.turns["total"] += turns
+        self.turns["cut_off"] += turns
+        self.full_lengths.append(full_length)
 
     def keep_document(self, n_tokens: int, windows: list[tuple[int, int]]) -> None:
         """A text document of `n_tokens` that became windows, given as (length, n_trained) each."""
