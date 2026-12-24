@@ -6,12 +6,13 @@ During training it is written at most once a second; a state change and the end 
 `excluded` and `trim` are the songs the run leaves out and the part it uses of a song, as it read them when it started (the
 run's config names them only when they were fixed there).
 
-Two optional keys are there for a time estimate, which compares runs on the same GPU: `gpu` (torch's name of the GPU
-the run trains on) and `timing`, in seconds: `micro_batch` (one of the grad_accum x batch_size parts of a step: the
-median of the last steps), `render_unit` (one sampler step for one second of one sample song, scoring included: the
-median of the sets rendered here), `encode_song` (one freshly encoded song, the mean) and `held_out_check` (one
-measurement of the held-out loss, the median). A number is left out until it was measured. `resumed_from` ({"step",
-"checkpoint"}) is there when the run continued from a checkpoint.
+Optional keys are there for the time estimate (rulzmusic.estimate), which compares runs on the same GPU: `gpu` (torch's
+name of the GPU the run trains on), `gpu_gb` (its memory, from 0.33.0) and `timing`, in seconds: `micro_batch` (one of
+the grad_accum x batch_size parts of a step: the median of the last steps), `render_unit` (one sampler step for one
+second of one sample song, scoring included: the median of the sets rendered here), `encode_song` (one freshly encoded
+song, the mean; from 0.33.0 without the run's first, which loads the encoders) and `held_out_check` (one measurement of
+the held-out loss, the median). A number is left out until it was measured. `resumed_from` ({"step", "checkpoint"}) is
+there when the run continued from a checkpoint.
 
 `held_loss` is there when the run measures the loss on held-out songs (rulzmusic.heldout): {"songs": [the songs measured],
 "points": [[step, loss], ...]} and sometimes "note", a sentence about the curve. checkpoints/probes_state.json has the
