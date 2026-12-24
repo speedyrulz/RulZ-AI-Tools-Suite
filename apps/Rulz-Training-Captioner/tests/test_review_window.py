@@ -1,5 +1,7 @@
 """The review window: which captions it steps through, keep / revert / edit, refused writes and the changed words."""
 import os
+import subprocess
+import sys
 import time
 
 import pytest
@@ -66,10 +68,8 @@ def wait(condition, seconds=10.0):
         time.sleep(0.005)
 
 
-def opened(changes, host=None, dress=None):
+def opened(changes, host=None):
     w = ReviewWindow(changes, "Caption all", host or Host())
-    if dress is not None:
-        dress(w)
     w.show()
     wait(lambda: not w.loading_picture())
     return w
@@ -246,32 +246,32 @@ def test_typing_taken_back_after_a_refusal_shows_the_file(tmp_path):
 @pytest.fixture(params=[(False, 90), (True, 75), (True, 90), (True, 100), (True, 110)],
                 ids=["old look", "new look 75", "new look", "new look 100", "new look 110"])
 def look(request):
-    """Gives a window one look. Only that window: a style sheet on the application is worked out again for every window
-    earlier tests left behind, which takes 20 s each time in a full run."""
-    set_on = {}
-
-    class App:  # what theme.apply does to the application
-        def __getattr__(self, name):
-            if name.startswith("set"):
-                return lambda *a: set_on.__setitem__(name, a)
-            return getattr(QApplication.instance(), name)
-
+    app = QApplication.instance()
+    was = app.styleSheet(), app.palette(), app.font(), app.style().objectName()
     theme.set_look(*request.param)
-    theme.apply(App(), theme.DARK)
-
-    def dress(w):
-        for name in ("setPalette", "setFont", "setStyleSheet"):
-            if name in set_on:
-                getattr(w, name)(*set_on[name])
-    yield dress
+    theme.apply(app, theme.DARK)
+    yield
     theme.set_look(False, 90)
+    app.setStyle(was[3])
+    app.setPalette(was[1])
+    app.setFont(was[2])
+    app.setStyleSheet(was[0])
 
 
+def test_a_refused_save_stays_usable_in_every_look():
+    """In a process of its own: a style sheet on the application is worked out again for every window earlier tests
+    left behind, which takes 20 s each time in a full run."""
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__, "-k", "smallest_size"],
+                       env=dict(os.environ, RULZ_LOOKS="1"), capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and "5 passed" in r.stdout, r.stdout[-3000:] + r.stderr[-1000:]
+
+
+@pytest.mark.skipif("RULZ_LOOKS" not in os.environ, reason="run by the test above")
 def test_a_refused_save_stays_usable_with_a_long_caption_at_the_smallest_size(tmp_path, look):
     long = " ".join(["A woman in a red dress stands near the window, soft light falling on her face."] * 25)
     c = change(tmp_path, "a", after=long)
     host = Host()
-    w = opened([c, change(tmp_path, "b")], host, look)
+    w = opened([c, change(tmp_path, "b")], host)
     w.resize(w.minimumSize())
     w.splitter.setSizes([10000, 1])  # the text side as narrow as it goes
     QApplication.processEvents()
