@@ -6,7 +6,7 @@ import { formatDuration } from '../../lib/format'
 import { openAfterThinking } from '../../lib/thinking'
 
 export { splitThink } from '../../lib/thinking'
-import { Markdown } from './Markdown'
+import { JumpContext, Markdown } from './Markdown'
 
 export function ThinkingBlock({
   reasoning,
@@ -61,7 +61,9 @@ export function ThinkingBlock({
       </Collapsible.Trigger>
       <Collapsible.Content>
         <div data-find="thinking" className="mt-2 border-l-2 border-border pl-3 text-[13px] text-muted">
-          <Markdown text={reasoning || '…'} live={streaming} />
+          <JumpContext value={reveal ?? null}>
+            <Markdown text={reasoning || '…'} live={streaming} />
+          </JumpContext>
         </div>
       </Collapsible.Content>
     </Collapsible.Root>

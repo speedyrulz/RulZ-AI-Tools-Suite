@@ -11,7 +11,7 @@ import { chatBenchRefusal, isChatBusy, isPoolChat, isWritingHere, useChat } from
 import { useModels } from '../../stores/models'
 import { usePrompts } from '../../stores/prompts'
 import { Button, IconButton, ProgressBar, Textarea, Tooltip } from '../ui'
-import { Markdown } from './Markdown'
+import { JumpContext, Markdown } from './Markdown'
 import { splitThink, ThinkingBlock } from './ThinkingBlock'
 import { TokenProbsView } from './TokenProbs'
 import { ToolCallBlock } from './ToolCalls'
@@ -295,7 +295,15 @@ export const MessageItem = memo(function MessageItem({
             ))}
           </div>
         ))}
-      {showProbs && !streaming && !other && message.tokenProbs?.length ? <TokenProbsView message={message} /> : content && <Markdown text={content} live={streaming} find={other ? undefined : 'content'} />}
+      {showProbs && !streaming && !other && message.tokenProbs?.length ? (
+        <TokenProbsView message={message} />
+      ) : (
+        content && (
+          <JumpContext value={reveal?.field === 'content' ? reveal : null}>
+            <Markdown text={content} live={streaming} find={other ? undefined : 'content'} />
+          </JumpContext>
+        )
+      )}
       {message.toolCalls?.map((c) => <ToolCallBlock key={c.id} call={c} reveal={reveal?.block === c.id ? reveal : null} />)}
       {shown.interrupted && (
         <div className="mt-1 flex items-center gap-1.5 text-xs text-faint">

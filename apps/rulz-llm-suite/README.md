@@ -287,6 +287,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - **Versions of a reply** (0.98.0): a regenerated reply shows "2 of 3" with arrows to read the earlier versions. On the
     last reply, **Use this reply** makes the version you are reading the chat's reply: the model sees it next, and the
     export treats it as kept.
+  - **Diagrams** (0.105.0): a **Draw** button on Mermaid code blocks shows the diagram, without internet.
   - **Notes while the model replies:** sent now (stopping the reply, keeping its thinking) or after it. A message sent
     while its model is still loading waits for that load.
   - **Numbers:** tok/s, time-to-first-token and token stats, and a context usage meter with a "truncate middle" or "stop"
