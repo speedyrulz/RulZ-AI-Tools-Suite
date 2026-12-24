@@ -6,8 +6,8 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from .. import __version__, config, hub
-from ..platform_utils import open_folder, platform_label, to_local_path
+from .. import __version__, alerts, config, hub
+from ..platform_utils import IS_WINDOWS, open_folder, platform_label, to_local_path
 from .common import frame, masked_hint, notify_error, notify_ok, switch_look
 from .pickers import LatestOnly, pick_local
 
@@ -224,6 +224,20 @@ async def settings_page() -> None:
                       on_change=lambda e: set_flag('show_hidden', e.value))
             ui.switch('Show when repo files were last updated (filled in after the list; a few seconds for big '
                       'folders)', value=s.repo_dates, on_change=lambda e: set_flag('repo_dates', e.value))
+
+            def windows_switch(text: str, name: str, unavailable: str) -> None:
+                switch = ui.switch(text, value=getattr(s, name), on_change=lambda e: set_flag(name, e.value))
+                if unavailable:  # disabled with the reason, rather than a switch that does nothing
+                    switch.disable()
+                    ui.label(unavailable).classes('text-xs rulz-muted')
+
+            no_tray = '' if alerts.started_by_tray() else (
+                'Needs the tray icon: start the app with start-windows.bat, without --console.' if IS_WINDOWS
+                else 'Windows only, with the tray icon.')
+            windows_switch('Windows notification when a transfer finishes or fails', 'alerts', no_tray)
+            ui.label('Quick successes (under 30 seconds) give none.').classes('text-xs rulz-muted')
+            windows_switch('Keep this PC awake while files transfer (the screen may still turn off)', 'keep_awake',
+                           '' if IS_WINDOWS else 'Windows only.')
             with ui.row().classes('items-center gap-3'):
                 ui.label('Rows per page')
                 ui.select([50, 100, 250, 0], value=s.page_size if s.page_size in (50, 100, 250, 0) else 100,

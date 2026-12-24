@@ -88,6 +88,10 @@ class InstanceMoved(VastError):
     may offer to forget its key; nothing is saved, and the next call looks the instance up again."""
 
 
+class TransferCancelled(VastError):
+    """The transfer was cancelled on the instance: the user's own doing, so no alert reports it as a failure."""
+
+
 # --------------------------------------------------------------------------------------------------
 # API key
 # --------------------------------------------------------------------------------------------------
@@ -1471,7 +1475,7 @@ def describe_outcome(st: dict) -> str:
     if state == 'done':
         return f'{n} file(s), {hub.human_size(st.get("bytes_total") or 0)} on the instance in {st.get("dest")}{extra}'
     if state == 'cancelled':
-        raise VastError('Cancelled on the instance.')
+        raise TransferCancelled('Cancelled on the instance.')
     failed = st.get('failed') or []
     first = f'\nFirst: {failed[0]["file"]}: {failed[0]["error"]}' if failed else ''
     raise VastError((st.get('error') or f'Stopped after {n}/{total} files.') + first)

@@ -138,7 +138,9 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
   structure; or straight through the browser (several files are zipped). Afterwards every file is checked against
   the Hub's list (name and size): a download that left files out says so instead of "Saved". On Windows, names that
   Windows cannot store as they are (ending in a dot or a space, or containing `< > : " | ? *`) are refused before
-  anything is downloaded.
+  anything is downloaded. Before a download starts the app compares what is still missing with the free space on
+  that drive (for a browser zip, a bucket sync to this computer or a copy from a bucket to a repo as well) and asks
+  when it will not fit: **Cancel** or **Download anyway**.
 - **Rename** (type `sub/new-name` to move at the same time), **Move** and **Copy** with a destination-folder picker.
   Folders are handled recursively.
   - In repos, all changes go into **one commit**. You can set the commit message or open a **pull request** instead.
@@ -216,6 +218,11 @@ out, together with a `civitai.txt` dropped with it.
 **Activity panel**: uploads, downloads and moves run in the background with progress; the panel lists every
 job with its result, errors in plain language, and an **Open folder** button for downloads.
 
+**Windows notifications and no sleep**: with the tray icon, a Windows notification says when a transfer failed, or
+finished after 30 seconds or more, also with every browser tab closed. While files transfer, Windows does not go to
+sleep by itself (the screen may still turn off; a transfer that runs on a vast.ai instance does not keep this PC awake).
+Both are on, with a switch each in Settings. Not under WSL or Linux, and no notifications with `--console`.
+
 **Dark or light**: the RulZ look, black and red (the default) or white and red. The first start asks which one you
 want; switch any time with the sun / moon button at the top right or under Settings ▸ Appearance & behaviour.
 
@@ -256,6 +263,9 @@ rulz_hf_manager/
   vast.py            vast.ai: instances, ssh, planning a transfer, following it, command prompt
   remote_agent.py    the instance's side (standard library only, piped over ssh on every call)
   jobs.py            background jobs with progress
+  space.py           how much disk space a download still needs
+  alerts.py          "a transfer ended" alerts, shown by the tray icon
+  power.py           keeps Windows awake while files transfer
   platform_utils.py  Windows / WSL / Linux helpers
   hostcheck.py       refuses requests addressed to any name but this computer's (DNS rebinding)
   ui/                NiceGUI pages: dashboard, browser, vast.ai, settings, pickers, dialogs
