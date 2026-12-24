@@ -48,7 +48,7 @@ namespace RulZImageGrid
             left.Children.Add(Ui.Button("Clear All", (s, e) => W.ClearAll()));
             arrangeButton = Ui.Button("Arrange ▾", (s, e) => W.ShowArrangeMenu(arrangeButton));
             arrangeButton.MinWidth = 0;
-            arrangeButton.ToolTip = "Make a grid from folders, swap rows and columns, or sort by file name";
+            arrangeButton.ToolTip = "Make a grid from folders, swap rows and columns, line up by the names, or sort";
             AutomationProperties.SetName(arrangeButton, "Arrange");
             left.Children.Add(arrangeButton);
             gridButton = Ui.Button("Grid ▾", (s, e) => W.ShowGridMenu(gridButton));
