@@ -10,6 +10,7 @@ settings:
 - trigger_word
 - caption_dropout
 - caption_dropout_keep_trigger
+- cep_gamma
 - caption_ext
 - caption_lines
 - max_token_length
@@ -85,6 +86,7 @@ Each dataset caches its latents in its own `.rulz_cache`, so it trains again wit
 
 - [Trigger word](setting:trigger_word) is added to the captions, at the start of each one. A structured caption (FIBO's JSON, for example) takes it in its own field: for FIBO, in `short_description`.
 - [Caption dropout](setting:caption_dropout) trains some pictures with no caption. [Dropped captions keep the trigger word](setting:caption_dropout_keep_trigger) makes the dropped caption the trigger alone.
+- [Caption embedding noise](setting:cep_gamma) adds a little random noise to the encoded captions while training, so the model memorises its pictures less. Off by default; try 2.
 - [One caption per line](setting:caption_lines) turns each line of a `.txt` file into its own caption.
 - [Max caption tokens](setting:max_token_length) cuts longer captions off.
 - [Caption file ending](setting:caption_ext) is `.txt` by default.
