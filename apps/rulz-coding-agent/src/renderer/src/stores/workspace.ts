@@ -88,6 +88,12 @@ interface WorkspaceState {
   askHowToRun: () => Promise<void>
   /** "Fix this": stops the app if needed and asks the agent to fix the error it showed. */
   fixRun: () => Promise<void>
+  /** "Preview": shows the running app's page in the preview window. */
+  openPreview: () => Promise<void>
+  /** "Open in browser" for a plain page. */
+  openInBrowser: () => Promise<void>
+  /** "Fix this" for the problems of the page in the preview. */
+  fixPage: () => Promise<void>
   /** "Share my app": asks the agent to package the app to give to other people. */
   share: () => Promise<void>
   /** "Check my app": a read-only task that tries the app out and reports what works and what doesn't. */
@@ -552,6 +558,36 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (!project) return
       try {
         await invoke('run:fix', project.path)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    openPreview: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        set({ run: await invoke('run:preview', project.path) })
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    openInBrowser: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        set({ run: await invoke('run:openInBrowser', project.path) })
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    fixPage: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('run:fixPage', project.path)
       } catch (e) {
         toast.error(errorMessage(e))
       }
