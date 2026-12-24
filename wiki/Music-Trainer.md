@@ -237,6 +237,36 @@ Checked so far with tests on a tiny model on the CPU only, not yet with a real m
 
 </details>
 
+## Run queue (0.26.0)
+
+Let several runs train one after another on this PC, with **Add to the queue** on the Train page.
+
+<details>
+<summary>More details</summary>
+
+You can add runs while something else is running. The app has to stay open; the browser can be closed.
+
+- **The settings are fixed when you add a run**; the dataset is read when it starts. A name that is taken gets a number
+  (`my-style-2`), so no run is overwritten.
+- **Prepare the dataset first** fills in what is missing before the run, with the choices on the Dataset page's Prepare
+  card. **The text it writes is trained on before you have read it.** If songs could not be prepared, the run is marked
+  failed and names them, unless you ticked **Train anyway when songs could not be prepared**. Songs that were added while
+  a prepared run waited are prepared before it starts.
+- **The Run queue card on the Monitor** shows each run and why the queue waits, with buttons to move, remove, **Pause** and
+  **Resume**, and **Stop** on a run that is being prepared.
+- **It waits for the GPU:** for any other job of the app, and while Render on this PC has a model loaded. With **Also
+  start while Render on this PC works on another GPU** ticked, only a render on the GPU that trains is waited for, or on one that
+  cannot be told apart from it.
+- **A failed run is marked and the next one starts.** **Stop** on a queued run pauses the queue, and so does a restart of
+  the app: press **Resume** to go on. A run that was training when the app closed is never started a second time.
+- **When all work is done** waits until the queue is empty; a paused queue does not hold it back. Windows is kept from going
+  to sleep by itself while a queued run or preparation works.
+- Races cannot be queued, and runs do not train side by side on several GPUs.
+
+Checked so far with tests and stand-in jobs on the CPU only, not yet with a real training, on a GPU or on Windows.
+
+</details>
+
 ## Probes and scores
 
 While it trains, the app renders a fixed set of test songs and scores them, so you can see whether the LoRA is learning your style.
@@ -617,7 +647,7 @@ logged. Messages carry run names, steps and instance numbers, never folder paths
 
 **When all work is done** (Monitor, only from a browser on this computer) puts this PC to sleep, hibernates it, shuts
 it down or runs your command once nothing is left: no run, race, encode, preparation, Try it render or Compare export here, no vast.ai run training
-or waiting in the Fleet queue, no send or instance stop or destroy in progress, no download running or due, and Render
+or waiting in the Fleet queue, no run waiting in this PC's run queue (unless it is paused), no send or instance stop or destroy in progress, no download running or due, and Render
 on this PC idle. Anything it cannot read counts as not done. Arm it while work runs; when all is done it checks that it
 stays done for 90 seconds, then counts down 60 seconds with **Cancel**. New work pauses it (it stays armed); a sleep of
 the PC restarts the countdown. It acts once, then goes back to Do nothing. Rented instances are not stopped by it: the
@@ -654,6 +684,11 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.26.0:** **A run queue for this PC.** **Add to the queue** on the Train page lets runs train one after another, each
+  with an optional **Prepare the dataset first**. The Monitor shows the queue, why it waits, and buttons to move, remove,
+  pause and resume. A failed run is marked and the next one starts. See [Run queue](#run-queue-0260).
+  - **When all work is done** also waits for the queue, and Windows is kept awake while a queued run works.
+  - Tested on the CPU with stand-in jobs only, not yet with a real training, on a GPU or on Windows.
 - **0.25.0:** **Continue a run.** A **Continue** button on the Monitor finishes a stopped or crashed run, or trains a
   finished one further, from its checkpoint (a full fine-tune: from its delta file). It makes a new run folder and leaves
   the old one as it is, and shows the learning rate it starts at. See [Continue a run](#continue-a-run-0250).

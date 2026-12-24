@@ -50,6 +50,8 @@ The WebUI opens at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both c
 4. **Monitor:** follow the loss, listen to the samples as they come in, and press **Stop** to end early (it saves a
    checkpoint and exports the LoRA first). **Continue** goes on later, see [Continue a run](#continue-a-run).
 
+To train several runs one after another, use the [run queue](#run-queue).
+
 The LoRA is written to the run folder as `<name>.safetensors` (for ComfyUI's LoRA loader) and `<name>_peft/` (a PEFT
 adapter folder for ACE-Step's own tools), with `<name>.workflow.json` next to it: a ComfyUI workflow to drag into
 ComfyUI (see [ComfyUI workflow](#comfyui-workflow)).
@@ -231,6 +233,35 @@ checkpoint. It always makes a new run folder (`my-style` becomes `my-style-2`) a
 The new run's Monitor page says which step and run it continued from (for a full fine-tune: which delta file). This was
 checked with tests on a tiny model on the CPU, where a stopped and finished run gave exactly the same weights as an
 uninterrupted one. It has **not been tried yet** with a real model, on a GPU or on Windows.
+
+## Run queue
+
+**Add to the queue** on the Train page puts a run in a queue on this PC, also while something else is running. The runs
+train one after another. The app has to stay open; the browser can be closed.
+
+- **The settings are fixed when you add a run**, so you can change the form and add the next one. The dataset is read when
+  the run starts. A name that is taken gets a number (`my-style-2`): no two runs share a folder and none is overwritten.
+- **Prepare the dataset first** fills in what is missing before the run, with the choices on the Dataset page's Prepare
+  card. Stems and lyric timings are added when the run trains on them. **The text it writes is trained on before you have
+  read it.** If songs could not be prepared, the run is marked failed and names them, unless you ticked **Train anyway
+  when songs could not be prepared**; then the card keeps naming them after the run. Songs that were added while a
+  prepared run waited are prepared before it starts.
+- **The Monitor's Run queue card** shows each run and why the queue waits. Runs can be moved up or down and removed there,
+  and **Pause** keeps new runs from starting (the one that trains or is being prepared goes on). **Stop** on a run that is
+  being prepared ends its preparation.
+- **It waits for the GPU.** The next run starts when no training, race, encode, preparation, Try it render or Compare
+  export runs here and Render on this PC has no model loaded. With **Also start while Render on this PC works on another
+  GPU** ticked, only a render on the GPU that trains is waited for, or on one that cannot be told apart from it.
+- **A failed run is marked and the next one starts.** To try it again, add it again.
+- **Stop on a queued run pauses the queue**, and so does a restart of the app. Press **Resume** to go on. A run that was
+  training when the app closed is looked up in its own folder: it is followed if it still trains, else marked done,
+  stopped or failed, and never started a second time.
+- **When all work is done** (below) waits until the queue is empty. A paused queue does not hold it back.
+- Windows is kept from going to sleep by itself while a queued run or preparation works.
+
+Races cannot be queued, and runs do not train side by side on several GPUs. The list is `.webui_queue.json` in the app
+folder; a damaged one is kept under another name and the card says so. The queue was checked with tests and stand-in jobs
+on the CPU only. It has **not been tried yet** with a real training, on a GPU or on Windows.
 
 ## Stable Audio 3
 
@@ -620,8 +651,9 @@ runs. A note has no error text and no path, and needs the launcher but no channe
 
 **When all work is done** (Monitor page, only from a browser on this computer) puts this PC to sleep, hibernates it,
 shuts it down or runs a command of yours once nothing is left to do: no run, race, encode or preparation on this PC, no
-vast.ai run training or starting, no Try it render or Compare export, no run waiting in the Fleet queue, no send or instance stop or destroy in progress,
-no download running or still due, and Render on this PC not rendering. Anything it cannot read counts as not done.
+vast.ai run training or starting, no Try it render or Compare export, no run waiting in this PC's run queue (unless
+it is paused) or in the Fleet queue, no send or instance stop or destroy in progress, no download running or still due,
+and Render on this PC not rendering. Anything it cannot read counts as not done.
 
 - **Arm** it while work runs. Armed with nothing running, it waits for the next work to finish; it never acts on a
   state it found at start-up.
@@ -658,6 +690,8 @@ behaviour.
 
 ## What has been checked
 
+- 0.26.0 adds the [run queue](#run-queue), checked with tests and stand-in jobs on the CPU only. Keeping Windows awake was
+  checked against a stand-in for the Windows call, not on Windows.
 - 0.25.0 adds [Continue](#continue-a-run) and records step, sample and encoding times and the GPU's name in
   `status.json` (for a time estimate later; nothing shows them yet). Both were checked with tests on the CPU only.
 - 0.20.0 adds YuE2, checked with tests on a tiny model only (see [YuE2](#yue2)).
