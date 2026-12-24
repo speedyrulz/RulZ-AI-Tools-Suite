@@ -239,6 +239,14 @@ export interface AppView {
   isNew: boolean
   /** When the launcher last started the app (Date.now() of a start that got as far as running); null when never. */
   lastUsed: number | null
+  /** The launcher's last start ended with an error right away (see isEarlyFailure); kept in memory only. Absent reads as null. */
+  closedEarly?: ClosedEarly | null
+}
+
+/** How an app that closed right after starting ended: its exit code, and how long it had run. */
+export interface ClosedEarly {
+  code: number
+  seconds: number
 }
 
 /** One row of an app's "Other versions" list: a release the user may install. */

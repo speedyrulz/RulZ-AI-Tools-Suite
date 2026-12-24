@@ -59,7 +59,7 @@ import { parseLoadConfig } from './settings/schema'
 import { SettingsStore } from './settings/store'
 import { FILE_TOOLS_SERVER, setGrepWorkerPath } from './files/fileTools'
 import { PdfWorkerReader } from './pdf/reader'
-import { readPdfAttachment } from './pdf/tool'
+import { readOfficeAttachment, readPdfAttachment } from './pdf/tool'
 import { API_RE_PREFIX, CLONE_FILE_TOOLS, extractAnswer, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from '@shared/re'
 import { BatchStore } from './re/batches'
 import { loadWithOverride, settleAdapters } from './re/adapterOverride'
@@ -754,6 +754,10 @@ async function main(): Promise<void> {
       const r = await pdfReader.run(await fs.readFile(path), { type: 'pages', pages: null, maxChars: 20_000_000 }, signal)
       return r.pages ?? []
     },
+    readOffice: async (path, signal) => {
+      const r = await pdfReader.run(await fs.readFile(path), { type: 'office', parts: true }, signal)
+      return r.office!
+    },
     onChange: (folders) => broadcast('rag:changed', folders)
   })
   await rag.init()
@@ -1110,6 +1114,7 @@ async function main(): Promise<void> {
   handle('dataset:start', (id) => datasets.start(String(id)))
   handle('dataset:stop', (id, now) => datasets.stop(String(id), now === true))
   handle('dataset:mark', (id, itemId, patch) => datasets.mark(String(id), String(itemId), patch ?? {}))
+  handle('dataset:markMany', (id, itemIds, from, to) => datasets.markMany(String(id), itemIds, from, to))
   handle('dataset:retry', (id, itemIds) => datasets.retry(String(id), Array.isArray(itemIds) ? itemIds.map(String).slice(0, 10000) : []))
   handle('dataset:delete', (id) => datasets.remove(String(id)))
   handle('dataset:export', async (id, opts) => {
@@ -1172,6 +1177,15 @@ async function main(): Promise<void> {
     pdfReads.set(readKey, ctrl)
     try {
       return await readPdfAttachment(name, bytes, pdfReader, ctrl.signal)
+    } finally {
+      pdfReads.delete(readKey)
+    }
+  })
+  handle('attachments:readOffice', async (name, bytes, readKey) => {
+    const ctrl = new AbortController()
+    pdfReads.set(readKey, ctrl)
+    try {
+      return await readOfficeAttachment(name, bytes, pdfReader, ctrl.signal)
     } finally {
       pdfReads.delete(readKey)
     }

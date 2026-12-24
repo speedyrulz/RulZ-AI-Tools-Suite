@@ -34,7 +34,7 @@ from torch.utils.checkpoint import checkpoint
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
+from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_item_audio, mono_entry_current, resolve_device,
                                torch_dtype)
 from .settings import (  # noqa: F401 - also read from here
     SAMPLE_RATE, FRAME_RATE, LATENT_CHANNELS, TARGETS, EXPERTS, AUDIO_SOURCES, TOKENIZER_BLOCK, PROMPT_FORMAT,
@@ -214,7 +214,7 @@ class YuE2Stage(Stage):
         s = self.settings
         wave = item.get("waveform")
         if wave is None:
-            wave = load_audio_stereo(item["audio_path"], SAMPLE_RATE, s.cache_max_seconds)
+            wave = load_item_audio(item, SAMPLE_RATE, s.cache_max_seconds)
         wave = wave.float()
         if wave.ndim == 1:
             wave = wave.unsqueeze(0)

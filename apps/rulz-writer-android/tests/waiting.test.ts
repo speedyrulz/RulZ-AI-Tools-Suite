@@ -176,7 +176,7 @@ describe('what needs the computer', () => {
     expect(needsTab('bible', true)).toBe(false)
   })
   it('has one sentence for each, ending in a full stop, and none mentions an error', () => {
-    for (const k of ['guided', 'state', 'check', 'interview', 'search', 'history'] as const) {
+    for (const k of ['guided', 'state', 'check', 'interview', 'history'] as const) {
       const line = needsPanelLine(k)
       expect(line.endsWith('.')).toBe(true)
       expect(line.split('. ').length).toBe(1)

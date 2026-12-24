@@ -20,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Sequence
 
@@ -47,6 +47,10 @@ JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 class JobError(Exception):
     """A job cannot be started (one is already running, the folder is taken, the name is not usable)."""
+
+
+class JobBusy(JobError):
+    """Nothing is wrong with the job itself: another one runs or is being started. It can start once that has ended."""
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -78,9 +82,11 @@ def job_taken(output_root: str | Path, name: str) -> bool:
     return path.exists()
 
 
-def suggest_free_name(output_root: str | Path, name: str) -> str:
-    """`name` itself if it is free, else `name-2`, `name-3`, ... (a long name is cut so the result stays a valid one)"""
-    if not job_taken(output_root, name):
+def suggest_free_name(output_root: str | Path, name: str, taken: Callable[[str | Path, str], bool] | None = None) -> str:
+    """`name` itself if it is free, else `name-2`, `name-3`, ... (a long name is cut so the result stays a valid one).
+    `taken` is another check than `job_taken` (the run queue's, which also knows the names of the runs that wait)."""
+    taken = taken or job_taken
+    if not taken(output_root, name):
         return name
     base = re.sub(r"-\d+$", "", name)
 
@@ -89,7 +95,7 @@ def suggest_free_name(output_root: str | Path, name: str) -> str:
         return (base if len(base) + len(end) <= 64 else base[:64 - len(end)].rstrip(".-_")) + end
 
     n = 2
-    while job_taken(output_root, numbered(n)):
+    while taken(output_root, numbered(n)):
         n += 1
     return numbered(n)
 
@@ -459,7 +465,7 @@ class JobManager:
                     except FileNotFoundError:
                         pass
                     continue
-                raise JobError("Another WebUI is starting a training job right now. Try again in a moment.")
+                raise JobBusy("Another WebUI is starting a training job right now. Try again in a moment.")
             break
         try:
             os.write(fd, str(os.getpid()).encode("ascii"))
@@ -495,10 +501,10 @@ class JobManager:
             raise JobError(error)
         with self._start_lock():
             if self.is_running():
-                raise JobError(f"A {self.kind} job is already running. Wait for it to end or stop it first.")
+                raise JobBusy(f"A {self.kind} job is already running. Wait for it to end or stop it first.")
             for other in self.siblings:
                 if other.is_running():
-                    raise JobError(f"A {other.kind} job is running. Wait for it to end or stop it first: "
+                    raise JobBusy(f"A {other.kind} job is running. Wait for it to end or stop it first: "
                                    "one job at a time uses the GPU.")
             if check_taken and job_taken(job_dir.parent, job_dir.name):
                 raise JobError(f"The run folder {job_dir} already holds a run (it is not empty). "
@@ -580,18 +586,25 @@ class EncodeJob:
         except (OSError, ValueError):
             pass
 
+    _lock_is_stale = staticmethod(JobManager._lock_is_stale)
+
     def start(self, config: Path, log_path: Path) -> None:
-        if self.is_running():
-            raise JobError("An encode is already running.")
-        for other in self.siblings:
-            if other.is_running():
-                raise JobError(f"A {other.kind} job is running. Wait for it to end or stop it first: "
-                               "one job at a time uses the GPU.")
-        self.log_path = log_path
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "wb") as log:
-            self.proc = _popen(self.command(config), self.cwd, log, self.env)
-        self._write_record(config, self.proc)
+        with ExitStack() as stack:
+            try:  # the other jobs' lock: the run queue starts its jobs from another thread than the pages do
+                stack.enter_context(JobManager._start_lock(self))  # type: ignore[arg-type]
+            except OSError:  # as with the record: an app folder that cannot be written stops no encode
+                pass
+            if self.is_running():
+                raise JobBusy("An encode is already running.")
+            for other in self.siblings:
+                if other.is_running():
+                    raise JobBusy(f"A {other.kind} job is running. Wait for it to end or stop it first: "
+                                  "one job at a time uses the GPU.")
+            self.log_path = log_path
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "wb") as log:
+                self.proc = _popen(self.command(config), self.cwd, log, self.env)
+            self._write_record(config, self.proc)
 
     def _recorded(self) -> dict | None:
         """The record while its process lives: an encode of an earlier WebUI (or of another one) still counts."""
@@ -699,6 +712,7 @@ class PrepJob(JobManager):
 TRYIT_RECORD_FILE = ".webui_tryit_job.json"
 TRYIT_LOG_FILE = "tryit.log"
 TRYIT_DIR = "tryit"
+LORA_FILES_DIR = "_lora_files"  # in the output folder: stands in for the run folder when Try it renders LoRA files
 
 
 def tryit_command(job_dir: str | Path) -> list[str]:
