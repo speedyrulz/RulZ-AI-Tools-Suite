@@ -19,11 +19,13 @@ Since 1.13.0, RulZ Image Organizer can find photos you have more than once and s
 | Your work | Identical files | Look alike |
 | --- | --- | --- |
 | Favourite, albums, album cover | Yes | Yes |
+| A [[date you gave|Image-Organizer-Photo-Viewer#change-the-date]], if the photo that stays has none of yours | Yes | Yes |
 | Names, boxes you drew, "not a face", "not this person", "not the same person", profile photos | Yes | No |
 | AI tags and **Look for** answers, if the photo that stays has none | Yes | No |
 
 - If you made different choices about the same face in two identical files, RulZ skips that photo, so neither choice is lost.
 - With look-alikes, a name that is only on the removed photo goes with it.
+- If both photos have a date from you and the two differ, the photo that stays keeps its own. The result says how many had another date.
 - `.xmp` sidecars are never moved or removed. A removed photo's sidecar stays in its folder.
 
 ## How your photos are protected

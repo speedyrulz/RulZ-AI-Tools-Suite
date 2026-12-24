@@ -6,7 +6,7 @@ Everything runs on your own PC's processor. Nothing is sent anywhere, and your v
 
 ## Where you see them
 - Videos are on the **Photos** page between your photos, each with a picture, a play mark and its length. `.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, `.mts` and the other usual types count.
-- The date is the one saved in the file, or the file date if there is none.
+- The date is the one saved in the file, or the file date if there is none. [[Change date...|Image-Organizer-Photo-Viewer#change-the-date]] works for videos too.
 - Favourites, albums, dates, [[Places|Image-Organizer-Places]] and **Copy to folder...** work as they do for photos.
 - On a person's page, a face from a video has a play mark. Click it to open the video at that moment.
 

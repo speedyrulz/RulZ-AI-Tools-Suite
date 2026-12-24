@@ -11,8 +11,8 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget)
 
-from .. import export, transfer
-from ..db import AlbumNameTaken, Database, Person
+from .. import dates, export, transfer
+from ..db import AlbumNameTaken, BirthdaysDiffer, Database, Person
 from . import theme
 from .common import Segmented, button, circle_pixmap, face_image, label, plural
 
@@ -646,7 +646,9 @@ def rename_person(parent, db: Database, person_id: int) -> int | None:
     if p is None:
         return None
     name = ask_text(parent, "Name this person" if not p.name else "Rename",
-                    "Names are only stored on this PC.", p.name or "", placeholder="Name")
+                    "Names are only stored on this PC."
+                    + (" If you clear the name, the birthday is removed too." if p.born else ""),
+                    p.name or "", placeholder="Name")
     if name is None:
         return None
     if not name:
@@ -658,13 +660,52 @@ def rename_person(parent, db: Database, person_id: int) -> int | None:
         if confirm(parent, "Same person?",
                    f"You already have someone named “{other.name}”. Are these the same person?\n\n"
                    f"Their photos will be combined." + undo_hint(parent), ok_text="Yes, merge"):
-            with db.undoable(f"Merge “{p.display_name}” into “{other.name}”"):
-                db.merge_people([person_id], other.id)
-            return other.id
+            if merge_asking(parent, db, [person_id], other.id, f"Merge “{p.display_name}” into “{other.name}”"):
+                return other.id
         return None
     with db.undoable(f"Rename “{p.name}” to “{name}”" if p.name else f"Name “{name}”"):
         db.rename_person(person_id, name)
     return person_id
+
+
+def ask_birthday(parent, name: str, choices: list[str]) -> tuple[bool, str | None]:
+    """Which of these different birthdays is right, or none of them: (answered, the birthday or None)."""
+    dlg = _Base(parent, "Which birthday is right?", 440)
+    dlg.lay.addWidget(_plain(f"These people have different birthdays. Which one is right for {name}?"))
+    lst = QListWidget()
+    lst.setAccessibleName("Birthdays")
+    for born in (*choices, None):
+        it = QListWidgetItem(dates.text(born, weekday=False) if born else "No birthday")
+        it.setData(Qt.UserRole, born)
+        lst.addItem(it)
+    lst.setCurrentRow(0)  # the one of the person who is kept
+    lst.setFixedHeight(min(lst.count(), 8) * lst.sizeHintForRow(0) + 12)
+    dlg.lay.addWidget(lst)
+    dlg.add_buttons("Merge")
+    lst.itemDoubleClicked.connect(lambda _: dlg.accept())
+    _fit(dlg)
+    lst.setFocus()
+    if not run(dlg):
+        return False, None
+    return True, lst.currentItem().data(Qt.UserRole)
+
+
+def merge_asking(parent, db: Database, source_ids: list[int], target_id: int, step: str) -> bool:
+    """``db.merge_people`` as one undo step. Different birthdays: asks which is right before anything is written.
+    False: cancelled, nothing changed."""
+    try:
+        with db.undoable(step):
+            db.merge_people(source_ids, target_id)
+        return True
+    except BirthdaysDiffer as e:
+        choices = e.choices  # asked outside the step: nothing was written
+    kept = db.person(target_id)
+    answered, born = ask_birthday(parent, f"“{kept.display_name}”" if kept else "this person", choices)
+    if not answered:
+        return False
+    with db.undoable(step):
+        db.merge_people(source_ids, target_id, born=born)
+    return True
 
 
 def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
@@ -699,8 +740,9 @@ def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
                      + (f" named “{names[0]}”" if names else "") + "?" + undo_hint(parent),
                      ok_text="Merge"):
         return None
-    with db.undoable(f"Merge {len(people)} people" + (f" into “{target.name}”" if target.name else "")):
-        db.merge_people([p.id for p in people if p.id != target.id], target.id)
+    step = f"Merge {len(people)} people" + (f" into “{target.name}”" if target.name else "")
+    if not merge_asking(parent, db, [p.id for p in people if p.id != target.id], target.id, step):
+        return None
     return target.id
 
 
@@ -720,13 +762,10 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
                    + undo_hint(parent, " This can't be undone." if db.undo_unavailable else ""),
                    ok_text="Merge", danger=True):
         return None
-    with db.undoable(f"Merge “{a}” and “{b}”"):
-        if p and p.name and t and not t.name:
-            # Keep the name when merging a named person into an unnamed group.
-            db.merge_people([target], person_id)
-            return person_id
-        db.merge_people([person_id], target)
-    return target
+    source, kept = person_id, target
+    if p and p.name and t and not t.name:
+        source, kept = target, person_id  # keep the name when merging a named person into an unnamed group
+    return kept if merge_asking(parent, db, [source], kept, f"Merge “{a}” and “{b}”") else None
 
 
 class AlbumPicker(_Base):

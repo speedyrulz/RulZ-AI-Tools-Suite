@@ -15,6 +15,7 @@ from . import theme
 from .bgquery import BackgroundQuery
 from .common import (SelectionBar, button, button_text, ctx_items, label, menu_action, month_sections, plural,
                      show_menu)
+from .date_dialog import change_date
 from .slideshow import ids_to_play, play_button
 from .tilegrid import Section, Tile, TileGrid
 
@@ -194,6 +195,9 @@ class PlaceDetail(QWidget):
         self.sel_bar.add(button("Copy to folder…", "open_folder",
                                 tooltip="Copy or move these photos to a folder on this PC")
                          ).clicked.connect(lambda: self._transfer(self.grid.selected_tiles()))
+        self.date_btn = self.sel_bar.add(button("Change date…", "edit",
+                                                tooltip="Say when these photos were really taken"))
+        self.date_btn.clicked.connect(lambda: self._change_date(self.grid.selected_tiles()))
         wrap = QHBoxLayout()
         wrap.setContentsMargins(24, 0, 24, 6)
         wrap.addWidget(self.sel_bar)
@@ -282,6 +286,11 @@ class PlaceDetail(QWidget):
         if ids and self.ctx.copy_photos(ids, {t.key: t.data.path for t in tiles}):
             self.grid.clear_selection()
 
+    def _change_date(self, tiles: list):
+        ids = [t.key for t in self._live(tiles)]
+        if ids and change_date(self, self.ctx, ids):
+            self.grid.clear_selection()
+
     def _open(self, tile):
         ids = [t.key for t in self.grid.flat]
         if tile.key in ids:
@@ -299,4 +308,5 @@ class PlaceDetail(QWidget):
                     lambda: self._favorite(picked))
         menu_action(m, "album", "Add to album…", lambda: self._add_to_album(picked))
         menu_action(m, "open_folder", "Copy to folder…", lambda: self._transfer(picked))
+        menu_action(m, "edit", "Change date…", lambda: self._change_date(picked))
         show_menu(m, pos)

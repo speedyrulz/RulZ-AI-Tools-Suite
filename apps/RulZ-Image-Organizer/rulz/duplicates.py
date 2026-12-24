@@ -24,7 +24,7 @@ from typing import Callable
 import numpy as np
 
 from . import checks, imaging, recycle
-from .db import Database
+from .db import FILE_DATED, Database
 from .scanner import _box, _iou
 
 Progress = Callable[[int, int, str], None]
@@ -122,7 +122,8 @@ class _Finder:
             self.dismissed.setdefault(b, set()).add(a)
         rows = db.q("""
             SELECT p.id, p.folder_id, p.path, p.size, p.mtime, p.fp, p.width, p.height, p.taken_at, p.faces_done,
-                   p.error, p.phash, p.dhash, p.meta_done, p.favorite + COALESCE(f.n, 0) + COALESCE(a.n, 0) AS work
+                   p.error, p.phash, p.dhash, p.meta_done, (p.date_user IS NOT NULL OR """ + FILE_DATED + """) AS dated,
+                   p.favorite + (p.date_user IS NOT NULL) + COALESCE(f.n, 0) + COALESCE(a.n, 0) AS work
             FROM photos p
             LEFT JOIN (SELECT photo_id, COUNT(*) AS n FROM faces WHERE assigned_by='user' OR manual=1
                        GROUP BY photo_id) f ON f.photo_id=p.id
@@ -262,7 +263,7 @@ class _Finder:
 def _rank(r) -> tuple:
     """Sorts the photo that is best to keep first: most pixels, most of the user's work, a real date, the bigger file,
     then the oldest file, the shortest path and the id."""
-    dated = r["taken_at"] is not None and r["taken_at"] != r["mtime"]
+    dated = r["dated"] or (r["taken_at"] is not None and r["taken_at"] != r["mtime"])
     return (-r["width"] * r["height"], -r["work"], not dated, -r["size"], r["mtime"] or 0, len(r["path"]), r["id"])
 
 
@@ -367,10 +368,14 @@ class RemoveResult:
     deleted_faces: list[int] = field(default_factory=list)
     stopped: bool = False
     total: int = 0
+    dates_dropped: int = 0   # removed photos with another date from the user than the photo that was kept for them
 
     def summary(self) -> str:
         parts = [f"{self.removed:,} photo{'s' if self.removed != 1 else ''} moved to the Recycle Bin"
                  if self.removed else "No photos removed"]
+        if self.dates_dropped:
+            n = self.dates_dropped
+            parts.append(f"{n:,} of them had another date from you than the photo that was kept, which keeps its own")
         if self.skipped:
             parts.append(f"{self.skipped:,} skipped")
         if self.stopped:
@@ -396,8 +401,18 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
     safely is skipped and listed; the job ends early when ``recycle`` says so. ``bins``: a new one unless a test gives
     one (the room in each Recycle Bin is read again for each job)."""
     stop = should_stop or (lambda: False)
-    return send_all(db, requests, lambda req, bins, twins, deleted: _remove_one(db, req, bins, twins, stop, deleted),
-                    "Removing duplicates…", _batch_problem(requests), progress, stop, bins)
+    dates_dropped = 0
+
+    def one(req: Request, bins, twins, deleted: list) -> recycle.Recycled:
+        nonlocal dates_dropped
+        dropped: list[bool] = []
+        got = _remove_one(db, req, bins, twins, stop, deleted, dropped)
+        dates_dropped += got.status == recycle.DONE and any(dropped)
+        return got
+
+    res = send_all(db, requests, one, "Removing duplicates…", _batch_problem(requests), progress, stop, bins)
+    res.dates_dropped = dates_dropped
+    return res
 
 
 def send_all(db: Database, requests: list, one: Callable, doing: str, refused: str | None,
@@ -486,7 +501,8 @@ VIDEO = "RulZ doesn't remove videos"
 CONFLICT = "you made different choices about a face in it and in the photo to keep"
 
 
-def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: list) -> recycle.Recycled:
+def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: list, dropped: list
+                ) -> recycle.Recycled:
     sql = "SELECT id, path, size, mtime, fp, faces_done, error, kind FROM photos WHERE id=?"
     row, keep = db.one(sql, (req.photo_id,)), db.one(sql, (req.keeper_id,))
     if row is None or row["path"] != req.path or _version(row) != tuple(req.version):
@@ -565,7 +581,7 @@ def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: l
                 raise RuntimeError(DISMISSED)
             if kind == IDENTICAL and _faces_disagree(db, row["id"], keep["id"]):
                 raise RuntimeError(CONFLICT)
-            move_work(db, row["id"], keep["id"], kind)
+            dropped.append(move_work(db, row["id"], keep["id"], kind))
             deleted.append(db.delete_photos([row["id"]]))
 
         try:
@@ -593,19 +609,26 @@ def _same_bytes(photo, kept, should_stop) -> bool:
 
 
 # ---- the user's work ---------------------------------------------------------------------------------------------
-def move_work(db: Database, removed: int, keeper: int, kind: str) -> None:
+def move_work(db: Database, removed: int, keeper: int, kind: str) -> bool:
     """Give the photo ``keeper`` what the user did with ``removed``, whose row is about to go. Runs inside the caller's
     transaction.
 
-    Always: being a favourite, its albums (with the date it was added) and being an album's cover. For identical files
-    also the work on faces (``_move_faces``), the AI's tags and answers, and "not duplicates" answers. Faces of photos
-    that only look alike stay where they are: the box would not be the same face for certain."""
+    Always: being a favourite, the date the user gave it, its albums (with the date it was added) and being an album's
+    cover. For identical files also the work on faces (``_move_faces``), the AI's tags and answers, and "not duplicates"
+    answers. Faces of photos that only look alike stay where they are: the box would not be the same face for certain.
+
+    A keeper with a date from the user keeps that one. Returns True when the other's was a different one, which is
+    lost."""
     db.x("UPDATE photos SET favorite=1 WHERE id=? AND (SELECT favorite FROM photos WHERE id=?)=1", (keeper, removed))
+    given = dict(db.q("SELECT id, date_user FROM photos WHERE id IN (?,?)", (removed, keeper)))
+    lost = given.get(removed) is not None and given.get(keeper) not in (None, given[removed])
+    if given.get(removed) is not None and given.get(keeper) is None:
+        db.write_dates([(keeper, given[removed])])
     db.x("INSERT OR IGNORE INTO album_photos(album_id, photo_id, added_at) "
          "SELECT album_id, ?, added_at FROM album_photos WHERE photo_id=?", (keeper, removed))
     db.x("UPDATE albums SET cover_photo_id=? WHERE cover_photo_id=?", (keeper, removed))
     if kind != IDENTICAL:
-        return
+        return lost
     _move_faces(db, removed, keeper)
     for table, same in (("ai_tags", ""), ("ai_answers", " AND t.search_id=k.search_id")):
         cols = "tags, model, at" if table == "ai_tags" else "search_id, found, model, at"
@@ -619,6 +642,7 @@ def move_work(db: Database, removed: int, keeper: int, kind: str) -> None:
               db.q("SELECT a, b FROM dup_dismissed WHERE a=? OR b=?", (removed, removed))} - {keeper}
     db.conn.executemany("INSERT OR IGNORE INTO dup_dismissed(a, b) VALUES(?,?)",
                         [(min(o, keeper), max(o, keeper)) for o in others])
+    return lost
 
 
 def _faces(db: Database, removed: int, keeper: int) -> tuple[list, list, dict[int, int]]:

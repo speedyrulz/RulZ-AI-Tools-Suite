@@ -18,6 +18,7 @@ from . import dialogs, theme
 from .bgquery import BackgroundQuery
 from .common import (SelectionBar, button, circle_pixmap, face_image, h_scroll, label, media_count, menu_action,
                      month_sections, only_tiles, open_default, photo_tile, plural, show_in_explorer, show_menu)
+from .date_dialog import change_date
 from .onthisday import OnThisDayRow
 from .slideshow import ids_to_play, play_button
 from .tilegrid import TileGrid
@@ -38,6 +39,7 @@ SEND_TIP = ("Ask the launcher to open these photos in RulZ Image Preparer. "
             "Nothing is moved or copied.")
 COPY_TIP = "Copy or move these photos to a folder on this PC"
 RECYCLE_TIP = "Move these photos to the Recycle Bin"
+DATE_TIP = "Say when these photos were really taken. The files are not changed."
 XMP_TIP = "Write the names in these photos to .xmp files next to them, for other photo programs"
 
 
@@ -102,6 +104,7 @@ class PhotosPage(QWidget):
         self.search.setToolTip("Words in one group describe one face; separate groups with commas.\n"
                                "Examples:  smiling   ·   Mom facing left   ·   Mom smiling, Dad   ·   looking down\n"
                                "Dates:  2019   ·   june 2019   ·   Mom 2010-2014   ·   on this day\n"
+                               "Ages (with birthdays):  Mom age 3   ·   Mom aged 3 to 5\n"
                                "Also:  favourites   ·   album:Wedding   ·   Mom, album:\"Grandma's 90th\"\n"
                                "Other words search the AI results: AI tags, and what you had the AI look for "
                                "(AI ▸ Look for something).")
@@ -222,6 +225,8 @@ class PhotosPage(QWidget):
         self.fav_btn.clicked.connect(lambda: self._favorite(self.grid.selected_tiles()))
         self.sel_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album")
                          ).clicked.connect(lambda: self._add_to_album(self.grid.selected_tiles()))
+        self.date_btn = self.sel_bar.add(button("Change date…", "edit", tooltip=DATE_TIP))
+        self.date_btn.clicked.connect(lambda: self._change_date(self.grid.selected_tiles()))
         look = self.sel_bar.add(button("Look for…", "search", tooltip="Have the AI look for something in these photos"))
         look.setProperty("tip", "Have the AI look for something in these photos.")
         look.clicked.connect(lambda: self._ai("look"))
@@ -563,6 +568,7 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("heart_fill" if all_fav else "heart"),
                     "Remove from favourites" if all_fav else "Add to favourites", lambda: self._favorite(picked))
         m.addAction(theme.icon("album"), "Add to album…", lambda: self._add_to_album(picked))
+        m.addAction(theme.icon("edit"), "Change date…", lambda: self._change_date(picked))
         m.addSeparator()
         m.addAction(theme.icon("search"), "Look for something in this photo…",
                     lambda: self.ctx.ai_dialog("look", current=tile.key))
@@ -612,6 +618,11 @@ class PhotosPage(QWidget):
     def _add_to_album(self, tiles: list):
         ids = [t.key for t in tiles]
         if ids and self.ctx.add_to_album(ids):
+            self.grid.clear_selection()
+
+    def _change_date(self, tiles: list):
+        ids = [t.key for t in tiles]
+        if ids and change_date(self, self.ctx, ids):
             self.grid.clear_selection()
 
     def _transfer(self, tiles: list):

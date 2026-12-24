@@ -243,8 +243,9 @@ class MergeCard(QWidget):
                                           "right now.", ok_text="Merge", danger=True):
                 return
             target = max(two, key=lambda p: (p.name is not None, p.photo_count))
-            with db.undoable("Merge 2 people" + (f" into “{target.name}”" if target.name else "")):
-                db.merge_people([p.id for p in two if p.id != target.id], target.id)
+            step = "Merge 2 people" + (f" into “{target.name}”" if target.name else "")
+            if not dialogs.merge_asking(self, db, [p.id for p in two if p.id != target.id], target.id, step):
+                return
         self._answered(pair, changed=True)
 
     def _no(self) -> None:

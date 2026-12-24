@@ -17,7 +17,7 @@ Saves one picture for each of a person's faces, ready for LoRA training. Right-c
 
 Copies a named person's photos and videos into a folder you can add to any family-tree program. Right-click the person, or use **Export** on their page, and choose **Export for family tree...** The originals stay where they are. The folder gets:
 
-- the photos and videos, named with the date they were taken, such as `Anna_2019-06-02_IMG_1.jpg` (`undated` when the photo has no date inside it)
+- the photos and videos, named with the date they were taken, such as `Anna_2019-06-02_IMG_1.jpg`. A [[date you gave|Image-Organizer-Photo-Viewer#change-the-date]] comes first, with only what you know (`Anna_1987_IMG_1.jpg`, `Anna_1987-06_IMG_1.jpg`). Else it is the date inside the file, or `undated`
 - `portrait.jpg`, their profile photo cropped to face and shoulders (it needs a photo of them; there is none for someone who is only in videos)
 - `photos.csv`, which opens in Excel: file, date taken, original path, other named people in the photo, and albums
 
@@ -35,7 +35,7 @@ RulZ writes sidecars only when you ask:
 - for selected photos: **Write XMP sidecars** in the bar above the grid or in the right-click menu
 - for one person: the **Export** menu on their page
 
-Names you change later are not updated by themselves. Write the sidecars again to update them.
+Sidecars hold no dates. Names you change later are not updated by themselves. Write the sidecars again to update them.
 
 ### What RulZ does with existing sidecars
 

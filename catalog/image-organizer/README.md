@@ -28,7 +28,8 @@ Albums, Places and Undo in the sidebar.</sub>
 | --- | --- |
 | [Library](#library) | Add folders; new, changed, moved and deleted photos are picked up by themselves |
 | [Backup](#backup) | Your names and albums in one file, by hand or weekly, and restore |
-| [Photos and search](#photos-and-search) | A timeline by month, searched by person, expression, pose, date or place |
+| [Photos and search](#photos-and-search) | A timeline by month, searched by person, expression, pose, date, age or place |
+| [Dates and ages](#dates-and-ages) | Correct wrong dates; add birthdays and see how old someone was |
 | [People](#people) | Automatic face groups that you name, merge, split and correct |
 | [Photo viewer](#photo-viewer) | Zoom into a photo; face boxes with names; tag a face that was missed |
 | [Slideshow and full screen](#slideshow-and-full-screen) | Play your photos full screen; F11 for the window |
@@ -39,7 +40,7 @@ Albums, Places and Undo in the sidebar.</sub>
 | [Copy, move, drag and delete](#copy-move-drag-and-delete) | Never overwrites; deletes only to the Recycle Bin |
 | [Exports and sidecars](#exports-and-sidecars) | LoRA training sets, family-tree folders, XMP files |
 | [AI tagging and Look for](#ai-tagging-and-search-optional) | Optional, with a vision model you choose |
-| [Undo](#undo) | Ctrl+Z for people, faces, favourites and albums |
+| [Undo](#undo) | Ctrl+Z for people, faces, favourites, dates, birthdays and albums |
 | [Dark or light](#dark-or-light) | Switch any time |
 
 Supports JPG, PNG, WebP, BMP, GIF, TIFF and HEIC/HEIF (iPhone) photos, and the usual [video types](#videos).
@@ -105,8 +106,8 @@ The guard does not protect a few deleted or moved files, and it is not a backup.
 
 ### Backup
 
-The **Backup** card on the Library page saves your names, albums, favourites, tags, face pictures and the rest of what
-RulZ found out in one zip file.
+The **Backup** card on the Library page saves your names, birthdays, your own dates, albums, favourites, tags, face pictures
+and the rest of what RulZ found out in one zip file.
 
 > **Your photos and videos are not in it.** Keep a copy of those too.
 
@@ -154,8 +155,10 @@ and start RulZ again. It starts with an empty library. Keep the files you moved.
 
 ### Photos and search
 
-**Photos** is a timeline of all photos grouped by month (by EXIF date taken, or the file date if there is none).
-Search by person, facial expression, head direction, body pose, date, place, favourite or album.
+**Photos** is a timeline of all photos grouped by month (by [your date](#dates-and-ages) if you gave one, else the
+EXIF date taken, or the file date if there is none). Photos of which you only know the year are under
+**1987, month unknown**, after that year's months.
+Search by person, facial expression, head direction, body pose, date, age, place, favourite or album.
 
 Words in one comma-separated group describe one person:
 
@@ -172,6 +175,8 @@ Words in one comma-separated group describe one person:
 | `june`, `June 2019` | photos taken in that month of any year, or of that year |
 | `on this day` | photos taken on today's date in earlier years |
 | `Mom 2010-2014` | Mom in photos from those years |
+| `Mom age 3`, `Mom aged 3 to 5`, `Mom age 0-2` | photos where Mom was that old (needs [her birthday](#dates-and-ages)) |
+| `age 3`, `smiling age 3` | anyone with a birthday, at that age |
 | `favourites` | photos you marked with the heart (a comma-separated term of its own) |
 | `album:Wedding`, `album:"Grandma's 90th"` | the photos in that album (use quotes when the name has more than one word) |
 | `Mom, album:Wedding, favourites` | Mom, in the Wedding album, and a favourite |
@@ -214,12 +219,13 @@ The order is:
 
 1. text in quotes
 2. a person's full name
-3. dates
-4. `favourites` and `album:`
-5. a person's whole word
-6. places
-7. AI tags and Look for searches
-8. part of a name
+3. ages, such as `age 3` (a Look for search with exactly the same words comes first)
+4. dates
+5. `favourites` and `album:`
+6. a person's whole word
+7. places
+8. AI tags and Look for searches
+9. part of a name
 
 In a group with no place you have photos from, AI tags and Look for searches come before a person's single word: with the
 tag "rose", `rose` finds the tag, not Rose Smith.
@@ -234,12 +240,14 @@ tag "rose", `rose` finds the tag, not Rose Smith.
 
 <details><summary>How dates work</summary>
 
-- Dates use your local time and need a date taken (or file date) on the photo.
+- Dates use your local time. Your own date counts first, then the date taken, then the file date.
+- A photo of which you only know the year is found by the year, not by a month or `on this day`. One with only a
+  month and year is found by both, but not by `on this day`.
 - Years from 1800 to 2099 count. Months can be written in full or with three letters.
 - Dates before 1970 are read from the photo's date taken (an approximation for time zones back then). A date before
   1901, as on a scan of an old print, counts as well.
-- Photos added before 1.13.0 get such a date from the one background read described under [Duplicates](#duplicates).
-  Other photos analyzed before 1.9.0 keep their old dates until they are analyzed again.
+- After the update to 2.10.0, RulZ reads the date in every photo and video once more, after a scan (*Reading
+  dates…*). Only the start of each file is read.
 
 </details>
 
@@ -253,6 +261,51 @@ tag "rose", `rose` finds the tag, not Rose Smith.
 | Space | select (Shift + arrows extends the selection) |
 | Menu key or Shift+F10 | open the menu |
 | Esc | clear the selection |
+
+</details>
+
+### Dates and ages
+
+A scan of an old print often has the day you scanned it, and a camera clock can be wrong. Choose **Change date…** to say
+when a photo or video was really taken. **Your files are not changed**: only RulZ keeps the date.
+
+| Choice | What it does |
+| --- | --- |
+| **Day** | A full date, with a time of day if you know it (one photo). Several photos each keep their own time |
+| **Month** | Month and year, when you don't know the day |
+| **Year** | Only the year |
+| **Shift** | Moves dates by days, hours and minutes, earlier or later, for a wrong camera clock |
+| **Use the file's date** | Takes your date away again |
+
+Add a **birthday** to a named person (**More ▸ Birthday…** on their page) and RulZ works out how old they were in their
+photos. Search `Mom age 3`.
+
+<details><summary>Changing dates</summary>
+
+- **Change date…** is in the selection bar and right-click menu of the Photos page, an album, a place and a person's
+  **Photos** and **Timeline** tabs. In the viewer it is the pencil beside the date, or a right-click on the photo.
+- The dialog shows what the first photo's date becomes. **Ctrl+Z** undoes the change.
+- A date can be from 1800 up to tomorrow.
+- **Shift** leaves a photo as it is when only its month or year is known, when only its day is known and you shift by
+  hours or minutes, when it has no date, or when the new date would be out of range. RulZ says how many and why.
+- The viewer shows only what is known (**1987**, **June 1987**). **(corrected)** marks your date, **(file date)** one
+  that is only the date of the file on disk.
+- Your date stays when the file is edited, renamed or moved inside its library folder. It is lost if you remove the
+  folder from the library, or move the photo to another library folder in Explorer. A copy does not get it.
+
+</details>
+
+<details><summary>Birthdays and ages</summary>
+
+- Only a named person can have a birthday. The day, or the day and month, can be **Unknown**.
+- The viewer shows the age beside each person, such as **Age 3**, **Age 3 or 4** or **8 months old**. The **Timeline**
+  tab shows it for each year.
+- A photo counts only if it has a date from you or inside the file. A file date on disk says nothing about an age.
+- If photos are dated before the person was born, their page says so. **Show** lists them: the date or the name may be
+  wrong.
+- When you merge people with different birthdays, RulZ asks which one is right. **Cancel** changes nothing.
+- Clearing a person's name also removes the birthday.
+- People born on 29 February have their birthday on 1 March in other years.
 
 </details>
 
@@ -270,6 +323,7 @@ Faces are grouped by person automatically. Click a group, then its name, to name
   - **Least alike first** on the **Faces** tab puts the likely wrong faces at the top.
   - **Split…** shows the look-alike groups inside one person, to move another person out.
 - **Unsorted faces**: name the faces that are nobody's yet, look-alikes together, or mark them **Not a face**.
+- **Birthday…** in the **More** menu of a named person: see [Dates and ages](#dates-and-ages).
 
 <details><summary>Same person?, Split and Unsorted faces</summary>
 
@@ -553,8 +607,9 @@ be read at the last scan: the faces RulZ knows may not belong to the file on dis
 
 <details><summary>Export for family tree: what is in the folder</summary>
 
-- The photos and videos (the originals stay), named `Anna_2019-06-02_IMG_1.jpg`: the date taken from the photo's EXIF when it is
-  copied, or `undated` when it has none.
+- The photos and videos (the originals stay), named `Anna_2019-06-02_IMG_1.jpg`. It is [your date](#dates-and-ages)
+  if you gave one, with only what you know (`Anna_1987_IMG_1.jpg`, `Anna_1987-06_IMG_1.jpg`). Else it is the date
+  taken from the photo's EXIF when it is copied, or `undated` when it has none.
 - `portrait.jpg`: their profile photo, face and shoulders, up to 1024 pixels. It needs a photo of them; there is none for
   someone who is only in videos.
 - `photos.csv` (opens in Excel): file, date taken, original path, the other named people in the photo, albums.
@@ -608,7 +663,7 @@ applies immediately and is remembered.
 
 ### Undo
 
-**Ctrl+Z** undoes your last change to people, faces, favourites or albums. The **Undo** button at the bottom of the
+**Ctrl+Z** undoes your last change to people, faces, favourites, dates, birthdays or albums. The **Undo** button at the bottom of the
 sidebar shows the last change; its arrow lists up to the last 50. There is no redo.
 
 **Not undone:** scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, **Copy to
@@ -620,8 +675,8 @@ folder…** and restoring a backup.
 <details><summary>What Undo covers, and when it can't</summary>
 
 - **Covered**: a name, a merge, an ungroup, a split, a **Same person?** answer, hiding someone, a profile photo, a face
-  you moved, confirmed, said no to, tagged or removed, "not a face" (and taking it back), a favourite, and albums made,
-  renamed, deleted, filled or emptied, or given a cover.
+  you moved, confirmed, said no to, tagged or removed, "not a face" (and taking it back), a favourite, a date, a
+  birthday, and albums made, renamed, deleted, filled or emptied, or given a cover.
 - A text box you are typing in keeps Ctrl+Z for its own text.
 - Picking a change in the button's list undoes it and everything after it, newest first. After each change a short
   message at the bottom of the window offers **Undo** too.
@@ -664,6 +719,7 @@ stays, the one marked **Keep**.
 | | Identical files | Look alike |
 | --- | --- | --- |
 | Favourite, albums (and being an album's cover) | yes | yes |
+| A [date you gave](#dates-and-ages), if the one that stays has none of yours | yes | yes |
 | Names you gave to faces, boxes you drew, "not a face", "not this person", "not the same person", profile photos | yes | no |
 | AI tags and Look for answers, if the one that stays has none | yes | no |
 
@@ -673,7 +729,7 @@ stays, the one marked **Keep**.
 - Photos with almost no detail (a plain sky, a blank page) are left out of **Look alike**, and so are turned or cropped
   copies. Of identical files only one is shown there, the one the other list suggests to keep.
 - RulZ suggests keeping the photo with the most pixels, then the one with the most of your work on it (names, a
-  favourite, albums).
+  favourite, a date you gave, albums).
 - Right-click another one for **Keep this one instead**, or for **Not duplicates**, after which those photos are never
   shown together again. A double click opens the group in the viewer.
 
@@ -686,6 +742,9 @@ If you made different choices about the same face in two identical files (two na
 
 With look-alikes, a name that is only on a removed photo goes with it. If they turn out to be identical files, they are
 treated as such.
+
+If both photos have a date from you and the two differ, the one that stays keeps its own, and the result says how many
+had another date.
 
 </details>
 
@@ -979,6 +1038,7 @@ Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to 
 | Face detection: OpenCV **YuNet** (`models/face_detection_yunet_2023mar.onnx`) | `rulz/faces.py` |
 | Face recognition: OpenCV **SFace** 128-d embeddings (`models/face_recognition_sface_2021dec.onnx`) | `rulz/faces.py` |
 | Expressions: **FER+** emotion model (`models/emotion-ferplus-8.onnx`) on the aligned face crop | `rulz/faces.py` |
+| Dates and ages | `rulz/dates.py`, `rulz/ui/date_dialog.py`, `rulz/ui/birthday.py` |
 | Head direction: yaw/pitch/roll from the 5 face landmarks; search vocabulary | `rulz/attributes.py`, `rulz/search.py` |
 | Body pose: MediaPipe **BlazePose** person detector + 33 body landmarks, run around each face; joint-angle rules | `rulz/body.py` |
 | Grouping: match to existing people (centroid + nearest face), then link remaining faces into new groups | `rulz/clustering.py` |
