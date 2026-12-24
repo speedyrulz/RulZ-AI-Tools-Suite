@@ -8,8 +8,39 @@
 - To remove pictures from the list, select them (hold **Ctrl** or **Shift** to select several) and press
   **Delete**, or right-click and choose **Remove from list**. **Clear** empties the whole list (it asks first).
   Neither touches the files on your disk.
-- Right-clicking a picture on the main screen offers **Open**, **Auto crop (N)…** for the selected pictures,
-  **Use global settings** (only when a selected picture has its own values) and **Remove from list (N)**.
+- Right-clicking a picture on the main screen offers **Open**, **Copy settings**, **Paste settings (N)**,
+  **Use global settings** (only when a selected picture has its own values), **Auto crop (N)…**,
+  **Save selected (N)…** and **Remove from list (N)**.
+
+## Sizes, filters and look-alikes
+
+Each card shows its picture's size. The row under the sliders picks which pictures you see, and marks the ones too
+small for training.
+
+<details>
+<summary>More details</summary>
+
+- **Training size** (512 to 2048, 1024 until you choose): the size you train at. A picture is marked **Small** when
+  training would have to enlarge it by more than a quarter in area, the same rule as in RulZ Trainer.
+- **Show** has **All**, **Too small**, **Look-alikes**, **Own settings** (own values or painted areas) and
+  **Could not open** (also pictures that are **Not found**). The count beside it says how many are shown.
+- Pictures that don't show are only **hidden**. They stay in the list, in the same order, and **Save all** saves them
+  too. They are not selected, and the arrows, **Ctrl+A**, Remove, **Reset shown to global** and Auto crop leave them
+  alone.
+- A picture that stops matching after a change stays in view until you choose the filter again or come back from the
+  editor. When you add pictures while a filter is on, only those that match it show.
+- The filter is not remembered: the app starts with **All**.
+
+**Look-alikes** shows the pictures that look like another one. Each has a mark such as **Alike 3 · 2 of 4**: group 3,
+number 2 of 4, where number 1 is the largest.
+
+- Resized and re-compressed versions of a picture are found. Turned ones are not, and cropped ones mostly not.
+- Different pictures with the same layout (frames of a series, portraits in one pose, screenshots) can look alike too,
+  as can edited or watermarked ones. **Look before you remove any.**
+- **Select all but the largest** selects the others of every group. Then press **Delete** or choose
+  **Remove from list**. This only takes them off the list: the files stay on the disk.
+
+</details>
 
 ## The list is kept
 
@@ -72,7 +103,8 @@ being worked out, its label says **Processing…** instead of **Processed**.
 
 ## Saving
 
-**Save all…** writes every picture to a folder you pick, each with its own settings. Your originals are never changed.
+**Save all…** writes every picture to a folder you pick, each with its own settings. **Save selected…** (right-click)
+does the same for the selected ones. Your originals are never changed.
 
 <details>
 <summary>More details</summary>
@@ -81,6 +113,10 @@ Click **Save all…** and pick a folder. Every picture in the list is written th
 progress window lets you **Cancel** part-way. Pictures that are **Not found** are left out. At the end, the app tells you how many it saved, how many caption
 files it copied or kept and how many pictures were left out, lists the first 10 that failed (and says how many more did) and offers **Open folder**.
 
+- **Save selected (N)…** saves only the selected pictures, in the same way. The files of the other pictures in the
+  list are not written over either.
+- **A filter doesn't limit Save all.** It saves the hidden pictures too, and asks or says so first, for example
+  *All 40 pictures are saved, also the 12 the filter hides.*
 - **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked. The type can change: see
   [File formats](#file-formats).
 - **No picture in the list is ever written over.** If you pick the folder the pictures came from, the copy gets

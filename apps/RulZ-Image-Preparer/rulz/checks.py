@@ -32,7 +32,7 @@ CLEAR_GRAY = 128  # what shows through transparent areas
 _PRECISION = 22  # fraction bits of the resize weights, as in Pillow
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Print:
     hash: int  # 64-bit dHash
     width: int  # of the full picture, upright
@@ -74,7 +74,7 @@ def _small(gray: np.ndarray) -> np.ndarray:
     return _resize_width(_resize_width(gray, 9).T, 8).T
 
 
-def _gray(img: np.ndarray) -> np.ndarray | None:
+def to_gray(img: np.ndarray) -> np.ndarray | None:
     """An 8-bit BGR, BGRA or gray picture as gray, transparent areas laid over mid gray: else the colors hidden
     in them, which differ from file to file, would decide the hash. None for anything else."""
     if not isinstance(img, np.ndarray) or img.dtype != np.uint8 or img.size == 0:
@@ -99,7 +99,7 @@ def fingerprint(img: np.ndarray, width: int, height: int) -> Print | None:
     The small copy of a picture with transparency must be made from one already laid over CLEAR_GRAY: shrinking mixes
     the hidden colors into the edges."""
     try:
-        gray = _gray(img)
+        gray = to_gray(img)
         width, height = int(width), int(height)
         if gray is None or width <= 0 or height <= 0:
             return None

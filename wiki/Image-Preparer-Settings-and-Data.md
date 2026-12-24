@@ -11,6 +11,9 @@ values and painted shadow areas.
 | **Balanced** or **Best quality (AI)** | Yes (it falls back to **Balanced** if the AI parts are missing) |
 | **File types** (**Training-ready** or **Keep each picture's type**) | Yes (**Training-ready** until you choose) |
 | **Side by side** or **Slider** view | Yes |
+| **Training size** | Yes (1024 until you choose) |
+| The **Show** filter | No (the app starts with **All**) |
+| Settings taken with **Copy settings** | No (until you close the app) |
 | The last folder you added pictures from, and the last folder you saved to | Yes |
 | Everything on the Auto crop screen (the words, settings, clean-up tick box and last folder) | Yes |
 | The shadow **Brush** size and the **Show areas** tick box | Yes |

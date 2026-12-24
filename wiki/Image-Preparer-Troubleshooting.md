@@ -103,6 +103,11 @@ The folder is `%LOCALAPPDATA%\RulZ\Image Preparer`.
 
 </details>
 
+## Pictures are missing from the grid
+
+A **Show** filter is on (the row under the sliders, with a count such as *12 of 40 shown*). Choose **All**. The hidden
+pictures are still in the list.
+
 ## "No new images in what you dropped"
 
 Everything you dropped is already in the list, or it held no supported pictures.

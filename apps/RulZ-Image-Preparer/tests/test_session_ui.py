@@ -980,6 +980,8 @@ class CardTests(_Base):
         os.utime(c, (1, 1))
         w = self.window()
         self.loaded(w)
+        for it in w.items:
+            it.size = (2000, 1500)  # these tiny pictures would all be marked Small as well
         w.resize(1000, 700)
         w.show()
         self.addCleanup(theme.apply, app, theme.is_dark())

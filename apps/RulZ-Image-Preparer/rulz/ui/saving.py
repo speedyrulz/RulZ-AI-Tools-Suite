@@ -51,19 +51,33 @@ class FileTypesBox(QComboBox):
         self.setCurrentIndex(self.findData(stored_file_types()))
 
 
-def confirm_replace(parent, dests: list[Path], captions: batch.Captions) -> bool:
+def hidden_too_text(total: int, hidden: int) -> str:
+    """Said before Save all saves pictures that the Show filter hides."""
+    if not hidden:
+        return ""
+    if total == 1:
+        return "The filter hides the picture that is saved."
+    return f"All {total} pictures are saved, also the {f'{hidden} ' if hidden > 1 else 'one '}the filter hides."
+
+
+def confirm_replace(parent, dests: list[Path], captions: batch.Captions, note: str = "") -> bool:
     """Ask before anything in the output folder is replaced. False: don't save. When captions there have other
-    text than the ones that would come, they can be kept, which is noted in `captions`."""
+    text than the ones that would come, they can be kept, which is noted in `captions`. A `note` is said before the
+    question, or asked about by itself when nothing is replaced."""
     pictures = sum(1 for d in dests if d.exists())
     if not captions.differ:
-        return not pictures or QMessageBox.question(
-            parent, "Replace files?",
-            f"{pictures} file(s) with the same name already exist in that folder. Replace them?",
+        if not pictures:
+            them = "it" if len(dests) == 1 else "them"
+            return not note or QMessageBox.question(parent, "Save all", f"{note} Save {them}?") == QMessageBox.Yes
+        return QMessageBox.question(
+            parent, "Replace files?", (f"{note}\n\n" if note else "")
+            + f"{pictures} file(s) with the same name already exist in that folder. Replace them?",
         ) == QMessageBox.Yes
     texts = f"{len(captions.differ)} caption file(s) with other text"
     what = f"{pictures} picture file(s) and {texts}" if pictures else texts
     box = QMessageBox(QMessageBox.Question, "Replace files?",
-                      f"{what} are already in that folder.\nCaptions edited there would be lost by replacing them.",
+                      (f"{note}\n\n" if note else "")
+                      + f"{what} are already in that folder.\nCaptions edited there would be lost by replacing them.",
                       parent=parent)
     both = box.addButton("Replace both", QMessageBox.YesRole)
     keep = box.addButton("Keep the captions there", QMessageBox.AcceptRole)
