@@ -194,6 +194,10 @@ def remove_with_files(res: Resolver, hooks: Hooks, ids, tokens, limit: int) -> d
     root = _history_root(res)
     if not H._can_write(root):
         raise state_error("The save folder is missing or being moved: nothing was removed.")
+    try:
+        H.check_hidden_lists(root)  # (before any folder is deleted)
+    except H.HiddenHeld as e:
+        raise state_error(str(e)) from None
     planner = Planner(res, hooks)
     looked = [planner.row(i, sizes=False) for i in wanted]  # (every id is looked at before anything is deleted)
     removed, folders, size, recycled = 0, 0, 0, 0
@@ -226,11 +230,12 @@ def remove_with_files(res: Resolver, hooks: Hooks, ids, tokens, limit: int) -> d
                 made_from = H.imported_from(rec)
                 if made_from is not None and made_from.is_dir():
                     hide.append(made_from)
-        H.hide_folders(hide, root)
-        if rec is not None:
-            removed += H.delete_runs([rec["id"]], root)
-        else:
-            removed += 1
+        try:
+            H.hide_folders(hide, root)
+            removed += H.delete_runs([rec["id"]], root) if rec is not None else 1
+        except H.HiddenHeld:  # (held since the look above)
+            failed.append({"id": i, "why": "The list of removed runs cannot be read now (another program holds it), so "
+                                           "the run stays listed. Remove it again."})
     with res._lock:  # (the folders are gone: the next list reads the runs folders again)
         res._scan = (0.0, {})
     return {"ok": True, "removed": removed, "skipped": skipped, "failed": failed,

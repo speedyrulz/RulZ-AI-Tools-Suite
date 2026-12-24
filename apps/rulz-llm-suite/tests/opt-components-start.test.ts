@@ -37,4 +37,11 @@ describe('what the window loads at start', () => {
     expect(files.has(join(SRC, 'pages/WritingPage.tsx'))).toBe(false)
     expect([...packages].filter((p) => /^(@codemirror|@lezer|codemirror)/.test(p))).toEqual([])
   })
+
+  it('has the Draw button of a diagram but not Mermaid, which only the worker loads', () => {
+    const { files, packages } = startGraph()
+    expect(files.has(join(SRC, 'lib/mermaidRender.ts'))).toBe(true)
+    expect([...files].filter((f) => /mermaidDraw|mermaid\.worker/.test(f))).toEqual([])
+    expect([...packages].filter((p) => p.includes('mermaid'))).toEqual([])
+  })
 })

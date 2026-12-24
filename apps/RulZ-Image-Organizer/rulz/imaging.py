@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 import numpy as np
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from . import config
 
@@ -22,6 +22,9 @@ except Exception:  # pragma: no cover - optional
     pass
 
 Image.MAX_IMAGE_PIXELS = 300_000_000
+# One text field of a PNG may be as big as Pillow allows for all of them together (64 MB): with its own limit of 1 MB a
+# good picture with a long description (a big AI workflow, say) couldn't be opened at all.
+PngImagePlugin.MAX_TEXT_CHUNK = PngImagePlugin.MAX_TEXT_MEMORY
 
 _EXIF_IFD = 0x8769
 _DATETIME_ORIGINAL = 36867
@@ -146,6 +149,8 @@ def load(path: str, max_side: int, srgb: bool = False, quick: bool = False) -> L
         im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     if im.mode != "RGB":
         im = im.convert("RGB")
+    # Pillow writes this into every JPEG made of the picture (a private note passed on), and can't when it is long.
+    im.info.pop("comment", None)
     return LoadedImage(im, (w, h), taken, position)
 
 

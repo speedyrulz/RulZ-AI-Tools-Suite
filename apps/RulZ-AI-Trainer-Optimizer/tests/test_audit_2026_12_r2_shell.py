@@ -220,10 +220,10 @@ def _depcheck():
 def test_depcheck_looks_at_versions():
     depcheck = _depcheck()
     lines = depcheck.read_requirements()
-    have = {'nicegui': '4.2.0', 'pyyaml': '6.0.2', 'pillow': '11.0.0'}
+    have = {'nicegui': '4.2.0', 'pyyaml': '6.0.2', 'pillow': '13.0.0'}
     assert depcheck.problem(lines, have.get, lambda: True) is None  # pystray is optional
     for name, version in (('nicegui', '3.9.1'), ('nicegui', '2.24.0'), ('nicegui', '5.0'), ('nicegui', None),
-                          ('nicegui', '4.0.0rc1'), ('pillow', '9.5.0'), ('pyyaml', '5.4.1')):
+                          ('nicegui', '4.0.0rc1'), ('pillow', '9.5.0'), ('pillow', '12.3.0'), ('pyyaml', '5.4.1')):
         assert depcheck.problem(lines, {**have, name: version}.get, lambda: True), (name, version)
     assert depcheck.problem(lines, have.get, lambda: False)  # installed, but broken
 
@@ -245,6 +245,8 @@ echo "{name}: $*" >> "{log}"
 case "$*" in
   -V) echo "Python {version}" ;;
   "-m venv "*) mkdir -p "$3/bin"; cp "{fresh}" "$3/bin/python"; echo new > "$3/made" ;;
+  "-m pip --version") [ ! -e "{libs}/no-pip" ] ;;
+  "-m ensurepip --upgrade") rm -f "{libs}/no-pip" ;;
   "-m pip install --upgrade pip") exit {pip} ;;
   "-m pip install -r requirements.txt") exit {pip} ;;
   "-m rulz_optimizer.depcheck") PYTHONPATH="{libs}" exec "{python}" "$@" ;;

@@ -87,7 +87,7 @@ def _runs(rows):
 class History:
     """Caption changes made in the app, as steps that are undone together: one edit typed in a box, one
     find and replace, the captions one job wrote. A change is (image path, caption before, whether it
-    had a caption file, caption after)."""
+    had a caption file, caption after, whether it has a caption file after)."""
 
     def __init__(self):
         self.undo, self.redo = [], []
@@ -174,6 +174,10 @@ def read_caption(img_path):
 
 REPLACE_TRIES = 3        # a program reading the caption file (a trainer) blocks replacing it meanwhile
 REPLACE_WAIT = 0.05      # (on the UI thread, so short)
+
+
+class WriteFailed(RuntimeError):
+    """A caption file could not be written or removed. Unlike a refusal, it may be empty or cut short now."""
 
 
 def _write_in_place(path, data):
@@ -479,6 +483,7 @@ class ImageModel(QAbstractListModel):
                 it["unsaved"] = text
             raise
         it.pop("unsaved", None)
+        it.pop("clash", None)
         if saved and disk is not None:
             self.disk_replaced.emit(it["path"])
         return saved
@@ -488,6 +493,7 @@ class ImageModel(QAbstractListModel):
         row = self.index_of.get(path)
         if row is not None:
             self.items[row].pop("unsaved", None)
+            self.items[row].pop("clash", None)
 
     # -- thumbnails
     def drop_queued_thumbs(self):
@@ -599,7 +605,7 @@ class ImageModel(QAbstractListModel):
         except OSError as e:
             it["status"] = ERROR
             self._changed(row)
-            raise RuntimeError(f"Could not write {caption_path(it['path'])}: {e}")
+            raise WriteFailed(f"Could not write {caption_path(it['path'])}: {e}")
         before, had_file = it["caption"], it["has_file"]
         self._store(it, text)
         it["stamp"] = _stamp(it["path"])
@@ -607,7 +613,7 @@ class ImageModel(QAbstractListModel):
             it["status"] = IDLE
         self._changed(row)
         if self._recording and (tidy(before) != text or not had_file):
-            if self.history.record(group, (it["path"], before, had_file, text)):
+            if self.history.record(group, (it["path"], before, had_file, text, True)):
                 self.history_changed.emit()
         if stats:
             self.stats_changed.emit()
@@ -631,8 +637,9 @@ class ImageModel(QAbstractListModel):
         self._recording = False
         try:
             for change in (reversed(step["changes"]) if back else step["changes"]):
-                path, before, had_file, after = change
-                now, to = (after, (before, had_file)) if back else (before, (after, True))
+                path, before, had_file, after = change[:4]
+                has_file = change[4] if len(change) > 4 else True  # (a change of four: it wrote a caption file)
+                now, to = (after, (before, had_file)) if back else (before, (after, has_file))
                 row = self.index_of.get(path)
                 try:
                     if row is None or not self._holds(row, now):
@@ -692,15 +699,68 @@ class ImageModel(QAbstractListModel):
         except FileNotFoundError:
             pass
         except OSError as e:
-            raise RuntimeError(f"Could not remove {cp}: {e}")
+            raise WriteFailed(f"Could not remove {cp}: {e}")
         self.captioned -= _has_text(it["caption"])
         it["caption"], it["has_file"] = "", False
-        for k in ("cut_off", "ok", "stamp", "unsaved"):
+        for k in ("cut_off", "ok", "stamp", "unsaved", "clash"):
             it.pop(k, None)
         if it["status"] == ERROR:
             it["status"] = IDLE
         self._changed(row)
         self._stale()
+
+    def check_put_back(self, row, expect, expect_file):
+        """Why put_back() would leave the caption of `row` alone, in plain words; "" when it would not. Writes nothing.
+        A list that is behind its file (another program changed it, or a write failed half way) is brought up to date;
+        `expect` is what the user was shown, so when the file holds that, putting back goes ahead."""
+        it = self.items[row]
+        name = os.path.basename(caption_path(it["path"]))
+        if it.get("unsaved") is not None:
+            return f"{name} was left as it is: text typed for this caption isn't saved yet"
+        if it.get("unreadable"):
+            return f"{name} was left as it is: it couldn't be read ({it['unreadable']})"
+        try:
+            disk = self.changed_on_disk(row)
+        except RuntimeError as e:
+            return str(e)
+        exists = os.path.exists(caption_path(it["path"]))
+        if disk is not None:
+            self.show_caption(row, disk, exists)
+            if tidy(disk) != tidy(expect):
+                return f"{name} was left as it is: another program changed it"
+        if exists != it["has_file"]:  # an empty caption, whose file was made or deleted elsewhere
+            self.show_caption(row, it["caption"], exists)
+        # "no caption file" is also true of an empty one: neither holds anything
+        if tidy(it["caption"]) != tidy(expect) or (expect_file and not exists):
+            return f"{name} was left as it is: its caption was changed since"
+        return ""
+
+    def put_back(self, row, text, has_file, expect, expect_file, group=None, checked=False):
+        """Make `text` the caption of `row` again, or with has_file=False take its caption file away, but only while the
+        caption is still `expect` (expect_file: it has a file). Returns "" when done, else why not, in plain words. It
+        can be undone, together with the other changes of `group`; with a group, stats_changed is left to the caller.
+        checked=True: check_put_back() was asked just now, so "why not" is a write that failed, not a refusal."""
+        why = "" if checked else self.check_put_back(row, expect, expect_file)
+        if why:
+            return why
+        it = self.items[row]
+        before, had_file = it["caption"], it["has_file"]
+        has_file = bool(has_file or tidy(text))  # as _put does: text is never thrown away
+        recording, self._recording = self._recording, False  # set_caption can't record a file that is taken away
+        try:
+            self._put(row, text, has_file)
+        except RuntimeError as e:
+            return str(e)
+        except UnicodeEncodeError as e:  # raised before the file is touched
+            return f"{os.path.basename(caption_path(it['path']))} has a character that can't be saved: {e}"
+        finally:
+            self._recording = recording
+        if self._recording and (tidy(before) != tidy(text) or had_file != has_file):
+            if self.history.record(group, (it["path"], before, had_file, it["caption"], has_file)):
+                self.history_changed.emit()
+        if group is None:
+            self.stats_changed.emit()
+        return ""
 
     def _recheck_unreadable(self, row, text):
         """Before replacing a caption file that couldn't be read: it is shown empty, so the user would
@@ -731,7 +791,7 @@ class ImageModel(QAbstractListModel):
     def _store(self, it, text):
         self.captioned += _has_text(text) - _has_text(it["caption"])
         it["caption"], it["has_file"] = text, True
-        for k in ("unreadable", "cut_off", "ok", "stamp", "unsaved"):  # those were about the caption it had
+        for k in ("unreadable", "cut_off", "ok", "stamp", "unsaved", "clash"):  # those were about the caption it had
             it.pop(k, None)
         self._stale()
 

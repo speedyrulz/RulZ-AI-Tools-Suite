@@ -37,7 +37,7 @@ function KeyRow({ name }: { name: QuantKeyName }) {
         {unreadable && (
           <p className="mt-1.5 flex items-start gap-1.5 text-xs text-danger-text">
             <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-            The key saved in this app can't be read (it needs Windows encryption it does not have, or it no longer decrypts). {set ? 'The one above is used instead.' : 'Nothing else is set.'} Save it again to replace it.
+            The key saved in this app can't be read (it needs Windows encryption it does not have, it no longer decrypts, or the file with the keys is damaged). {set ? 'The one above is used instead.' : 'Nothing else is set.'} Save it again to replace it.
           </p>
         )}
       </div>

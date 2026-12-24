@@ -52,7 +52,8 @@ export function twoGpuKey(req: Pick<GridRequest, 'recipe' | 'axis' | 'prompts' |
     r.loras.map((l) => l.name),
     req.axis.kind,
     req.axis.models ?? [],
-    secondIndex
+    secondIndex,
+    ...(req.axis.loraFiles ? [req.axis.loraFiles] : [])
   ])
 }
 

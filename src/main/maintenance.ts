@@ -49,6 +49,8 @@ export interface MaintenanceOptions {
 /** The Maintenance page's work in the main process: the health check, the disk use and Clean up. */
 export class Maintenance {
   private checking: Promise<CheckRow[]> | null = null
+  /** The single-app checks in progress, by app. */
+  private checkingOne = new Map<string, Promise<CheckRow>>()
   private measuring: { abort: AbortController; done: Promise<DiskReport | null> } | null = null
   private lastProgress: DiskProgress | null = null
   /** Clean up calls run one after the other. */
@@ -69,6 +71,23 @@ export class Maintenance {
       this.checking = null
     })
     return this.checking
+  }
+
+  /**
+   * The same checks for one installed app, for its own page. Apart from the check of all apps: no row is sent to the
+   * Maintenance page, and neither waits for the other. Asking again while it runs shares that run.
+   */
+  checkOne(appId: string): Promise<CheckRow> {
+    const running = this.checkingOne.get(appId)
+    if (running) return running
+    const view = this.o.views().find((v) => v.app.id === appId)
+    if (!view) return Promise.reject(new Error("The launcher doesn't know that app."))
+    if (!view.installed) return Promise.reject(new Error(`${view.app.name} isn't installed.`))
+    const run = checkAll([view], this.o.deps ?? realDeps())
+      .then(([row]) => row)
+      .finally(() => this.checkingOne.delete(appId))
+    this.checkingOne.set(appId, run)
+    return run
   }
 
   report(rows: CheckRow[]): string {

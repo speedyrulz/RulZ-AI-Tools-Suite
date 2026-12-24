@@ -19,7 +19,8 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QObject, Qt, Signal
 
-from ..export import GPU_RETRY_NOTE, ExportSettings, build_piped_commands, command_cwd, command_text, output_rate
+from ..export import (GPU_RETRY_NOTE, ExportSettings, build_piped_commands, command_cwd, command_text,
+                      exact_frames, frames_off, output_rate)
 from ..probe import VideoInfo
 from .pipeline import RepairState, fit_size, orient, oriented_size
 
@@ -200,10 +201,13 @@ class PipedExportJob(QObject):
             rate = float(Fraction(output_rate(info, s)))
         except (ValueError, ZeroDivisionError):
             rate = info.fps
-        self.expected = max(1, round((end - start) * rate))
+        self.out_path = out_path
+        # The exact frame count asked for, or None. The decoder may send a frame more (reencode_end).
+        self.limit = exact_frames(s) if start_number is None else None
+        self.expected = self.limit or max(1, round((end - start) * rate))
         self.cancelled = False
         self.done = False
-        self.warning = ""  # (ExportJob interface; nothing to report here)
+        self.warning = ""  # something the user should know about a successful export
         self.frames = 0
         self._cancel = threading.Event()
         self._procs: list[subprocess.Popen] = []   # the running attempt's decoder and encoder
@@ -264,6 +268,8 @@ class PipedExportJob(QObject):
                     break
                 notes = [GPU_RETRY_NOTE]
                 self._progress_q.emit(0.0)
+            if ok and self.limit and not self._cancel.is_set():
+                self.warning = frames_off(self.out_path, self.limit)
         except Exception:  # noqa: BLE001 - reported in the export's error box
             ok, log = False, traceback.format_exc()
         self._result = (ok and not self._cancel.is_set(), "\n".join([log] + notes).strip())
@@ -382,10 +388,16 @@ class PipedExportJob(QObject):
             for t in threads:
                 t.start()
             prev_in = prev_out = None
+            made = 0
             while True:
                 buf = get(inq)
                 if buf is None or stopping():
                     break
+                if made == self.limit:
+                    # The encoder has all its frames and may be gone: writing it another would look like a
+                    # failure. Taken in all the same, so that the decoder can finish.
+                    continue
+                made += 1
                 if buf == prev_in:      # a frame the rate change duplicated: no second correction
                     out = prev_out
                 else:

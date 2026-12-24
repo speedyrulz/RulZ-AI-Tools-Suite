@@ -1,6 +1,7 @@
 // Inkling 2 PEFT adapters trained with Hugging Face Transformers: the base config fetch (Transformers 5.10 does not know
 // inkling2_loop, so convert_lora_to_gguf.py cannot load it itself) and the tensor rename to the names llama.cpp maps.
 import { promises as fs } from 'node:fs'
+import { hfBearer } from '../remote/secrets'
 
 /** Transformers' module names inside a tensor name, and the original checkpoint's names llama.cpp maps. 1:1 renames only. */
 export const INKLING_RENAMES: readonly (readonly [string, string])[] = [
@@ -204,7 +205,7 @@ async function get(fetchFn: FetchFn, url: string, token: string | null, signal: 
   for (let hop = 0; ; hop++) {
     const here = new URL(at)
     const headers: Record<string, string> = { 'User-Agent': 'rulz-llm-suite' }
-    if (token && isHfHost(here)) headers.Authorization = `Bearer ${token}`
+    if (token && isHfHost(here)) headers.Authorization = hfBearer(token)
     const res = await fetchFn(at, { method: 'GET', redirect: 'manual', headers, signal })
     const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
     if (!loc) return res
