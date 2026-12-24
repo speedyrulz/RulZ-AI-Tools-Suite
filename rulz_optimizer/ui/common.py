@@ -629,6 +629,9 @@ def register_routes() -> None:
         return
     _routes_done = True
 
+    from . import photos_section  # (it imports this module)
+    photos_section.register_routes()
+
     @app.get("/run-file/{token}/{rel:path}")
     def run_file(token: str, rel: str, thumb: str = ""):
         target = resolve_run_file(token, rel)
