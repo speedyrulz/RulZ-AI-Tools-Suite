@@ -241,7 +241,9 @@ PEFT adapter, in full precision on the CPU) on a few prompts. It passes when the
 the gap llama.cpp has on the base alone, and the adapter's own effect is far above that noise. A switch on the Train
 page turns it off. It proves that the conversion to GGUF kept the adapter's behaviour. It does
 not prove that the adapter makes the model better at your task; the held-out loss falling is a sign of learning the data,
-not of better answers. It needs a lot of RAM (about 32 GB for an 8B model) and refuses to start without it.
+not of better answers. It reads the base from disk one layer at a time, so an 8B model needs about 5 GB of free RAM; more
+free RAM makes it faster. Most MoE models still load whole in full precision (4 GB per billion parameters, plus a
+quarter). It refuses to start without enough free RAM.
 
 The check converts the base model to GGUF once and keeps it in a cache (about 16 GB for an 8B model). The cache keeps
 the 2 most recently used base models and deletes older ones, but never one used in the last 6 hours. The Export page
@@ -308,6 +310,9 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.7:** **The logits check needs far less RAM, with the same numbers.** It reads the base from disk one layer at a time
+  and no longer holds all of it in full precision, and llama.cpp no longer makes its own copy of the model in RAM: an 8B
+  model now needs about 5 GB of free RAM, not 40. Most MoE models still load whole, as before.
 - **0.9.6:** **Less GPU memory and less RAM, with the same results.** The old and the new version trained bit for bit the
   same weights in PyTorch's deterministic mode (Qwen3-8B with int8, 4bit and bf16 bases, and Two copies on two cards).
   - **GPU memory in a training step:** on an RTX 5060 Ti 16 GB with Qwen3-8B at 16,384 tokens the peak went from 12.6 to

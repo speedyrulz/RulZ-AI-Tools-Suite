@@ -766,7 +766,7 @@ def build() -> None:
 
         with card("Export", "inventory_2", "Runs at the end of training. The PEFT folder is always written."):
             switch("Also write the GGUF adapter (for LLM Suite and llama.cpp)", "export_gguf")
-            switch("Check the GGUF adapter against llama.cpp (needs a lot of RAM: about 32 GB for an 8B model)",
+            switch("Check the GGUF adapter against llama.cpp (needs about 5 GB of free RAM for an 8B model)",
                    "logits_check")
 
         with card("Does it fit?", "straighten", "An estimate first (instant, nothing loaded), then a real check on the "

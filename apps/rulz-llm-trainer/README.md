@@ -312,8 +312,9 @@ PEFT adapter, in full precision on the CPU) on a few prompts. It passes when the
 the gap llama.cpp has on the base alone, and the adapter's own effect is far above that noise. It proves that the
 conversion to GGUF kept the adapter's behaviour. It does not prove that the adapter makes the model better at your task:
 the held-out loss falling is a sign of learning the data, not of better answers, so try the adapter on real tasks. It
-needs a lot of RAM (about 32 GB for an 8B model) and refuses to start without it; the switch on the Train and Export
-pages turns it off.
+reads the base from disk one layer at a time, so an 8B model needs about 5 GB of free RAM; more free RAM makes it faster.
+Most MoE models still load whole in full precision (4 GB per billion parameters, plus a quarter). It refuses to start
+without enough free RAM; the switch on the Train and Export pages turns it off.
 
 ## Limits
 
