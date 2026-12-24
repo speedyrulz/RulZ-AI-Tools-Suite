@@ -6,6 +6,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PICK_REMEMBERS } from './ComparePick'
 import { TestPage } from './TestPage'
 import { forgetDownloads } from './useTests'
 import { COPY_TRIES, type GridColumn, type PickInfo, type TestView } from './testsModel'
@@ -276,6 +277,35 @@ describe('Pick this file of a test column', () => {
     expect(text()).not.toContain('This is the file the test used')
   })
 
+  it('remembers the strength when the tested file is downloaded or copied, before the copy, and never for another file', async () => {
+    const s = new Server()
+    s.pick = info()
+    s.saved = { status: 200, body: { groups: [{ title: 'pair 900', files: [file('hi.safetensors', 900)] }, { title: 'a_000500.safetensors', files: [file('a_000500.safetensors', 500)] }], states: [], zips: { loras: null, logs: null, probes: null, samples: null }, comfyui: true } }
+    await mount(s)
+    const sent: unknown[] = []
+    const served = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && String(url).endsWith('/pick/c1')) sent.push(JSON.parse(String(init.body)))
+      return served(url, init)
+    })
+    await click(document.querySelector('button[aria-label="Pick this file: Run A at 1.0"]')!)
+    await until(() => document.querySelector('.cp-files') != null, 'the saved files')
+    const button = (label: string) => [...document.querySelectorAll<HTMLElement>('.cp-actions > *')].find((b) => (b.textContent ?? '').trim() === label)!
+    const posts = () => s.calls.filter((c) => c.method === 'POST').map((c) => c.path)
+    expect(sent).toEqual([]) // opening the panel remembers nothing
+    expect(text()).toContain(PICK_REMEMBERS)
+    await click(button('Download'))
+    expect(sent).toEqual([{ strength: 1 }])
+    await click(button('Copy to ComfyUI'))
+    expect(posts().slice(-2)).toEqual(['/api/v1/tests/pc/t1/pick/c1', '/api/v1/runs/history%3Aa/comfyui'])
+    await click([...document.querySelectorAll<HTMLInputElement>('.cp-files input[type="radio"]')].find((r) => !r.checked)!)
+    expect(text()).not.toContain(PICK_REMEMBERS)
+    const before = sent.length
+    await click(button('Download'))
+    await click(button('Copy to ComfyUI'))
+    expect(sent).toHaveLength(before)
+  })
+
   describe('an instance test', () => {
     const open = async (s: Server) => {
       s.view = () => ({ status: 200, body: baseView({ where: '4242', instance: '4242', pulled: true, unconfirmed: false }) })
@@ -300,6 +330,11 @@ describe('Pick this file of a test column', () => {
       await until(() => text().includes('The file is here.'), 'the copy done')
       expect(s.downloads).toBe(2)
       expect([...document.querySelectorAll<HTMLAnchorElement>('.cp-panel a')].map((a) => a.getAttribute('href'))).toContain(FETCHED.download)
+      // the fetched file is the tested one: taking it remembers the strength for its info card
+      const remembered = () => s.calls.filter((c) => c.method === 'POST' && c.path === '/api/v1/tests/4242/t1/pick/c1').length
+      expect(remembered()).toBe(0)
+      await click(document.querySelector(`.cp-panel a[href="${FETCHED.download}"]`)!)
+      expect(remembered()).toBe(1)
     })
 
     it('stops following a copy whose reads keep failing, and says so', async () => {

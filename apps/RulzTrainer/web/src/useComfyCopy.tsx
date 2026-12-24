@@ -4,7 +4,7 @@
 import { ReactNode, useState } from 'react'
 import { ApiError, runPath, sendJson } from './api'
 import { ComfyFolderDialog } from './ComfyFolder'
-import { copyToast } from './FilesView'
+import { cardToast, copyToast } from './FilesView'
 import { Dialog } from './ui'
 import { toast } from './toast'
 import type { ComfyCopyAnswer } from './runTypes'
@@ -36,6 +36,7 @@ export function useComfyCopy(id: string, path?: string): ComfyCopy {
           const t = copyToast(r, name)
           toast(t.main)
           if (t.note) toast(t.note, 'info')
+          cardToast(r)
         } catch (e) {
           if (e instanceof ApiError && e.code === 'comfyui_folder') setFolder({ names, at, how: at === from ? how : undefined })
           else if (e instanceof ApiError && e.code === 'exists') setConflict({ names, at, text: e.message })
