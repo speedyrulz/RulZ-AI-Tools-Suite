@@ -103,7 +103,9 @@ export function MergeCard() {
   }
   const fit = templateFit(template, recipe)
   const files = isLoraFileKey(axisKey) ? resolveAxisOption(recipe, axisKey)?.axis : undefined
-  const ready = recipeReadiness(recipe, files?.extraSlot)
+  // The Values card says that the files need a slot again.
+  const gone = files?.loraIndex === null
+  const ready = recipeReadiness(recipe, files?.extraSlot || gone)
   return (
     <Card
       title="Merge"
@@ -128,7 +130,7 @@ export function MergeCard() {
           </div>
         ))}
       </dl>
-      {files && (
+      {files && !gone && (
         <p className="mt-3 text-[13px] text-muted">
           {files.extraSlot
             ? 'For this sweep only, one more LoRA is added after these: the file of the column. The Merge page does not change.'

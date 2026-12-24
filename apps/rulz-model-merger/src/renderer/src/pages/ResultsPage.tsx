@@ -1,7 +1,7 @@
 import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Save, Star } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, loraFilesNote, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
 import { addedText } from '../lib/addTo'
 import { pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
@@ -154,7 +154,7 @@ function GridResults() {
 
       <Card
         title={job.templateName}
-        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells`}
+        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells${loraFilesNote(job.request)}`}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <StatusChip tone={st.tone} label={st.label} busy={st.busy} />

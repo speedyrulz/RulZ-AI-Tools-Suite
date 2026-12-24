@@ -8,6 +8,7 @@ import { call, errText, invoke } from '../lib/api'
 import {
   AXIS_DEFAULT,
   EMPTY_Y_FORM,
+  LORA_FILE_EXTRA_KEY,
   LORA_FILE_OPTION,
   NO_AXIS_KEY,
   activeBlockInputs,
@@ -21,6 +22,8 @@ import {
   clampSteps,
   dropGridImages,
   estimateSweep,
+  followLoraFileKey,
+  followStrengthKey,
   formFromRequest,
   formatValues,
   generateValues,
@@ -32,6 +35,7 @@ import {
   dropGridFailures,
   imageKey,
   isLoraFileKey,
+  loraFileGoneText,
   mergeGridList,
   missingImages,
   modelFileValues,
@@ -46,6 +50,7 @@ import {
   removeSeed,
   resolveAxisOption,
   resolveAxisOptionY,
+  secondKeyFor,
   setSeedAt,
   twoGpuFormFromRequest,
   twoGpuKeyOfForm,
@@ -66,8 +71,11 @@ import { useQueue } from './queue'
 interface GridStore {
   template: GridTemplateInfo | null
   loadingTemplate: boolean
-  /** 'ratio', 'multiplier', 'lora:<i>', 'loraFile:<i>', 'loraFile:new' or 'modelFile'; resolved against the recipe when used. */
+  /** 'ratio', 'multiplier', 'lora:<i>', 'loraFile:<i>', 'loraFile:new', 'loraFile:gone:<name>' or 'modelFile'; resolved against the
+   *  recipe when used. */
   axisKey: string
+  /** What LoRA file goes back to when it is chosen again: the LoRA whose place the files took, or 'loraFile' for the default. */
+  loraFileKey: string
   /** Model file sweeps: the chosen files (relative to diffusion_models), one per column. */
   models: string[]
   /** LoRA file sweeps: the chosen files (the server's own names), one per column. */
@@ -269,6 +277,7 @@ export const useGrid = create<GridStore>((set, get) => ({
   template: null,
   loadingTemplate: false,
   axisKey: 'ratio',
+  loraFileKey: LORA_FILE_OPTION.key,
   models: [],
   loraFiles: [],
   loraFileStrength: 1,
@@ -340,11 +349,13 @@ export const useGrid = create<GridStore>((set, get) => ({
     }
   },
 
-  setAxisKey: (axisKey) => {
-    const opt = resolveAxisOption(useMerge.getState().recipe, axisKey)
+  setAxisKey: (key) => {
+    // LoRA file chosen again goes back to the slot it had, never quietly to an extra one.
+    const last = isLoraFileKey(get().axisKey) ? get().axisKey : get().loraFileKey
+    const opt = resolveAxisOption(useMerge.getState().recipe, key === LORA_FILE_OPTION.key ? last : key)
     if (!opt) return
     // Values the user typed stay; the range boxes show the new setting's defaults.
-    set(valuesPatchForAxis(xForm(get(), opt.key), opt))
+    set({ ...valuesPatchForAxis(xForm(get(), opt.key), opt), ...withFirstSetting(get(), opt.key) })
   },
 
   setRange: (patch) => {
@@ -368,6 +379,11 @@ export const useGrid = create<GridStore>((set, get) => ({
       if (get().axisYKey !== NO_AXIS_KEY) set({ axisYKey: NO_AXIS_KEY })
       return
     }
+    // Only its name changed (the files took the place of the LoRA whose strength it is): the values stay.
+    if (get().axisYKey !== opt.key && resolveAxisOptionY(useMerge.getState().recipe, get().axisYKey, get().axisKey)?.key === opt.key) {
+      set({ axisYKey: opt.key })
+      return
+    }
     const patch = valuesPatchForAxis(yForm(get()), opt)
     set({ axisYKey: opt.key, ...(patch.from !== undefined ? { fromY: patch.from } : {}), ...(patch.to !== undefined ? { toY: patch.to } : {}), ...(patch.valuesText !== undefined ? { valuesTextY: patch.valuesText } : {}) })
   },
@@ -389,7 +405,7 @@ export const useGrid = create<GridStore>((set, get) => ({
 
   setModelFiles: (names) => {
     const models = columnFiles(names)
-    set({ axisKey: 'modelFile', models, ...fileColumns(models) })
+    set({ ...withFirstSetting(get(), 'modelFile'), axisKey: 'modelFile', models, ...fileColumns(models) })
   },
   addModelFile: (name) => get().setModelFiles(addModel(get().models, name)),
   removeModelFile: (i) => get().setModelFiles(removeModel(get().models, i)),
@@ -397,8 +413,8 @@ export const useGrid = create<GridStore>((set, get) => ({
   setLoraFiles: (names) => {
     const loraFiles = columnFiles(names)
     const key = get().axisKey
-    const axisKey = isLoraFileKey(key) ? key : (resolveAxisOption(useMerge.getState().recipe, LORA_FILE_OPTION.key)?.key ?? key)
-    set({ axisKey, loraFiles, ...fileColumns(loraFiles) })
+    const axisKey = isLoraFileKey(key) ? key : (resolveAxisOption(useMerge.getState().recipe, get().loraFileKey)?.key ?? key)
+    set({ ...withFirstSetting(get(), axisKey), axisKey, loraFiles, ...fileColumns(loraFiles) })
   },
   setLoraFileStrength: (loraFileStrength) => set({ loraFileStrength }),
   loadAvailableModels: async () => {
@@ -452,6 +468,7 @@ export const useGrid = create<GridStore>((set, get) => ({
       ...(f.loraFiles ? { loraFiles: f.loraFiles } : {}),
       ...(f.loraFileStrength !== null ? { loraFileStrength: f.loraFileStrength } : {}),
       axisKey: f.axisKey,
+      ...(f.loraFiles ? { loraFileKey: loraFileKeyOf(f.axisKey) } : {}),
       from: f.from,
       to: f.to,
       steps: f.steps,
@@ -846,6 +863,12 @@ function requestFromForm(s: GridStore, report: boolean): GridRequest | null {
   const recipe = useMerge.getState().recipe
   const opt = resolveAxisOption(recipe, s.axisKey)
   if (!opt || !s.template) return null
+  // The page says so and Start stays off; this guards other callers.
+  const gone = loraFileGoneText(opt.key)
+  if (gone) {
+    if (report) toast.error(gone)
+    return null
+  }
   const optY = resolveAxisOptionY(recipe, s.axisYKey, opt.key)
   // Blocks the model does not have are never sent: the page says so and Start stays off; this guards other callers.
   const active = activeBlockInputs(useMerge.getState().check, recipe)
@@ -902,6 +925,31 @@ function xForm(s: GridStore, next = s.axisKey): ValuesForm {
   const files = isLoraFileKey(next) || (next !== 'modelFile' && isLoraFileKey(s.axisKey)) ? s.loraFiles : s.models
   return { axisKey: s.axisKey, models: files, from: s.from, to: s.to, steps: s.steps, valuesText: s.valuesText }
 }
+
+/** The slot LoRA file remembers: that of a LoRA of the merge. An extra one is the default anyway. */
+const loraFileKeyOf = (axisKey: string): string => (axisKey === LORA_FILE_EXTRA_KEY ? LORA_FILE_OPTION.key : axisKey)
+
+/** What changes with the first setting besides its own values. */
+function withFirstSetting(s: GridStore, axisKey: string): Pick<GridStore, 'axisYKey'> & Partial<Pick<GridStore, 'loraFileKey'>> {
+  const axisYKey = secondKeyFor(useMerge.getState().recipe, s.axisYKey, s.axisKey, axisKey)
+  const slot = [axisKey, s.axisKey].find(isLoraFileKey)
+  return { axisYKey, ...(slot ? { loraFileKey: loraFileKeyOf(slot) } : {}) }
+}
+
+// The slot of the LoRA files is a place in the Merge page's list. That list also changes while the Sweep page is closed, so the
+// places are followed here, at every change.
+useMerge.subscribe((now, was) => {
+  const [before, after] = [was.recipe.loras, now.recipe.loras]
+  if (before === after) return
+  const s = useGrid.getState()
+  const next = {
+    axisKey: followLoraFileKey(before, after, s.axisKey),
+    loraFileKey: followLoraFileKey(before, after, s.loraFileKey),
+    // A place that moved must not turn the strength of another LoRA into that of the files.
+    axisYKey: isLoraFileKey(s.axisKey) ? followStrengthKey(before, after, s.axisYKey) : s.axisYKey
+  }
+  if (next.axisKey !== s.axisKey || next.loraFileKey !== s.loraFileKey || next.axisYKey !== s.axisYKey) useGrid.setState(next)
+})
 
 /** What the second setting's values editor holds. */
 function yForm(s: GridStore): ValuesForm {

@@ -11,6 +11,8 @@ import {
   axisPickerOptionsY,
   axisYLabelShort,
   buildBlockState,
+  followLoraFileKey,
+  followStrengthKey,
   formFromRequest,
   gridBlockReason,
   gridImageName,
@@ -26,7 +28,7 @@ import {
 } from '../src/renderer/src/lib/grid'
 import { candidateLabel } from '../src/renderer/src/lib/blind'
 import { entrySummary, filterEntries } from '../src/renderer/src/lib/history'
-import { cellImageName, cellTitle, columnLabel, yRowLabel } from '../src/renderer/src/lib/results'
+import { cellImageName, cellTitle, columnLabel, pickerLabel, yRowLabel } from '../src/renderer/src/lib/results'
 import { cellIndexMap, chartName, referenceOptions, seriesForRow } from '../src/renderer/src/lib/scores'
 import { zoomOffReason } from '../src/renderer/src/lib/zoom'
 import { ZOOM_LORA_FILES } from '../src/shared/zoom'
@@ -87,8 +89,10 @@ describe('the pickers', () => {
     expect(['loraFile', 'loraFile:new', 'loraFile:3', 'modelFile', 'lora:1'].map(pickerKeyOf)).toEqual(['loraFile', 'loraFile', 'loraFile', 'modelFile', 'lora:1'])
     expect(resolveAxisOption(recipe([style]), 'loraFile')).toMatchObject({ key: 'loraFile:new', axis: { kind: 'loraFile', loraIndex: 1, extraSlot: true } })
     expect(resolveAxisOption(recipe([style]), 'loraFile:0')?.axis).toEqual({ kind: 'loraFile', loraIndex: 0 })
-    // That LoRA is gone from the Merge page.
-    expect(resolveAxisOption(recipe([style]), 'loraFile:4')?.key).toBe('loraFile:new')
+    // That LoRA is gone from the Merge page: no other slot is chosen for the user, least of all an extra one.
+    expect(resolveAxisOption(recipe([style]), 'loraFile:4')).toMatchObject({ key: 'loraFile:gone:', axis: { kind: 'loraFile', loraIndex: null } })
+    expect(resolveAxisOption(recipe([style]), 'loraFile:gone:cat.safetensors')?.key).toBe('loraFile:gone:cat.safetensors')
+    expect(pickerKeyOf('loraFile:gone:cat.safetensors')).toBe('loraFile')
   })
 
   it('offer every slot, and say why an extra one is off when the merge is full', () => {
@@ -121,8 +125,13 @@ describe('the notes and reasons', () => {
     expect(loraFilesError(FILES)).toBeNull()
     expect(loraFileNotes(FILES, recipe([style, lora(E3)]), 0, [E1, E3])).toEqual([
       "Not in the server's LoRA list: cat-000020.",
-      'Also a LoRA of the merge, so its column has it twice: cat.'
+      'Already a LoRA of the merge: cat. It stays on in every column, and its own column has it twice.'
     ])
+    expect(loraFileNotes(FILES, recipe([lora(E1), lora(E3)]), 2, null)).toEqual([
+      'Already LoRAs of the merge: cat-000010, cat. They stay on in every column, and the column of each has it twice.'
+    ])
+    // The files have no slot now: which LoRA stays is not known.
+    expect(loraFileNotes(FILES, recipe([lora(E3)]), null, null)).toEqual([])
     // The file it takes the place of is not in the merge then, and an unknown list says nothing.
     expect(loraFileNotes(FILES, recipe([lora(E3)]), 0, null)).toEqual([])
   })
@@ -189,10 +198,86 @@ describe('the labels', () => {
     expect(text).toContain('LoRA file (3 files: cat-000010, cat-000020, cat) by LoRA strength')
     // The slot the files take is not named as a LoRA of the merge; the others are.
     expect(text).toContain('style')
-    expect(text).not.toContain('+ cat-000010')
+    expect(text.split('LoRAs: ')[1]).toBe('style × 0.4')
     expect(filterEntries([entry(request())], 'all', 'cat-000020')).toHaveLength(1)
     // A damaged one does not break the page.
     expect(() => entrySummary(entry(request({ axis: { kind: 'loraFile' } as GridAxis })))).not.toThrow()
+  })
+})
+
+describe('the place of the files', () => {
+  const cat = lora('cat-000050.safetensors', 0.9)
+  const cat2 = lora('cat-000050.safetensors', 0.2)
+  const GONE = 'loraFile:gone:cat-000050.safetensors'
+
+  it('follows the LoRA when its row moves or gets another strength', () => {
+    expect(followLoraFileKey([cat, style], [style, cat], 'loraFile:0')).toBe('loraFile:1')
+    expect(followLoraFileKey([style, cat], [cat], 'loraFile:1')).toBe('loraFile:0')
+    // Another merge with that LoRA once.
+    expect(followLoraFileKey([cat, style], [{ ...style }, { ...cat, strength: 0.3 }], 'loraFile:0')).toBe('loraFile:1')
+    for (const key of ['loraFile', 'loraFile:new', 'ratio', 'lora:0', GONE]) expect(followLoraFileKey([cat, style], [style], key)).toBe(key)
+  })
+
+  it('is open when the LoRA is gone or its row has another file', () => {
+    expect(followLoraFileKey([cat, style], [style], 'loraFile:0')).toBe(GONE)
+    expect(followLoraFileKey([cat, style], [{ ...style }, lora(E1)], 'loraFile:0')).toBe(GONE)
+    expect(followLoraFileKey([cat], [], 'loraFile:0')).toBe(GONE)
+  })
+
+  it('does not mix up two rows with the same LoRA', () => {
+    expect(followLoraFileKey([cat, cat2], [cat2, cat], 'loraFile:0')).toBe('loraFile:1')
+    expect(followLoraFileKey([cat, cat2, style], [cat, style, cat2], 'loraFile:1')).toBe('loraFile:2')
+    // The other one is not the one the user chose.
+    expect(followLoraFileKey([cat, cat2], [cat2], 'loraFile:0')).toBe(GONE)
+    // The same merge put in again is certain; another one with that LoRA twice is not.
+    expect(followLoraFileKey([cat, cat2], [{ ...cat }, { ...cat2 }], 'loraFile:1')).toBe('loraFile:1')
+    expect(followLoraFileKey([cat, cat2], [{ ...cat2 }, { ...cat }], 'loraFile:1')).toBe(GONE)
+  })
+
+  it('moves the strength of another LoRA along, and turns it off when that LoRA is gone', () => {
+    expect(followStrengthKey([cat, style], [style, cat], 'lora:1')).toBe('lora:0')
+    expect(followStrengthKey([cat, style], [cat], 'lora:1')).toBe('none')
+    expect(followStrengthKey([cat, style], [cat], LORA_FILE_STRENGTH_KEY)).toBe(LORA_FILE_STRENGTH_KEY)
+  })
+})
+
+describe('the strength and the place', () => {
+  const cat = lora('x\\cat-000050.safetensors', 0.6, 0.6)
+  const inPlace = (loras: Lora[], over: Partial<GridRequest> = {}, i = 0): GridJob =>
+    gridJob(request({ recipe: recipe(loras), axis: across({ loraIndex: i, extraSlot: undefined }), axisY: undefined, ...over }))
+  const extra = (strength: number): GridJob => gridJob(request({ recipe: recipe([style, lora(E1, strength, strength)]), axisY: undefined }))
+  const summary = (job: GridJob): string => entrySummary({ kind: 'grid', job } as HistoryEntry)
+
+  it('are in the History line, so two sweeps of the same files read differently', () => {
+    expect(summary(extra(0.6))).toContain('LoRA file (3 files: cat-000010, cat-000020, cat) at strength 0.6, 2 prompt rows. ')
+    expect(summary(extra(1))).toContain('cat) at strength 1, 2 prompt rows. ')
+    expect(summary(inPlace([cat, style]))).toContain('cat) in place of cat-000050 at strength 0.6, 2 prompt rows. ')
+    // Swept: every row has its own.
+    expect(summary(inPlace([cat, style], { axisY: { kind: 'loraStrength', loraIndex: 0, values: [0, 1] } }))).toContain('cat) in place of cat-000050 by LoRA strength 0 to 1 (2 values), 2 prompt pages. ')
+    // Another setting down: the files keep their strength.
+    expect(summary(inPlace([cat, style], { axisY: { kind: 'loraStrength', loraIndex: 1, values: [0, 1] } }))).toContain('in place of cat-000050 at strength 0.6 by style strength 0 to 1')
+    expect(summary(inPlace([style], { recipe: recipe([style], { kind: 'checkpoint' }) }))).toContain('in place of style at strength 0.4 (text 0.3)')
+    // The same LoRA twice: which of the two.
+    expect(summary(inPlace([{ ...cat, strength: 1 }, cat], {}, 1))).toContain('in place of cat-000050 (LoRA 2) at strength 0.6')
+    // No other sweep says it.
+    expect(summary(gridJob(request({ recipe: recipe([cat]), axis: { kind: 'ratio', loraIndex: null, values: [0, 1] }, axisY: undefined })))).not.toMatch(/at strength|in place of/)
+  })
+
+  it('are in the Results list', () => {
+    expect(pickerLabel(extra(0.6))).toContain('· LoRA file at strength 0.6 ·')
+    expect(pickerLabel(inPlace([cat]))).toContain('· LoRA file in place of cat-000050 at strength 0.6 ·')
+    expect(pickerLabel(gridJob())).toContain('· LoRA file and LoRA strength ·')
+  })
+
+  it('do not make History find a LoRA that did not run, but do find the names the row shows', () => {
+    const find = (job: GridJob, q: string): number => filterEntries([{ kind: 'grid', job } as HistoryEntry], 'all', q).length
+    const job = inPlace([cat, style], { axis: across({ loraIndex: 0, extraSlot: undefined, loraFiles: ['a\\x.safetensors', 'b\\x.safetensors', E3] }) })
+    expect(summary(job)).toContain('a/x, b/x, cat')
+    expect([find(job, 'cat-000050'), find(job, 'style'), find(job, 'b/x'), find(job, 'b\\x'), find(job, 'a.safetensors')]).toEqual([0, 1, 1, 1, 1])
+    // A sweep of its strength did run it.
+    expect(find(gridJob(request({ recipe: recipe([cat]), axis: { kind: 'loraStrength', loraIndex: 0, values: [0, 1] }, axisY: undefined })), 'cat-000050')).toBe(1)
+    // A damaged one is still found by what is left of it.
+    expect(find(gridJob(request({ axis: undefined as never, axisY: undefined, prompts: [] })), 'style')).toBe(1)
   })
 })
 
@@ -200,6 +285,7 @@ const GRID_STORE = '../src/renderer/src/stores/grid'
 const MERGE_STORE = '../src/renderer/src/stores/merge'
 const HISTORY_STORE = '../src/renderer/src/stores/history'
 const APP_STORE = '../src/renderer/src/stores/app'
+const SCORES_STORE = '../src/renderer/src/stores/scores'
 const ACTIONS = '../src/renderer/src/components/results/actions'
 const UI = '../src/renderer/src/components/ui'
 
@@ -292,6 +378,159 @@ describe('with the stores', () => {
     expect(formFromRequest(request())).toMatchObject({ loraFileStrength: 0.8 })
   })
 
+  describe('when the Merge page changes', () => {
+    const cat = lora('cat-000050.safetensors', 0.9)
+    const REASON = 'The LoRA the files took the place of (cat-000050) was removed or changed on the Merge page. Choose again where the files go.'
+    const begin = async (loras: Lora[] = [cat, style]) => {
+      const s = await stores(recipe(loras))
+      s.useGrid.getState().setAxisKey('loraFile:0')
+      s.useGrid.getState().setLoraFiles([E1, E2])
+      const why = (): string | null => gridBlockReason(buildBlockState(true, s.useGrid.getState(), s.useMerge.getState().recipe, null))
+      return { ...s, why }
+    }
+    const merge = () => import('../src/renderer/src/lib/merge')
+
+    it('the files stay with their LoRA when the rows are reordered', async () => {
+      const { useGrid, useMerge, why } = await begin()
+      const { moveLora } = await merge()
+      useMerge.getState().patchLoras((l: Lora[]) => moveLora(l, 0, 1))
+      expect(why()).toBeNull()
+      const req = await sent(useGrid)
+      const { recipeForValue } = await import('../src/shared/grid')
+      expect(req.axis.loraIndex).toBe(1)
+      expect(recipeForValue(req.recipe, req.axis, 0).loras.map((l) => [l.name, l.strength])).toEqual([['style.safetensors', 0.4], [E1, 0.9]])
+    })
+
+    it('also when the same LoRA is there twice', async () => {
+      const { useGrid, useMerge } = await begin([cat, lora(cat.name, 0.2)])
+      const { moveLora, removeLora, setLora } = await merge()
+      // An edit first: it makes a new row object.
+      useMerge.getState().patchLoras((l: Lora[]) => setLora(l, 0, { strength: 0.7 }))
+      useMerge.getState().patchLoras((l: Lora[]) => moveLora(l, 0, 1))
+      const req = await sent(useGrid)
+      expect(req.recipe.loras[req.axis.loraIndex as number].strength).toBe(0.7)
+      useMerge.getState().patchLoras((l: Lora[]) => removeLora(l, 1))
+      expect(useMerge.getState().recipe.loras).toHaveLength(1)
+      expect(useGrid.getState().axisKey).toBe(`loraFile:gone:${cat.name}`)
+    })
+
+    it('nothing starts after the LoRA was removed or its row got another file, until the user chooses again', async () => {
+      const { removeLora, setLora } = await merge()
+      for (const change of [(l: Lora[]) => removeLora(l, 0), (l: Lora[]) => setLora(l, 0, { name: E3 })]) {
+        const { useGrid, useMerge, why } = await begin()
+        invokeMock.mockClear()
+        useMerge.getState().patchLoras(change)
+        expect(why()).toBe(REASON)
+        await useGrid.getState().start()
+        await useGrid.getState().addToQueue()
+        expect([...calls('grid:start'), ...calls('queue:add')]).toEqual([])
+        // Neither another setting in between nor more files choose a slot for the user.
+        useGrid.getState().setAxisKey('ratio')
+        useGrid.getState().setAxisKey('loraFile')
+        useGrid.getState().setLoraFiles([E1, E2, E3])
+        expect(why()).toBe(REASON)
+        useGrid.getState().setAxisKey('loraFile:0')
+        expect(why()).toBeNull()
+        expect((await sent(useGrid)).axis.loraIndex).toBe(0)
+      }
+    })
+
+    it('says so before it asks for a LoRA, in a merge that only adds LoRAs', async () => {
+      const { useMerge, why } = await begin([cat])
+      useMerge.getState().setRecipe({ mode: 'bake' })
+      useMerge.getState().patchLoras(() => [])
+      expect(why()).toBe(REASON)
+    })
+
+    it('LoRA file goes back to the slot it had, also when the rows moved meanwhile', async () => {
+      const { useGrid, useMerge } = await begin()
+      const { moveLora } = await merge()
+      useGrid.getState().setAxisKey('ratio')
+      useMerge.getState().patchLoras((l: Lora[]) => moveLora(l, 0, 1))
+      useGrid.getState().setAxisKey('loraFile')
+      expect(useGrid.getState().axisKey).toBe('loraFile:1')
+    })
+
+    it('a second setting on another LoRA does not become the strength of the files', async () => {
+      const { useGrid, useMerge } = await begin()
+      const { moveLora } = await merge()
+      useGrid.getState().setAxisKeyY('lora:1')
+      useMerge.getState().patchLoras((l: Lora[]) => moveLora(l, 0, 1))
+      const req = await sent(useGrid)
+      expect([req.axis.loraIndex, req.axisY?.loraIndex]).toEqual([1, 0])
+    })
+
+    it('Reopen and Re-run bring the slot back', async () => {
+      const { useGrid, useMerge, why } = await begin()
+      const { useHistory } = await import(/* @vite-ignore */ HISTORY_STORE)
+      const { useApp } = await import(/* @vite-ignore */ APP_STORE)
+      useApp.setState({ status: { reachable: true, own: true, url: 'http://127.0.0.1:8188' } } as never)
+      useMerge.getState().patchLoras(() => [])
+      expect(why()).toBe(REASON)
+      // The same LoRA twice, the files in place of the second one.
+      const old = request({ recipe: recipe([cat, lora(cat.name, 0.2)]), axis: across({ loraIndex: 1, extraSlot: undefined }), axisY: undefined })
+      const entry = (): HistoryEntry => ({ kind: 'grid', job: gridJob(JSON.parse(JSON.stringify(old)) as GridRequest) }) as HistoryEntry
+      expect(await useHistory.getState().reopen(entry())).toBe(true)
+      expect(why()).toBeNull()
+      expect(useGrid.getState().axisKey).toBe('loraFile:1')
+      useMerge.getState().patchLoras(() => [])
+      const mock = invokeMock.getMockImplementation()
+      invokeMock.mockImplementation(async (ch: string, ...a: unknown[]) => (ch === 'grid:list' ? [] : mock?.(ch, ...a)))
+      await useHistory.getState().rerun(entry())
+      const again = calls('grid:start').at(-1)?.[1] as GridRequest
+      expect(again.axis).toEqual(JSON.parse(JSON.stringify(old.axis)))
+      expect(again.recipe.loras).toEqual(old.recipe.loras)
+    })
+  })
+
+  describe('the second setting that only gets another name', () => {
+    const begin = async (values?: string) => {
+      const { useGrid } = await stores()
+      useGrid.getState().setAxisKeyY('lora:0')
+      useGrid.getState().setRangeY({ from: 0.6, to: 1, steps: 3 })
+      if (values) useGrid.getState().setValuesTextY(values)
+      return useGrid
+    }
+    const KEPT = { fromY: 0.6, toY: 1, stepsY: 3, valuesTextY: '0.6, 0.8, 1' }
+
+    it('keeps its range, both ways', async () => {
+      const useGrid = await begin()
+      useGrid.getState().setAxisKey('loraFile:0')
+      expect(useGrid.getState()).toMatchObject({ axisYKey: LORA_FILE_STRENGTH_KEY, ...KEPT })
+      useGrid.getState().setAxisKey('ratio')
+      expect(useGrid.getState()).toMatchObject({ axisYKey: 'lora:0', ...KEPT })
+      // Through Model file, where it is off, too.
+      useGrid.getState().setLoraFiles([E1, E2])
+      useGrid.getState().setModelFiles(['m1', 'm2'])
+      useGrid.getState().setAxisKey('ratio')
+      expect(useGrid.getState()).toMatchObject({ axisYKey: 'lora:0', ...KEPT })
+    })
+
+    it('keeps it when the page gives it the name', async () => {
+      const useGrid = await begin('0.6, 0.65, 1')
+      useGrid.setState({ axisKey: 'loraFile:0' } as never)
+      useGrid.getState().setAxisKeyY(LORA_FILE_STRENGTH_KEY)
+      expect(useGrid.getState()).toMatchObject({ axisYKey: LORA_FILE_STRENGTH_KEY, fromY: 0.6, toY: 1, valuesTextY: '0.6, 0.65, 1' })
+    })
+
+    it('never becomes the first setting again, and the strength of an extra LoRA goes off', async () => {
+      const useGrid = await begin()
+      useGrid.getState().setAxisKey('loraFile:0')
+      useGrid.getState().setAxisKey('lora:0')
+      expect(useGrid.getState().axisYKey).toBe('none')
+      useGrid.getState().setAxisKey('loraFile:new')
+      useGrid.getState().setAxisKeyY(LORA_FILE_STRENGTH_KEY)
+      useGrid.getState().setAxisKey('ratio')
+      expect(resolveAxisOptionY(recipe([style]), useGrid.getState().axisYKey, 'ratio')).toBeNull()
+    })
+
+    it('another setting still starts with its own range', async () => {
+      const useGrid = await begin()
+      useGrid.getState().setAxisKeyY('ratio')
+      expect(useGrid.getState()).toMatchObject({ axisYKey: 'ratio', fromY: 0, toY: 1, valuesTextY: '0, 0.5, 1' })
+    })
+  })
+
   it('Save this mix adds the picked file with the picked strength, once', async () => {
     const { useMerge } = await stores()
     const { saveMix } = await import(/* @vite-ignore */ ACTIONS)
@@ -351,6 +590,84 @@ describe('with the stores', () => {
       expect(await editor({ axisYKey: LORA_FILE_STRENGTH_KEY })).toContain('The second setting sets the strength.')
       expect(await editor({ axisKey: 'loraFile:0' })).toContain('They keep its strength on the Merge page: 0.4.')
       expect(await editor({ axisKey: 'loraFile:0', axisYKey: LORA_FILE_STRENGTH_KEY }, {}, recipe([style], { kind: 'checkpoint' }))).toContain('The text encoder strength stays 0.3, also at 0.')
+    })
+
+    it('asks for a slot again when the LoRA is gone, and says it at the choice', async () => {
+      const out = await editor({ axisKey: 'loraFile:gone:x\\cat-000050.safetensors' })
+      expect(out).toMatch(/<option value="loraFile:gone:x\\cat-000050\.safetensors" disabled="" selected="">Choose where the files go<\/option>/)
+      expect(out).toContain('The LoRA the files took the place of (cat-000050) was removed or changed on the Merge page. Choose again where the files go.')
+      const full = await editor({ axisKey: 'loraFile:gone:cat.safetensors' }, {}, recipe(Array.from({ length: MAX_LORAS }, () => style)))
+      expect(full).toContain(`An extra LoRA is off. ${LORA_SLOTS_FULL}`)
+      expect(await editor({ axisKey: 'loraFile:gone:cat.safetensors' }, {}, recipe([style]), 'MergeCard', 'SetupCards')).not.toMatch(/takes the place of|one more LoRA/)
+      expect(await editor({})).not.toContain('Choose where the files go')
+    })
+
+    const draw = async (path: string, name: string, props: Record<string, unknown>): Promise<string> => {
+      const { createElement } = await import('react')
+      const { renderToStaticMarkup } = await import('react-dom/server')
+      const mod = await import(/* @vite-ignore */ `../src/renderer/src/${path}`)
+      const ui = await import(/* @vite-ignore */ UI)
+      return renderToStaticMarkup(createElement(ui.TooltipProvider, null, createElement(mod[name], props)))
+    }
+
+    it('shows whole names on starred tiles', async () => {
+      const out = await draw('components/results/ResultsGrid', 'ResultsGrid', { job: { ...gridJob(), favourites: [{ col: 0, row: 0 }] }, starredOnly: true })
+      const label = /<p class="([^"]*)">cat-000010, [^<]*<\/p>/.exec(out)
+      expect(label?.[1]).toContain('break-words')
+      expect(label?.[1]).not.toContain('truncate')
+    })
+
+    it('says the strength and the place under the title on the Results and Sweep pages', async () => {
+      const { useGrid } = await import(/* @vite-ignore */ GRID_STORE)
+      const job = gridJob(request({ recipe: recipe([style]), axis: across({ loraIndex: 0, extraSlot: undefined }), axisY: undefined }))
+      seed(useGrid, { grids: [job], selectedId: 'g1' })
+      for (const [path, name] of [['pages/ResultsPage', 'ResultsPage'], ['components/grid/ResultCards', 'GridResultCard']]) {
+        expect(await draw(path, name, {})).toContain(', LoRA files in place of style at strength 0.4</p>')
+      }
+    })
+
+    it('Use this value under a column of the Sweep card sends its file, and the next sweep asks for a slot', async () => {
+      const { useGrid, useMerge } = await stores()
+      const clicks: Array<[string, () => void]> = []
+      const ui = await import(/* @vite-ignore */ UI)
+      const { createElement } = await import('react')
+      vi.doMock(UI, () => ({ ...ui, Button: (p: { children: unknown; onClick: () => void }) => (clicks.push([String(p.children), p.onClick]), createElement('i')) }))
+      const job = (over: Partial<GridAxis>, loras: Lora[]): GridJob => gridJob(request({ recipe: recipe(loras), axis: across(over), axisY: undefined }))
+      const use = async (j: GridJob, col: number): Promise<void> => {
+        clicks.length = 0
+        seed(useGrid, { grids: [j], selectedId: 'g1' })
+        await draw('components/grid/ResultCards', 'GridResultCard', {})
+        clicks.filter(([text]) => text === 'Use this value')[col][1]()
+      }
+      try {
+        await use(job({}, [style, lora(E1, 0.8, 0.8)]), 1)
+        expect(useMerge.getState().recipe.loras).toEqual([style, lora(E2, 0.8, 0.8)])
+        useGrid.getState().setAxisKey('loraFile:0')
+        await use(job({ loraIndex: 0, extraSlot: undefined }, [style]), 2)
+        expect(useMerge.getState().recipe.loras).toEqual([{ ...style, name: E3 }])
+        expect(useGrid.getState().axisKey).toBe('loraFile:gone:style.safetensors')
+      } finally {
+        vi.doUnmock(UI)
+      }
+    })
+
+    it('keeps the end of a long name and the score in the line above a chart', async () => {
+      const react = await import('react')
+      // The line shows on hover: a dot is made active from the start.
+      vi.doMock('react', () => ({ ...react, useState: (v: unknown) => react.useState(v === null ? 0 : v) }))
+      try {
+        const { useScores } = await import(/* @vite-ignore */ SCORES_STORE)
+        const entry = { reference: { kind: 'column', col: 1 }, ssim: [0.9, 1, 0.8], lpips: [0.1, 0, 0.2], lpipsAbsent: null, notes: [], createdAt: 1 }
+        seed(useScores as never, { byGrid: { g1: { entries: [entry] } }, chosen: { g1: 'col:1' } })
+        const long = ['my_character_lora_v2-000010.safetensors', E2, E3]
+        const out = await draw('components/results/ScoreCharts', 'ScoreCharts', { job: gridJob(request({ axis: across({ loraFiles: long }), axisY: undefined, prompts: ['one'] })), page: 0 })
+        const parts = [.../<figcaption.*?<\/figcaption>/s.exec(out)![0].matchAll(/<span class="([^"]*)"[^>]*>([^<]*)<\/span>/g)].map((m) => [m[1], m[2]])
+        expect(parts.map((p) => p[1])).toEqual(['one', 'my_character_lora', '_v2-000010 · SSIM 0.900'])
+        expect(parts[1][0]).toContain('min-w-0 truncate')
+        expect(parts[2][0]).toContain('shrink-0')
+      } finally {
+        vi.doUnmock('react')
+      }
     })
 
     it('says on the merge card that the Merge page does not change', async () => {
