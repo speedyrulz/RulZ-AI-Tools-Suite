@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from nicegui import run, ui
 
-from .. import bulk, config, hub, vast
+from .. import bulk, config, hub, storage, vast
 from .bulk import BulkActions, hidden_by_filter
 from .common import SIZE_FORMAT_JS, KeySelectTable, browse_url, fmt_ago, fmt_date, frame, notify_error, on_switch, \
-    replace_rows, start_early
+    replace_rows, start_early, storage_url
 from .repo_actions import create_dialog, delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
 
@@ -137,6 +137,9 @@ async def dashboard_page() -> None:
                     <q-item v-if="props.row.kind !== 'bucket'" clickable @click="$parent.$emit('act', {action: 'duplicate', row: props.row})">
                       <q-item-section avatar><q-icon name="content_copy"/></q-item-section>
                       <q-item-section>Duplicate</q-item-section></q-item>
+                    <q-item v-if="props.row.report" clickable @click="$parent.$emit('act', {action: 'storage', row: props.row})">
+                      <q-item-section avatar><q-icon name="data_usage"/></q-item-section>
+                      <q-item-section>Storage report</q-item-section></q-item>
                     <q-separator/>
                     <q-item clickable class="text-negative" @click="$parent.$emit('act', {action: 'delete', row: props.row})">
                       <q-item-section avatar><q-icon name="delete_forever" color="negative"/></q-item-section>
@@ -159,6 +162,7 @@ async def dashboard_page() -> None:
             'icon': hub.KIND_ICON[r.kind], 'visibility': r.visibility,
             'size': r.size, 'updated': fmt_date(r.updated), 'updated_ago': fmt_ago(r.updated),
             'stats': ' / '.join(bits), 'favorite': settings.is_favorite(r.kind, r.id),
+            'report': r.kind in storage.KINDS and not storage.why_not(r.id.split('/')[0], state['namespaces']),
         }
 
     def selected_sources() -> list[vast.Source]:
@@ -298,6 +302,8 @@ async def dashboard_page() -> None:
             await visibility_dialog(kind, repo_id, row['visibility'] != 'public', on_done=lambda _: load())
         elif action == 'duplicate':
             await duplicate_dialog(kind, repo_id)
+        elif action == 'storage':
+            ui.navigate.to(storage_url(kind, repo_id))
         elif action == 'vast':
             await send_dialog([vast.Source(kind, repo_id)])
         elif action == 'basket':
