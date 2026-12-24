@@ -543,6 +543,15 @@ best first, as `(file_id, person, mirrored)`, with their saved, unmirrored joint
   of the shoulders, elbows, wrists, hips, knees and ankles may be seen in only one of them; else a
   waist-up picture would be close to a standing and to a sitting person. A pair that cannot be
   compared, or has no facing score, is not close.
+- A picture that shows both hips is never close to one that does not. With a hip unseen the lean of
+  the upper body is not compared, so a person bent forward with the head upright would be close to
+  a standing one. A hip counts as seen as in the rule above.
+- What still folds although a person may call it different: the head turned (by 45 or 80 degrees
+  with both ears seen, as the head's limb runs from the neck to the middle of the ears), and a limb
+  whose one end is unseen (a forearm raised straight up is close to an arm hanging down with that
+  wrist unseen), and two waist-up pictures that both miss a hip, one person bent forward and one
+  upright. What is kept apart although the pose is the same: two pictures of which one has lost
+  both ankles at the edge of the frame.
 - 85 was chosen on made-up bursts of 10 with every joint moved at random: 1 cm folds into one tile,
   2 cm into 1.3 on average, 3 cm into about 5. At 95 a 2 cm burst does not fold at all. Real bursts
   have not been measured.
@@ -556,6 +565,25 @@ best first, as `(file_id, person, mirrored)`, with their saved, unmirrored joint
   and emptied by the next run with another one. It holds at most 1,500 different ids (about 20 MB) and starts
   again when a run would not fit.
 - `cancelled()` is asked before each group. A stopped run returns `cancelled=True` and no groups.
+
+**In the window** (`posematch/ui/grouping.py`): "Group similar poses" in Search options, off at
+start, and while it is on the slider "Similar" (`group_limit`, 50 to 100, start `GROUP_LIMIT`; the
+settings file keeps both only when changed). The order is score, filters (hidden pictures too), best
+person of each picture, grouping, "Show top", which therefore counts tiles. A tile that stands for
+several shows its best result and a "+4" badge; the badge, Space or "Show similar" open them in the
+same grid, with "Back" (or Esc) to the list. The summary counts tiles and the results they stand for,
+and says when there were more than the first 500. The Pinned and Hidden chips are never folded, and
+copying, saving, dragging, pinning and hiding act only on selected tiles. The comparison runs on a
+thread of its own, latest request only, with copies of the saved poses of the results it compares, so
+a replaced `ReferenceSet` is not kept. Until the new groups are known, and while the `ReferenceSet`
+is let go, the screen is made of the groups known last and the list as it is now, without comparing:
+what no longer passes leaves at once, the next of its group takes its tile and "Show top" applies. A
+result that was in no group waits for the answer, and so do those after the first 500 when a better
+one waits; with the set let go it is a tile of its own. With
+more than `DERIVE_AT_ONCE` (2,000) tiles the answer is first given 100 ms, to redraw once. A
+current or selected picture that was folded passes that to its group's tile. With Ctrl or Shift a
+click on the badge selects like any other click. If the comparison fails, the plain list is shown and
+a note says why.
 
 ## 15. Batch matching
 
@@ -601,7 +629,7 @@ Nothing is written and no image is changed.
   counted. It is not modal, and closing it leaves the batch running while the main window shows how
   far it is. While a batch runs the main window searches as usual, but analysing, clearing saved
   results and changing libraries are off. The settings are those of the moment Start is pressed
-  (`batch_settings`, without grouping). Every match starts picked. Changing the library or the
+  (`batch_settings`), grouping too, so "Matches per image" then counts groups. Every match starts picked. Changing the library or the
   engine, or clearing the list, calls `forget_batch`, so no row can be matched again. Save picks
   saves the picked matches with `pick_items` and `save_several` (one save of several at a time in
   the whole app) once the batch has ended and no row is being matched again, and marks what was saved

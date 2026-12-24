@@ -180,6 +180,30 @@ in it is off at the start, and your choices are remembered. **Reset options** pu
 
 </details>
 
+### Group similar poses
+
+Photos of a burst fill the results with nearly the same pose. Switch on **Group similar poses** in
+**Search options** to see each of them once: the best one, with a **+4** badge when it stands for four
+more. Click the badge, or press Space, to see them all, and **Back** or Esc to return.
+
+![Similar poses grouped](docs/images/similar-poses.png)
+*Similar poses grouped, taken with the built-in test engine and drawn stick figures.*
+
+<details>
+<summary>How grouping works</summary>
+
+- Two pictures share a tile when the pose is nearly the same, no arm, leg or the head is far off, and
+  both face the same way.
+- **Similar** (50 to 100, 85 at the start) sets how alike they must be. Higher asks for more.
+- **Show top** counts tiles, and only the first 500 results are grouped.
+- Copy, save, drag, pin and hide act only on the tiles you selected, never on the ones behind a badge.
+  Hide a group's tile and the next best takes its place. **Select all similar** (right-click) opens a
+  group with everything in it selected.
+- A picture that shows both hips never shares a tile with one that does not. A turned head or a wrist
+  that cannot be seen may still be grouped with a different one.
+
+</details>
+
 ### Pin, hide and save several
 
 Right-click a result to **Pin** or **Hide** it, or press P or H. Select several with Ctrl+click or

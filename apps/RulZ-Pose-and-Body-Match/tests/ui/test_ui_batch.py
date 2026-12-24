@@ -12,13 +12,15 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, Qt, QUrl
-from PySide6.QtGui import QDropEvent, QImage
+from PySide6.QtGui import QDropEvent, QFontMetrics, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu
 
 from posematch.engine.fake import FakeEngine, make_fake_image
+from posematch.ui import batch_list as batch_list_module
 from posematch.ui import batch_window as batch_window_module
 from posematch.ui import settings as settings_module
+from posematch.ui import theme
 from posematch.ui.batch_list import CHOOSER, INPUT_KEPT, InputThumbs
 from posematch.ui.errors import HostError
 from posematch.ui.library_panel import BATCH_REASON
@@ -791,6 +793,52 @@ def test_left_and_right_scroll_to_the_tile(qapp, ready, tmp_path):
         QTest.keyClick(view, Qt.Key.Key_Left)
     area = view.places(1).tiles[0]
     assert view.column == 0 and area.top() >= 0 and area.bottom() < height, area
+
+
+def test_with_grouping_on_a_row_has_no_two_similar_matches(qapp, ready, tmp_path):
+    window = ready()
+    folder = tmp_path / "refs"
+    for i in range(4):  # a burst, nearest to the input
+        make_fake_image(folder / f"burst{i}.png", -40 + 0.3 * i)
+    analyse(qapp, window)
+    batch = run_batch(qapp, window, images(tmp_path, 1))
+
+    def bursts() -> int:
+        entries = batch.list.batch.items[0].row.entries
+        assert len(entries) == 3
+        return sum(Path(e.path).name.startswith("burst") for e in entries)
+
+    assert not batch.batch_settings().group and bursts() == 3
+    window.controls.search.group_switch.setChecked(True)
+    window.controls.search.limit_slider.setValue(90)
+    assert (batch.batch_settings().group, batch.batch_settings().group_limit) == (True, 90.0)
+    batch.start_button.click()
+    finished(qapp, batch)
+    assert bursts() == 1
+
+
+@pytest.mark.parametrize("ui", ["old", "new"])
+def test_a_score_of_100_is_written_out_beside_the_mirrored_badge(qapp, ready, tmp_path, monkeypatch, ui):
+    window = ready(settings=looking(ui))
+    batch = run_batch(qapp, window, images(tmp_path, 1))
+    item = batch.list.batch.items[0]
+    best = dataclasses.replace(item.row.entries[0], total=100.0, mirrored=True)
+    item.row = dataclasses.replace(item.row, entries=(best, *item.row.entries[1:]))
+    drawn, badges = [], []
+    line = batch_list_module.BatchList._line
+
+    def spy(p, area, text, token, font):
+        drawn.append((text, area, QFontMetrics(font).horizontalAdvance(text)))
+        line(p, area, text, token, font)
+
+    monkeypatch.setattr(batch.list, "_line", spy)
+    monkeypatch.setattr(batch_list_module.ResultDelegate, "_badge", staticmethod(lambda p, area: badges.append(area)))
+    batch.list.viewport().grab()
+    [(area, width)] = [(area, width) for text, area, width in drawn if text == "100"]
+    assert width <= area.width()
+    font = QFontMetrics(theme.font("badge"))
+    pill = font.horizontalAdvance("Mirrored") + 2 * theme.pick(8, 10) + theme.ICON_SM + theme.pick(4, 6) + theme.pick(2, 0)
+    assert badges and badges[0].right() - pill >= area.right()
 
 
 def test_page_up_and_page_down_move_by_what_fits_at_least_one_row(qapp, ready, tmp_path):

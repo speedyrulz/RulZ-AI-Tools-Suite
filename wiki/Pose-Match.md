@@ -16,6 +16,14 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.8.0**: **Group similar poses**, a switch in **Search options**. It is off at the start, and the results are then the
+same as before.
+
+- On, nearly the same poses (a burst, for example) share one tile: the best one, with a **+4** badge when it stands for
+  four more.
+- Click the badge or press Space to see them all. **Back** or Esc returns to where you were.
+- The **Similar** slider sets how alike they must be, and **Show top** then counts tiles.
+
 **0.7.0**: pin, hide and save several results.
 
 - **Pin** and **Hide**: right-click a result, or press P or H. The **Pinned** and **Hidden** chips show the marked pictures,
@@ -243,6 +251,19 @@ To search for something else than the input shows, click **Search options** by t
   the NLF engine a limb hidden behind something still counts.
 - Your choices are remembered. While the options are closed, a line under the sliders shows what is on, and **Reset
   options** puts everything back. In a small window the opened options take the place of the sliders.
+
+</details>
+
+<details>
+<summary>Group similar poses</summary>
+
+- Switch it on in **Search options**. Poses that are nearly the same and face the same way share one tile.
+- **Similar** goes from 50 to 100 and starts at 85. Higher asks for poses that are more alike.
+- Only the first 500 results are grouped; the line over the results says so.
+- Copy, save, drag, pin and hide act only on the tiles you selected. Hide a group's tile and the next best takes its
+  place.
+- Right-click a tile with a badge for **Show similar** and **Select all similar**.
+- A turned head, or a wrist that cannot be seen, may still be grouped with a different one.
 
 </details>
 
