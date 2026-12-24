@@ -16,7 +16,6 @@ import re
 import shutil
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -34,7 +33,6 @@ from .theme import button
 from .widgets import card, folder_input, page_title
 
 LOG_LINES = 14
-_copy_lock = threading.Lock()
 PINS_RETRY_SECONDS = 5.0  # reading a locked pins file waits a moment, so it is not tried again at every tick
 _status_cache: dict[str, tuple[tuple, dict]] = {}  # status.json -> ((inode, mtime_ns, size), content)
 _pins_cache: dict[str, tuple[tuple, float, set[int] | None, str]] = {}  # pins.json -> (stamp, read at, pins, why not)
@@ -138,7 +136,8 @@ def copy_unique(src: str | Path, dst_dir: str | Path) -> Path:
     `.part` file made exclusively in `dst_dir`, which is then given its final name by an operation that fails when the
     name exists (another process may create it meanwhile: the next name is tried). The temporary file is always
     removed on failure. Returns the path written."""
-    src, dst_dir = Path(src), Path(dst_dir)
+    src = Path(src)
+    dst_dir = Path(os.path.abspath(os.path.expanduser(str(dst_dir))))  # "~/models", as every folder in Settings
     if not src.is_file():
         raise FileNotFoundError(f"{src} is not a file")
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -436,7 +435,7 @@ def build() -> None:
             pins_warning = ui.label("").classes("text-sm rz-warn")
             best_hint = ui.label("").classes("rz-hint")
             missing_hint = ui.label("").classes("rz-hint")
-            check_sw = ui.switch("Check the GGUF adapter against llama.cpp (needs a lot of RAM: about 32 GB for an "
+            check_sw = ui.switch("Check the GGUF adapter against llama.cpp (needs about 5 GB of free RAM for an "
                                  "8B model)", value=True)
             ui.label("The PEFT folder and the GGUF adapter are always written. The check proves the conversion, not "
                      "that the adapter helps.").classes("rz-hint")
@@ -644,11 +643,16 @@ def build() -> None:
             if not dst:
                 notify_error("Choose the folder to copy into.")
                 return
+            copy_btn.set_enabled(False)  # a big file takes a while: a second click would make a second copy
+            copy_status.set_text("Copying ...")
             try:
                 written = await run.io_bound(copy_unique, src, dst)
             except OSError as e:
+                copy_status.set_text("")
                 notify_error(f"Could not copy: {e}")
                 return
+            finally:
+                copy_btn.set_enabled(True)
             copy_status.set_text(f"Copied to {written}")
             notify_ok(f"Copied to {written}")
 
