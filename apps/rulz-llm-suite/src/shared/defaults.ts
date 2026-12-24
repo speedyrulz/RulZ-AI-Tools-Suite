@@ -119,6 +119,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   rightPanelOpen: true,
   minimizeToTray: false,
   closeToTray: false,
+  notifyWhenDone: true,
   writingRoot: '',
   guidedModels: { planModelId: '', writingModelId: '' },
   phoneEnabled: false,

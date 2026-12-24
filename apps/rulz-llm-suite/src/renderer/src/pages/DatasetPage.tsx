@@ -21,6 +21,7 @@ import { datasetFlags, undecidedRefusals } from '@shared/datasetFlags'
 import { criteriaHash, suggestions } from '@shared/datasetJudge'
 import { DatasetJudgeBar, JudgedLine, judgeFilters } from '../components/dataset/DatasetJudge'
 import { Badge, Button, Dialog, Field, IconButton, Input, NumberInput, ProgressBar, Select, Switch, Textarea } from '../components/ui'
+import { usePageTarget } from '../hooks/usePageTarget'
 import { errorMessage, invoke } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
 import { useDataset } from '../stores/dataset'
@@ -33,6 +34,7 @@ export function DatasetPage() {
   const run = useDataset((s) => s.run)
   const open = useDataset((s) => s.open)
   useEffect(() => void useDataset.getState().init(), [])
+  usePageTarget('datasets', (t) => t.id && void open(t.id))
   return (
     <div className="flex h-full">
       <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-panel">
@@ -60,7 +62,8 @@ export function DatasetPage() {
           ))}
         </div>
       </aside>
-      <div className="min-w-0 flex-1 overflow-y-auto">{run ? <RunView run={run} /> : <NewRun />}</div>
+      {/* Keyed: a clicked notification can switch the run under an open Delete or Export dialog, which then has to close. */}
+      <div className="min-w-0 flex-1 overflow-y-auto">{run ? <RunView key={run.id} run={run} /> : <NewRun />}</div>
     </div>
   )
 }

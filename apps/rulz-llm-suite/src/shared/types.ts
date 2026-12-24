@@ -222,6 +222,8 @@ export interface AppSettings {
   minimizeToTray: boolean
   /** The close button hides the window to the system tray; Quit from the tray menu exits. */
   closeToTray: boolean
+  /** A Windows notification when a long job ends by itself while the window is not in front. */
+  notifyWhenDone: boolean
   /** Writing mode: folder holding the novel projects; '' = <Documents>\RulZ Novels. */
   writingRoot: string
   /**

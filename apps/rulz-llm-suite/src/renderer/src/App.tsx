@@ -26,7 +26,9 @@ import { useBench } from './stores/bench'
 import { useJudge } from './stores/judge'
 import { useRag } from './stores/rag'
 import { DiscoverPage } from './pages/DiscoverPage'
+import { openTarget } from './hooks/usePageTarget'
 import { useShortcuts } from './hooks/useShortcuts'
+import { on } from './lib/api'
 import { useApp } from './stores/app'
 import { useChat } from './stores/chat'
 import { useModels } from './stores/models'
@@ -42,6 +44,8 @@ export function App() {
   const [ready, setReady] = useState(false)
   const startFailures = useRef<string[]>([])
   useShortcuts()
+  // A notification was clicked.
+  useEffect(() => on('notify:open', openTarget), [])
 
   useEffect(() => {
     // Each init runs once even though StrictMode runs this effect twice in development.

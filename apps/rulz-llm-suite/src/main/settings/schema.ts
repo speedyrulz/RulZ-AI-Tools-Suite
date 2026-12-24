@@ -176,6 +176,7 @@ export const settingsSchema = z.object({
   rightPanelOpen: z.boolean().catch(D.rightPanelOpen),
   minimizeToTray: z.boolean().catch(D.minimizeToTray),
   closeToTray: z.boolean().catch(D.closeToTray),
+  notifyWhenDone: z.boolean().catch(D.notifyWhenDone),
   writingRoot: z.string().catch(D.writingRoot),
   guidedModels: z
     .object({ planModelId: z.string().catch(''), writingModelId: z.string().catch('') })

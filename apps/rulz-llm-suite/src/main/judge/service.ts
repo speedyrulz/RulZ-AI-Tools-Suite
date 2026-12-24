@@ -2,7 +2,7 @@
 // pair (two with both orders), each taking the model gate on its own, so chats get the model between pairs. Verdicts go
 // to the window as they come; the window keeps them in the compare session or benchmark run.
 import { randomUUID } from 'node:crypto'
-import { cleanJob, combineOrders, judgeMessages, parseJudgeAnswer, winnerOf, type JudgeJob, type JudgeProgress, type JudgeVerdict, type JudgeVerdictEvent, type JudgeWinner } from '@shared/judge'
+import { cleanJob, combineOrders, judgeMessages, parseJudgeAnswer, winnerOf, type JudgeJob, type JudgeProgress, type JudgeSource, type JudgeVerdict, type JudgeVerdictEvent, type JudgeWinner } from '@shared/judge'
 import type { ModelGateLike } from '../modelGate'
 import type { WritingChat, WritingModels } from '../writing/runs'
 import { askJudge } from './ask'
@@ -13,10 +13,27 @@ export interface JudgeDeps {
   gate: ModelGateLike
   onProgress: (p: JudgeProgress) => void
   onVerdict: (v: JudgeVerdictEvent) => void
+  /** A job ended, however it ended. For notifications only. */
+  onEnded?: (e: JudgeEnded) => void
   now?: () => number
   newId?: () => string
   sleep?: (ms: number) => Promise<void>
   gateRetryMs?: number
+}
+
+export interface JudgeEnded {
+  source: JudgeSource
+  sourceId: string
+  /** The judge model's name. */
+  modelName: string
+  /** The user stopped it. */
+  stopped: boolean
+  /** An error ended it before its last pair. */
+  failed: boolean
+  /** Pairs it got through, those without a verdict included. */
+  done: number
+  noVerdict: number
+  total: number
 }
 
 interface Running {
@@ -148,6 +165,11 @@ export class JudgeService {
       r.progress.note = noVerdict ? `${noVerdict} ${noVerdict === 1 ? 'pair' : 'pairs'} got no clear verdict from the judge.` : null
       r.progress.ended = ended
       this.deps.onProgress({ ...r.progress })
+      try {
+        this.deps.onEnded?.({ source: r.job.source, sourceId: r.job.sourceId, modelName, stopped: r.stop, failed: typeof ended === 'object', done: r.progress.done, noVerdict, total: r.progress.total })
+      } catch (err) {
+        console.warn(`After the judge job: ${(err as Error).message}`)
+      }
     }
   }
 }

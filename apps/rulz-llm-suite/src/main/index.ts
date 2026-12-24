@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell, Tray, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { isLocalInstance, isLocalModel, type CloudIpcInvoke } from '@shared/cloud'
@@ -78,6 +78,7 @@ import { findPython, type PythonCommand } from './re/python'
 import { exportDataset, TraceStore, type ExportSession } from './re/traces'
 import { registerNovelIpc } from './novel/ipc'
 import { NovelStore, runAs, WINDOW_OWNER } from './novel/store'
+import { JobNotifier, toastShower } from './notify'
 import { createPhoneService, type PhoneService } from './phone/host'
 import { settingsForRenderer, settingsPatchFromRenderer } from './phone/settings'
 import { asPhone, ChatEventTap, chatAdapter, chatBusyReason, modelsAdapter, storeAdapter } from './writing/adapters'
@@ -119,6 +120,11 @@ function showMainWindow(): void {
   mainWindow.show()
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.focus()
+}
+
+/** Whether the user is looking at the window. */
+function windowInFront(): boolean {
+  return !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()
 }
 
 /** The tray icon only exists while the window is hidden to it. */
@@ -204,6 +210,20 @@ async function main(): Promise<void> {
 
   const settings = new SettingsStore(userData)
   await settings.init()
+
+  // One Windows notification when a long job ends by itself while the window is not in front.
+  const notifier = new JobNotifier({
+    enabled: () => settings.get().notifyWhenDone,
+    windowFocused: windowInFront,
+    quitting: () => quitting,
+    background: isBackgroundMode(),
+    show: toastShower((title, body) => (Notification.isSupported() ? new Notification({ title, body }) : null)),
+    open: (target) => {
+      showMainWindow()
+      broadcast('notify:open', target)
+    }
+  })
+  handle('notify:job', (job) => notifier.windowJob(job))
 
   // The device list is shown by position as GPU0, GPU1, ..., so it is asked for only once the app's GPU order is known.
   const engine = new EngineService(
@@ -432,6 +452,7 @@ async function main(): Promise<void> {
     onProgress: (p) => broadcast('quantize:progress', p),
     onLog: (line) => broadcast('quantize:log', line),
     onWritten: () => void library.scan().catch(() => undefined),
+    onEnded: (e) => notifier.quantize(e),
     saveQuality: (m) => qualityStore.save(m)
   })
 
@@ -446,7 +467,10 @@ async function main(): Promise<void> {
     fit: (model, cfg) => fitEstimate(model, cfg, []),
     trash: (path) => shell.trashItem(path),
     onDownloaded: () => void library.scan().catch(() => undefined),
-    onChange: (list) => broadcast('discover:changed', list),
+    onChange: (list) => {
+      broadcast('discover:changed', list)
+      notifier.downloads(list)
+    },
     models: () => library.list(),
     isLoaded: (modelId) => instances.list().some((i) => i.modelId === modelId),
     onUpdates: (report) => broadcast('discover:updatesChanged', report)
@@ -549,7 +573,10 @@ async function main(): Promise<void> {
     instances,
     checkoutLock,
     trash: (path) => shell.trashItem(path),
-    onStatus: (s) => broadcast('engineUpdate:changed', s),
+    onStatus: (s) => {
+      broadcast('engineUpdate:changed', s)
+      notifier.engineUpdate(s)
+    },
     onLog: (entry) => broadcast('engineUpdate:log', entry),
     onEngineChanged: (info) => {
       calibrationBuild = info.version
@@ -583,6 +610,7 @@ async function main(): Promise<void> {
     engineVersion: async () => (calibrationBuild = (await engine.getInfo()).version),
     onChange: (run) => broadcast('bench:changed', run),
     onActive: (active) => broadcast('bench:activeChanged', active),
+    onEnded: (e) => notifier.bench(e),
     store: benchStore,
     gate: modelGate
   })
@@ -1086,7 +1114,8 @@ async function main(): Promise<void> {
     gate: modelGate,
     onChange: (run) => broadcast('dataset:changed', run),
     onItem: (e) => broadcast('dataset:item', e),
-    onDelta: (d) => broadcast('dataset:delta', d)
+    onDelta: (d) => broadcast('dataset:delta', d),
+    onEnded: (e) => notifier.dataset(e)
   })
   // Judge model (0.76.0).
   const judge = new JudgeService({
@@ -1094,7 +1123,8 @@ async function main(): Promise<void> {
     models: modelsAdapter(catalog, instances, { by: 'window' }),
     gate: modelGate,
     onProgress: (p) => broadcast('judge:progress', p),
-    onVerdict: (v) => broadcast('judge:verdict', v)
+    onVerdict: (v) => broadcast('judge:verdict', v),
+    onEnded: (e) => notifier.judge(e)
   })
   handle('web:hasBraveKey', () => !!webKeys.get())
   handle('web:setBraveKey', async (key) => {
@@ -1381,7 +1411,8 @@ async function main(): Promise<void> {
     grade: practiceGrade,
     modeDefaults: (id) => settings.modeDefaults(id),
     skillsSection: () => skillLibrary.section(),
-    onEnded: (_run, rentalIds) => {
+    onEnded: (run, rentalIds, stopped) => {
+      notifier.batch(run, stopped)
       if (rentalIds.length) remote.rentals.stopAfterRun(rentalIds)
     },
     warn: (message) => console.warn(message)
@@ -1738,6 +1769,8 @@ async function main(): Promise<void> {
       }
       const { response } = mainWindow && !mainWindow.isDestroyed() ? await dialog.showMessageBox(mainWindow, opts) : await dialog.showMessageBox(opts)
       if (response === 2) return false
+      // The user is quitting: a run that ends because its rental is stopped below is not announced as failed.
+      quitting = true
       if (response === 1) return true
       const errors = await remote.rentals.stopAllForQuit()
       if (!errors.length) return true

@@ -35,6 +35,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.103.0** | **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs) when a long job ends** while you are in another app. A click opens the job. |
 | **0.102.0** | **A judge for [Datasets](LLM-Suite-Datasets#suggestions-from-a-judge-model).** A model reads the undecided outputs and suggests Keep or Reject with a reason. You accept the suggestions one by one or all at once, with Undo. |
 | **0.101.0** | **Benchmark several models at once.** Tick up to eight models on the [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) page, press Start once and compare their speed and memory in one table. |
 | **0.97.0** | **Cleaner training data from [Datasets](LLM-Suite-Datasets).** Outputs that repeat another, open like a refusal or were cut off are flagged, and refusals can be rejected together. The export no longer uses cut-off outputs as the bad side of a pair and writes the same text for one input only once. |
