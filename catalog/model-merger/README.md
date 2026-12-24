@@ -175,6 +175,11 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
 
 ![The LoRA merge page shrinking three LoRAs to rank 32 (made-up files)](docs/screenshots/06-lora-merge-dark.png)
 
+**Try this LoRA (0.35.0):** a finished LoRA merge or extract has this button, also in History. It asks for the base model and
+sets up a sweep of the LoRA at strength 0, 0.25, 0.5, 0.75 and 1. This replaces the merge on the Merge page, so the
+message afterwards offers **Undo**. Nothing is rendered until you press **Start sweep**. For a full checkpoint, the
+text-encoder part of a merged LoRA stays on in every column, also at 0.
+
 </details>
 
 ## Extracting a LoRA
@@ -685,6 +690,15 @@ to see whether a difference holds for other seeds). With a **second setting** th
 - **Warnings** say what the app found and changed: where the prompt came from, LoRA loaders of the workflow that are
   applied on top of the merge, a negative prompt that uses the same text field as the positive one, and the outputs
   left out.
+- **Test sets (0.35.0):** the bar at the top of the page saves the workflow with its prompts or seeds under a name (up to 50
+  sets). **Load** fills in only those; the setting, its values and the Merge page stay. The set points to the workflow file:
+  if the file is gone you are asked to choose one, and if it changed the page says so. **Update** saves what is on the
+  page over the chosen set.
+- **Finish missing images (0.35.0):** a sweep that was cancelled, failed, or has failed images gets only the missing ones, in the
+  same sweep, with the settings and workflow it was started with. Finished images and stars stay. A model, LoRA or input
+  file that changed or is gone stops it. The app asks first when it cannot check a file, or when the ComfyUI version, the
+  server or an old version of this app differs. It does not check the files your workflow loads by itself (such as
+  the VAE), custom nodes, ComfyUI's start options or the graphics card. Sweeps made on two cards cannot be finished this way.
 - **Input files (0.34.0):** the app's own ComfyUI server has its own input folder. When the workflow loads an image, video
   or audio file that is not there, a sweep takes it from your ComfyUI folder and puts a copy, named `rulz_…`, in the own
   server's input folder; it stays there for the next sweep. A file that is in neither folder stops the start, with its
@@ -775,6 +789,13 @@ speed and VRAM table above.
   - LPIPS needs the `lpips` package and its weights. The **Install lpips** button installs the package into the app's own
     folder (never into your ComfyUI venv); it needs internet once. The weights (about 233 MB) download the first time
     LPIPS is used. Without them you get SSIM, and the page says what is missing.
+- **Zoom in (0.35.0):** pick one cell and start a new sweep with up to five values between its neighbours, in both settings
+  of a two-setting sweep. It uses the workflow, prompts and seeds saved with the old sweep, makes all images anew on one
+  card, and leaves the old sweep, the Merge page and the Sweep page's form alone. Model file sweeps do not have it.
+- **Blind pick (0.35.0)** shows two images of the same prompt or seed without saying which setting made them. Press Left or
+  Right for the better one, Down for can't tell, S to skip, Backspace to undo. **Show ranking** then lists 2 to 8 settings
+  by their share of wins (a tie counts as half), with the number of comparisons; few comparisons say little. Votes are
+  saved with the sweep, so you can stop and go on later. A vote no longer counts when one of its images is made again.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
   labelled PNG of the whole grid, or of the page shown (scaled down to at most 4096 pixels wide and 24 million pixels); **Save image** in the full-size view saves one cell.
 
@@ -959,7 +980,8 @@ Where the parts of the app are, for anyone who works on it.
 | `src/main/combine/` | TIES and DARE: checks, the Python script that computes the model, and the app's own check of the result in a worker thread. The exact maths is in `src/shared/combine.ts`; `tests/combine-golden.py` checks the script against it. |
 | `src/main/proc/` | Starting and stopping a Python process on Windows, shared by extracting, comparing and combining. |
 | `src/main/queue/` | The job queue: its file, the loop, and one adapter per kind of job that calls the service above it. |
-| `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, its folder, starred cells. |
+| `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, finishing missing images (`finish.ts`), its folder, starred cells, blind votes. |
+| `src/main/testSets/` | `test-sets.json`: the saved test sets of the Sweep page. |
 | `src/main/history/` | `history.json`: finished merges, bakes, combines, LoRA merges, extracts and quantize runs. |
 | `src/main/quant/` | Quantizing: checks, runs the bundled engine (quick builds, measurements, mix builds, verifications), parses its output, moves the result; `reports.ts` keeps reports and mixes. |
 | `src/main/quant/winEngine.ts` | How one engine run is started on Windows: ComfyUI's Python in its own process, the memory-guard and GPU rules, and what a failed run means. For a rental it also sets the environment: the three keys (an empty one means none, so the engine reads no other key store), the app's SSH key file, and Windows' own OpenSSH first in `PATH`. |
@@ -1009,6 +1031,8 @@ images yet, and rentals on Windows were tried twice. Look at the vast.ai console
   sweeps of two settings, Model file sweeps, queued sweeps, and a second server that is lost during a sweep.
 - Not tried with a real server or model yet (0.34.0): bringing over input files, the LoRA check of a sweep and its count of
   skipped weights, and staying awake during a sweep.
+- Not tried with a real server or model yet (0.35.0): finishing missing images, Zoom in, Try this LoRA, and Blind pick on a
+  real sweep.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps

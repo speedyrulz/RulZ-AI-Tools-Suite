@@ -8,8 +8,8 @@ PREVIEW_MAX = 100  # captions listed in the preview (the count above it is for a
 
 class RemoveBannedDialog(QDialog):
     """`captions(scope)` gives [(row, caption)] for "selected" or "shown"; `apply(changes, label)` saves
-    [(row, new caption)] and returns (captions changed, error messages, files skipped), the same as for
-    BulkEditDialog. The dialog stays open after Remove, so what is left can be looked at."""
+    [(row, new caption)] and returns (captions changed, error messages, files skipped) or None when cancelled, the
+    same as for BulkEditDialog. The dialog stays open after Remove, so what is left can be looked at."""
 
     LABEL = "remove banned words"
 
@@ -87,7 +87,11 @@ class RemoveBannedDialog(QDialog):
             return self.count()
         if not changes:
             return self.count()
-        changed, errors, skipped = self.apply_changes(changes, self.LABEL)
+        result = self.apply_changes(changes, self.LABEL)
+        if result is None:
+            self.last = "Cancelled: nothing was changed."
+            return self.count()
+        changed, errors, skipped = result
         self.last = f"Changed {changed:,} caption(s). Ctrl+Z in the main window takes it back."
         if errors:
             self.last += f" {len(errors):,} couldn't be saved (see View \u25b8 Log)."
