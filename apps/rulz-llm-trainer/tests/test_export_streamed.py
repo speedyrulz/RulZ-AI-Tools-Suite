@@ -113,6 +113,16 @@ def test_weights_the_files_do_not_have_fall_back(change, tmp_path, tiny_tokenize
     assert load_streamed(base) is None
 
 
+def test_quantized_base_without_its_package_falls_back(tmp_path, tiny_tokenizer):
+    import json
+
+    base = _save(tiny_model, tmp_path / "base", tiny_tokenizer)
+    config = json.loads((base / "config.json").read_text(encoding="utf-8"))
+    config["quantization_config"] = {"quant_method": "gptq", "bits": 4}
+    (base / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    assert load_streamed(base) is None
+
+
 def test_ram_needed_when_streamed(tiny_model_dir, monkeypatch):
     monkeypatch.setattr(L, "free_ram_bytes", lambda: 4 << 30)
     assert L.require_ram(tiny_model_dir, 1 << 30) == int((1 << 30) * L.RAM_HEADROOM) + L.RAM_STREAMED

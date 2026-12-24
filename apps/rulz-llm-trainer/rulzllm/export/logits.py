@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .gguf import ExportError, base_gguf, find_llama_cpp, own_process_group, weight_files
+from .gguf import ExportError, base_gguf, find_llama_cpp, own_process_group, safetensors_header, weight_files
 from .streamed import load_streamed
 
 GAP_FACTOR = 2.0       # pass when gap <= GAP_FACTOR * G
@@ -81,17 +81,8 @@ def free_ram_bytes() -> int:
 
 def fp32_param_bytes(base_path: Path) -> int:
     """4 bytes per parameter of the base's safetensors files, counted from the headers (no tensor is read)."""
-    import json
-
-    total = 0
-    for p in weight_files(base_path):
-        with open(p, "rb") as f:
-            (n,) = struct.unpack("<Q", f.read(8))
-            header = json.loads(f.read(n).decode("utf-8"))
-        for k, v in header.items():
-            if k != "__metadata__":
-                total += int(np.prod(v["shape"], dtype=np.int64)) * 4
-    return total
+    return sum(int(np.prod(v["shape"], dtype=np.int64)) * 4
+               for p in weight_files(base_path) for v in safetensors_header(p).values())
 
 
 def require_ram(base_path: Path, held: int | None = None) -> int:
