@@ -4,6 +4,7 @@ import type { HomeFilter } from '@shared/arrange'
 import { appendLogLines } from '@shared/log'
 import { refFor } from '@shared/requirements'
 import type { SpaceWarning } from '@shared/space'
+import type { UpdateAllPlan, UpdateAllState, UpdateAllSummary } from '@shared/updateAll'
 import type { ReopenOutcome } from '@shared/updateReopen'
 import { updatable as updatableView } from '@shared/versions'
 import type { AppView, JobState, SelfUpdate, RequirementRef, RequirementStatus, Settings, ThemeName } from '@shared/types'
@@ -17,6 +18,8 @@ const LOG_SLACK = 500
 const FINISHED = new Set(['done', 'error', 'cancelled'])
 /** How long Update all waits to hear about free space before it starts anyway. */
 const SPACE_WAIT_MS = 2000
+/** How long a summary of Update all stays when it has lines to read but no warning. */
+const SUMMARY_MS = 15_000
 let initialized = false
 /** The drives that the running Update all has warned about; null while none runs. */
 let spaceWarned: Set<string> | null = null
@@ -44,8 +47,13 @@ interface AppsState {
   /** A newer launcher release to offer, and the install progress (null before it starts, -1 on failure). */
   selfUpdate: SelfUpdate | null
   selfProgress: number | null
-  /** True while Update all works through the apps one at a time. */
+  /** True while Update all works through the apps one at a time, here or in the main process (batchRunning). */
   updatingAll: boolean
+  batchRunning: boolean
+  /** Update all looks at which apps are open. */
+  checkingAll: boolean
+  /** The question of Update all, while its dialog is open. */
+  updateAllPlan: UpdateAllPlan | null
 
   init: () => Promise<void>
   refresh: () => Promise<void>
@@ -81,6 +89,9 @@ export const useApps = create<AppsState>((set, get) => ({
   selfUpdate: null,
   selfProgress: null,
   updatingAll: false,
+  batchRunning: false,
+  checkingAll: false,
+  updateAllPlan: null,
 
   init: async () => {
     // StrictMode runs effects twice in development; subscribe only once.
@@ -89,6 +100,7 @@ export const useApps = create<AppsState>((set, get) => ({
     on('apps:changed', (apps) => set({ apps }))
     on('apps:spaceWarning', warnSpace)
     on('apps:reopened', tellReopened)
+    on('apps:updateAllState', takeUpdateAll)
     // A batch of lines (pip can print hundreds a second) is one store update.
     on('job:log', (lines) => set((s) => ({ logs: appendLogLines(s.logs, lines, LOG_LIMIT, LOG_SLACK) })))
     on('job:update', (job) => {
@@ -96,8 +108,9 @@ export const useApps = create<AppsState>((set, get) => ({
       // A new job starts with a fresh log.
       if (!isActive(prev) && isActive(job)) set((s) => ({ logs: { ...s.logs, [job.appId]: [] } }))
       set((s) => ({ jobs: { ...s.jobs, [job.appId]: job } }))
-      // An update that opens the app again says how it ended in one message of its own ('apps:reopened').
-      if (!job.reopen && (isActive(prev) || !prev)) notify(job, get().apps.find((a) => a.app.id === job.appId)?.app.name ?? job.appId)
+      // An update that opens the app again says how it ended in one message of its own ('apps:reopened'), and the jobs of
+      // an Update all in the main process have one for all of them ('apps:updateAllState').
+      if (!job.reopen && !job.batch && (isActive(prev) || !prev)) notify(job, get().apps.find((a) => a.app.id === job.appId)?.app.name ?? job.appId)
       // Something has to be installed by hand: walk them through it.
       if (job.phase === 'error' && job.missing?.length) {
         set({ guide: refFor(get().apps.find((a) => a.app.id === job.appId)?.app.requirements, job.missing[0]) })
@@ -120,6 +133,10 @@ export const useApps = create<AppsState>((set, get) => ({
       })
     }
     void get().checkRequirements()
+    // One that runs since before a reload of this page, or that ended while it was away.
+    void invoke('apps:updateAllState')
+      .then(takeUpdateAll)
+      .catch(() => undefined)
     // The launcher ended last time while an app was closed for its update.
     void invoke('apps:reopenMissed')
       .then((outcomes) => outcomes.forEach(tellReopened))
@@ -166,7 +183,22 @@ export const useApps = create<AppsState>((set, get) => ({
     }),
 
   updateAll: async () => {
-    if (get().updatingAll) return
+    if (get().updatingAll || get().batchRunning || get().checkingAll) return
+    set({ checkingAll: true })
+    let plan: UpdateAllPlan
+    try {
+      plan = await invoke('apps:updateAllInfo')
+    } catch (e) {
+      toast.error(errorMessage(e))
+      return
+    } finally {
+      set({ checkingAll: false })
+    }
+    // An app is open: the dialog asks, and the main process does the work.
+    if (plan.dialog) {
+      set({ updateAllPlan: plan })
+      return
+    }
     set({ updatingAll: true })
     let results: QueueResult[]
     try {
@@ -268,6 +300,51 @@ function waitForJob(id: string): Promise<JobState['phase']> {
 function tellReopened(o: ReopenOutcome): void {
   if (o.level === 'warning') toast.warning(o.text, { duration: Infinity, closeButton: true })
   else toast[o.level](o.text)
+}
+
+let updateAllSeq = -1
+/** The summaries this page has shown. */
+const summariesTold = new Set<string>()
+
+function takeUpdateAll(state: UpdateAllState): void {
+  // The answer to init's question may come after a newer event.
+  if (state.seq < updateAllSeq) return
+  updateAllSeq = state.seq
+  useApps.setState({ batchRunning: state.running })
+  state.summaries.forEach(tellUpdateAll)
+}
+
+/**
+ * The one message of an Update all in the main process. That keeps it until it is told that the message was closed here, so
+ * a page that is loaded again shows it again.
+ */
+function tellUpdateAll(s: UpdateAllSummary): void {
+  if (summariesTold.has(s.id)) return
+  summariesTold.add(s.id)
+  const seen = (closed: boolean): void => void invoke('apps:updateAllSeen', s.id, closed).catch(() => undefined)
+  const gone = (): void => seen(true)
+  toast[s.level](s.title, {
+    id: s.id,
+    description: s.lines.join('\n') || undefined,
+    classNames: { description: 'max-h-60 overflow-y-auto whitespace-pre-line' },
+    closeButton: true,
+    // A warning may say that an app was closed and does not run. (The time of the others stands still while nobody can see the page.)
+    duration: s.level === 'warning' ? Infinity : s.lines.length ? SUMMARY_MS : undefined,
+    onDismiss: gone,
+    onAutoClose: gone
+  })
+  whenVisible(() => seen(false))
+}
+
+/** Now, or as soon as the page can be seen (the launcher may be in the tray). */
+function whenVisible(then: () => void): void {
+  if (document.visibilityState !== 'hidden') return then()
+  const look = (): void => {
+    if (document.visibilityState === 'hidden') return
+    document.removeEventListener('visibilitychange', look)
+    then()
+  }
+  document.addEventListener('visibilitychange', look)
 }
 
 function notify(job: JobState, name: string): void {

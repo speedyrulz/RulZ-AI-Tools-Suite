@@ -5,6 +5,7 @@ import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } f
 import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
 import type { BackupAnswer, PreviewAnswer, RestoreChoice, RestorePreview, RestoreResult, UndoResult, UndoView } from './settingsBackup'
 import type { SpaceWarning } from './space'
+import type { UpdateAllPlan, UpdateAllState } from './updateAll'
 import type { ReopenInfo, ReopenOutcome } from './updateReopen'
 import type {
   AppView,
@@ -126,6 +127,14 @@ export interface IpcInvoke {
   'apps:updateReopen': (appId: string, confirmId: string, saved: boolean) => void
   /** The launcher ended last time while an app was closed for its update: told once. */
   'apps:reopenMissed': () => ReopenOutcome[]
+  /** Which apps with an update are open, and what Update all would do with each. Looks at the PC (a second or more); closes nothing. */
+  'apps:updateAllInfo': () => UpdateAllPlan
+  /** The user's answer to that plan's dialog, good once: updates its apps one at a time in the main process, the ticked open ones closed and opened again. */
+  'apps:updateAll': (planId: string, ticked: string[]) => void
+  /** Whether such an Update all runs, and the summaries the user has not closed yet (also after a reload of the page). */
+  'apps:updateAllState': () => UpdateAllState
+  /** The window showed this summary to somebody; `closed`: it is gone again. */
+  'apps:updateAllSeen': (summaryId: string, closed: boolean) => void
   /** Drives short of space: with `dir` for an install into that folder, without for an update. Never throws. */
   'apps:space': (items: { appId: string; dir?: string }[]) => SpaceWarning[]
   'apps:repair': (appId: string) => void
@@ -250,6 +259,8 @@ export interface IpcEvents {
   'job:update': JobState
   /** How an update that opens the app again ended: its one message, sent after the job. */
   'apps:reopened': ReopenOutcome
+  /** An Update all of the main process began or ended, or a summary was closed. */
+  'apps:updateAllState': UpdateAllState
   /** A drive is short of space for an update that has just started. */
   'apps:spaceWarning': SpaceWarning[]
   /** Lines in order, sent in batches. */

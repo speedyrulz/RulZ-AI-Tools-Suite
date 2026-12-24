@@ -288,14 +288,14 @@ another app is installed inside that folder: uninstall or move that one first.
 - **If the update fails or you cancel it**, the app is opened again, unless its files were already being changed. A message
   says how it ended, and stays until you close it if something went wrong.
 - If the launcher itself ends in between, it says so at its next start.
-- **Update all** does not do this: an app that is open is not updated, and you see "Close it first".
+- **Update all** can do this too, for apps with a tray icon: see [Update all](#update-all).
 
 </details>
 
 ### Update all
 
 When at least one installed app has an update, the top bar shows **Update all (N)**. One click updates them all, one
-after the other.
+after the other. If an app with an update is open, it asks you first.
 
 <details>
 <summary>More details</summary>
@@ -309,6 +309,22 @@ after the other.
 - **Cancelling stops the queue.** Cancelling the update in progress (the **×** on its card) also skips the apps still
   waiting.
 - At the end, a message says how many apps were updated, for example *Updated 2 of 3 apps* if one failed.
+
+**When an app with an update is open**, a window lists what will happen to each app before anything starts:
+
+- **Updated now:** apps that are not running.
+- **Closed, updated and opened again:** open apps with a tray icon. Untick the ones to leave alone. RulZ AI Trainer and
+  Music Trainer start unticked, because closing them pauses their Fleet while rented machines keep billing.
+- **Left alone**, each with the reason: an app with a job running, for example. An app with its own window is always left
+  alone here, because the launcher can't tell whether something in it is unsaved. Use **Update** on that app instead.
+
+Your answer is good for 60 minutes, so that a long update before an app doesn't use it up. (For **Stop** and a single
+**Update** it is two minutes.) It doesn't close anything by itself: when an app's turn comes, the launcher looks again,
+and leaves the app open if a job runs in it by then, or if it was started again or changed since you answered. No app is
+ever forced to close.
+
+One message at the end names every app that was not updated or not opened again, and why. It stays until you close it if
+something went wrong. If RulZ AI Trainer or Music Trainer is left closed, you are also told at once.
 
 Apps that still show **Finish setup** aren't included; finish their setup first. **Held** apps are left out too (see
 below).

@@ -132,6 +132,10 @@ export function fleetWarning(app: CatalogApp): string | null {
   )
 }
 
+export function portNote(port: NonNullable<ReopenInfo['port']>): string {
+  return `It runs on port ${port.now} now. It is started with its saved settings, on port ${port.next}.`
+}
+
 /** The question's lines: what happens, what to know, and what to be careful about. `size`: the download, as text. */
 export function reopenQuestion(app: CatalogApp, info: Pick<ReopenInfo, 'port' | 'space'>, size: string | null): { lead: string; notes: string[]; warnings: string[] } {
   const { name } = app
@@ -140,7 +144,7 @@ export function reopenQuestion(app: CatalogApp, info: Pick<ReopenInfo, 'port' | 
     ? `${name} is asked to close, as if you closed its window. Then it is updated and started again. It may ask you first.`
     : `${name} is asked to quit through its tray icon. Then it is updated and started again.`
   const notes = [`It stays closed while the update is downloaded${size ? ` (${size})` : ''} and installed.`]
-  if (info.port) notes.push(`It runs on port ${info.port.now} now. It is started with its saved settings, on port ${info.port.next}.`)
+  if (info.port) notes.push(portNote(info.port))
   const fleet = fleetWarning(app)
   return {
     lead,
@@ -186,9 +190,10 @@ export interface ReopenEnd {
   asked: boolean
   /**
    * The app now. `open`: it never closed; `closed`: it was left closed; `unknown`: it can't be told whether it closed;
-   * `again`: it was started by someone else meanwhile; the others: what became of the launcher's own start.
+   * `again`: it was started by someone else meanwhile; `away`: it did not run when its turn came (only in Update all), so
+   * it is not started; the others: what became of the launcher's own start.
    */
-  app: 'open' | 'closed' | 'unknown' | 'again' | 'opened' | 'starting' | 'not-opened'
+  app: 'open' | 'closed' | 'unknown' | 'again' | 'away' | 'opened' | 'starting' | 'not-opened'
   /** Why it could not be opened, as a sentence. */
   openError: string | null
 }
@@ -200,7 +205,7 @@ export interface ReopenOutcome {
   text: string
 }
 
-function sentence(text: string): string {
+export function sentence(text: string): string {
   const t = text.trim()
   return /[.!?]$/.test(t) ? t : `${t}.`
 }
@@ -218,6 +223,7 @@ export function reopenOutcome(app: CatalogApp, e: ReopenEnd): ReopenOutcome {
     if (e.app === 'opened') return say('success', `${name} was updated and opened again.`)
     if (e.app === 'starting') return say('info', `${name} was updated and is still starting.`)
     if (e.app === 'again') return say('info', `${name} was updated. It was already started again.`)
+    if (e.app === 'away') return say('info', `${name} was updated. It was not running any more, so it was not opened.`)
     if (e.app === 'not-opened') return say('warning', `${name} was updated, but could not be opened: ${openError}${unwatched(app)}`)
     return say('warning', `${name} was updated, but was not opened again.${unwatched(app)}`)
   }
@@ -227,6 +233,10 @@ export function reopenOutcome(app: CatalogApp, e: ReopenEnd): ReopenOutcome {
     const next = e.needsSetup ? 'Click Finish setup on its page, then open it.' : 'Click Update again, then open it.'
     const why = cancelled ? 'was cancelled' : 'stopped'
     return say('warning', `The update of ${name} ${why} while its files were being changed, so it was not opened again.${cancelled ? '' : ` ${reason}`} ${next}${unwatched(app)}`)
+  }
+  if (e.app === 'away' && e.files === 'changing') {
+    const next = e.needsSetup ? 'Click Finish setup on its page before you open it.' : 'Click Update again before you open it.'
+    return say('warning', `The update of ${name} ${cancelled ? 'was cancelled' : 'stopped'} while its files were being changed.${cancelled ? '' : ` ${reason}`} ${next}`)
   }
   const start =
     e.files === 'complete'
@@ -240,6 +250,8 @@ export function reopenOutcome(app: CatalogApp, e: ReopenEnd): ReopenOutcome {
       return say('info', e.asked ? `${start} It was already asked to close, and may still close later by itself.` : `${start} It was not closed.`)
     case 'again':
       return say('warning', `${start} It is running.`)
+    case 'away':
+      return say(cancelled ? 'info' : 'warning', start)
     case 'opened':
       return say(cancelled ? 'info' : 'warning', `${start} It was opened again.`)
     case 'starting':

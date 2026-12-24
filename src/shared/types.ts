@@ -218,6 +218,8 @@ export interface JobState {
   missing?: RequirementId[]
   /** An update that closes the running app and opens it again: how it ended comes as one message ('apps:reopened'). */
   reopen?: boolean
+  /** Part of an Update all that the main process runs: its one summary tells how it ended ('apps:updateAllState'). */
+  batch?: boolean
 }
 
 export interface AppView {

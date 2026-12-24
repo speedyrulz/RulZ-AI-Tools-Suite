@@ -14,6 +14,7 @@ import { GpuPanel } from './components/GpuPanel'
 import { JobNewsPanel, useJobNews } from './components/JobNewsPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { TopBar } from './components/TopBar'
+import { UpdateAllDialog } from './components/UpdateAllDialog'
 import { AppPage } from './pages/AppPage'
 import { HomePage } from './pages/HomePage'
 import { MaintenancePage } from './pages/MaintenancePage'
@@ -83,6 +84,7 @@ export function App() {
       setSettingsOpen(false)
       setGpuOpen(false)
       setInstallId(null)
+      useApps.setState({ updateAllPlan: null })
       setNewsOpen(true)
     }
     const off = on('jobnews:openPanel', () => {
@@ -157,6 +159,7 @@ export function App() {
       setInstallId(null)
       setNewsOpen(false)
       setGpuOpen(false)
+      useApps.setState({ updateAllPlan: null })
       open(last.appId)
       // An empty message only opens the page (the quick-launch box sends one for an app that needs its page).
       for (const r of list) if (r.message) toast.error(r.message)
@@ -438,6 +441,7 @@ export function App() {
       )}
       <RequirementGuide />
       <SelfUpdateDialog />
+      <UpdateAllDialog />
       {needsTheme && <ThemeChooser />}
       <Toaster
         theme={theme}

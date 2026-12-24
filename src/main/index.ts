@@ -23,6 +23,7 @@ import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import { earlyCloseText } from '@shared/running'
 import type { ClosedEarly, Settings, ThemeName } from '@shared/types'
+import type { UpdateAllSummary } from '@shared/updateAll'
 import type { ReopenOutcome } from '@shared/updateReopen'
 import { AppManager, FIRST_LOOK_MS } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
@@ -213,6 +214,8 @@ async function main(): Promise<void> {
   let tellClosedEarly: ((appId: string, info: ClosedEarly) => void) | null = null
   /** Tells how an update that opens its app again ended; set at the same place. */
   let tellReopened: ((outcome: ReopenOutcome) => void) | null = null
+  /** The same for a whole Update all. */
+  let tellUpdateAll: ((summary: UpdateAllSummary) => void) | null = null
   const apps = new AppManager({
     store,
     usage,
@@ -238,6 +241,10 @@ async function main(): Promise<void> {
     emitReopened: (outcome) => {
       broadcast('apps:reopened', outcome)
       tellReopened?.(outcome)
+    },
+    emitUpdateAll: (state, news) => {
+      broadcast('apps:updateAllState', state)
+      if (news) tellUpdateAll?.(news)
     }
   })
   // Quick (cached answers and the bundled files); the registry search for outside installs runs once the window is up.
@@ -603,6 +610,10 @@ async function main(): Promise<void> {
     const name = findApp(outcome.appId)?.name ?? outcome.appId
     showNotification(`Update of ${name}`, outcome.text, () => requests.showApp(outcome.appId))
   }
+  tellUpdateAll = ({ title, notice }) => {
+    if (sysMode === 'off' || (mainVisible() && !cover.get())) return
+    showNotification(title, notice, () => requests.openFromOutside())
+  }
 
   // ---- IPC ----
   handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
@@ -724,6 +735,10 @@ async function main(): Promise<void> {
   handle('apps:reopenInfo', (id) => apps.reopenInfo(id))
   handle('apps:updateReopen', (id, confirmId, saved) => apps.updateReopen(id, typeof confirmId === 'string' ? confirmId : null, saved === true))
   handle('apps:reopenMissed', () => apps.missedReopens())
+  handle('apps:updateAllInfo', () => apps.updateAll.info())
+  handle('apps:updateAll', (planId, ticked) => apps.updateAll.start(planId, ticked))
+  handle('apps:updateAllState', () => apps.updateAll.state())
+  handle('apps:updateAllSeen', (id, closed) => apps.updateAll.seen(id, closed === true))
   handle('apps:repair', (id) => apps.repair(id))
   handle('apps:versions', (id) => apps.versions(id))
   handle('apps:installVersion', (id, tag) => apps.installVersion(id, tag))
