@@ -102,6 +102,7 @@ class EngineHost(QObject):
     index_progress = Signal(object, int, int, str, object)  # token, done, total, path, ProgressStatus
     index_finished = Signal(object, object)  # token, IndexSummary (summary.stopped is True if cut short)
     index_failed = Signal(object, object)  # token, HostError
+    old_run_ended = Signal()  # a run that set_engine replaced writes nothing any more
     references_ready = Signal(object, object)  # token, ReferenceSet
     references_failed = Signal(object, object)  # token, HostError
     ranked = Signal(object, object)  # token, RankResult
@@ -283,13 +284,15 @@ class EngineHost(QObject):
             self._load_slot = (token, library, self._generation, self.engine_id, self.has_joint_conf)
             self._score_cond.notify_all()
 
-    def score(self, token: Any, refset: Any, query: Any, weights: Any, allow_mirror: bool = True) -> None:
-        """Rank ``refset`` against ``query``. Latest only. Emits ranked."""
+    def score(self, token: Any, refset: Any, query: Any, weights: Any, allow_mirror: bool = True,
+              everyone: bool = False) -> None:
+        """Rank ``refset`` against ``query``, with ``everyone`` by the best person of each file.
+        Latest only. Emits ranked."""
         if self._closed:
             return
         self._current["rank"] = token
         with self._score_cond:
-            self._score_slot = (token, refset, query, weights, allow_mirror, self._generation)
+            self._score_slot = (token, refset, query, weights, allow_mirror, everyone, self._generation)
             self._score_cond.notify_all()
 
     # -- public: shutdown ---------------------------------------------------------------------
@@ -327,6 +330,9 @@ class EngineHost(QObject):
     @Slot(object)
     def _on_inbox(self, event: tuple) -> None:
         kind, token, generation, signal, args = event
+        if kind == "old_run_ended" and not self._closed:
+            self.old_run_ended.emit()
+            return
         if self._closed or generation != self._generation:
             return  # a reply from before set_engine, or after shutdown
         if kind == "status":
@@ -532,6 +538,9 @@ class EngineHost(QObject):
             with self._cond:
                 if self._active_run is run:
                     self._active_run = None
+                replaced = generation != self._generation
+            if replaced:
+                self._post("old_run_ended", None, generation, None)
             # Whatever was asked while the run ended; but not on a runner that was just closed (its
             # load failed): the engine loop then serves the search with a new one.
             if not self._shutdown and runner is not None and self._runner is runner:
@@ -563,10 +572,11 @@ class EngineHost(QObject):
             except Exception as exc:  # noqa: BLE001
                 self._post("refs", token, generation, "references_failed", HostError.from_exception(exc))
         elif score is not None:
-            token, refset, query, weights, allow_mirror, generation = score
+            token, refset, query, weights, allow_mirror, everyone, generation = score
             try:
                 result = rank_references(
-                    refset, query, weights=weights, allow_mirror=allow_mirror, last=self._last_comparison)
+                    refset, query, weights=weights, allow_mirror=allow_mirror, last=self._last_comparison,
+                    everyone=everyone)
                 self._post("rank", token, generation, "ranked", result)
             except Exception as exc:  # noqa: BLE001
                 self._post("rank", token, generation, "rank_failed", HostError.from_exception(exc))

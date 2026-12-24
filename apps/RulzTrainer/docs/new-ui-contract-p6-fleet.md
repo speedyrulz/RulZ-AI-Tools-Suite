@@ -12,11 +12,13 @@ the watches; so do `vastui.start_loops` (AccountWatch, the sends' beat).
 ## Rules
 
 - **Start keys**: adds and removes (`queue/clear`, `queue/entries/{id}/move|remove`, `queue/add`, `watches`,
-  `watches/{id}/remove`, `runs/{key}/forget|download|report`, `runs/forget`, `runs/remove`) need `"start_key"` (8 to 80 of
-  `A-Za-z0-9_-`, one per press; 400 without). Within 24 hours a repeat gets the first answer plus `"repeat": true`; a
-  repeat while the first is on its way is 409 `in_progress`; the same key for something else 409 `start_key_reused`. A
-  clean refusal is not kept, so the same key may try again. Pause, resume, accept, render and the downloads rules are
-  setters (a repeat does the same thing again) and take none.
+  `watches/{id}/remove`, `runs/{key}/forget|download|report`, `runs/forget`, `runs/remove`) need `"start_key"` (8 to
+  80 of `A-Za-z0-9_-`, one per press; 400 without).
+  - Within 24 hours a repeat gets the first answer plus `"repeat": true`; a repeat while the first is on its way is
+    409 `in_progress`; the same key for something else 409 `start_key_reused`. A clean refusal is not kept, so the
+    same key may try again.
+  - Pause, resume, accept, render and the downloads rules are setters (a repeat does the same thing again) and take
+    none.
 - **Confirms**: clear queue needs `confirm: true` and `expect` (the waiting count the person saw; 409 `changed`
   otherwise); queued runs that upload files of this PC need `confirm_uploads: true` and the plan's `uploads_hash`;
   Render on this PC needs `confirm: true` to turn on; removing runs with their files needs `confirm: true` and the
@@ -35,14 +37,19 @@ the watches; so do `vastui.start_loops` (AccountWatch, the sends' beat).
 ## Local-only today in the classic UI (and here)
 
 In the classic Fleet tab (`webui.py` `build_fleet_tab`) **no** action of this slice is gated to a local page: queue
-edits, Add, accept, Render on this PC, the download rules, watches, forget and Remove all work from any page, including
-one opened over Tailscale. Only the folder buttons (Open downloads folder, Change save folder) and the native file and
-folder pickers need a page on this PC (`_native_dialogs`); they are not part of this slice (typed paths are used). So no
-route here uses `security.local_only` and none is in `LOCAL_ONLY_ROUTES` (the set stays exactly today's). Where the
-classic page lets a typed path through (a config file, a dataset folder to send, a sampling model), these routes do the
-same, through `Hooks.config_path_guard` (kinds `load` and `dataset`) like `draft/load`. Kept as the classic page has
-it, flagged for the owner's call: a phone can turn on Render on this PC (it uses the picked GPUs of this PC until
-turned off) and can name a dataset folder of this PC to upload (the inventory is listed and confirmed first).
+edits, Add, accept, Render on this PC, the download rules, watches, forget and Remove all work from any page,
+including one opened over Tailscale.
+
+Only the folder buttons (Open downloads folder, Change save folder) and the native file and folder pickers need a page
+on this PC (`_native_dialogs`); they are not part of this slice (typed paths are used). So no route here uses
+`security.local_only` and none is in `LOCAL_ONLY_ROUTES` (the set stays exactly today's).
+
+Where the classic page lets a typed path through (a config file, a dataset folder to send, a sampling model), these
+routes do the same, through `Hooks.config_path_guard` (kinds `load` and `dataset`) like `draft/load`.
+
+Kept as the classic page has it, flagged for the owner's call: a phone can turn on Render on this PC (it uses the
+picked GPUs of this PC until turned off) and can name a dataset folder of this PC to upload (the inventory is listed
+and confirmed first).
 
 ## The queue
 
@@ -71,9 +78,9 @@ turned off) and can name a dataset folder of this PC to upload (the inventory is
 - **Add, step 2** `POST /fleet/queue/add` `{"plan", "uploads_hash"?, "confirm_uploads"?: true, "start_key"}`: with
   `needs_confirm` the confirm and the plan's `uploads_hash` are required (409 `confirm_uploads`, nothing asked of an
   instance); then `rulz_fleet.check_entries` (the instance's own dry run, as the classic Add; 409 `refused`, or 502
-  `unreachable` with no instance text) and `Fleet.enqueue(entries=...)` with exactly the planned entries. 409
-  `plan_gone` for a plan that was used or expired (plan again). Answer `{"queued": [ids], "entries", "notes", ...queue}`.
-  A refused check keeps the plan, so a new press retries it.
+  `unreachable` with no instance text) and `Fleet.enqueue(entries=...)` with exactly the planned entries.
+  - 409 `plan_gone` for a plan that was used or expired (plan again). Answer
+    `{"queued": [ids], "entries", "notes", ...queue}`. A refused check keeps the plan, so a new press retries it.
 - `POST /fleet/instances/{id}/accept` `{"accept": bool}` -> `{"id", "accept"}` (`Fleet.set_instance`; 409 for an
   instance not in the fleet).
 
@@ -112,12 +119,17 @@ turned off) and can name a dataset folder of this PC to upload (the inventory is
 - Many at once (since 4.149.0, Remove from the list on Runs with vast.ai rows ticked): `POST /fleet/runs/forget`
   `{"keys": [<=50 record keys], "start_key"}` -> `{"forgot": [keys], "failed": [text]}` (`Fleet.forget_run` for each;
   a run still going or not on record is left and named in `failed`; the page sends 50 at a time).
-- Remove with downloaded files: `POST /fleet/runs/remove-plan` `{"keys": [<=50 record keys]}` -> `{"runs": [{"key", "job",
-  "instance", "folder", "mb", "skip" ("", "still going", "a download of it is going", "not on record")}], "total_mb",
-  "plan_hash"}`; then `POST /fleet/runs/remove` `{"keys", "confirm": true, "plan_hash", "start_key"}`: the plan is read
-  again, a different hash is 409 `changed`; each run not skipped goes through `Fleet.delete_run(key, expect_folder=<planned folder>)`: right before the move it re-reads the record's folder (the state lock held only for that read, not during the move) and refuses unless it equals the planned one (then that run is in `failed`); otherwise `delete_run` is as it was (record
-  dropped, downloaded folder to the Recycle Bin, a folder outside the downloads root left alone) -> `{"removed": [{"key",
-  "job", "mb", "binned", "had_files"}], "failed": [text], "binned_mb", "deleted_mb"}`.
+- Remove with downloaded files:
+  - `POST /fleet/runs/remove-plan` `{"keys": [<=50 record keys]}` -> `{"runs": [{"key", "job", "instance", "folder",
+    "mb", "skip" ("", "still going", "a download of it is going", "not on record")}], "total_mb", "plan_hash"}`;
+  - then `POST /fleet/runs/remove` `{"keys", "confirm": true, "plan_hash", "start_key"}`: the plan is read again, a
+    different hash is 409 `changed`;
+  - each run not skipped goes through `Fleet.delete_run(key, expect_folder=<planned folder>)`: right before the move
+    it re-reads the record's folder (the state lock held only for that read, not during the move) and refuses unless
+    it equals the planned one (then that run is in `failed`);
+  - otherwise `delete_run` is as it was (record dropped, downloaded folder to the Recycle Bin, a folder outside the
+    downloads root left alone) -> `{"removed": [{"key", "job", "mb", "binned", "had_files"}], "failed": [text],
+    "binned_mb", "deleted_mb"}`.
 - `POST /fleet/runs/{key}/download` `{"kinds": [logs|probes|samples|maps|best|loras|states], "start_key"}` (`states`
   alone; 409 for a gone instance) -> `{"job"}`: `Fleet.pull_now` runs in the background; the download's progress is in
   `/fleet/downloads` `going`.
@@ -128,7 +140,7 @@ turned off) and can name a dataset folder of this PC to upload (the inventory is
 - `GET /fleet/jobs`, `GET /fleet/jobs/{id}` -> `{"id", "kind": "download"|"report", "run", "state":
   "going"|"done"|"failed", "message", "result", "started", "ended"}` (the last 50 kept in memory).
 
-## Wiring (done by the S1 builder / the orchestrator)
+## Wiring (done)
 
 1. `api.py`: `from . import fleetroutes` and `fleetroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)` before
    the catch-all route.

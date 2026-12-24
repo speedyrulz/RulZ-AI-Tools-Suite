@@ -190,6 +190,14 @@ namespace RulZImageGrid
         /// <param name="owner">The window it opens over, whose screen is used; null for the screen the mouse is on, where WPF centres a window.</param>
         public static void LimitToScreen(Window w, Window owner)
         {
+            var room = RoomFor(owner);
+            w.Width = Math.Max(w.MinWidth, Math.Min(w.Width, room.Width));
+            w.Height = Math.Max(w.MinHeight, Math.Min(w.Height, room.Height));
+        }
+
+        /// <summary>The space for windows on the owner's screen, or on the mouse's without an owner.</summary>
+        public static Size RoomFor(Window owner)
+        {
             var room = SystemParameters.WorkArea.Size; // the primary screen's, if Windows can't say
             var hwnd = owner == null ? IntPtr.Zero : new WindowInteropHelper(owner).Handle;
             IntPtr monitor = hwnd != IntPtr.Zero ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
@@ -202,8 +210,7 @@ namespace RulZImageGrid
             }
             catch (DllNotFoundException) { }
             catch (EntryPointNotFoundException) { }
-            w.Width = Math.Max(w.MinWidth, Math.Min(w.Width, room.Width));
-            w.Height = Math.Max(w.MinHeight, Math.Min(w.Height, room.Height));
+            return room;
         }
 
         /// <summary>Draws the window's content at the page size in the new look, and at 100% in the old one.</summary>

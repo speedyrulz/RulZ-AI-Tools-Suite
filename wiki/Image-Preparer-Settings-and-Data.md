@@ -9,6 +9,7 @@ painted shadow areas are not kept**, so save before you close.
 | --- | --- |
 | The three global slider values | Yes |
 | **Balanced** or **Best quality (AI)** | Yes (it falls back to **Balanced** if the AI parts are missing) |
+| **File types** (**Training-ready** or **Keep each picture's type**) | Yes (**Training-ready** until you choose) |
 | **Side by side** or **Slider** view | Yes |
 | The last folder you added pictures from, and the last folder you saved to | Yes |
 | Everything on the Auto crop screen (the words, settings, clean-up tick box and last folder) | Yes |
@@ -33,6 +34,7 @@ To try the other look without saving it, start the app with the environment vari
 | Auto crop's SAM 3.1 model (1.7 GB) | `%LOCALAPPDATA%\RulZ\Image Preparer\models\sam3.1` |
 | Your cleaned pictures | The folder you pick in **Save all…** |
 | Your cropped pictures | The folder you pick in **Auto crop ▸ Crop…** |
+| Copies of your caption files | Beside the saved pictures, in the same folder |
 
 To open a `%LOCALAPPDATA%` folder, paste the path into the File Explorer address bar.
 

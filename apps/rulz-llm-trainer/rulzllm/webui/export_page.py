@@ -267,8 +267,8 @@ def build() -> None:
             run_sel = ui.select(names, label="Run", value=form["run"] or None).props("outlined dense").classes("w-full")
             step_sel = ui.select({}, label="Checkpoint").props("outlined dense").classes("w-64")
             missing_hint = ui.label("").classes("rz-hint")
-            check_sw = ui.switch("Check the GGUF adapter against llama.cpp (needs a lot of RAM: about 38 GiB free for "
-                                 "an 8B model)", value=True)
+            check_sw = ui.switch("Check the GGUF adapter against llama.cpp (needs about 5 GB of free RAM for an "
+                                 "8B model)", value=True)
             ui.label("The PEFT folder and the GGUF adapter are always written. The check proves the conversion, not "
                      "that the adapter helps.").classes("rz-hint")
             with ui.row().classes("items-center gap-3"):
