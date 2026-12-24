@@ -30,7 +30,7 @@ class ProbePoint:
     scale: str = 'raw'
     racer: str = ''
     copy_baseline: float | None = None  # how closely the training photos match each other
-    body_probes: int | None = None  # body renders of this probe
+    body_probes: int | None = None  # renders of the body probe (0: it did not run)
     face_clarity: float | None = None  # sharpness of the probe pictures, logged by the trainer as a note
     body_clarity: float | None = None
 
@@ -67,6 +67,8 @@ class Run:
     lr_by_racer: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
     # held-out photo results (heldout.SweepRow) by race configuration, '' for a plain run
     sweeps: dict[str, list] = field(default_factory=dict)
+    # the step of a user's Stop that the log ends on (None: none, or the run went on after it)
+    stopped_at: int | None = None
 
 
 # A CUDA or system out-of-memory line in train.log (a traceback line carries no WARNING or ERROR word).
@@ -283,6 +285,16 @@ def run_error(run) -> str:
     return str(status.get('error') or 'no reason was recorded')
 
 
+def stopped_early(run) -> bool:
+    """The user stopped the run before its last step. The trainer then writes done: true and stage "finished", as for a
+    finished run, and only train.log says so (rulztrainer/jobs_train.stop_seen). Its own early stops do not count."""
+    if not run.finished or run.stopped_at is None:
+        return False
+    status = run.status if isinstance(run.status, dict) else {}
+    step, total = _number(status.get('step')), _number(status.get('total'))
+    return step is None or not total or step < total
+
+
 def _name_order(path: Path) -> str:
     """Sorts the files of one folder as sorting the paths does (letter case folded on Windows), without comparing whole
     paths."""
@@ -342,6 +354,7 @@ def load_run(path: Path) -> Run:
     resumed: list[int] = []
     swept: set[int] = set()  # the steps of the region sweeps the log names
     thrown: set[int] = set()  # those of them a later resume went back over, not swept again since
+    stopped_at = None
     def back_to(step: int) -> None:
         """The run goes on from here: what it warned about in the steps after it is not part of it any more."""
         for line in [e for e in errors if (m := re.search(r'\bStep (\d+)\b', e)) and int(m.group(1)) > step]:
@@ -355,6 +368,7 @@ def load_run(path: Path) -> Run:
                 again = (re.search(r'Resumed training state from .* at step (\d+)', line)
                          if match is None and 'Resumed training state from ' in line else None)
                 if again:
+                    stopped_at = None
                     resumed.append(int(again.group(1)))
                     thrown.update(s for s in swept if s > resumed[-1])
                     if not racers:
@@ -364,7 +378,12 @@ def load_run(path: Path) -> Run:
                     if sweep := re.search(r'Region sweep at step (\d+)', line):
                         swept.add(int(sweep.group(1)))
                         thrown.discard(int(sweep.group(1)))
+                if match is None and 'Stop requested at step ' in line:
+                    if asked := re.search(r'Stop requested at step (\d+)', line):
+                        stopped_at = int(asked.group(1))
                 if match:
+                    if stopped_at is not None and int(match.group(2)) > stopped_at:
+                        stopped_at = None
                     if not racers and logged and int(match.group(2)) < logged[-1][1]:
                         back_to(int(match.group(2)))
                     try:
@@ -402,7 +421,8 @@ def load_run(path: Path) -> Run:
             lr.append(point := (step, lr_value))
             lr_by_racer.setdefault(racer, []).append(point)
     return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, samples, lr, loss,
-               errors, bool(status.get('done')), race or None, images_by_racer, loss_by_racer, lr_by_racer, sweeps)
+               errors, bool(status.get('done')), race or None, images_by_racer, loss_by_racer, lr_by_racer, sweeps,
+               stopped_at)
 
 
 # The files a running trainer keeps writing.

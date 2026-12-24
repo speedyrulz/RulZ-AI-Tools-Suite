@@ -121,6 +121,7 @@ class AppState:
     open_run: Callable[[str], Any] | None = None  # set by the Runs tab: open a run folder by its path
     on_escape: list[Callable[[], None]] = field(default_factory=list)  # Esc in the new look: close a side panel
     on_settings_saved: list[Callable[[], None]] = field(default_factory=list)
+    on_races_changed: list[Callable[[], None]] = field(default_factory=list)  # the Runs tab saved a race's outcome
 
     def changed(self) -> None:
         for fn in self.on_context_change:
@@ -169,6 +170,18 @@ def your_run_chip(job: str) -> ui.element:
     with chip:
         ui.icon("person")
         ui.label("Your run")
+        ui.tooltip(tip)
+    return chip
+
+
+def your_race_chip() -> ui.element:
+    """The chip of a setting taken from one of the user's own races: a word and an icon, not a rating."""
+    tip = "Taken from your race of this setting on this person"
+    chip = ui.element("span").classes("rz-conf YOURRUN")
+    chip.props["aria-label"] = tip
+    with chip:
+        ui.icon("compare_arrows")
+        ui.label("Your race")
         ui.tooltip(tip)
     return chip
 
@@ -486,17 +499,22 @@ async def answer_of(dialog: ui.dialog) -> Any:
 
 
 async def queue_vast(trainer: Any, path: Path, job: str, folders: list[Path],
-                     still: Callable[[], bool] | None = None) -> tuple[bool, str]:
+                     still: Callable[[], bool] | None = None, approved: set[str] | None = None) -> tuple[bool, str]:
     """bridge.queue_vast; when the config names other files of this PC, the fleet tool wants them confirmed: show its
-    list, and queue only after a yes. still(): false once the page changed, then nothing is queued."""
-    ok, msg = await io(bridge.queue_vast, trainer, path, job, folders)
+    list, and queue only after a yes. still(): false once the page changed, then nothing is queued. approved: file
+    lists the user said yes to already (a second seed of the same race): such a list is not asked about again."""
+    result = await io(bridge.queue_vast, trainer, path, job, folders)
+    ok, msg = result
     files = None if ok else bridge.needs_upload_ok(msg)
     if files is None:
-        return ok, msg
-    if not await confirm("Send these files to vast.ai too?", "Send and queue",
+        return result  # as it came: it also holds the name the run got
+    if (approved is None or files not in approved) and \
+            not await confirm("Send these files to vast.ai too?", "Send and queue",
                          f"The config names files on this PC outside the dataset folders. They are copied to the rented "
                          f"instance when the run starts:\n\n{files}"):
         return False, "Not queued: the files were not sent."
+    if approved is not None:
+        approved.add(files)
     if still is not None and not still():
         return False, "Not queued: the page changed meanwhile."
     return await io(bridge.queue_vast, trainer, path, job, folders, True)
@@ -826,7 +844,9 @@ def settings_table(rows: list[tuple]) -> None:
     """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection). A row may
     carry two more items: a small muted line under the why, and the job of the run the value was copied from (then the
     confidence column shows the "Your run" chip instead of a rating), then a third: {"on_click": fn} for a "Race these"
-    button under the why, or {"blocked": text} for the same button switched off with the reason in words."""
+    button under the why, or {"blocked": text} for the same button switched off with the reason in words; then a fourth:
+    {"line": the result of the user's own race, "on_click": fn or None for "Use this side", "mine": the value was taken
+    from that race (the "Your race" chip)}."""
     # the roles are said out loud because the new look lays the rows out as a grid in a narrow card (CSS)
     with ui.element("table").classes("rz-set-table rz-rows-table").props("role=table"):
         with ui.element("thead").props("role=rowgroup"):
@@ -839,6 +859,7 @@ def settings_table(rows: list[tuple]) -> None:
                 note = extra[0] if extra else None
                 run_job = extra[1] if len(extra) > 1 else None
                 race = extra[2] if len(extra) > 2 else None
+                raced = (extra[3] if len(extra) > 3 else None) or {}
                 with ui.element("tr").props("role=row"):
                     for css, text in (("key", key), ("val", value)):
                         with ui.element("td").classes(css).props("role=cell"):
@@ -847,10 +868,16 @@ def settings_table(rows: list[tuple]) -> None:
                         ui.label(why)
                         if note:
                             ui.label(note).classes("text-xs rulz-muted")
+                        if raced.get("line"):
+                            ui.label(raced["line"]).classes("text-xs rulz-muted")
+                        if raced.get("on_click"):
+                            secondary_button("Use this side", "check", raced["on_click"], small=True)
                         if race:
                             race_button(race)
                     with ui.element("td").classes("conf").props("role=cell"):
-                        if run_job is not None:
+                        if raced.get("mine"):
+                            your_race_chip()
+                        elif run_job is not None:
                             your_run_chip(run_job)
                         else:
                             conf_chip(conf)

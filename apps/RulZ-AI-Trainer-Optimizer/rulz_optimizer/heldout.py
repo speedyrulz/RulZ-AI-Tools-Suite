@@ -90,6 +90,11 @@ def _gaps(rows: list[SweepRow], region: str) -> list[tuple[int, float]]:
             if region in r.train and region in r.held]
 
 
+def has_gap(rows: list[SweepRow]) -> bool:
+    """Whether the rows can show how a gap grew: two that hold the same region of both photo groups."""
+    return any(len(_gaps(rows, region)) >= 2 for region in REGIONS)
+
+
 def growing_gap(rows: list[SweepRow]) -> dict | None:
     """The region whose training / held-out gap grew most, when it grew by GAP_RISE points or more and ends at GAP_END
     or more: {region, rise, gap, step}, in points. As the trainer's report, only the region that grew most is looked
