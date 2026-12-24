@@ -326,3 +326,34 @@ def test_the_chosen_run_is_named_stays_chosen_and_is_not_named_in_the_yaml(env):
         await wait_for(lambda: headers, what='the file')
         assert 'Values from a run of another person: ' in headers[-1] and 'beaq' not in headers[-1]
     env(scenario)
+
+
+def test_your_runs_leave_out_other_people_with_the_same_placeholder_trigger():
+    runs = [run('mine', 80, trigger='ohwx', datasets=('anna_set',)), run('hers', 90, trigger='ohwx', datasets=('bea_set',)),
+            run('bare', 70, trigger='ohwx', datasets=('images',))]
+    pool = otherpeople.collect(hist(*runs), {}, 'krea2', 'ohwx', ['C:/d/anna_set'])
+    assert pool.others == {'hers'}
+    ev = yourruns.evidence(hist(*runs), {}, 'krea2', 'ohwx', pool.others)
+    assert [r.id for r in ev.runs] == ['mine', 'bare'] and ev.best.id == 'mine' and ev.other_subject == 1
+    # a trigger that names somebody joins their folders, and a page without a naming folder tells nobody apart
+    named = [run('a', 80, trigger='elena', datasets=('beach_x',))]
+    assert otherpeople.collect(hist(*named), {}, 'krea2', 'elena', ['C:/d/elena_photos']).others == set()
+    assert otherpeople.collect(hist(*runs), {}, 'krea2', 'ohwx', ['C:/d/images']).others == set()
+
+
+def test_without_a_scan_the_folders_field_says_who_is_on_the_page(env):
+    with_trainer(env, env.tmp)
+
+    async def scenario(h):
+        folder = env.tmp / 'elena_photos'
+        folder.mkdir()
+        runs = [run('old', trigger='ohwx', datasets=('elena_photos',), config=cfg(), arch=h.state.model_id),
+                person('bea', 'bea', config=cfg(), arch=h.state.model_id)]
+        env.monkeypatch.setattr(bridge, 'history_runs', lambda inst: hist(*runs))
+        mark_all('old', 'bea')
+        h.field('Dataset folders', ui.textarea, 'recommend').set_value(str(folder))
+        h.field('Trigger word', ui.input, 'recommend').set_value('elena')
+        h.click(h.button('Recommend settings', 'recommend'))
+        await wait_for(lambda: any('at least 2 other people' in t for t in h.labels('recommend')), what='the hints')
+        assert not any('Good for 2 people' in t for t in h.labels('recommend'))
+    env(scenario)

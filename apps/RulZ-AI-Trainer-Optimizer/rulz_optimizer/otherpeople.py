@@ -56,6 +56,7 @@ class Pool:
     no_settings: int = 0  # marked Good or Bad without saved settings (not used)
     no_person: int = 0  # marked Good or Bad, neither trigger nor folder (not used)
     page_known: bool = True  # False: the page has neither trigger nor folder, so nothing can be told apart
+    others: set[str] = field(default_factory=set)  # ids of every run whose folders name somebody else, marked or not
     several_people: int = 0  # marked Good or Bad, may hold more than one person (not used)
 
     def people(self, mark: str) -> int:
@@ -170,6 +171,7 @@ def collect(history: dict, marks: dict, model_id: str, trigger: str | None, fold
     run_marks = yourruns._run_marks(marks)
     pool = Pool()
     found: list[tuple[yourruns.YourRun, tuple]] = []
+    named: list[tuple[str, tuple]] = []  # (run id, identity) of every run in links
     links: list[tuple] = []  # every run's folders, of any model and mark: they tie one person's folders together
     joint: list[tuple] = []  # the runs that may hold several people: they tie nothing together
     for e in entries:
@@ -182,6 +184,7 @@ def collect(history: dict, marks: dict, model_id: str, trigger: str | None, fold
                 joint.append(who)
             elif who[2]:
                 links.append(who)
+                named.append((str(e['id']), who))
             if str(e.get('arch') or '') != model_id or e.get('state') == 'running' or e.get('race'):
                 continue
             mark = yourruns._mark_of(e, marks, records, run_marks)
@@ -212,6 +215,8 @@ def collect(history: dict, marks: dict, model_id: str, trigger: str | None, fold
         if group not in mine and not _may_be_page(group, page, doubtful):
             members = set(group)
             pool.runs += [OtherRun(run, number) for run, who in found if who in members]
+            if page[2]:
+                pool.others |= {rid for rid, who in named if who in members}
     pool.runs.sort(key=lambda r: (-(r.run.started or 0.0), r.run.id))
     return pool
 
