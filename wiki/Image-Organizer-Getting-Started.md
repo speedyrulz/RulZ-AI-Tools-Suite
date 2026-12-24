@@ -52,6 +52,7 @@ With the launcher, click **Update** on the app's card. Without it, unzip the new
 | --- | --- |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` / `Ctrl+5` | Photos / People / Albums / Places / Library |
 | `F5` | Scan now |
+| `F11` | Full screen and back |
 | `Ctrl+Shift+L` | Switch dark / light |
 | `Ctrl` + mouse wheel | Zoom the photo grid |
 | `Ctrl+A`, `Esc` | Select all, clear selection |
@@ -60,7 +61,12 @@ With the launcher, click **Update** on the app's card. Without it, unzip the new
 | In a grid: `Enter`, `Space`, `Shift` + arrows | Open, select or unselect, extend the selection |
 | In a grid: `Menu` key or `Shift+F10` | Open the right-click menu |
 | In the viewer: `←` / `→` (also `Page Up` / `Page Down`; `Space` goes forward) | Previous / next photo |
+| In the viewer, on a photo: mouse wheel, `+` / `-`, `0` | Zoom in and out, fit the photo |
+| In the viewer, on a photo: double click, drag when zoomed in | Zoom in there or fit, move around |
 | In the viewer: `F`, `I` | Show or hide face boxes, show or hide the info panel |
 | In the viewer: `H` | Mark or unmark the photo as a favourite |
 | In the viewer, on a video: `Space`, `,` / `.`, `M` | Play or pause, 5 seconds back / forward, mute |
 | In the viewer: `Esc` | Close the viewer (or cancel **Tag a face**) |
+| In the slideshow: `Space`, `←` / `→` | Pause or play, previous or next |
+| In the slideshow: `H`, `M` | Favourite, mute videos |
+| In the slideshow: `Esc` or `F11` | Close it |

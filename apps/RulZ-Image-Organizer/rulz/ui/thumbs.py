@@ -6,9 +6,10 @@ import os
 import threading
 from collections import OrderedDict
 
-from PySide6.QtCore import QFile, QFileDevice, QIODevice, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QByteArray, QDataStream, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
+from .. import video
 from ..recycle import open_unlocked
 
 # A queued load is dropped once this many newer requests came in without it being asked for again. Grids
@@ -44,8 +45,8 @@ class _Job(QRunnable):
 def _read(path: str, fallback: str | None, max_side: int) -> QImage:
     img = QImage()
     for p in (path, fallback):
-        if not p or not os.path.exists(p):
-            continue
+        if not p or video.is_video(p) or not os.path.exists(p):  # (the cover of an album can be a video: no picture,
+            continue                                             # and never to be read whole)
         img = _read_unlocked(p, max_side)
         if img is None:
             img = _decode(QImageReader(p), max_side)
@@ -60,15 +61,14 @@ def _read_unlocked(path: str, max_side: int) -> QImage | None:
     can't be opened this way (a null image: it was, and Qt can't read it)."""
     try:
         with open_unlocked(path) as f:
-            device = QFile()
-            if not device.open(f.fileno(), QIODevice.ReadOnly, QFileDevice.DontCloseHandle):
-                return None
-            try:
-                return _decode(QImageReader(device), max_side)  # the reader is gone before its device is closed
-            finally:
-                device.close()
+            data = QByteArray(f.read())
     except OSError:  # e.g. a path that only Qt can spell
         return None
+    # From the stream's own buffer, not a QFile or QBuffer made here: Qt reads those through Python, while it holds its
+    # lock on the picture formats. The window can be waiting for that lock with Python's lock in hand (it loads an icon
+    # from a file), and then both wait for ever.
+    stream = QDataStream(data)
+    return _decode(QImageReader(stream.device()), max_side)
 
 
 def _decode(reader: QImageReader, max_side: int) -> QImage:

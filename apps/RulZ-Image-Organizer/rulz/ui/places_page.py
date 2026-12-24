@@ -15,6 +15,7 @@ from . import theme
 from .bgquery import BackgroundQuery
 from .common import (SelectionBar, button, button_text, ctx_items, label, menu_action, month_sections, plural,
                      show_menu)
+from .slideshow import ids_to_play, play_button
 from .tilegrid import Section, Tile, TileGrid
 
 MISSING = ("RulZ can't tell where a photo was taken without its place list (assets/places.tsv.gz in the app folder). "
@@ -179,6 +180,9 @@ class PlaceDetail(QWidget):
         self.sub.setContentsMargins(8, 0, 0, 0)
         col.addWidget(self.sub)
         head.addLayout(col, 1)
+        self.play_btn = play_button()
+        self.play_btn.clicked.connect(lambda: self.ctx.open_slideshow(ids_to_play(self.grid)))
+        head.addWidget(self.play_btn)
         lay.addLayout(head)
 
         self.sel_bar = SelectionBar()
@@ -224,6 +228,7 @@ class PlaceDetail(QWidget):
             self.grid.set_empty("Looking at your photos…", "")
             self.grid.set_sections([])
             self.grid.clear_selection()
+            self.play_btn.setEnabled(False)
         self._shown = key
         self._stop.set()  # a read of another place, or of older data, that is still going has nobody to tell
         stop = self._stop = threading.Event()
@@ -240,11 +245,13 @@ class PlaceDetail(QWidget):
         if not photos:  # no photo is there any more: nothing stays on the grid for an open menu to act on
             self.grid.set_sections([])
             self.grid.clear_selection()
+            self.play_btn.setEnabled(False)
             self.owner.back()
             return
         where = places.place_where(place)
         self.sub.setText(f"{where} · {ctx_items(self.ctx, len(photos))}" if where else ctx_items(self.ctx, len(photos)))
         self.grid.set_sections(month_sections(photos), keep_scroll=not reset_scroll)
+        self.play_btn.setEnabled(True)
         self._sel_changed()
 
     # ---- actions ----------------------------------------------------------------

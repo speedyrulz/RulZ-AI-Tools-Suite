@@ -30,7 +30,8 @@ Albums, Places and Undo in the sidebar.</sub>
 | [Backup](#backup) | Your names and albums in one file, by hand or weekly, and restore |
 | [Photos and search](#photos-and-search) | A timeline by month, searched by person, expression, pose, date or place |
 | [People](#people) | Automatic face groups that you name, merge and correct |
-| [Photo viewer](#photo-viewer) | Face boxes with names; tag a face that was missed |
+| [Photo viewer](#photo-viewer) | Zoom into a photo; face boxes with names; tag a face that was missed |
+| [Slideshow and full screen](#slideshow-and-full-screen) | Play your photos full screen; F11 for the window |
 | [Favourites, albums and On this day](#favourites-albums-and-on-this-day) | Mark and collect photos |
 | [Places](#places) | Photos by country and town, offline |
 | [Videos](#videos) | Play videos and find the people in them |
@@ -298,15 +299,70 @@ into many groups, then press **Apply and regroup**. Named people and manual corr
 Face boxes with names: click any face to say who it is, confirm it, remove it from a person, or mark it "not a face".
 **Tag a face** (person+ icon) lets you drag a box around a face that wasn't detected.
 
-| Key | What it does |
+**Zoom** into a photo with the mouse wheel or `+` and `-`, drag to move around, and press `0` to fit it again. Zoom is
+for photos only, not videos.
+
+| Key or mouse | What it does |
 | --- | --- |
-| ← / → | previous or next photo |
+| ← / →, Page Up / Page Down (Space: forward) | previous or next photo |
+| Mouse wheel | zoom at the pointer |
+| `+` (or `=`) and `-` | zoom in and out |
+| `0` | fit the photo |
+| Double click (not on a face) | zoom in there; again to fit |
+| Drag, when zoomed in | move around the photo (the middle button too) |
+| F11 | full screen and back |
 | `F` | face boxes on or off |
 | `I` | info panel on or off |
 | `H` | favourite |
 | Esc | close |
 
 [Videos](#videos) have a few more keys.
+
+<details><summary>More about zoom</summary>
+
+- The bar shows the zoom in percent while you are zoomed in. 100% is one photo pixel per screen pixel.
+- It goes up to 400%, and for a small photo to at least 4 times the fitted size. It never gets smaller than fitted.
+- A double click goes to 100%. When 100% is less than 1.25 times the fitted size, it goes to 2.5 times the fitted size.
+- Zoomed in, a large photo is read again in more detail (up to 50 megapixels).
+- The next photo starts fitted. Resizing the window keeps the zoom.
+- While zoomed in, a drag moves around the photo. Fit it first to drag it out to another app.
+- While tagging a face, the left button draws the box: move around with the middle button.
+
+</details>
+
+### Slideshow and full screen
+
+Click **Slideshow** to show photos full screen, one after the other. It is on the **Photos** page, a person's page, an
+album, a place and the **On this day** card.
+
+- It plays what the page shows, search and filters included. With 2 or more photos selected, only those.
+- **Videos are skipped** unless you switch **Videos** on.
+- Move the mouse or press a key to see the bar: previous, pause, next, seconds per photo, **Shuffle**, **Videos**, close.
+
+| Key or mouse | What it does |
+| --- | --- |
+| Space, or a click on the picture | pause and play |
+| ← / →, Page Up / Page Down | previous or next |
+| `H` | favourite |
+| `M` | mute or unmute videos |
+| Esc or F11 | close |
+
+**F11** shows the RulZ window itself full screen, in the viewer too, and F11 again puts it back. On the main pages Esc
+also leaves full screen.
+
+<details><summary>More about the slideshow</summary>
+
+- A photo stays 5 seconds; choose 2, 3, 5, 8, 12 or 20. The seconds, **Shuffle** and **Videos** are remembered.
+- At the end it starts over. **Shuffle** shows each one once in a random order, then makes a new order.
+- With **Videos** on, a video plays to its end with sound, using the viewer's volume and mute.
+- The bar and the pointer hide after a moment. They stay while the slideshow is paused.
+- While it plays, Windows keeps the screen on. Pausing or minimizing lets it sleep again. Minimizing also pauses;
+  clicking on another monitor does not.
+- Photos that are gone or can't be opened are skipped.
+- A copy or move of files pauses a video and lets go of its file. Messages RulZ shows by itself wait until you close the
+  slideshow.
+
+</details>
 
 ### Favourites, albums and On this day
 
@@ -394,7 +450,8 @@ reduced to capitals and towns with 15,000 people or more.
   move them instead. RulZ never overwrites anything.
 - **Move to Recycle Bin…**: asks first, then removes the selected photos the careful way described under
   [Duplicates](#duplicates). Undo in RulZ doesn't cover it.
-- **Drag photos into other apps**: drag a photo to Explorer, a chat or an editor. Other apps only get a copy.
+- **Drag photos into other apps**: drag a photo to Explorer, a chat or an editor. Other apps only get a copy. In
+  the viewer this works while the photo is fitted, not zoomed in.
 
 > **Warning:** a move to a folder outside your library takes the photo out of RulZ.
 
@@ -676,6 +733,8 @@ Find people in videos** turns it off.
 - The sound plays on your default device. A video without sound, or a PC with no sound device, plays silently.
 - Playing a video only uses the processor, never the graphics card.
 - A video that can't be played shows why and an **Open with default app** button.
+- A [slideshow](#slideshow-and-full-screen) skips videos unless you switch **Videos** on. The viewer's zoom is for photos
+  only.
 
 </details>
 
@@ -687,6 +746,7 @@ Find people in videos** turns it off.
 | Left, Right, Page Up, Page Down | previous or next item, also after you clicked the position bar |
 | `,` and `.` | 5 seconds back and forward |
 | M | mute and unmute |
+| F11 | full screen and back |
 | Esc | close the viewer (the video stops and its file is let go of) |
 | Enter on a person's row | go to where they appear |
 | Menu key or Shift+F10 on a row | correct who it is |
@@ -915,6 +975,7 @@ Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to 
 | Finding duplicates (content, perceptual hashes) and moving your work to the photo that stays | `rulz/duplicates.py` |
 | The Recycle Bin (Windows' own file operation, checked for each file) | `rulz/recycle.py`, `rulz/remove.py` |
 | SQLite storage (WAL) | `rulz/db.py` |
+| The slideshow | `rulz/ui/slideshow.py` |
 | Qt (PySide6) UI | `rulz/ui/` |
 
 </details>

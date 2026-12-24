@@ -8,12 +8,13 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QSettings, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFileDialog, QFrame,
                                QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QTextEdit, QVBoxLayout,
                                QWidget)
+from shiboken6 import isValid
 
 from .. import backup, config, duplicates, recycle, remove, rulz_sendto, search
 from .. import places as place_data
@@ -32,6 +33,7 @@ from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
 from .places_page import PlacesPage
+from .slideshow import MOVING_JOBS, SlideshowWindow
 from .thumbs import ThumbLoader
 from .toast import Toast, past_tense
 from .viewer import ViewerPage
@@ -96,6 +98,10 @@ class MainWindow(QMainWindow):
         self._place_busy = False  # the background work for places is running
         self.restart_requested = False  # app.py starts RulZ again after the window has closed (to finish a restore)
         self.restore_outcome = None  # set by app.py after the window is made: what became of a waiting restore
+        self.slideshow: SlideshowWindow | None = None
+        self.slide_pool = QThreadPool(self)  # its decodes: the window's, so closing a slideshow never waits for one
+        self.slide_pool.setMaxThreadCount(2)
+        self._before_full: QByteArray | None = None  # the geometry to save while the window is full screen
         self._restore_at: str | None = None  # a restored library whose first scan hasn't been started yet
         self._ask_pending = False  # a scan ended: ask about kept photos, once nothing else is open
         self._asking = False
@@ -166,6 +172,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+5"), self, lambda: self.navigate(self.LIBRARY))
         QShortcut(QKeySequence("F5"), self, self.scanner.scan)
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, lambda: self.set_theme(not theme.is_dark()))
+        QShortcut(QKeySequence("F11"), self, self.toggle_full_screen)
         # This window only (not a dialog that is part of an edit), and not while a text field has the focus: it
         # keeps its own Ctrl+Z for the text.
         QShortcut(QKeySequence.Undo, self, self._undo_key)
@@ -609,6 +616,77 @@ class MainWindow(QMainWindow):
             return
         self.show_search(name)
 
+    # ---- full screen and slideshow -----------------------------------------------
+    def toggle_full_screen(self) -> None:
+        """F11: full screen, and back to what the window was (maximized or not: that flag stays as it is)."""
+        if not self.windowState() & Qt.WindowFullScreen:
+            self._before_full = self.saveGeometry()
+        self.setWindowState(self.windowState() ^ Qt.WindowFullScreen)
+
+    def _geometry_to_save(self) -> QByteArray:
+        """Never the full-screen one: RulZ would start like that."""
+        if self.windowState() & Qt.WindowFullScreen and self._before_full is not None:
+            return self._before_full
+        return self.saveGeometry()
+
+    def keyPressEvent(self, e):
+        # Esc that nothing else wanted (a selection, a popup, the viewer come first) leaves full screen.
+        if (e.key() == Qt.Key_Escape and not e.modifiers() and self.windowState() & Qt.WindowFullScreen
+                and self.root.currentWidget() is not self.viewer):
+            self.toggle_full_screen()
+            return
+        super().keyPressEvent(e)
+
+    def open_slideshow(self, photo_ids: list[int], start: int = 0) -> None:
+        """The one way into a slideshow. One that is running is closed first."""
+        if not photo_ids or self._closing or self._closed:
+            return
+        back = self.slideshow.back_to if self.slideshow is not None else QApplication.focusWidget()
+        self.close_slideshow()
+        self.viewer.release_video()
+        show = self.slideshow = SlideshowWindow(self, photo_ids, start)
+        show.back_to = back
+        show.closed.connect(lambda: self._slideshow_closed(show))
+        show.open()
+
+    def close_slideshow(self) -> None:
+        if self.slideshow is not None:
+            self.slideshow.close()
+
+    def _slideshow_closed(self, show: SlideshowWindow) -> None:
+        if self.slideshow is not show:
+            return
+        self.slideshow = None
+        if self._closing or self._closed:
+            return
+        player = self.viewer._player  # M in the slideshow changed the sound setting the viewer's player was given
+        if player is not None:
+            player.set_muted(str(config.settings().value("video_muted", "0")).lower() in ("1", "true"))
+            self.viewer._show_mute()
+        if self.root.currentWidget() is not self.viewer and self.pages.currentWidget().dirty:
+            self.pages.currentWidget().refresh()  # a favourite set with H
+        if not config.background_mode():
+            self.activateWindow()
+        back = show.back_to
+        if back is not None and isValid(back) and back.isVisible():
+            back.setFocus()
+
+    def _slideshow_up(self) -> bool:
+        return self.slideshow is not None and not self.slideshow.isMinimized()
+
+    def release_video(self) -> None:
+        """Files are about to be copied or moved: no video may be held open."""
+        self.viewer.release_video()
+        if self.slideshow is not None:
+            self.slideshow.release_video()
+
+    def _info(self, title: str, text: str, **kwargs) -> None:
+        """A message RulZ shows by itself (a job has ended): not behind a full-screen slideshow, but after it."""
+        if self._slideshow_up():
+            self._later(DIALOG_WAIT_MS, lambda: self._info(title, text, **kwargs))
+        else:
+            dialogs.info(self, title, text, **kwargs)
+
     # ---- favourites and albums ---------------------------------------------------
     def toggle_favorites(self, photo_ids: list[int], quiet: bool = False) -> bool:
         """Favourite these photos, or un-favourite them when every one already is. ``quiet`` (the viewer):
@@ -672,7 +750,7 @@ class MainWindow(QMainWindow):
         if chosen is None:
             return False
         dest, keep = chosen
-        self.viewer.release_video()  # a video that is still open could not be moved
+        self.release_video()  # a video that is still open could not be moved
         self.scanner.transfer(photo_ids, dest, keep, paths)
         return True
 
@@ -700,7 +778,7 @@ class MainWindow(QMainWindow):
                 f"the Recycle Bin you can restore {them} from there.",
                 ok_text=title, danger=True):
             return False
-        self.viewer.release_video()  # a video that is still open could not be moved
+        self.release_video()  # a video that is still open could not be moved
         self.scanner.recycle_photos(doomed)
         return True
 
@@ -715,7 +793,7 @@ class MainWindow(QMainWindow):
             more = len(problems) - len(lines)
             if more > 0:
                 lines.append(f"…and {more:,} more")
-            dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
+            self._info("Copy to folder", f"{summary}\n\n" + "\n".join(lines))
 
     # ---- Send to (docs/send-to-contract.md): hand photos or a finished training set to the Image Preparer ---------
     def send_to_preparer(self, paths: list[str], videos_left_out: int = 0) -> bool:
@@ -874,9 +952,9 @@ class MainWindow(QMainWindow):
             text += "\n\n" + "\n".join(lines)
         if saved_in and title == FILE_JOBS["export_training"] and rulz_sendto.available():
             # a finished training set (something was written): it can go to the Image Preparer from here
-            dialogs.info(self, title, text, send=("Send to Image Preparer", lambda: self.send_training_set(saved_in)))
+            self._info(title, text, send=("Send to Image Preparer", lambda: self.send_training_set(saved_in)))
         else:
-            dialogs.info(self, title, text)
+            self._info(title, text)
 
     def _clear_note(self):
         self._note = ""
@@ -892,7 +970,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(ms, self, lambda: None if self._closing or self._closed else slot(*args))
 
     def _dialog_open(self) -> bool:
-        return QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None
+        return (QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None
+                or self._slideshow_up())  # a question behind a full-screen slideshow would not be seen
 
     def _ask_held(self) -> None:
         """After a scan: ask about one folder with kept photos that the user hasn't answered about."""
@@ -989,7 +1068,7 @@ class MainWindow(QMainWindow):
             self.scanner.scan()
             self._say(message)
         else:
-            dialogs.info(self, "Couldn't move the folder", message)
+            self._info("Couldn't move the folder", message)
 
     def _paths_moved(self) -> None:
         """A folder is somewhere else now: everything that remembers file paths forgets them."""
@@ -1058,7 +1137,7 @@ class MainWindow(QMainWindow):
         if not weekly:
             if status == "done":
                 self._say("Library backed up.")
-            dialogs.info(self, "Back up library", message)
+            self._info("Back up library", message)
         elif status == "done":
             self._say("Library backed up.")
         elif status == "failed":
@@ -1109,7 +1188,7 @@ class MainWindow(QMainWindow):
                     w.reject()
             self.close()
         elif not self._closing:
-            dialogs.info(self, "Restore from backup", message)
+            self._info("Restore from backup", message)
 
     # ---- after a restore -------------------------------------------------------------------------------
     def _start_up(self, had_folders: bool) -> None:
@@ -1382,6 +1461,8 @@ class MainWindow(QMainWindow):
         self._scan_stats = None
         self._update_undo_button()  # paused while a regroup or folder removal runs
         job = self.scanner.thread.job if self.scanner.thread is not None else None
+        if job in MOVING_JOBS and self.slideshow is not None:
+            self.slideshow.release_video()  # also for a job that another page started
         if job == "scan" and self._restore_at is not None:  # the user has asked for the first scan after a restore
             try:
                 self.db.set_setting(RESTORE_SCANNED_KEY, self._restore_at)
@@ -1427,9 +1508,18 @@ class MainWindow(QMainWindow):
         super().changeEvent(e)
         if e.type() == QEvent.WindowStateChange and self.isMinimized():
             self.viewer.pause_video()  # nobody is watching
+            if self.slideshow is not None:  # Windows hides it with this window without telling it that it is minimized
+                self.slideshow.set_aside()
             ThumbLoader.instance().trim()
 
     def closeEvent(self, e):
+        # First: its video's file and its decodes are done with before anything else. It is forgotten before it is
+        # closed, so no page is refreshed and no window brought forward on the way out.
+        show, self.slideshow = self.slideshow, None
+        if show is not None:
+            show.close()
+        self.slide_pool.clear()
+        self.slide_pool.waitForDone()
         try:
             self.library.flush_settings()
         except sqlite3.Error:
@@ -1450,7 +1540,7 @@ class MainWindow(QMainWindow):
             # stop and close once it has (usually within a second or two).
             if not self._closing:
                 self._closing = True
-                config.settings().setValue("geometry", self.saveGeometry())
+                config.settings().setValue("geometry", self._geometry_to_save())
                 self.scanner.stop()
                 self.setWindowTitle(f"{config.APP_NAME} – Finishing…")
                 self.side_progress.setRange(0, 0)
@@ -1460,7 +1550,7 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         if not self._closing:
-            config.settings().setValue("geometry", self.saveGeometry())
+            config.settings().setValue("geometry", self._geometry_to_save())
         self._closed = True
         super().closeEvent(e)
 

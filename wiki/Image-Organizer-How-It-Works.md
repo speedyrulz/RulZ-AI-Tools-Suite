@@ -47,6 +47,7 @@ These are small, fast models running on your own PC rather than large cloud mode
 | Database | `rulz/db.py` |
 | Interface | `rulz/ui/` |
 | Video player | `rulz/ui/player.py` |
+| Slideshow | `rulz/ui/slideshow.py` |
 
 ## Models
 

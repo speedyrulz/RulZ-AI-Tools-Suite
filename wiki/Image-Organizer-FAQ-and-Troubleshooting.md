@@ -131,6 +131,20 @@ Standing and sitting are only decided when the person's legs are visible, so clo
 **An expression looks wrong.**
 Expressions are estimates. You can see what RulZ decided for each face in the viewer.
 
+## Viewing
+
+**How do I zoom into a photo?**
+Turn the mouse wheel, press `+` and `-`, or double-click. `0` fits it again. Videos can't be zoomed. See [[Photo Viewer|Image-Organizer-Photo-Viewer#zoom]].
+
+**I can't drag the photo out of the viewer.**
+While zoomed in, a drag moves around the photo. Press `0`, then drag it out.
+
+**The slideshow skips my videos.**
+That is the default. Switch **Videos** on in the slideshow's bar. Move the mouse to see the bar.
+
+**How do I get out of full screen?**
+Press `F11`. On the main pages `Esc` works too, after it has cleared any selection. In a slideshow, `Esc` or `F11` closes it.
+
 ## Other
 
 **Can I use RulZ on Mac or Linux?**
