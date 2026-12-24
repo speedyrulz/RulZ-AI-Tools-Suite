@@ -130,6 +130,24 @@ describe('pictures attached to a message', () => {
     }
   }, 60_000)
 
+  it('a picture a phone uploaded goes the same way: refused without vision, sent with it', async () => {
+    for (const vision of [false, true]) {
+      const h = await harness([{ content: 'I see it.' }], { vision })
+      try {
+        const data = fakePng(40, 30)
+        const { uploadId } = await h.store.begin(h.root, 'photo.png', data.length, 'some-phone-uuid')
+        await h.store.chunk(uploadId, 0, data.toString('base64'), 'some-phone-uuid')
+        const att = await h.store.end(uploadId, 'some-phone-uuid')
+        const args = startArguments(h.session, 'Look', [att.id])
+        if (!vision) await expect(args).rejects.toThrow(NO_VISION_SENTENCE)
+        else expect((await args).attachments).toMatchObject([{ id: att.id, kind: 'image' }])
+        expect(h.requests).toHaveLength(0)
+      } finally {
+        await h.close()
+      }
+    }
+  }, 60_000)
+
   it('turns a picture into text in the request when the model cannot see it (a task that got through anyway)', async () => {
     const h = await harness([{ content: 'ok' }], { vision: false })
     try {

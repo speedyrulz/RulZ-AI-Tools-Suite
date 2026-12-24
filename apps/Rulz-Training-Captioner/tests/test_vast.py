@@ -1156,20 +1156,19 @@ def test_an_unwritten_caption_is_not_acked_and_blocks_destroy(tmp_path):
     assert not (vast.run_dir("run1") / "applied.txt").exists()  # a later recovery offers it again
 
 
-def test_window_nacks_a_caption_it_could_not_write(win, tmp_path):
-    import os
-    import stat
+def test_window_nacks_a_caption_it_could_not_write(win, tmp_path, monkeypatch):
     p = _image(tmp_path / "a.png")
     cap = tmp_path / "a.txt"
     cap.write_text("old", encoding="utf-8")
     win.model.add_paths([p])
     win.vast._begin("w1", False)
     win.vast_job_run, win.job_engine, win.snapshots = "w1", win.vast, {p: "old"}
-    os.chmod(cap, stat.S_IREAD)
-    try:
+
+    def locked(*a, **k):  # (a read-only file would not stop root on Linux)
+        raise PermissionError(13, "locked")
+    with monkeypatch.context() as m:
+        m.setattr("captioner.model.write_caption", locked)
         win._on_vast_item({"run": "w1", "id": "000000", "path": p, "kind": "caption", "text": "new", "cut": False})
-    finally:
-        os.chmod(cap, stat.S_IREAD | stat.S_IWRITE)
     assert "000000" in win.vast._unwritten and "000000" not in win.vast._acked
     win._on_vast_item({"run": "w1", "id": "000001", "path": p, "kind": "failed", "text": "HTTP 500", "cut": False})
     assert "000001" in win.vast._acked  # a failed image is logged: that is handled for good

@@ -10,19 +10,22 @@ import { InterviewTab } from '../components/InterviewTab'
 import { JobsSheet } from '../components/JobCards'
 import { NeedsComputer } from '../components/NeedsComputer'
 import { OutlineSheet } from '../components/OutlineSheet'
+import { ReadingBar } from '../components/ReadAloud'
 import { SearchSheet } from '../components/SearchSheet'
 import { StateTab } from '../components/StateTab'
 import { WriteTab } from '../components/WriteTab'
 import { Button, IconButton, Sheet, TopBar } from '../components/ui'
 import { cn } from '../lib/format'
-import { loadPref, savePref } from '../lib/native'
 import { flatScenes, scenePath, stillOpenAfterRefusal } from '../lib/outlineOps'
 import { needsTab } from '../lib/waiting'
 import { hasUnsent } from '../stores/draftSync'
 import { useScene } from '../stores/editor'
 import { useGuided } from '../stores/guided'
 import { useJobs } from '../stores/jobs'
+import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
+import { useResume } from '../stores/resume'
+import { sceneFor } from '../lib/resume'
 import { useUi, type Tab } from '../stores/ui'
 
 const TABS: { id: Tab; label: string; icon: typeof PenLine }[] = [
@@ -86,6 +89,7 @@ export function Workspace() {
   const copyRefused = useProject((s) => s.copyRefused)
   const folder = state?.folder
   const outline = state?.outline
+  const projectId = state?.project.id
 
   // The results the computer still holds for this project (from before the app was closed or the phone slept).
   useEffect(() => {
@@ -99,15 +103,15 @@ export function Workspace() {
     const all = flatScenes(outline)
     if (sceneId && all.some((s) => s.scene.id === sceneId)) return
     let cancelled = false
-    void loadPref<Record<string, string>>('lastScenes', {}).then((map) => {
+    void useResume.getState().ready().then(() => {
       if (cancelled) return
-      const wanted = map[folder]
+      const wanted = sceneFor(useResume.getState().data, useLink.getState().currentId ?? '', folder, projectId)
       setScene(all.find((s) => s.scene.id === wanted)?.scene.id ?? all[0]?.scene.id ?? null)
     })
     return () => {
       cancelled = true
     }
-  }, [folder, outline, sceneId, setScene])
+  }, [folder, outline, projectId, sceneId, setScene])
 
   // Open the scene's file when the scene changes.
   const found = outline && sceneId ? flatScenes(outline).find((s) => s.scene.id === sceneId) : undefined
@@ -115,16 +119,24 @@ export function Workspace() {
   useEffect(() => {
     if (!folder || !path) return
     void useScene.getState().open(folder, path).then((ok) => {
-      if (ok) return void loadPref<Record<string, string>>('lastScenes', {}).then((map) => savePref('lastScenes', { ...map, [folder]: sceneId }))
+      if (ok) return
       const now = useProject.getState().state?.outline
       if (!now || !sceneId) return
       const scenes = flatScenes(now).map((s) => ({ id: s.scene.id, path: scenePath(s.scene) }))
       const back = stillOpenAfterRefusal(scenes, { folder, id: sceneId }, useUi.getState().sceneId, useScene.getState().buffer)
       if (back) setScene(back)
     })
-    // sceneId is what picks path; it is only read to remember the choice.
+    // sceneId is what picks path.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [folder, path])
+
+  // Remember the scene that is open, by the name it has now (it can be renamed while it is open).
+  const isOpen = useScene((s) => !!s.buffer && s.buffer.folder === folder && s.buffer.path === path)
+  const title = found?.scene.title
+  useEffect(() => {
+    const { computerId } = useScene.getState()
+    if (isOpen && computerId && folder && sceneId && title !== undefined) useResume.getState().setLast(computerId, { folder, projectId, sceneId, sceneTitle: title })
+  }, [isOpen, folder, projectId, sceneId, title])
 
   /** The editor was closed by the owner's choice about a scene removed on the computer: the scene on screen is opened now. */
   const afterGone = (closedPath: string): void => {
@@ -207,6 +219,7 @@ export function Workspace() {
           </>
         )}
       </div>
+      <ReadingBar />
       {!focused && (
         <nav className="pb-safe px-safe shrink-0 border-t border-border bg-panel">
           <div className="grid grid-cols-6">

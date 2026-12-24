@@ -1,8 +1,10 @@
 """Settings and constants, without torch: the WebUI, race_plan and --check read them."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 
 DEFAULT_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
@@ -18,6 +20,8 @@ LATENT_CHANNELS = 64
 TEXT_TOKENS = 256
 LYRIC_TOKENS = 512
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
+MAIN_REPO = "ACE-Step/Ace-Step1.5"  # holds the VAE, the text encoder and the 2B turbo model
+TEXT_FOLDER = "Qwen3-Embedding-0.6B"  # the text encoder's folder in MAIN_REPO
 
 # Prompt template and instruction of ACE-Step's preprocessing (acestep/constants.py, MIT; github.com/ace-step/ACE-Step-1.5).
 DEFAULT_DIT_INSTRUCTION = "Fill the audio semantic mask based on the given conditions:"
@@ -34,6 +38,18 @@ class AceStepFiles:
     vae_dir: Path
     text_encoder_dir: Path
     silence_latent: Path
+
+
+def check_numbers(settings: object) -> None:
+    """Refuses an alpha, dropout, max_seconds or cache_max_seconds that is no usable number. The values stay as
+    written: 240 and 240.0 give the cached songs different keys."""
+    for k in ("alpha", "max_seconds", "cache_max_seconds"):
+        v = getattr(settings, k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+            raise ValueError(f"{k} must be a number above 0, not {v!r}")
+    v = settings.dropout
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.0 <= v < 1.0:
+        raise ValueError(f"dropout must be within [0, 1), not {v!r}")
 
 
 @dataclass
@@ -74,8 +90,9 @@ class AceStepSettings:
             raise ValueError(f"base_precision must be bf16 or int8, not {self.base_precision!r}")
         self.dora = bool(self.dora)
         self.section_crops = bool(self.section_crops)
-        if self.rank < 1 or self.max_seconds <= 0:
-            raise ValueError("rank must be >= 1 and max_seconds > 0")
+        if isinstance(self.rank, bool) or not isinstance(self.rank, int) or self.rank < 1:
+            raise ValueError(f"rank must be a whole number of at least 1, not {self.rank!r}")
+        check_numbers(self)
         if self.audio_source not in AUDIO_SOURCES:
             raise ValueError(f"audio_source must be mix or instrumental, not {self.audio_source!r}")
         if self.loudness_lufs is not None:
@@ -105,3 +122,18 @@ def custom_caption(caption: str, custom_tag: str = "", tag_position: str = "prep
     return caption
 
 
+def build_metas_str(bpm: Any, timesignature: Any, keyscale: Any, duration: Any) -> str:
+    """The metadata block of the prompt (ACE-Step's preprocess_utils.build_metas_str, MIT)."""
+    return (
+        f"- bpm: {bpm if bpm else 'N/A'}\n"
+        f"- timesignature: {timesignature if timesignature else 'N/A'}\n"
+        f"- keyscale: {keyscale if keyscale else 'N/A'}\n"
+        f"- duration: {duration} seconds\n"
+    )
+
+
+def build_text_prompt(caption: str, bpm: Any = None, timesignature: Any = "", keyscale: Any = "",
+                      duration: Any = 0, custom_tag: str = "", tag_position: str = "prepend") -> str:
+    """The text the text encoder reads (ACE-Step's preprocess_text.build_text_prompt, MIT)."""
+    metas = build_metas_str(bpm, timesignature, keyscale, duration)
+    return SFT_GEN_PROMPT.format(DEFAULT_DIT_INSTRUCTION, custom_caption(caption, custom_tag, tag_position), metas)

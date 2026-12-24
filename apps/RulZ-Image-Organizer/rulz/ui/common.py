@@ -34,6 +34,11 @@ def button(text: str = "", icon: str | None = None, *, primary=False, flat=False
     return b
 
 
+def button_text(name: str) -> str:
+    """A name as the text of a button or menu entry, where a single "&" would vanish and make an Alt shortcut."""
+    return name.replace("&", "&&")
+
+
 def menu_action(menu, icon_name: str, text: str, slot=None, token: str = "text", size: int = 20):
     """A menu entry whose icon follows the theme: a plain theme.icon() keeps its colour after a Dark/Light switch."""
     a = menu.addAction(theme.icon(icon_name, theme.C[token], size), text, slot) if slot is not None \
@@ -52,6 +57,7 @@ def show_menu(menu, pos) -> None:
 
 def label(text: str = "", name: str | None = None, wrap=False) -> QLabel:
     lb = QLabel(text)
+    lb.setTextFormat(Qt.PlainText)  # a name like "Tom <b>" is text, not formatting
     if name:
         lb.setObjectName(name)
     lb.setWordWrap(wrap)
@@ -255,7 +261,22 @@ def show_in_explorer(path: str) -> None:
         # splits an unquoted path at its commas. A Windows path can't hold a quote.
         subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
     elif os.path.isdir(os.path.dirname(path)):
-        os.startfile(os.path.dirname(path))
+        try:
+            os.startfile(os.path.dirname(path))
+        except OSError as e:
+            _tell_gone("Couldn't show the file", f"Windows couldn't open this folder:\n{os.path.dirname(path)}\n\n"
+                       f"{e.strerror or e}")
+    else:
+        _tell_gone("Couldn't show the file", f"The file and its folder can't be found right now:\n{path}\n\nIt may "
+                   "have been moved or deleted, or its drive isn't connected.")
+
+
+def _tell_gone(title: str, text: str) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from . import dialogs  # dialogs imports this module
+
+    dialogs.info(QApplication.activeWindow(), title, text)
 
 
 def launcher_env(environ=None, frozen: bool | None = None, bundle: str | None = None) -> dict:
@@ -317,8 +338,12 @@ def start_explorer(link) -> None:
 def open_default(path: str) -> None:
     try:
         os.startfile(path)
-    except OSError:
-        pass
+    except OSError as e:
+        if os.path.exists(path):
+            _tell_gone("Couldn't open the file", f"Windows couldn't open this file:\n{path}\n\n{e.strerror or e}")
+        else:
+            _tell_gone("Couldn't open the file", f"This file can't be found right now:\n{path}\n\nIt may have been "
+                       "moved or deleted, or its drive isn't connected.")
 
 
 def h_scroll(content: QWidget, height: int) -> QScrollArea:

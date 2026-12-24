@@ -11,7 +11,11 @@ import {
   benchGpuList,
   benchHasDraft,
   buildBenchRequest,
+  buildQueue,
   defaultBenchForm,
+  queueCandidates,
+  queueProblem,
+  queueSizeNote,
   runSizeNote,
   toggleKind,
   type AxisContext,
@@ -24,8 +28,9 @@ import { errorMessage, invoke } from '../../lib/api'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { cn } from '../../lib/format'
-import { activeBenchRun, useBench } from '../../stores/bench'
+import { benchActive, useBench } from '../../stores/bench'
 import { Button, Field, Input, NumberInput, Select, Switch } from '../ui'
+import { BenchQueuePicker } from './BenchQueuePicker'
 
 const HINTS: Record<BenchAxisKey, string> = {
   gpuLayers: 'How many layers sit on the GPU.',
@@ -91,12 +96,19 @@ function AxisCard({ axisKey, form, ctx, onChange }: { axisKey: BenchAxisKey; for
   )
 }
 
-/** Setup for a benchmark of one model: which settings to vary, the prompt, and Start. */
+/** A model's saved load settings, or why they could not be read. */
+const readBase = (modelId: string): Promise<LoadConfig | string> =>
+  invoke('models:getDefaults', modelId).then(
+    (d) => d.config,
+    (e) => errorMessage(e)
+  )
+
+/** Setup for a benchmark: which settings to vary, the prompt, further models to compare with, and Start. */
 export function BenchSetup({ model }: { model: ModelEntry }) {
-  const runs = useBench((s) => s.runs)
   const starting = useBench((s) => s.starting)
   const start = useBench((s) => s.start)
-  const running = !!activeBenchRun(runs)
+  const startSeries = useBench((s) => s.startSeries)
+  const active = useBench(benchActive)
   const [base, setBase] = useState<LoadConfig | null>(null)
   const [custom, setCustom] = useState(false)
   const [form, setForm] = useState<BenchForm>(defaultBenchForm)
@@ -104,6 +116,10 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
   const engine = useApp((s) => s.engine)
   const hardware = useModels((s) => s.hardware)
   const library = useModels((s) => s.models)
+  // Further models of the queue, and their saved load settings (or why they could not be read).
+  const [ticked, setTicked] = useState<string[]>([])
+  const [bases, setBases] = useState<Record<string, LoadConfig | string>>({})
+  const [checking, setChecking] = useState(false)
 
   // The builds the load form's picker offers; the build is only varied when there is a choice.
   useEffect(() => {
@@ -148,6 +164,37 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
   )
   const built = useMemo(() => (base ? buildBenchRequest(form, { modelId: model.id, base, available, ...axisCtx }) : null), [form, base, model.id, available, axisCtx])
   const count = built ? comboCount(built.request.axes) : 0
+  const others = useMemo(() => queueCandidates(library, model.id), [library, model.id])
+  const picked = useMemo(() => ticked.filter((id) => others.some((m) => m.id === id)), [ticked, others])
+  const queueOf = (from: Record<string, LoadConfig | string | undefined>) =>
+    buildQueue(form, [model, ...picked.flatMap((id) => others.filter((m) => m.id === id))], from, available, library, axisCtx)
+  const queue = picked.length ? queueOf({ ...bases, [model.id]: base ?? undefined }) : []
+  const problem = picked.length ? queueProblem(queue) : (built?.problem ?? null)
+  const ready = picked.length ? queue.every((q) => q.request) : !!built
+  const toggleModel = (id: string, on: boolean): void => {
+    setTicked((cur) => (on ? [...cur.filter((x) => x !== id), id] : cur.filter((x) => x !== id)))
+    if (on) void readBase(id).then((b) => setBases((cur) => ({ ...cur, [id]: b })))
+  }
+  const begin = async (): Promise<void> => {
+    if (!picked.length) {
+      if (built) void start(built.request)
+      return
+    }
+    setChecking(true)
+    try {
+      // Read again: a result can have been saved as a model's defaults since it was ticked.
+      const fresh = Object.fromEntries(await Promise.all([model.id, ...picked].map(async (id) => [id, await readBase(id)] as const)))
+      setBases((cur) => ({ ...cur, ...fresh }))
+      const own = fresh[model.id]
+      if (typeof own !== 'string') setBase(own)
+      const now = queueOf(fresh)
+      const why = queueProblem(now)
+      if (why) toast.error(why)
+      else await startSeries(now.flatMap((q) => (q.request ? [q.request] : [])))
+    } finally {
+      setChecking(false)
+    }
+  }
   const setAxis = (k: BenchAxisKey, f: AxisForm): void => setForm((cur) => ({ ...cur, axes: { ...cur.axes, [k]: f } }))
   const set = <K extends keyof BenchForm>(k: K, v: BenchForm[K]): void => setForm((cur) => ({ ...cur, [k]: v }))
 
@@ -168,6 +215,8 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
         <div className="text-muted">{base ? baseSummary(base, benchBuildLabels(builds)) : 'Reading the settings…'}</div>
         <div className="mt-0.5 text-faint">Settings you do not vary keep these values.</div>
       </div>
+
+      {others.length > 0 && <BenchQueuePicker page={model} others={others} picked={picked} queue={queue} buildLabels={benchBuildLabels(builds)} onToggle={toggleModel} />}
 
       <div className="space-y-2">
         {available.map((k) => (
@@ -230,24 +279,25 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
       <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
         <TriangleAlert size={14} className="mt-px shrink-0" />
         <div>
-          Starting unloads every loaded model, loads this model again for each combination, and uses the GPUs for the whole run. Do not use the
-          model or the GPUs meanwhile, or the numbers will be off.
+          {picked.length
+            ? 'Starting unloads every loaded model, loads each ticked model again for each of its combinations, and uses the GPUs until the last model is done. Chat and other jobs wait for the whole queue. Do not use the GPUs meanwhile, or the numbers will be off.'
+            : 'Starting unloads every loaded model, loads this model again for each combination, and uses the GPUs for the whole run. Do not use the model or the GPUs meanwhile, or the numbers will be off.'}
         </div>
       </div>
 
       <div className="flex items-center gap-3">
-        <div className={cn('min-w-0 flex-1 text-[11.5px] tabular-nums', built?.problem ? 'text-danger' : 'text-faint')}>
-          {built?.problem ?? runSizeNote(count, form.repeats, form.kinds.length)}
+        <div className={cn('min-w-0 flex-1 text-[11.5px] tabular-nums', problem ? 'text-danger' : 'text-faint')}>
+          {problem ?? (picked.length ? queueSizeNote(queue, form.repeats, form.kinds.length) : runSizeNote(count, form.repeats, form.kinds.length))}
         </div>
         <Button
           variant="primary"
-          disabled={!built || !!built.problem || running || starting}
-          onClick={() => built && void start(built.request)}
+          disabled={!ready || !!problem || active || checking}
+          onClick={() => void begin()}
         >
           <Play size={14} /> Start benchmark
         </Button>
       </div>
-      {running && <div className="text-right text-[11.5px] text-faint">A benchmark is already running.</div>}
+      {active && !starting && <div className="text-right text-[11.5px] text-faint">A benchmark is already running.</div>}
     </section>
   )
 }

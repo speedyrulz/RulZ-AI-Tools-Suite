@@ -31,7 +31,8 @@ def copy(tmp_path):
     (site / 'pip').mkdir()
     (site / 'pip' / '__init__.py').write_text('')
     (site / 'pip' / '__main__.py').write_text(
-        'import pathlib, sys\n'
+        'import sys\n'
+        'if sys.argv[1:] == ["--version"]:\n    sys.exit(0)\n'  # pip itself is fine: the launcher keeps this environment
         f'open({str(tmp_path / "pip.txt")!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(1)\n')
     return app, site
 

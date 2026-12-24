@@ -34,13 +34,17 @@ from torch.utils.checkpoint import checkpoint
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
+from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_item_audio, mono_entry_current, resolve_device,
                                torch_dtype)
 from .settings import (  # noqa: F401 - also read from here
     SAMPLE_RATE, FRAME_RATE, LATENT_CHANNELS, TARGETS, EXPERTS, AUDIO_SOURCES, TOKENIZER_BLOCK, PROMPT_FORMAT,
     TOKENIZER_JSON_KEY, NAR_PREFIX, AR_PREFIX, COMFY_NAR, COMFY_AR, INSTRUMENTAL, _SECTION, YuE2Settings)
 
 log = logging.getLogger("rulzmusic")
+
+# MERT's repository holds Python that runs here (trust_remote_code): only this revision, which was read before it was
+# set, never whatever was uploaded last. Read the code of a newer one before changing it.
+MERT_REVISION = "2c4d36a053fa7c7c3f94a681c829b33f1994eb2e"
 
 
 @dataclass
@@ -166,7 +170,9 @@ class YuE2Stage(Stage):
         if self._semantic is None:
             from .vendor.tokenizer import SemanticTokenizer
 
-            self._semantic = SemanticTokenizer(str(self.files.head), mert_repo=self.files.mert)
+            self._semantic = SemanticTokenizer(
+                str(self.files.head), mert_repo=self.files.mert,
+                revision=None if Path(self.files.mert).is_dir() else MERT_REVISION)
         return self._semantic.to(resolve_device(self.settings.device))
 
     def release_encoders(self) -> None:
@@ -214,7 +220,7 @@ class YuE2Stage(Stage):
         s = self.settings
         wave = item.get("waveform")
         if wave is None:
-            wave = load_audio_stereo(item["audio_path"], SAMPLE_RATE, s.cache_max_seconds)
+            wave = load_item_audio(item, SAMPLE_RATE, s.cache_max_seconds)
         wave = wave.float()
         if wave.ndim == 1:
             wave = wave.unsqueeze(0)

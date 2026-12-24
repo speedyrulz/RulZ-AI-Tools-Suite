@@ -25,12 +25,15 @@ const fake = vi.hoisted(() => ({
   /** Addresses loadURL was called with. */
   loads: [] as string[],
   windows: [] as { destroyed: boolean }[],
+  /** The options each window was made with, and what capturePage gives. */
+  windowOptions: [] as Record<string, unknown>[],
+  capture: (): Promise<unknown> => Promise.reject(new Error('not asked for')),
   /** Each clearCache call: whether a window was open then. */
   cacheClears: [] as boolean[],
   /** webRequest calls: 'onBeforeRequest:set' (a handler) or 'onBeforeRequest:cleared' (null), and so on. */
   handlers: [] as string[],
   /** DevTools protocol commands sent, and the protocol's message listener. */
-  commands: [] as { method: string; params?: unknown }[],
+  commands: [] as { method: string; params?: unknown; sessionId?: string }[],
   dbgListener: null as null | ((e: unknown, method: string, params: unknown) => void),
   ses: null as null | EventEmitter,
   /** Another tool has the window's debugger; how often this check detached one. */
@@ -38,7 +41,9 @@ const fake = vi.hoisted(() => ({
   detaches: 0,
   /** The request filter now on the partition, and whether installing onCompleted throws. */
   beforeRequest: null as null | ((d: unknown, cb: (r: unknown) => void) => void),
-  completedThrows: false
+  completedThrows: false,
+  /** The addresses each request filter was put on for. */
+  filterUrls: [] as string[][]
 }))
 
 vi.mock('electron', async () => {
@@ -53,7 +58,7 @@ vi.mock('electron', async () => {
       on: (_event: string, listener: (e: unknown, method: string, params: unknown) => void): void => {
         fake.dbgListener = listener
       },
-      sendCommand: async (method: string, params?: unknown): Promise<unknown> => (fake.commands.push({ method, params }), {}),
+      sendCommand: async (method: string, params?: unknown, sessionId?: string): Promise<unknown> => (fake.commands.push({ method, params, ...(sessionId ? { sessionId } : {}) }), {}),
       isAttached: (): boolean => this.attached || fake.foreignDebugger,
       detach: (): void => {
         fake.detaches++
@@ -65,6 +70,9 @@ vi.mock('electron', async () => {
     setWindowOpenHandler(): void {}
     isLoading(): boolean {
       return false
+    }
+    capturePage(): Promise<unknown> {
+      return fake.capture()
     }
     reload(): void {
       fake.onReload(this)
@@ -80,8 +88,9 @@ vi.mock('electron', async () => {
   class BrowserWindow {
     webContents = new WebContents()
     destroyed = false
-    constructor() {
+    constructor(options: Record<string, unknown>) {
       if (fake.windowThrows) throw new Error('no window today')
+      fake.windowOptions.push(options)
       fake.windows.push(this)
     }
     loadURL(url: string): Promise<void> {
@@ -101,6 +110,7 @@ vi.mock('electron', async () => {
       const handler = args.at(-1)
       if (name === 'onCompleted' && handler !== null && fake.completedThrows) throw new Error('webRequest is busy')
       fake.handlers.push(`${name}:${handler === null ? 'cleared' : 'set'}`)
+      if (name === 'onBeforeRequest') fake.filterUrls.push((args[0] as { urls: string[] }).urls)
       if (name === 'onBeforeRequest') fake.beforeRequest = handler as typeof fake.beforeRequest
     }
   const ses = Object.assign(new EventEmitter(), {
@@ -128,6 +138,8 @@ async function timed<T>(p: Promise<T>): Promise<{ value: T; ms: number }> {
 describe('check_page window', () => {
   beforeEach(() => {
     fake.windows.length = 0
+    fake.windowOptions.length = 0
+    fake.capture = () => Promise.reject(new Error('not asked for'))
     fake.handlers.length = 0
     fake.loads.length = 0
     fake.cacheClears.length = 0
@@ -146,6 +158,7 @@ describe('check_page window', () => {
     fake.detaches = 0
     fake.beforeRequest = null
     fake.completedThrows = false
+    fake.filterUrls.length = 0
   })
 
   /** What the request filter on the partition says to a request. */
@@ -161,6 +174,104 @@ describe('check_page window', () => {
     expect(verdict('https://tracker.example/collect', 'POST', 'other')).toEqual({ cancel: true })
     expect(fake.ses!.listenerCount('will-download')).toBe(0)
   }
+
+  /** What capturePage gives: a small picture whose PNG and JPEG say which they are. */
+  const captured = (alpha = 255) => ({
+    isEmpty: () => false,
+    getSize: () => ({ width: 2, height: 1 }),
+    toPNG: () => Buffer.from('png'),
+    toJPEG: () => Buffer.from('jpeg'),
+    toBitmap: () => Buffer.from([1, 2, 3, alpha, 1, 2, 3, alpha])
+  })
+
+  it("keeps the agent's window at 1280x800; a size is the page's own, without the frame", async () => {
+    await checkPageInWindow(target, 0, undefined, [{ do: 'wait', seconds: 0 }], { screenshot: true })
+    expect(fake.windowOptions[0]).toMatchObject({ show: false, width: 1280, height: 800 })
+    expect(fake.windowOptions[0]).not.toHaveProperty('useContentSize')
+    await checkPageInWindow(target, 0, undefined, [], { size: { width: 390, height: 844 } })
+    expect(fake.windowOptions[1]).toMatchObject({ show: false, width: 390, height: 844, useContentSize: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  })
+
+  it("the agent's screenshot is a PNG when that is small enough, the phone's picture a JPEG (a PNG only with see-through parts)", async () => {
+    fake.capture = async () => captured()
+    expect((await checkPageInWindow(target, 0, undefined, [], { screenshot: true })).screenshot?.mime).toBe('image/png')
+    expect((await checkPageInWindow(target, 0, undefined, [], { screenshot: 'jpeg' })).screenshot).toMatchObject({ mime: 'image/jpeg', bytes: Buffer.from('jpeg') })
+    fake.capture = async () => captured(0)
+    expect((await checkPageInWindow(target, 0, undefined, [], { screenshot: 'jpeg' })).screenshot?.mime).toBe('image/png')
+    expect((await checkPageInWindow(target, 0, undefined)).screenshot).toBeUndefined()
+  })
+
+  it("a stopped phone picture waits for a clear still under way; a stopped check of the agent ends at once, as before", async () => {
+    let cleared!: () => void
+    fake.clear = () => new Promise<void>((r) => (cleared = r))
+    const stop = new AbortController()
+    let ended = false
+    const picture = checkPageInWindow(target, 0, stop.signal, [], { screenshot: 'jpeg' }).then(() => (ended = true))
+    stop.abort()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(ended).toBe(false)
+    cleared()
+    await picture
+    fake.clear = never
+    const stopCheck = new AbortController()
+    setTimeout(() => stopCheck.abort(), 20)
+    const { ms } = await timed(checkPageInWindow(target, 0, stopCheck.signal, [], { screenshot: true }))
+    expect(ms).toBeLessThan(1000)
+  })
+
+  it('asks which files a pictured page may load, whatever loads them, and keeps the web rules of a normal check', async () => {
+    const page = { url: 'file:///C:/app/index.html', allowedPrefix: 'file:///C:/app/' }
+    const ask = (url: string, resourceType: string, method = 'GET'): Promise<unknown> => new Promise((resolve) => fake.beforeRequest!({ url, method, resourceType }, resolve))
+    const kinds = ['mainFrame', 'subFrame', 'stylesheet', 'script', 'image', 'font', 'object', 'xhr', 'media', 'other']
+    let got: Record<string, unknown> = {}
+    fake.load = async (url) => {
+      if (url === 'about:blank') return
+      got = { web: await ask('https://cdn.example/lib.js', 'script'), send: await ask('https://x.example/', 'xhr', 'POST'), frame: await ask('https://x.example/', 'subFrame'), local: await ask('http://localhost:1/pic.png', 'image') }
+      for (const k of kinds) got[k] = [await ask('file:///C:/app/ok', k), await ask('file:///C:/app/.env', k), await ask('file:///C:/app/broken', k)]
+    }
+    const allowFile = async (url: string): Promise<boolean> => {
+      if (url.endsWith('broken')) throw new Error('the disk is gone')
+      return url.endsWith('ok')
+    }
+    const web = { web: {}, send: { cancel: true }, frame: { cancel: true }, local: {} }
+    const report = await checkPageInWindow(page, 0, undefined, [], { allowFile })
+    expect(got).toEqual({ ...web, ...Object.fromEntries(kinds.map((k) => [k, [{}, { cancel: true }, { cancel: true }]])) })
+    expect(report.blocked).toContainEqual({ kind: 'request', url: 'file:///C:/app/.env', method: 'GET', step: undefined })
+    // ftp is looked at only when files are limited: an ordinary check stays as it was.
+    expect(fake.filterUrls).toEqual([expect.arrayContaining(['file:///*', 'file://*/*', 'ftp://*/*']), expect.not.arrayContaining(['ftp://*/*'])])
+    fake.filterUrls.length = 0
+    await checkPageInWindow(page, 0, undefined)
+    for (const urls of fake.filterUrls) expect(urls).toEqual(['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file:///*', 'file://*/*'])
+    expect(got).toMatchObject(web)
+  })
+
+  it('a file page whose files are limited runs no workers (they load past the filter); every other page is left as it was', async () => {
+    const page = { url: 'file:///C:/app/index.html', allowedPrefix: 'file:///C:/app/' }
+    const allowFile = async (): Promise<boolean> => true
+    const hold = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }
+    fake.load = async (url) => {
+      if (url === 'about:blank') return
+      for (const type of ['worker', 'shared_worker', 'iframe']) fake.dbgListener?.({}, 'Target.attachedToTarget', { sessionId: `s-${type}`, targetInfo: { type }, waitingForDebugger: true })
+    }
+    await checkPageInWindow(page, 0, undefined, [], { allowFile })
+    expect(fake.commands.filter((c) => /^(Target|Runtime)\./.test(c.method))).toEqual([
+      { method: 'Target.setAutoAttach', params: hold },
+      { method: 'Target.setAutoAttach', params: hold, sessionId: 's-iframe' },
+      { method: 'Runtime.runIfWaitingForDebugger', params: {}, sessionId: 's-iframe' }
+    ])
+    expect(fake.windowOptions[0]).toMatchObject({ webPreferences: { disableBlinkFeatures: 'SharedWorker' } })
+    // A coding practice page too.
+    fake.commands.length = 0
+    await checkPageInWindow({ ...page, practiceFolder: 'C:\\app' }, 0, undefined)
+    expect(fake.commands).toContainEqual({ method: 'Target.setAutoAttach', params: hold })
+    expect(fake.windowOptions[1]).toMatchObject({ webPreferences: { disableBlinkFeatures: 'SharedWorker' } })
+    fake.load = () => Promise.resolve()
+    fake.commands.length = 0
+    await checkPageInWindow(target, 0, undefined, [], { allowFile })
+    await checkPageInWindow(page, 0, undefined)
+    expect(fake.commands.filter((c) => c.method === 'Target.setAutoAttach')).toEqual([])
+    for (const o of fake.windowOptions.slice(2)) expect(o.webPreferences).toEqual({ partition: 'check-page', sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false })
+  })
 
   it('reads the page when nothing stops it', async () => {
     const report = await checkPageInWindow(target, 0, new AbortController().signal)

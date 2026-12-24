@@ -1,18 +1,20 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { Brain, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import type { PlaceRef } from '@shared/chatSearch'
 import { formatDuration } from '../../lib/format'
 import { openAfterThinking } from '../../lib/thinking'
 
 export { splitThink } from '../../lib/thinking'
-import { Markdown } from './Markdown'
+import { JumpContext, Markdown } from './Markdown'
 
 export function ThinkingBlock({
   reasoning,
   streaming,
   durationMs,
   defaultOpen,
-  keepOpen
+  keepOpen,
+  reveal
 }: {
   reasoning: string
   /** True while the model is still producing reasoning. */
@@ -21,6 +23,8 @@ export function ThinkingBlock({
   defaultOpen: boolean
   /** Stay open after the model finishes thinking. */
   keepOpen: boolean
+  /** A search jumped to this thinking: open it. */
+  reveal?: PlaceRef | null
 }) {
   const [open, setOpen] = useState(defaultOpen || streaming)
   const [startedAt] = useState(() => Date.now())
@@ -33,8 +37,14 @@ export function ThinkingBlock({
   }, [streaming])
 
   useEffect(() => {
-    if (!streaming) setOpen((o) => openAfterThinking(o, { defaultOpen, keepOpen }))
+    // Not run again when `reveal` changes: closing the find bar must not fold the block.
+    if (!streaming) setOpen((o) => openAfterThinking(o, { defaultOpen, keepOpen, revealed: !!reveal }))
   }, [streaming, defaultOpen, keepOpen])
+
+  // After the effect above, which folds the block when it is first drawn.
+  useEffect(() => {
+    if (reveal) setOpen(true)
+  }, [reveal])
 
   const label = streaming
     ? `Thinking… ${formatDuration(Date.now() - startedAt)}`
@@ -50,8 +60,10 @@ export function ThinkingBlock({
         <ChevronRight size={13} className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
       </Collapsible.Trigger>
       <Collapsible.Content>
-        <div className="mt-2 border-l-2 border-border pl-3 text-[13px] text-muted">
-          <Markdown text={reasoning || '…'} live={streaming} />
+        <div data-find="thinking" className="mt-2 border-l-2 border-border pl-3 text-[13px] text-muted">
+          <JumpContext value={reveal ?? null}>
+            <Markdown text={reasoning || '…'} live={streaming} />
+          </JumpContext>
         </div>
       </Collapsible.Content>
     </Collapsible.Root>

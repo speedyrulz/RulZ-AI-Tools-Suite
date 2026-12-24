@@ -2,7 +2,7 @@ import type { LoraInfo } from '@shared/types'
 import { FreeMemoryButton } from '../FreeMemoryButton'
 import { MAX_SEED } from '@shared/types'
 import { EXTEND_MIN_FRAMES, EXTEND_OVERLAP, VIDEO_FRAME_STEP, VIDEO_MAX_FRAMES, VIDEO_MAX_SECONDS, VIDEO_MIN_SECONDS, extendMaxLength, extendProblem } from '@shared/video'
-import { AlertTriangle, ChevronDown, Clapperboard, Dices, FolderOpen, Loader2, Plus, Search, StretchHorizontal, X } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Clapperboard, Dices, FolderOpen, Loader2, Plus, StretchHorizontal, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
 import {
@@ -12,7 +12,6 @@ import {
   canGenerate,
   enabledTriggers,
   familyLabel,
-  filterLoras,
   findVariant,
   loraNote,
   missingLines,
@@ -22,9 +21,9 @@ import {
   visibleChecks,
   type LoraEntry
 } from '../../lib/create'
+import { CLIPS_MAX, batchRendering, batchTakes } from '../../lib/takes'
 import { cn, splitFile } from '../../lib/format'
 import { STATE_LABELS, jobFraction, stateTone } from '../../lib/jobs'
-import { onEscape } from '../create/LoraStack'
 import { useBatchPreview } from '../create/PreviewPane'
 import {
   DEFAULT_VIDEO_SIZES,
@@ -47,12 +46,16 @@ import { useApp } from '../../stores/app'
 import { useCardView } from '../../stores/cards'
 import { useCatalog } from '../../stores/catalog'
 import { batchResults, useCreate } from '../../stores/create'
-import { openPicture } from '../../stores/events'
+import { useJobs } from '../../stores/jobs'
 import { useServers } from '../../stores/servers'
 import { effectiveExtendLength, useVideo } from '../../stores/video'
 import { usePromptHelperBusy } from '../../stores/promptHelper'
+import { LoraPicker } from '../LoraPicker'
 import { PromptHelperBar } from '../PromptHelperBar'
 import { RentalCardLine } from '../rental/CardLine'
+import { RescanButton } from '../RescanButton'
+import { TakeStrip } from './Takes'
+import { useTimeEstimate } from './useTimeEstimate'
 import { Badge, Button, Card, Chip, EmptyState, Field, IconButton, Input, NumberInput, ProgressBar, Segmented, Select, Textarea } from '../ui'
 
 export function ModeSwitch() {
@@ -320,12 +323,17 @@ export function SeedCardGpu() {
   const seedMode = useVideo((s) => s.seedMode)
   const setSeedMode = useVideo((s) => s.setSeedMode)
   const lastSeed = useVideo((s) => s.lastSeed)
+  const clips = useVideo((s) => s.clips)
+  const setClips = useVideo((s) => s.setClips)
   const gpu = useVideo((s) => s.gpu)
   const setGpu = useVideo((s) => s.setGpu)
   const { online, options, sum, effective } = useCardView(gpu)
   return (
     <Card title="Seed and card">
       <div className="space-y-4">
+        <Field label="Clips" hint={clips > 1 ? (seedMode === 'random' ? 'Each clip gets its own random seed.' : 'The seeds count up, one per clip.') : undefined}>
+          <NumberInput ariaLabel="Clips" className="w-20" value={clips} min={1} max={CLIPS_MAX} step={1} onCommit={setClips} />
+        </Field>
         <Segmented
           label="Seed mode"
           value={seedMode}
@@ -405,44 +413,31 @@ export function VideoLoraStack() {
   const recipe = useVideo((s) => s.recipe())
   const catalog = useCatalog((s) => s.loras)
   const [adding, setAdding] = useState(false)
-  const [search, setSearch] = useState('')
   const offered = useMemo(() => videoLoras(catalog, recipe), [catalog, recipe])
-  const list = useMemo(() => filterLoras(offered, search, stack.map((l) => l.file)), [offered, search, stack])
   const infoByFile = useMemo(() => new Map(catalog.map((l) => [l.file, l])), [catalog])
   return (
     <Card
       title="LoRAs"
       actions={
-        <Button size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
-          <Plus size={14} />
-          Add LoRA
-        </Button>
+        <div className="flex items-center gap-1">
+          <RescanButton onRescanned={() => void useVideo.getState().runCheck()} />
+          <Button size="sm" onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+            <Plus size={14} />
+            Add LoRA
+          </Button>
+        </div>
       }
     >
       <div className="space-y-3">
         {adding && (
-          <div className="space-y-2 rounded-lg border border-border bg-sunken p-2" onKeyDown={onEscape(() => setAdding(false))}>
-            <div className="relative">
-              <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
-              <Input aria-label="Search LoRAs" placeholder="Search LoRAs" className="pl-9" value={search} autoFocus onChange={(e) => setSearch(e.target.value)} />
-            </div>
-            <ul className="max-h-56 space-y-0.5 overflow-y-auto">
-              {list.slice(0, 80).map((l) => (
-                <li key={l.file}>
-                  <button
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover"
-                    onClick={() => {
-                      add(l)
-                      setAdding(false)
-                    }}
-                  >
-                    <span className="min-w-0 truncate">{l.file}</span>
-                  </button>
-                </li>
-              ))}
-              {list.length === 0 && <li className="px-2 py-2 text-xs text-faint">No MiniMax H3 video LoRA matches.</li>}
-            </ul>
-          </div>
+          <LoraPicker
+            loras={offered}
+            taken={stack.map((l) => l.file)}
+            onPick={add}
+            onClose={() => setAdding(false)}
+            showFamily={false}
+            emptyText="No MiniMax H3 video LoRA matches."
+          />
         )}
         {stack.length === 0 ? (
           <p className="text-[13px] text-muted">No LoRAs. Only LoRAs trained for MiniMax H3 video are offered.</p>
@@ -471,15 +466,19 @@ export function AdvancedCard() {
   const list = slot ? slotFiles(files[slot.folder] ?? [], slot.filter, current) : []
   return (
     <Card>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center justify-between font-[family-name:var(--font-display)] text-[15px] font-semibold"
-      >
-        Advanced
-        <ChevronDown size={16} className={cn('text-muted transition-transform', open && 'rotate-180')} />
-      </button>
+      {/* Rescan sits beside the toggle, not in it, and shows while closed: this is the page's only model card. */}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className="flex min-w-0 flex-1 items-center justify-between font-[family-name:var(--font-display)] text-[15px] font-semibold"
+        >
+          Advanced
+          <ChevronDown size={16} className={cn('text-muted transition-transform', open && 'rotate-180')} />
+        </button>
+        {slot && <RescanButton onRescanned={() => void useVideo.getState().runCheck()} />}
+      </div>
       {open && (
         <div className="mt-4 space-y-4">
           <Field label="Knots" hint="The 7 sigma values of the 6 sampling steps, comma separated, from 1000 down to 0.">
@@ -531,6 +530,8 @@ export function VideoBar() {
   const statuses = useServers((s) => s.statuses)
   const view = useCardView(gpu)
   const { effective, hasTarget } = view
+  const clips = useVideo((s) => s.clips)
+  const estimate = useTimeEstimate()
   const names = useMemo(() => {
     const byId = new Map(statuses.map((s) => [s.id, s]))
     return Object.fromEntries(servers.map((s) => [s.id, serverLabel(s, byId.get(s.id))]))
@@ -564,18 +565,24 @@ export function VideoBar() {
       {blocker && <p className="text-center text-xs text-faint">{blocker}</p>}
       <Button variant="primary" size="lg" className="w-full" disabled={!allowed || submitting} onClick={() => void generate()}>
         {submitting ? <Loader2 size={16} className="animate-spin" /> : mode === 'extend' ? <StretchHorizontal size={16} /> : <Clapperboard size={16} />}
-        {mode === 'extend' ? 'Extend' : 'Generate'}
+        {clips > 1 ? `Render ${clips} clips` : mode === 'extend' ? 'Extend' : 'Generate'}
       </Button>
+      {estimate && <p className="text-center text-xs text-faint tabular-nums">{estimate}</p>}
       <p className="text-center text-xs text-faint">Ctrl+Enter</p>
     </div>
   )
 }
 
-/** Live preview, progress and time left of the batch; the finished clip plays here. */
+/** Live preview, progress and time left while clips of the batch render; the finished clips play below. */
 export function VideoPreview() {
   const mode = useVideo((s) => s.mode)
   const batchId = useVideo((s) => s.batchId)
+  const byPrompt = useVideo((s) => s.byPrompt)
+  const batchClips = useVideo((s) => s.batchClips)
+  const gone = useVideo((s) => s.batchGone)
+  const loadBatch = useVideo((s) => s.loadBatch)
   const recent = useCreate((s) => s.recent)
+  const jobs = useJobs((s) => s.jobs)
   const servers = useServers((s) => s.servers)
   const [now, setNow] = useState(() => Date.now())
   const { job, frame } = useBatchPreview(batchId)
@@ -585,8 +592,19 @@ export function VideoPreview() {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [active])
-  const results = batchResults(recent, batchId).filter((i) => i.kind === 'video')
-  const clip = results[results.length - 1]
+  // The library is the truth: read when the page is shown, when a clip of the batch is filed, and when the window comes
+  // back (a clip may have been deleted in Explorer).
+  const filed = batchResults(recent, batchId)
+    .map((i) => i.id)
+    .join()
+  useEffect(() => {
+    void loadBatch(filed !== '')
+  }, [batchId, filed, loadBatch])
+  useEffect(() => {
+    const again = (): void => void loadBatch(filed !== '')
+    window.addEventListener('focus', again)
+    return () => window.removeEventListener('focus', again)
+  }, [filed, loadBatch])
   const serverName = servers.find((s) => s.id === job?.serverId)?.name
   const left = job ? videoTimeLeft(job, now) : null
 
@@ -597,23 +615,32 @@ export function VideoPreview() {
       </EmptyState>
     )
   }
+  const takes = batchTakes(jobs, batchClips, batchId, byPrompt)
+  const rendering = batchRendering(jobs, batchId)
+  const count = jobs.filter((j) => j.batchId === batchId).length
+  const live = rendering || (takes.length === 0 && !gone)
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">{clip ? 'Your clip' : 'Live preview'}</h2>
-        {job && <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>}
+        <h2 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">{live ? 'Live preview' : takes.length > 1 ? 'Your clips' : 'Your clip'}</h2>
+        {job && live && <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>}
+        {job && live && count > 1 && (
+          <span className="text-xs text-faint tabular-nums">
+            Clip {job.index + 1} of {count}
+          </span>
+        )}
         {serverName && <span className="text-xs text-faint">{serverName}</span>}
       </div>
-      <div className="flex aspect-video max-h-[60vh] w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-media">
-        {clip ? (
-          <video key={clip.id} src={api().library.mediaUrl(clip.id)} controls className="size-full object-contain" aria-label="The finished clip" />
-        ) : frame ? (
-          <img src={frame} alt="Preview of the clip being made" className="size-full object-contain" />
-        ) : (
-          <span className="text-[13px] text-faint">{job?.waitReason ?? 'No preview yet'}</span>
-        )}
-      </div>
-      {job && !clip && (
+      {live && (
+        <div className="flex aspect-video max-h-[60vh] w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-media">
+          {frame ? (
+            <img src={frame} alt="Preview of the clip being made" className="size-full object-contain" />
+          ) : (
+            <span className="text-[13px] text-faint">{job?.waitReason ?? 'No preview yet'}</span>
+          )}
+        </div>
+      )}
+      {job && live && (
         <div className="space-y-1.5">
           <ProgressBar value={jobFraction(job)} />
           <FreeMemoryButton job={job} />
@@ -624,10 +651,10 @@ export function VideoPreview() {
           </div>
         </div>
       )}
-      {clip && (
-        <Button size="sm" onClick={() => openPicture(clip.id)}>
-          Open in the Gallery
-        </Button>
+      {takes.length > 0 ? (
+        <TakeStrip key={batchId} takes={takes} ended={!rendering} />
+      ) : (
+        !live && <p className="text-[13px] text-muted">The clips of this batch are not in the library any more.</p>
       )}
     </section>
   )

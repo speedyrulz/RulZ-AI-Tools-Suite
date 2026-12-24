@@ -46,6 +46,9 @@ EXCLUDED_DIR = "excluded_by_look"
 MATCH, BORDERLINE, FENCE_FLOOR = 0.45, 0.30, 0.25
 MIN_FACES = 4  # the fence needs this many scored faces
 CAPTION_EXTS = (".txt", ".json")
+# In <dataset>/.rulz_cache: {"from": {name in excluded_by_look: the name it had}} for pictures set aside one at a time
+# that had to take a numbered name there, so that bringing one back gives it its own name again.
+ORIGINS_FILE = "set_aside.json"
 
 
 def verdict(score, kind: str = "face", median=None, cutoff=None) -> str:
@@ -115,7 +118,10 @@ def _finite(v) -> float | None:
     """A score, median or cutoff as a finite float, else None (a string, NaN, Infinity, a list)."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    v = float(v)
+    try:
+        v = float(v)
+    except OverflowError:  # (an integer of more than 308 digits)
+        return None
     return v if math.isfinite(v) else None
 
 
@@ -163,7 +169,7 @@ def load_scores(folder, kind: str = "face") -> dict | None:
             continue
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # (RecursionError: nested very deep)
             log.warning("Could not read %s", p)
             continue
         # The file is not trusted: every name passes safe_name before it is joined to the folder (a UNC or ".."
@@ -217,15 +223,48 @@ def _same_bytes(a: Path, b: Path) -> bool:
 def _free(target: Path, image: Path | None) -> bool:
     """`target` is free for `image`: no file there, and no caption under its stem either (a picture put there must
     never read a caption that was there before), except the same caption bytes an earlier sibling left (a.png and
-    a.jpg sharing a.txt)."""
-    if target.exists():
+    a.jpg sharing a.txt). A picture of the same stem already there must have the same captions as well: else one of
+    the two would get a caption that was never its own."""
+    if os.path.lexists(target):
         return False
     for ext in CAPTION_EXTS:
         t = target.with_suffix(ext)
         if t.exists() and not (image is not None and image.with_suffix(ext).is_file()
                                and _same_bytes(image.with_suffix(ext), t)):
             return False
+    if image is not None and _stem_shared(target):
+        for ext in CAPTION_EXTS:
+            if image.with_suffix(ext).is_file() and not target.with_suffix(ext).exists():
+                return False
     return True
+
+
+def _stem_shared(p: Path, media=None) -> bool:
+    """Another picture (`media`: another set of endings) with p's stem is in p's folder."""
+    from .dataset import IMAGE_EXTS
+
+    media = IMAGE_EXTS if media is None else media
+    key = os.path.normcase(p.stem)  # (on Windows a.png and A.jpg share a.txt)
+    try:
+        return any(q.is_file() and os.path.normcase(q.stem) == key and q != p and q.suffix.lower() in media
+                   for q in p.parent.iterdir())
+    except OSError:
+        return False
+
+
+def _rename(src: Path, target: Path) -> None:
+    """A move that leaves one file, never two. shutil.move copies and then removes after a rename that failed, so a
+    file open in another program would end up in both places: the copy is taken away again. `target` is free."""
+    was_there = os.path.lexists(target)
+    try:
+        shutil.move(str(src), str(target))
+    except OSError:
+        if not was_there and os.path.lexists(src):
+            try:
+                Path(target).unlink(missing_ok=True)
+            except OSError as e:
+                log.warning("Could not remove the half-made copy %s: %s", target, e)
+        raise
 
 
 def _move(src: Path, dest: Path, image: bool = False) -> Path:
@@ -236,23 +275,20 @@ def _move(src: Path, dest: Path, image: bool = False) -> Path:
     while not (_free(target, src) if image else not target.exists()):
         target = dest.with_name(f"{dest.stem}_{n}{dest.suffix}")
         n += 1
-    shutil.move(str(src), str(target))
+    _rename(src, target)
     return target
 
 
-def _move_captions(p: Path, target: Path) -> list[str]:
+def _move_captions(p: Path, target: Path, done: list | None = None) -> list[str]:
     """The caption / json of image `p` (just moved to `target`) go along. Another image of the same stem still in p's
     folder (a.png and a.jpg both captioned by a.txt) shares them, so they are copied then and moved with the last.
-    Returns what could not go along (never skipped silently)."""
-    from .dataset import IMAGE_EXTS
+    Returns what could not go along (never skipped silently). A video or sound of the same stem shares them as well.
+    `done`: gets (caption, where it went, "copy" | "move" | "removed") for each one, for _undo."""
+    from .dataset import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS
 
     errors: list[str] = []
-    key = os.path.normcase(p.stem)  # (on Windows a.png and A.jpg share a.txt)
-    try:
-        shared = any(q.is_file() and os.path.normcase(q.stem) == key and q != p and q.suffix.lower() in IMAGE_EXTS
-                     for q in p.parent.iterdir())
-    except OSError:
-        shared = False
+    done = [] if done is None else done
+    shared = _stem_shared(p, {e.lower() for e in (*IMAGE_EXTS, *VIDEO_EXTS, *AUDIO_EXTS)})
     for ext in CAPTION_EXTS:
         cap = p.with_suffix(ext)
         if not cap.is_file():
@@ -263,22 +299,93 @@ def _move_captions(p: Path, target: Path) -> list[str]:
                 if not dest.exists():
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(str(cap), str(dest))
+                    done.append((cap, dest, "copy"))
                 elif not _same_bytes(cap, dest):
                     errors.append(f"{cap.name}: {dest.name} is there already; the caption stayed where it was")
             elif dest.exists() and _same_bytes(cap, dest):  # the copy an earlier sibling left
                 cap.unlink()
+                done.append((cap, dest, "removed"))
             elif dest.exists():
                 errors.append(f"{cap.name}: {dest.name} is there already; the caption stayed where it was")
             else:
-                _move(cap, dest)
+                done.append((cap, _move(cap, dest), "move"))
         except OSError as e:
             errors.append(f"{cap.name}: {e}")
     return errors
 
 
-def move_out(folder, paths) -> tuple[list[str], list[str]]:
+def _undo(p: Path, target: Path, done: list) -> list[str]:
+    """Put a picture moved to `target` and its captions (`done`, as _move_captions filled it) back. Returns what could
+    not be put back."""
+    errors: list[str] = []
+    for cap, dest, how in reversed(done):
+        try:
+            if how == "copy":
+                dest.unlink()
+            elif os.path.lexists(cap):
+                continue
+            elif how == "removed":  # (the same bytes are at `dest`)
+                shutil.copy2(str(dest), str(cap))
+            else:
+                _rename(dest, cap)
+        except OSError as e:
+            errors.append(f"{dest.name}: {e}")
+    try:
+        if not os.path.lexists(p):
+            _rename(target, p)
+    except OSError as e:
+        errors.append(f"{target.name}: {e}")
+    return errors
+
+
+def read_origins(folder) -> dict[str, str]:
+    """{name in excluded_by_look: the name the picture had}. The file is not trusted (a copied or crafted dataset): an
+    entry counts only when it takes a number off the name in the same folder, which is all that setting aside adds."""
+    try:
+        data = json.loads((Path(folder) / ".rulz_cache" / ORIGINS_FILE).read_text(encoding="utf-8"))["from"]
+        items = list(data.items())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    out = {}
+    for place, was in items:
+        if not (safe_name(place) and safe_name(was)):
+            continue
+        a, b = Path(place), Path(was)
+        if a.parent == b.parent and a.suffix == b.suffix and a.stem.startswith(b.stem + "_") \
+                and a.stem[len(b.stem) + 1:].isdigit():
+            out[place] = was
+    return out
+
+
+def _note_origin(folder: Path, place: str, was: str | None) -> None:
+    """Remember (or, with None, forget) the name `place` in excluded_by_look had. Written only when it changes; a
+    folder that cannot be written keeps the numbered name, nothing else is lost."""
+    now = read_origins(folder)
+    if now.get(place) == was:
+        return
+    if was is None:
+        now.pop(place, None)
+    else:
+        now[place] = was
+    path = folder / ".rulz_cache" / ORIGINS_FILE
+    try:
+        if not now:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(exist_ok=True)
+        from .atomic import writing
+
+        with writing(path) as tmp:
+            tmp.write_text(json.dumps({"from": now}, indent=1), encoding="utf-8")
+    except OSError as e:
+        log.warning("Could not save %s: %s", path, e)
+
+
+def move_out(folder, paths, places: dict | None = None, whole: bool = False) -> tuple[list[str], list[str]]:
     """Move images and their captions into <folder>/excluded_by_look/ (same sub-folders); nothing is deleted.
-    Returns (moved images, errors)."""
+    Returns (moved images, errors). `places` is filled with {image as moved: where it went} (the name may be numbered).
+    `whole` (one picture set aside by the person): a picture whose caption cannot go along stays where it is, and the
+    name it had is remembered when it had to take another, so that it comes back under its own."""
     folder = Path(folder)
     moved, errors = [], []
     for raw in paths:
@@ -297,8 +404,18 @@ def move_out(folder, paths) -> tuple[list[str], list[str]]:
         except OSError as e:
             errors.append(f"{p.name}: {e}")
             continue
+        done: list = []
+        problems = _move_captions(p, target, done)
+        errors += problems
+        if problems and whole:
+            errors += _undo(p, target, done)
+            if p.is_file():
+                continue
         moved.append(str(p))  # (moved as soon as the image moved: a caption that could not follow is an error)
-        errors += _move_captions(p, target)
+        if places is not None:
+            places[str(p)] = target
+        place = target.relative_to(folder / EXCLUDED_DIR).as_posix()
+        _note_origin(folder, place, rel.as_posix() if whole and place != rel.as_posix() else None)
     return moved, errors
 
 
@@ -309,27 +426,38 @@ def excluded_images(folder) -> list[Path]:
     return sorted(p for p in d.rglob("*") if p.suffix.lower() in IMAGE_EXTS) if d.is_dir() else []
 
 
-def move_back(folder) -> tuple[list[str], list[str]]:
+def move_back(folder, names=None) -> tuple[list[str], list[str]]:
     """Move everything in <folder>/excluded_by_look/ back where it was (a file of the same name that appeared since
-    gets a numbered copy beside it). Returns (moved images, errors)."""
+    gets a numbered copy beside it). `names` (paths inside excluded_by_look): only those, and a picture whose caption
+    cannot come back stays set aside. Returns (moved images, errors)."""
     folder = Path(folder)
     root = folder / EXCLUDED_DIR
     moved, errors = [], []
     if root.is_symlink() or getattr(root, "is_junction", lambda: False)():
         return [], [f"{EXCLUDED_DIR} is a link, not a folder of this dataset: nothing was moved"]
     real_root = os.path.normcase(os.path.realpath(root)).rstrip("\\/") + os.sep
-    for p in excluded_images(folder):
+    origins = read_origins(folder)
+    for p in excluded_images(folder) if names is None else [root / n for n in names]:
+        if not p.is_file():
+            continue
         if not os.path.normcase(os.path.realpath(p)).startswith(real_root):  # (a link inside it leads elsewhere)
             errors.append(f"{p.name}: a link out of {EXCLUDED_DIR}; left where it is")
             continue
-        rel = p.relative_to(root)
+        place = p.relative_to(root).as_posix()
         try:
-            target = _move(p, folder / rel, image=True)
+            target = _move(p, folder / origins.get(place, place), image=True)
         except OSError as e:
             errors.append(f"{p.name}: {e}")
             continue
+        done: list = []
+        problems = _move_captions(p, target, done)
+        errors += problems
+        if problems and names is not None:
+            errors += _undo(p, target, done)
+            if p.is_file():
+                continue
         moved.append(str(target))
-        errors += _move_captions(p, target)
+        _note_origin(folder, place, None)
     for d in sorted((d for d in root.rglob("*") if d.is_dir()), reverse=True) if root.is_dir() else []:
         try:
             d.rmdir()

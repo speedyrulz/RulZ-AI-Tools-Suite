@@ -21,10 +21,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import Depends, Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer import modelcard as MC
 
+from .answers import JSONResponse
 from .runs import contained
 from .security import ApiError
 from .subruns import NO_SETTINGS, card_name_problem, is_subrun

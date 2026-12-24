@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWi
 
 from .. import theme
 from ..layout import UiLayout
-from ..widgets import Badge, BrandMark, Button, IconButton, IconLabel, Label
+from ..widgets import Badge, BrandMark, Button, CutLabel, IconButton, IconLabel, Label
 from .side import HelpSection, SettingsSection
 
 APP_NAME = "Pose and Body Match"
@@ -156,7 +156,7 @@ class NewLayout(UiLayout):
         titles.setContentsMargins(0, 0, 0, 0)
         titles.setSpacing(0)
         self.title = Label(APP_NAME, "page-title")
-        self.subtitle = Label("", "caption", "muted")
+        self.subtitle = CutLabel("", "caption", "muted")  # a long summary does not widen the window
         titles.addStretch(1)
         titles.addWidget(self.title)
         titles.addWidget(self.subtitle)
