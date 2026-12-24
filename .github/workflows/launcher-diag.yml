@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        code: [old, new]
-        n: [1, 2, 3]
+        code: [new]
+        n: [1, 2]
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -25,7 +25,7 @@ jobs:
           python -m pip install -q -r requirements.txt pytest
           python -m pip list | grep -iE "pyside|pytest"
           if [ -f dl_diag.py ]; then python dl_diag.py 500; echo "dl rc=$?"; fi
-          bad=0
+          set +e; bad=0
           for i in 1 2 3 4; do
             python -X faulthandler -m pytest -v -s -p no:cacheprovider tests > run$i.txt 2>&1; rc=$?
             echo "=== run $i rc=$rc"; tail -2 run$i.txt
