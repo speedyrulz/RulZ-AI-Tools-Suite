@@ -66,11 +66,14 @@ python -m venv .venv
 | Action              | Button | Key           |
 | ------------------- | ------ | ------------- |
 | Open a video (or drop it on the window) | | Ctrl+O |
+| Next video          |        | Ctrl+Page Down |
+| Previous video      |        | Ctrl+Page Up  |
 | Go to start         | ⏮      | Home          |
 | Previous scene cut  | ◀S     | Page Up       |
 | Previous keyframe   | ◀K     | Shift+Left    |
 | Previous frame      | ◀      | Left          |
 | Play / pause        | ▶      | Space         |
+| Loop on / off       | Loop   | P             |
 | Mute                | 🔊     | M             |
 | Next frame          | ▶      | Right         |
 | Next keyframe       | K▶     | Shift+Right   |
@@ -122,6 +125,40 @@ while the mouse moves and the exact frame as soon as you let go.
 
 The preview converts colours the way players do: with the video's own colour
 matrix, and BT.709 for untagged video from 720 lines up.
+
+## Loop
+
+The **Loop** button beside the speaker button (P) plays a range over and over,
+and is remembered between runs. With Fixed length on it loops the clip box;
+otherwise from In to Out (In alone runs to the end, Out alone from the start);
+with nothing marked, the whole video. The last frame shown is the last frame of
+the clip, as Out is exclusive. Play starts at the start of the range if the
+playhead is outside it or on its last frame. Moving the box or the marks while
+it plays counts at once. A range of one frame does not loop.
+
+## Next and previous video
+
+**File → Next video** (Ctrl+Page Down) and **File → Previous video**
+(Ctrl+Page Up) step through videos without the Open dialog.
+
+- The list is the videos in the folder of the open one (not subfolders), in
+  the order Explorer shows them (`clip2` before `clip10`). It is read again at
+  every step.
+- Drop two or more files, or a folder, on the window to step through just
+  those. Files that are not videos are left out; nothing else is, also not the
+  app's own exports.
+- The list of an opened file's folder leaves out the app's unfinished files
+  and its own exports (such as `holiday_clip_full.mp4` next to `holiday.mp4`).
+  If you open an export yourself, exports are in the list too.
+- A fixed copy of joined recordings takes the place of its original.
+- The title shows the place in the list, such as `(12 of 40)`. The list does
+  not wrap around; at either end the status bar says so.
+- A file that can't be opened is passed over, and the status bar says which.
+- A video reached this way does not bring up the question about joined
+  recordings. The status bar says that it looks like joined recordings and
+  where the menu command is (File → Make a fixed copy…).
+- **Keep crop and length for the next video** works here too, and a running
+  export goes on.
 
 ## Saving a frame
 
@@ -701,6 +738,8 @@ clips exported before this fix, this repairs one without touching the video:
 
 - `simplecut/probe.py` — ffprobe wrapper, keyframe list
 - `simplecut/decoder.py` — PyAV frame-accurate decode/seek/step
+- `simplecut/playlist.py` — the videos that Next video and Previous video step
+  through
 - `simplecut/timeline.py` — timeline widget (marks, fixed-length box)
 - `simplecut/cropview.py` — video preview with interactive crop box
 - `simplecut/export.py` — ffmpeg command builder + async job
