@@ -33,6 +33,9 @@ export interface PreviewApp {
 /** A sentence for the owner. */
 export class PreviewError extends Error {}
 
+/** The window's guards could not be put on: nothing is wrong with the page itself. */
+export class UnsafePreviewError extends PreviewError {}
+
 /** The saved session of a project. The key is only ever used as a hash, so no text in it can name another session. */
 export const previewPartition = (projectKey: string): string => `persist:preview-${createHash('sha256').update(projectKey).digest('hex').slice(0, 40)}`
 
@@ -98,16 +101,21 @@ export function serverApp(url: string): PreviewApp {
   return { kind: 'server', origin: u.origin, startUrl: u.href }
 }
 
-/** The app a page in the project stands for (its path is relative to the project, with either slash). */
-export async function fileApp(root: string, rel: string): Promise<PreviewApp> {
+/** A web page in the project (its path is relative to the project, with either slash): its address in the preview, and the file itself. */
+export async function projectPage(root: string, rel: string): Promise<{ url: string; path: string }> {
   const parts = rel.replace(/\\/g, '/').split('/').filter((p) => p !== '' && p !== '.')
-  const startUrl = `${PREVIEW_ORIGIN}/${parts.map(encodeURIComponent).join('/')}`
+  const url = `${PREVIEW_ORIGIN}/${parts.map(encodeURIComponent).join('/')}`
   const shown = plainLine(rel, 120)
-  const found = parts.includes('..') || isAbsolute(rel) ? ({ kind: 'refused' } as const) : await findProjectFile(root, startUrl)
+  const found = parts.includes('..') || isAbsolute(rel) ? ({ kind: 'refused' } as const) : await findProjectFile(root, url)
   if (found.kind === 'missing') throw new PreviewError(`There is no page "${shown}" in your project.`)
   if (found.kind === 'refused') throw new PreviewError(`The preview can't show "${shown}": it is outside your project folder, or its name says that it may hold keys or passwords.`)
   if (!isPageFile(found.path)) throw new PreviewError(`The preview can't show "${shown}": it is not a web page.`)
-  return { kind: 'file', origin: PREVIEW_ORIGIN, startUrl }
+  return { url, path: found.path }
+}
+
+/** The app a page in the project stands for. */
+export async function fileApp(root: string, rel: string): Promise<PreviewApp> {
+  return { kind: 'file', origin: PREVIEW_ORIGIN, startUrl: (await projectPage(root, rel)).url }
 }
 
 /** Mail fields a link may fill in. Not "attach": some mail programs would add a file from this computer. */
