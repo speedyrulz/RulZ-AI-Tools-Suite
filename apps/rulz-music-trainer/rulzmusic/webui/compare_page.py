@@ -178,12 +178,18 @@ def sa3_base_model_cached(model: dict, variant: str = "small-music-base") -> boo
 
 def keep_refusal(run_info: dict, step: int, hf_cache_dir: str = "") -> str | None:
     """Why Keep this one cannot export `step` on this PC right now, or None when everything needed is here."""
-    family, model = run_family_and_model(run_info["path"], hf_cache_dir)
+    family, _ = run_family_and_model(run_info["path"], hf_cache_dir)
     if checkpoint_dir(run_info, step) is None:
         if family == "stableaudio3":
             return ("The checkpoint for this step is not on this PC: download the checkpoints first "
                     "(for Stable Audio 3, the base model must also be in this PC's cache).")
         return "The checkpoint for this step is not on this PC: download the checkpoints first."
+    return base_model_refusal(run_info["path"], hf_cache_dir)
+
+
+def base_model_refusal(run_dir: str | Path, hf_cache_dir: str = "") -> str | None:
+    """Why a checkpoint of the run cannot be exported without its base model, which is not on this PC; else None."""
+    family, model = run_family_and_model(run_dir, hf_cache_dir)
     if family == "stableaudio3":
         variant = str(model.get("variant") or "small-music-base")
         if not sa3_base_model_cached(model, variant):
@@ -298,8 +304,9 @@ def level_gains(lufs_a: float, lufs_b: float) -> tuple[float, float]:
 # Keep this one
 # ----------------------------------------------------------------------------------------------------------------
 
-def export_command(run_dir: str | Path, step: int) -> list[str]:
-    return [sys.executable, "-m", "rulzmusic.export_checkpoint", str(run_dir), "--step", str(int(step))]
+def export_command(run_dir: str | Path, step: int, name: str | None = None) -> list[str]:
+    command = [sys.executable, "-m", "rulzmusic.export_checkpoint", str(run_dir), "--step", str(int(step))]
+    return command if name is None else command + ["--name", name]
 
 
 _EXPORTS_LOCK = threading.Lock()
@@ -311,23 +318,24 @@ def exports_running() -> int:
     return _EXPORTS_RUNNING
 
 
-def run_export(run_dir: str | Path, step: int) -> dict:
-    """Export the LoRA of one checkpoint in a subprocess. Returns the JSON line it printed (`lora`, `peft_folder`,
+def run_export(run_dir: str | Path, step: int, name: str | None = None) -> dict:
+    """Export the LoRA of one checkpoint in a subprocess, as `<name>` (None: `<run>-chosen`). Returns the JSON line it printed (`lora`, `peft_folder`,
     `step`); RuntimeError with the tool's message when it fails. Blocking: call it from a worker thread."""
     global _EXPORTS_RUNNING
     with _EXPORTS_LOCK:
         _EXPORTS_RUNNING += 1
     try:
-        return _run_export(run_dir, step)
+        return _run_export(run_dir, step) if name is None else _run_export(run_dir, step, name)
     finally:
         with _EXPORTS_LOCK:
             _EXPORTS_RUNNING -= 1
 
 
-def _run_export(run_dir: str | Path, step: int) -> dict:
+def _run_export(run_dir: str | Path, step: int, name: str | None = None) -> dict:
     from . import settings
 
-    proc = subprocess.run(export_command(run_dir, step), cwd=str(settings.package_root()), capture_output=True,
+    command = export_command(run_dir, step) if name is None else export_command(run_dir, step, name)
+    proc = subprocess.run(command, cwd=str(settings.package_root()), capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=1800, check=False)
     lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
     if proc.returncode != 0:

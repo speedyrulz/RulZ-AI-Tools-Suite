@@ -238,6 +238,8 @@ export interface IpcEvents {
   /** The open project changed (opened, closed or undone, possibly from the phone), so every screen follows. */
   'project:changed': ProjectState | null
   'remote:changed': RemoteStatus
+  /** Settings were saved, possibly from the phone, so this computer's window follows (never sent to the phone: they hold the API key). */
+  'settings:changed': AppSettings
   /** A batch run started, moved on, stopped or was removed. */
   'batch:changed': BatchState
   /** The open project's task queue changed (a request added, started, finished; the queue paused…). */

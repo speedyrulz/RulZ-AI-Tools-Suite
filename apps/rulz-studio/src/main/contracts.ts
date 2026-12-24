@@ -14,7 +14,6 @@ import type {
   JobSettings,
   LibraryItem,
   LibraryPage,
-  LibraryQuery,
   LoraInfo,
   OtherJob,
   PreviewFrame,
@@ -28,6 +27,8 @@ import type {
   TestSpec,
   TestStatus
 } from '@shared/types'
+import type { LoraEntry } from '@shared/loraFiles'
+import type { GalleryQuery, TournamentFolder } from '@shared/gallery'
 
 // ---------------------------------------------------------------------------------------------
 // src/main/comfy/client.ts  -> export function createComfyClient(baseUrl: string, opts?: { fetch?: typeof fetch;
@@ -201,7 +202,7 @@ export interface Library {
   has(jobId: string, outputIndex?: number): boolean
   /** `hideWorkflowText`: a text search passes over pictures made with a workflow. Their prompts stay on this computer, so
    *  a search from the phone must not tell them by matching. Kept out of LibraryQuery, which comes from outside. */
-  query(q: LibraryQuery, opts?: { hideWorkflowText?: boolean }): LibraryPage
+  query(q: GalleryQuery, opts?: { hideWorkflowText?: boolean }): LibraryPage
   get(id: string): LibraryItem | null
   setRating(id: string, rating: number): Promise<LibraryItem>
   setTags(id: string, tags: string[]): Promise<LibraryItem>
@@ -325,9 +326,9 @@ export type ReadLauncherServers = (appData: string) => ServerConfig[]
  *  for a Windows folder). Trigger words: Studio's
  *  own list (<appDataDir>/triggers.json, by header hash then file name), Model Library (read-only), training notes. */
 export interface LoraCatalog {
-  list(server: ServerHandle): Promise<LoraInfo[]>
-  get(file: string): LoraInfo | undefined // from the last list()
-  setTriggers(file: string, words: string[]): Promise<LoraInfo>
+  list(server: ServerHandle): Promise<LoraEntry[]>
+  get(file: string): LoraEntry | undefined // from the last list()
+  setTriggers(file: string, words: string[]): Promise<LoraEntry>
 }
 
 /** handoff.ts: export function createHandoff(deps: { library: Library; openPath; openExternal; showItemInFolder;
@@ -335,6 +336,8 @@ export interface LoraCatalog {
 export interface Handoff {
   targets(): HandoffTargets
   imageTournament(ids: string[]): Promise<void>
+  tournamentFolder(): Promise<TournamentFolder>
+  openTournamentFolder(): Promise<void>
   imageGrid(ids: string[]): Promise<void>
   openInComfy(item: LibraryItem, serverUrl: string): Promise<void>
 }

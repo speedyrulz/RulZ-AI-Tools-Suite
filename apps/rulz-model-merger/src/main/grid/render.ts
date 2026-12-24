@@ -56,6 +56,12 @@ const SILENT_MS = 10 * 60_000
 /** The client's timeout: no HTTP status and not refused. A server that loads a big model can be this slow. */
 const timedOut = (e: unknown): boolean => e instanceof ComfyError && e.status === undefined && e.unreachable !== true
 
+/** A submit whose answer was lost on the way (connection reset, or a gateway's 502 and up): the server may have the prompt. */
+const answerLost = (e: unknown): boolean => {
+  const { maybeSent, status } = e as { maybeSent?: unknown; status?: unknown }
+  return maybeSent === true && !(typeof status === 'number' && status < 400)
+}
+
 /** Counts failed requests in a row. Three failures mean the server is gone; timeouts only after silentMs without an answer. */
 class Contact {
   private failures = 0
@@ -123,7 +129,7 @@ export async function waitForPrompt(st: RenderState, promptId: string, timing: R
       if (missing >= 3) {
         const message = accepted
           ? 'ComfyUI no longer knows this prompt; it may have been cleared or the server restarted.'
-          : 'ComfyUI was too busy to answer and did not take this prompt.'
+          : 'ComfyUI did not answer the request and did not take this prompt.'
         return { ok: false, message }
       }
       continue
@@ -142,7 +148,7 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
   if (st.cancelled) return { status: 'cancelled' }
   let promptId: string
   let accepted = true
-  // An id made here, so a submit that got no answer in time can still be found (and stopped) on the server.
+  // An id made here, so a submit that got no answer (too slow, or lost on the way) can still be found (and stopped) on the server.
   const wantedId = randomUUID()
   try {
     const submit = st.client.queuePrompt(prompt, clientId, undefined, wantedId).then(
@@ -151,7 +157,7 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
         return r.promptId
       },
       (e: unknown) => {
-        if (!timedOut(e)) throw e
+        if (!timedOut(e) && !answerLost(e)) throw e
         accepted = false
         st.promptId = wantedId
         return wantedId

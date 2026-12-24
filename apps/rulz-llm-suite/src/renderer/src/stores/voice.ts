@@ -18,6 +18,8 @@ let queue: Uint8Array[] = []
 let audio: HTMLAudioElement | null = null
 let url: string | null = null
 let allMade = false
+/** Counts reads and stops, so an answer to an earlier read of the same message is told apart from the current one. */
+let turn = 0
 
 function playNext(): void {
   if (audio) return
@@ -68,10 +70,11 @@ export const useVoice = create<VoiceStore>((set, get) => ({
     void get().init()
     get().stop()
     reset()
+    const mine = ++turn
     set({ speakingId: id, preparing: true })
     try {
       const r = await invoke('voice:speak', id, text)
-      if (get().speakingId !== id) return
+      if (turn !== mine || get().speakingId !== id) return
       if (!r.ok) {
         toast.error(r.error)
         set({ speakingId: null, preparing: false })
@@ -80,7 +83,7 @@ export const useVoice = create<VoiceStore>((set, get) => ({
       allMade = true
       if (!audio && !queue.length) set({ speakingId: null, preparing: false })
     } catch (e) {
-      if (get().speakingId === id) {
+      if (turn === mine && get().speakingId === id) {
         toast.error(errorMessage(e))
         set({ speakingId: null, preparing: false })
       }
@@ -88,6 +91,7 @@ export const useVoice = create<VoiceStore>((set, get) => ({
   },
   stop: () => {
     if (!get().speakingId) return
+    turn++
     reset()
     void invoke('voice:stopSpeaking').catch(() => undefined)
     set({ speakingId: null, preparing: false })
