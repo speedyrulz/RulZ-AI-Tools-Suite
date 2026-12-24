@@ -53,10 +53,10 @@ describe('addWords and trimming', () => {
     expect(addWords(d2, 0, NOW)).toBe(d2)
     expect(wordsToday(d2, NOW)).toBe(150)
   })
-  it('keeps the last 60 days only', () => {
+  it('keeps the last three years only', () => {
     let d = setGoal({ goal: 0, days: {} }, 250, NOW)
     let t = NOW
-    for (let i = 0; i < 70; i++) {
+    for (let i = 0; i < KEEP_DAYS + 10; i++) {
       d = addWords(d, 10, t)
       t = at(2026, 12, 14 + 0) - (i + 1) * 86400000
     }
@@ -65,7 +65,7 @@ describe('addWords and trimming', () => {
     const keys = Object.keys(d.days)
     expect(keys.length).toBeLessThanOrEqual(KEEP_DAYS)
     expect(keys).toContain('2026-12-14')
-    expect(keys).not.toContain(dayKey(NOW - 65 * 86400000))
+    expect(keys).not.toContain(dayKey(NOW - (KEEP_DAYS + 5) * 86400000))
     expect(Object.keys(trimDays({ '2026-12-14': { words: 1, goal: 0 }, '2020-01-01': { words: 1, goal: 0 } }, '2026-12-14'))).toEqual(['2026-12-14'])
   })
   it('changing the goal moves today but not earlier days', () => {

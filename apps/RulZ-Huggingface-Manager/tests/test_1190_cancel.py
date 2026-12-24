@@ -391,6 +391,7 @@ async def push(page, monkeypatch, tmp_path):
 
 
 async def copy_to(page, monkeypatch, tmp_path):
+    monkeypatch.setattr(browser.hub, 'copy_to_conflicts', lambda *a, **k: [])  # nothing there to overwrite
     page.table.selected = [page.table.rows[0]]
     opened = asyncio.ensure_future(page.press(page.button('Copy to...')))
     await asyncio.sleep(0.2)

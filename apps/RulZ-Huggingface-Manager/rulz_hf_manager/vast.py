@@ -18,6 +18,7 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -211,6 +212,9 @@ def to_instance(raw: dict) -> Instance:
 
 def _api_get(path: str, key: str) -> Any:
     """GET ``path`` (from the server root, e.g. /api/v1/instances/) with the API key; the JSON answer."""
+    if not (key.isascii() and key.isprintable()):  # the library's own error would show the whole key, or only a codec
+        raise VastError(f'The vast.ai API key ({key_source() or "not saved"}) has a line break or a character that '
+                        'cannot be in a key. Paste the key again on the vast.ai page.')
     req = urllib.request.Request(f'{vast_root()}{path}', headers={'Authorization': f'Bearer {key}',
                                                                   'Accept': 'application/json',
                                                                   'User-Agent': 'rulz-hf-manager'})
@@ -219,8 +223,8 @@ def _api_get(path: str, key: str) -> Any:
             body = r.read()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise VastError('vast.ai refused the API key. Check it under Settings or at '
-                            'https://cloud.vast.ai/manage-keys/') from e
+            raise VastError('vast.ai refused the API key. Check it on the vast.ai page ("vast.ai API key and ssh key") '
+                            'or at https://cloud.vast.ai/manage-keys/') from e
         raise VastError(f'vast.ai answered {e.code} {e.reason}.') from e
     except urllib.error.URLError as e:
         raise VastError(f'Could not reach vast.ai: {e.reason}') from e
@@ -865,6 +869,9 @@ def split_output(buffer: str) -> tuple[list[tuple[str, str]], str]:
             buffer = buffer[nl + 1:]
 
 
+LONG_LINE = 64 * 1024  # an unfinished line of output longer than this is shown in parts
+
+
 class ShellRun:
     """A command running on the instance. ``events()`` yields ('line'|'cr', text) while it runs and finally
     ('done', ''); afterwards ``code`` and ``cwd`` hold its exit code and the folder it ended in."""
@@ -901,6 +908,15 @@ class ShellRun:
                 yield kind, text
             if not chunk:
                 break
+            if len(rest) > LONG_LINE:
+                # One endless line (a one-line .json, base64 -w0): show what is there. Going through all of it again
+                # with every read took 16 s of CPU for 16 MB. A last \r may be half of \r\n: it waits.
+                part = rest.rstrip('\r')
+                rest = rest[len(part):]
+                for _ in range(blank):
+                    yield 'line', ''
+                blank = 0
+                yield 'line', part
         for _ in range(blank):
             yield 'line', ''
         if rest.strip() and not _MARK_RE.match(rest.strip()):
@@ -1332,6 +1348,12 @@ def transfer_workers(items: list[PlanItem]) -> int:
     return 8 if 16 <= len(items) <= 1000 and max(i.size for i in items) < 16 * 1024 * 1024 else 4
 
 
+def _new_job_id() -> str:
+    """Named here, not by the instance: when the connection drops after the start and the call is sent again, the helper
+    sees that this transfer runs already. The time first (the instance lists by name), in UTC as instances use."""
+    return f'{time.strftime("%Y%m%d-%H%M%S", time.gmtime())}-{secrets.token_hex(4)}'
+
+
 def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, send_token: bool,
                    workers: int | None = None) -> dict:
     """Hand the plan to the instance ``conn`` reaches (the one the Send dialog showed). The Hugging Face token goes
@@ -1345,8 +1367,8 @@ def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, s
         raise VastError(f'{len(clashes)} file(s) would land on the same name ({", ".join(clashes[:3])}...). '
                         'Pick "Keep the repo\'s folders" or "In a new folder named after the repo".')
     _refuse_if_switched(conn, 'nothing was sent', 'Open Send again.')
-    job = {'title': title, 'dest': dest, 'mode': layout, 'workers': workers or transfer_workers(plan.items),
-           'items': [_job_item(i) for i in plan.items]}
+    job = {'id': _new_job_id(), 'title': title, 'dest': dest, 'mode': layout,
+           'workers': workers or transfer_workers(plan.items), 'items': [_job_item(i) for i in plan.items]}
     token = hf_token() if send_token is True else ''
     return Remote(conn).call('start', timeout=120, job=job, token=token, source=runner_source())
 
@@ -1636,8 +1658,8 @@ def start_upload(items: list[dict], kind: str, repo_id: str, title: str, conn: C
     _ask_about(repo_id, target_privacy(kind, repo_id), public_ok is True, False)
     if existing is None:
         existing = existing_files(kind, repo_id, [i['dest'] for i in items])
-    job = {'title': title, 'direction': 'up', 'target': {'kind': kind, 'repo': repo_id}, 'folder': folder.strip(' /'),
-           'replace': replace is True, 'public_ok': public_ok is True, 'left_out': left_out or {},
+    job = {'id': _new_job_id(), 'title': title, 'direction': 'up', 'target': {'kind': kind, 'repo': repo_id},
+           'folder': folder.strip(' /'), 'replace': replace is True, 'public_ok': public_ok is True, 'left_out': left_out or {},
            'paths': list(paths or []), 'hidden': hidden is True, 'listed_at': listed_at,
            'items': [{**i, 'seen': existing.get(i['dest'], '')} for i in items]}
     return Remote(conn).call('start', timeout=120, job=job, token=token, token_kind=token_kind, source=runner_source())
