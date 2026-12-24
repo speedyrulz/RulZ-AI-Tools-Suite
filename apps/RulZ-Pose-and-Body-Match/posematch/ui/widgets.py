@@ -169,6 +169,15 @@ class Button(_Pressable):
     def variant(self) -> str:
         return self._variant
 
+    def setVariant(self, variant: str) -> None:  # noqa: N802
+        """Make it, for example, the view's primary button, or no longer that."""
+        if variant not in VARIANTS:
+            raise ValueError(f"unknown button variant {variant!r}")
+        if variant != self._variant:
+            self._variant = variant
+            self.restyle()
+            self.update()
+
     def setIconName(self, name: str | None) -> None:  # noqa: N802
         self._icon = name
         self.updateGeometry()
@@ -947,6 +956,10 @@ class SectionHeader(QWidget):
 
     def addAction(self, widget: QWidget) -> None:  # noqa: N802
         self._row.addWidget(widget)
+
+    def removeAction(self, widget: QWidget) -> None:  # noqa: N802
+        """Take an action out again, to put it somewhere else."""
+        self._row.removeWidget(widget)
 
 
 # -- Drop zone ------------------------------------------------------------------------------

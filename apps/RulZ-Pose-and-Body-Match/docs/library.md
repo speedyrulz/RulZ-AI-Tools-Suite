@@ -596,3 +596,13 @@ Nothing is written and no image is changed.
   `<input name>__<rank>__<reference name>`, the rank being the match's number in its row. A long
   name is shortened in the reference's part, and in the input's only when the input alone is too
   long, so the rank always stays. With `flip`, the mirrored matches are saved flipped.
+- **The window** (`posematch/ui/batch_window.py`, its rows in `batch_list.py`) opens with the input
+  panel's Batch button or with several dropped images; files that are not images are left out and
+  counted. It is not modal, and closing it leaves the batch running while the main window shows how
+  far it is. While a batch runs the main window searches as usual, but analysing, clearing saved
+  results and changing libraries are off. The settings are those of the moment Start is pressed
+  (`batch_settings`, without grouping). Every match starts picked. Changing the library or the
+  engine, or clearing the list, calls `forget_batch`, so no row can be matched again. Save picks
+  saves the picked matches with `pick_items` and `save_several` (one save of several at a time in
+  the whole app) once the batch has ended and no row is being matched again, and marks what was saved
+  as used.
