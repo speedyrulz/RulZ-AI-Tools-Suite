@@ -6,6 +6,7 @@ engine host. While an index run is going every edit is disabled.
 
 from __future__ import annotations
 
+import html
 import sqlite3
 import threading
 from pathlib import Path
@@ -14,6 +15,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QListWidget, QMenu, QVBoxLayout, QWidget
 
 from posematch.library import LibraryError, remove_library, remove_source
+from posematch.library.check import CheckResult
 from posematch.library.datadir import DB_NAME
 from posematch.library.index import IndexSummary
 from posematch.library.lock import LockHeldError
@@ -23,6 +25,7 @@ from . import theme
 from .dialogs import ConfirmDialog, LibraryDialog
 from .errors import HostError
 from .names import engine_label
+from .new_files import counts_text, unchecked_short, unchecked_text
 from .settings import Settings
 from .widgets import Button, ElidedLabel, IconButton, ProgressBar, SectionHeader, WrappedLabel
 
@@ -106,8 +109,14 @@ class LibraryPanel(QFrame):
         self.stop_button.setVisible(False)
         run.addWidget(self.analyse_button)
         run.addWidget(self.stop_button)
-        run.addStretch(1)
+        self._new_files: CheckResult | None = None
+        # The new-files notice takes the rest of the row, and wraps in what it gets.
+        self.new_files_note = WrappedLabel("", "caption", "muted")
+        run.addWidget(self.new_files_note, 1)
         col.addLayout(run)
+        self.unchecked_note = WrappedLabel("", "caption", "warn-text")
+        self.unchecked_note.setVisible(False)
+        col.addWidget(self.unchecked_note)
 
         self.progress = ProgressBar(0.0, with_percent=True)
         self.progress.setVisible(False)
@@ -138,8 +147,14 @@ class LibraryPanel(QFrame):
         theme.set_margins(self.layout(), pad, pad, pad, pad, 12 if new else 10)
         self.remove_library_button.setVisible(not new)
         self.more_button.setVisible(new)
-        self.sources.setMinimumHeight(theme.pick(70, 84))
+        self.show_new_files(self._new_files)  # its words differ; sizes the source list too
         self.sources.setMaximumHeight(theme.pick(110, 132))
+
+    def _size_sources(self) -> None:
+        """The old look's left column does not scroll and is tight in a small window: while the
+        line about unchecked sources shows, the source list gives it the room."""
+        short = not theme.NEW_LOOK and not self.unchecked_note.isHidden()
+        self.sources.setMinimumHeight(44 if short else theme.pick(70, 84))
 
     def open_more_menu(self) -> None:
         """The new look's menu of library actions."""
@@ -413,6 +428,20 @@ class LibraryPanel(QFrame):
         self.progress.setLabel(f"{done} of {total}  ·  {round(100 * done / total) if total else 100}%")
         self.current_file.setText(Path(path).name)
         self.current_file.setToolTip(Path(path).name)
+
+    def show_new_files(self, result: CheckResult | None) -> None:
+        """What the new-files check found (None: nothing to say)."""
+        self._new_files = result
+        self.new_files_note.setText("" if result is None else counts_text(result.new, result.changed))
+        text = "" if result is None else unchecked_text(result.unchecked)
+        # The old look has room for one line only (the tooltip has the whole path). In the new look the
+        # path may break after each separator: it has no spaces to wrap at.
+        shown = text if theme.NEW_LOOK or result is None else unchecked_short(result.unchecked)
+        shown = shown.replace("\\", "\\\u200b").replace("/", "/\u200b")
+        self.unchecked_note.setText(shown)
+        self.unchecked_note.setToolTip(f"<qt>{html.escape(text)}</qt>" if text else "")
+        self.unchecked_note.setVisible(bool(text))
+        self._size_sources()
 
     def show_summary(self, summary: IndexSummary) -> None:
         a = summary.analysed

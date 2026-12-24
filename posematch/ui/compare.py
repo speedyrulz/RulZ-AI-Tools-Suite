@@ -228,6 +228,8 @@ class CompareWindow(QDialog):
 
     # (the result, whether the flipped view is shown, an empty QMenu): a slot adds actions (task 3.3)
     context_menu_requested = Signal(object, bool, object)
+    # (the input's path, the matched input person, the picture's (width, height), an empty QMenu)
+    input_menu_requested = Signal(str, object, object, object)
     # Whether the flipped reference is shown, each time it is (re)applied: the window starts the
     # flipped copy a drag needs as soon as the flipped view is on.
     flipped_shown = Signal(bool)
@@ -276,6 +278,8 @@ class CompareWindow(QDialog):
         # Input pane
         self.input_view = ImageView()
         self.input_view.setCursor(Qt.CursorShape.ArrowCursor)
+        self.input_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.input_view.customContextMenuRequested.connect(self._on_input_menu)
         self.input_header = SectionHeader("Input", "image")
         self.input_note = Label("", "caption", "faint")
         row.addWidget(self._pane(self.input_header, self.input_view, self.input_note), 1)
@@ -817,6 +821,19 @@ class CompareWindow(QDialog):
         if menu.actions():  # nothing is shown until a slot (the hand-over actions) adds an action
             menu.aboutToHide.connect(menu.deleteLater)  # (an action runs before the deferred delete)
             menu.popup(self.reference_view.mapToGlobal(pos))
+        else:
+            menu.deleteLater()
+
+    def _on_input_menu(self, pos: QPoint) -> None:
+        ctx = self._ctx
+        if ctx is None or not 0 <= ctx.query_index < len(ctx.input_people):
+            return
+        menu = QMenu(self)
+        # the person as found, never the one changed by the search options
+        self.input_menu_requested.emit(ctx.input_path, ctx.input_people[ctx.query_index], ctx.input_size, menu)
+        if menu.actions():
+            menu.aboutToHide.connect(menu.deleteLater)
+            menu.popup(self.input_view.mapToGlobal(pos))
         else:
             menu.deleteLater()
 
