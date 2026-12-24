@@ -39,9 +39,10 @@ def wire(window, server, clock=None, **channel):
     events = []
     real = phone.alerts.send
 
-    def send(event):
-        events.append(event)
-        return real(event)
+    def send(event, adapt=None):
+        told = [adapt(c) for c in phone.alerts.channels if c.enabled and event.kind in c.events] if adapt else [event]
+        events.extend(e for e in told if e is not None)
+        return real(event, adapt) if adapt else real(event)
     phone.alerts.send = send
     return events
 
@@ -73,7 +74,7 @@ def test_off_by_default(rig):   # noqa: F811
     r = rig([a])
     inst = r.start(a)
     inst.end(1)
-    assert r.w.phone.alerts.channels == () and r.w.phone.alerts._worker is None
+    assert r.w.phone.alerts.channels == () and r.w.phone.alerts._workers == []
     assert not r.w.phone.alerts.path.exists()
 
 
@@ -432,3 +433,125 @@ def test_a_switch_sends_nothing(make, server, code):   # noqa: F811
     assert s.inst(a).stops == 1
     s.end(a, code)              # whatever code the stopped server ends with
     assert events == []
+
+
+# ================================================================ review fixes
+def two_channels(window, first, second, clock, events_first, events_second):
+    phone = window.phone
+    phone.alerts.configure([
+        A.Channel(A.WEBHOOK, url=f"{first.base}/a", events=frozenset(events_first)),
+        A.Channel(A.WEBHOOK, url=f"{second.base}/b", events=frozenset(events_second))])
+    phone.alerts._clock = phone._failures._clock = clock
+
+
+def told(server, count):
+    return [(e["kind"], e.get("failed"), e.get("jobs")) for e in received(server, count)]
+
+
+@pytest.fixture
+def two():
+    made = Server(), Server()
+    yield made
+    for one in made:
+        one.close()
+
+
+def test_one_failed_job_reaches_each_channel_by_its_own_ticks(rig, two):   # noqa: F811
+    t = Window(rig, cpu("A", 8188))
+    two_channels(t.r.w, *two, t.r.clock, {A.JOB_FAILED}, {A.QUEUE_FINISHED})
+    t.busy(2)
+    t.history = [fail("a")]
+    t.idle(5)
+    assert told(two[0], 1) == [("job_failed", 1, None)]
+    assert told(two[1], 1) == [("queue_finished", 1, 1)]
+
+
+@pytest.mark.parametrize("second", [{A.QUEUE_FINISHED}, {A.QUEUE_FINISHED, A.JOB_FAILED}])
+def test_held_failures_stay_for_the_channel_that_hears_no_queue(rig, two, second):   # noqa: F811
+    t = Window(rig, cpu("A", 8188))
+    two_channels(t.r.w, *two, t.r.clock, {A.JOB_FAILED}, second)
+    t.busy(3)
+    t.history = [fail("a")]
+    t.busy(3)
+    t.history += [fail("b", 2_000_001), fail("c", 2_000_002), fail("d", 2_000_003)]
+    t.busy(3)
+    t.idle(5)                                   # the queue is over, the minute is not
+    t.idle(10)
+    assert told(two[0], 2) == [("job_failed", 1, None), ("job_failed", 3, None)]
+    expected = [("queue_finished", 4, 4)]
+    if A.JOB_FAILED in second:
+        expected = [("job_failed", 1, None)] + expected     # the queue message has the number
+    assert told(two[1], len(expected)) == expected
+
+
+def test_two_sorts_of_channel_use_one_slot_of_the_limit(rig, two):   # noqa: F811
+    t = Window(rig, cpu("A", 8188))
+    two_channels(t.r.w, *two, t.r.clock, {A.JOB_FAILED}, {A.QUEUE_FINISHED, A.JOB_FAILED})
+    t.busy(2)
+    t.history = [fail("a")]
+    t.busy(3)
+    assert len(t.r.w.phone.alerts._sent) == 1
+    received(two[0], 1)
+    received(two[1], 1)
+
+
+def not_back(rig, server, **kwargs):   # noqa: F811
+    """A crash and its restart run, not ready yet; only "not restarted" is ticked."""
+    a = cpu("A", 8188, restart_on_crash=True, **kwargs)
+    r = rig([a])
+    events = wire(r.w, server, events=frozenset({A.GAVE_UP}))
+    r.start(a).end(3)
+    restart_now(r)
+    return a, r, events
+
+
+@pytest.mark.parametrize("code", [0, -1, 91, 93, 95, 96])
+def test_a_restart_that_ends_before_it_is_ready(rig, server, code):   # noqa: F811
+    a, r, events = not_back(rig, server)
+    inst = r.manager.instance(a.id)
+    inst.end(code)
+    r.w._on_state_changed(a.id)
+    assert [e.kind for e in events if e.kind == A.GAVE_UP] == [A.GAVE_UP]
+    assert not r.manager.restart_pending(a.id)
+    assert [e["tries"] for e in received(server, 1)] == [0]
+    assert ("gave_up" not in str(r.w.notifier.calls)) and ("refused" not in str(r.w.notifier.calls))
+
+
+def test_a_restart_that_cannot_be_started(rig, server, monkeypatch):   # noqa: F811
+    a = cpu("A", 8188, restart_on_crash=True)
+    r = rig([a])
+    events = wire(r.w, server, events=frozenset({A.GAVE_UP}))
+    r.start(a).end(3)
+    monkeypatch.setattr(r.manager, "_start_now", lambda *args: False)
+    restart_now(r)
+    assert [e.kind for e in events if e.kind == A.GAVE_UP] == [A.GAVE_UP]
+
+
+def test_a_crash_that_would_happen_again(rig, server):   # noqa: F811
+    a, r, events = not_back(rig, server)
+    r.manager._unknown_args[a.id] = ["--gone"]
+    r.manager.instance(a.id).end(2)
+    assert [e.kind for e in events if e.kind == A.GAVE_UP] == [A.GAVE_UP]
+
+
+@pytest.mark.parametrize("how", ["ready, then exits", "ready, then killed", "stop", "force", "stop all",
+                                 "crashes again"])
+def test_no_not_restarted_for_these(rig, server, how):   # noqa: F811
+    a, r, events = not_back(rig, server, restart_max_tries=3)
+    inst = r.manager.instance(a.id)
+    if how.startswith("ready"):
+        inst.run()
+        inst.end(0 if how.endswith("exits") else -1)
+    elif how == "crashes again":
+        inst.end(3)                              # restarted again: nothing to tell yet
+    else:
+        {"stop": lambda: r.manager.stop(a.id), "force": lambda: r.manager.force_stop(a.id),
+         "stop all": r.manager.stop_all}[how]()
+        inst.end(95)
+    assert not [e for e in events if e.kind == A.GAVE_UP]
+
+
+def test_giving_up_is_still_said_once(rig, server):   # noqa: F811
+    a, r, events = not_back(rig, server, restart_max_tries=1)
+    r.manager.instance(a.id).end(3)
+    assert [(e.kind, e.tries) for e in events if e.kind == A.GAVE_UP] == [(A.GAVE_UP, 1)]

@@ -41,13 +41,18 @@ press **Send a test**, then **Save**. New in 2.8.0.
 - **Discord webhook:** in Discord, open the channel's settings, **Integrations**, **Webhooks**, make a webhook and copy
   its URL.
 - **JSON webhook:** an address that accepts a POST with `title`, `text` and `event`.
-- **Your own command:** a program with its arguments, for example `powershell -File C:\Tools\alert.ps1`. It reads the
+- **Your own command:** a program with its arguments, for example
+  `powershell -NoProfile -ExecutionPolicy RemoteSigned -File C:\Tools\alert.ps1`. It reads the
   message from the variable `RULZ_ALERT_MESSAGE` (also `_EVENT`, `_SERVER`, `_TITLE`, `_JOBS`, `_FAILED`, `_SECONDS`,
   `_NODE_TYPE`, `_ERROR_TYPE`, `_EXIT_CODE`, `_TRIES`). Programs that do not read their arguments as code can also
-  take `{message}`, `{server}`, `{title}` and `{event}`. It is ended after 30 seconds.
+  take `{message}`, `{server}`, `{title}` and `{event}`. What it starts may finish too; after 30 seconds whatever is
+  left is ended.
 
 **Sent:** the server's name, counts, how long a queue took, the node and error type, the exit code and the number of
 restart tries. **Not sent:** prompts, file paths, addresses or error texts. A server you stop yourself sends nothing.
+
+Each channel is sent to on its own. A message is tried again only when it certainly did not arrive; when that is not
+known, the server's log says it "may not have been sent".
 
 Alerts are sent only while the launcher runs, and one from just before you close it may be lost. At most 10 go out in
 10 minutes (3 more for a server that is given up on), and "not answering" once in 15 minutes for each server.

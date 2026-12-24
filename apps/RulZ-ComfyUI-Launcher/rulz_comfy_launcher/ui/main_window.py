@@ -725,6 +725,7 @@ class MainWindow(QMainWindow):
         self.manager.restart_scheduled.connect(self._on_restart_scheduled)
         self.manager.restart_gave_up.connect(self._on_restart_gave_up)
         self.manager.restart_refused.connect(self._on_restart_refused)
+        self.manager.restart_abandoned.connect(self._on_restart_abandoned)
         self.manager.queued_start_refused.connect(self._on_queued_start_refused)
         self.ram_monitor.updated.connect(self._on_ram)
         self.ram_monitor.unavailable.connect(self._on_ram_unavailable)
@@ -2254,6 +2255,9 @@ class MainWindow(QMainWindow):
     def _on_restart_refused(self, profile_id: str, reason: str):
         self.notifier.refused(self._profile_name(profile_id), reason)
         self.phone.gave_up(profile_id, self._profile_name(profile_id))   # the reason stays on this PC
+
+    def _on_restart_abandoned(self, profile_id: str):
+        self.phone.gave_up(profile_id, self._profile_name(profile_id))   # the tray's messages are as before
 
     def _on_alert_problem(self, profile_id: str, text: str):
         """A phone alert could not be sent (the text holds no address): said in that server's log."""

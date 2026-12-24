@@ -339,6 +339,9 @@ class InstanceManager(QObject):
     restart_scheduled = Signal(str, int, int)   # profile id, try number, max tries
     restart_refused = Signal(str, str)     # profile id, reason
     restart_gave_up = Signal(str, int)     # profile id, tries used
+    # A crash restart ended without another try and neither of the two above says so: its run ended before it
+    # was ready and not as a crash, or a crash that would only happen again. Profile id.
+    restart_abandoned = Signal(str)
     # A queued start nobody is watching (a batch from rcl, the control service or sign-in) that the
     # unattended check refused right before it would have started: profile id, reasons.
     queued_start_refused = Signal(str, str)
@@ -359,6 +362,7 @@ class InstanceManager(QObject):
         # Automatic crash restarts: ids whose entry in the queue is one, and when each
         # profile's automatic restarts were scheduled (for the retry cap).
         self._auto_ids: set[str] = set()
+        self._restarting: set[str] = set()      # the run of a crash restart that is not ready yet
         self._auto_times: dict[str, list[float]] = {}
         # Servers that stop when their queue is done (the window decides when): a crash meanwhile does not
         # start them again. Kept here because state_changed, on which the window drops its waiting stop, comes
@@ -791,8 +795,17 @@ class InstanceManager(QObject):
             self.restart_refused.emit(profile.id, str(reason))
             self.state_changed.emit(profile.id)
             return
+        self._restarting.add(profile.id)
         if not self._start_now(profile, catalog, stop_timeout):
             self.state_changed.emit(profile.id)
+            if not self.is_busy(profile.id):
+                self._abandon_restart(profile.id)
+
+    def _abandon_restart(self, profile_id: str) -> None:
+        """Say that the crash restart is over, once."""
+        if profile_id in self._restarting:
+            self._restarting.discard(profile_id)
+            self.restart_abandoned.emit(profile_id)
 
     def _handle_crash(self, inst: Instance, restart: bool = True) -> None:
         """A server ended by itself with an error: report it and, if wanted, restart it."""
@@ -810,6 +823,8 @@ class InstanceManager(QObject):
             return
         if not restart:
             self._log(profile_id, "Not restarted: it would fail the same way again.")
+            self._restarting.discard(profile_id)
+            self.restart_abandoned.emit(profile_id)
             return
         window = started_with.restart_window_minutes * 60.0
         now = _now()
@@ -871,6 +886,14 @@ class InstanceManager(QObject):
             # later. The request stays registered until then, so Stop can cancel it.
             QTimer.singleShot(300, self, lambda: self._run_restart(profile_id))
         self.state_changed.emit(profile_id)
+        if inst is not None and profile_id in self._restarting:
+            if inst.state == State.RUNNING or inst.stop_requested:
+                self._restarting.discard(profile_id)    # it is back, or stopped on purpose
+            elif not inst.active:
+                if inst.state == State.FAILED and is_crash(inst.exit_code, bool(getattr(inst, "detached", False))):
+                    self._restarting.discard(profile_id)   # handled below: again, or given up
+                else:
+                    self._abandon_restart(profile_id)
         if (inst is not None and inst.state == State.FAILED and not inst.stop_requested
                 and profile_id not in self._restart
                 and is_crash(inst.exit_code, bool(getattr(inst, "detached", False)))):
