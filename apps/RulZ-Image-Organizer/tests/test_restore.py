@@ -1014,7 +1014,7 @@ def test_the_whole_app_with_a_damaged_library(world, here, tmp_path):
     env = {**os.environ, "RULZ_THEME": "dark", "QT_QPA_PLATFORM": "offscreen",
            "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}
     got = subprocess.run([sys.executable, "-c", WHOLE_APP, world.backup.zip], env=env, capture_output=True, text=True,
-                         timeout=25)
+                         encoding="utf-8", errors="replace", timeout=25)
     assert got.returncode == 0, got.stderr[-3000:]
     assert got.stdout.split("\n")[:4] == [
         "Your library is damaged > Restore from backup\u2026", "Restore this backup? > Restore",
