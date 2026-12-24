@@ -919,7 +919,7 @@ async function main(): Promise<void> {
     requireSession(path).startFixCheck(String(taskId))
   })
   // Fine while a task runs (the owner looks at how it is coming along): only the check window itself is taken in turns.
-  const appShot = appShotHandler({ files: projectFiles, runState: (path) => requireRunner(path).get(), shot: pageGate.shot })
+  const appShot = appShotHandler({ files: projectFiles, runState: (path) => requireRunner(path).get(), previewPage: (path) => requireRunner(path).previewPage(), shot: pageGate.shot })
   handle('run:screenshot', (path, view) => {
     coding.assertIdle()
     return appShot(path, view)
