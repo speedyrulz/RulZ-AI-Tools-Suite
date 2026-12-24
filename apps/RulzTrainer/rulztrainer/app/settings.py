@@ -1,6 +1,7 @@
 """The first Settings page's routes' work (docs/new-ui-contract.md, "Settings"): notifications, the after-queue action,
-the Previous Runs save folder, the instance's autostop, and the native folder dialog. What the classic page lets only a
-browser on this PC do (notifications, the after-queue action, the native dialog) is local-only in api.py. webui's own
+this PC's settings, the Previous Runs save folder, the instance's autostop, and the native folder dialog. What the
+classic page lets only a browser on this PC do (notifications, the after-queue action, this PC's settings, the native
+dialog) is local-only in runroutes.py. webui's own
 objects come through `Hooks`. Blocking: call from plain def handlers."""
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ def overview(lister, hooks: Hooks, local: bool) -> dict:
     return {"local": bool(local), "history": lister.history_info(),
             "notify": {"configured": any(c.get("url") for c in saved["channels"]),
                        "channels": len([c for c in saved["channels"] if c.get("url")])},
-            "after": queue.get("after"), "autostop": queue.get("autostop"),
+            "after": queue.get("after"), "autostop": queue.get("autostop"), "pc": _pc_view(hooks),
             "native_dialog": bool(hooks.native_dialogs and hooks.tk_dialog is not None)}
 
 
@@ -146,6 +147,33 @@ def after_cancel(hooks: Hooks) -> dict:
     if after is None:
         raise ApiError(503, "unavailable", "The after-queue action is not available in this server.")
     return {"ok": True, "cancelled": bool(after.cancel("Cancelled: the PC will stay on"))}
+
+
+# ---------------------------------------------------------------- this PC (local only)
+
+
+def _pc_view(hooks: Hooks) -> dict:
+    """The "This PC" settings; `windows`: whether they do anything here (the page shows its card only then)."""
+    from rulztrainer import awake
+
+    saved = awake.load(hooks.settings_file) if hooks.settings_file is not None else dict(awake.DEFAULTS)
+    return {**saved, "windows": awake.supported() and _instance(hooks) is None}
+
+
+def pc_put(hooks: Hooks, body) -> dict:
+    from rulztrainer import awake
+
+    if _instance(hooks) is not None:
+        raise state_error("A vast.ai instance has no settings of its own for keeping awake.")
+    if not isinstance(body, dict) or not isinstance(body.get("keep_awake"), bool):
+        raise bad("keep_awake: true or false.")
+    if hooks.settings_file is None:
+        raise ApiError(503, "unavailable", "There is no settings file in this server.")
+    try:
+        awake.save(hooks.settings_file, {"keep_awake": body["keep_awake"]})
+    except OSError as e:
+        raise ApiError(500, "save", f"Could not save the setting: {e}") from e
+    return {"ok": True, **_pc_view(hooks)}
 
 
 # ---------------------------------------------------------------- the Previous Runs save folder
