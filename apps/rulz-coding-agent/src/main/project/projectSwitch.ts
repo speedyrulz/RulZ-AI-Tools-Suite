@@ -59,6 +59,8 @@ export interface SwitchHooks<S extends SwitchSession, R extends { stop(): Promis
    * run passes its own token, so its own switches go through while it holds the lock.
    */
   guard: (owner?: string) => void
+  /** Something short that a project waits for before it opens (the clean-up at the start of the app), instead of being refused. */
+  settled?: () => Promise<unknown>
   /** Cancels uploads under way for the session's project. */
   dropUploads: (session: S) => void
   /** The state of the project when `abs` is already the open one, else null. */
@@ -84,6 +86,8 @@ export class ProjectSwitcher<S extends SwitchSession, R extends { stop(): Promis
     return this.queue.run(async () => {
       const same = this.hooks.already(abs)
       if (same) return same
+      // Longer than this, and the guard says what is going on.
+      await withTimeout(this.hooks.settled?.() ?? Promise.resolve(), this.hooks.cleanupWaitMs ?? CLEANUP_WAIT_MS, '').catch(() => undefined)
       await this.closeNow(owner)
       return this.hooks.create(abs)
     })
