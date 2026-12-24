@@ -5,6 +5,7 @@ import { invoke } from '../lib/api'
 import { cn, formatBytes } from '../lib/format'
 import { act, isActive, useApps } from '../stores/apps'
 import { StopDialog } from './StopDialog'
+import { UpdateReopenDialog } from './UpdateReopenDialog'
 import { Button, ProgressBar } from './ui'
 
 /** The job to show for an app: the live one from events, else the one in the last app list. */
@@ -44,6 +45,7 @@ export function AppActions({
   const id = view.app.id
   const size = compact ? 'sm' : 'lg'
   const [stopOpen, setStopOpen] = useState(false)
+  const [reopenOpen, setReopenOpen] = useState(false)
 
   if (isActive(job)) {
     return (
@@ -172,7 +174,9 @@ export function AppActions({
           size={size}
           onClick={(e) => {
             e.stopPropagation()
-            void act(() => invoke('apps:update', id))
+            // An app that runs is closed first, updated and opened again: that is asked.
+            if (view.running) setReopenOpen(true)
+            else void act(() => invoke('apps:update', id))
           }}
         >
           <ArrowUpCircle className={compact ? 'size-3.5' : 'size-4.5'} />
@@ -193,6 +197,11 @@ export function AppActions({
       {stopOpen && (
         <span onClick={(e) => e.stopPropagation()}>
           <StopDialog view={view} onClose={() => setStopOpen(false)} />
+        </span>
+      )}
+      {reopenOpen && (
+        <span onClick={(e) => e.stopPropagation()}>
+          <UpdateReopenDialog view={view} onClose={() => setReopenOpen(false)} />
         </span>
       )}
     </div>

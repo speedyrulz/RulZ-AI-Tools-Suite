@@ -258,6 +258,38 @@ jobs:
           retention-days: 7
         continue-on-error: true
 
+  # RulZ Coding Agent's app tests: they drive the built app with Playwright against a mock RulZ LLM Suite. The build job
+  # does not wait for them, but a pull request shows one check per shard. Not on a release tag: its commit had them.
+  coding-agent-app-tests:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.apps), 'coding-agent') && needs.plan.outputs.tag == ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/rulz-coding-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/rulz-coding-agent/package-lock.json
+      - run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node node_modules/electron/install.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx vitest run --config vitest.e2e.config.ts --shard=${{ matrix.shard }}/3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   # RulZ Workflow to Bucket Helper runs on Windows (start-windows.bat), and on Linux with run.sh, so its tests run on
   # both. They use fakes and fixtures: no network, Hugging Face token or ComfyUI. Nothing needs this job, so a release
   # does not wait for it, but a pull request shows it as a check.
