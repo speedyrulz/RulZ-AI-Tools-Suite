@@ -274,7 +274,7 @@ class _Screen(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        self.tmp = Path(tmp.name).resolve()  # as the app knows it: Windows can hand out a short name (RUNNER~1)
         self.out = self.tmp / "out"
         self.out.mkdir()
         self.patch(mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.tmp / "local")}))
