@@ -654,9 +654,10 @@ def test_this_pc_settings(world, monkeypatch):
     from rulztrainer import awake
 
     monkeypatch.setattr(awake, "supported", lambda platform=None: True)
-    assert get(world, "/settings").json()["pc"] == {"keep_awake": True, "windows": True}  # on by default
+    default = {"keep_awake": True, "gpu_busy_warn_gb": 2.5, "windows": True}
+    assert get(world, "/settings").json()["pc"] == default  # on by default
     r = post(world, "/settings/pc", {"keep_awake": False}, method="PUT")
-    assert r.status_code == 200 and r.json() == {"ok": True, "keep_awake": False, "windows": True}
+    assert r.status_code == 200 and r.json() == {"ok": True, **default, "keep_awake": False}
     assert get(world, "/settings").json()["pc"]["keep_awake"] is False
     assert awake.load(world.hooks.settings_file) == {"keep_awake": False}
     for bad in ({}, {"keep_awake": "yes"}, {"keep_awake": 1}, []):
@@ -668,7 +669,26 @@ def test_this_pc_settings(world, monkeypatch):
     assert get(world, "/settings").json()["pc"]["windows"] is False
 
 
-def test_the_this_pc_card_is_for_windows_only(world, monkeypatch):
+def test_the_gpu_warning_threshold_setting(world, monkeypatch):
+    from rulztrainer import awake, gpubusy
+
+    monkeypatch.setattr(awake, "supported", lambda platform=None: True)
+    path = world.hooks.settings_file
+    r = post(world, "/settings/pc", {"gpu_busy_warn_gb": 4}, method="PUT")
+    assert r.status_code == 200 and r.json()["gpu_busy_warn_gb"] == 4.0 and r.json()["keep_awake"] is True
+    r = post(world, "/settings/pc", {"keep_awake": False, "gpu_busy_warn_gb": 0}, method="PUT")  # both at once
+    assert r.status_code == 200 and (r.json()["keep_awake"], r.json()["gpu_busy_warn_gb"]) == (False, 0.0)
+    for bad in (-1, 64.5, "3", True, None):
+        body = {"keep_awake": True, "gpu_busy_warn_gb": bad}
+        assert post(world, "/settings/pc", body, method="PUT").status_code == 400, bad
+    assert (gpubusy.load(path), awake.load(path)["keep_awake"]) == (0.0, False)  # nothing was saved
+    world.hooks.instance = lambda: {"id": 7}  # on a rental the warning works, keeping awake does not
+    assert post(world, "/settings/pc", {"gpu_busy_warn_gb": 64}, method="PUT").status_code == 200
+    assert post(world, "/settings/pc", {"keep_awake": True, "gpu_busy_warn_gb": 1}, method="PUT").status_code == 409
+    assert gpubusy.load(path) == 64.0
+
+
+def test_the_keep_awake_box_is_for_windows_only(world, monkeypatch):
     from rulztrainer import awake
 
     monkeypatch.setattr(awake, "supported", lambda platform=None: False)
