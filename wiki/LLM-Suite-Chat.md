@@ -126,6 +126,19 @@ Hover a message for its actions:
 
 Since 0.6.0 a pop-up offers **Undo** after a delete, which puts the deleted messages back where they were. Delete is unavailable while a reply is being written.
 
+### Versions of a reply
+
+*(0.98.0)* A reply you regenerated shows **2 of 3** with arrows. The arrows only show the other versions; nothing in the chat changes. On the last reply, **Use this reply** makes the version you are reading the chat's reply, and the others stay available. The model sees that version from then on, and the training data export treats it as the one you kept.
+
+<details>
+<summary>What versions keep, and versions under later messages</summary>
+
+- Each version keeps its own thinking, rating, sources and speed numbers. Token probabilities are not kept for earlier versions, because they would make the chat file very large. Versions regenerated away before 0.98.0 have only their text, thinking and rating.
+- Under later messages the versions are read-only, because those messages answer the text that is there. To go on from another version, **branch** at that reply and choose it in the new chat.
+- The newest eight other versions are kept, and always the one you just replaced.
+
+</details>
+
 ## Prompt library (0.72.0)
 
 Save prompts you use often and call them up by typing **/** in an empty chat box.

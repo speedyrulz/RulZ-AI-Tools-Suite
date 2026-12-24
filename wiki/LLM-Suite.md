@@ -38,15 +38,16 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.98.0** | **[Versions of a reply](LLM-Suite-Chat#versions-of-a-reply)**: read the replies you regenerated away and bring one back. |
 | **0.97.0** | **Cleaner training data** from [Datasets](LLM-Suite-Datasets): bad outputs are flagged. |
 | **0.96.0** | **Word, Excel and PowerPoint files** in [chats](LLM-Suite-Chat#attachments) and [document folders](LLM-Suite-Chat#document-folders-0800). |
 | **0.95.11** | **Fixes from an audit**: more than 50 bugs, safer tools, and updated packages. |
 | **0.95.10** | Less GPU memory for small embedding models in [document folders](LLM-Suite-Chat#document-folders-0800). |
-| **0.95.9** | Less memory for reverse-engineering exports, dictation, document indexing and the API server. |
 
 <details>
-<summary>Versions 0.90 to 0.97 in full</summary>
+<summary>Versions 0.90 to 0.98 in full</summary>
 
+- **0.98.0** — **Versions of a reply in [Chat](LLM-Suite-Chat#versions-of-a-reply).** A regenerated reply shows "2 of 3" with arrows to read the earlier versions, and **Use this reply** brings one back.
 - **0.97.0** — **Cleaner training data from [Datasets](LLM-Suite-Datasets).** Outputs that repeat another, open like a refusal or were cut off are flagged, and refusals can be rejected together.
   - The export no longer uses cut-off outputs as the bad side of a pair.
   - The same text for one input is written only once.

@@ -18,7 +18,7 @@ import type {
   ToolResult,
   WireMessage
 } from '@shared/types'
-import { editedReply, replacedRepliesOf, TOKEN_ALTS } from '@shared/types'
+import { continuedReply, editedReply, promptOf, replacedRepliesOf, TOKEN_ALTS, withVersion } from '@shared/types'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { type AllModeDefaults, modePromptExtra, modeSampling, withPromptExtra } from '@shared/modes'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -170,6 +170,8 @@ interface ChatState {
   continueFromPick: (messageId: string, index: number, alt: TokenAlt) => Promise<void>
   /** Thumbs up or down on an assistant reply; the same rating again takes it back. */
   rateMessage: (messageId: string, rating: 'up' | 'down') => void
+  /** Makes another version of the chat's last reply (ChatMessage.replacedReplies) the chat's reply; the one it replaces stays as a version. */
+  restoreReply: (messageId: string, versionId: string) => void
   /** Exports a chat, a folder of chats or all chats as Markdown or JSON files into a folder the user picks. */
   exportChats: (scope: ChatExportScope, format: 'markdown' | 'json') => Promise<void>
   /** Exports rated, edited and regenerated replies as train.jsonl, pairs.jsonl and manifest.json into a new folder. */
@@ -398,6 +400,11 @@ function syncWatch(): void {
 /** A reply is streaming, running tools, or waiting for its model to load. */
 export function isChatBusy(s: { generation: unknown; autoLoadingModelId: string | null }): boolean {
   return !!s.generation || !!s.autoLoadingModelId
+}
+
+/** A reply is being written (or runs tools) in the chat on screen. */
+export function isWritingHere(s: Pick<ChatState, 'generation' | 'current'>): boolean {
+  return !!s.generation && s.generation.conversationId === s.current?.id
 }
 
 // ---- Streaming deltas are batched: every update re-renders the message's Markdown, so ~11 per second ----
@@ -890,17 +897,20 @@ export const useChat = create<ChatState>((set, get) => {
 
     let messageId: string
     let history: ChatMessage[]
+    let waiting: Conversation['pendingReplaced']
     if (mode === 'continue') {
       const last = conv.messages.at(-1)!
       messageId = last.id
       history = conv.messages
-      conv = { ...conv, messages: conv.messages.map((m) => (m.id === last.id ? { ...m, error: undefined } : m)) }
+      conv = { ...conv, messages: conv.messages.map((m) => (m.id === last.id ? continuedReply(m) : m)) }
     } else {
       history = conv.messages
       messageId = uid()
       // Replies a regenerate removed go with the new reply to the same prompt; a pending set for another prompt is stale.
       const pending = conv.pendingReplaced
-      const replaced = pending && pending.afterId === history.at(-1)?.id ? pending.replies : []
+      const samePrompt = pending?.prompt === undefined || pending.prompt.trim() === promptOf(history, history.length - 1)?.content.trim()
+      const replaced = pending && pending.afterId === history.at(-1)?.id && samePrompt ? pending.replies : []
+      if (replaced.length) waiting = pending
       const { pendingReplaced: _pending, ...rest } = conv
       conv = {
         ...rest,
@@ -919,7 +929,9 @@ export const useChat = create<ChatState>((set, get) => {
     if (hasImages && !inst.hasVision) toast.warning(`${inst.modelName} has no vision projector loaded; images are ignored.`)
 
     // Save the user's message (and new title) now so the chat list is current during long replies.
-    void persistNow({ ...conv, messages: conv.messages.filter((m) => m.id !== messageId || m.content) })
+    // The empty new reply is left out, so the replies it replaces are saved as pending: a crash during the reply keeps them.
+    // A reply being continued is saved as it was, also one with only thinking or an error.
+    void persistNow({ ...conv, messages: history, ...(waiting ? { pendingReplaced: waiting } : {}) })
 
     const requestId = uid()
     pending = { content: '', reasoning: '' }
@@ -1162,6 +1174,11 @@ export const useChat = create<ChatState>((set, get) => {
       })
       useChat.subscribe((st, prev) => {
         if (st.current?.id !== prev.current?.id) syncWatch()
+        // The Stop button of a reply being read aloud goes when the reply leaves the chat or is written further.
+        const reading = useVoice.getState().speakingId
+        if (!reading || st.current?.id !== prev.current?.id) return
+        const has = (c: Conversation | null): boolean => !!c?.messages.some((m) => m.id === reading)
+        if (st.generation?.messageId === reading || (st.current !== prev.current && has(prev.current) && !has(st.current))) useVoice.getState().stop()
       })
       useModels.subscribe((st, prev) => {
         if (st.activeModelId !== prev.activeModelId || st.modeDefaults !== prev.modeDefaults) followEmptyChat(prev.modeDefaults)
@@ -1325,7 +1342,12 @@ export const useChat = create<ChatState>((set, get) => {
         await startGeneration({ ...rest, messages: editMessages(cur.messages, messageId, content, true) }, 'new')
       } else {
         // An assistant reply keeps the model's own text the first time the user changes it (a pair for training data).
-        get().mutateCurrent((c) => ({ ...c, messages: c.messages.map((m) => (m.id === messageId ? editedReply(m, content) : m)) }))
+        // Replies still waiting for a new answer to this prompt (pendingReplaced) remember the text they answered.
+        get().mutateCurrent((c) => {
+          const waits = c.pendingReplaced
+          const theirs = waits && waits.prompt === undefined && content !== target.content && promptOf(c.messages, c.messages.findIndex((m) => m.id === waits.afterId))?.id === messageId
+          return { ...c, messages: c.messages.map((m) => (m.id === messageId ? editedReply(m, content) : m)), ...(theirs ? { pendingReplaced: { ...waits, prompt: target.content } } : {}) }
+        })
       }
     },
 
@@ -1409,6 +1431,18 @@ export const useChat = create<ChatState>((set, get) => {
           return m.rating === rating ? rest : { ...rest, rating }
         })
       }))
+    },
+
+    restoreReply: (messageId, versionId) => {
+      const cur = get().current
+      if (!cur || isChatBusy(get()) || poolBlocked(cur.id)) return
+      // Later messages were written after the current text, and a practice chat was graded on it.
+      const last = cur.messages.at(-1)
+      if (last?.id !== messageId || last.role !== 'assistant' || last.toolCalls?.length || cur.re?.practice) return
+      const next = withVersion(last, versionId)
+      if (next === last) return
+      get().mutateCurrent((c) => ({ ...c, messages: c.messages.map((m) => (m.id === messageId ? next : m)) }))
+      get().refreshTokenCount()
     },
 
     exportChats: async (scope, format) => {
