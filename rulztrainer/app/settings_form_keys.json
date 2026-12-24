@@ -85,6 +85,7 @@
   "trigger_word": ["trigger_word"],
   "caption_dropout": ["caption_dropout"],
   "caption_dropout_keep_trigger": ["caption_dropout_keep_trigger"],
+  "cep_gamma": ["cep_gamma"],
   "caption_lines": ["caption_lines"],
   "max_token_length": ["max_token_length"],
   "cache_dir": [],
