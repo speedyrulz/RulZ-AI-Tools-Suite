@@ -1,9 +1,11 @@
 import { ArrowLeft, Backpack, Map, Settings, Share2, Square } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useShallow } from 'zustand/react/shallow'
 import { pathTo, type AdventureNode, type AdventureSetup } from '@shared/adventure'
+import { OfflineStrip } from '../components/LinkStatus'
 import { ModeLine } from '../components/ModeLine'
+import { ReadingBar } from '../components/ReadAloud'
 import type { PhoneModel } from '@shared/phone'
 import { EditPassageSheet } from '../components/adventure/EditPassageSheet'
 import { MapSheet, PassageMenuSheet, SettingsSheet, StateSheet } from '../components/adventure/PlaySheets'
@@ -13,7 +15,10 @@ import { Button, IconButton, Sheet, TopBar } from '../components/ui'
 import { safeFileName } from '../lib/manuscript'
 import { link } from '../lib/remote'
 import { shareText } from '../lib/share'
+import { useSpeech } from '../lib/speech'
+import { stateChips } from '../lib/stateChips'
 import { adventureError, running, useAdventure } from '../stores/adventure'
+import { readIfNew, readPassage, useAutoRead } from '../stores/adventureRead'
 import { useUi } from '../stores/ui'
 
 export function AdventurePlay() {
@@ -32,6 +37,41 @@ export function AdventurePlay() {
   const [setup, setSetup] = useState<AdventureSetup | null>(null)
   const [models, setModels] = useState<PhoneModel[]>([])
   const [editNode, setEditNode] = useState<AdventureNode | null>(null)
+  const speakingId = useSpeech((s) => s.section?.kind === 'adventure' ? s.section.id : null)
+  const toRead = useAdventure((s) => s.toRead)
+  const scroller = useRef<HTMLDivElement>(null)
+  const actionBox = useRef<HTMLDivElement>(null)
+  const chips = useMemo(() => path.map((passage) => adv ? stateChips(adv, passage) : []), [adv, path])
+
+  useEffect(() => { void useAutoRead.getState().load() }, [])
+  useEffect(() => { readIfNew() }, [toRead, adv, position])
+
+  // Opens at the start of the latest passage, and goes there for each other one; never while an action is being typed.
+  const typingTop = useCallback((): number | null => {
+    const field = document.activeElement
+    return field instanceof HTMLTextAreaElement && actionBox.current?.contains(field) ? field.getBoundingClientRect().top : null
+  }, [])
+  const shownId = path[path.length - 1]?.id
+  useLayoutEffect(() => {
+    const box = scroller.current
+    const latest = box && shownId ? box.querySelector(`[data-passage="${CSS.escape(shownId)}"]`) : null
+    if (!box || !latest || typingTop() !== null) return
+    box.scrollTop += latest.getBoundingClientRect().top - box.getBoundingClientRect().top - 8
+  }, [shownId, typingTop])
+
+  // While it is typed, the box stays where it is on screen when something above it grows.
+  const heldAt = useRef<number | null>(null)
+  useEffect(() => useAdventure.subscribe(() => { heldAt.current = typingTop() }), [typingTop])
+  useLayoutEffect(() => {
+    const top = typingTop()
+    if (scroller.current && top !== null && heldAt.current !== null) scroller.current.scrollTop += top - heldAt.current
+    heldAt.current = null
+  }, [adv, position, jobs, typingTop])
+
+  const speak = useCallback((id: string) => {
+    const open = useAdventure.getState().adventure
+    if (open?.nodes[id]) void readPassage(open.id, open.nodes[id], pathTo(open, id).length)
+  }, [])
 
   useEffect(() => {
     void link.invoke('writing:models').then(setModels).catch((e) => toast.error(adventureError(e)))
@@ -98,7 +138,8 @@ export function AdventurePlay() {
         {active && <IconButton label="Stop" onClick={stop}><Square size={19} /></IconButton>}
       </TopBar>
       <ModeLine mode="adventure" modelId={adv.setup.modelId} />
-      <div className="px-safe pb-safe min-h-0 flex-1 overflow-y-auto">
+      <OfflineStrip />
+      <div ref={scroller} className="px-safe min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-lg space-y-4 px-4 py-4">
           {otherNode && (
             <button className="min-h-11 text-link" onClick={() => void move(otherNode)}>
@@ -106,7 +147,16 @@ export function AdventurePlay() {
             </button>
           )}
           {path.map((passage, index) => (
-            <PassageCard key={passage.id} node={passage} next={path[index + 1]?.input} onMenu={setMenu} />
+            <div key={passage.id} data-passage={passage.id}>
+              <PassageCard
+                node={passage}
+                next={path[index + 1]?.input}
+                chips={chips[index]}
+                speaking={speakingId === passage.id}
+                onMenu={setMenu}
+                onSpeak={speak}
+              />
+            </div>
           ))}
           {active && <JobStatus job={active} onStop={stop} />}
           {node && (
@@ -129,17 +179,19 @@ export function AdventurePlay() {
                   setSheet('choice')
                 }}
               />
-              <ActionBox
-                action={action}
-                busy={busy}
-                onChange={setAction}
-                onSubmit={() => {
-                  const value = action.trim()
-                  setAction('')
-                  void play({ adventureId: adv.id, parentId: node.id, input: { kind: 'action', text: value } })
-                    .then((job) => { if (!job) setAction((current) => current || value) })
-                }}
-              />
+              <div ref={actionBox} className="space-y-2">
+                <ActionBox
+                  action={action}
+                  busy={busy}
+                  onChange={setAction}
+                  onSubmit={() => {
+                    const value = action.trim()
+                    setAction('')
+                    void play({ adventureId: adv.id, parentId: node.id, input: { kind: 'action', text: value } })
+                      .then((job) => { if (!job) setAction((current) => current || value) })
+                  }}
+                />
+              </div>
             </div>
           )}
           {!adv.rootId && !node && !active && (
@@ -149,6 +201,7 @@ export function AdventurePlay() {
           )}
         </div>
       </div>
+      <ReadingBar />
       <div className="pb-safe flex justify-around border-t border-border bg-panel">
         <Button variant="ghost" onClick={() => setSheet('state')}><Backpack size={18} /> State</Button>
         <Button variant="ghost" onClick={() => setSheet('map')}><Map size={18} /> Map</Button>
