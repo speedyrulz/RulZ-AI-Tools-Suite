@@ -8,8 +8,10 @@ import { EventEmitter } from 'node:events'
 import { promises as fs } from 'node:fs'
 import { win32 } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { MAX_LORA_MERGE_INPUTS, ONE_LORA_EXACT_PROBLEM } from '@shared/loraMerge'
+import { MAX_LORA_MERGE_INPUTS, ONE_LORA_EXACT_PROBLEM, loraBlocksField, loraBlocksProblem } from '@shared/loraMerge'
 import type {
+  LoraBlockTable,
+  LoraBlockTableRequest,
   LoraMergeCheck,
   LoraMergeInspectRequest,
   LoraMergeJob,
@@ -28,7 +30,14 @@ import { Leftovers, withNote } from '../win/leftovers'
 import { rmdirWithRetry, unlinkWithRetry } from '../win/retry'
 import { listLoras, resolveStagingDir } from './files'
 import { checkLoraMerge, describeMergeInput } from './merge'
-import type { LoraWorkerMessage, LoraWorkerRequest, RankTableWorkerMessage, RankTableWorkerRequest } from './workerTypes'
+import type {
+  BlockTableWorkerMessage,
+  BlockTableWorkerRequest,
+  LoraWorkerMessage,
+  LoraWorkerRequest,
+  RankTableWorkerMessage,
+  RankTableWorkerRequest
+} from './workerTypes'
 
 export interface WorkerHandle<M = LoraWorkerMessage> {
   /** Stops the worker; resolves once its thread has exited (so its files are closed). */
@@ -50,6 +59,7 @@ export interface LoraMergeServiceDeps {
   readHeader?: (path: string) => Promise<SafetensorsHeader>
   runWorker?: (req: LoraWorkerRequest, onMessage: (m: LoraWorkerMessage) => void) => WorkerHandle
   runRankTableWorker?: (req: RankTableWorkerRequest, onMessage: (m: RankTableWorkerMessage) => void) => WorkerHandle<RankTableWorkerMessage>
+  runBlockTableWorker?: (req: BlockTableWorkerRequest, onMessage: (m: BlockTableWorkerMessage) => void) => WorkerHandle<BlockTableWorkerMessage>
   newId?: () => string
   now?: () => number
   writeText?: (path: string, text: string) => Promise<void>
@@ -119,10 +129,19 @@ export function defaultRunRankTableWorker(workerPath: string): NonNullable<LoraM
   return (req, onMessage) => spawnWorker<RankTableWorkerRequest, RankTableWorkerMessage>(workerPath, { ...req, workerPath }, onMessage)
 }
 
-/** A rank table being computed (one at a time). */
+export function defaultRunBlockTableWorker(workerPath: string): NonNullable<LoraMergeServiceDeps['runBlockTableWorker']> {
+  return (req, onMessage) => spawnWorker<BlockTableWorkerRequest, BlockTableWorkerMessage>(workerPath, { ...req, workerPath }, onMessage)
+}
+
+type TableKind = 'rank' | 'block'
+
+/** A table being computed: the rank table and the block table share one slot, so one runs at a time. */
 interface TableRun {
-  handle: WorkerHandle<RankTableWorkerMessage> | null
+  kind: TableKind
+  handle: { terminate(): void | Promise<void> } | null
   cancelled: boolean
+  /** A merge stopped it (and not the user). */
+  byMerge: boolean
 }
 
 export class LoraMergeService extends EventEmitter {
@@ -132,7 +151,7 @@ export class LoraMergeService extends EventEmitter {
   /** Set when the app quits: a start still on its way does not begin a merge. */
   private disposed = false
   private table: TableRun | null = null
-  /** Settles when the worker of every cancelled rank table has exited (its memory is free again). */
+  /** Settles when the worker of every cancelled table has exited (its memory is free again). */
   private tableStopping: Promise<void> = Promise.resolve()
 
   constructor(private readonly d: LoraMergeServiceDeps) {
@@ -153,9 +172,13 @@ export class LoraMergeService extends EventEmitter {
     return this.busy
   }
 
-  /** A rank table is being computed (a merge that starts now would stop it). */
+  /** A rank table or block table is being computed (a merge that starts now would stop it). */
   isTableRunning(): boolean {
     return this.table !== null
+  }
+
+  isBlockTableRunning(): boolean {
+    return this.table?.kind === 'block'
   }
 
   jobs(): LoraMergeJob[] {
@@ -170,6 +193,8 @@ export class LoraMergeService extends EventEmitter {
       rank: number
       dtype: LoraMergeRecipe['dtype']
       weights?: number[]
+      blocks?: Array<Record<string, number> | null | undefined>
+      noRankLimit?: boolean
     },
     shouldStop?: () => boolean
   ): Promise<{ check: LoraMergeCheck; headers: Array<SafetensorsHeader | null> }> {
@@ -193,7 +218,7 @@ export class LoraMergeService extends EventEmitter {
 
   async inspect(req: LoraMergeInspectRequest): Promise<LoraMergeCheck> {
     const modelsAbs = await resolveModelsDir(this.d.settings())
-    const r = await this.readInputs(modelsAbs, req.names, { mode: req.mode, rank: req.rank, dtype: req.dtype, weights: req.weights })
+    const r = await this.readInputs(modelsAbs, req.names, { mode: req.mode, rank: req.rank, dtype: req.dtype, weights: req.weights, blocks: req.blocks })
     return r.check
   }
 
@@ -202,9 +227,7 @@ export class LoraMergeService extends EventEmitter {
    * thread (one table at a time); a merge started meanwhile stops it. Rejects when the inputs cannot be merged.
    */
   async rankTable(req: LoraRankTableRequest): Promise<LoraRankTable> {
-    if (this.disposed) throw new Error('The app is closing.')
-    if (this.table) throw new Error('A rank table is already being computed.')
-    if (this.busy) throw new Error('A LoRA merge is running. Wait for it to finish.')
+    this.assertTableFree('rank')
     const n = Array.isArray(req?.names) ? req.names.length : 0
     if (n < 1) throw new Error('Choose at least one LoRA.')
     if (n > MAX_LORA_MERGE_INPUTS) throw new Error(`At most ${MAX_LORA_MERGE_INPUTS} LoRAs can be combined at once.`)
@@ -216,11 +239,75 @@ export class LoraMergeService extends EventEmitter {
       if (typeof name !== 'string' || !name.trim()) throw new Error('Every LoRA needs a file name.')
       if (typeof w !== 'number' || !Number.isFinite(w) || w < -10 || w > 10) throw new Error(`The weight of "${name}" must be a number from -10 to 10.`)
     }
+    if (req.blocks !== undefined) {
+      if (!Array.isArray(req.blocks) || req.blocks.length !== n) throw new Error('The block strengths must be given for every LoRA.')
+      req.blocks.forEach((b, i) => {
+        const problem = loraBlocksProblem(b)
+        if (problem) throw new Error(`${req.names[i]}: ${problem}`)
+      })
+    }
     if (!Number.isInteger(req.rank) || req.rank < 1 || req.rank > 1024) throw new Error('The rank must be a whole number from 1 to 1024.')
-    const run: TableRun = { handle: null, cancelled: false }
+    const names = req.names.map((x) => x.trim())
+    const result = await this.analyse(
+      { kind: 'rank', id: req.id, names, check: { mode: 'shrink', rank: req.rank, dtype: 'source', weights: req.weights, blocks: req.blocks } },
+      (modelsAbs, onMessage: (m: RankTableWorkerMessage) => void) => {
+        const workerReq: RankTableWorkerRequest = {
+          kind: 'rankTable',
+          inputs: names.map((name, i) => ({ name, path: sourcePath(modelsAbs, 'lora', name), weight: req.weights[i], ...loraBlocksField(req.blocks?.[i]) })),
+          rank: req.rank
+        }
+        return (this.d.runRankTableWorker ?? defaultRunRankTableWorker(this.d.workerPath ?? ''))(workerReq, onMessage)
+      }
+    )
+    if (result.type !== 'tableDone') throw new Error('The worker ended without a result.')
+    return result.table
+  }
+
+  /**
+   * The inner products of the LoRAs' changes per block, from which the page works out sizes and overlap. Runs in the
+   * worker thread, in the same slot as the rank table; a merge started meanwhile stops it.
+   */
+  async blockTable(req: LoraBlockTableRequest): Promise<LoraBlockTable> {
+    this.assertTableFree('block')
+    const n = Array.isArray(req?.names) ? req.names.length : 0
+    if (n < 1) throw new Error('Choose at least one LoRA.')
+    if (n > MAX_LORA_MERGE_INPUTS) throw new Error(`At most ${MAX_LORA_MERGE_INPUTS} LoRAs can be combined at once.`)
+    if (typeof req.id !== 'string' || !req.id) throw new Error('The request needs an id.')
+    if (req.names.some((name) => typeof name !== 'string' || !name.trim())) throw new Error('Every LoRA needs a file name.')
+    const names = req.names.map((x) => x.trim())
+    const result = await this.analyse(
+      // 'shrink' so one LoRA is enough; nothing is stacked, so the rank limit of a shrink does not apply.
+      { kind: 'block', id: req.id, names, check: { mode: 'shrink', rank: 1, dtype: 'source', noRankLimit: true } },
+      (modelsAbs, onMessage: (m: BlockTableWorkerMessage) => void) => {
+        const workerReq: BlockTableWorkerRequest = { kind: 'blockTable', inputs: names.map((name) => ({ name, path: sourcePath(modelsAbs, 'lora', name) })) }
+        return (this.d.runBlockTableWorker ?? defaultRunBlockTableWorker(this.d.workerPath ?? ''))(workerReq, onMessage)
+      }
+    )
+    if (result.type !== 'blockTableDone') throw new Error('The worker ended without a result.')
+    return result.table
+  }
+
+  private assertTableFree(kind: TableKind): void {
+    if (this.disposed) throw new Error('The app is closing.')
+    if (this.table) {
+      const running = this.table.kind === 'rank' ? 'rank table' : 'block table'
+      throw new Error(this.table.kind === kind ? `A ${running} is already being computed.` : `The ${running} is being computed. Wait for it to finish or cancel it.`)
+    }
+    if (this.busy) throw new Error('A LoRA merge is running. Wait for it to finish.')
+  }
+
+  /** Takes the table slot, checks the inputs, runs the worker and returns its last message (never 'error'). */
+  private async analyse<M extends RankTableWorkerMessage | BlockTableWorkerMessage>(
+    job: { kind: TableKind; id: string; names: string[]; check: Parameters<LoraMergeService['readInputs']>[2] },
+    spawn: (modelsAbs: string, onMessage: (m: M) => void) => WorkerHandle<M>
+  ): Promise<Exclude<M, { type: 'error' } | { type: 'progress' }>> {
+    const run: TableRun = { kind: job.kind, handle: null, cancelled: false, byMerge: false }
     this.table = run
-    const id = req.id
-    const cancelled = (): Error => Object.assign(new Error('The calculation was cancelled.'), { name: 'AbortError' })
+    const event = job.kind === 'rank' ? 'tableProgress' : 'blockTableProgress'
+    const cancelled = (): Error =>
+      Object.assign(new Error(run.byMerge && run.kind === 'block' ? 'A LoRA merge started, so the calculation was stopped.' : 'The calculation was cancelled.'), {
+        name: 'AbortError'
+      })
     try {
       // A table stopped just before still holds its memory until its worker has exited.
       await this.waitTableStopped()
@@ -228,37 +315,25 @@ export class LoraMergeService extends EventEmitter {
       const s = this.d.settings()
       const modelsAbs = await resolveModelsDir(s)
       if (run.cancelled || this.disposed) throw cancelled()
-      const names = req.names.map((x) => x.trim())
-      const { check } = await this.readInputs(
-        modelsAbs,
-        names,
-        { mode: 'shrink', rank: req.rank, dtype: 'source', weights: req.weights },
-        () => run.cancelled || this.disposed
-      )
+      const { check } = await this.readInputs(modelsAbs, job.names, job.check, () => run.cancelled || this.disposed)
       // A cancelled run always ends cancelled, whatever the headers it did read say.
       if (run.cancelled || this.disposed) throw cancelled()
       if (check.problems.length) throw new Error(check.problems.join(' '))
-      const workerReq: RankTableWorkerRequest = {
-        kind: 'rankTable',
-        inputs: names.map((name, i) => ({ name, path: sourcePath(modelsAbs, 'lora', name), weight: req.weights[i] })),
-        rank: req.rank
-      }
-      const runWorker = this.d.runRankTableWorker ?? defaultRunRankTableWorker(this.d.workerPath ?? '')
       let lastEmit = 0
       const throttle = this.d.progressMs ?? 200
-      run.handle = runWorker(workerReq, (m) => {
+      const handle = spawn(modelsAbs, (m) => {
         if (m.type !== 'progress' || run.cancelled || this.table !== run) return
         const t = this.now()
         if (m.done >= m.total || t - lastEmit >= throttle) {
           lastEmit = t
-          this.emit('tableProgress', { id, done: m.done, total: m.total })
+          this.emit(event, { id: job.id, done: m.done, total: m.total })
         }
       })
-      const result = await run.handle.done
+      run.handle = handle
+      const result = await handle.done
       if (run.cancelled) throw cancelled()
-      if (result.type === 'error') throw new Error(result.message)
-      if (result.type !== 'tableDone') throw new Error('The worker ended without a result.')
-      return result.table
+      if (result.type === 'error') throw new Error((result as { message: string }).message)
+      return result as Exclude<M, { type: 'error' } | { type: 'progress' }>
     } finally {
       if (this.table === run) this.table = null
     }
@@ -269,9 +344,19 @@ export class LoraMergeService extends EventEmitter {
    * once (a new table may be asked for); the stopped worker is waited for by waitTableStopped().
    */
   cancelRankTable(): boolean {
+    return this.table?.kind === 'rank' && this.cancelTable()
+  }
+
+  /** Like cancelRankTable, for the block table. */
+  cancelBlockTable(): boolean {
+    return this.table?.kind === 'block' && this.cancelTable()
+  }
+
+  private cancelTable(byMerge = false): boolean {
     const run = this.table
     if (!run) return false
     run.cancelled = true
+    run.byMerge = byMerge
     this.table = null
     const stop = Promise.resolve(run.handle?.terminate()).catch(() => undefined)
     this.tableStopping = Promise.all([this.tableStopping, stop]).then(() => undefined)
@@ -295,14 +380,17 @@ export class LoraMergeService extends EventEmitter {
     const n = recipe.inputs?.length ?? 0
     if (recipe.mode !== 'concat' && recipe.mode !== 'shrink') return 'The merge mode must be concat or shrink.'
     if (n < 1) return recipe.mode === 'shrink' ? 'Choose at least one LoRA.' : 'Choose at least two LoRAs to merge.'
-    // One LoRA is enough to shrink; kept at every rank it would be a copy of the input.
-    if (n < 2 && recipe.mode === 'concat') return ONE_LORA_EXACT_PROBLEM
+    // One LoRA is enough to shrink; kept at every rank it would be a copy of the input, unless a block strength changes it
+    // (whether it has such a block is seen when its header is read).
+    if (n < 2 && recipe.mode === 'concat' && !loraBlocksField(recipe.inputs[0]?.blocks).blocks) return ONE_LORA_EXACT_PROBLEM
     if (n > MAX_LORA_MERGE_INPUTS) return `At most ${MAX_LORA_MERGE_INPUTS} LoRAs can be merged at once.`
     for (const i of recipe.inputs) {
       if (typeof i.name !== 'string' || !i.name.trim()) return 'Every LoRA needs a file name.'
       if (typeof i.weight !== 'number' || !Number.isFinite(i.weight) || i.weight < -10 || i.weight > 10) {
         return `The weight of "${i.name}" must be a number from -10 to 10.`
       }
+      const blocks = loraBlocksProblem(i.blocks)
+      if (blocks) return `${i.name}: ${blocks}`
     }
     if (!['source', 'bf16', 'fp16', 'fp32'].includes(recipe.dtype)) return 'The data type must be source, bf16, fp16 or fp32.'
     if (!Number.isInteger(recipe.rank) || recipe.rank < 1 || recipe.rank > 1024) return 'The rank must be a whole number from 1 to 1024.'
@@ -317,16 +405,16 @@ export class LoraMergeService extends EventEmitter {
     try {
       const problem = this.validate(recipeIn)
       if (problem) throw new Error(problem)
-      // A rank table in progress would compete for memory and the CPU; the merge goes first, once the table's worker
+      // A table in progress would compete for memory and the CPU; the merge goes first, once the table's worker
       // has exited.
-      this.cancelRankTable()
+      this.cancelTable(true)
       await this.waitTableStopped()
       const stemRaw = recipeIn.outputName.trim()
       const stem = sanitizeOutputName(stemRaw)
       // sanitizeOutputName falls back to "merged" for an empty result; a name with no letter or digit is refused instead.
       if (!/[A-Za-z0-9]/.test(stemRaw)) throw new Error('The name has no usable letters or digits.')
       const recipe: LoraMergeRecipe = {
-        inputs: recipeIn.inputs.map((i) => ({ name: i.name.trim(), weight: i.weight })),
+        inputs: recipeIn.inputs.map((i) => ({ name: i.name.trim(), weight: i.weight, ...loraBlocksField(i.blocks) })),
         mode: recipeIn.mode,
         rank: recipeIn.rank,
         dtype: recipeIn.dtype,
@@ -340,7 +428,7 @@ export class LoraMergeService extends EventEmitter {
       const { check, headers } = await this.readInputs(
         modelsAbs,
         recipe.inputs.map((i) => i.name),
-        { mode: recipe.mode, rank: recipe.rank, dtype: recipe.dtype, weights: recipe.inputs.map((i) => i.weight) }
+        { mode: recipe.mode, rank: recipe.rank, dtype: recipe.dtype, weights: recipe.inputs.map((i) => i.weight), blocks: recipe.inputs.map((i) => i.blocks) }
       )
       if (check.problems.length) throw new Error(check.problems.join(' '))
       const staging = await resolveStagingDir(s.baseDir)
@@ -450,7 +538,8 @@ export class LoraMergeService extends EventEmitter {
         inputs: job.recipe.inputs.map((i) => ({
           name: i.name,
           path: sourcePath(ctx.modelsAbs, 'lora', i.name),
-          weight: i.weight
+          weight: i.weight,
+          ...loraBlocksField(i.blocks)
         })),
         recipe: job.recipe,
         outPath: ctx.outPath,
@@ -592,7 +681,7 @@ export class LoraMergeService extends EventEmitter {
    */
   async dispose(): Promise<void> {
     this.disposed = true
-    this.cancelRankTable()
+    this.cancelTable()
     await this.waitTableStopped()
     const a = this.active
     if (!a) return

@@ -15,7 +15,10 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 ## Features
 
 - **Add images**: click *Add Images…* (Ctrl+O), or drag files or folders onto the window.
-- **Rearrange**: drag a tile to a new slot, or *Sort A–Z* by file name. Delete removes the selected tile.
+- **Grids from folders**: drop two or more folders to line them up in rows or columns, by file name or position.
+- **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *Sort A–Z*). Delete
+  removes the selected tile.
+- **Empty slots**: leave a gap where an image is missing, and keep every image in its row and column.
 - **Undo and redo**: Ctrl+Z and Ctrl+Y, up to 50 steps.
 - **File names and labels**: a name (or a text of your own) under each image, and your own row and column labels.
 - **Layout**: columns, padding, text sizes, background (white, gray, black or transparent) and text color.
@@ -27,13 +30,31 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 <details>
 <summary>Adding and arranging images</summary>
 
-- A folder's images are added in name order (img2 before img10). Its subfolders are skipped.
+- A folder's images are added in name order (img2 before img10). Its subfolders are skipped, except as described
+  under *Grids from folders and empty slots* below.
 - Dropping onto the grid inserts the images at the slot marked in red.
 - Big batches load several images at once, with progress in the status bar.
-- Right-click a tile to edit its text, remove it or show it in File Explorer. *Sort A–Z* puts img2 before img10 too.
+- Right-click a tile to edit its text, remove it, *Remove and leave a gap* or show it in File Explorer.
+- **Arrange**, in both looks, has *From folders…*, *Swap rows and columns* and *Sort A–Z* (img2 before img10 too).
 - Undo (Ctrl+Z) and redo (Ctrl+Y or Ctrl+Shift+Z) are also in the **Grid** menu, in both looks. They cover the images, their
   text, the labels and the layout options. While you type in a box, Ctrl+Z stays with that box.
 - Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
+
+</details>
+
+<details>
+<summary>Grids from folders and empty slots</summary>
+
+- Drop two or more folders, or pick them with **Arrange** > *From folders…*. One folder that holds no images itself, only
+  subfolders with images, works too. *From folders* asks whether each folder is a row or a column (or *Just add the
+  images*), and whether to line them up *By file name* or *By position*.
+- Folder names become labels. File names label the other side when you line up by name and all are 24 characters or
+  shorter.
+- The new grid replaces the one you had (Undo brings it back) and has *Keep rows and columns* on.
+- *Remove and leave a gap* (right-click) empties a slot; *Remove gap* closes it. Empty slots show a dashed outline on
+  screen and are blank in the saved image.
+- With *Keep rows and columns* on, removing leaves a gap, dragging swaps two images, and added files fill the empty
+  slots or start a new row. Changing *Columns* or sorting asks first, then switches it off.
 
 </details>
 
@@ -60,7 +81,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - Black and red (the default) or white and red, matching the other RulZ apps.
 - Switch with the *Light mode* checkbox at the right end of the toolbar.
 - The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`, with the layout options. Padding and text sizes are saved
-  only if you set them by hand; *Auto-size text & padding* forgets them. Labels and the text under images aren't saved.
+  only if you set them by hand; *Auto-size text & padding* forgets them. Labels, the text under images and *Keep rows
+  and columns* aren't saved, nor is the column count of a grid that keeps its rows and columns.
 
 </details>
 
@@ -100,8 +122,8 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 - A narrow bar on the left holds the RulZ mark, a turning ring while images load, and **Help**, the theme and
   **Settings** at its foot.
 - The header names the grid ("12 images in a 4 × 3 grid") and says how big the tiles and the saved image are.
-  **Add images**, **Sort A–Z**, **Remove**, **Clear all** and **Export image** sit at its right; in a narrow window
-  they show only their icons, with tooltips.
+  **Add images**, **Remove**, **Clear all**, **Arrange**, **Grid** and **Export image** sit at its right; in a narrow
+  window they show only their icons, with tooltips.
 - The **Layout** panel at the right holds the grid, file-name and label options, most with a line saying what
   they do. The number boxes have − and + buttons.
 - The zoom slider, **Fit** and **100%** are in a bar under the grid, with the status line. 100% still shows one image
@@ -135,6 +157,9 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/OldUi/OldLayout.cs` | The old look: toolbar, settings panel and status bar, with **Try the new UI** |
 | `src/NewUi/` | The new look (preview): colours (`NewPalettes.cs`), control styles (`NewTheme.xaml`), Lucide icons (`Icons.cs`), dialog (`NewDialog.cs`), and the side bar, header, Layout panel and side panels (`NewLayout.cs`) |
 | `src/ExportWindow.cs` | Export dialog: scale, resolution preview, format |
+| `src/FolderWindow.cs` | The *From folders* window and its preview, and the labels of a grid from folders |
+| `src/FolderPicker.cs` | Windows' folder dialog, for picking several folders at once |
+| `src/Matrix.cs` | Lines up groups of items in rows or columns, with empty slots |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
 | `src/Cells.cs` | The grid's cells, a whole grid as one undo step, and the layout options kept between starts |
 | `src/History.cs` | Undo and redo |
@@ -145,6 +170,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/Ui.cs` | Small UI helpers (number box, input dialog, section headings) |
 | `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
 | `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
+| `tests/SlotTests.cs`, `tests/WindowTests.Slots.cs` | Tests for empty slots, *Keep rows and columns*, grids from folders and the Arrange menu |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |

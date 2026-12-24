@@ -58,7 +58,7 @@ export:
   gguf: true                              # GGUF adapter through llama.cpp's convert_lora_to_gguf.py
   llama_cpp_dir: null                     # null = the app's llama.cpp folder, then LLM Suite's engine folder,
                                           # then C:/coding/llama.cpp
-  logits_check: true                      # needs about 38 GiB of free RAM for the 8B on the CPU
+  logits_check: true                      # needs about 5 GB of free RAM for the 8B on the CPU
 # Which cards train, and how. These are the defaults: remove the "# " to change them.
 # gpus:
 #   mode: one                             # one | two_copies | split | train_helper (the last three need two cards)

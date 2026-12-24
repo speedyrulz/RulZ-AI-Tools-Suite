@@ -15,6 +15,7 @@ import { baseDirOf, comfyDirOf } from '../server/launch'
 import type { SecondServerFiles } from '../server/secondServer'
 import { relativeNameParts } from '../win/paths'
 import { renameWithRetry } from '../win/retry'
+import { loraNamesOf } from './twoGpu'
 
 /** The folders of the own server that runs. */
 export interface OwnFolders {
@@ -57,7 +58,7 @@ export function applyInputNames(prompt: Record<string, unknown>, renames: InputR
 }
 
 /** Videos can be large, so the file is read in pieces. */
-async function fileSha256(file: string): Promise<string> {
+export async function fileSha256(file: string): Promise<string> {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file, { highWaterMark: 4 * 1024 * 1024 })) hash.update(chunk as Buffer)
   return hash.digest('hex')
@@ -140,6 +141,86 @@ async function copyIn(source: string, dir: string, tail: string, size: number, h
   throw new Error('No free file name was found.')
 }
 
+/** Where the server would read an input file from, and whether it has to be copied first. */
+interface FoundInput {
+  wanted: Wanted
+  source: string
+  size: number
+  mtimeMs: number
+  copy: boolean
+}
+
+/**
+ * Looks up the input files the prompts read; copies nothing. `outside`: files named by a full path, which ComfyUI judges.
+ * Throws a plain message when a file is found nowhere or is not inside its folder.
+ */
+async function findInputs(prompts: Array<Record<string, unknown>>, folders: OwnFolders): Promise<{ found: FoundInput[]; outside: string[] }> {
+  const path = folders.path ?? win32
+  const inputDir = path.join(folders.base, 'input')
+  const found: FoundInput[] = []
+  const outside: string[] = []
+  const missing = new Map<WorkflowInputFile['folder'], string[]>()
+
+  for (const w of wantedFiles(prompts)) {
+    // A full path does not depend on the server's folders: ComfyUI judges it, as before.
+    if (win32.isAbsolute(w.relativePath)) {
+      outside.push(w.relativePath)
+      continue
+    }
+    let parts: string[]
+    try {
+      parts = relativeNameParts(w.relativePath)
+    } catch {
+      throw new Error(`The workflow names an input file ("${w.relativePath}") that is not inside a ComfyUI folder. Use the name of a file inside the ${w.folder} folder.`)
+    }
+    if (w.folder === 'input') {
+      const file = path.join(inputDir, ...parts)
+      const st = await fileStat(file)
+      if (st) {
+        found.push({ wanted: w, source: file, size: st.size, mtimeMs: st.mtimeMs, copy: false })
+        continue
+      }
+    }
+    let source: { file: string; st: Stats } | null = null
+    let leadsOut: string | null = null
+    for (const root of [folders.base, folders.comfy]) {
+      const dir = path.join(root, w.folder)
+      const file = path.join(dir, ...parts)
+      const st = await fileStat(file)
+      if (!st) continue
+      // A link in the folder must not bring in a file from somewhere else.
+      const [real, realDir] = await Promise.all([realpath(file), realpath(dir)])
+      const rel = path.relative(realDir, real)
+      if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+        source = { file: real, st }
+        break
+      }
+      leadsOut = dir
+    }
+    if (source) found.push({ wanted: w, source: source.file, size: source.st.size, mtimeMs: source.st.mtimeMs, copy: true })
+    else if (leadsOut) throw new Error(`"${w.relativePath}" in ${leadsOut} is a link that leads outside that folder, so it is not copied. Put the file itself there.`)
+    else missing.set(w.folder, [...(missing.get(w.folder) ?? []), w.relativePath])
+  }
+  if (missing.size) {
+    const list = [...missing]
+      .map(([folder, names]) => `${names.map((n) => `"${n}"`).join(', ')} (looked in ${path.join(folders.base, folder)} and ${path.join(folders.comfy, folder)})`)
+      .join('; ')
+    throw new Error(`The workflow reads files that were not found: ${list}. Put each file in one of those folders, or change the workflow.`)
+  }
+  return { found, outside }
+}
+
+/**
+ * The input files the prompts read, as they are now, under the names their records have. `hash` is null when a file cannot be
+ * read. Copies nothing. Throws like stageInputs when a file is not there.
+ */
+export async function inputFilesNow(prompts: Array<Record<string, unknown>>, folders: OwnFolders): Promise<{ files: Array<{ name: string; hash: string | null }>; outside: string[] }> {
+  const { found, outside } = await findInputs(prompts, folders)
+  const files: Array<{ name: string; hash: string | null }> = []
+  for (const f of found) files.push({ name: recordName(f.wanted), hash: await fileSha256(f.source).catch(() => null) })
+  return { files, outside }
+}
+
 /**
  * Brings over the input files the prompts read (only the loaders that are really sent count) and says which inputs have to
  * name a copy. A file that is in <base>\input is used as it is. Files of the output and temp folders are always copied,
@@ -151,54 +232,18 @@ export async function stageInputs(prompts: Array<Record<string, unknown>>, folde
   const inputDir = path.join(folders.base, 'input')
   const records: GridFileRecord[] = []
   const toCopy: Array<{ wanted: Wanted; source: string }> = []
-  const missing = new Map<WorkflowInputFile['folder'], string[]>()
 
   // Every file is looked up before the first one is copied, so a refused start leaves nothing behind.
-  for (const w of wantedFiles(prompts)) {
-    // A full path does not depend on the server's folders: ComfyUI judges it, as before.
-    if (win32.isAbsolute(w.relativePath)) continue
-    let parts: string[]
+  for (const { wanted, source, size, mtimeMs, copy } of (await findInputs(prompts, folders)).found) {
+    if (copy) {
+      toCopy.push({ wanted, source })
+      continue
+    }
     try {
-      parts = relativeNameParts(w.relativePath)
+      records.push({ kind: 'input', name: recordName(wanted), size, mtimeMs, hash: await fileSha256(source) })
     } catch {
-      throw new Error(`The workflow names an input file ("${w.relativePath}") that is not inside a ComfyUI folder. Use the name of a file inside the ${w.folder} folder.`)
+      /* no record; the sweep goes on */
     }
-    if (w.folder === 'input') {
-      const file = path.join(inputDir, ...parts)
-      const st = await fileStat(file)
-      if (st) {
-        try {
-          records.push({ kind: 'input', name: recordName(w), size: st.size, mtimeMs: st.mtimeMs, hash: await fileSha256(file) })
-        } catch {
-          /* no record; the sweep goes on */
-        }
-        continue
-      }
-    }
-    let source: string | null = null
-    let leadsOut: string | null = null
-    for (const root of [folders.base, folders.comfy]) {
-      const dir = path.join(root, w.folder)
-      const file = path.join(dir, ...parts)
-      if (!(await fileStat(file))) continue
-      // A link in the folder must not bring in a file from somewhere else.
-      const [real, realDir] = await Promise.all([realpath(file), realpath(dir)])
-      const rel = path.relative(realDir, real)
-      if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
-        source = real
-        break
-      }
-      leadsOut = dir
-    }
-    if (source) toCopy.push({ wanted: w, source })
-    else if (leadsOut) throw new Error(`"${w.relativePath}" in ${leadsOut} is a link that leads outside that folder, so it is not copied. Put the file itself there.`)
-    else missing.set(w.folder, [...(missing.get(w.folder) ?? []), w.relativePath])
-  }
-  if (missing.size) {
-    const list = [...missing]
-      .map(([folder, names]) => `${names.map((n) => `"${n}"`).join(', ')} (looked in ${path.join(folders.base, folder)} and ${path.join(folders.comfy, folder)})`)
-      .join('; ')
-    throw new Error(`The workflow reads files that were not found: ${list}. Put each file in one of those folders, or change the workflow.`)
   }
 
   if (toCopy.length) await removeOldParts(inputDir, path)
@@ -226,7 +271,7 @@ export async function modelRecords(files: SecondServerFiles, folders: OwnFolders
   const path = folders.path ?? win32
   const wanted = [
     ...files.models.map((m) => ({ kind: 'model' as const, sub: subfolderOf(m.kind), name: m.name.replace(/\\/g, '/') })),
-    ...files.loras.map((name) => ({ kind: 'lora' as const, sub: subfolderOf('lora'), name: name.replace(/\\/g, '/') }))
+    ...loraNamesOf(files).map((name) => ({ kind: 'lora' as const, sub: subfolderOf('lora'), name: name.replace(/\\/g, '/') }))
   ]
   const unique = new Map(wanted.map((w) => [`${w.sub}/${w.name}`, w]))
   const read = await Promise.all(
