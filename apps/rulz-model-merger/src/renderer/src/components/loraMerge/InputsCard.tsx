@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
 import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
 import { LORA_WEIGHT_LIMIT, addRow, moveRow, namedRows, removeRow, setRow, type LoraRow } from '../../lib/loraMerge'
 import { rowKey } from '../../lib/rowKeys'
@@ -45,7 +46,10 @@ function Row({ row, index, input, count, list }: { row: LoraRow; index: number; 
             value={row.name}
             options={list}
             placeholder="Choose a LoRA"
-            onChange={(name) => patchRows((r) => setRow(r, index, { name }))}
+            onChange={(name) => {
+              if (name !== row.name && row.blocks) toast.info(`The block strengths of LoRA ${n} were set for the other file, so they are back at 1.`)
+              patchRows((r) => setRow(r, index, { name }))
+            }}
           />
         </div>
         <IconButton label={`Move LoRA ${n} up`} disabled={index === 0} onClick={() => patchRows((r) => moveRow(r, index, -1))}>

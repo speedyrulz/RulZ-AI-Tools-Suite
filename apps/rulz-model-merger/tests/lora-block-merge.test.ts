@@ -588,3 +588,24 @@ describe('the real worker', () => {
     }
   }, 60_000)
 })
+
+describe('the check of LoRAs with a very low rank', () => {
+  const ONE: Layer[] = [MID, DOWN5, OTHER].map((base) => ({ base, out: 6, inn: 8, rank: 1 }))
+
+  it('does not call the rounding of a good file a fault when a test vector happens to miss a layer', async () => {
+    for (let seed = 0; seed < 400; seed++) {
+      const ins = [lora('a', ONE, seed, 0.8), lora('b', ONE.slice(0, 1), seed + 5000, -0.6)]
+      const f = fileOf((await mergeLoras(ins, recipe('concat', 'bf16'), {})).tensors)
+      expect(verifyMergedLora(f, ins, recipe('concat', 'bf16')), `seed ${seed}`).toMatchObject({ ok: true })
+    }
+  })
+
+  it('still finds a layer with the wrong strength', async () => {
+    for (let seed = 0; seed < 100; seed++) {
+      const ins = [lora('a', ONE, seed, 0.8), lora('b', ONE.slice(0, 1), seed + 5000, -0.6)]
+      const wrong = [{ ...ins[0], weight: 0.7 }, ins[1]]
+      const f = fileOf((await mergeLoras(wrong, recipe('concat', 'bf16'), {})).tensors)
+      expect(verifyMergedLora(f, ins, recipe('concat', 'bf16')), `seed ${seed}`).toMatchObject({ ok: false })
+    }
+  })
+})
