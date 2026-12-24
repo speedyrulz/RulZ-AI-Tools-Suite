@@ -18,7 +18,8 @@ import { CHECK_MS, PreviewHost, QUIET_CHECKS, START_CHECKS } from '../src/main/p
 import { folderPrefix, HANG_TICKS, isOnline, LINK_GUARD, MAX_MEMORY_KB, MAX_PAGE_BYTES, mayLoad, packPage, PAGE_HEADERS, PageReader, PREVIEW_FLAG, previewArgs, previewEnv, previewFolderOf, saysBlocked, TICK_MS, WordReader } from '../src/main/preview/policy'
 
 const APP = join(import.meta.dirname, '..')
-const source = (path: string): string => readFileSync(join(APP, 'src', path), 'utf8')
+/** Without the CRLF line endings a Windows checkout has. */
+const source = (path: string): string => readFileSync(join(APP, 'src', path), 'utf8').replace(/\r\n/g, '\n')
 
 describe('the rules', () => {
   it('has exactly this policy for the page', () => {
