@@ -26,30 +26,48 @@ def fill(menu: QMenu, window, profile_id: str) -> None:
     menu.setToolTipsVisible(True)
     state = window.manager.state(profile_id)
     idle = state in (State.STOPPED, State.FAILED)
-    external = window._display_state(profile)[2]
 
-    def add(text: str, enabled: bool, run, why: str = "") -> QAction:
+    def now() -> State:
+        return window.manager.state(profile_id)
+
+    def external() -> bool:
+        current = window.store.find(profile_id)
+        return current is not None and window._display_state(current)[2]
+
+    def add(text: str, allowed, run, why: str = "") -> QAction:
+        """``allowed()``: whether the entry, as it is labelled, still means what it says. Asked when the menu is
+        built and again at the click: the server may have changed while the menu was open."""
         action = QAction(text, menu)
-        action.setEnabled(enabled)
+        action.setEnabled(allowed())
         if why:
             action.setToolTip(why)
             action.setStatusTip(why)
 
         def triggered(_checked=False):
             current = window.store.find(profile_id)
-            if current is not None:   # it may have been deleted while the menu was open
-                run(current)
+            if current is None:   # deleted while the menu was open
+                return
+            if not allowed():
+                window.statusBar().showMessage(f"{current.name} has changed since the menu was opened, so "
+                                               f"nothing was done.", 10000)
+                return
+            run(current)
 
         action.triggered.connect(triggered)
         menu.addAction(action)
         return action
 
-    add("Start", idle and not external, lambda p: window._start_profiles([p]))
-    add("Force stop" if state == State.STOPPING else "Stop", not idle, lambda p: window._on_row_stop(p.id))
-    add("Restart", state in (State.STARTING, State.RUNNING), window._restart_profile)
-    add("Open in browser", state == State.RUNNING or external, window._open_profile)
+    add("Start", lambda: now() in (State.STOPPED, State.FAILED) and not external(),
+        lambda p: window._start_profiles([p]))
+    if state == State.STOPPING:
+        add("Force stop", lambda: now() == State.STOPPING, lambda p: window._force_stop(p.id))
+    else:   # never a force stop: a "Stop" clicked on a server that has begun to stop does nothing
+        add("Stop", lambda: not idle and now() not in (State.STOPPED, State.FAILED, State.STOPPING),
+            lambda p: window._on_row_stop(p.id))
+    add("Restart", lambda: now() in (State.STARTING, State.RUNNING), window._restart_profile)
+    add("Open in browser", lambda: now() == State.RUNNING or external(), window._open_profile)
     why = window.switch.refusal(profile)
-    add("Switch to this server", not why, window.switch.switch_to, why)
+    add("Switch to this server", lambda: not why, window.switch.switch_to, why)   # it looks again itself
 
 
 class RowMenu(QObject):
