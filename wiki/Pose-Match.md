@@ -16,6 +16,15 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.7.0**: pin, hide and save several results.
+
+- **Pin** and **Hide**: right-click a result, or press P or H. The **Pinned** and **Hidden** chips show the marked pictures,
+  and hidden ones leave the matches.
+- A check marks a picture you have copied, saved or dragged out.
+- Select several results with Ctrl+click, Shift+click or Ctrl+A to pin, hide or save copies of all of them. Mirrored
+  matches are saved flipped, which can be switched off.
+- Marks belong to the picture, in every library, and stay when you clear the saved results or remove a library.
+
 **0.6.0**: **Check everyone in a photo**, a switch in **Search options**. It is off at the start, and the results are then
 the same as before.
 
@@ -237,6 +246,19 @@ To search for something else than the input shows, click **Search options** by t
 
 </details>
 
+<details>
+<summary>Pin, hide and save several</summary>
+
+- Right-click a result to **Pin** or **Hide** it, or press P or H. **Hidden** pictures leave the matches; the **Hidden**
+  chip shows them, and **Show again** brings one back.
+- Ctrl+click, Shift+click and Ctrl+A select several. A right-click on one of them is then for all: **Save N copies**, pin or
+  hide.
+- **Clear used mark** and **Clear all used marks** take away the check on pictures you have copied, saved or dragged out.
+- **Stop saving** ends a long save after the file it is writing.
+- A picture that was moved or renamed has no marks.
+
+</details>
+
 ## The new look (preview)
 
 Click **Try the new UI** in the top bar to see the new RulZ look; **Settings** > **Back to the old UI** returns. The
@@ -286,7 +308,7 @@ Reference images are only read: the app never changes, moves or deletes them.
 
 | What | Where |
 | --- | --- |
-| Settings, the library database and thumbnails | `%LOCALAPPDATA%\RulZ Pose and Body Match\` |
+| Settings, marks, the library database and thumbnails | `%LOCALAPPDATA%\RulZ Pose and Body Match\` |
 | Error log | `logs\errors.log` in that folder |
 | Model files | `models\` in the app folder |
 
