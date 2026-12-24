@@ -14,7 +14,7 @@ Install the phone app from the launcher's QR code, turn on **Let my phone connec
 0. Install the app on the phone: on the RulZ AI Tools Suite launcher's home page (1.11.0 or later) press **Coding Agent for Android**, or open the **Phone app** card on the RulZ Coding Agent page there, and scan the QR code with the phone's camera, open the link to download the APK, then open the APK to install it (allow installing from that source when Android asks). The code always points at the newest release. See [Install the app](Coding-Agent-Android-App#install-the-app) for the other ways to get it.
 1. Install [Tailscale](https://tailscale.com) on the computer and the phone, signed in to the same account.
 2. In **Settings → Phone access**, turn on **Let my phone connect**. The first time, Windows may ask whether RulZ Coding Agent may use your networks. Allow it, or the phone can't connect.
-3. Scan the QR code with the phone's camera and tap the link. Or, in the app, tap **Add computer**, then **No camera? Type it in instead**, and type the address, port and pairing code shown next to the QR code (the eye button shows the code). See [Pair with the computer](Coding-Agent-Android-App#pair-with-the-computer).
+3. In the app, tap **Add computer**, then **Scan QR code**, and point the camera at the code. Or scan it with the phone's camera app, tap the link and tap **Connect**. No camera? Tap **No camera? Type it in instead** and type the address, port and pairing code shown next to the QR code (the eye button shows the code). See [Pair with the computer](Coding-Agent-Android-App#pair-with-the-computer).
 
 If Tailscale isn't connected on the computer, Settings says so instead of showing the QR code, and keeps checking until it is.
 

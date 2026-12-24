@@ -24,6 +24,13 @@ export interface Computer {
   denied?: string
 }
 
+/** The entries of a saved list this app can use (what was saved can be damaged). Returns the same array when all are. */
+export function usableComputers(saved: unknown): Computer[] {
+  if (!Array.isArray(saved)) return []
+  const usable = saved.filter((c) => !!c && typeof c.id === 'string' && typeof c.name === 'string' && typeof c.host === 'string' && typeof c.token === 'string' && validPort(c.port))
+  return usable.length === saved.length ? saved : usable
+}
+
 /** Gives every computer without a slot the lowest free one, in list order. Returns the same array when nothing changed. */
 export function withSlots(computers: Computer[]): Computer[] {
   if (computers.every((c) => Number.isInteger(c.slot) && c.slot! >= 0)) return computers

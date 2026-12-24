@@ -108,6 +108,7 @@ class _Finder:
         self.away: set[int] = set()                    # library folders that can't be reached
         self.usable: dict[int, tuple | bool] = {}      # photo id -> its file's identity, or False
         self.copies: set[int] = set()                  # photos another, identical one stands for in look-alike groups
+        self.stands_in: dict[int, int] = {}            # each of those -> the one that stands for it
 
     def check_stop(self) -> None:
         if self.should_stop():
@@ -144,6 +145,8 @@ class _Finder:
         out = []
         for rows in classes.values():
             first = next((r["id"] for r in rows if self.ok(r)), None) if len(rows) > 1 else rows[0]["id"]
+            if first is not None:
+                self.stands_in.update((r["id"], first) for r in rows if r["id"] != first)
             self.copies.update(r["id"] for r in rows if r["id"] != first)
             while len(rows) > 1:
                 self.check_stop()
@@ -166,6 +169,11 @@ class _Finder:
         n = len(rows)
         if n < 2:
             return []
+        # "Not duplicates" was said of a picture: it counts for whichever of its identical files is shown here.
+        said: dict[int, set[int]] = {}
+        for a, others in self.dismissed.items():
+            said.setdefault(self.stands_in.get(a, a), set()).update(self.stands_in.get(b, b) for b in others)
+        self.dismissed = said
         phash = np.array([r["phash"] for r in rows], dtype=np.int64).view(np.uint64)
         dhash = np.array([r["dhash"] for r in rows], dtype=np.int64).view(np.uint64)
         shape = np.log(np.array([r["width"] / r["height"] for r in rows], dtype=np.float64))

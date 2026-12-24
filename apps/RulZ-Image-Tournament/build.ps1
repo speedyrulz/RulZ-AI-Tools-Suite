@@ -1,5 +1,5 @@
 # Builds "bin\RulZ Image Tournament.exe" with the C# compiler that ships with Windows (.NET Framework 4.8).
-# No SDK or Visual Studio needed. Pass -Test to also build and run the bracket logic tests.
+# No SDK or Visual Studio needed. Pass -Test to also build and run the tests (windows flash by).
 param([switch]$Test)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot # a folder name may have [ ] in it

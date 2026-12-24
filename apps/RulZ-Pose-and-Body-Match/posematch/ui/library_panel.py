@@ -24,7 +24,7 @@ from .dialogs import ConfirmDialog, LibraryDialog
 from .errors import HostError
 from .names import engine_label
 from .settings import Settings
-from .widgets import Button, IconButton, Label, ProgressBar, SectionHeader
+from .widgets import Button, ElidedLabel, IconButton, ProgressBar, SectionHeader, WrappedLabel
 
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
@@ -71,15 +71,16 @@ class LibraryPanel(QFrame):
 
         pick = QHBoxLayout()
         self.combo = QComboBox()
+        # Its width does not follow the longest library name (the tooltip has the whole name).
+        self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setMinimumContentsLength(7)
         self.new_button = Button("New", "secondary", "sm", icon="folder-plus")
         pick.addWidget(self.combo, 1)
         pick.addWidget(self.new_button)
         col.addLayout(pick)
 
-        self.info = Label("", "ui", "muted")
-        self.info.setWordWrap(True)
-        self.hint = Label("", "caption", "warn-text")
-        self.hint.setWordWrap(True)
+        self.info = WrappedLabel("", "ui", "muted")
+        self.hint = WrappedLabel("", "caption", "warn-text")
         self.hint.setVisible(False)
         col.addWidget(self.info)
         col.addWidget(self.hint)
@@ -110,13 +111,11 @@ class LibraryPanel(QFrame):
 
         self.progress = ProgressBar(0.0, with_percent=True)
         self.progress.setVisible(False)
-        self.current_file = Label("", "caption", "faint")
+        self.current_file = ElidedLabel("", "caption", "faint")
         self.current_file.setVisible(False)
-        self.summary = Label("", "ui", "muted")
-        self.summary.setWordWrap(True)
+        self.summary = WrappedLabel("", "ui", "muted")
         self.summary.setVisible(False)
-        self.message = Label("", "ui", "danger-text")
-        self.message.setWordWrap(True)
+        self.message = WrappedLabel("", "ui", "danger-text")
         self.message.setVisible(False)
         for w in (self.progress, self.current_file, self.summary, self.message):
             col.addWidget(w)
@@ -218,6 +217,7 @@ class LibraryPanel(QFrame):
 
     def _show_info(self) -> None:
         info = self._info()
+        self.combo.setToolTip(self.current_library() or "")
         self.sources.clear()
         self.hint.setVisible(False)
         if info is None and self._read_failed:
@@ -258,6 +258,8 @@ class LibraryPanel(QFrame):
         self._show_info()
         self._sync_buttons()
         self.summary.setVisible(False)
+        if not self._read_failed:
+            self._show_error("")  # it was about the library chosen before
         self.library_selected.emit(self.current_library() or "")
 
     # -- editing ----------------------------------------------------------------------------
@@ -410,6 +412,7 @@ class LibraryPanel(QFrame):
         self.progress.setValue(done / total if total else 1.0)
         self.progress.setLabel(f"{done} of {total}  ·  {round(100 * done / total) if total else 100}%")
         self.current_file.setText(Path(path).name)
+        self.current_file.setToolTip(Path(path).name)
 
     def show_summary(self, summary: IndexSummary) -> None:
         a = summary.analysed
@@ -436,7 +439,8 @@ class LibraryPanel(QFrame):
     def _skipped(summary: IndexSummary) -> list[str]:
         """Sentences about what the run could not look at (the command line warns about the same)."""
         parts = [f"Not found: {path}. Its files were kept as they were." for path in summary.missing_sources]
-        parts += [f"Could not be listed completely: {path} ({problem}). Its files were kept as they were."
+        parts += [f"Could not be listed completely: {path} ({problem}). "
+                  "The images that were found were added, and files no longer seen were kept."
                   for path, problem in summary.incomplete_sources]
         if summary.not_listed:
             n = summary.not_listed
@@ -446,6 +450,9 @@ class LibraryPanel(QFrame):
             more = len(summary.unusable_names) - 3
             parts.append("Skipped, because the name has a character that cannot be saved: "
                          + names + (f" and {more} more" if more > 0 else "") + ". Rename to use.")
+        if summary.thumbnails_failed:
+            n = summary.thumbnails_failed
+            parts.append(f"{n} {'thumbnail' if n == 1 else 'thumbnails'} could not be written; the poses were saved.")
         return parts
 
     def show_error(self, error: HostError) -> None:
