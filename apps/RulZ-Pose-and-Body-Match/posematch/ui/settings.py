@@ -17,12 +17,17 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from posematch.option_names import FACING_GROUPS, FACINGS, PARTS
+
 SETTINGS_NAME = "settings.json"
 THEMES = ("dark", "light")
 LOOKS = ("old", "new")  # the compact look of 0.1, and the new look (a preview until 1.0.0)
 PAGE_SIZE_DEFAULT = 90
 # Written only when they differ from these, so an untouched choice stays out of the file.
-_OMIT_WHEN = {"ui": "old", "page_size": PAGE_SIZE_DEFAULT}
+_OMIT_WHEN = {
+    "ui": "old", "page_size": PAGE_SIZE_DEFAULT, "facing_wanted": None, "ignore_parts": [],
+    "show_facings": [], "legs_in_frame": False, "arms_in_frame": False, "min_limbs": 0,
+}
 
 
 @dataclass
@@ -40,6 +45,13 @@ class Settings:
     save_to_dir: str | None = None
     ui: str = "old"  # which look opens: "old" or "new" (Try the new UI / Back to the old UI)
     page_size: int = PAGE_SIZE_DEFAULT  # the new look's page size, in percent (75 to 110, 5% steps)
+    # Search options (query_options and library.view): the defaults change nothing.
+    facing_wanted: str | None = None  # a key of query_options.FACINGS; None: the input's own
+    ignore_parts: list[str] = field(default_factory=list)  # body parts left out, sorted
+    show_facings: list[str] = field(default_factory=list)  # facing groups shown; empty: all
+    legs_in_frame: bool = False
+    arms_in_frame: bool = False
+    min_limbs: int = 0
     # Fields of a newer app, kept as they were read. Not a setting.
     extra: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
@@ -97,6 +109,26 @@ def _text_or_none(value: Any) -> str | None:
     return value
 
 
+def _facing_wanted(value: Any) -> str | None:
+    return None if value is None else _one_of(tuple(FACINGS))(value)
+
+
+def _names_from(choices: tuple[str, ...]):
+    def check(value: Any) -> list[str]:
+        if not isinstance(value, list) or not all(isinstance(v, str) and v in choices for v in value):
+            raise ValueError("must be a list of " + ", ".join(choices))
+        return sorted(set(value))
+
+    return check
+
+
+def _ignore_parts(value: Any) -> list[str]:
+    value = _names_from(PARTS)(value)
+    if {"arms", "legs"} <= set(value):
+        raise ValueError("cannot leave out both arms and legs")
+    return value
+
+
 # One checker per field: returns the value or raises ValueError.
 _CHECKS = {
     "theme": _one_of(THEMES),
@@ -112,6 +144,12 @@ _CHECKS = {
     "save_to_dir": _text_or_none,
     "ui": _one_of(LOOKS),
     "page_size": _page_size,
+    "facing_wanted": _facing_wanted,
+    "ignore_parts": _ignore_parts,
+    "show_facings": _names_from(FACING_GROUPS),
+    "legs_in_frame": _bool,
+    "arms_in_frame": _bool,
+    "min_limbs": _int_in(0, 10),
 }
 
 _KNOWN = tuple(f.name for f in fields(Settings) if f.name != "extra")

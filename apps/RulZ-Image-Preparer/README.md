@@ -94,9 +94,10 @@ Crops pictures to something you describe, such as `face` or `dog`, found by AI. 
    shows the found area in red and the crop as a dashed box. Use the strip below to check each picture.
    Crop settings update the box straight away; changes to the words or the "Finding it" settings need
    another Preview (a Preview still running stops after the picture it's on, so you can start the new one).
-3. **Crop…** asks for a folder, then crops every selected picture and saves it there with the same name as
-   **Save all** would use (`_prepared` is added rather than writing over any picture in the list, selected or
-   not), asking first if files of those names already exist. Pictures where nothing was found are skipped and listed.
+3. **Crop…** asks for a folder, then crops every selected picture and saves it there with the same name and
+   type as **Save all** would use (see [Using it](#using-it): **File types**, names and captions; `_prepared` is
+   added rather than writing over any picture in the list, selected or not), asking first before replacing files.
+   Pictures where nothing was found are skipped and listed, and their captions are not copied.
 
 | Setting | What it does |
 |---|---|
@@ -130,23 +131,37 @@ ComfyUI node exactly.
     picture to go back to moving between photos), `Esc` goes back.
 - Thumbnails only show color noise removal and painted shadow areas — JPEG blocks and fine detail are too small to see at
   that size. Open a photo to judge those.
-- **Save all…** writes every image with its own settings to a folder you pick. File names and
-  formats are kept; a file is never written over any picture in the list (`_prepared` is added instead).
-  Pictures with nothing to change are copied as they are, so they lose nothing to re-compression.
-  JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
+- **Save all…** writes every image with its own settings to a folder you pick. Pictures keep their names, and
+  their types as **File types** says. A file is never written over any picture in the list (`_prepared` is added
+  instead). Pictures with nothing to change are copied as they are, so they lose nothing to re-compression
+  (except a TIFF that is saved as PNG, which is written anew). JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
   restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG,
   WebP and TIFF files, so it looks the same in other apps.
+- **File types** (beside **Save all…**, and on the Auto crop screen under **Saving**; one setting, remembered):
+  - **Training-ready** (the default): `.tif` and `.tiff` are saved as `.png`, and `.jpe` and `.jfif` become
+    `.jpg`, because RulZ Trainer skips those types. Other types stay. 16-bit stays 16-bit, and transparency and
+    the color profile are kept. Only the first page of a multi-page TIFF is kept when it is saved as PNG.
+  - **Keep each picture's type**: every picture keeps its own type.
+- Names: no two saved pictures share a name, even with different types (`a.jpg` and `a.png` become `a.jpg` and
+  `a_prepared.png`), so each can have its own caption. `_prepared` is also added when the output folder already
+  holds another picture or video of that name.
+- Captions: a `.txt` with a picture's name, in the same folder (`photo.txt` for `photo.jpg`), is copied with the
+  saved picture and renamed with it. **Save all** and Auto crop both do this. If captions already in the output
+  folder have other text, the app asks: **Replace both**, **Keep the captions there** (the default) or **Cancel**.
 - Camera details: cleaned-up, shadow-lifted and cropped JPEG, PNG and WebP pictures keep the camera's make
   and model, the software, artist and copyright, the dates and times taken, and the exposure (shutter speed,
   aperture, ISO, exposure bias, metering, flash, focal length, lens). Everything else is left out, on
   purpose: the GPS location, thumbnails, the camera maker's notes, XMP, comments, serial numbers and IDs.
-  The picture is saved upright, so it isn't turned again in other apps. BMP and TIFF pictures get none.
+  The picture is saved upright, so it isn't turned again in other apps. BMP pictures and pictures saved as TIFF
+  get none. A TIFF saved as PNG keeps these details, without the GPS location (a BigTIFF's camera details and color
+  profile are not read).
   Pictures **Save all** copies unchanged keep everything, GPS location included.
 
 Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF). Limits:
 
-- A gray TIFF with transparency loses it when it's cleaned up or cropped, and a 16-bit one is then saved as 8-bit.
-- Of a file with several pictures (TIFF pages, an animated WebP or PNG), only the first is cleaned and saved.
+- A gray TIFF with transparency loses it when it's cleaned up, cropped or saved as PNG, and a 16-bit one
+  is then saved as 8-bit.
+- Of a file with several pictures (TIFF pages, an animated WebP or PNG), only the first is cleaned and saved, or turned into a PNG.
 - A floating-point TIFF is read only when its values are about 0 to 1.
 
 ## Send to other RulZ apps

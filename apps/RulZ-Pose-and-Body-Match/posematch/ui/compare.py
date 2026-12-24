@@ -40,7 +40,9 @@ from PySide6.QtWidgets import (
 from posematch.contract import LIMB_NAMES, PairScore, Person, ScoreWeights, mirror_joints3d, mirror_person
 from posematch.library.rank import RankedEntry
 from posematch.library.store import LibraryError, connect_readonly, load_people
+from posematch.query_options import FACINGS
 from posematch.scoring import facing_of, score_pair
+from posematch.scoring.facing import facing_label
 
 from . import theme
 from .input_panel import ImageView, _PreviewJobs
@@ -61,6 +63,12 @@ STATUS_WORDS = {
     "not_enough_body": "Not enough of the body is visible in both to compare.",
 }
 REPICK_CAPTION = "Picked here only; the list still uses the most prominent person."
+LEFT_OUT = "left out"
+# The limbs that do not count when a part is left out (head turn, and the limbs of arms and legs).
+PART_LIMBS = {
+    part: tuple(n for n in LIMB_NAMES if any(word in n for word in words))
+    for part, words in (("arms", ("arm",)), ("legs", ("thigh", "shin")), ("head", ("head",)))
+}
 
 
 @dataclass(frozen=True)
@@ -80,6 +88,12 @@ class CompareContext:
     # The input panel's decoded preview of the input, when it has one: used as it is instead of
     # decoding the file again. None: the compare view decodes the file itself.
     input_image: QImage | None = None
+    # The search options: the person scored in place of input_people[query_index] (None: that
+    # one), the wanted facing (a key of query_options.FACINGS) and the body parts left out. The
+    # pictures and skeletons always show the input as it is.
+    query_person: Person | None = None
+    wanted_facing: str | None = None
+    left_out: frozenset[str] = frozenset()
 
 
 # -- words ----------------------------------------------------------------------------------
@@ -443,7 +457,9 @@ class CompareWindow(QDialog):
         self.input_facing = Label("", "ui", "body")
         self.reference_facing = Label("", "ui", "body")
         self.facing_diff = Label("", "ui", "muted")
-        for label in (self.input_facing, self.reference_facing, self.facing_diff):
+        self.wanted_facing = Label("", "ui", "body")
+        self.wanted_facing.setVisible(False)
+        for label in (self.input_facing, self.wanted_facing, self.reference_facing, self.facing_diff):
             label.setWordWrap(True)
             fb.addWidget(label)
         col.addWidget(self.facing_block)
@@ -526,15 +542,18 @@ class CompareWindow(QDialog):
         self._rescore(reset_flip=True)
 
     def update_scoring(
-        self, input_people: list[Person], query_index: int, weights: ScoreWeights, allow_mirror: bool
+        self, input_people: list[Person], query_index: int, weights: ScoreWeights, allow_mirror: bool,
+        query_person: Person | None = None, wanted_facing: str | None = None,
+        left_out: frozenset[str] = frozenset(),
     ) -> None:
-        """The sliders, the mirror switch or the matched input person changed: score the current
-        reference pick again. The flipped switch is reset only if the mirrored state changes."""
+        """The sliders, the mirror switch, the matched input person or the search options changed:
+        score the current reference pick again. The flipped switch is reset only if the mirrored state changes."""
         if self._ctx is None:
             return
         self._ctx = dataclasses.replace(
             self._ctx, input_people=list(input_people), query_index=query_index,
-            weights=weights, allow_mirror=allow_mirror,
+            weights=weights, allow_mirror=allow_mirror, query_person=query_person,
+            wanted_facing=wanted_facing, left_out=left_out,
         )
         self.input_view.setPeople(self._ctx.input_people, query_index)
         self.input_view.setCursor(Qt.CursorShape.ArrowCursor)
@@ -645,7 +664,7 @@ class CompareWindow(QDialog):
         ctx = self._ctx
         if ctx is None or not 0 <= ctx.query_index < len(ctx.input_people):
             return None
-        return ctx.input_people[ctx.query_index]
+        return ctx.query_person or ctx.input_people[ctx.query_index]
 
     def _rescore(self, reset_flip: bool) -> None:
         ctx = self._ctx
@@ -698,6 +717,9 @@ class CompareWindow(QDialog):
         for limb in score.limbs:
             angle, value, badge = self.limb_rows[limb.name]
             word, tone = limb_verdict(limb.score if limb.compared else None)
+            left_out = self._ctx.left_out if self._ctx is not None else ()
+            if not limb.compared and any(limb.name in PART_LIMBS[part] for part in left_out):
+                word = LEFT_OUT
             angle.setText(DASH if limb.angle_deg is None else f"{limb.angle_deg:.0f}{DEGREE}")
             value.setText(DASH if limb.score is None else f"{round(limb.score)}")
             badge.setText(word)
@@ -731,12 +753,20 @@ class CompareWindow(QDialog):
         ctx, score = self._ctx, self._score
         if ctx is None or score is None or score.status != "ok":
             return
-        query = self._query_person()
+        query = ctx.input_people[ctx.query_index]  # the input's own facing, whatever is wanted
+        own = facing_of(query, has_joint_conf=ctx.has_joint_conf)
         ref = self._ref_people[self._pick]
         if self.is_flipped():
             j3, cf = mirror_joints3d(ref.joints3d, ref.conf)
             ref = dataclasses.replace(ref, joints3d=j3, conf=cf)
-        self.input_facing.setText(f"Input: {facing_text(facing_of(query, has_joint_conf=ctx.has_joint_conf))}")
+        self.input_facing.setText(f"Input: {facing_text(own)}")
+        wanted = ctx.wanted_facing
+        self.wanted_facing.setVisible(wanted is not None)
+        if wanted is not None:
+            text = f"Wanted: {facing_label(FACINGS[wanted])}"
+            if own is None:
+                text += " (the input shows no facing to turn)"
+            self.wanted_facing.setText(text)
         suffix = " (flipped)" if self.is_flipped() else ""
         self.reference_facing.setText(
             f"Reference{suffix}: {facing_text(facing_of(ref, has_joint_conf=ctx.has_joint_conf))}"
@@ -745,8 +775,14 @@ class CompareWindow(QDialog):
             self.facing_diff.setText("")
         else:
             # The angle is the match's own: for a mirrored match, that of the flipped reference.
-            who = "Flipped, the two" if score.mirrored and not self.is_flipped() else "The two"
-            text = f"{who} differ by {round(score.facing_angle_deg)}{DEGREE}."
+            flipped = score.mirrored and not self.is_flipped()
+            angle = f"{round(score.facing_angle_deg)}{DEGREE}"
+            if wanted is not None and own is not None:  # scored against the wanted facing
+                who = "Flipped, the reference differs" if flipped else "The reference differs"
+                text = f"{who} from the wanted facing by {angle}."
+            else:
+                who = "Flipped, the two" if flipped else "The two"
+                text = f"{who} differ by {angle}."
             if score.facing_uncertain:
                 text += " Front or back is uncertain for at least one of them."
             self.facing_diff.setText(text)

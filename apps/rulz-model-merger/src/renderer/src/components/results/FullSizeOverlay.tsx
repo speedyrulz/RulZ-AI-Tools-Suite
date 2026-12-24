@@ -3,12 +3,15 @@ import { Save, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cellAt, columnValueUnavailable, gridDims } from '../../lib/grid'
+import { zoomOffReason } from '../../lib/zoom'
 import { cellWhereText, columnLabel, keyDirection, neighbour, neighbourOnPage, rowLabel, sameCell, slotOf, type Direction } from '../../lib/results'
+import { useGrid } from '../../stores/grid'
 import { useResults } from '../../stores/results'
 import { Badge, Button } from '../ui'
 import { saveCellImage, saveMix } from './actions'
 import { CellImage, StarButton } from './parts'
 import { ScoreLine } from './ScoreLine'
+import { ZoomInButton } from './ZoomIn'
 
 /** The open cell large. Arrow keys move along the row and column (within the page, with a second setting), Esc closes;
  *  focus stays inside and returns to the cell. */
@@ -18,6 +21,8 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
   const { cols, rows } = gridDims(job)
   const done = open ? cellAt(job, open.col, open.row)?.status === 'done' : false
   const noMix = columnValueUnavailable(job)
+  // Why Zoom in is off, in words too. A Model file sweep has its note already, and a missing image shows itself.
+  const noZoom = useGrid((s) => (open && done && !noMix ? zoomOffReason(s.grids, job, [open]) : null))
 
   return (
     <FullSizeFrame
@@ -55,10 +60,11 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
             >
               Save this mix
             </Button>
+            <ZoomInButton job={job} picks={[open]} noImage={!done} onOpen={() => setOpen(null)} />
           </>
         ) : null
       }
-      footerNote={noMix}
+      footerNote={noMix ?? (noZoom ? `Zoom in: ${noZoom}` : null)}
     />
   )
 }
