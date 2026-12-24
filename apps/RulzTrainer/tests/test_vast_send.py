@@ -68,6 +68,7 @@ class Machine:
         self.calls: list[tuple] = []
         self.configs: dict[str, dict] = {}
         self.disk, self.webui, self.version = 500.0, True, "4.2.0"
+        self.ignore_masks = True
         self.queue_waiting: list[dict] = []
         self.tests = 0
         self.tests_dir_empty = True
@@ -102,7 +103,8 @@ class Machine:
                           "temperature": 60}],
                 "job_running": self.running is not None,
                 "queue": {"paused": False, "waiting": list(self.queue_waiting), "recent": []}, "jobs": jobs,
-                "trainer": {"version": self.version}, "tests_running": self.tests, "watchdog": dict(self.watchdog),
+                "trainer": {"version": self.version}, "ignore_masks": self.ignore_masks,
+                "tests_running": self.tests, "watchdog": dict(self.watchdog),
                 "autostop": {"armed": self.autostop}}
         if self.jobs:
             name = self.running or list(self.jobs)[-1]
@@ -1165,6 +1167,35 @@ def test_an_update_is_made_only_when_asked_and_the_instance_is_idle_and_older(wo
     assert len([c for c in m.calls if c[0] == "update" and "--check" not in c]) == 1
 
 
+def test_ignored_areas_are_not_sent_to_a_trainer_that_does_not_know_them(world):
+    """Refused before anything is saved, started or uploaded, unless the send updates the Trainer first."""
+    m = world.machines["1"]
+    m.ignore_masks = False
+    world.run_to_end(world.create(job="plain", after="leave")["id"])  # (no ignored areas: any Trainer takes it)
+    masks = world.dataset() / "ignore_masks"
+    masks.mkdir()
+    (masks / "0.png.mask").write_bytes(b"mask")
+    before = len(world.mgr.sends())
+    with pytest.raises(SendError, match="too old to know them.*Update it first"):
+        world.create(job="painted", after="leave")
+    assert len(world.mgr.sends()) == before
+    m.behind = 3
+    m.hook = lambda name: setattr(m, "ignore_masks", True) if name == "update" else None
+    done = world.run_to_end(world.create(job="painted", after="leave", update=True)["id"])
+    assert done["state"] == "done" and "painted" in m.configs
+
+
+def test_a_send_whose_update_brought_no_newer_trainer_stops_before_the_uploads(world):
+    m = world.machines["1"]
+    m.ignore_masks = False
+    masks = world.dataset() / "ignore_masks"
+    masks.mkdir()
+    (masks / "0.png.mask").write_bytes(b"mask")
+    end = world.run_to_end(world.create(after="leave", update=True)["id"])
+    assert end["state"] == "failed" and "too old to know them" in end["error"]
+    assert m.datasets == [] and m.configs == {}
+
+
 def test_no_update_without_the_flag_and_none_when_the_version_is_current(world):
     m = world.machines["1"]
     m.behind = 3
@@ -1740,6 +1771,8 @@ def test_instances_joins_vast_ais_list_with_the_fleets_last_look(world):
     assert set(rows[1]) >= {"id", "gpu_name", "num_gpus", "gpu_ram_mb", "per_hour", "dph_total", "storage_per_hour",
                             "status", "label", "ours", "is_rulz", "selectable", "reason", "free_gb", "version", "job",
                             "waiting", "sends"}
+    # whether its Trainer knows ignored areas (ignoremask.py): the send warns about one that does not
+    assert rows[1]["ignore_masks"] is True and rows[2]["ignore_masks"] is None
 
 
 def test_set_after_changes_the_choice_and_destroy_is_only_for_rentals(tmp_path):

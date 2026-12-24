@@ -75,6 +75,9 @@ Update one app or all of them, read what changed first, or go back to an older r
   yours. Settings saved by a newer version may not load in an older one.
 - **Hold:** installing any release but the newest holds the app, and **Hold at this version** holds the one you have. A
   held app is left out of the Updates chip, the tray count and Update all until you press **Release hold**.
+- **An app that is open:** **Update** offers to close it, update it and open it again. It is only asked to close, and is
+  left alone while a job runs in it. For an app with its own window you tick **I saved my work** first. **Update all** asks
+  once for all open apps that have a tray icon, and names at the end every app that was not updated or opened again.
 - **Free space:** a message says when a drive may be too full for an update. The update goes on all the same.
 - Apps installed from source can go back to a release that has a source tag (`<app>-src-v<version>`).
 
@@ -91,6 +94,12 @@ memory and load.
 **Running**
 
 - The launcher looks every 10 seconds while its window is showing, and finds apps whoever started them.
+- AI Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Huggingface Manager and Image Crawler also
+  say what they are doing: the mark then reads, for example, **Working: A training run**. *No job reported* does not
+  always mean idle: runs on vast.ai, waiting queues and a run picked up again after the app restarted are not reported.
+- **Keep this PC awake while an app is working** in Settings, on by default: Windows does not go to sleep by itself while
+  one of these apps reports a job. The launcher asks them every 30 seconds, also from the tray. The screen can still turn
+  off, and closing the lid or choosing Sleep still works.
 - **Closed right after starting:** when an app you started from the launcher ends with an error within a minute, its page
   says so, with the exit code and the buttons **Check** and **Repair** (or **Reinstall latest**). With the launcher in
   the tray you get a notification.
@@ -208,8 +217,8 @@ them.
 
 **Settings backup** saves your apps' settings in one file and restores them on this PC or another one:
 
-- The file also lists your installed apps with their versions, so you can see what to install on a new PC. The launcher
-  can't install from that list yet.
+- The file also lists your installed apps. On a new PC, **Restore...** offers to install the missing ones to their default
+  folders, one after another. Apps you had held are switched to that version and held again.
 - Keys, tokens, commands, extra arguments, models, outputs, chats, photo libraries and run histories are never in the
   file.
 - **Restore...** shows what changes. Settings that belong to one PC, addresses outside the PC, and switches that let an
@@ -237,6 +246,9 @@ The cloud button lists the GPUs you rent on vast.ai with their cost and use, and
 - **Idle:** an instance whose GPU stayed under 5% for 30 minutes is marked as possibly idle (it may be downloading or
   uploading). **Warn about idle rentals** in Settings, on by default, checks every 5 minutes while the launcher stays in
   the tray. It only warns.
+- **Credit:** the header shows the account's credit and about how long it lasts at the present price. **Warn about money on
+  vast.ai** in Settings sends a notification when less than 2 hours are left, and when a rental is still billed about
+  20 minutes after its job ended. Also only while the launcher stays in the tray; nothing is stopped or destroyed.
 - **Ignore machine** puts the machine on the shared ignored list. It does not stop the instance.
 - **Destroy…** deletes everything on the instance for good. It always asks first, with Cancel selected, and an instance no
   RulZ app labelled needs an extra tick. It is sent only once: if the answer is unclear, check vast.ai yourself. Nothing

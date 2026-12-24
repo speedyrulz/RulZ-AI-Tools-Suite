@@ -7,6 +7,7 @@ import {
   bellLabel,
   detailParts,
   EMPTY_TEXT,
+  entryInfo,
   itemTitle,
   mutedAfter,
   ranText,
@@ -70,6 +71,10 @@ describe('texts', () => {
     expect(resultInfo('done')).toMatchObject({ word: 'Finished', icon: 'done' })
     expect(resultInfo('failed')).toMatchObject({ word: 'Failed', icon: 'failed' })
     expect(resultInfo('ended')).toMatchObject({ word: 'Ended', icon: 'ended' })
+  })
+  it('shows a rental that is still billed as that, never as a finished or failed job', () => {
+    expect(entryInfo(item({ kind: 'billed', result: 'ended' }))).toEqual({ word: 'Still billed', icon: 'billed', tone: 'warn' })
+    expect(entryInfo(item({ result: 'failed' })).word).toBe('Failed')
   })
   it('lists the facts under a title', () => {
     expect(detailParts(item({ where: 'vast', done: 12, failed: 1, seconds: 5400, at: now - 3 * 3600_000 }), now)).toEqual([

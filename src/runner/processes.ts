@@ -68,10 +68,14 @@ const at = (p: Proc): number => Date.parse(p.created)
 const rootOf = (p: Proc, own: boolean): Root => ({ pid: p.pid, startedAt: at(p), startedBy: at(p), program: p.path, endedAt: null, own })
 const after = (child: Proc, parent: Proc): boolean => child.created >= parent.created
 
-/** The program a root names, when it still runs. */
+/**
+ * The program a root names, when it still runs. One whose start time Windows does not say (it may be just ending) comes
+ * back too, unless its file is another's: it may be the one, so it must not count as gone. It is not certain enough to be
+ * ended: who uses this looks at `created`.
+ */
 export function findRoot(all: Proc[], r: Omit<CommandId, 'left'>): Proc | null {
   const p = all.find((x) => x.pid === r.pid)
-  if (!p || !p.created || at(p) < r.startedAt - CLOCK_MS || at(p) > r.startedBy + CLOCK_MS) return null
+  if (!p || (p.created && (at(p) < r.startedAt - CLOCK_MS || at(p) > r.startedBy + CLOCK_MS))) return null
   return p.path === '' || sameFile(p.path, r.program) ? p : null
 }
 
@@ -88,7 +92,7 @@ export function familyOf(all: Proc[], command: CommandId): Root[] {
 export function aliveOf(all: Proc[], saved: Root[]): Root[] {
   const found = saved.flatMap((r) => {
     const p = r.own && r.startedBy >= r.startedAt && r.startedBy - r.startedAt <= START_MS ? findRoot(all, r) : null
-    return p?.marked ? [rootOf(p, true)] : []
+    return p?.marked && p.created ? [rootOf(p, true)] : []
   })
   const { members, own } = membersOf(all, found)
   return [...members.values()].map((p) => rootOf(p, own.has(p.pid)))
@@ -161,8 +165,13 @@ function membersOf(all: Proc[], roots: Root[]): { members: Map<number, Proc>; ow
         unsure = true
         continue
       }
+      // (left by one that has ended, or by who has its id now: without a start time nobody can tell)
+      if (!p.created && gone.some((r) => r.pid === p.ppid && r.endedAt !== null)) {
+        unsure = true
+        continue
+      }
       const left = (r: Root): boolean =>
-        r.pid === p.ppid && r.endedAt !== null && p.created !== '' && at(p) >= r.startedAt && at(p) <= r.endedAt && !(parent && after(p, parent))
+        r.pid === p.ppid && r.endedAt !== null && at(p) >= r.startedAt && at(p) <= r.endedAt && !(parent && after(p, parent))
       if (!(mine && after(p, parent)) && !gone.some(left)) continue
       members.set(p.pid, p)
       if (mine && p.marked && starters.has(parent.pid)) own.add(p.pid)

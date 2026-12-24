@@ -32,7 +32,7 @@ from pathlib import Path
 from . import batch, civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
 from . import wslhost
 from . import space as space_calc
-from . import inbox, workflows
+from . import backups, inbox, workflows
 from .config import Root, RootKind, Settings, Side, WorkflowFolder
 from .fileops import OpFailed
 from .hashing import HashQueue
@@ -289,6 +289,10 @@ class Library:
         self._op_pin = threading.local()  # 0.9.0: batch.py's distro for its after-move steps while the app closes
         # 0.3.0: notes, tags and favourites live in notes.json in the data folder (outside the index, keyed by SHA-256)
         self._notes = notes.NotesStore(self._dir)
+        self._backups = backups.BackupStore(self._dir)  # 0.16.0
+        self._backup_cfg_lock = threading.RLock()  # one change of the backup folder at a time
+        self._backup_known = ''  # the last state backups.connection saw ('' = not looked yet)
+        self._backup_read_only = ''  # the backup folder that refused a write
         self._extra_rev = 0  # bumped by a notes change or a finished preview download (part of view_version)
         # Civitai preview pictures: downloaded one at a time by a small worker, paced like the lookups
         self._pv_queue: dict[str, str] = {}  # sha256 -> picture URL, in the order asked
@@ -449,9 +453,11 @@ class Library:
         self._refuse_if_inert()
         # 0.10.0: the inbox is never a saved source, and its folder and target are changed only by set_inbox and
         # set_inbox_target (with their checks): a settings object brings neither in
+        # (0.16.0: the same for the backup folder and its id)
         with self._lock:
             s = dataclasses.replace(s, inbox_path=self._settings.inbox_path,
-                                    inbox_target_root=self._settings.inbox_target_root)
+                                    inbox_target_root=self._settings.inbox_target_root,
+                                    backup_path=self._settings.backup_path, backup_id=self._settings.backup_id)
             self._check_inbox_sources(s)
             self._write_settings(s)
             self._settings = s
@@ -459,21 +465,26 @@ class Library:
     def _check_inbox_sources(self, new: Settings) -> None:
         """0.10.0, under self._lock: settings saved as a whole (save_settings, update_settings) hold no source with
         the inbox's id or kind, and no new or changed source or workflow folder overlaps the inbox (the rule of
-        add_root / add_workflow_folder). ValueError with the refusal."""
+        add_root / add_workflow_folder) or is in a backup folder (0.16.0). ValueError with the refusal."""
         if any(r.id == inbox.ROOT_ID or r.kind == config.INBOX_KIND for r in new.roots):
             raise ValueError('The Downloads inbox is not a source: set it with set_inbox.')
         old_roots = {(r.id, r.side, r.path) for r in self._settings.roots}
         for r in new.roots:
             if (r.id, r.side, r.path) not in old_roots:
-                why = inbox.overlap_refusal(self, r.side, r.path, 'The source %s' % r.label)
+                why = self._folder_refusal(r.side, r.path, 'The source %s' % r.label)
                 if why:
                     raise ValueError(why)
         old_wf = {(f.id, f.side, f.path) for f in self._settings.workflow_folders}
         for f in new.workflow_folders:
             if (f.id, f.side, f.path) not in old_wf:
-                why = inbox.overlap_refusal(self, f.side, f.path, 'The workflow folder %s' % f.label)
+                why = self._folder_refusal(f.side, f.path, 'The workflow folder %s' % f.label)
                 if why:
                     raise ValueError(why)
+
+    def _folder_refusal(self, side: str, path: str, what: str = 'That folder') -> str:
+        """Why a new source or workflow folder cannot be added ('' = it can): it overlaps the Downloads inbox or is in a
+        backup folder."""
+        return inbox.overlap_refusal(self, side, path, what) or backups.folder_refusal(self, side, path, what)
 
     def update_settings(self, **changes) -> None:
         """Change single settings fields on the current settings, under the lock (so nothing saved in between is
@@ -485,6 +496,8 @@ class Library:
             raise ValueError('Unknown setting: %s' % ', '.join(bad))
         if 'inbox_path' in changes or 'inbox_target_root' in changes:
             raise ValueError('The Downloads inbox is set with set_inbox and set_inbox_target.')
+        if 'backup_path' in changes or 'backup_id' in changes:
+            raise ValueError('The backup folder is set with set_backup_folder.')
         with self._lock:
             new = dataclasses.replace(self._settings, **changes)
             self._check_inbox_sources(new)
@@ -514,7 +527,7 @@ class Library:
             used = {x.id for x in roots}
             added = 0
             for r in found:
-                if find_overlap(r.side, r.path, roots) is None and not inbox.overlap_refusal(self, r.side, r.path) \
+                if find_overlap(r.side, r.path, roots) is None and not self._folder_refusal(r.side, r.path) \
                         and r.id != inbox.ROOT_ID:
                     rid, n = r.id, 2
                     while rid in used:  # a second detected LLM folder must not reuse 'win-llm' (lost on reload)
@@ -550,7 +563,7 @@ class Library:
         kept: list[WorkflowFolder] = []
         for f in sources.detect_workflow_folders(list(self._settings.roots), distro):
             if find_overlap(f.side, f.path, list(self._settings.workflow_folders) + kept) is None \
-                    and not inbox.overlap_refusal(self, f.side, f.path):
+                    and not self._folder_refusal(f.side, f.path):
                 kept.append(f)
         return kept
 
@@ -562,7 +575,7 @@ class Library:
             used = {f.id for f in folders}
             added = 0
             for f in found:
-                if find_overlap(f.side, f.path, folders) is None and not inbox.overlap_refusal(self, f.side, f.path):
+                if find_overlap(f.side, f.path, folders) is None and not self._folder_refusal(f.side, f.path):
                     fid = self._free_workflow_id(used)
                     used.add(fid)
                     folders.append(dataclasses.replace(f, id=fid))
@@ -604,7 +617,7 @@ class Library:
             if not os.path.isdir(wsl.unc_path(distro, path)):
                 raise ValueError('That folder does not exist in %s: %s' % (distro, path))
         with self._lock:
-            why = inbox.overlap_refusal(self, side, path)
+            why = self._folder_refusal(side, path)
             if why:
                 raise ValueError(why)
             hit = find_overlap(side, path, self._settings.workflow_folders)
@@ -779,7 +792,7 @@ class Library:
         for r in found:
 
             if find_overlap(r.side, r.path, list(self._settings.roots) + kept) is None \
-                    and not inbox.overlap_refusal(self, r.side, r.path):
+                    and not self._folder_refusal(r.side, r.path):
                 kept.append(r)
             else:
                 log.info('detected folder %s skipped: it overlaps a folder that is already listed', r.path)
@@ -833,7 +846,7 @@ class Library:
             if not os.path.isdir(wsl.unc_path(distro, path)):
                 raise ValueError('That folder does not exist in %s: %s' % (distro, path))
         with self._lock:
-            why = inbox.overlap_refusal(self, side, path)
+            why = self._folder_refusal(side, path)
             if why:
                 raise ValueError(why)
             hit = find_overlap(side, path, self._settings.roots)
@@ -2696,6 +2709,9 @@ class Library:
                    'unchanged for a minute.'
         if _broken_link(row):
             return 'This link points to a missing file.'
+        why = backups.row_refusal(row)  # 0.16.0
+        if why:
+            return why
         if row['side'] == 'wsl' and not self._active:
             return 'WSL is not available.'
         return ''
@@ -2980,8 +2996,9 @@ class Library:
                     'warnings': warnings}
         raise ValueError('Unknown action.')
 
-    def _plan_move(self, info: dict, base: dict, root_id: str, folder: str) -> None:
-        row, side = info['row'], info['side']
+    def _move_dest(self, root_id: str, folder: str) -> tuple:
+        """(source, folder path) a file may be put into, or ValueError: a source that is turned on and takes files,
+        and a plain folder below it that is not in a backup folder."""
         dest = self._root_by_id(root_id or '')
         if dest is None or not dest.enabled:
             raise ValueError('Choose a source that is turned on.')
@@ -2996,6 +3013,14 @@ class Library:
         except fsops.OpError as e:
             raise ValueError(e.message)
         dest_dir = self._join(dest.side, dest.path, *segs) if segs else dest.path
+        why = backups.folder_refusal(self, dest.side, dest_dir)  # 0.16.0
+        if why:
+            raise ValueError(why)
+        return dest, dest_dir
+
+    def _plan_move(self, info: dict, base: dict, root_id: str, folder: str) -> None:
+        row, side = info['row'], info['side']
+        dest, dest_dir = self._move_dest(root_id, folder)
         info.update(dest=dest, dest_dir=dest_dir)
         if dest.side == side:
             req = dict(base, op='move', dest_dir=dest_dir)
@@ -3253,6 +3278,74 @@ class Library:
         """One poll and, when due, the inbox scan (the thread calls this; tests call it with their own clock)."""
         return inbox.tick(self, now, wall)
 
+    # ---- 0.16.0: verified backup (backups.py; see the contract)
+
+    def backup_look(self) -> dict:
+        """The backup folder now: {'state', 'message', 'path', 'free', 'total', 'leftovers': [{'path', 'size'}],
+        'store': {'state', 'detail', 'read_only', 'backup_ok'}}. state: 'off', 'connected', 'not_connected',
+        'other_drive', 'copied_drive', 'needs_marker' or 'read_only'. Changes nothing. Blocks: off the UI loop."""
+        return backups.look(self)
+
+    def set_backup_folder(self, parent: str) -> dict:
+        """Keep the backups in <parent>/RulZ-Model-Backup (or in that folder when it is given itself): made when it is
+        missing, taken over when it is one already. The answer is backup_look()'s. ValueError with the refusal.
+        Blocks: off the UI loop."""
+        return backups.set_folder(self, parent)
+
+    def use_backup_folder(self, new: bool = False) -> dict:
+        """The user's yes to a folder in state 'needs_marker' (its marker is written again), or with new=True to one in
+        state 'copied_drive' (it gets its own identity). Answer, errors and blocking as set_backup_folder."""
+        return backups.use_folder(self, new)
+
+    def turn_off_backup(self) -> None:
+        """Forget the backup folder. Nothing on the drive changes, and its records are kept."""
+        backups.turn_off(self)
+
+    def restore_backup_store(self) -> None:
+        """Only when the backup list is damaged and backup_ok: its previous version takes its place."""
+        backups.restore_store(self)
+
+    def rebuild_backup_store(self) -> None:
+        """Only when the backup list is damaged and the drive is connected: a new list from what the backups on the
+        drive say about themselves, each 'unchecked'. Blocks: off the UI loop."""
+        backups.rebuild_store(self)
+
+    def backup_list(self) -> dict:
+        """{'state', 'connected', 'message', 'store', 'items'}: one item per content of the library and per backup (see
+        the contract). Blocks for a sleeping drive: off the UI loop."""
+        return backups.list_all(self)
+
+    def backup_plan(self, shas) -> dict:
+        """One plan for backing up these contents (SHA-256s); each refused one says why. ValueError when no plan can be
+        made at all (not connected, the backup list is damaged). Blocks: off the UI loop."""
+        return backups.plan(self, shas)[0]
+
+    def backup_run(self, shas, fingerprint: str | None) -> None:
+        """Start the confirmed backup (PlanChanged when the plan is not the one confirmed); follow action_status().
+        Blocks while it plans again."""
+        backups.start(self, shas, fingerprint)
+
+    def backup_check(self, shas=None) -> None:
+        """Read backups again and compare them with their SHA-256 (None: all of them); follow action_status(). Can be
+        cancelled. Writes nothing to the backup drive."""
+        backups.start_check(self, shas)
+
+    def copy_back_plan(self, sha: str, root_id: str, folder: str, new_name: str = '') -> dict:
+        """Dry run of copying one backup into a folder of a source; the answer is plan_action's. Blocks."""
+        return backups.copy_back_plan(self, sha, root_id, folder, new_name)
+
+    def copy_back(self, sha: str, root_id: str, folder: str, new_name: str = '',
+                  fingerprint: str | None = None) -> None:
+        """Start the confirmed copy back (PlanChanged when the plan is not the one confirmed); follow
+        action_status(). The backup is only read, and no file is ever replaced. Blocks while it plans again."""
+        backups.start_copy_back(self, sha, root_id, folder, new_name, fingerprint)
+
+    def _do_backup(self, info: dict) -> tuple:
+        return backups.do_backup(self, info)
+
+    def _do_copy_back(self, info: dict) -> tuple:
+        return backups.do_copy_back(self, info)
+
     def runs_view(self) -> list[dict]:
         """The RulZ Trainer runs with at least two linked files, with each file's epoch or step (see batch.py)."""
         return batch.runs_view(self)
@@ -3479,28 +3572,7 @@ class Library:
             base = int(row['size'] or 0) if info['needs_hash'] else 0
             self._act.update(phase='copy', done=base, total=base + 2 * total, _base=base)
         req = dict(self._bound(info), sha256=expected)
-        # what this copy created and has not taken away again: partials with the identity (st_dev, st_ino, gen)
-        # they had when made, folders in creation order
-        made: dict = {'partial': {}, 'dir': []}
-
-        def notify(kind: str, path: str, ident=None) -> None:
-            what, _, how = kind.partition('-')
-            if what == 'partial':
-                if how == 'created':
-                    made['partial'][path] = ident  # kept whole: (st_dev, st_ino, gen), gen None without one
-                else:
-                    made['partial'].pop(path, None)
-            elif how == 'created':
-                made['dir'].append(path)
-            elif path in made['dir']:
-                made['dir'].remove(path)
-
-        try:
-            res = self._op(runner, req, cancel=self._act_cancel, track=True, notify=notify)
-        except OpFailed as e:
-            if runner == 'wsl' and (made['partial'] or made['dir']):
-                e = OpFailed(e.code, e.message + self._cleanup_after_copy(req, made))
-            raise e
+        res = self._tracked_copy(runner, req)
         dest = info['dest']
         target = info['target']  # the model's final path on the destination's own side
         if dest.side == 'win':
@@ -3551,6 +3623,32 @@ class Library:
             result['warning'] = held['warning']
             msg += self._hold_warning(held)
         return result, msg
+
+    def _tracked_copy(self, runner: str, req: dict) -> dict:
+        """Run a copy with progress and Cancel. After a failed WSL copy, whatever its helper made and did not take away
+        is removed."""
+        # what this copy created and has not taken away again: partials with the identity (st_dev, st_ino, gen)
+        # they had when made, folders in creation order
+        made: dict = {'partial': {}, 'dir': []}
+
+        def notify(kind: str, path: str, ident=None) -> None:
+            what, _, how = kind.partition('-')
+            if what == 'partial':
+                if how == 'created':
+                    made['partial'][path] = ident  # kept whole: (st_dev, st_ino, gen), gen None without one
+                else:
+                    made['partial'].pop(path, None)
+            elif how == 'created':
+                made['dir'].append(path)
+            elif path in made['dir']:
+                made['dir'].remove(path)
+
+        try:
+            return self._op(runner, req, cancel=self._act_cancel, track=True, notify=notify)
+        except OpFailed as e:
+            if runner == 'wsl' and (made['partial'] or made['dir']):
+                e = OpFailed(e.code, e.message + self._cleanup_after_copy(req, made))
+            raise e
 
     def _cleanup_after_copy(self, req: dict, made: dict) -> str:
         """After a failed WSL copy: remove only the partials and folders this copy reported creating and not
@@ -4052,6 +4150,10 @@ class Library:
                             'copy is still there: check it, then Restore or Empty that entry (it is not removed '
                             'automatically)', rec.get('paths'), held.get('id'), held.get('holding'))
                 continue
+            if rec.get('op') in backups.BATCH_OPS:  # 0.16.0
+                log.warning('a backup or a check of the backups did not finish (%s); what it had finished stays '
+                            'recorded, and nothing on the backup drive was removed', rec.get('paths'))
+                continue
             if rec.get('op') == inbox.OP:
                 log.warning('a Downloads inbox move did not finish (%s); the files it had moved stay moved, the '
                             'others are still in Downloads', rec.get('paths'))
@@ -4063,7 +4165,9 @@ class Library:
 
     HISTORY_LABELS = {'rename': 'Rename', 'move': 'Move', 'delete': 'Delete', 'restore': 'Restore', 'empty': 'Empty',
                       'auto-empty': 'Removed automatically', 'batch': 'Delete (batch)',
-                      'batch-check': 'Check after move (batch)', inbox.OP: 'Move from Downloads (batch)'}
+                      'batch-check': 'Check after move (batch)', inbox.OP: 'Move from Downloads (batch)',
+                      'backup': 'Back up', backups.OP: 'Back up (batch)', backups.CHECK: 'Check backups',
+                      backups.COPY_BACK: 'Copy back from backup'}
 
     def action_history(self, limit: int = HISTORY_MAX) -> list[dict]:
         """The past file actions, newest first, at most `limit` (never more than HISTORY_MAX), read from actions.log.1
@@ -4186,7 +4290,8 @@ class Library:
                 'name': cls._history_base(first), 'from': frm, 'to': to, 'files': count, 'result': result,
                 'reason': reason, 'auto': False,
                 # 0.9.0: a file moved in a batch names the batch's id; the batch's own row has its id here too
-                'batch': start['action'] if op in ('batch', inbox.OP) and isinstance(start.get('action'), str)
+                'batch': start['action']
+                if op in ('batch', inbox.OP) + backups.BATCH_OPS and isinstance(start.get('action'), str)
                 else (start['batch'] if isinstance(start.get('batch'), str) else '')}
 
     @classmethod
@@ -4352,16 +4457,19 @@ class Library:
 
     def missing_version(self) -> tuple:
         """Cheap: changes whenever missing_models() may answer differently because of the sources, the workflow folders,
-        the WSL distro, a scan or a finished file action. Hashing does not change it."""
-        return (self._files_rev, self._active, self._ready.is_set(), self._scan['running'], self._scan['finished_at'],
+        the WSL distro, a scan, a finished file action, or the backups and whether their drive is there.
+        Hashing does not change it."""
+        return (self._files_rev, self._backups.revision, self._backup_known, self._settings.backup_id,
+                self._active, self._ready.is_set(), self._scan['running'], self._scan['finished_at'],
                 tuple((r.id, r.side, r.kind, r.path, r.label, r.enabled) for r in self._roots_all()),
                 tuple((f.id, f.side, f.path, f.label, f.enabled) for f in self._settings.workflow_folders))
 
     def missing_models(self) -> dict:
         """The models the workflows of the turned-on workflow folders name and ComfyUI cannot load, each with one reason
-        (the first that fits of 'other_side', 'holding', 'inbox', 'elsewhere', 'holding_elsewhere', 'not_found'), and
-        'notes' saying what makes the list incomplete. Blocks (lists the holding folders, one WSL agent run): call it
-        off the UI loop. Changes nothing."""
+        (the first that fits of 'other_side', 'holding', 'inbox', 'elsewhere', 'backup', 'holding_elsewhere',
+        'not_found'; 'backup' (0.16.0) names it: {'sha256', 'name', 'size', 'state', 'copied_at', 'checked_at',
+        'connected'}, for copy_back_plan), and 'notes' saying what makes the list incomplete. Blocks (lists the
+        holding folders, one WSL agent run): call it off the UI loop. Changes nothing."""
         self._wsl_distro()  # waits for the startup: until then WSL reads as not there
         groups, restored = self._unmet_state()
         comfy = self._comfy_sides()
@@ -4383,6 +4491,8 @@ class Library:
             for r in ready:
                 if not (self._hash_ok(r) and r['sha256'] in have):  # a copy of a library file is not what is missing
                     downloads.setdefault(r['name'].lower(), []).append(self._file_ref(r))
+        backed = backups.by_name(self) if groups else {}
+        drive_there = bool(backed) and backups.connection(self) in backups.USABLE
         folders = self._settings.workflow_folders
         labels = {f.id: f.label for f in folders}
         items = []
@@ -4391,6 +4501,7 @@ class Library:
             exact, loose = holding.find(g)
             exact = exact + holding.under(g, comfy_roots)
             files, total, entry, links = [], 0, None, []
+            kept = backups.for_missing(backed, base, g['directory']) if backed else None
             if g['exact']:
                 reason, files, total = 'other_side', g['exact'], g['exact_total']
             elif exact:
@@ -4400,6 +4511,8 @@ class Library:
                 total = len(files)
             elif g['loose']:
                 reason, files, total = 'elsewhere', g['loose'], g['loose_total']
+            elif kept:
+                reason = 'backup'
             elif loose:
                 reason = 'holding_elsewhere'
             else:
@@ -4411,7 +4524,8 @@ class Library:
                                                            -(s['entry']['held_at'] or 0)))['entry']
             items.append({'name': g['name'], 'directory': g['directory'], 'reason': reason,
                           'workflows': [dict(w, folder_label=labels.get(w['folder_id'], '')) for w in g['workflows']],
-                          'files': [dict(f) for f in files], 'files_total': total, 'entry': entry, 'links': links})
+                          'files': [dict(f) for f in files], 'files_total': total, 'entry': entry, 'links': links,
+                          'backup': dict(kept, connected=drive_there) if reason == 'backup' else None})
         items.sort(key=lambda i: (i['name'].lower(), i['name'], i['directory']))
         on = {f.id: f.label for f in folders if f.enabled}
         rows = [w for w in self._index.workflow_rows() if w['folder_id'] in on] if on else []
@@ -4510,7 +4624,7 @@ class Library:
         act = self._act_thread
         if act is not None and act is not threading.current_thread():
             # a batch finishes its current file, with its keeper check and put-back (batch.py), before the index closes
-            is_batch = self._act.get('op') in ('batch', inbox.OP)
+            is_batch = self._act.get('op') in ('batch', inbox.OP) + backups.BATCH_OPS
             act.join(BATCH_CLOSE_WAIT if is_batch else 10)
             if is_batch and act.is_alive():
                 keep_index_open = True

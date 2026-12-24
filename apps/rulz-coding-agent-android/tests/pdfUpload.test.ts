@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_PDF_ATTACH_BYTES, MAX_PDFS_PER_MESSAGE, type PdfAttachment } from '../src/shared/pdf'
-import { base64Of, checkPicked, createPdfStore, planChunks, uploadError, type PdfDeps, type PdfSource } from '../src/lib/pdfUpload'
+import type { FileKind } from '../src/lib/pictureShrink'
+import { base64Of, createPdfStore, planChunks, refusalOf, refusalSentences, uploadError, type PdfDeps, type PdfSource } from '../src/lib/pdfUpload'
 
 const CHUNK = 524288
 const tick = (n = 5): Promise<void> => new Promise((r) => (n <= 0 ? r() : setTimeout(() => void tick(n - 1).then(r), 0)))
 const bytesOf = (n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (i * 7 + 3) & 255)
 const source = (name: string, size: number): PdfSource => {
   const data = bytesOf(size)
+  // Its first bytes make it a PDF, not its name.
+  data.set(new TextEncoder().encode('%PDF-'))
   return { name, size, type: 'application/pdf', slice: async (s, e) => data.slice(s, e) }
 }
 
@@ -54,25 +57,40 @@ describe('chunks and base64', () => {
 })
 
 describe('limits', () => {
+  /** What is taken and what is said, for files added in this order. */
+  const check = (files: { name: string; size: number; kind: FileKind }[], pdfs = 0) => {
+    const have = { pdfs, pictures: 0 }
+    const accepted: number[] = []
+    const refused: Parameters<typeof refusalSentences>[0] = []
+    files.forEach((f, i) => {
+      const why = refusalOf(f, have, false)
+      if (why) refused.push({ name: f.name, why })
+      else {
+        accepted.push(i)
+        have.pdfs++
+      }
+    })
+    return { accepted, problems: refusalSentences(refused) }
+  }
   it('turns down big, empty, non-PDF files and a count over the limit with plain sentences', () => {
-    const r = checkPicked(
-      [
-        { name: 'a.pdf', size: 10 },
-        { name: 'big.pdf', size: MAX_PDF_ATTACH_BYTES + 1 },
-        { name: 'e.pdf', size: 0 },
-        { name: 'notes.txt', size: 5, type: 'text/plain' },
-        { name: 'b.PDF', size: 10 }
-      ],
-      0
-    )
-    expect(r.accepted).toEqual([0, 4])
-    expect(r.problems).toEqual(['big.pdf is bigger than 50 MB.', 'e.pdf is empty.', 'notes.txt is not a PDF.'])
+    const r = check([
+      { name: 'a.pdf', size: 10, kind: 'pdf' },
+      { name: 'big.pdf', size: MAX_PDF_ATTACH_BYTES + 1, kind: 'pdf' },
+      { name: 'notes.txt', size: 5, kind: 'other' },
+      { name: 'b.PDF', size: 10, kind: 'pdf' }
+    ])
+    expect(r.accepted).toEqual([0, 3])
+    expect(r.problems).toEqual(['big.pdf is bigger than 50 MB.', 'notes.txt is not a PDF.'])
+    const s = createPdfStore(fake().deps)
+    s.getState().setScope({ computer: 'pc1', project: 'C:/p1' })
+    expect(s.getState().add([{ ...source('x', 10), name: 'e.pdf', size: 0 }])).toEqual(['e.pdf is empty.'])
+    expect(s.getState().chips).toEqual([])
   })
   it('counts the PDFs already waiting', () => {
-    const files = Array.from({ length: 3 }, (_, i) => ({ name: `f${i}.pdf`, size: 1 }))
-    const r = checkPicked(files, MAX_PDFS_PER_MESSAGE - 1)
+    const files = Array.from({ length: 3 }, (_, i) => ({ name: `f${i}.pdf`, size: 1, kind: 'pdf' as const }))
+    const r = check(files, MAX_PDFS_PER_MESSAGE - 1)
     expect(r.accepted).toEqual([0])
-    expect(r.problems[0]).toMatch(/at most 10 PDFs/)
+    expect(r.problems).toEqual(['A message can have at most 10 PDFs, so f1.pdf and f2.pdf were left out.'])
   })
 })
 

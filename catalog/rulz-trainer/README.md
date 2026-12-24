@@ -1915,6 +1915,17 @@ steps at the clean end, where sigma is below 0.5 and faces and fine detail are r
     MSE run's. Judge it by samples and probes.
   - Unmeasured here: race `loss_type: band` against `mse` (it is a race setting). It works with region weights,
     loss weighting and every model.
+- **Signal correction noise** (`signal_correction_noise`, experimental, after AI-Toolkit's
+  `do_signal_correction_noise`; since 5.21.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
+  the training noise: `noise - k x0`, with `k = scale (1 - sigma) / (1 - sigma + scale sigma)`. The noised input and the
+  target both use it, so the model learns to push harder toward the picture.
+  - `k` is 0 at pure noise, and the picture's share of the input never turns negative.
+  - AI-Toolkit's default scale is 0.1. Its author warns that too high a scale can oversaturate or destabilise training.
+  - It changes the target, so the loss is not comparable with a run without it. Judge it by samples and probes.
+  - The clip's sound, LoRA Isolation's trigger-free pass, samples and probes keep plain noise.
+  - Unmeasured here: race `signal_correction_noise: 0.1` against `0` (it is a race setting). It works with every model
+    except Ostris MGIT, which trains without noise. On SDXL sigma is the flow noise level, not AI-Toolkit's
+    timestep / 1000, so the fade differs a little from AI-Toolkit's.
 
 </details>
 
@@ -7682,6 +7693,30 @@ it:
   are probably too long for the model (an estimate of its tokens) and words in nearly every caption (90% or more of at
   least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
   missing-trigger warning: the Trainer adds the trigger itself.
+
+**Ignore areas (new UI).** *Ignore areas* on a picture opens an editor the size of the window. Paint over what
+training should not learn from (a watermark, a hand, another person, a logo); painted parts add nothing to the
+training loss and the rest of the picture trains as usual. **The photo file is never changed.** The model still sees a
+painted area as context around the rest, so this strongly reduces learning it and **guarantees nothing**.
+- *Brush* and *Eraser* with a size slider, *Undo*, *Clear* and *Save* (Ctrl+S). Closing with unsaved paint asks first.
+- Mouse, pen and touch paint. From the keyboard, with the painting area focused: arrow keys move the brush, Space or
+  Enter paints a dot, Shift with an arrow paints a line; B and E pick the tool, `[` and `]` the size.
+- The card shows the share, such as *12% ignored*. **Above 75% the editor warns**: the rest of that photo then trains
+  several times harder in each spot, since every picture counts the same. A photo painted over completely is left
+  out of the run.
+- The areas follow the picture through face and bust crops, mirroring, every training size and `background_kept`, on
+  one GPU, several and a parallel race. They go along with *Set aside* and *Restore*, *Copy from a folder* and a send
+  to vast.ai; an upload takes a `<picture name>.mask` file picked with the picture. An instance whose Trainer is too old
+  to know them would train the painted parts too, so a send, a queued run and a split race **do not start there**:
+  update it first (the Send dialog offers it and warns beforehand). A queued run goes on to the next instance.
+- Each mask is `ignore_masks/<picture name with its ending>.mask` in the dataset folder (a 1-bit PNG, black is
+  ignored). A photo replaced after painting has its mask left unused, and its card says so.
+  Paint never lands on a photo that was replaced while the editor was open: the save is refused.
+- **Masked photos are left out of the identity loss, the element boost and the Isolation pairs**; the run's log says
+  so. The region watch and the region sweeps (training and held-out photos) read the unpainted part alone. Videos,
+  edit pairs (FIBO 2.0) and regularisation pictures do not use masks, and the log says that too. Likeness references
+  still read the whole photo.
+- *Not tried yet on a real GPU or a rented instance: tested with small runs on the CPU.*
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.

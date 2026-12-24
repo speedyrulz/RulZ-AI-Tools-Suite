@@ -23,6 +23,7 @@ settings:
 - clean_share
 - loss_type
 - loss_weighting
+- signal_correction_noise
 replaces: []
 dropped:
 - item: Wan 2.2 A14B note (noise levels drawn per expert; timestep sampling, shift and sigma bounds ignored) and the MiniMax-H3-Image reference note
@@ -61,5 +62,6 @@ Tested on one small Krea 2 set: `identity` and `content` tied plain `logit_norma
 
 - **Loss weighting** (`loss_weighting`, default `none`): `min_snr` or `sigma_sqrt` weight the loss by noise level. SDXL does not take `sigma_sqrt`.
 - **Loss type** (`loss_type`, default `mse`; experimental): `band` (from AI-Toolkit) splits each error into fine-to-coarse detail bands and drops the bands the noise has buried at that step. Near no noise it is the same as `mse`. Its loss value runs lower than `mse`, most at high noise: compare runs by samples and probes, not by the loss. It scored poorly at 1e-4 on one small Krea 2 set (19.0 combined), still rising at step 2000. SDXL uses `mse` only.
+- **Signal correction noise** (`signal_correction_noise`, default 0 = off, range 0 to 1; experimental) mixes a little of the inverted picture into the training noise, so the model learns to push harder toward the picture. It fades to none at pure noise. From AI-Toolkit, where the default is 0.1. Too high can oversaturate or make training unstable. Not yet measured here, so race 0 against 0.1. Compare by samples and probes, not by the loss, because the target changes too. Not for Ostris MGIT, which trains without noise.
 
 See also [Sampling model](topic:sampling-model) and [Configuration race](topic:configuration-race), where you can race two noise settings.

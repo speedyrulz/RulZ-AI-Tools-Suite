@@ -250,6 +250,18 @@ async function wingetInstall(id: RequirementId, onLine: (line: string) => void, 
 }
 
 /**
+ * An app's required prerequisites that are missing, without installing any: an app that is open may run on the very
+ * Python that an install would replace. `fresh`: not an answer from up to a minute ago.
+ */
+export async function missingRequirements(refs: RequirementRef[], fresh: boolean): Promise<RequirementId[]> {
+  const needed = refs.filter((r) => !r.optional)
+  if (!needed.length) return []
+  if (fresh) invalidateRequirements()
+  const status = await checkRequirements()
+  return needed.filter((ref) => !statusFor(ref, status.find((x) => x.id === ref.id))?.ok).map((ref) => ref.id)
+}
+
+/**
  * Installs an app's missing required prerequisites with winget, where it can.
  * Returns the ones still missing afterwards (they need installing by hand).
  */

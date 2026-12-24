@@ -3411,7 +3411,8 @@ files may be gone).
 ### Copy from a folder
 
 `POST /api/v1/datasets/{id}/copy-from` `{"path"}` -> `{"job"}`: `copy_into_dataset` from a folder on the machine
-running the Trainer (pictures, videos and their captions; control pictures for an edit dataset). The result is
+running the Trainer (pictures, videos, their captions and ignored areas; control pictures for an edit dataset). The
+masks of a dataset that lies in a sub-folder of it are put into this dataset's own `ignore_masks`. The result is
 `{"copied", "kept"` (already there, left alone), `"skipped"` (not pictures), `"control_copied"?, "cancelled"?}`.
 
 The classic refusals (the dataset itself or a folder inside it, not a folder) come back as the job's `error`. 400
@@ -3421,7 +3422,7 @@ The classic refusals (the dataset itself or a folder inside it, not a folder) co
 
 - `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24&q=&show=all` (limit 1 to 96; 400 `bad_request` otherwise) ->
   `{"total", "matching", "offset", "pictures": [{"flags", "moved"?, "name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"}, "refs":
-  {"face", "body"}, "look": {...} | null}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
+  {"face", "body"}, "look": {...} | null, "ignored": 0..1 | null, "ignored_problem"?}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
   "json_captions", "family", "control_note"?}`.
   - A caption that is a link out of the dataset (its resolved file is elsewhere) or cannot be read (locked, no right)
     is not read: that picture's `caption` has `"error"` (a sentence), `text` "" and `stamp` "none"; the rest of the
@@ -3456,6 +3457,41 @@ classic editor warns). Refusals:
 - 409 `target` "The caption file for this picture changed. Reload the dataset.": `file` is not today's target (a
   `.json` appeared, or the draft's family changed between `.txt` and `.json`). `force` does not pass it.
 - 409 `busy`, `not_added`; 400 `bad_request` (extra keys, wrong types), `name`; 404 `name`, `missing`; 500 `write`.
+
+### Ignored areas (painting over parts of a photo)
+
+`rulztrainer/ignoremask.py`. A painted part of a photo adds nothing to the training loss; the photo is never changed.
+- The file: `<dataset>/ignore_masks/<the picture's path in the dataset, with its ending>.mask`, for example
+  `ignore_masks/sub/a.png.mask`. It is a 1-bit PNG, white trains and black is ignored, exactly as large as the photo
+  seen upright (after its EXIF turn). Its PNG text holds the photo's file size, width and height: a mask of another
+  version of the photo is not used. The ending keeps masks out of every list of pictures. At most 8 MiB.
+- `GET /api/v1/datasets/{id}/mask/{name}` -> `{"width", "height", "photo", "stamp", "png", "ignored", "problem"?}`.
+  `width` and `height` are the upright photo's: the size to paint at. `png` is the mask in base64, null when there is
+  none. `ignored` is the share painted over (0..1), or null. `stamp` as a caption's (`"none"` without a file). `photo`
+  tells which version of the photo this is about (opaque). `problem` (a sentence) comes with a mask that is not used:
+  the photo was changed since, or the file is broken; `png` is then null and saving with the `stamp` replaces it.
+- `PUT /api/v1/datasets/{id}/mask/{name}?stamp=<the one read>&photo=<the one read>` with a PNG as the raw body ->
+  `{"stamp", "ignored"}`. Any kind of PNG of exactly `width` x `height` is taken: a pixel darker than half grey is
+  ignored, a see-through one trains. A PNG with nothing painted removes the file (`stamp` `"none"`, `ignored` null).
+- `DELETE /api/v1/datasets/{id}/mask/{name}?stamp=<the one read>&photo=<the one read>` -> the same answer; the file is
+  removed, and `ignore_masks` with it when it is empty.
+- Refusals: 409 `changed` with the new `stamp` (the mask on disk is not the one read; there is no `force`: read it
+  again), 409 `picture` (another photo is there than the one `photo` names: read it again), 409 `unreadable`, 409
+  `busy`, `not_added`; 400 `mask` (not a PNG, another size, more than fits), `name` (also when `ignore_masks` is a
+  link out of the dataset), `bad_request` (no `stamp` or `photo`); 404 `name`, `dataset`, `missing`; 408 `partial`;
+  413 `too_large`; 500 `write`. Both write routes need the page token. A picture in `excluded_by_look` has no editor
+  (400 `name`).
+- The pictures route gives each picture's `ignored` (set aside ones too), and `ignored_problem` with a mask that is not
+  used.
+- Setting aside and bringing back take the mask along, under the name the picture gets; a mask that cannot follow is
+  treated as a caption that cannot. An upload named `<picture>.mask` goes into `ignore_masks` (so for a picture at the
+  top of the dataset); more than 8 MiB, or not a picture's name, is 400 `upload`.
+- In a run a mask follows its photo through crops, mirroring, every training size and `background_kept`, in the
+  trainer and in a parallel race. The region watch and the region sweeps leave the ignored cells out. The identity
+  loss, the element boost and the Isolation pairs leave a masked photo out, and the run's log says so. A photo that is
+  painted over completely is left out of the run. Masks of video clips, edit pictures and regularisation pictures are
+  not used, and the log says that too. Masks belong to the dataset folder itself: a run on a sub-folder does not see
+  the parent's.
 
 ### Bulk caption change and undo
 
@@ -3684,7 +3720,8 @@ failed: Not started: ..." when refused).
   `{"names", "apply": true, "token"}` -> `{"moved": [names], "places": {name: path inside excluded_by_look}, "errors",
   "draft_rev", "datasets"}`. Only pictures of the dataset's own list: 400 `name`, 404 `name`, 409 `refused` (a link),
   409 `changed` (the token), 409 `busy`, 409 `not_added`. Their references leave the draft and their look marks are
-  cleared. A picture whose caption cannot follow is moved back and reported in `errors`, so a pair is never split.
+  cleared. A picture whose caption or ignored areas cannot follow is moved back and reported in `errors`, so a
+  pair is never split.
 - `POST /api/v1/datasets/{id}/pictures/move-back` `{"names": [paths inside excluded_by_look]}` -> `{"moved":
   [restored names], "errors", "gone": [names asked that were not set aside any more], "excluded", "datasets"}`. The
   others still come back; 404 `name` only when none of the names is set aside. 400 `bad_request` / `name`, 409 `busy`,

@@ -35,11 +35,15 @@ def started_by_tray() -> bool:
     return _started_by_tray
 
 
+def without_tokens(text: str) -> str:
+    return _TOKEN_RE.sub('hf_...', text)
+
+
 def _clean(text: str, limit: int) -> str:
     """One short line without tokens. A file name can hold bytes that are no valid text: they would break the JSON of
     the status answer, which Quit depends on."""
     text = str(text).encode('utf-8', 'replace').decode('utf-8').replace('\0', ' ')
-    text = _TOKEN_RE.sub('hf_...', ' '.join(text.split()))  # before the cut, which could leave half a token
+    text = without_tokens(' '.join(text.split()))  # before the cut, which could leave half a token
     return text if len(text) <= limit else text[:limit - 3] + '...'
 
 
@@ -57,7 +61,7 @@ def recent() -> list[dict]:
 
 
 def job_finished(job: Any, error: BaseException | None = None) -> None:
-    """Called once when a job ends. Never raises: an alert must not harm the job."""
+    """Called once when a job ends. Never raises: an alert must not harm the job. A cancelled one gets no alert."""
     try:
         if not config.get().alerts:
             return

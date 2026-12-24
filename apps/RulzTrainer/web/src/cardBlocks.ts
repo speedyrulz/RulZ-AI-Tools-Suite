@@ -99,7 +99,7 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
     b('compile-and-retries', 'Compile cache and retries', ['compile_cache', 'oom_retries'])
   ],
   'timesteps-and-noise': [
-    main(['timestep_sampling', 'timestep_shift', 'loss_weighting', 'loss_type', 'resolution_shift']),
+    main(['timestep_sampling', 'timestep_shift', 'loss_weighting', 'loss_type', 'signal_correction_noise', 'resolution_shift']),
     b('noise-curve', 'Noise curve', ['logit_mean', 'logit_std', 'sigmoid_scale', 'logsnr_mean', 'logsnr_std', 'content_power']),
     b('noise-range', 'Noise range and slices', ['sigma_min', 'sigma_max', 'timestep_buckets', 'clean_share']),
     b('smaller-latents', 'Smaller latents on high-noise steps', ['high_noise_downscale', 'high_noise_sigma', 'high_noise_from']),
