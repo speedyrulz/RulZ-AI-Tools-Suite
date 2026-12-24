@@ -349,7 +349,8 @@ class YuE2Stage(Stage):
         model = nets["yue2"]
         prompt = batch["prompt_ids"][0]
         embeds, _ = self._inputs(model, prompt, batch["tokens"][0])
-        train_ar = (torch.is_grad_enabled() and self.settings.ar_loss_weight > 0
+        # also without gradients: the held-out loss (rulzmusic.heldout) is the training loss, both parts of it
+        train_ar = (self.settings.ar_loss_weight > 0
                     and self.trained_settings is not None and self.trained_settings.experts != "nar")
         batch["ar_ce"] = (self.ar_loss(model, prompt, batch["song_tokens"][0], batch.get("complete", True))
                           if train_ar else None)
