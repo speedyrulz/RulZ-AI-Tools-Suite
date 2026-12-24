@@ -158,6 +158,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
       const check = await s.lora.inspect({
         names: recipe.inputs.map((i) => i.name),
         weights: recipe.inputs.map((i) => i.weight),
+        ...(recipe.inputs.some((i) => i.blocks) ? { blocks: recipe.inputs.map((i) => i.blocks ?? null) } : {}),
         mode: recipe.mode,
         rank: recipe.rank,
         dtype: recipe.dtype

@@ -14,8 +14,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import Depends
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
+from .answers import JSONResponse
 from .. import colab
 from . import state as app_state
 from .security import ApiError, local_only, register_local_only
