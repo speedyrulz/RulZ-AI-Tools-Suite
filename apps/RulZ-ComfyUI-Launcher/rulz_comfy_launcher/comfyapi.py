@@ -222,10 +222,17 @@ class StatusPoller(QObject):
             # The user's own server on this PC, often with a self-signed certificate.
             reply.sslErrors.connect(lambda _errs, r=reply: r.ignoreSslErrors())
         reply.finished.connect(lambda: self._on_finished(w, kind, reply, path))
-        # An aborted reply finishes with an error: a failed round. The timer goes with the reply.
-        reply.downloadProgress.connect(
-            lambda received, _total, r=reply: r.abort() if received > self._max_bytes else None)
-        QTimer.singleShot(self._deadline_ms, reply, reply.abort)
+        # An aborted reply finishes with an error: a failed round.
+        reply.downloadProgress.connect(self._on_progress)
+        deadline = QTimer(reply)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(reply.abort)
+        deadline.start(self._deadline_ms)
+
+    def _on_progress(self, received: int, _total: int) -> None:
+        # Not a lambda that holds the reply: that crashed when the poller was destroyed after _abort(), as on exit.
+        if received > self._max_bytes:
+            self.sender().abort()
 
     def _abort(self, w: _Watch) -> None:
         replies, w.replies = list(w.replies.values()), {}
