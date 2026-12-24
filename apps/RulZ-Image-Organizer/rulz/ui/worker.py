@@ -1,11 +1,13 @@
-"""Background thread that runs library scans, regrouping, folder removal and moves, backups and restores."""
+"""Background thread that runs library scans, regrouping, folder removal and moves, backups, restores and the reading
+of names from other photo programs."""
 from __future__ import annotations
 
 import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .. import backup, clustering, config, duplicates, export, rebuild, relocate, remove, scanner, transfer, xmp
+from .. import (backup, clustering, config, duplicates, export, import_names, rebuild, relocate, remove, scanner,
+                transfer, xmp)
 from ..db import Database
 from ..faces import FaceEngine
 
@@ -17,7 +19,8 @@ FILE_JOBS = {"export_training": "Export training set", "export_family": "Export 
              "recycle": "Move to Recycle Bin"}
 BIN_JOBS = ("duplicates", "recycle")
 EXPORT_JOBS = ("export_training", "export_family")
-CANCEL_JOBS = (*FILE_JOBS, "backup", "check", "restore")  # the sidebar's Cancel button stops these
+# "names" reads what other photo programs stored with the photos (import_names.py): it changes nothing
+CANCEL_JOBS = (*FILE_JOBS, "backup", "check", "restore", "names")  # the sidebar's Cancel button stops these
 
 # The backup made before a folder is moved in the library: without face pictures, in the data folder, only the last few.
 SAFETY_PREFIX = "Before moving a folder"
@@ -37,6 +40,7 @@ class _Thread(QThread):
     relocated = Signal(bool, str)  # moved, message
     backed_up = Signal(str, str, bool)  # "done" / "failed" / "cancelled", message, was the weekly one
     staged = Signal(str, str)  # a restore: "done" / "failed" / "cancelled", message
+    names_found = Signal(object)  # import_names.Found, what went wrong as text, or None when it was cancelled
 
     def __init__(self, job: str, arg):
         super().__init__()
@@ -44,7 +48,7 @@ class _Thread(QThread):
         # regroup: match threshold (or None); remove: folder id; transfer: (ids, dest, keep, paths);
         # exports: (person id, dest[, options]); sidecars: None (all), ("photos", ids) or ("person", id);
         # duplicates: a tuple of duplicates.Request; recycle: a tuple of remove.Doomed; check: (folder id, new path);
-        # relocate: a relocate.Check; backup: (folder, how many to keep, weekly); restore: the backup file
+        # relocate: a relocate.Check; backup: (folder, how many to keep, weekly); restore: the backup file; names: None
         self.arg = arg
         self.stop_requested = False
 
@@ -64,6 +68,9 @@ class _Thread(QThread):
                 return
             if self.job == "relocate":
                 self._run_relocate(db)
+                return
+            if self.job == "names":
+                self._run_names(db)
                 return
             if self.job == "regroup":
                 self.progress.emit(0, 0, "Regrouping faces…")
@@ -135,6 +142,9 @@ class _Thread(QThread):
             elif self.job == "restore":
                 self.done.emit(f"Could not finish: {e}")
                 self.staged.emit("failed", f"Could not finish: {e}")
+            elif self.job == "names":
+                self.done.emit(f"Could not finish: {e}")
+                self.names_found.emit(f"RulZ couldn't read the names: {e}")
             elif self.job == "remove":
                 self.done.emit(f"Couldn't remove the folder: {e}")
                 # shown in a window too: the scan that comes after a removal writes over the line in the sidebar
@@ -167,6 +177,13 @@ class _Thread(QThread):
             return
         self.done.emit("Folder checked")
         self.checked.emit(result)
+
+    def _run_names(self, db: Database) -> None:
+        found = import_names.find_names(db, self.progress.emit, lambda: self.stop_requested)
+        # A Cancel that came after the reading last asked counts too: no list opens then.
+        stopped = found.stopped or self.stop_requested
+        self.done.emit("Stopped reading names" if stopped else "Names read")
+        self.names_found.emit(None if stopped else found)
 
     def _run_relocate(self, db: Database) -> None:
         """A safety backup first, then the move. Neither is stopped by closing RulZ."""
@@ -298,6 +315,7 @@ class ScanController(QObject):
     relocated = Signal(bool, str)
     backed_up = Signal(str, str, bool)
     staged = Signal(str, str)
+    names_found = Signal(object)  # as in _Thread
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -385,6 +403,31 @@ class ScanController(QObject):
         """Folder ids that are being looked for at a new place, or moved there."""
         return ({arg[0] for job, arg in self._jobs() if job == "check"}
                 | {arg.folder_id for job, arg in self._jobs() if job == "relocate"})
+
+    @property
+    def scanning(self) -> bool:
+        """A scan is running or waiting."""
+        return any(job == "scan" for job, _ in self._jobs())
+
+    @property
+    def names_running(self) -> bool:
+        return self.thread is not None and self.thread.job == "names"
+
+    @property
+    def names_waiting(self) -> bool:
+        return any(job == "names" for job, _ in self.queued)
+
+    def read_names(self):
+        """Read the names other photo programs stored with the photos (the answer arrives as ``names_found``). Unlike
+        the other jobs it doesn't stop a scan, which finds the faces it needs: it waits for everything else."""
+        if not self.names_running and not self.names_waiting:
+            self._enqueue("names", None)
+
+    def cancel_names(self):
+        """Forget a reading of names that waits, or stop the one that runs."""
+        self.queued = [q for q in self.queued if q[0] != "names"]
+        if self.names_running:
+            self.thread.stop_requested = True
 
     def take_scanned(self) -> bool:
         """Did a scan run to its end since this was last asked?"""
@@ -492,6 +535,7 @@ class ScanController(QObject):
         t.relocated.connect(self.relocated)
         t.backed_up.connect(self.backed_up)
         t.staged.connect(self._on_staged)
+        t.names_found.connect(self.names_found)
         t.done.connect(self._on_done)
         t.finished.connect(self._on_finished)
         self.thread = t
@@ -512,7 +556,8 @@ class ScanController(QObject):
             self._scanned = self._scanned or (t.job == "scan" and not t.stop_requested)
             t.deleteLater()
         if self.queued:
-            job, arg = self.queued.pop(0)
+            # A reading of names goes last, also when a scan was queued after it: it needs the faces of a whole scan.
+            job, arg = self.queued.pop(next((i for i, (j, _) in enumerate(self.queued) if j != "names"), 0))
             self._start(job, arg)
         else:
             self.finished.emit(self.last_message)

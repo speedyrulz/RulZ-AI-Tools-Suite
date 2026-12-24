@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLin
 from .. import config, scanner, transfer
 from . import dialogs, theme
 from .ai_panel import AICard
-from .common import Segmented, button, ctx_items, label, media_count, plural
+from .common import ElidedLabel, Segmented, button, ctx_items, label, media_count, plural
 
 
 # Backup settings are about this PC, so they live in settings.ini and not in the library: a restore leaves them alone.
@@ -225,18 +225,29 @@ class LibraryPage(QWidget):
         grp.lay.addLayout(row)
         lay.addWidget(grp)
 
-        # XMP sidecars, written only when asked --------------------------------------
+        # other programs: XMP sidecars written, and names imported, only when asked -----
         xmp_card = Card("Other photo programs",
-                        "Write a small .xmp file next to each photo with the names of the people in it (and 5 stars "
-                        "for favourites), so Lightroom, digiKam and others can read them. Written only when you ask: "
-                        "here for the whole library, or from the selection bar on Photos and a person's page. Your "
-                        "photos are never changed, and RulZ never deletes a sidecar or overwrites one from another "
-                        "program.")
+                        "Write XMP sidecars puts a small .xmp file next to each photo with the names of the people in "
+                        "it (and 5 stars for favourites), for Lightroom, digiKam and others; it is also on Photos and "
+                        "a person's page. RulZ never deletes a sidecar or overwrites one from another program. Import "
+                        "names reads the face names those programs, Windows Live Photo Gallery and Picasa stored with "
+                        "your photos; you choose which to take. Your photos are never changed.")
         row = QHBoxLayout()
         self.xmp_btn = button("Write XMP sidecars…", "tag")
         self.xmp_btn.clicked.connect(self._write_sidecars)
         row.addWidget(self.xmp_btn)
+        self.names_btn = button("Import names…", "person")
+        self.names_btn.clicked.connect(self._import_names)
+        row.addWidget(self.names_btn)
         row.addStretch(1)
+        xmp_card.lay.addLayout(row)
+        row = QHBoxLayout()
+        self.names_state = label("", "Muted", wrap=True)
+        row.addWidget(self.names_state, 1)
+        self.names_cancel_btn = button("Cancel", flat=True)
+        self.names_cancel_btn.setAccessibleName("Don't read the names")
+        self.names_cancel_btn.clicked.connect(self._cancel_names)
+        row.addWidget(self.names_cancel_btn)
         xmp_card.lay.addLayout(row)
         lay.addWidget(xmp_card)
 
@@ -258,7 +269,8 @@ class LibraryPage(QWidget):
                                   "or faces ever leave your computer, except photos you send to an AI server on "
                                   "another computer (AI tagging and search above).", "Muted", wrap=True))
         data_row = QHBoxLayout()
-        data_row.addWidget(label(f"Library data: {config.data_dir()}", "Muted"), 1)
+        self.data_path = ElidedLabel(f"Library data: {config.data_dir()}", "Muted")
+        data_row.addWidget(self.data_path, 1)
         ob = button("Open", "open_folder", flat=True)
         ob.clicked.connect(lambda: os.startfile(config.data_dir()))
         data_row.addWidget(ob)
@@ -602,6 +614,23 @@ class LibraryPage(QWidget):
                            ok_text="Write sidecars"):
             self.ctx.write_sidecars()
 
+    def _import_names(self):
+        self.ctx.read_names()
+        self._names_state()
+
+    def _cancel_names(self):
+        self.ctx.scanner.cancel_names()
+        self._names_state()
+
+    def _names_state(self):
+        """The line under the buttons while a reading of names runs or waits its turn."""
+        running, waiting = self.ctx.scanner.names_running, self.ctx.scanner.names_waiting
+        self.names_btn.setEnabled(not (running or waiting))
+        self.names_state.setText("Reading the names…" if running else
+                                 "RulZ reads the names when it has finished what it is doing now." if waiting else "")
+        self.names_state.setVisible(running or waiting)
+        self.names_cancel_btn.setVisible(running or waiting)
+
     def _regroup(self):
         if self.ctx.refused_while_restoring():
             return
@@ -617,6 +646,7 @@ class LibraryPage(QWidget):
         thread = self.ctx.scanner.thread
         self.stop_btn.setVisible(running and thread is not None and thread.job == "scan")
         self.regroup_btn.setEnabled(not running)
+        self._names_state()
         self.refresh_backup()
         self.progress.setVisible(running)
         if running:

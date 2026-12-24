@@ -1,6 +1,6 @@
 # Exports and Sidecars
 
-Since 1.11.0, RulZ Image Organizer can pass what it knows about your photos on to other programs: as a training set, as a folder for a family tree, or as `.xmp` files next to your photos. Your photos themselves are never changed.
+Since 1.11.0, RulZ Image Organizer can pass what it knows about your photos on to other programs: as a training set, as a folder for a family tree, or as `.xmp` files next to your photos. Your photos themselves are never changed. Since 2.11.0 it can also [take over face names](#import-names) that other programs stored.
 
 ## Export a training set
 
@@ -52,4 +52,48 @@ A photo that shares its name with another picture or a video in the same folder 
 
 Exports and sidecars leave out a photo whose file is missing, changed since the last scan, or couldn't be read at the last scan, because the faces RulZ knows may not belong to the file on disk. The summary lists them. Press **Scan now** (F5) and try again.
 
-Everything on this page runs in the background. **Cancel** in the sidebar stops it; files already written stay. These jobs are not undone by [[Undo|Image-Organizer-Undo]].
+The exports and sidecar writing run in the background. **Cancel** in the sidebar stops them; files already written stay. They are not undone by [[Undo|Image-Organizer-Undo]].
+
+## Import names
+
+Since 2.11.0. If you named faces in another photo program, RulZ can take those names over. Choose **Library**, **Other photo programs**, **Import names...**
+
+RulZ reads the names, matches them to the faces **it found itself**, and shows you a list. Nothing changes until you press **Import**. The whole import is one [[Undo|Image-Organizer-Undo]] step.
+
+**RulZ only reads.** Your photos, `.xmp` files and `.picasa.ini` files are never changed.
+
+### Where RulZ looks
+
+| Place | Written by, for example |
+| --- | --- |
+| `.xmp` files beside your photos (`photo.xmp` or `photo.jpg.xmp`) | Lightroom, digiKam |
+| Inside JPEG files | Lightroom, digiKam, Windows Live Photo Gallery, Picasa |
+| `.picasa.ini` or `Picasa.ini` in a photo's folder | Picasa |
+
+Some programs only write names to the files when you tell them to. Do that first. The files must be in your library folders, beside the photos.
+
+### The list
+
+- Each name has a tick, a few face pictures, **Existing person** or **New person**, and how many faces it gets. **Tick all** and **Tick none** help with long lists.
+- A name goes to the person who already has it (capital letters don't matter). Else a new person is made.
+- **Also move faces that RulZ put with someone else** is off at first. It is for faces that RulZ sorted by itself to another name than the one in the file.
+- If two of your people have the same name, that name can't be imported. Rename or merge them first.
+- A line says what was left out. **Show details** lists files and folders, each with the reason.
+
+The reading runs in the background, and **Cancel** stops it. It waits while RulZ does something else, such as a scan. If some photos haven't been scanned yet, RulZ asks to scan them first. If you are in the viewer or another window when the reading ends, the list opens after you close it.
+
+### What is never changed
+
+- A face you named, a face you marked "not a face", and your "not this person" and "not the same person" answers.
+- Importing the same files again changes nothing that is already done.
+
+### What is left out
+
+- A name whose face RulZ didn't find. No face box is made from a file.
+- Keywords and tags that have no box around a face.
+- A name that could mean more than one face, and a face with different names in different files. For some turned photos, where the boxes fit more than one way, this is every name in the photo.
+- Videos, and names stored inside HEIC, PNG, TIFF and other picture types that are not JPEG (their `.xmp` and `.picasa.ini` files are read).
+- Photos that are missing, changed since the last scan or couldn't be read; folders that can't be reached; links; damaged or far too large files.
+- A `photo.xmp` that could belong to two files, such as `photo.jpg` and `photo.png`.
+- Placeholder names such as "Unknown".
+- Sidecars that RulZ wrote itself and nobody changed since. They say nothing new.

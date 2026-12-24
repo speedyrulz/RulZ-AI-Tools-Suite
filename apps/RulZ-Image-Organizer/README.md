@@ -39,8 +39,9 @@ Albums, Places and Undo in the sidebar.</sub>
 | [Duplicates](#duplicates) | Find identical and look-alike photos |
 | [Copy, move, drag and delete](#copy-move-drag-and-delete) | Never overwrites; deletes only to the Recycle Bin |
 | [Exports and sidecars](#exports-and-sidecars) | LoRA training sets, family-tree folders, XMP files |
+| [Import names](#import-names) | Take over the face names that other photo programs stored |
 | [AI tagging and Look for](#ai-tagging-and-search-optional) | Optional, with a vision model you choose |
-| [Undo](#undo) | Ctrl+Z for people, faces, favourites, dates, birthdays and albums |
+| [Undo](#undo) | Ctrl+Z for people, faces, favourites, dates, birthdays, albums and imported names |
 | [Dark or light](#dark-or-light) | Switch any time |
 
 Supports JPG, PNG, WebP, BMP, GIF, TIFF and HEIC/HEIF (iPhone) photos, and the usual [video types](#videos).
@@ -324,6 +325,8 @@ Faces are grouped by person automatically. Click a group, then its name, to name
   - **Split…** shows the look-alike groups inside one person, to move another person out.
 - **Unsorted faces**: name the faces that are nobody's yet, look-alikes together, or mark them **Not a face**.
 - **Birthday…** in the **More** menu of a named person: see [Dates and ages](#dates-and-ages).
+- Already named faces in Lightroom, digiKam, Windows Live Photo Gallery or Picasa? See
+  [Import names](#import-names).
 
 <details><summary>Same person?, Split and Unsorted faces</summary>
 
@@ -653,6 +656,54 @@ sidecar with its name is already in the new one.
 
 </details>
 
+### Import names
+
+Did you already name faces in another photo program? Choose **Import names…** in **Library ▸ Other photo programs**.
+RulZ reads the names, matches them to the faces it has found itself, and shows you a list. Nothing changes until you
+press **Import**, and **Ctrl+Z** undoes the whole import.
+
+**RulZ only reads.** Your photos, `.xmp` files and `.picasa.ini` files are never changed.
+
+| Where RulZ looks | Written by, for example |
+| --- | --- |
+| `.xmp` files beside your photos (`photo.xmp` or `photo.jpg.xmp`) | Lightroom, digiKam |
+| Inside JPEG files | Lightroom, digiKam, Windows Live Photo Gallery, Picasa |
+| `.picasa.ini` or `Picasa.ini` in a photo's folder | Picasa |
+
+Some programs only write names to the files when you tell them to.
+
+<details><summary>The list, and what you can choose</summary>
+
+- Each name has a tick, a few face pictures, **Existing person** or **New person**, and how many faces it gets.
+  Untick the names you don't want.
+- A name goes to the person who already has it (capital letters don't matter). Else a new person is made.
+- **Also move faces that RulZ put with someone else** is off at first. Tick it to also move faces that RulZ sorted by
+  itself to another name than the one in the file.
+- If two of your people have the same name, that name can't be imported. Rename or merge them first.
+- A line says what was left out. **Show details** lists files and folders, each with the reason.
+- The reading runs in the background, and **Cancel** stops it. It waits while RulZ does something else, such as a scan.
+  If some photos haven't been scanned yet, RulZ asks to scan them first.
+- If you are in the viewer or another window when it ends, the list opens after you close it.
+
+</details>
+
+<details><summary>What is left alone or left out</summary>
+
+- **Your own choices are never changed**: a face you named, "not a face", "not this person" and "not the same
+  person".
+- Only faces that RulZ found can get a name. A name whose face RulZ didn't find is counted, and no face box is made.
+- Only the faces that match get the name. The other faces of an unnamed group stay in their group.
+- A name needs a box around a face. Keywords and tags without a box are not used.
+- When it isn't clear which face a name means, or two files give one face different names, nothing is imported for it.
+  For some turned photos this can be every name in the photo.
+- Videos are left out. Names inside other picture types, such as HEIC, PNG or TIFF, are not read (their `.xmp` and
+  `.picasa.ini` files are).
+- Also left out: photos that are missing or changed since the last scan, folders that can't be reached, links, damaged
+  or far too large files, and a `photo.xmp` that could belong to two files (`photo.jpg` and `photo.png`, say).
+- Sidecars that RulZ wrote itself and nobody changed since are not read.
+
+</details>
+
 ### Dark or light
 
 Dark is the default, and the first launch asks which look you want (*Choose your look*). Switch any time with the **Light
@@ -663,7 +714,8 @@ applies immediately and is remembered.
 
 ### Undo
 
-**Ctrl+Z** undoes your last change to people, faces, favourites, dates, birthdays or albums. The **Undo** button at the bottom of the
+**Ctrl+Z** undoes your last change to people, faces, favourites, dates, birthdays or albums. An import of names is
+one change. The **Undo** button at the bottom of the
 sidebar shows the last change; its arrow lists up to the last 50. There is no redo.
 
 **Not undone:** scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, **Copy to
@@ -676,7 +728,8 @@ folder…** and restoring a backup.
 
 - **Covered**: a name, a merge, an ungroup, a split, a **Same person?** answer, hiding someone, a profile photo, a face
   you moved, confirmed, said no to, tagged or removed, "not a face" (and taking it back), a favourite, a date, a
-  birthday, and albums made, renamed, deleted, filled or emptied, or given a cover.
+  birthday, albums made, renamed, deleted, filled or emptied, or given a cover, and an import of names (all at once,
+  with the people it made).
 - A text box you are typing in keeps Ctrl+Z for its own text.
 - Picking a change in the button's list undoes it and everything after it, newest first. After each change a short
   message at the bottom of the window offers **Undo** too.
@@ -1053,6 +1106,7 @@ Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to 
 | Undo | `rulz/undo.py` |
 | Copy to folder, and moves | `rulz/transfer.py` |
 | Training-set and family-tree exports, XMP sidecars | `rulz/export.py`, `rulz/xmp.py` |
+| Import names from other photo programs | `rulz/import_names.py`, `rulz/ui/import_names.py` |
 | Send to the Image Preparer | `rulz/rulz_sendto.py` |
 | AI tagging and Look for: settings and prompts, OpenAI-compatible requests, background jobs, llama-server for the Training Captioner's llama.cpp setup | `rulz/ai/` |
 | Finding duplicates (content, perceptual hashes) and moving your work to the photo that stays | `rulz/duplicates.py` |
