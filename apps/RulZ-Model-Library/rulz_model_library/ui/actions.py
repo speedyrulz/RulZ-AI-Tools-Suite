@@ -30,6 +30,10 @@ OP_LABELS: dict[str, str] = {
     'inbox-batch': 'Moving from Downloads',
     'empty': 'Emptying the holding folder',
     'auto-empty': 'Removing expired held files',
+    'backup': 'Backing up',
+    'backup-batch': 'Backing up',
+    'backup-check': 'Checking the backups',
+    'copy-back': 'Copying back',
 }
 
 REASON_LABELS: dict[str, str] = {'delete': 'Deleted', 'move-source': 'Moved: original'}
@@ -363,7 +367,9 @@ class ActionDialogs:
         self.on_started = on_started
         self.busy = False
         self.last_key = ''  # key of the file the latest rename/move/delete was started on
-        self.last_root_id = ''  # root of the entry the latest restore was started on
+        self.last_root_id = ''  # root of the entry the latest restore or copy back was started on
+        self.last_backup_sha = ''  # content of the latest copy back (0.16.0)
+        self.backup_keys: dict[str, str] = {}  # content -> file key, of the latest backup (for Re-check)
         self.dialogs: list[PlanDialog] = []
         self.refusal = ''  # why the latest dialog could not open
 
@@ -521,6 +527,44 @@ class ActionDialogs:
         bd.on_closed = self._forget
         self.dialogs.append(bd)  # type: ignore[arg-type]
         return bd.build()
+
+    def open_backup(self, shas: list[str], on_done: Callable[[], None] | None = None) -> BatchDialog | None:
+        """The Backup tab's Back up ticked: one plan for the ticked contents, a confirm, progress, result."""
+        if not self._guard():
+            return None
+        if not shas:
+            self.refusal = 'Choose at least one file.'
+            notify_error('Choose at least one file.')
+            return None
+        from .backup_tab import BackupDialog  # the Backup tab imports this module
+        bd = BackupDialog(self.library, shas, self, on_done=on_done or self._started)
+        bd.on_closed = self._forget
+        self.dialogs.append(bd)  # type: ignore[arg-type]
+        return bd.build()
+
+    def open_copy_back(self, item: dict[str, Any]) -> PlanDialog | None:
+        """Copy one backup back. item: {'sha256', 'name', 'side', 'path'[, 'directory']}."""
+        if not self._guard():
+            return None
+        from .backup_tab import open_copy_back_dialog  # the Backup tab imports this module
+        return open_copy_back_dialog(self, item)
+
+    async def open_copy_back_missing(self, missing: dict[str, Any]) -> PlanDialog | None:
+        """Copy back from the Missing view: the folder the file was in is read from the backup list first."""
+        backup = missing.get('backup') or {}
+        sha = str(backup.get('sha256') or '')
+        if not sha or not self._guard():
+            return None
+        page = page_slot()  # the card that was clicked may be drawn again while the list is read
+        try:
+            data = await run.io_bound(self.library.backup_list)
+        except Exception:
+            data = {}  # the folder is then chosen by hand
+        found = next((i for i in (data or {}).get('items') or [] if i.get('sha256') == sha), {})
+        with page:
+            return self.open_copy_back({'sha256': sha, 'name': found.get('backup_name') or backup.get('name') or '',
+                                        'side': found.get('side') or '', 'path': found.get('path') or '',
+                                        'directory': missing.get('directory') or ''})
 
     def open_keep_one(self) -> KeepOneDialog | None:
         """Keep one copy of each duplicate group: rule, groups with a tick each, then the shared batch dialog."""
