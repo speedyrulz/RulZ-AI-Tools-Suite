@@ -60,6 +60,28 @@ def test_sync_up_stops_at_a_folder_it_cannot_read(monkeypatch, tmp_path):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('include, exclude, stops', [
+    (None, ['locked/*'], False), (None, ['locked/'], False), (None, ['lock*'], False), (['data/*'], None, False),
+    (None, ['locked'], True), (None, ['locked/*.log'], True), (['*.bin'], None, True), (['locked/*'], None, True),
+])
+def test_an_unreadable_folder_that_is_left_out_does_not_stop_the_sync(monkeypatch, tmp_path, include, exclude, stops):
+    (tmp_path / 'locked').mkdir()
+    fs, calls = bucket(monkeypatch)
+    real = os.scandir
+
+    def scandir(path='.'):
+        if os.path.basename(os.fspath(path)) == 'locked':
+            raise PermissionError(errno.EACCES, 'Permission denied', os.fspath(path))
+        return real(path)
+    monkeypatch.setattr(os, 'scandir', scandir)
+    if stops:
+        with pytest.raises(RuntimeError, match='Cannot read the folder'):
+            fs.sync(str(tmp_path), '', 'up', True, include, exclude)
+    else:
+        fs.sync(str(tmp_path), '', 'up', True, include, exclude)
+    assert len(calls) == (0 if stops else 1)
+
+
 @pytest.mark.parametrize('windows', [True, False])
 def test_sync_down_refuses_names_windows_cannot_store(monkeypatch, tmp_path, windows):
     monkeypatch.setattr(hub, '_on_windows', lambda: windows)
@@ -203,6 +225,20 @@ def test_the_download_folder_must_be_a_full_path(monkeypatch, tmp_path, notes, t
         want = before if saved is None else full if saved == 'FULL' else saved
         assert config.get().download_dir == want and box.value == want
         assert any('full path' in n for n in notes) is (saved is None)
+    asyncio.run(main())
+
+
+def test_an_address_from_the_settings_file_is_shown_and_kept(monkeypatch, notes):
+    page = Page(monkeypatch, '/t-host')
+    config.get().host = '192.168.1.5'
+
+    async def main():
+        await page.open(settings_page.settings_page)
+        select = page.find(ui.select, lambda e: e.props.get('label') == 'Listen on')[0]
+        assert select.value == '192.168.1.5'  # it said "This computer only", and Save made that true
+        page.find(ui.number, lambda e: e.props.get('label') == 'Port')[0].value = 9001
+        await page.press(page.find(ui.button, lambda b: b.text == 'Save' and b.props.get('icon') == 'save')[-1])
+        assert config.get().port == 9001 and config.get().host == '192.168.1.5'
     asyncio.run(main())
 
 
@@ -437,6 +473,38 @@ def test_a_copy_on_another_address_is_found(monkeypatch, capsys):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_name_with_only_an_ipv6_address_is_ours(monkeypatch):
+    tried = []
+
+    class Socket:
+        def __init__(self, family, kind):
+            self.family = family
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def setsockopt(self, *a):
+            pass
+
+        def bind(self, address):
+            tried.append(self.family)
+            if self.family == app_main.socket.AF_INET:
+                raise app_main.socket.gaierror(-9, 'Address family for hostname not supported')
+    monkeypatch.setattr(app_main.socket, 'socket', Socket)
+    assert app_main._bind_error('ip6-localhost', 8765) is None
+    assert tried == [app_main.socket.AF_INET, app_main.socket.AF_INET6]
+
+
+def test_a_copy_found_elsewhere_is_opened_where_it_answers(monkeypatch, capsys):
+    monkeypatch.setattr(app_main, '_bind_error', lambda host, port: None)
+    monkeypatch.setattr(app_main, '_running_name', lambda port, host: '127.0.0.1')
+    app_main.main(['--no-browser', '--host', 'fd00::5'])
+    assert 'already running at http://localhost:8765' in capsys.readouterr().out
 
 
 def test_every_place_says_the_same_python():

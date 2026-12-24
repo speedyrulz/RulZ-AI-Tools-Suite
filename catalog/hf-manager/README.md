@@ -39,7 +39,7 @@ choose **Quit** to stop it.
 - The log is `logs\hf-manager.log`.
 - To run it in a console window as before (closing the window stops it), start it with `start-windows.bat --console`
   (or set `RULZ_CONSOLE=1`).
-- With `--host` or **Listen on** set to one network address of this computer, it runs in the console window by itself:
+- With `--host` (or `host` in `settings.json`) set to one network address of this computer, it runs in the console window by itself:
   the tray icon can only reach the app at this computer's own address or on the whole network.
 
 </details>

@@ -59,7 +59,8 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 ## Requirements
 
 - Windows 10 or 11 (it also runs under WSL / Ubuntu, see [Getting Started](HF-Manager-Getting-Started#wsl--ubuntu)).
-- Python 3.11 or newer. The launcher installs it for you if it's missing.
+- Python 3.11 or newer. The launcher installs it for you if there is no Python yet. With only an older one, install a
+  newer one yourself from <https://www.python.org/downloads/>.
 - A Hugging Face account and an access token with **Write** permission to change things. Without a token you can
   still browse public repos.
 - No graphics card needed.

@@ -33,7 +33,7 @@ Once saved, the token itself is never shown again: the box shows `Saved: hf_...a
 | Show when repo files were last updated | On by default; the dates appear a moment after the list, a few seconds for a big folder |
 | Rows per page | In the file list: 50, 100 (default), 250 or 0 for all |
 | Port | 8765; 1024 to 65535. Click **Save**; applies the next time you start the app |
-| Listen on | Who can reach the app. Click **Save**; applies the next time you start the app |
+| Listen on | Who can reach the app. An address set in the settings file is shown too (since 1.15.6). Click **Save**; applies the next time you start the app |
 
 - The app version and the settings file's location are below the Server settings.
 - The vast.ai API key, your ssh key file and the attached instance are not here but on the **vast.ai** page (see

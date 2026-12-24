@@ -7,6 +7,7 @@ Everything in here is blocking I/O and is meant to be called from a worker threa
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import glob
 import hashlib
 import io
@@ -781,6 +782,19 @@ def full_path(path: str | Path) -> str:
 
 # Folders Windows and Linux keep on every drive and let nobody read: a whole drive can still be picked.
 _SYSTEM_DIRS = {'system volume information', '$recycle.bin', 'lost+found'}
+
+
+def _left_out_of_sync(rel: str, include: list[str] | None, exclude: list[str] | None) -> bool:
+    """Whether a bucket sync's patterns leave out everything in the folder ``rel``, whatever is in it (matched like
+    huggingface_hub does: ``*`` matches "/" too, and "logs/" means "logs/*"). False when that is not certain."""
+    folder = f'{rel}/'
+
+    def patterns(given: list[str] | None) -> list[str]:
+        return [f'{p}*' if p.endswith('/') else p for p in (g.replace('\\', '/') for g in given or [])]
+    if any(p.endswith('*') and fnmatch.fnmatchcase(folder, p) for p in patterns(exclude)):
+        return True
+    starts = [re.split(r'[*?[]', p, maxsplit=1)[0] for p in patterns(include)]
+    return bool(starts) and not any(folder.startswith(s) or s.startswith(folder) for s in starts)
 
 
 def _unreadable_folder(e: OSError) -> None:
@@ -2067,8 +2081,13 @@ class BucketFS(RemoteFS):
             # sync_bucket walks every folder (.git too), so nothing is skipped while looking for helper files. It leaves
             # out a folder it cannot read without a word, and with delete planned to delete that folder's files from
             # the bucket, which has no history: so this walk stops there, as a push does.
-            exclude = [*(exclude or []), *card_helper_patterns(Path(local_dir), skip_ignored=False,
-                                                               onerror=_unreadable_folder)]
+            # A folder that the patterns leave out anyway is neither uploaded nor deleted: that one may be unreadable.
+            def unreadable(e: OSError) -> None:
+                rel = os.path.relpath(str(e.filename or local_dir), local_dir).replace(os.sep, '/')
+                if rel == '.' or not _left_out_of_sync(rel, include, exclude):
+                    _unreadable_folder(e)
+            helpers = card_helper_patterns(Path(local_dir), skip_ignored=False, onerror=unreadable)
+            exclude = [*(exclude or []), *helpers]
         remote = self.uri(remote_folder.strip('/'))
         src, dst = (local_dir, remote) if direction == 'up' else (remote, local_dir)
         plan = self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude or None,

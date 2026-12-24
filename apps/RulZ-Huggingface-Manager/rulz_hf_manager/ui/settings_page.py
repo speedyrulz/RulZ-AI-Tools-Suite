@@ -246,9 +246,11 @@ async def settings_page() -> None:
             with ui.row().classes('items-center gap-3'):
                 port = ui.number('Port', value=s.port, min=1024, max=65535, precision=0) \
                     .props('outlined dense').classes('w-32')
-                host = ui.select({'127.0.0.1': 'This computer only (recommended)',
-                                  '0.0.0.0': 'Whole network (anyone on your LAN can use your token!)'},
-                                 value=s.host if s.host in ('127.0.0.1', '0.0.0.0') else '127.0.0.1',
+                hosts = {'127.0.0.1': 'This computer only (recommended)',
+                         '0.0.0.0': 'Whole network (anyone on your LAN can use your token!)'}
+                if s.host and s.host not in hosts:  # set in the file: shown as it is, and kept when only the port changes
+                    hosts[s.host] = f'{s.host} (from the settings file)'
+                host = ui.select(hosts, value=s.host or '127.0.0.1',
                                  label='Listen on').props('outlined dense').classes('w-96')
 
                 def save_server() -> None:
