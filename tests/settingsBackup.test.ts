@@ -8,6 +8,7 @@ import type { RegistryPort, RegistryValue } from '../src/main/settingsStores'
 import { listOnlyText } from '../src/shared/settingsBackupText'
 import { BACKUP_MAX_BYTES, type AppSpec, type BackupFile, type FieldSpec, type RestoreAppView, type RestoreChoice, type RestorePreview, type StoreSpec } from '../src/shared/settingsBackup'
 import { pathId } from '../src/shared/settingsCheck'
+import { CONFIRM_TTL_MS } from '../src/main/cleanup'
 import { CATALOG } from '../src/shared/catalog'
 import type { AppView, CatalogApp, InstalledInfo } from '../src/shared/types'
 
@@ -1391,5 +1392,99 @@ describe('markers in every place the table does not name', () => {
     const undone = await files()
     expect(undone).toEqual(original)
     expect(Buffer.from(undone[0]).equals(Buffer.from(alpha))).toBe(true)
+  })
+})
+
+// ---------- A new preview, and what installing the listed apps needs ----------
+
+describe('a new preview of the file that was read', () => {
+  const content = (): string => backupOf({ alpha: { settings: { fields: { theme: 'light' } } } })
+
+  it('has a new confirm id, and no older one becomes valid again', async () => {
+    await put(LIVE(), '{"theme": "dark"}')
+    const e = engine()
+    const first = await open(e, content())
+    // Hours later, as after installing many apps.
+    clock += CONFIRM_TTL_MS * 30
+    expect(await e.check(first.confirmId)).toBeNull()
+    const second = (await e.again(first.backupId))!
+    expect(second.backupId).toBe(first.backupId)
+    expect(second.confirmId).not.toBe(first.confirmId)
+    expect(second.apps).toEqual(first.apps)
+    expect(await e.restore(first.confirmId, [choice('alpha')])).toMatchObject({ apps: [], error: expect.stringContaining('no longer valid') })
+    expect(await e.restore(second.confirmId, [choice('alpha')])).toMatchObject({ error: null, apps: [{ ok: true, changed: 1 }] })
+    // A restore uses its id up; the file gives another one.
+    const third = (await e.again(first.backupId))!
+    expect([first.confirmId, second.confirmId]).not.toContain(third.confirmId)
+    for (const id of [first.confirmId, second.confirmId]) expect(await e.restore(id, [choice('alpha')])).toMatchObject({ apps: [], error: expect.stringContaining('no longer valid') })
+  })
+  it('runs out like the first one, and reads the apps as they are then', async () => {
+    const e = engine()
+    gone.add('alpha')
+    const first = await open(e, content())
+    expect(app(first, 'alpha').state).toBe('notInstalled')
+    gone.clear()
+    await put(LIVE(), '{"theme": "dark"}')
+    const second = (await e.again(first.backupId))!
+    expect(app(second, 'alpha').state).toBe('ready')
+    clock += CONFIRM_TTL_MS + 1
+    // Marked as run out, so that the window makes a new preview and does not just report it.
+    expect(await e.restore(second.confirmId, [choice('alpha')])).toMatchObject({ error: expect.stringContaining('expired'), ranOut: true })
+    expect(await e.restore(second.confirmId, [choice('alpha')])).toMatchObject({ error: expect.stringContaining('no longer valid'), ranOut: true })
+  })
+  it('is only for the file read last, and not after it was closed', async () => {
+    const e = engine()
+    const first = await open(e, content())
+    const other = await open(e, content())
+    expect(await e.again(first.backupId)).toBeNull()
+    expect(await e.again(other.confirmId)).toBeNull()
+    await e.close(first.backupId)
+    expect(await e.again(other.backupId)).not.toBeNull()
+    const last = (await e.again(other.backupId))!
+    await e.close(other.backupId)
+    expect(await e.again(other.backupId)).toBeNull()
+    expect(await e.restore(last.confirmId, [choice('alpha')])).toMatchObject({ error: expect.stringContaining('no longer valid') })
+  })
+})
+
+describe('an app that was never started', () => {
+  const content = backupOf({ alpha: { settings: { fields: { theme: 'light' } } } })
+
+  it('says so in a field of its own', async () => {
+    const e = engine()
+    const p = await open(e, content)
+    expect(app(p, 'alpha')).toMatchObject({ state: 'blocked', neverStarted: true })
+    await put(LIVE(), '{"theme": "dark"}')
+    expect(app((await e.check(p.confirmId))!, 'alpha')).toMatchObject({ state: 'ready', neverStarted: false })
+  })
+  it('is not said of one that is blocked for another reason', async () => {
+    await put(LIVE(), '{"theme": "dar')
+    expect(app(await open(engine(), content), 'alpha')).toMatchObject({ state: 'blocked', neverStarted: false })
+  })
+})
+
+describe('installing from the list: what the file gives', () => {
+  it('a file with only the list opens, and gives a new preview', async () => {
+    const e = engine({ catalog: CAT })
+    const p = await open(e, fileWith([entry('alpha'), entry('tour', { held: true })]))
+    expect(p).toMatchObject({ apps: [], installs: [{ id: 'alpha' }, { id: 'tour', held: true }], unknownInstalls: [] })
+    expect((await e.again(p.backupId))!.installs).toEqual(p.installs)
+  })
+  it('names an unknown app only by an id of the plain form, and takes no place or address from a hostile list', async () => {
+    const hostile = [
+      entry('old-app'),
+      entry('old-app'),
+      entry('C:\\Windows\\cmd.exe'),
+      entry('https://example.test/x'),
+      entry('..'),
+      entry('__proto__x '),
+      { id: 7 },
+      null,
+      entry('alpha', { dir: 'C:\\x', url: 'https://example.test', command: 'calc', version: 'C:\\y', label: 'http://z', components: ['..\\x'] })
+    ]
+    const p = await open(engine({ catalog: CAT }), fileWith(hostile))
+    expect(p.unknownInstalls).toEqual(['old-app'])
+    expect(p.installs).toEqual([{ id: 'alpha', version: null, managed: true, components: [], shortcuts: { desktop: false, startMenu: false } }])
+    for (const bad of [null, 5, 'alpha', { id: 'alpha' }]) expect(await open(engine({ catalog: CAT }), fileWith(bad))).toMatchObject({ installs: [], unknownInstalls: [] })
   })
 })

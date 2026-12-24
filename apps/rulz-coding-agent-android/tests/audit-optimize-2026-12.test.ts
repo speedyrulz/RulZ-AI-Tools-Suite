@@ -160,7 +160,7 @@ describe('code colours', () => {
 
 describe('shared PDFs', () => {
   const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5))
-  const pdf = (name: string, released: string[]): PdfSource => ({ name, size: 4, type: 'application/pdf', slice: async () => new Uint8Array(4), release: () => void released.push(name) })
+  const pdf = (name: string, released: string[]): PdfSource => ({ name, size: 5, type: 'application/pdf', slice: async (s, e) => new TextEncoder().encode('%PDF-').slice(s, e), release: () => void released.push(name) })
   const store = (over: Partial<PdfDeps> = {}) => {
     const s = createPdfStore({
       begin: async () => ({ uploadId: 'u', chunkBytes: 4 }),

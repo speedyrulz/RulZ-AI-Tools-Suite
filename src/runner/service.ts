@@ -26,7 +26,7 @@ export function realDeps(userData: string, log: (line: string) => void): EngineD
     app: (id) => findJobApp(userData, id),
     start: startCommand,
     list: listAll,
-    act: actOnProcesses,
+    act: (items) => actOnProcesses(items, log),
     cards: readCards,
     freeDisk: async (dir) => {
       const s = await statfs(dir).catch(() => null)
@@ -39,7 +39,7 @@ export function realDeps(userData: string, log: (line: string) => void): EngineD
       setting: () => readKeepAwake(userData),
       start: () => startHelper(join(userData, 'flow')),
       list: listAll,
-      act: actOnProcesses,
+      act: (items) => actOnProcesses(items, log),
       sleep,
       log
     })

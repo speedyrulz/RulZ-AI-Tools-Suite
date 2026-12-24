@@ -281,6 +281,8 @@ class NewFrame:
             sub = newest.title + (f': {sub}' if sub else '')
         elif newest.status == 'queued':
             sub = 'Waiting for its turn'
+        elif newest.cancelling:
+            sub = 'Cancelling...'
         self._run_title.set_text(title)
         self._run_sub.set_text(sub)
         self._run_sub.set_visibility(bool(sub))

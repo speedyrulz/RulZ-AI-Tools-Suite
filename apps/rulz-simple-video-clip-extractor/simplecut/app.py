@@ -4,14 +4,13 @@ from __future__ import annotations
 import functools
 import math
 import os
-import re
 import shutil
 from bisect import bisect_left, bisect_right
 import sys
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import NamedTuple
 
@@ -37,17 +36,23 @@ from .timeline import Timeline
 from .cropview import VideoView, carry_box, even, explains
 from .export import (FPS_PRESETS, ExportSettings, ExportJob, exact_lossless_ok, parse_fps,
                      make_export_job, default_output_path, unique_path, keeps_rotation_flag,
-                     lossless_can_rotate, lossless_end_ok, lossless_start_ok, has_extra_frame, can_hide_frame)
+                     lossless_can_rotate, lossless_end_ok, lossless_start_ok, has_extra_frame, can_hide_frame,
+                     bad_name_chars, lacks_pts, made_up_lag)
 from . import joins, theme
 from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, entry_settings,
-                       _remove as remove_partial, shared_repair, video_key,
+                       _file_stamp, _remove as remove_partial, shared_repair, video_key,
                        DONE, FAILED, NO_REPAIR, PENDING, QUEUED, RUNNING)
-from .fill import FillDialog, tile
+from .dataset import DatasetItem, DatasetRun, caption, usable_prefix
+from .datasetdialog import DatasetDialog, NoteDialog
+from .filesrun import FilesRun
+from .fill import SKIPS, FillDialog, Planner
 from .framegrid import MODELS, FrameModel, frames_that_fit, model, rate_text, same_rate, seconds, snap, snap_down, valid
 from .frames import (FramesItem, FramesRun, estimate_bytes, fmt_bytes, frame_count, unique_dir)
 from .colormatch import ColorMatchDialog, apply_tables, clean_temp, write_cube_1d
 from .scenes import (DEFAULT_SENSITIVITY, SENSITIVITY, SENSITIVITY_LABELS, SceneScanThread, SceneScores,
                      clean_scores, load_scores, scenes_between)
+from .skip import BLACK, SILENCE, Stretches, black_stretches, silent_stretches
+from .sound import H3_SECONDS, SoundItem, SoundRun
 from .waveform import (DEFAULT_SPAN, EMPTY, FAILED as WAVE_FAILED, IDLE, NO_SOUND, READY, Envelope,
                        WaveformReadThread, WaveformStrip, clean_envelopes, load_envelope)
 try:
@@ -63,7 +68,7 @@ from .defaults import (EncodeForm, background_mode, ASPECT_PRESETS, settings,
                        PreferencesDialog, load_quick_defaults, prefer_lossless,
                        quick_lossless_when_possible, save_theme, ensure_theme_chosen,
                        MAX_MODEL_FRAMES, load_frame_model, save_frame_model, load_keep_setup, save_keep_setup,
-                       load_loop, save_loop)
+                       load_loop, save_loop, load_dataset, save_dataset)
 from .playlist import DIALOG_FILTER, Place, Playlist, path_key
 
 def output_dir() -> str | None:
@@ -81,13 +86,6 @@ def same_file(a: str, b: str) -> bool:
     except OSError:
         pass
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
-
-
-def bad_name_chars(path: str) -> bool:
-    """Whether a typed Windows path holds a character no file or folder name can have. A colon is the worst one:
-    "scene 1:23.mp4" would put the clip into a hidden stream of a file called "scene 1"."""
-    rest = re.sub(r'^(\\\\[?.]\\)?([A-Za-z]:(?=[\\/]))?', "", path)
-    return any(c in '<>:"|?*' for c in rest)
 
 
 def save_png(img: QImage, path: str) -> bool:
@@ -331,7 +329,12 @@ SCENE_EPS = 1e-4   # seconds: a decoded frame's time and a scene cut's are the s
 NO_FFMPEG = "ffmpeg / ffprobe were not found on PATH. Install them (e.g. `winget install Gyan.FFmpeg`)."
 BATCH_BUSY = "The clip list is being exported; wait for it to finish or cancel it first."
 FRAMES_BUSY = "PNG frames are being written; wait for them to finish or cancel them first."
+DATASET_BUSY = "A dataset is being written; wait for it to finish or cancel it first."
+SOUND_BUSY = "WAV files are being written; wait for them to finish or cancel them first."
 JOIN_BUSY = "A fixed copy is being made; wait for it to finish or cancel it first."
+KEYFRAMES_BUSY = "The keyframes of this video are still being read; try again in a moment."
+NO_SOUND_HERE = "This video has no sound"
+SOUND_TIP = "Save the sound of the selection as a WAV file in the output folder"
 NO_SELECTION = "Set an In or Out mark first, or enable Fixed length."
 JOINABLE = {"mpegts", "mpeg"}   # containers whose joined recordings the fixed copy can repair
 
@@ -704,14 +707,20 @@ class MainWindow(QMainWindow):
         self._scene_thread: SceneScanThread | None = None   # the open video's scan, while it runs
         self._scene_threads: list[SceneScanThread] = []     # every one still running, kept referenced
         self._scene_serial = 0   # numbers each scan: only _scene_thread's reports are taken
+        self._scene_error = ""   # why the open video's last scan failed
         sens = settings().value("scene_sensitivity", DEFAULT_SENSITIVITY, type=str)
         self.scene_sensitivity = sens if sens in SENSITIVITY else DEFAULT_SENSITIVITY
         # The sound strip under the timeline: the open video's envelope, read in the background
-        # like the scene cuts (but by itself, as soon as a video with sound opens).
+        # like the scene cuts (but by itself, as soon as a video with sound opens). What was read is kept here,
+        # shown or not: Fill with clips uses it too, and can ask for the read while the strip is hidden.
+        self.envelope: Envelope | None = None
         self.wave_shown = settings().value("show_waveform", True, type=bool)
         self._wave_thread: WaveformReadThread | None = None   # the open video's read, while it runs
         self._wave_threads: list[WaveformReadThread] = []     # every one still running, kept referenced
         self._wave_serial = 0   # numbers each read: only _wave_thread's reports are taken
+        self._wave_asked = False   # the Fill dialog wants it: hiding the strip doesn't stop it
+        self._fill_news = None     # called when what the open Fill dialog can use has changed
+        self._fill_known: dict[str, tuple[tuple, Stretches]] = {}   # by kind: _fill_gone() and what that is from
         self.clips: ClipList | None = None             # the open video's clip list
         # Every list opened this session, by video: a batch that is still exporting a video's
         # clips and the panel showing that video again work on the same entries.
@@ -855,6 +864,7 @@ class MainWindow(QMainWindow):
                            "output folder with the default NVENC settings (no dialog)", self.quick_export)
         self.quick_job: ExportJob | None = None
         self.frames_run: FramesRun | None = None   # "Frames as PNG", while it writes
+        self.files_run: FilesRun | None = None     # a dataset or WAV files, while they are written
         self.b_frames = btn("Frames as PNG…  [Ctrl+P]",
                             "Write every frame of the selection as a PNG into a folder of its own in the "
                             "output folder, with the rotation, flip, crop, scale, colour match and "
@@ -874,6 +884,9 @@ class MainWindow(QMainWindow):
         self.clip_panel.clearRequested.connect(self._clear_clips)
         self.clip_panel.exportRequested.connect(self.export_list)
         self.clip_panel.framesRequested.connect(self.export_entry_frames)
+        self.clip_panel.noteRequested.connect(self.edit_note)
+        self.clip_panel.datasetRequested.connect(self.export_dataset)
+        self.clip_panel.soundRequested.connect(self.save_entry_sound)
         self.batch.changed.connect(self._refresh_clips)
         self.batch.clip_started.connect(self._batch_clip_started)
         self.batch.progress.connect(self._batch_progress)
@@ -1139,12 +1152,15 @@ class MainWindow(QMainWindow):
             a.setAutoRepeat(False)   # (a key held down would start a probe for every video it runs past)
         a_export = QAction("&Export clip…", self, shortcut="Ctrl+E", triggered=self.export_clip)
         a_frames = QAction("Save every frame as &PNG…", self, shortcut="Ctrl+P", triggered=self.save_all_frames)
+        self.a_sound = QAction("Save so&und as WAV", self, triggered=self.save_sound)
         self.a_last = QAction("Open &last export", self, shortcut="Ctrl+Shift+O", triggered=self.open_last_export)
         self.a_close = QAction("&Close video", self, shortcut="Ctrl+W", triggered=self.close_video)
         self.a_close.setEnabled(False)
         a_quit = QAction("&Quit", self, shortcut="Ctrl+Q", triggered=self.close)
         a_add_clip = QAction("&Add selection to clip list", self, shortcut="A", triggered=self.add_to_list)
         a_export_list = QAction("Export clip l&ist", self, shortcut="Ctrl+Shift+A", triggered=self.export_list)
+        a_dataset = QAction("Export list as da&taset\u2026", self, triggered=lambda: self.export_dataset())
+        a_dataset.setToolTip("Every clip of the list as a numbered MP4 with a caption file, for training a video model")
         self.a_fixed = QAction("Make a &fixed copy\u2026", self, triggered=self.make_fixed_copy)
         self.a_fixed.setToolTip("Save a copy of this file, made of joined recordings, with one continuous time")
         self.a_fixed.setEnabled(False)
@@ -1154,12 +1170,15 @@ class MainWindow(QMainWindow):
         m.addAction(a_prev)
         m.addAction(a_export)
         m.addAction(a_frames)
+        m.addAction(self.a_sound)
         m.addAction(a_add_clip)
         m.addAction(a_export_list)
+        m.addAction(a_dataset)
         m.addAction(self.a_fixed)
         m.addAction(self.a_last)
         m.addAction(self.a_close)
         self._refresh_last_export()
+        self._refresh_sound_action()
         m.addSeparator()
         m.addAction(a_quit)
         scm = self.menuBar().addMenu("Sc&enes")
@@ -1627,6 +1646,7 @@ class MainWindow(QMainWindow):
         self._restore_fixed_length()
         self.info = info
         self._join_forget()
+        self._refresh_sound_action()
         self.rotation = 0
         self.flip = False
         # (the frame is drawn once, at the end: each of these drew the same first frame again)
@@ -1770,6 +1790,7 @@ class MainWindow(QMainWindow):
         self._audio_ok = False
         self.info = None
         self._join_forget()
+        self._refresh_sound_action()
         self.clips = None   # (a batch still exporting this video's clips keeps its own hold on them)
         self._refresh_clips()
         self._close_scenes()
@@ -3167,11 +3188,14 @@ class MainWindow(QMainWindow):
             wdg.setVisible(on)
 
     def _quick_cancel(self):
-        if self.batch.running:   # (the status bar's Cancel button serves all four)
+        if self.batch.running:   # (the status bar's Cancel button serves them all)
             self.batch.cancel()
             return
         if self.frames_run is not None:
             self.frames_run.cancel()
+            return
+        if self.files_run is not None:
+            self.files_run.cancel()
             return
         if self._copy is not None:
             self._copy_cancel()
@@ -3213,9 +3237,10 @@ class MainWindow(QMainWindow):
         return f"{stem}_{fmt_time(t).replace(':', '-')}_f{round(t * self.info.fps)}{tags}_frames"
 
     def _export_running(self) -> bool:
-        """The clip list, a PNG frames export or a fixed copy is writing: says so."""
+        """The clip list, a PNG frames export, a dataset, WAV files or a fixed copy is being written: says so."""
         busy = (BATCH_BUSY if self.batch.running else FRAMES_BUSY if self.frames_run is not None
-                else JOIN_BUSY if self._copy is not None else "")
+                else (DATASET_BUSY if isinstance(self.files_run, DatasetRun) else SOUND_BUSY)
+                if self.files_run is not None else JOIN_BUSY if self._copy is not None else "")
         if busy:
             self.status.showMessage(busy, 5000)
         return bool(busy)
@@ -3265,10 +3290,7 @@ class MainWindow(QMainWindow):
             return
         if self._frames_blocked("Frames as PNG"):
             return
-        if not self.info.keyframes and any(t.token == self._video_token and t.isRunning()
-                                           for t in self._probe_threads):
-            self.status.showMessage("The keyframes of this video are still being read; try again in a moment.",
-                                    5000)
+        if self._keyframes_wanted():
             return
         if self._source_changed("Frames as PNG"):
             return
@@ -3293,6 +3315,13 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Frames as PNG", note or "Nothing to write.")
             return
         self._start_frames(items, note)
+
+    def _keyframes_wanted(self) -> bool:
+        """The keyframes of the open video are still being read, which an export of listed clips waits for: says so."""
+        if self.info.keyframes or not any(t.token == self._video_token and t.isRunning() for t in self._probe_threads):
+            return False
+        self.status.showMessage(KEYFRAMES_BUSY, 5000)
+        return True
 
     def _start_frames(self, items: list[FramesItem], note: str = ""):
         """Ask (frame count, disk size, folder), then write the items' frames in the background."""
@@ -3351,6 +3380,169 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Frames as PNG",
                                  f"{failed} clip{'s' if failed != 1 else ''} could not be written (its folder was "
                                  f"removed). The first one:\n\n{run.first_failure}")
+
+    # ---------------------------------------------------------- a dataset, and WAV files
+    def edit_note(self, entries):
+        """Clip list > Note: write what the selected clips show, for their captions. It says nothing about how a clip
+        is exported, so it can be changed while the list is being exported."""
+        clips = self.clips
+        chosen = self._listed_ones(entries)
+        if not chosen:
+            return
+        differ = any(e.note != chosen[0].note for e in chosen)
+        dlg = NoteDialog("" if differ else chosen[0].note, len(chosen), differ, self)
+        accepted, text = dlg.exec() == QDialog.Accepted, dlg.text()
+        dlg.deleteLater()
+        # (another video can have finished opening behind the dialog: the note still belongs to these clips. Unless
+        # their list has been given up for another one, as after their file was replaced.)
+        if not accepted or self._clip_lists.get(video_key(clips.video)) is not clips:
+            return
+        here = {id(e) for e in clips.entries}
+        chosen = [e for e in chosen if id(e) in here and e.note != text]
+        if not chosen:
+            return
+        for e in chosen:
+            e.note = text
+        saved = clips.save()
+        self._refresh_clips()
+        many = f"{len(chosen)} clips" if len(chosen) > 1 else "the clip"
+        self.status.showMessage(f"Note {'saved' if text else 'removed'} for {many}." if saved else
+                                f"The clip list could not be saved ({clips.save_error}); it is kept until the app "
+                                f"closes.", 6000)
+
+    def _listed_ones(self, entries) -> list[ClipEntry]:
+        """Those of the entries that are in the open video's list, in its order. (Another video can have been
+        opened while the menu they were picked in was on screen.)"""
+        chosen = {id(e) for e in entries}
+        return [e for e in self.clips.entries if id(e) in chosen] if self.info and self.clips is not None else []
+
+    def export_dataset(self, entries=None):
+        """File > Export list as dataset (every clip), or the clip list's menu (the selected ones): numbered MP4s
+        with caption files. The clips' export statuses are not touched."""
+        title = "Export as dataset"
+        if entries is None and (not self.info or self.clips is None or not self.clips.entries):
+            self.status.showMessage("The clip list is empty (press A to add the selection).", 5000)
+            return
+        entries = self._listed_ones(self.clips.entries if entries is None else entries)
+        if not entries or self._frames_blocked(title) or self._keyframes_wanted() or self._source_changed(title):
+            return
+        self.stop()
+        info, out_dir = self.info, self._effective_output_dir()
+        stamp = _file_stamp(info.path)
+        folder, prefix, trigger = load_dataset()
+        stem = os.path.splitext(os.path.basename(info.path))[0]
+        dlg = DatasetDialog([e.note for e in entries], folder or os.path.join(out_dir, "dataset"),
+                            prefix or usable_prefix(stem), trigger, out_dir, self)
+        accepted = dlg.exec() == QDialog.Accepted
+        folder, prefix, trigger = dlg.choice()
+        dlg.deleteLater()
+        if not accepted:
+            return
+        save_dataset(folder, prefix, trigger)
+        if _file_stamp(info.path) != stamp:
+            QMessageBox.warning(self, title, "The video file was changed, replaced or removed while the window was "
+                                             "open. Nothing was exported.")
+            return
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError as e:
+            QMessageBox.critical(self, title, f"The folder could not be made:\n{folder}\n\n{e.strerror or e}")
+            return
+        # (copies: the list can be changed, and another video opened, while they are written)
+        items = [DatasetItem(info, replace(e), caption(trigger, e.note)) for e in entries]
+        self._start_files(DatasetRun(items, folder, prefix, load_quick_defaults(), quick_lossless_when_possible(),
+                                     self))
+
+    def _refresh_sound_action(self):
+        """The sound of a video that has none can't be saved (and there is nothing to save without a video)."""
+        silent = self.info is not None and not self.info.has_audio
+        self.a_sound.setEnabled(self.info is not None and not silent)
+        self.a_sound.setToolTip(NO_SOUND_HERE if silent else SOUND_TIP)
+        self.clip_panel.has_sound = not silent
+
+    def save_sound(self):
+        """File > Save sound as WAV: the sound of the selection."""
+        title = "Save sound as WAV"
+        self._commit_typed()
+        rng = self._export_range()
+        if not self.info or rng is None:
+            QMessageBox.information(self, title, NO_SELECTION)
+            return
+        if self._sound_blocked(title):
+            return
+        self._start_sound([self._make_entry(*rng)])
+
+    def save_entry_sound(self, entries):
+        """Clip list > Save sound as WAV: that of each selected clip."""
+        entries = self._listed_ones(entries)
+        if entries and not self._sound_blocked("Save sound as WAV"):
+            self._start_sound([replace(e) for e in entries])
+
+    def _sound_blocked(self, title: str) -> bool:
+        if not self.info.has_audio:
+            self.status.showMessage(f"{NO_SOUND_HERE}.", 5000)
+            return True
+        # (only a file without times of its own needs the keyframes, see write_sound)
+        return (self._frames_blocked(title) or lacks_pts(self.info) and self._keyframes_wanted()
+                or self._source_changed(title))
+
+    def _start_sound(self, entries: list[ClipEntry]):
+        self.stop()
+        self._start_files(SoundRun([SoundItem(self.info, e) for e in entries], self._effective_output_dir(), self))
+
+    def _start_files(self, run: FilesRun):
+        self.files_run = run
+        run.clip_started.connect(self._files_clip_started)
+        run.progress.connect(lambda f: self.qx_progress.setValue(int(f * 1000)))
+        run.finished.connect(self._files_done)
+        self.b_quick.setEnabled(False)
+        run.start()
+
+    def _files_clip_started(self, name: str, n: int, total: int):
+        what = "Writing dataset" if isinstance(self.files_run, DatasetRun) else "Saving sound"
+        self.qx_label.setText(what + (f", clip {n} of {total}" if total > 1 else "") + f" \u2192 {name}")
+        self._show_export_progress(True)
+
+    def _files_done(self, saved: int, failed: int, cancelled: bool):
+        self._show_export_progress(False)
+        run = self.files_run
+        self.files_run = None
+        self.b_quick.setEnabled(self.b_play.isEnabled() and not self._exporting())
+        if run is None:
+            return
+        run.deleteLater()
+        dataset = isinstance(run, DatasetRun)
+        notes = self._dataset_notes(run) if dataset else self._sound_notes(run)
+        clips = f"{saved} clip{'s' if saved != 1 else ''}"
+        if cancelled:
+            text = f"{'Dataset export' if dataset else 'Saving sound'} cancelled ({clips} saved before that)."
+        elif saved and not dataset and run.total == 1:
+            text = f"Saved sound: {os.path.join(run.out_dir, run.names[0])}"
+        else:
+            files = "" if not saved else f" ({run.names[0]}" + (f" to {run.names[-1]}" if saved > 1 else "") + ")"
+            text = (f"Dataset: {clips} saved{files}" if dataset else f"Sound of {clips} saved") + (
+                f", {failed} failed" if failed else "") + f": {run.out_dir}"
+        self.status.showMessage("  ".join([text, *notes]), 15000 if notes else 10000)
+        if failed and not cancelled:
+            QMessageBox.critical(self, "Export as dataset" if dataset else "Save sound as WAV",
+                                 f"{failed} clip{'s' if failed != 1 else ''} could not be written. The first one:\n\n"
+                                 f"{run.first_failure}")
+
+    @staticmethod
+    def _dataset_notes(run: DatasetRun) -> list[str]:
+        return [f"{run.warned} to check: {run.first_warning}"] if run.warned else []
+
+    @staticmethod
+    def _sound_notes(run: SoundRun) -> list[str]:
+        """What to know about the files that were saved."""
+        notes, limit = [], f"MiniMax H3 training uses only the first {float(H3_SECONDS):.3f} s of a sound file."
+        if run.silent:
+            notes.append("The video has no sound there, so the file is silent." if run.total == 1 else
+                         f"{run.silent} without any sound there (silent file{'s' if run.silent != 1 else ''}).")
+        if run.long:
+            notes.append(limit if run.total == 1 else
+                         f"{run.long} {'are' if run.long != 1 else 'is'} longer than {float(H3_SECONDS):.3f} s: {limit}")
+        return notes
 
     # ------------------------------------------------- joined recordings (a fixed copy)
     # A .ts, .m2ts, .mpg or .vob made of recordings put one after the other has a clock that jumps at
@@ -3730,10 +3922,10 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ clip list
     def _exporting(self) -> bool:
-        """Quick export, the clip list, a PNG frames export or a fixed copy is writing (one export runs at a
-        time)."""
+        """Quick export, the clip list, a PNG frames export, a dataset, WAV files or a fixed copy is being written
+        (one export runs at a time)."""
         return (self.quick_job is not None or self.batch.running or self.frames_run is not None
-                or self._copy is not None)
+                or self.files_run is not None or self._copy is not None)
 
     def _open_clip_list(self):
         """Attach the opened video's stored clip list."""
@@ -3804,7 +3996,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- the sound strip
     def show_waveform(self, on: bool):
-        """View > Show sound waveform. Hidden, nothing is read."""
+        """View > Show sound waveform. Hidden, nothing is read (unless Fill with clips asks for it)."""
         self.wave_shown = on
         settings().setValue("show_waveform", on)
         if self.a_wave.isChecked() != on:
@@ -3822,19 +4014,23 @@ class MainWindow(QMainWindow):
         self._close_waveform()
         self._read_waveform()
 
-    def _read_waveform(self):
-        """Show the open video's sound if the strip is shown and it isn't there or being read yet."""
+    def _read_waveform(self, asked: bool = False):
+        """Read the open video's sound if the strip is shown (or Fill with clips has asked) and it isn't there or
+        being read yet. The strip has the state of it also while it is hidden."""
         info = self.info
-        if (info is None or not self.wave_shown or self._wave_thread is not None
-                or self.wave.state in (READY, NO_SOUND)):
+        if info is None or not (self.wave_shown or asked):
+            return
+        if self._wave_thread is not None:
+            self._wave_asked = self._wave_asked or asked
+            return
+        if self.wave.state in (READY, NO_SOUND):
             return
         if not info.has_audio:
             self.wave.set_state(NO_SOUND, "No sound in this video")
             return
-        env = load_envelope(info.path)
-        if env is not None:
-            self.wave.set_envelope(env)
+        if self._load_sound():
             return
+        self._wave_asked = asked
         self._wave_serial += 1
         t = WaveformReadThread(info.path, self._wave_serial)
         t.progress.connect(self._wave_progress)
@@ -3845,20 +4041,35 @@ class MainWindow(QMainWindow):
         self._wave_threads.append(t)   # (a QThread dropped while running crashes the app)
         self.wave.set_progress(0.0)
         t.start()
+        self._tell_fill()
+
+    def _load_sound(self) -> bool:
+        """The open video's sound as an earlier read stored it; False when there is none."""
+        env = load_envelope(self.info.path)
+        if env is not None:
+            self.envelope = env
+            self.wave.set_envelope(env)
+        return env is not None
 
     def _stop_waveform_read(self):
-        """Stop a read that is still going; shown again, the strip starts it over."""
+        """The strip was hidden: stop a read that is still going, unless it is not only for the strip. Shown again,
+        the strip starts it over."""
+        if self._wave_asked:
+            return
         for t in self._wave_threads:
             t.cancel()
         if self._wave_thread is not None:
             self._wave_thread = None
             self.wave.set_state(IDLE)
+            self._tell_fill()
 
     def _close_waveform(self):
         """Forget the sound on screen and stop a read that is still going."""
         for t in self._wave_threads:
             t.cancel()
         self._wave_thread = None
+        self._wave_asked = False
+        self.envelope = None
         self.wave.set_state(IDLE if self.info else EMPTY)
 
     def _current_wave_read(self, token: int) -> bool:
@@ -3867,22 +4078,28 @@ class MainWindow(QMainWindow):
     def _wave_progress(self, f: float, token: int):
         if self._current_wave_read(token):
             self.wave.set_progress(f)
+            self._tell_fill()
 
     def _wave_read(self, env: Envelope | None, token: int):
         if not self._current_wave_read(token):
             return
         self._wave_thread = None
+        self._wave_asked = False
+        self.envelope = env
         if env is None:
             self.wave.set_state(NO_SOUND, "No sound in this video")
         else:
             self.wave.set_envelope(env)
+        self._tell_fill()
 
     def _wave_failed(self, msg: str, token: int):
         if not self._current_wave_read(token):
             return
         self._wave_thread = None
+        self._wave_asked = False
         first = msg.strip().splitlines()[0] if msg.strip() else "unknown error"
         self.wave.set_state(WAVE_FAILED, f"The sound could not be read: {first[:120]}")
+        self._tell_fill()
 
     def _wave_thread_finished(self):
         self._wave_threads = [t for t in self._wave_threads if t.isRunning()]
@@ -3900,7 +4117,9 @@ class MainWindow(QMainWindow):
             t.cancel()
         self._scene_thread = None
         self._show_scene_progress(False)
+        self._scene_error = ""
         self.scene_scores = None
+        self._fill_known.clear()
         self._refresh_scenes()
 
     def _refresh_scenes(self):
@@ -3938,6 +4157,11 @@ class MainWindow(QMainWindow):
         if self.scene_scores is not None:
             self.status.showMessage(self._scene_summary() + " Change the sensitivity in the Scenes menu.", 6000)
             return
+        self._scan_scenes()
+
+    def _scan_scenes(self):
+        """Start reading the open video's pictures. Scene cuts that are known already stay until it is done."""
+        self._scene_error = ""
         self._scene_serial += 1
         t = SceneScanThread(self.info.path, self._scene_serial)
         t.progress.connect(self._scene_progress)
@@ -3948,6 +4172,19 @@ class MainWindow(QMainWindow):
         self._scene_threads.append(t)   # (a QThread dropped while running crashes the app)
         self._show_scene_progress(True)
         t.start()
+        self._tell_fill()
+
+    def _read_brightness(self):
+        """For Fill with clips: know how bright the open video's frames are, which scans before 1.19.0 did not
+        store. That takes a new scan, which finds the same cuts."""
+        if self._scene_thread is not None:
+            return
+        stored = load_scores(self.info.path)   # (as in find_scene_cuts)
+        if stored is not None and stored.has_brightness:
+            self.scene_scores = stored
+            self._refresh_scenes()
+        else:
+            self._scan_scenes()
 
     def _scene_summary(self) -> str:
         n = len(self.scene_cuts)
@@ -3965,6 +4202,7 @@ class MainWindow(QMainWindow):
     def _scene_progress(self, f: float, token: int):
         if self._current_scan(token):
             self.sc_progress.setValue(int(f * 1000))
+            self._tell_fill()
 
     def _scene_found(self, scores: SceneScores, token: int):
         if not self._current_scan(token):
@@ -3973,6 +4211,7 @@ class MainWindow(QMainWindow):
         self._show_scene_progress(False)
         self.scene_scores = scores
         self._refresh_scenes()
+        self._tell_fill()
         self.status.showMessage(self._scene_summary(), 8000)
 
     def _scene_failed(self, msg: str, token: int):
@@ -3981,7 +4220,9 @@ class MainWindow(QMainWindow):
         self._scene_thread = None
         self._show_scene_progress(False)
         last = msg.strip().splitlines()[0] if msg.strip() else "unknown error"
+        self._scene_error = last
         self.status.showMessage(f"The scene cuts could not be found: {last}", 10000)
+        self._tell_fill()
 
     def _scene_cancel(self):
         if self._scene_thread is not None:
@@ -3989,6 +4230,7 @@ class MainWindow(QMainWindow):
         self._scene_thread = None
         self._show_scene_progress(False)
         self.status.showMessage("Stopped finding scene cuts.", 4000)
+        self._tell_fill()
 
     def _scene_thread_finished(self):
         self._scene_threads = [t for t in self._scene_threads if t.isRunning()]
@@ -4134,15 +4376,19 @@ class MainWindow(QMainWindow):
                       self.mark_out if self.mark_out is not None else info.end_time)]
         else:
             return [(0, total)]
-        # A time on the grid is a whole number here but for a container's rounding (as in _video_frames). With
-        # a variable frame rate it can be anywhere between two: then the range's inside counts.
-        slack = min(0.0011 * info.fps, 0.25) + 1e-3
+        slack = self._grid_slack()
 
         def place(t: float) -> float:
             return (t - info.start_time) * info.fps
 
         return [(max(math.ceil(place(a) - slack), 0),
                  total if b >= info.end_time else min(math.floor(place(b) + slack), total)) for a, b in times]
+
+    def _grid_slack(self) -> float:
+        """How far (in frames) a frame's time can be from its place on the clip box's grid: there it is a whole
+        number but for a container's rounding (as in _video_frames). With a variable frame rate it can be anywhere
+        between two: then a range's inside counts."""
+        return min(0.0011 * self.info.fps, 0.25) + 1e-3
 
     def _fill_taken(self) -> set[int]:
         """The places on the frame grid where the clip list holds the very clip that Fill would make there.
@@ -4159,18 +4405,59 @@ class MainWindow(QMainWindow):
                     break
         return taken
 
-    def _fill_planner(self):
-        """plan(source, gap, limit) -> (places of the clips to add, how many are in the list already, how many
-        ranges are too short), for the video, length and list as they are now."""
+    def _fill_planner(self) -> Planner:
+        """Plans the clips for the video, length and list as they are now."""
         ranges = {key: self._fill_ranges(key) for key in ("scenes", "marks", "video")}
-        length, taken = self._fixed_nframes(), self._fill_taken()
+        return Planner(ranges, self._fixed_nframes(), self._fill_taken(), self._fill_gone())
 
-        def plan(source: str, gap: int, limit: int) -> tuple[list[int], int, int]:
-            starts = tile(ranges[source], length, gap, limit)
-            new = [i for i in starts if i not in taken]
-            return new, len(starts) - len(new), sum(1 for a, b in ranges[source] if b - a < length)
+    def _fill_gone(self) -> dict[str, Stretches]:
+        """What Fill can skip in the open video, by kind. Looked for once, when it is first ticked, and again only
+        when what it is found in has changed."""
+        info, scores, env, lag = self.info, self.scene_scores, self.envelope, made_up_lag(self.info)
+        grid = (info.start_time, info.fps, self._grid_slack(), 0.001 if self._ms_times() else 0.0)
+        finds = {}
+        if scores is not None and scores.has_brightness:
+            finds[BLACK] = (scores, functools.partial(black_stretches, scores, info.end_time))
+        if env is not None:
+            finds[SILENCE] = (env, functools.partial(silent_stretches, env, info.start_time, info.end_time, lag))
+        known = self._fill_known
+        for kind, (data, find) in finds.items():
+            made_from = (id(data), info.end_time, lag, grid)   # (`find` holds the data: no other one gets its id)
+            if kind not in known or known[kind][0] != made_from:
+                known[kind] = made_from, Stretches(find, *grid)
+        return {kind: known[kind][1] for kind in finds}
 
-        return plan
+    def _skip_state(self, kind: str) -> tuple[bool, str, bool]:
+        """(it can be skipped in the open video, else why not, whether reading the video or its sound helps)"""
+        if kind == BLACK:
+            if self.scene_scores is not None and self.scene_scores.has_brightness:
+                return True, "", False
+            if self._scene_thread is not None:
+                return False, f"Reading the video… {self.sc_progress.value() // 10} %", False
+            if self._scene_error:
+                return False, f"The video could not be read: {self._scene_error[:120]}", True
+            if self.scene_scores is not None:
+                return False, "The video has to be read once more: the last read didn't note its brightness", True
+            return False, "The video has to be read for this first", True
+        if not self.info.has_audio or self.wave.state == NO_SOUND:
+            return False, NO_SOUND_HERE, False
+        if self.envelope is not None:
+            return True, "", False
+        if self._wave_thread is not None or self.wave.state == WAVE_FAILED:
+            return False, self.wave.message, self._wave_thread is None
+        return False, "The sound has to be read for this first", True
+
+    def _read_for_fill(self, kind: str):
+        """A button of the Fill dialog. The read goes on when the dialog is closed."""
+        if kind == BLACK:
+            self._read_brightness()
+        else:
+            self._read_waveform(asked=True)
+        self._tell_fill()   # (also when there was nothing left to read)
+
+    def _tell_fill(self):
+        if self._fill_news is not None:
+            self._fill_news()
 
     def _fill_sources(self) -> list[tuple[str, str, bool, str]]:
         info = self.info
@@ -4202,19 +4489,51 @@ class MainWindow(QMainWindow):
             text = f"{self.fixed_frames} source frame{'s' if self.fixed_frames != 1 else ''} ({length})"
         else:
             text = f"{self.fixed_seconds:.2f} s"
-        plan = self._fill_planner()
+        if self.envelope is None and self.info.has_audio and self._wave_thread is None:
+            self._load_sound()   # (with the strip hidden nobody has looked for it yet)
+        plan, known = self._fill_planner(), (self.scene_scores, self.envelope)
 
-        def count(source: str, gap: int, limit: int) -> tuple[int, int]:
-            new, _already, short = plan(source, gap, limit)
+        def count(source: str, gap: int, limit: int, skip: frozenset = frozenset()) -> tuple[int, int]:
+            new, _already, short = plan(source, gap, limit, skip)
             return len(new), short
 
         clips, token = self.clips, self._video_token
-        dlg = FillDialog(self._fill_sources(), count, text, self)
-        accepted = dlg.exec() == QDialog.Accepted
-        source, gap, limit = dlg.choice()
+
+        def same_video() -> bool:   # (another one can be opened behind the dialog, which is not about it)
+            return self.clips is clips and self._video_token == token
+
+        def left_out(source: str, skip: frozenset) -> str:
+            return plan.left_out(source, skip)
+
+        def read(kind: str):
+            if same_video():
+                self._read_for_fill(kind)
+
+        def news():
+            nonlocal plan, known
+            if not same_video():
+                return
+            now = (self.scene_scores, self.envelope)
+            changed = any(a is not b for a, b in zip(now, known))
+            if changed:
+                plan, known = self._fill_planner(), now
+            dlg.set_sources(self._fill_sources())
+            for kind in SKIPS:
+                dlg.set_skip(kind, *self._skip_state(kind))
+            if changed:
+                dlg.recount()
+
+        dlg = FillDialog(self._fill_sources(), count, text, self, left_out, read)
+        self._fill_news = news
+        try:
+            news()
+            accepted = dlg.exec() == QDialog.Accepted
+        finally:
+            self._fill_news = None
+        (source, gap, limit), skip = dlg.choice(), dlg.skip()
         dlg.deleteLater()
-        if self.clips is not clips or self._video_token != token or self._opening:
-            return   # another video was opened behind the dialog, which was not about it
+        if not same_video() or self._opening:
+            return
         if not accepted:
             if turned_on:   # as it was before
                 self.b_fixed.setChecked(False)
@@ -4222,17 +4541,19 @@ class MainWindow(QMainWindow):
             return
         # (planned again: a keyframe scan that ended behind the dialog can have moved the cut times)
         info = self.info
-        new, already, short = self._fill_planner()(source, gap, limit)
+        plan = self._fill_planner()
+        new, already, short = plan(source, gap, limit, skip)
         clips.entries.extend(self._make_entry(*self._box_range(info.start_time + i * info.frame_duration))
                              for i in new)
         self._save_clips()
         self._refresh_clips()
-        msg = f"Added {len(new)} clip{'s' if len(new) != 1 else ''} to the clip list."
+        msg = f"Added {len(new)} clip{'s' if len(new) != 1 else ''} to the clip list{plan.left_out(source, skip)}."
         if already:
             msg += f" {already} already there."
         if short:
             what = "scene" if source == "scenes" else "range"
-            msg += f" {short} {what}{'s' if short != 1 else ''} left out (shorter than the clip length)."
+            why = "too short for a clip" if skip else "shorter than the clip length"
+            msg += f" {short} {what}{'s' if short != 1 else ''} left out ({why})."
         self.status.showMessage(msg, 8000)
 
     def goto_clip(self, entry: ClipEntry):
@@ -4376,6 +4697,7 @@ class MainWindow(QMainWindow):
             self.status.showMessage(f"The current selection is in the list already, as clip "
                                     f"{self._clip_number(other)}; clip {n} was not changed.", 8000)
             return
+        new.note = entry.note
         self.clips.entries[n - 1] = new
         self._refresh_clips()
         self.clip_panel.select(new)
@@ -4420,7 +4742,8 @@ class MainWindow(QMainWindow):
         """Export every clip of the list that is not saved yet, in the background, one by one."""
         if not self.info or self.clips is None:
             return
-        if self.quick_job is not None or self.frames_run is not None or self._copy is not None:
+        if (self.quick_job is not None or self.frames_run is not None or self.files_run is not None
+                or self._copy is not None):
             self.status.showMessage("Wait for the export that is running to finish.", 5000)
             return
         waiting = self.clips.waiting()
@@ -4522,6 +4845,9 @@ class MainWindow(QMainWindow):
         if self.frames_run is not None:   # (its partial PNGs are removed as it ends)
             self.frames_run.cancel()
             self.frames_run.wait()
+        if self.files_run is not None:    # (so is the partial file of a dataset clip or a WAV)
+            self.files_run.cancel()
+            self.files_run.wait()
         if self.quick_job is not None:  # don't leave ffmpeg running and a half-written clip behind
             self._quick_cancel()
             self.quick_job.wait()

@@ -938,6 +938,10 @@ How the training error is measured. The default, mse, is right for most runs; th
 - Band's loss value runs lower than mse's (most at high noise), so the loss chart can't compare the two: judge by
   samples and likeness probes. It is a race key, so race `band` against `mse` on your own data. Under *Advanced >
   Timesteps, loss weighting and gradients* on the Train tab; it works with region weights and loss weighting.
+- **Signal correction noise** (`signal_correction_noise`, experimental, from AI-Toolkit, since 5.21.0, off by default):
+  mixes a little of the inverted picture into the training noise, so the model learns to push harder toward the
+  picture. Start at 0.1; too high can oversaturate or make training unstable. Not yet measured here, so race it against
+  0 and judge by samples and probes, not by the loss. Every model except Ostris MGIT.
 
 </details>
 

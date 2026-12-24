@@ -13,6 +13,7 @@ from nicegui import app, run, ui
 
 from .. import previews
 from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
+from .backup_tab import PHASE_WORDS, BackupTab
 from .batch_dialog import ref_name, result_lists, stopped_by_user
 from .common import APP_NAME, fmt_size, notify_error, notify_ok, page_slot
 from .duplicates_tab import DuplicatesTab
@@ -51,6 +52,7 @@ class ModelLibraryPage:
         self.space_tab: SpaceTab | None = None
         self.runs_tab: RunsTab | None = None
         self.inbox_tab: InboxTab | None = None
+        self.backup_tab: BackupTab | None = None
         self.actions = ActionDialogs(library, on_started=self._on_action_started)
         self.settings_tab: SettingsTab | None = None
 
@@ -131,6 +133,9 @@ class ModelLibraryPage:
         if self._has_inbox():
             self.inbox_tab = InboxTab(self.library, self.actions, on_goto=self._switch_tab,
                                       on_count=self._set_inbox_count)
+        if callable(getattr(self.library, 'backup_look', None)):
+            self.backup_tab = BackupTab(self.library, self.actions)
+            self.backup_tab.lazy = True
         self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._refresh_all_data)
 
     def _build_old(self) -> None:
@@ -217,6 +222,8 @@ class ModelLibraryPage:
                 ui.tab('space', label='Space', icon='pie_chart')
                 if callable(getattr(self.library, 'runs_view', None)):
                     ui.tab('runs', label='Runs', icon='model_training')
+                if self.backup_tab is not None:
+                    ui.tab('backup', label='Backup', icon='save')
                 with ui.tab('holding', label='Holding', icon='inventory'):
                     self._hold_badge = ui.badge('', color='primary').props('rounded').classes('ml-1')
                     self._hold_badge.set_visibility(False)
@@ -240,6 +247,9 @@ class ModelLibraryPage:
                 if self.runs_tab is not None:
                     with ui.tab_panel('runs').classes('p-0 pt-2'):
                         self.runs_tab.build()
+                if self.backup_tab is not None:
+                    with ui.tab_panel('backup').classes('p-0 pt-2'):
+                        self.backup_tab.build()
                 with ui.tab_panel('holding').classes('p-0 pt-2'):
                     self.holding_tab.build()
                 with ui.tab_panel('settings').classes('p-0 pt-2'):
@@ -302,7 +312,8 @@ class ModelLibraryPage:
             lib.refresh()
         place = str(carry.get('place') or 'library')
         absent = (place == 'runs' and self.runs_tab is None) or (place == 'inbox' and self.inbox_tab is None) \
-            or (place == 'missing' and self.missing_tab is None)
+            or (place == 'missing' and self.missing_tab is None) \
+            or (place == 'backup' and self.backup_tab is None)
         if place != 'library' and not absent:
             self._switch_tab(place)
         # the address bar loses the token, so a reload draws the page plainly
@@ -404,6 +415,8 @@ class ModelLibraryPage:
             self.runs_tab.refresh()  # drawn again only when a run differs
         elif tab_name == 'inbox' and self.inbox_tab is not None:
             self.inbox_tab.refresh(True)
+        elif tab_name == 'backup' and self.backup_tab is not None:
+            self.backup_tab.refresh(True)
         elif tab_name == 'holding' and self.holding_tab is not None:
             self.holding_tab.show()
         elif tab_name == 'settings' and self.settings_tab is not None:
@@ -457,6 +470,44 @@ class ModelLibraryPage:
         except Exception as exc:
             notify_error(f'Could not start hashing: {exc}')
 
+    def _backup_mismatch_button(self, op: str, last: dict[str, Any]) -> None:
+        """A copy did not match its stored SHA-256 (0.16.0). Never "hash again": that would accept what is there now.
+        For a backup the original is re-checked, for a copy back the backup is."""
+        if op == 'copy-back':
+            sha = self.actions.last_backup_sha
+            if sha:
+                ui.button('Check the backup', icon='fact_check', color=None,
+                          on_click=lambda _=None, s=sha: self._check_backup(s)).props('outline dense no-caps')
+            return
+        failed = next((r for r in result_lists(last)[1] if isinstance(r, dict)
+                       and not str(r.get('why') or '').startswith('Not started')), None)
+        key = self.actions.backup_keys.get(str((failed or {}).get('sha256') or ''))
+        if key:
+            ui.button('Re-check the original', icon='fact_check', color=None,
+                      on_click=lambda _=None, k=key: self._recheck_original(k)).props('outline dense no-caps')
+
+    def _recheck_original(self, key: str) -> None:
+        try:
+            self.library.verify_again(key)
+            notify_ok('Re-checking the original.')
+            self.poll_status()
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not start the re-check: {exc}')
+
+    async def _check_backup(self, sha: str) -> None:
+        page = page_slot()  # the strip with the button may be drawn again meanwhile
+        try:
+            await run.io_bound(self.library.backup_check, [sha])
+        except Exception as exc:
+            with page:
+                notify_error(str(exc) if isinstance(exc, ValueError) else f'Could not start the check: {exc}')
+            return
+        with page:
+            notify_ok('Checking the backup.')
+            self.poll_status()
+
     def _rescan_source(self, root_id: str) -> None:
         try:
             self.library.rescan([root_id] if root_id else None)
@@ -474,10 +525,11 @@ class ModelLibraryPage:
         message = str(last.get('message') or '')
         if op == 'auto-empty' and ok:
             return
-        mismatch = (not ok) and code == 'mismatch'
+        mismatch = (not ok) and code == 'mismatch' and op not in BACKUP_OPS
         if mismatch:
             message = f'The copy did not match the original, so the original was kept. {message}'.strip()
         stopped = op in BATCH_OPS and stopped_by_user(last)  # 0.9.0: a Cancel is not an error
+        stopped = stopped or (op == 'copy-back' and not ok and code == 'cancelled')
         if ok:
             notify_ok(message or 'Done.')
         elif stopped:
@@ -498,7 +550,8 @@ class ModelLibraryPage:
                     if op in BATCH_OPS:
                         not_moved = [ref_name(r) for r in result_lists(last)[1]]
                         if not_moved:
-                            ui.label('Not moved: ' + not_moved_text(not_moved)).classes('text-xs rz-warn break-all')
+                            words = 'Not backed up: ' if op == 'backup-batch' else 'Not moved: '
+                            ui.label(words + not_moved_text(not_moved)).classes('text-xs rz-warn break-all')
                         unchecked = [ref_name(r) for r in last.get('not_checked') or [] if r]
                         if unchecked:  # 0.9.0 round 4: moved, but the kept copy could not be confirmed
                             ui.label('Not checked: ' + not_moved_text(unchecked)) \
@@ -508,7 +561,9 @@ class ModelLibraryPage:
                         ui.button('Hash the original again', icon='fingerprint', color=None,
                                   on_click=lambda _=None, k=self.actions.last_key: self._hash_again(k)) \
                             .props('outline dense no-caps')
-                    if ok and op == 'restore':
+                    if not ok and code == 'backup-mismatch':
+                        self._backup_mismatch_button(op, last)
+                    if ok and op in ('restore', 'copy-back'):
                         ui.button('Rescan that source', icon='refresh', color=None,
                                   on_click=lambda _=None, r=self.actions.last_root_id: self._rescan_source(r)) \
                             .props('outline dense no-caps')
@@ -860,6 +915,8 @@ class ModelLibraryPage:
             self.runs_tab.refresh()
         elif active == 'inbox' and self.inbox_tab is not None:
             self.inbox_tab.refresh()
+        elif active == 'backup' and self.backup_tab is not None:
+            self.backup_tab.refresh()  # read again only when something changed
 
     def poll_status(self) -> None:
         scan = self.library.scan_status() or {}
@@ -890,6 +947,8 @@ class ModelLibraryPage:
                 self.runs_tab.set_busy(busy)
             if self.inbox_tab is not None:
                 self.inbox_tab.set_busy(busy)
+            if self.backup_tab is not None:
+                self.backup_tab.set_busy(busy)
             if self.settings_tab is not None:
                 self.settings_tab.set_busy(busy)  # the folders' Rescan buttons
 
@@ -943,7 +1002,9 @@ class ModelLibraryPage:
                     a_done, a_total = int(act.get('batch_done') or 0), int(act.get('batch_total') or 0)
                 phase = str(act.get('phase') or '')
                 sub = phase
-                if op in BATCH_OPS:  # a batch counts files, not bytes
+                if op in BACKUP_OPS:  # the bar shows bytes: of the current file (backup), of all of them (check)
+                    sub = backup_progress(act)
+                elif op in BATCH_OPS:  # a batch counts files, not bytes
                     sub = f'{a_done:,} of {a_total:,} files'
                 elif a_total > 0:
                     sub = (sub + ' · ' if sub else '') + f'{fmt_size(a_done)} of {fmt_size(a_total)}'
@@ -988,6 +1049,8 @@ class ModelLibraryPage:
             self.inbox_tab.tick(self.tabs is not None and self.tabs.value == 'inbox')
         if self.missing_tab is not None and self.tabs is not None and self.tabs.value == 'missing':
             self.missing_tab.refresh()  # missing_version() can change when view_version() does not
+        if self.backup_tab is not None and self.tabs is not None and self.tabs.value == 'backup':
+            self.backup_tab.refresh()  # as above: a backup or a check changes it
 
         # Redraw data only when the Library says what the tabs show may have changed (or a scan or hash just ended).
         # Hash progress bytes are not part of that: a tick while hashing touches the progress strip only.
@@ -1029,6 +1092,10 @@ class ModelLibraryPage:
             self._refresh_all_data()
             if self.holding_tab is not None:
                 self.holding_tab.refresh()
+            # a backup action may have found the drive gone, which changes no version: look again
+            if str(last.get('op') or '') in BACKUP_OPS and self.backup_tab is not None and self.tabs is not None \
+                    and self.tabs.value == 'backup':
+                self.backup_tab.refresh(True)
 
 
 CARRY: dict[str, dict[str, Any]] = {}  # switching the look: token -> what the page showed (taken once)
@@ -1036,7 +1103,9 @@ CARRY_KEPT = 50
 CARRIED_FILTERS = ('root_id', 'kind', 'base_model', 'flag', 'linked_only', 'favourites_only', 'never_used',
                    'update_only', 'tag')
 
-BATCH_OPS = ('batch', 'inbox-batch')  # ops that move many files: they count files, and Cancel is not an error
+# ops over many files: they count files, and Cancel is not an error
+BATCH_OPS = ('batch', 'inbox-batch', 'backup-batch', 'backup-check')
+BACKUP_OPS = ('backup', 'backup-batch', 'backup-check', 'copy-back')
 NOT_MOVED_SHOWN = 5  # the result strip names at most this many files that were not moved (0.9.0)
 
 
@@ -1045,6 +1114,24 @@ def not_moved_text(names: list[str]) -> str:
     shown = ', '.join(names[:NOT_MOVED_SHOWN])
     rest = len(names) - NOT_MOVED_SHOWN
     return f'{shown} and {rest} more' if rest > 0 else shown
+
+
+def backup_progress(act: dict[str, Any]) -> str:
+    """The line under the running card for a backup, a check or a copy back."""
+    op = str(act.get('op') or '')
+    n, count = int(act.get('batch_done') or 0), int(act.get('batch_total') or 0)
+    done, total = int(act.get('done') or 0), int(act.get('total') or 0)
+    parts = []
+    if op == 'backup-batch' and count:
+        parts.append(f'File {min(n + 1, count):,} of {count:,}')
+    elif op == 'backup-check' and count:
+        parts.append(f'{n:,} of {count:,} backups')
+    phase = str(act.get('phase') or '')
+    if phase:
+        parts.append(PHASE_WORDS.get(phase, phase))
+    if total > 0:
+        parts.append(f'{fmt_size(min(done, total))} of {fmt_size(total)}')
+    return ' · '.join(parts)
 
 
 def preview_response(library: Any, key: str, n: int) -> Response:

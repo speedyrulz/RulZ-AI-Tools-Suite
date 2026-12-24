@@ -18,7 +18,7 @@ import re
 import threading
 import time
 
-from . import fsops, inbox, previews, verify
+from . import fsops, headers, inbox, previews, verify
 from .fileops import OpFailed
 from .index import same_stat
 
@@ -181,6 +181,8 @@ def keeper_problem(lib, row: dict, keeper_key: str, delete_set: set, pickles: di
         return 'The kept copy is in a Hugging Face cache, which can remove it by itself: keep another copy.'
     if root.kind == 'downloads':  # 0.10.0: a file about to be sorted is never the kept copy
         return 'The kept copy is in the Downloads inbox, which is not a place to keep files: keep another copy.'
+    if headers.in_backup(k['path']) or headers.in_backup(k['real_path']):  # 0.16.0: listed by an older version
+        return 'The kept copy is in a backup folder: keep a copy of the library.'
     if k['side'] == 'wsl' and not lib._active:
         return 'WSL is not available, so the kept copy cannot be checked.'
     if not lib._hash_ok(k):

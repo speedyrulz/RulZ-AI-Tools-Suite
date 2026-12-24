@@ -170,17 +170,18 @@ class RecaptionDialog(QDialog):
     """Options of Re-caption flagged: which prompt (the one in the dock, or a saved one) and the token limit.
     Nothing here is saved to the settings: the answers are for this one run.
 
-    `count` images are flagged for something other than their length; `too_long` are flagged only for being too
-    long, and are re-captioned only when their box is ticked (see include_too_long). `second`: the name of the second
-    prompt set in the window, which this run does not use."""
+    `count` images are flagged for something other than these two; `too_long` are flagged only for being too
+    long, and `vision` only because the model thinks a detail doesn't match the image (some are too long as well).
+    Those may be good captions: each group is re-captioned only when its box is ticked (see include_too_long and
+    include_vision). `second`: the name of the second prompt set in the window, which this run does not use."""
 
-    def __init__(self, count, prompts, max_tokens, parent=None, too_long=0, second=""):
+    def __init__(self, count, prompts, max_tokens, parent=None, too_long=0, second="", vision=0):
         super().__init__(parent)
         self.setWindowTitle("Re-caption flagged")
         self.setMinimumWidth(420)
         self.prompts = prompts
         lay = QVBoxLayout(self)
-        self.count, self.too_long = count, too_long
+        self.count, self.too_long, self.vision = count, too_long, vision
         self.head = QLabel()
         self.head.setStyleSheet("font-weight: 600;")
         lay.addWidget(self.head)
@@ -189,6 +190,15 @@ class RecaptionDialog(QDialog):
             self.long_box = QCheckBox(f"Also re-caption {too_long:,} that {'is' if too_long == 1 else 'are'} "
                                       "only too long")
             lay.addWidget(self.long_box)
+        self.vision_box = None
+        if vision > 0:
+            self.vision_box = QCheckBox(f"Also re-caption {vision:,} flagged only by Check against image")
+            lay.addWidget(self.vision_box)
+            maybe = QLabel("The model thinks a detail there doesn't match the image, and it can be wrong. Look at them "
+                           "first (Needs review, \"Doesn't match\"): re-captioning replaces the whole caption.")
+            maybe.setObjectName("hint")
+            maybe.setWordWrap(True)
+            lay.addWidget(maybe)
         note = QLabel("Their captions are replaced by new ones. Ctrl+Z in the main window takes the run back.")
         note.setWordWrap(True)
         lay.addWidget(note)
@@ -226,8 +236,9 @@ class RecaptionDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         lay.addWidget(self.buttons)
-        if self.long_box is not None:
-            self.long_box.toggled.connect(self._update_head)
+        for box in (self.long_box, self.vision_box):
+            if box is not None:
+                box.toggled.connect(self._update_head)
         self._update_head()
 
     def _prompt_picked(self, *_):
@@ -245,7 +256,8 @@ class RecaptionDialog(QDialog):
         self._filled = self.tokens.value()
 
     def _update_head(self, *_):
-        n = self.count + (self.too_long if self.include_too_long else 0)
+        n = (self.count + (self.too_long if self.include_too_long else 0)
+             + (self.vision if self.include_vision else 0))
         self.head.setText(f"Re-caption {n:,} flagged image{'' if n == 1 else 's'}")
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(n > 0)
 
@@ -253,6 +265,11 @@ class RecaptionDialog(QDialog):
     def include_too_long(self):
         """True when the images that are only too long are to be re-captioned as well."""
         return self.long_box is not None and self.long_box.isChecked()
+
+    @property
+    def include_vision(self):
+        """True when the images flagged only by the image check are to be re-captioned as well."""
+        return self.vision_box is not None and self.vision_box.isChecked()
 
     def choice(self):
         """(saved prompt as {name, system, user}, or None for the current prompt, max new tokens)."""

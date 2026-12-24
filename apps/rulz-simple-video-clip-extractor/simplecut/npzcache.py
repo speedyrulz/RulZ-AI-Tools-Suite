@@ -51,9 +51,9 @@ def save_npz(path: str, video: str, version: int, arrays: dict, stamp: tuple[int
         return False
 
 
-def load_npz(path: str, video: str, version: int, names: tuple[str, ...]) -> dict | None:
+def load_npz(path: str, video: str, version: int, names: tuple[str, ...], extra: tuple[str, ...] = ()) -> dict | None:
     """The named arrays stored for this video, or None (never stored, another file of that name
-    since, another version, or unreadable)."""
+    since, another version, or unreadable). An `extra` one that isn't there or can't be read is left out."""
     stamp = _file_stamp(video)
     if stamp is None:
         return None
@@ -63,7 +63,13 @@ def load_npz(path: str, video: str, version: int, names: tuple[str, ...]) -> dic
             if (meta.get("version") != version or int(meta["size"]) != stamp[0]
                     or abs(float(meta["mtime"]) - stamp[1]) >= 2.0):
                 return None
-            return {k: np.asarray(z[k]) for k in names}
+            found = {k: np.asarray(z[k]) for k in names}
+            for k in extra:
+                try:
+                    found[k] = np.asarray(z[k])
+                except Exception:  # noqa: BLE001 - as below
+                    pass
+            return found
     except Exception:  # noqa: BLE001 - missing, damaged or hand-made: read again
         return None
 

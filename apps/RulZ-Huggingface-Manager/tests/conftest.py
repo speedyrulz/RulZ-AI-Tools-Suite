@@ -54,6 +54,14 @@ def nothing_remembered(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def transfers_in_process(monkeypatch):
+    """A transfer runs in this process, where the tests' fakes are, and not in a child of its own. (The tests of the
+    child put ``transfers.in_child`` back.)"""
+    from rulz_hf_manager import transfers
+    monkeypatch.setattr(transfers, 'execute', transfers.perform)
+
+
+@pytest.fixture(autouse=True)
 def no_vast_key_files(monkeypatch):
     """No vastai CLI key file is ever read. HOME is moved above, but in WSL ``_key_files`` also looks in the Windows
     home (``windows_home_in_wsl``), which holds the owner's real key: a test that reached the real list_instances would

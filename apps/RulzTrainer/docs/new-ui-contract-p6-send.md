@@ -82,7 +82,10 @@ send moves on with only `/app/` open.
   Send dialog reads the draft as it is (`{"id", "rev"}`).
   - It sends one run. A seeds run set is 409 `seeds`.
   - What matters only on this PC's GPUs (`SendHooks.warnings` = webui.start_warnings, as the classic `send_job`) is
-    listed as warnings and does not block.
+    listed as warnings and does not block. So is a dataset with ignored areas (`ignore_masks`) that goes to an instance
+    whose Trainer is too old to know them: it would train the painted parts too. The send itself is then refused
+    (`SendError`) unless it has `update` true; one whose Trainer could not be looked at before stops at its `files`
+    step, before any upload.
 
 ## Routes
 

@@ -1,11 +1,11 @@
 import { useEffect } from 'react'
 import { Share2, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { TOO_OLD_FOR_PDFS } from '../lib/pdfUpload'
-import { releaseShared, onShared, takeShared, waitingFor, type SharedItem } from '../lib/share'
+import { TOO_OLD_FOR_PDFS, TOO_OLD_FOR_PICTURES } from '../lib/pdfUpload'
+import { onlyPictures, releaseShared, onShared, takeShared, waitingFor, type SharedItem } from '../lib/share'
 import { useComposer } from '../stores/composer'
 import { useLink } from '../stores/link'
-import { addSharedPdfs, checkBeforeShare, usePdf, usePdfScope, useProjectCurrent } from '../stores/pdf'
+import { addSharedFiles, checkBeforeShare, usePdf, usePdfScope, useProjectCurrent } from '../stores/pdf'
 import { useUi } from '../stores/ui'
 import { useWorkspace } from '../stores/workspace'
 import { IconButton } from './ui'
@@ -15,9 +15,9 @@ const forget = (item: SharedItem | null): void => {
 }
 
 /**
- * Takes what other apps share into RulZ Agent (a link or text, or PDFs) and uses it as soon as a project is
- * open on a connected computer: text goes on a new line in the message box, PDFs go through the normal PDF
- * upload. Until then it waits, and a strip says what for, with a way to drop it.
+ * Takes what other apps share into RulZ Agent (a link or text, or PDFs and pictures) and uses it as soon as a project is
+ * open on a connected computer: text goes on a new line in the message box, files go through the same upload
+ * as picked ones. Until then it waits, and a strip says what for, with a way to drop it.
  */
 export function ShareHost() {
   const pending = useComposer((s) => s.pendingShare)
@@ -63,9 +63,9 @@ export function ShareHost() {
       useComposer.getState().appendShared(project, pending.text)
     } else if (older) {
       forget(pending)
-      toast.error(TOO_OLD_FOR_PDFS)
+      toast.error(onlyPictures(pending.files) ? TOO_OLD_FOR_PICTURES : TOO_OLD_FOR_PDFS)
     } else {
-      for (const p of addSharedPdfs(pending.files)) toast.error(p)
+      for (const p of addSharedFiles(pending.files)) toast.error(p)
     }
     useUi.getState().go('workspace')
     useUi.getState().setTab('chat')

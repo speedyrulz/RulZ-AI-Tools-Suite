@@ -169,7 +169,8 @@ export function Dialog({
   children,
   footer,
   className,
-  onOpenAutoFocus
+  onOpenAutoFocus,
+  onInteractOutside
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -180,6 +181,8 @@ export function Dialog({
   className?: string
   /** Where the keyboard focus goes when the dialog opens: call preventDefault and focus the button that is the safe answer. */
   onOpenAutoFocus?: (event: Event) => void
+  /** A click beside the dialog closes it: call preventDefault where that would come by accident. */
+  onInteractOutside?: (event: Event) => void
 }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -187,6 +190,7 @@ export function Dialog({
         <RDialog.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <RDialog.Content
           onOpenAutoFocus={onOpenAutoFocus}
+          onInteractOutside={onInteractOutside}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[86vh] w-[520px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col',
             'rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)]',

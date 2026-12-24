@@ -3182,6 +3182,94 @@ def test_an_older_trainer_refusing_a_unit_is_told_to_update(world):
         fleet_module.check_entries(world.fleet, [entry])
 
 
+# ---------------------------------------------------------------- ignored areas and a Trainer that does not know them
+
+def painted(folder):
+    """A dataset folder with one photo that has ignored areas (ignoremask.py)."""
+    (folder / "ignore_masks").mkdir(parents=True)
+    (folder / "a.png").write_bytes(b"x")
+    (folder / "ignore_masks" / "a.png.mask").write_bytes(b"mask")
+    return folder
+
+
+def knows_masks(world, **by_id):
+    """Whether each machine's Trainer knows ignored areas, and its start's refusal when it does not."""
+    for m, knows in by_id.items():
+        machine = world.machines[m.lstrip("m")]
+        snap = machine.snapshot
+        machine.snapshot = lambda snap=snap, knows=knows: dict(snap(), ignore_masks=knows)
+        if not knows:
+            machine.refuse = "set has pictures with ignored areas, and the Trainer is too old to know them"
+
+
+def test_a_queued_run_with_ignored_areas_does_not_start_on_an_older_trainer(world, tmp_path):
+    """Refused before anything goes up; the next instance, whose Trainer knows them, takes the run."""
+    knows_masks(world, m1=False, m2=True)
+    world.fleet.enqueue("q1", {"steps": 1}, push=[painted(tmp_path / "newset")])
+    world.tick()
+    assert world.starts(1) == [] and world.sent == []
+    [entry] = world.fleet.read()["queue"]["waiting"]
+    assert entry["refused_by"] == ["1"] and "newset has pictures with ignored areas" in entry["refusal"]
+    assert "too old" in entry["refusal"] and "Update it first" in entry["refusal"]
+    world.tick()
+    assert world.starts(2) == ["q1"] and world.sent == [(2, ["newset"], "datasets")]
+    start = next(c for c in world.machines["2"].calls if c[0] == "start")
+    assert "--ignored-areas" in start
+
+
+def test_a_run_without_ignored_areas_still_starts_on_an_older_trainer(world, tmp_path):
+    knows_masks(world, m1=False)
+    world.machines["1"].refuse = ""
+    world.fleet.set_instance(2, enabled=False)
+    (tmp_path / "newset").mkdir()
+    reg = painted(tmp_path / "reg")  # (no version uses the masks of regularisation pictures)
+    world.fleet.enqueue("q1", {"steps": 1, "reg_dir": str(reg)}, push=[tmp_path / "newset"], local="upload")
+    world.tick()
+    assert world.starts(1) == ["q1"]
+    assert not any("--ignored-areas" in c for c in world.machines["1"].calls)
+
+
+def test_the_check_refuses_ignored_areas_unless_another_instance_may_know_them(world, tmp_path):
+    knows_masks(world, m1=False, m2=True)
+    world.tick()
+    folder = painted(tmp_path / "newset")
+    [entry] = world.fleet.plan("q", {"steps": 5}, push=[folder])
+    [plan] = fleet_module.check_entries(world.fleet, [entry])
+    assert "too old to know them" in plan["note"]  # (instance 2 takes it)
+    [here] = world.fleet.plan("q", {"steps": 5}, push=[folder], instance=1)
+    with pytest.raises(Refused, match="too old to know them"):
+        fleet_module.check_entries(world.fleet, [here])
+    knows_masks(world, m2=False)
+    world.tick()
+    with pytest.raises(Refused, match="too old to know them"):
+        fleet_module.check_entries(world.fleet, [entry])
+
+
+@pytest.mark.parametrize("knows", [False, True])
+def test_the_agent_refuses_a_painted_dataset_on_an_install_older_than_ignored_areas(install, capsys, knows):
+    """Whichever way the run gets there: a dataset already on the instance, or one the sender says is on its way."""
+    make_job("base")
+    if knows:
+        (install / "rulztrainer").mkdir()
+        (install / "rulztrainer" / "ignoremask.py").write_text("", encoding="utf-8")
+    args = ("start", "--job", "new", "--from", "base", "--dry-run")
+    assert agent.main(list(args)) == 0
+    capsys.readouterr()
+
+    def refused(*more):
+        code = agent.main([*args, *more])
+        said = capsys.readouterr().err
+        assert (code == 0) == ("too old to know them" not in said), said
+        return code != 0
+
+    assert refused("--ignored-areas") is not knows
+    painted(install / "datasets" / "set" / "x")  # (a mask folder of a sub-folder is not the dataset's own)
+    assert not refused()
+    painted(install / "more")
+    (install / "more" / "ignore_masks").rename(install / "datasets" / "set" / "ignore_masks")
+    assert refused() is not knows
+
+
 def test_this_versions_agent_takes_a_unit_given_as_a_setting(install, capsys):
     make_job("base")
     code, plan = agent_json(capsys, "start", "--job", "units", "--from", "base", "--set", "probe_every_unit=epochs",

@@ -262,7 +262,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(self)) {
     // A command that started a helper, and behind a starter its long job.
     startOwn(['named', 'helper.pid'], { detached: true, stdio: 'ignore' })
     startOwn(['starter', 'named', 'long.pid'], { detached: true, stdio: 'ignore' })
-    writeFileSync('command.pid', JSON.stringify({ pid: process.pid }))
+    writeFileSync('command.pid', JSON.stringify({ pid: process.pid, startedAt: Math.round(Date.now() - process.uptime() * 1000) }))
     setTimeout(() => undefined, 60_000)
   }
   else if (argv[0] === 'env') {

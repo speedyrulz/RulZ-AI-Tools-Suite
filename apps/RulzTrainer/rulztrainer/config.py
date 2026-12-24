@@ -1735,6 +1735,10 @@ class TrainConfig:
     #                        "40", "75:5:40", or Fizgig's MOSS Slide "60:7:30:15:2"
     loss_weighting: str = "none"  # none | min_snr (sigma-based) | sigma_sqrt
     loss_type: str = "mse"  # mse | band (experimental, AI-Toolkit: frequency bands the noise has buried drop out)
+    signal_correction_noise: float = 0.0  # experimental, AI-Toolkit's do_signal_correction_noise: mix this much of the
+    #                                       inverted clean latent into the training noise, fading to none at pure noise
+    #                                       (losses.signal_correction). 0 = off, 0 to 1; AI-Toolkit's default is 0.1.
+    #                                       Not yet measured here. Not for Ostris MGIT, which trains without noise
 
     # --- saving / sampling ---
     save_every: int = 250
@@ -3083,6 +3087,8 @@ class TrainConfig:
             raise ValueError(f"lora_ema must be 0 (off) or a decay below 1, got {self.lora_ema!r}")
         if str(self.ema_on_cpu).lower() not in ("auto", "on", "off"):
             raise ValueError(f"ema_on_cpu must be auto, on or off, got {self.ema_on_cpu!r}")
+        if not 0.0 <= self.signal_correction_noise <= 1.0:
+            raise ValueError(f"signal_correction_noise must be 0 (off) to 1, got {self.signal_correction_noise!r}")
         if not 0.0 <= self.weight_noise <= 0.1:
             raise ValueError(f"weight_noise must be 0 (off) to 0.1, got {self.weight_noise!r}")
         if self.weight_noise_mode not in ("relative", "absolute"):
