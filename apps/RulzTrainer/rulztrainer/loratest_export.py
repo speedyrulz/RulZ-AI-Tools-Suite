@@ -17,6 +17,7 @@ import json
 import math
 import os
 import sys
+import textwrap
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -105,6 +106,64 @@ def _is_winner(winner: dict | None, contestant_id: str, strength: float) -> bool
         return str(w_id) == str(contestant_id) and _skey(w_str) == _skey(strength)
     except (TypeError, ValueError):
         return False
+
+
+def _measured(results: dict) -> bool:
+    """Whether the test has the extra measures (testmeasures.py); an older Trainer's test exports as it always did."""
+    return isinstance(results.get("measures"), dict)
+
+
+def _column_name(label: str, strength: float, measured: bool) -> str:
+    """With the measures, strength 0 reads as what it is: the base model without any LoRA."""
+    return "No LoRA" if measured and _skey(strength) == 0 else label
+
+
+def _framing_text(framing) -> str:
+    return f"{framing['kept']} of {framing['counted']}" if isinstance(framing, dict) and framing.get("counted") else "-"
+
+
+def _yes_no(v, yes: str = "yes") -> str:
+    return "-" if v is None else (yes if v else "no")
+
+
+def _marks(entry: dict, limit=None) -> list[str]:
+    """"framing lost", "soft" and "copy" for a picture (limit: its column's copy limit) or a column."""
+    out = []
+    if entry.get("kept") is False:
+        out.append("framing lost")
+    if entry.get("soft") is True:
+        out.append("soft")
+    copy = entry.get("copy")
+    if entry.get("copied") or (limit is not None and isinstance(copy, (int, float)) and copy > limit):
+        out.append("copy")
+    return out
+
+
+def _winner_is_base(results: dict) -> bool:
+    """Whether the winner is strength 0: the base model alone, so no LoRA may be named for it."""
+    w = results.get("winner")
+    return isinstance(w, dict) and w.get("contestant") is not None and w.get("strength") is not None \
+        and _skey(w["strength"]) == 0
+
+
+def _no_save_text(results: dict) -> str:
+    """Said beside a base-model winner; not of a stopped test, whose other columns may never have been rendered."""
+    return "" if results.get("complete") is False else " No save scored higher."
+
+
+def _suggestion(results: dict, label_of: dict) -> tuple[str, str, str]:
+    """(the advisory suggestion, what it found, what it did not check); ("", "", "") without one."""
+    s = results.get("suggested")
+    if not isinstance(s, dict):
+        return "", "", ""
+    if s.get("contestant") is None or s.get("strength") is None:
+        head = "No suggestion."
+    else:
+        cid = str(s["contestant"])
+        head = f"Advice only: {label_of.get(cid, cid)} ({cid}) at strength {float(s['strength']):.2f}."
+    left = s.get("not_checked")
+    unchecked = "Not checked: " + ", ".join(str(x) for x in left) + "." if left else ""
+    return head, str(s.get("why") or ""), unchecked
 
 
 def _contestants(spec: dict, results: dict) -> list[dict]:
@@ -409,8 +468,14 @@ def _build_grid_page(
         col_score = _fmt_score(col_rec.get("combined"))
         is_win = _is_winner(winner, cid, strength)
 
-        line1 = _clip_text(draw, ("* " if is_win else "") + label, font, max(16, cell - 8))
-        line2 = _clip_text(draw, f"s={strength:.2f} ({col_score})", small_font, max(16, cell - 8))
+        measured = _measured(results)
+        extra = []
+        if measured:
+            framing = col_rec.get("framing")
+            extra = ([f"framing {_framing_text(framing)}"] if _framing_text(framing) != "-" else []) + _marks(col_rec)
+        line1 = _clip_text(draw, ("* " if is_win else "") + _column_name(label, strength, measured), font,
+                           max(16, cell - 8))
+        line2 = _clip_text(draw, ", ".join([f"s={strength:.2f} ({col_score})", *extra]), small_font, max(16, cell - 8))
         w1, h1 = _text_box(draw, line1, font)
         w2, h2 = _text_box(draw, line2, small_font)
         y1 = max(2, (header_h // 2 - h1) // 2)
@@ -478,6 +543,9 @@ def _build_grid_page(
 
             draw.rectangle([x0, sy0, x0 + cell - 1, sy1], fill=CARD_RGB, outline=GRID_RGB)
             score_str = _fmt_score(cell_rec.get("combined") if isinstance(cell_rec, dict) else None)
+            if isinstance(cell_rec, dict) and _measured(results):
+                limit = (columns.get((cid, _skey(strength))) or {}).get("copy_limit")
+                score_str = _clip_text(draw, ", ".join([score_str, *_marks(cell_rec, limit)]), small_font, cell - 4)
             sw, sh = _text_box(draw, score_str, small_font)
             draw.text(
                 (x0 + max(1, (cell - sw) // 2), sy0 + max(1, (score_h - sh) // 2)),
@@ -609,7 +677,9 @@ def _format_soup_weights(c: dict) -> str:
 def _spec_setting_rows(spec: dict, results: dict, contestants: list[dict]) -> list[tuple[str, str]]:
     """Key/value pairs describing the test settings for the Test sheet and PDF summary."""
     winner = results.get("winner") if isinstance(results.get("winner"), dict) else None
-    if winner and winner.get("contestant") is not None and winner.get("strength") is not None:
+    if _winner_is_base(results):
+        win_text = f"no LoRA (strength 0) ({_fmt_score(winner.get('combined'))}).{_no_save_text(results)}"
+    elif winner and winner.get("contestant") is not None and winner.get("strength") is not None:
         win_text = f"{winner['contestant']} @ {float(winner['strength']):.2f} ({_fmt_score(winner.get('combined'))})"
     else:
         win_text = "-"
@@ -670,6 +740,7 @@ def _spec_setting_rows(spec: dict, results: dict, contestants: list[dict]) -> li
         ("scale", str(results.get("scale") or "-")),
         ("scale_note", str(results.get("scale_note") or "-")),
         ("winner", win_text),
+        *_suggestion_rows(results, contestants),
         ("contestants", "; ".join(c_lines) if c_lines else "-"),
         *c_detail_rows,
         ("soups", "; ".join(s_lines) if s_lines else "-"),
@@ -693,6 +764,15 @@ def _spec_setting_rows(spec: dict, results: dict, contestants: list[dict]) -> li
         ("devices", devices_s),
     ]
     return rows
+
+
+def _suggestion_rows(results: dict, contestants: list[dict]) -> list[tuple[str, str]]:
+    if not _measured(results):
+        return []
+    parts = _suggestion(results, {str(c["id"]): str(c.get("label") or c["id"]) for c in contestants})
+    rows = [("suggested", " ".join(x for x in parts if x))] if parts[0] else []
+    return rows + [(f"{name}_note", str(m["note"])) for name, m in results["measures"].items()
+                   if isinstance(m, dict) and m.get("note")]
 
 
 def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
@@ -758,11 +838,22 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
         c.font = font
         return c
 
+    measured = _measured(results)
+    suggested = results.get("suggested") if isinstance(results.get("suggested"), dict) else {}
+
+    def write_number(ws, row_num: int, col_num: int, val, fmt: str, font: Font):
+        ok = isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+        c = ws.cell(row_num, col_num, val if ok else "-")
+        if ok:
+            c.number_format = fmt
+        c.font = font
+
     # 1. Cells sheet: one row per cell
     set_header(
         ws_cells,
-        ["Contestant", "Label", "Strength", "Prompt", "Kind", "Seed", "Face", "Body", "Gold", "Combined", "Image"],
-        [14, 24, 10, 8, 10, 8, 10, 10, 10, 12, 36],
+        ["Contestant", "Label", "Strength", "Prompt", "Kind", "Seed", "Face", "Body", "Gold", "Combined", "Image"]
+        + (["Clarity", "Framing", "Framing kept", "Copy score", "Closest photo"] if measured else []),
+        [14, 24, 10, 8, 10, 8, 10, 10, 10, 12, 36] + ([10, 12, 14, 12, 28] if measured else []),
     )
     cell_row = 2
     for c, strength in cols:
@@ -772,7 +863,7 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
             kind = str(kinds[prompt_idx]) if prompt_idx < len(kinds) else "-"
             img_rel = rec.get("image") or f"images/{cid}/s{float(strength):.2f}_p{prompt_idx}_seed{seed}.png"
             write_text(ws_cells, cell_row, 1, cid).font = txt_font
-            write_text(ws_cells, cell_row, 2, label_of.get(cid, cid)).font = txt_font
+            write_text(ws_cells, cell_row, 2, _column_name(label_of.get(cid, cid), strength, measured)).font = txt_font
             sc = ws_cells.cell(cell_row, 3, round(float(strength), 2))
             sc.font = txt_font
             sc.number_format = "0.00"
@@ -784,13 +875,20 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
             write_score_cell(ws_cells, cell_row, 9, rec.get("gold"), txt_font)
             write_score_cell(ws_cells, cell_row, 10, rec.get("combined"), txt_font)
             write_text(ws_cells, cell_row, 11, str(img_rel)).font = txt_font
+            if measured:
+                write_score_cell(ws_cells, cell_row, 12, rec.get("clarity"), txt_font)
+                write_text(ws_cells, cell_row, 13, str(rec.get("frame") or "-")).font = txt_font
+                write_text(ws_cells, cell_row, 14, _yes_no(rec.get("kept"))).font = txt_font
+                write_number(ws_cells, cell_row, 15, rec.get("copy"), "0.00", txt_font)
+                write_text(ws_cells, cell_row, 16, str(rec.get("copy_of") or "-")).font = txt_font
             cell_row += 1
 
     # 2. Columns sheet: one row per column, winner row bold
     set_header(
         ws_cols,
-        ["Contestant", "Label", "Strength", "Face", "Body", "Gold", "Combined", "Cells", "Winner"],
-        [14, 24, 10, 10, 10, 10, 12, 8, 10],
+        ["Contestant", "Label", "Strength", "Face", "Body", "Gold", "Combined", "Cells", "Winner"]
+        + (["Framing kept", "Clarity", "Soft", "Copy score", "Copies", "Suggested"] if measured else []),
+        [14, 24, 10, 10, 10, 10, 12, 8, 10] + ([14, 10, 8, 12, 10, 12] if measured else []),
     )
     col_row = 2
     for c, strength in cols:
@@ -800,7 +898,7 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
         row_font = bold_font if is_win else txt_font
 
         write_text(ws_cols, col_row, 1, cid).font = row_font
-        write_text(ws_cols, col_row, 2, label_of.get(cid, cid)).font = row_font
+        write_text(ws_cols, col_row, 2, _column_name(label_of.get(cid, cid), strength, measured)).font = row_font
         sc = ws_cols.cell(col_row, 3, round(float(strength), 2))
         sc.font = row_font
         sc.number_format = "0.00"
@@ -812,8 +910,17 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
         nc.font = row_font
         wc = ws_cols.cell(col_row, 9, "winner" if is_win else "")
         wc.font = row_font
+        if measured:
+            write_text(ws_cols, col_row, 10, _framing_text(rec.get("framing"))).font = row_font
+            write_score_cell(ws_cols, col_row, 11, rec.get("clarity"), row_font)
+            write_text(ws_cols, col_row, 12, _yes_no(rec.get("soft"), "soft")).font = row_font
+            write_number(ws_cols, col_row, 13, rec.get("copy"), "0.00", row_font)
+            write_number(ws_cols, col_row, 14, rec.get("copied"), "0", row_font)
+            here = str(suggested.get("contestant")) == cid and suggested.get("strength") is not None \
+                and _skey(suggested["strength"]) == _skey(strength)
+            write_text(ws_cols, col_row, 15, "suggested" if here else "").font = row_font
         if is_win:
-            for j in range(1, 10):
+            for j in range(1, ws_cols.max_column + 1):
                 ws_cols.cell(col_row, j).fill = win_fill
         col_row += 1
 
@@ -862,7 +969,15 @@ def export_pdf(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     n_grid_pages, grid_pages = _build_grid_pages(root, spec, results, cell=cell, max_cols=max_cols, max_rows=max_rows)
-    table_chunks = _paginate_slices(cols, PDF_TABLE_ROWS_PER_PAGE)
+    measured = _measured(results)
+    head, why, unchecked = _suggestion(results, label_of) if measured else ("", "", "")
+    # wrapped, never cut: the counts and what was not checked are part of the advice. (line, is the headline)
+    advice = [(x, True) for x in textwrap.wrap(head, 90)] + [(x, False) for x in textwrap.wrap(why, 120)
+                                                             + textwrap.wrap(unchecked, 120)]
+    # the winner card grows by those lines, and the first table page shrinks by as much
+    taller = 0.05 + 0.18 * len(advice) if advice else 0.0
+    first = PDF_TABLE_ROWS_PER_PAGE - math.ceil(taller / 0.22)
+    table_chunks = [cols[:first]] + (_paginate_slices(cols[first:], PDF_TABLE_ROWS_PER_PAGE) if cols[first:] else [])
 
     table_cols = [
         ("Contestant", 0.0),
@@ -874,6 +989,10 @@ def export_pdf(
         ("Combined", 6.05),
         ("Cells", 6.8),
     ]
+    if measured:  # narrower, for framing kept, clarity and the closest photo
+        table_cols = list(zip(["Contestant", "Label", "Strength", "Face", "Body", "Gold", "Combined", "Cells",
+                               "Framing", "Clarity", "Copy"],
+                              [0.0, 0.75, 2.05, 2.7, 3.15, 3.6, 4.05, 4.7, 5.05, 5.8, 6.4]))
 
     def make_page(title: str, page_num: int):
         page = R.Page(plt, W, H, dpi=150)
@@ -907,6 +1026,13 @@ def export_pdf(
                 _fmt_score(rec.get("combined")),
                 str(int(rec.get("n") or 0)),
             ]
+            if measured:
+                copy = rec.get("copy")
+                vals[1] = R._short(_column_name(label_of.get(cid, cid), strength, measured), 17)
+                vals += [_framing_text(rec.get("framing")) + (" soft" if rec.get("soft") else ""),
+                         _fmt_score(rec.get("clarity")),
+                         ("-" if not isinstance(copy, (int, float)) else f"{copy:.2f}")
+                         + (" copy" if rec.get("copied") else "")]
             for (_label, dx), val in zip(table_cols, vals):
                 page.text(
                     tx + dx,
@@ -934,8 +1060,12 @@ def export_pdf(
         page1.text(0.5, H - 0.3, f"RulZ AI Trainer {R._version()}", size=7, color=R.FAINT)
 
         # Winner card
-        x, y, _w, _h = page1.card(0.5, 1.72, W - 1.0, 1.25, "Winner and test overview")
-        if winner and winner.get("contestant") is not None and winner.get("strength") is not None:
+        x, y, _w, _h = page1.card(0.5, 1.72, W - 1.0, 1.25 + taller, "Winner and test overview")
+        if _winner_is_base(results):
+            win_headline = (f"Winner: no LoRA (strength 0)  -  combined {_fmt_score(winner.get('combined'))}."
+                            f"{_no_save_text(results)}")
+            win_color = R.AQUA
+        elif winner and winner.get("contestant") is not None and winner.get("strength") is not None:
             w_cid = str(winner["contestant"])
             w_str = float(winner["strength"])
             w_label = label_of.get(w_cid, w_cid)
@@ -962,11 +1092,14 @@ def export_pdf(
         note_line = str(results.get("scale_note") or ("Test stopped before all cells finished." if not complete else ""))
         if note_line:
             page1.text(x, y + 0.56, R._short(note_line, 105), size=7.8, color=R.ORANGE if not complete else R.MUTED)
+        for i, (line, is_head) in enumerate(advice):
+            page1.text(x, y + 0.78 + 0.18 * i, line, size=8.6 if is_head else 7.6, color=R.INK if is_head else R.MUTED,
+                       weight="bold" if is_head else "normal")
 
         # Prompt key card on page 1
         shown_prompts = prompt_entries[:6] or [(0, "-", "-")]
         pkey_card_h = 0.48 + 0.18 * len(shown_prompts)
-        px, py, _pw, _ph = page1.card(0.5, 3.10, W - 1.0, pkey_card_h, "Prompt key")
+        px, py, _pw, _ph = page1.card(0.5, 3.10 + taller, W - 1.0, pkey_card_h, "Prompt key")
         for p_i, (p_idx, p_kind, p_txt) in enumerate(shown_prompts):
             page1.text(px, py + p_i * 0.18, f"p{p_idx} ({p_kind}): {p_txt}", size=7.8, color=R.INK)
 
@@ -977,7 +1110,7 @@ def export_pdf(
             if n_table_pages == 1
             else f"Columns (contestant x strength, page 1 of {n_table_pages})"
         )
-        draw_column_table(page1, 3.10 + pkey_card_h + 0.14, table_chunks[0], first_table_title)
+        draw_column_table(page1, 3.10 + taller + pkey_card_h + 0.14, table_chunks[0], first_table_title)
         pdf.savefig(page1.fig, facecolor=R.SURFACE)
         plt.close(page1.fig)
 

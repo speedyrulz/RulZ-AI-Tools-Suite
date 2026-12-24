@@ -306,6 +306,25 @@ way, the numbers are on the run's own scale; otherwise on the references' scale,
 label on that run here in Previous Runs. Tests are kept and reopen without rendering again; **Export** saves the grid as
 pictures (8 x 8 per page), a spreadsheet and a PDF.
 
+### Framing, softness, copies and the suggestion
+
+The likeness score does not see everything, so a test now also checks each column for:
+
+- **Framing:** how many pictures kept the framing their prompt asks for (headshot, waist-up, full body). Prompts that
+  name no framing are not counted.
+- **Soft:** its pictures are much less crisp than in the other columns.
+- **Copy:** a picture is very close to one of the run's training photos (the copy check, SSCD; a 99 MB download the
+  first time; not run when the run's copy check is off or its dataset folders are not on this machine).
+
+**Also render without the LoRA** (ticked for a new test) adds one column of the base model alone, one more picture per
+prompt and seed, to compare against.
+
+Under the winner, **Suggested** names the file and strength the test would take: the highest likeness among those that
+kept the framing, are not soft and copy nothing, at the lower strength when two are within 2 points. It shows what it
+counted and what it did not check, and says so when no save beats the model without a LoRA. It is advice only: its
+limits are not yet checked against many real tests. The winner is still the highest likeness. Older tests open and
+export as before.
+
 Limits: runs that render video clips (`probe_frames` above 1) cannot be tested; two or more GPUs need plain LoRA, LoKr
 or LoHa files covering the same layers (GLoRA, OFT and DoRA files need one GPU); large models may not fit a 16 GB card
 (use an instance).

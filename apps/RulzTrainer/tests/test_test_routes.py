@@ -4,6 +4,7 @@ classic tab shares). On the fake runs and tests of scripts/demo_runs.py in a tem
 download, blind compare of test columns (the very votes the classic tab writes), exports, and that the classic tab and
 the routes go through the same functions with the same refusals. No GPU, no tester process, no instance contacted."""
 import contextlib
+import io
 import json
 import os
 import sys
@@ -1034,6 +1035,31 @@ def test_exports_of_an_instance_test_use_the_checked_data(world):
     assert results["cells"][0]["image"] == "images/c1/s1.00_p0_seed1.png" and "C:\\Users" not in results["scale_note"]
     assert "lora" not in spec["contestants"][0]
     assert get(world, f"/tests/4242/{tid}").json()["exports"]["grid"] == ["grid.jpg"]  # (export-checked/'s)
+
+
+def test_the_exports_of_an_instance_test_keep_the_measures_and_its_one_column_without_a_lora(world):
+    from openpyxl import load_workbook
+
+    tid = "t20261201-000000-e1e1"
+    spec = demo_runs.demo_test_spec(tid, "pulled", [
+        {"id": c, "label": c, "lora": f"output/vast-run/{c}.safetensors", "config": "c"} for c in ("c1", "c2")])
+    spec.update(strengths=[0.0, 1.0], without_once=True)
+    said = {"ok": True, "note": None}
+    _pulled(world, tid=tid, spec=spec, results={
+        "complete": True, "cells": [],
+        "columns": [{"contestant": c, "strength": s, "combined": 50, "n": 4, "clarity": 12.0, "soft": False,
+                     "framing": {"kept": 3, "counted": 4, "base_miss": 0}, "copy": 0.2, "copied": 0}
+                    for c, s in (("c1", 0.0), ("c1", 1.0), ("c2", 1.0))],
+        "measures": {"clarity": said, "framing": said, "copy": said},
+        "suggested": {"contestant": "c2", "strength": 1.0, "why": "Framing kept 3 of 4.", "not_checked": []}})
+    r = get(world, f"/tests/4242/{tid}/file/scores")
+    assert r.status_code == 200, r.text
+    wb = load_workbook(io.BytesIO(r.content))
+    head, *rows = [[c.value for c in row] for row in wb["Columns"]]
+    assert [(x[head.index("Contestant")], x[head.index("Strength")]) for x in rows] == [("c1", 0), ("c1", 1), ("c2", 1)]
+    assert rows[2][head.index("Framing kept")] == "3 of 4" and rows[2][head.index("Suggested")] == "suggested"
+    settings = {row[0].value: row[1].value for row in wb["Test"].iter_rows()}
+    assert settings["suggested"] == "Advice only: c2 (c2) at strength 1.00. Framing kept 3 of 4."
 
 
 def test_a_pull_never_writes_into_export_checked(tmp_path):
