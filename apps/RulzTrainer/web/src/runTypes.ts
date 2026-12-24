@@ -109,6 +109,8 @@ export interface AfterInfo {
   /** The saved command (kept with every action). */
   command?: string
   counting: boolean
+  /** The countdown waits for a download from vast.ai (counting stays true, seconds_left is null). */
+  held?: boolean
   seconds_left: number | null
   notice: string
 }
@@ -457,6 +459,8 @@ export interface ComfyCopyAnswer {
   targets?: string[]
   copied?: string[]
   note?: string
+  /** The info card beside the copy (name.rulz.json); absent when it is switched off and there is nothing to say. */
+  card?: { written: boolean; note: string }
 }
 
 /** POST /runs/{id}/send-to-studio: the copy's answer, plus what was asked of the launcher. */

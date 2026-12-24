@@ -1,20 +1,25 @@
 import { Columns2, FlipHorizontal2, RotateCcw, X } from 'lucide-react'
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cn } from '../../lib/format'
 import { cellTitle, panBy, viewTransform, wheelFactor, wheelZooms, zoomAt, zoomKey, type ZoomView } from '../../lib/results'
+import { useDialogs } from '../../stores/dialogs'
 import { useResults, type CompareMode } from '../../stores/results'
 import { Button, Card, Segmented } from '../ui'
+import { useClips, type ClipLayer } from './ClipPlayer'
 import { useCellUrl } from './parts'
 
 /** A picture in a frame. Wheel zooms at the pointer and a drag pans; the view is shared, so panes show the same region. */
-function ZoomPane({
+export function ZoomPane({
   url,
   alt,
   view,
   onView,
   badge,
-  onTap
+  onTap,
+  label,
+  emptyText = 'No image',
+  over
 }: {
   url: string | undefined
   alt: string
@@ -23,7 +28,13 @@ function ZoomPane({
   badge: string
   /** Called for a click that was not a drag. */
   onTap?: () => void
+  /** The accessible name of the frame, when it is not the usual one. */
+  label?: string
+  emptyText?: string
+  /** Goes over the picture and moves with it (the clip of a video sweep). */
+  over?: (style: CSSProperties) => ReactNode
 }) {
+  const place: CSSProperties = { transform: viewTransform(view), transformOrigin: '0 0' }
   const frame = useRef<HTMLDivElement>(null)
   const latest = useRef({ view, onView })
   latest.current = { view, onView }
@@ -52,7 +63,7 @@ function ZoomPane({
       ref={frame}
       tabIndex={0}
       role="group"
-      aria-label={`${alt}. Plus and minus zoom, 0 resets.`}
+      aria-label={label ?? `${alt}. Plus and minus zoom, 0 resets.`}
       onKeyDown={(e) => {
         if (e.ctrlKey || e.metaKey || e.altKey) return
         const next = zoomKey(latest.current.view, e.key)
@@ -98,11 +109,12 @@ function ZoomPane({
           alt={alt}
           draggable={false}
           className="block h-auto w-full select-none"
-          style={{ transform: viewTransform(view), transformOrigin: '0 0' }}
+          style={place}
         />
       ) : (
-        <div className="flex aspect-square items-center justify-center text-xs text-muted">No image</div>
+        <div className="flex aspect-square items-center justify-center text-xs text-muted">{emptyText}</div>
       )}
+      {url && over?.(place)}
       <span className="pointer-events-none absolute top-2 left-2 inline-flex h-7 min-w-7 items-center justify-center rounded-md bg-accent px-2 text-sm font-bold text-accent-fg">
         {badge}
       </span>
@@ -119,11 +131,39 @@ const MODES: { value: CompareMode; label: string; icon: ReactNode }[] = [
 export function CompareView({ job, a, b }: { job: GridJob; a: GridCellRef; b: GridCellRef }) {
   const urlA = useCellUrl(job, a)
   const urlB = useCellUrl(job, b)
-  return <CompareFrame urlA={urlA} urlB={urlB} titleA={cellTitle(job, a)} titleB={cellTitle(job, b)} />
+  const flipB = useResults((s) => s.mode === 'flip' && s.flipShows === 'B')
+  const covered = useDialogs((s) => s.open > 0)
+  const clips = useClips(job, [a, b], { heard: flipB ? 1 : 0, covered })
+  return (
+    <CompareFrame
+      urlA={urlA}
+      urlB={urlB}
+      titleA={cellTitle(job, a)}
+      titleB={cellTitle(job, b)}
+      over={clips.layers}
+      controls={clips.controls}
+    />
+  )
 }
 
 /** Two pictures compared (any source): one at a time (flip with Space or a click) or next to each other. */
-export function CompareFrame({ urlA, urlB, titleA, titleB }: { urlA: string | undefined; urlB: string | undefined; titleA: string; titleB: string }) {
+export function CompareFrame({
+  urlA,
+  urlB,
+  titleA,
+  titleB,
+  over,
+  controls
+}: {
+  urlA: string | undefined
+  urlB: string | undefined
+  titleA: string
+  titleB: string
+  /** What goes over the pictures of A and B: their clips. */
+  over?: ClipLayer[]
+  /** Below the pictures: the one control of both clips. */
+  controls?: ReactNode
+}) {
   const mode = useResults((s) => s.mode)
   const setMode = useResults((s) => s.setMode)
   const flipShows = useResults((s) => s.flipShows)
@@ -184,7 +224,10 @@ export function CompareFrame({ urlA, urlB, titleA, titleB }: { urlA: string | un
             onView={setView}
             badge={shown}
             onTap={flip}
+            // Both stay there and play, so a flip shows the other one at the same moment of the clip.
+            over={(style) => over?.map((layer, i) => <Fragment key={i}>{layer({ style, hidden: (i === 0) !== (shown === 'A') })}</Fragment>)}
           />
+          {controls}
           <div className="mt-2 flex items-center justify-between gap-2">
             <p className="text-xs text-faint" aria-live="polite">
               Showing {shown}. Press Space or click the picture to flip.
@@ -196,10 +239,13 @@ export function CompareFrame({ urlA, urlB, titleA, titleB }: { urlA: string | un
           </div>
         </div>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
-          <ZoomPane url={urlA} alt={titleA} view={view} onView={setView} badge="A" />
-          <ZoomPane url={urlB} alt={titleB} view={view} onView={setView} badge="B" />
-        </div>
+        <>
+          <div className="grid gap-3 md:grid-cols-2">
+            <ZoomPane url={urlA} alt={titleA} view={view} onView={setView} badge="A" over={(style) => over?.[0]({ style })} />
+            <ZoomPane url={urlB} alt={titleB} view={view} onView={setView} badge="B" over={(style) => over?.[1]({ style })} />
+          </div>
+          {controls}
+        </>
       )}
     </Card>
   )

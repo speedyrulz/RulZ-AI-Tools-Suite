@@ -122,12 +122,12 @@ Quick notes: a note for an entry that has a draft waits until the draft is sent,
 
 ## 6. What the owner sees
 
-- Projects page: "3 scenes wait for your computer", opening a list: project, scene, when written, state (waiting, sending,
+- Projects page: "3 texts wait for your computer", opening a list: project, scene, when written, state (waiting, sending,
   needs you with the reason). Per row: Open, Copy text, Throw away (asks first).
 - A scene deleted on the computer: its text is in that list, with Copy text, and a line saying that restoring the scene
   from the trash sends it.
 - Chapters and scenes: a mark on scenes with unsent text.
-- Forgetting a computer with unsent text says how many scenes would be lost.
+- Forgetting a computer with unsent text says how many texts can't be sent any more, waiting quick notes included.
 
 ## 7. Tests (written first)
 

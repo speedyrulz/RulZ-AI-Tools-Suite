@@ -11,13 +11,14 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import math
 import os
 import time
 import uuid
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Sequence
 
 from image_detection import DetectionService, ImageInput, ModelServerDown, Tag
 from image_detection.decode_gate import decode_pixels
@@ -28,11 +29,15 @@ from .config import AppSettings
 from .crawler import ImageCandidate, PageError, Robots, load_page
 from .fetcher import FetchBlocked, FetchedImage, FetchError, FetchLine, HostGate, check_image_bytes, fetch_image
 from .folder import list_image_files
+from .library import (
+    AlreadySaved, Picture, SavedIndex, fill_prints, make_print, past_runs, prints_path, saved_pictures,
+)
 from .neardup import Fingerprint, NearDupIndex, fingerprint
 from .review import CAPPED_MESSAGE, NearMissStore, is_near_miss, recheck_items
 from .seen import SeenSet, load_seen
-from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, RunStorage, make_run_dir, run_dir_tag
+from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, Removed, RunStorage, make_run_dir, run_dir_tag
 from .signin import CONTEXT_VIEWPORT, load_session_state
+from .thumbs import sample_thumb
 from .urls import (
     in_path_scope, link_allowed, looks_like_login, looks_like_page, normalize_page_url, page_key, path_scope, risky_link,
     signin_key, site_key, url_origin,
@@ -41,6 +46,7 @@ from .urls import (
 log = logging.getLogger("crawler_app.runs")
 
 FINAL_STATUSES = {"done", "cancelled", "failed"}
+USER_PAUSE_MESSAGE = "Paused."  # Pause was pressed; every other message of a pause says why the app paused by itself
 ENGINE_DOWN_MESSAGE = "The model server is not responding. Start the model, then press Resume."
 DISK_FULL_MESSAGE = "The disk the matches are saved to is full. Free some space, then press Resume."
 SIGNED_OUT_MESSAGE = "The site seems to have signed you out; sign in again."
@@ -52,6 +58,12 @@ RISKY_START_MESSAGE = (
 TICK_S = 0.5  # how often the run publishes its stats and (at most) rewrites matches.json
 CLEANUP_TIMEOUT_S = 10.0  # the longest a cancel request, app shutdown or a browser close waits on cleanup
 READ_AHEAD = 4  # folder scans: files read (and fingerprinted) in worker threads ahead of the one being judged
+SAMPLE_SIZE = 20  # pictures a test (RunOptions.sample) shows to the model
+TOO_SMALL_MESSAGE = "too small to check"  # on a test's card, for a picture the model step left out
+# The time left goes by the pace of the last PACE_WINDOW_S seconds, and is given once there are this many to go by.
+PACE_WINDOW_S = 60.0
+PACE_MIN_S = 10.0
+PACE_MIN_PICTURES = 5
 AHEAD_MAX_MP = 25.0  # bigger ones are fingerprinted one at a time: READ_AHEAD decoded together hold no more than one of 100 MP
 
 def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
@@ -245,7 +257,11 @@ STAT_KEYS = (
     "pages_crawled", "pages_queued", "pages_failed", "pages_blocked", "images_blocked",
     "images_found", "images_fetched", "fetch_errors", "duplicates", "near_duplicates",
     "classified", "cached", "skipped", "too_small_mp", "originals", "errors", "matches", "links_filtered",
-    "near_misses", "seen_before", "next_pages",
+    "near_misses", "seen_before", "next_pages", "already_saved",
+    # 1.21.0, for Run.progress. images_done: how many of images_found are finished with, for whatever reason.
+    # files_listed: the files of a folder scan or the pictures of a re-check, once listed. reading_done: 1 once no more
+    # pictures come (the website is read, every file was looked at).
+    "images_done", "files_listed", "reading_done",
 )
 
 MAX_TAGS = 8  # descriptions per search
@@ -295,8 +311,19 @@ class RunOptions:
     # 1.18.0: follow each page's "next page" link at that page's own link depth. Off here (and in RunIn) so that runs
     # built in code, old runs and old queue items behave as before; the page's box is ticked and sends it.
     follow_next: bool = False
+    # 1.20.0: leave out the pictures any past search in the output folder already saved, whatever it searched for
+    # (library.py).
+    skip_saved: bool = False
+    # 1.21.0: "Test on 20 pictures": stops after SAMPLE_SIZE pictures, keeps every answer in memory (Run.samples) and
+    # writes nothing to disk. Not a field of RunIn, so Run again, the queue and matches.json never start one.
+    sample: bool = False
 
     def __post_init__(self) -> None:
+        if self.sample:  # a test shows what the checklist makes of the pictures there, seen or saved before or not
+            self.skip_saved = False
+            self.skip_seen_from = None
+        if self.recheck_from is not None:
+            self.skip_saved = False  # it judges saved pictures again: all of them would be left out
         if not self.tags:
             self.tags = [{"id": self.tag_id, "rubric": self.rubric, "threshold": self.threshold, "prompt": ""}]
         self.tags = [
@@ -322,6 +349,17 @@ class _Unfinished:
     copy: FetchedImage | None = None  # an identical copy found meanwhile (without its data): tried if this one fails
     pending: bool = True
     failures: int = 0
+
+
+def estimate_seconds(window: Sequence[tuple[float, int]], remaining: int) -> int | None:
+    """The seconds `remaining` pictures take at the pace of `window` ((time in seconds, pictures done by then), oldest
+    first); None while it holds too little to go by."""
+    if len(window) < 2:
+        return None
+    (began, before), (now, done) = window[0], window[-1]
+    if now - began < PACE_MIN_S or done - before < PACE_MIN_PICTURES:
+        return None
+    return math.ceil(max(0, remaining) * (now - began) / (done - before))
 
 
 class Run:
@@ -352,9 +390,20 @@ class Run:
         self._guess_of: dict[str, str] = {}  # sha256 -> the guessed address it first came from (see _repeated)
         self.review: NearMissStore | None = None  # near-misses, kept for review (set up with the run folder)
         self._cap_told = False
+        # A test (opts.sample). `samples` and `thumbs` stay once it has ended: they are all there is of it.
+        self.samples: dict[str, dict[str, Any]] = {}  # sha256 -> what its card shows (see _record_sample)
+        self.form_skip_saved = opts.skip_saved  # as the form had it: a test's options never have it on (create_test)
+        self.thumbs: dict[str, bytes] = {}  # sha256 -> a small JPEG of it; missing when none could be made
+        self._places: dict[str, int] = {}  # sha256 -> its place among the SAMPLE_SIZE, from 1, taken in _accept
+        self._queued_places: set[str] = set()  # the ones of them that are queued for the model, or were
+        self._sample_full = asyncio.Event()  # set once every place's picture is queued for the model
         self.seen = SeenSet()  # what this run is finished with, written to seen.json.gz
         self._prior_urls: set[str] = set()  # what the run named by skip_seen_from saw
         self._prior_sha: set[str] = set()
+        self._library = SavedIndex()  # skip_saved: what past searches saved, as it was when this run started
+        self.already_saved = AlreadySaved()  # the pictures skipped because of it, written to already_saved.json
+        self._set_aside: set[str] = set()  # their sha256
+        self._told_at = 0.0  # time.monotonic() of the last _tell
         self._neardup = NearDupIndex(opts.near_duplicates)
         self._groups: dict[str, int] = {}  # sha256 -> near-duplicate group, for images being judged
         self._fingerprints: dict[str, Fingerprint] = {}  # sha256 -> fingerprint, for images being judged
@@ -368,11 +417,15 @@ class Run:
                 else f"{host} asked us to slow down; using the page's copies of its images for {_duration(s)}"
             ),
         )
+        self._classify_q: asyncio.Queue[FetchedImage | None] | None = None  # see _new_classify_queue
         self._context: BrowserContext | None = None
         self._task: asyncio.Task | None = None
         self._cancelling = False
         self._saves: set[asyncio.Future] = set()  # matched files being written in worker threads
         self.control_count = 0  # bumped by every pause, resume and cancel (see the resume route)
+        self._paused_by = ""  # who made the last pause: "user" or "app" (see paused_by)
+        self._pace: deque[tuple[float, int]] = deque()  # (time.monotonic(), pictures done), for the time left
+        self._old_files = 0  # folder scans, "only new images": files an earlier search saw, taken out of images_found
         # 1.13.0: a saved sign-in was loaded into this run's browser context. Then links that could sign the user
         # out or change the account are not followed, and redirects to a sign-in page are watched for.
         self._signed_in = False
@@ -388,17 +441,19 @@ class Run:
     def start(self) -> None:
         self._task = asyncio.create_task(self._main(), name=f"run-{self.id}")
 
-    def pause(self, message: str = "Paused.") -> None:
+    def pause(self, message: str = USER_PAUSE_MESSAGE) -> None:
         self.control_count += 1  # even when already paused: a Resume still waiting for its health check must lose
         if self.status in FINAL_STATUSES or self.status == "paused":
             return
         self._resume.clear()
+        self._paused_by = "user" if message == USER_PAUSE_MESSAGE else "app"
         self._set_status("paused", message)
 
     def resume(self) -> None:
         if self.status != "paused":
             return
         self.control_count += 1
+        self._pace.clear()  # the time it was paused is not part of its pace
         self._set_status("running", "")
         self._resume.set()
 
@@ -428,6 +483,11 @@ class Run:
         return self.status in FINAL_STATUSES
 
     @property
+    def paused_by(self) -> str:
+        """While paused: "user" (Pause was pressed) or "app" (the model is down, the disk is full); "" otherwise."""
+        return self._paused_by if self.status == "paused" else ""
+
+    @property
     def matches(self) -> list[dict[str, Any]]:
         """The saved matches (the list copied under the storage's lock; entries are never changed in place)."""
         return self.storage.entries_copy() if self.storage is not None else []
@@ -450,6 +510,12 @@ class Run:
         self.stats[key] += n
         self._dirty = True
 
+    def _done_with(self, n: int = 1) -> None:
+        """`n` pictures counted in images_found are finished with, for whatever reason. The only place images_done goes
+        up: it equals images_found when a run ends by itself. Called once for every picture found: where it fails before
+        _accept, by _accept when it is not queued for the model, and when it has been judged (_classify_loop)."""
+        self._bump("images_done", n)
+
     def _error(self, text: str) -> None:
         self.errors.append(text)
         log.info("run %s: %s", self.id, text)
@@ -457,8 +523,15 @@ class Run:
 
     def _set_status(self, status: str, message: str = "") -> None:
         self.status, self.message = status, message
-        self._publish({"type": "status", "status": status, "message": message})
+        self._publish({"type": "status", "status": status, "message": message, "paused_by": self.paused_by})
         self._publish(self._stats_event())
+
+    def _tell(self, text: str, now: bool = False) -> None:
+        """How far the work before the search itself is, in the status line: at most twice a second (`now`: at once),
+        and never over a pause."""
+        if self.status in ("starting", "running") and (now or time.monotonic() - self._told_at >= TICK_S):
+            self._told_at = time.monotonic()
+            self._set_status(self.status, text)
 
     def _mark_running(self) -> None:
         """Starting -> running, unless Pause was pressed meanwhile: then it stays paused until Resume."""
@@ -467,25 +540,85 @@ class Run:
 
     def _stats_event(self) -> dict[str, Any]:
         self._dirty = False
-        return {"type": "stats", "stats": dict(self.stats), "current_page": self.current_page}
+        return {"type": "stats", "stats": dict(self.stats), "current_page": self.current_page,
+                "progress": self.progress()}
+
+    def _pictures_done(self) -> int:
+        """A test counts the cards it shows, any other run the pictures it is finished with."""
+        return len(self.samples) if self.opts.sample else self.stats["images_done"]
+
+    def progress(self, now: float | None = None) -> dict[str, Any]:
+        """How far the run is, for the page's bar and time left. `total` is None while it is not known: a website is
+        still being read, or a folder is not listed yet. It can go down (files seen before, copies in a test) but never
+        below `done`, which never goes down itself."""
+        s, o = self.stats, self.opts
+        found, done = s["images_found"], s["images_done"]
+        total: int | None = None
+        if s["files_listed"] and not s["reading_done"]:
+            # `found` is the larger one only for a re-check: its entries outside the search count whatever the limit is
+            total = max(found, min(s["files_listed"] - self._old_files, o.max_images))
+        elif s["reading_done"] or self.finished:
+            total = found
+        waiting = found - done
+        if o.sample:
+            cards = len(self.samples)
+            free = max(0, SAMPLE_SIZE - cards)
+            if total is not None:  # each picture not finished with gives one more card at most
+                total = cards + min(free, total - done)
+            done, waiting = cards, min(waiting, free)
+        # "Only new images" in a folder: whether a file is an old one shows when it is read, so until then `total` counts
+        # files that may leave it again. The time left takes as many of them for new as there were so far.
+        up_to = bool(self._prior_sha and s["files_listed"] and not s["reading_done"])
+        eta = None
+        if total is not None and self.status == "running":
+            left = total - done
+            if up_to:
+                unread = max(0, s["files_listed"] - self._old_files - found)
+                share = found / max(1, found + self._old_files)
+                left = min(left, waiting + math.ceil(unread * share))
+            now = time.monotonic() if now is None else now
+            eta = estimate_seconds([*self._pace, (now, done)], left)
+        web = not o.folder and o.recheck_from is None
+        return {
+            "done": done, "waiting": waiting, "total": total, "up_to": up_to,
+            "pages": s["pages_crawled"], "max_pages": o.max_pages if web else 0, "eta_s": eta,
+        }
+
+    def _note_pace(self, now: float | None = None) -> None:
+        """Remembers how many pictures are done by now (each tick). Kept: the last PACE_WINDOW_S seconds, and further
+        back while fewer than PACE_MIN_PICTURES were done in them, or a slow search would never show a time."""
+        if self.status != "running" or not self.stats["images_found"]:  # before the first picture there is no pace
+            return
+        now, done, pace = time.monotonic() if now is None else now, self._pictures_done(), self._pace
+        if not pace or pace[-1][1] != done:
+            pace.append((now, done))
+        while len(pace) > 2 and pace[1][0] <= now - PACE_WINDOW_S and done - pace[1][1] >= PACE_MIN_PICTURES:
+            pace.popleft()
 
     def snapshot(self) -> dict[str, Any]:
-        # The entries and their visible count from one read of the storage, so the two always agree
+        # The entries, the removed ones and their count from one read of the storage, so they always agree
         # (the live stats are updated a moment after a save changes what is visible).
         stats = dict(self.stats)
         matches: list[dict[str, Any]] = []
+        removed = Removed()
         if self.storage is not None:
-            matches, stats["matches"] = self.storage.state()
+            matches, stats["matches"], removed = self.storage.state()
         return {
             "id": self.id,
             "status": self.status,
             "message": self.message,
+            "paused_by": self.paused_by,
             "options": asdict(self.opts),
+            "form_skip_saved": self.form_skip_saved,
             "folder": str(self.storage.folder) if self.storage else None,
             "stats": stats,
+            "progress": self.progress(),
             "near_misses_capped": bool(self.review is not None and self.review.capped),
             "current_page": self.current_page,
             "matches": matches,  # saved entries are never changed in place
+            "removed": sorted(removed.names),  # as in RunStorage.view; nothing while the run goes on
+            "removed_problem": removed.problem,
+            "samples": sorted(self.samples.values(), key=lambda r: r["n"]),  # a test's pictures; [] for a search
             "errors": list(self.errors),
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -495,9 +628,10 @@ class Run:
         flush_error: str | None = None
         side_error: str | None = None
         next_flush = 0.0  # time.monotonic() before which matches.json is not rewritten
-        next_side = 0.0  # the same for near_misses.json and seen.json.gz
+        next_side = 0.0  # the same for near_misses.json, seen.json.gz and already_saved.json
         while True:
             await asyncio.sleep(TICK_S)
+            self._note_pace()
             if self._dirty:
                 self._publish(self._stats_event())
             if self.storage is not None and self.storage.dirty and time.monotonic() >= next_flush:
@@ -514,7 +648,8 @@ class Run:
                     flush_error = str(e)
                     if isinstance(e, OSError) and e.errno == errno.ENOSPC:  # nothing more is saved until there is room again
                         self.pause(DISK_FULL_MESSAGE)
-            if (self.seen.dirty or (self.review is not None and self.review.dirty)) and time.monotonic() >= next_side:
+            side = self.seen.dirty or self.already_saved.dirty or (self.review is not None and self.review.dirty)
+            if side and self.storage is not None and time.monotonic() >= next_side:
                 began = time.monotonic()
                 try:
                     await asyncio.to_thread(self._flush_sidecars)
@@ -527,13 +662,16 @@ class Run:
                     next_side = time.monotonic() + 5.0
 
     def _flush_sidecars(self, final: bool = False) -> None:
-        """Writes _review/near_misses.json and seen.json.gz when they changed (the seen file always on `final`: every
-        run has one). Both are tried; the first failure is raised after."""
+        """Writes _review/near_misses.json, already_saved.json and seen.json.gz when they changed (the seen file always
+        on `final`: every run has one). All are tried; the first failure is raised after."""
         first: Exception | None = None
         steps = []
-        seen = self.seen  # this one, also when the run ends (_release) while a write is under way
+        # these, also when the run ends (_release) while a write is under way
+        seen, already = self.seen, self.already_saved
         if self.review is not None:
             steps.append(self.review.flush)
+        if self.storage is not None and already.dirty:
+            steps.append(lambda: already.write(self.storage.folder))
         if self.storage is not None and (final or seen.dirty):
             steps.append(lambda: seen.write(self.storage.folder))
         for step in steps:
@@ -564,6 +702,7 @@ class Run:
         self._cancelling = True
         try:
             ticker.cancel()
+            self._empty_classify_queue()
             await self._saves_done()
             await self._finish(status, message)
         finally:
@@ -578,6 +717,7 @@ class Run:
         self._seen_hashes, self._prior_urls, self._prior_sha = set(), set(), set()
         self._unfinished, self._guess_of = {}, {}
         self._neardup = NearDupIndex(self.opts.near_duplicates)
+        self._library, self.already_saved, self._set_aside = SavedIndex(), AlreadySaved(), set()
         self.seen = SeenSet()
         self._context = None
         self._redirect_allowed = None
@@ -599,6 +739,19 @@ class Run:
                 self.seen.add_urls(self._prior_urls)
                 for sha in self._prior_sha:
                     self.seen.add_sha(sha)
+        if o.skip_saved:  # before the run folder is made: it is not in its own list, and a Cancel here leaves none
+            await self._load_library()
+        if not o.sample:  # a test has no folder: `storage` and `review` stay None
+            await self._open_folder(label)
+        if o.recheck_from is not None:
+            return await self._main_recheck()
+        if o.folder:
+            return await self._main_folder()
+        return await self._main_web()
+
+    async def _open_folder(self, label: str | None) -> None:
+        """Makes the run folder, with its first matches.json."""
+        o = self.opts
         folder = await asyncio.to_thread(
             make_run_dir, self.s.output_dir, o.url, run_dir_tag([t["id"] for t in o.tags]), None, label
         )
@@ -623,10 +776,11 @@ class Run:
             },
         )
         await asyncio.to_thread(self.storage.write_manifest)
-        if o.recheck_from is not None:
-            return await self._main_recheck()
-        if o.folder:
-            return await self._main_folder()
+        # A page that opened before now (looking through past searches can take minutes) was told of no folder yet.
+        self._publish({"type": "folder", "folder": str(folder)})
+
+    async def _main_web(self) -> tuple[str, str]:
+        o = self.opts
         # accept_downloads=False: a link that turns out to be a file download (a "download all" zip
         # behind /gallery/12/download) is refused, instead of streaming into a temp folder until
         # the run ends.
@@ -647,14 +801,98 @@ class Run:
         self._mark_running()
 
         fetch_q = FetchLine(200, self._gate)
-        classify_q: asyncio.Queue[FetchedImage | None] = asyncio.Queue(maxsize=self._in_flight())
+        classify_q = self._new_classify_queue()
         async with asyncio.TaskGroup() as tg:
-            tg.create_task(self._crawl(fetch_q))
-            tg.create_task(self._fetch_stage(fetch_q, classify_q))
+            crawl = tg.create_task(self._crawl(fetch_q))
+            fetch = tg.create_task(self._fetch_stage(fetch_q, classify_q))
             tg.create_task(self._classify_loop(classify_q))
+            if o.sample:
+                tg.create_task(self._stop_when_full(crawl, fetch, classify_q))
+        if self._sample_full.is_set():  # the pictures a full test never got to, still in line or being downloaded
+            self._done_with(self.stats["images_found"] - self.stats["images_done"])
         if self.stats["pages_crawled"] == 0 and not self._end_message:
             self._end_message = self.errors[-1] if self.errors else "No pages could be crawled."
-        return "done", self._end_message
+        return "done", self._end_message or self._nothing_new()
+
+    def _new_classify_queue(self) -> asyncio.Queue[FetchedImage | None]:
+        self._classify_q = asyncio.Queue(maxsize=self._in_flight())
+        return self._classify_q
+
+    def _empty_classify_queue(self) -> None:
+        """The run has ended: pictures still waiting for the model (after a Cancel, say) give their share of the byte
+        budget back."""
+        while self._classify_q is not None and not self._classify_q.empty():
+            if (img := self._classify_q.get_nowait()) is not None:
+                self._budget.release(len(img.data))
+
+    async def _stop_when_full(self, crawl: asyncio.Task, fetch: asyncio.Task, classify_q: asyncio.Queue) -> None:
+        """A test of a website: once the last of its pictures is queued for the model, reading pages and downloading
+        stop where they are. Left to end by themselves, a page still scrolling or a site that asked us to wait (up to 15
+        minutes) would keep a test going whose answers are all there."""
+        full = asyncio.ensure_future(self._sample_full.wait())
+        try:
+            await asyncio.wait((full, fetch), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            full.cancel()
+        if fetch.done():  # the website, or a limit, ran out first
+            return
+        crawl.cancel()
+        fetch.cancel()
+        await asyncio.wait((crawl, fetch))
+        self.stats["reading_done"] = 1
+        if fetch.cancelled():  # so it did not get to say that no more pictures come
+            await classify_q.put(None)
+
+    async def _load_library(self) -> None:
+        """What past searches saved (skip_saved), read once. Their folders are only read; fingerprints they do not have
+        are made from their pictures, which can take a while the first time (library.py keeps them)."""
+        out = self.s.output_dir
+        pictures: list[Picture] = []
+        unread: list[str] = []
+        names = await asyncio.to_thread(past_runs, out)
+        for n, name in enumerate(names, 1):
+            await self._resume.wait()
+            self._tell(f"Looking through past searches: {n} of {len(names)}")
+            try:
+                pictures += await asyncio.to_thread(saved_pictures, out, name)
+            except ValueError as e:
+                log.warning("run %s: a past search could not be read: %s", self.id, e)
+                unread.append(name)
+        if unread:
+            what = "A past search" if len(unread) == 1 else f"{len(unread)} past searches"
+            self._error(f"{what} could not be read, so what was saved there is not skipped: {', '.join(unread[:5])}")
+
+        async def go() -> bool:
+            await self._resume.wait()
+            return True
+
+        problem = await fill_prints(
+            pictures, prints_path(self.s), self._budget,
+            # not _fingerprint: running out of memory must not be kept as "has no fingerprint"
+            lambda data: make_print(data, getattr(self.svc, "decode_gate", None), fingerprint), go,
+            lambda done, total: self._tell(f"Looking at pictures saved earlier: {done} of {total}", now=done == 0),
+        )
+        if problem:
+            self._error("What was worked out about older pictures could not be kept, so the next search does it again: "
+                        f"{problem}")
+        self._library = await asyncio.to_thread(SavedIndex, pictures)
+        if self.message:
+            self._tell("", now=True)
+
+    def _nothing_new(self) -> str:
+        """The end message of a search that judged nothing because past ones have the pictures (skip_saved), else ""."""
+        s = self.stats
+        n = s["already_saved"]
+        if not n or s["classified"] or s["errors"]:
+            return ""
+        if n == s["images_fetched"] and not s["fetch_errors"] and not s["images_blocked"]:
+            text = "Nothing new: every picture was already saved by past searches."
+        else:
+            what = "1 picture was" if n == 1 else f"{n} pictures were"
+            text = f"Nothing new to check: {what} already saved by past searches."
+        if s["images_found"] >= self.opts.max_images:
+            text += f" Max images ({self.opts.max_images}) was reached; raise it to look further."
+        return text
 
     async def _signin_state(self) -> dict[str, Any] | None:
         """The saved sign-in for the start address's site, as a Playwright storage state (kept only in the browser
@@ -852,13 +1090,13 @@ class Run:
 
     async def _main_folder(self) -> tuple[str, str]:
         self._mark_running()
-        classify_q: asyncio.Queue[FetchedImage | None] = asyncio.Queue(maxsize=self._in_flight())
+        classify_q = self._new_classify_queue()
         async with asyncio.TaskGroup() as tg:
             tg.create_task(self._scan_folder(classify_q))
             tg.create_task(self._classify_loop(classify_q))
         if self.stats["images_found"] == 0 and self.stats["seen_before"] == 0 and not self._end_message:
             self._end_message = self.errors[-1] if self.errors else "No images found in that folder."
-        return "done", self._end_message
+        return "done", self._end_message or self._nothing_new()
 
     def _source_run_folder(self, name: str) -> Path:
         """The folder of an earlier run, by its name: plain names only, and only directly under the output
@@ -875,7 +1113,7 @@ class Run:
 
     async def _main_recheck(self) -> tuple[str, str]:
         self._mark_running()
-        classify_q: asyncio.Queue[FetchedImage | None] = asyncio.Queue(maxsize=self._in_flight())
+        classify_q = self._new_classify_queue()
         async with asyncio.TaskGroup() as tg:
             tg.create_task(self._scan_recheck(classify_q))
             tg.create_task(self._classify_loop(classify_q))
@@ -884,14 +1122,16 @@ class Run:
         return "done", self._end_message
 
     async def _scan_recheck(self, classify_q: asyncio.Queue) -> None:
-        """The pictures an earlier run kept (matches, hidden copies, near-misses), read from disk like a folder
+        """The pictures an earlier run kept (matches not removed, hidden copies, near-misses), read from disk like a folder
         scan; a file that is gone is skipped and counted as an error."""
         s = self.s
         items = await asyncio.to_thread(lambda: recheck_items(self._source_run_folder(self.opts.recheck_from)))
+        self.stats["files_listed"] = len(items)
         for item in items:
             if item["path"] is None:  # points outside the search: nothing is read, it is counted as an error
                 self._bump("images_found")
                 self._bump("fetch_errors")
+                self._done_with()
                 self._error(f"file {item['name']}: not inside this search's folder; skipped")
         items = [item for item in items if item["path"] is not None]
         where = {item["path"]: (item["url"], item["page"]) for item in items}
@@ -907,6 +1147,7 @@ class Run:
         # "Only new images": files seen before are not counted toward Max images (_accept), so all are listed.
         limit = None if self._prior_sha else o.max_images
         files = await asyncio.to_thread(list_image_files, root, o.recursive, s.output_dir, limit)
+        self.stats["files_listed"] = len(files)
         await self._read_ahead(
             files, lambda path: asyncio.to_thread(_read_local_image, path, root, s.max_image_bytes), classify_q
         )
@@ -924,9 +1165,10 @@ class Run:
             """The file, its fingerprint, and whether that was made. The fingerprint decodes the picture, which takes far
             longer than reading it: made here, several at a time, not one after another in _accept."""
             img = await read_one(path)
-            known = img.sha256 in self._prior_sha or img.sha256 in self._seen_hashes
+            known = (img.sha256 in self._prior_sha or img.sha256 in self._seen_hashes
+                     or self._library.same(img.sha256) is not None)
             big = img.megapixels is None or img.megapixels > AHEAD_MAX_MP
-            if not self._neardup.enabled or known or big or self._too_small(img):
+            if not self._needs_print or known or big or self._too_small(img):
                 return img, None, False
             # Inside the byte budget, as in _accept, but never waiting for a share: the picture being handled may need
             # it, and the ones behind it are not handled before it. None free: made in _accept.
@@ -941,7 +1183,7 @@ class Run:
             files = iter(paths)
             self.stats["pages_queued"] = 0
             more = True
-            while True:
+            while not self._sample_full.is_set():
                 await self._resume.wait()  # paused: no new reads (those already started finish)
                 while more and len(reading) < READ_AHEAD and self.stats["images_found"] + len(reading) < o.max_images:
                     path = next(files, None)
@@ -959,17 +1201,20 @@ class Run:
                     img, fp, printed = await read
                 except (OSError, FetchError) as e:
                     self._bump("fetch_errors")
+                    self._done_with()
                     self._error(f"file {path}: {e}")
                     continue
                 await self._accept(img, classify_q, printed=(fp,) if printed else None)
         finally:
-            # Cancelled or failed: reads not yet used are dropped (a thread can't be stopped, it just ends),
-            # and a failed one is looked at so asyncio doesn't warn about an exception nobody retrieved.
+            # Cancelled, failed, or a test that has all its pictures: reads not yet used are dropped (a thread can't be
+            # stopped, it just ends), and a failed one is looked at so asyncio doesn't warn about an exception nobody
+            # retrieved.
             for _, read in reading:
                 read.cancel()
             await asyncio.gather(*(read for _, read in reading), return_exceptions=True)
             self.current_page = None
             self._dirty = True
+        self.stats["reading_done"] = 1
         await classify_q.put(None)
 
     async def _finish(self, status: str, message: str) -> None:
@@ -1287,6 +1532,7 @@ class Run:
                 asking.cancel()
             self.current_page = None
             self._dirty = True
+        self.stats["reading_done"] = 1
         await fetch_q.put(None)
 
     def _note_blocked(self, url: str, blocked_origins: set[str]) -> None:
@@ -1334,9 +1580,11 @@ class Run:
                 )
             except FetchBlocked:  # through a redirect; already under Problems (_note_blocked)
                 self._bump("images_blocked")  # not in the seen list, as a picture blocked before its download
+                self._done_with()
                 continue
             except FetchError as e:
                 self._bump("fetch_errors")
+                self._done_with()
                 self._error(f"image {cand.url[:200]}: {e}")
                 if not e.temporary:  # one that may work next time (a timeout, a 503) is left for "new images only"
                     self.seen.add_urls(cand.ids)
@@ -1361,6 +1609,14 @@ class Run:
         if rec is not None:
             self.seen.add_urls(rec.ids)
 
+    def _skip_saved(self, img: FetchedImage, saved: Picture, same: bool) -> None:
+        """A past search saved this picture (`same` content, or a copy at least as large). It does not go into the seen
+        list: this search never judged it, and once the past one is deleted "Run again, new images only" must."""
+        self._bump("already_saved")
+        self.already_saved.add(img, saved, same)
+        self._set_aside.add(img.sha256)
+        self._unfinished.pop(img.sha256, None)
+
     def _too_small(self, img: FetchedImage) -> str | None:
         """The counter of the size limit this picture is under, None when it is under none."""
         mp = img.megapixels
@@ -1370,24 +1626,42 @@ class Run:
             return "skipped"  # icons and thumbnails; the engine would skip them anyway
         return None
 
+    @property
+    def _needs_print(self) -> bool:
+        """Whether a picture's fingerprint is compared with anything."""
+        return self._neardup.enabled or self._library.has_prints
+
     async def _fingerprint(self, data: bytes) -> Fingerprint | None:
-        """fingerprint() in a worker thread, within the service's limit on pictures decoded at once."""
-        gate = getattr(self.svc, "decode_gate", None)  # a test's stand-in service has none
-        if gate is None:
-            return await asyncio.to_thread(fingerprint, data)
-        return await gate.run(decode_pixels(data), fingerprint, data)
+        """fingerprint() in a worker thread, within the service's limit on pictures decoded at once. No memory for it now:
+        None, the picture counts as unique."""
+        try:
+            return await make_print(data, getattr(self.svc, "decode_gate", None), fingerprint)
+        except MemoryError:
+            return None
 
     async def _accept(
         self, img: FetchedImage, classify_q: asyncio.Queue, ids: tuple[str, ...] = (),
         printed: tuple[Fingerprint | None] | None = None,
     ) -> None:
-        """Dedupe by content and apply the size limit and the near-duplicate filter, then queue for the
-        model. `ids`: the picture's addresses, for the seen list (a folder scan has none). `printed`: its fingerprint
-        when it was made already (a folder scan), None when it was not."""
+        """Queues a picture for the model, or counts it as done when there is nothing to ask about it. `ids`: its
+        addresses, for the seen list (a folder scan has none). `printed`: its fingerprint when it was made already (a
+        folder scan), None when it was not."""
         old = img.sha256 in self._prior_sha  # an earlier search checked this very picture ("only new images")
         if old and self.opts.folder:
             # As for a website (_crawl): not counted toward Max images. Only here is it known that it is an old one.
             self._bump("images_found", -1)
+            self._old_files += 1
+            await self._queue_if_new(img, classify_q, ids, printed, old)  # it never queues an old one
+        elif not await self._queue_if_new(img, classify_q, ids, printed, old):
+            self._done_with()
+
+    async def _queue_if_new(
+        self, img: FetchedImage, classify_q: asyncio.Queue, ids: tuple[str, ...],
+        printed: tuple[Fingerprint | None] | None, old: bool,
+    ) -> bool:
+        """Dedupe by content and apply the size limit, what past searches saved (skip_saved) and the near-duplicate
+        filter, then queue for the model. True only when it was queued: whatever else it returns, _accept counts the
+        picture as done, so no way out can be forgotten."""
         rec = self._unfinished.get(img.sha256)
         if rec is not None:
             rec.ids.update(ids)
@@ -1395,10 +1669,11 @@ class Run:
         if img.sha256 in self._seen_hashes and (rec is None or rec.pending or rec.failures > 1):
             self._bump("duplicates")
             if rec is None:
-                self.seen.add_urls(ids)  # that picture is finished with
+                if img.sha256 not in self._set_aside:  # (see _skip_saved)
+                    self.seen.add_urls(ids)  # that picture is finished with
             elif rec.copy is None:
                 rec.copy = replace(img, data=b"")  # see _another_try
-            return
+            return False
         self._seen_hashes.add(img.sha256)
         if rec is None:
             rec = self._unfinished[img.sha256] = _Unfinished(set(ids))
@@ -1407,21 +1682,26 @@ class Run:
         if old:
             self._bump("seen_before")
             self._finished_with(img.sha256)
-            return
+            return False
         if img.is_original:
             self._bump("originals")
         if (small := self._too_small(img)) is not None:
             self._bump(small)
             self._finished_with(img.sha256)
-            return
-        # Taken here, given back when the image's classification ends (_classify_loop), or when it is
-        # skipped as a near-duplicate below. An image still in the queue when the run ends keeps its share,
-        # which no longer matters. The fingerprint (a full decode for PNG or WebP) is made inside it.
+            return False
+        if (saved := self._library.same(img.sha256)) is not None:
+            self._skip_saved(img, saved, True)
+            return False
+        # Taken here, given back when the image's classification ends (_classify_loop), when it is
+        # skipped as a copy below, or, still in the queue when the run ends, by _empty_classify_queue.
+        # The fingerprint (a full decode for PNG or WebP) is made inside it.
         await self._budget.acquire(len(img.data))
-        if self._neardup.enabled:
+        if self._needs_print:
+            action, group = "", None
             try:
                 fp = printed[0] if printed is not None else await self._fingerprint(img.data)
-                while True:
+                saved = self._library.copy_of(fp)
+                while saved is None:
                     # Lookup and insert with no await between them: two copies arriving together can't
                     # both pass. A copy at least as large still being judged: wait for its verdict (the
                     # model call it is in never needs this image's budget share), then look again; if it
@@ -1433,15 +1713,51 @@ class Run:
             except BaseException:  # cancelled while fingerprinting or waiting: give the share back
                 self._budget.release(len(img.data))
                 raise
+            if saved is not None:
+                self._budget.release(len(img.data))
+                self._skip_saved(img, saved, False)
+                return False
             if action == "skip":
                 self._budget.release(len(img.data))
                 self._bump("near_duplicates")
                 self._finished_with(img.sha256)
-                return
+                return False
             if group is not None:
                 self._groups[img.sha256] = group
+            if fp is not None:  # also with near-duplicates off: kept with the match, no later search has to make it
                 self._fingerprints[img.sha256] = fp
-        await classify_q.put(img)
+        # A test: looking for a free place and taking it is one step (no await), so however many workers there are, no
+        # more than SAMPLE_SIZE pictures get past here.
+        if self.opts.sample and not self._take_place(img.sha256):
+            self._let_go(img)
+            return False
+        try:
+            await classify_q.put(img)
+        except BaseException:  # cancelled while the queue was full
+            self._let_go(img)
+            raise
+        if self.opts.sample:
+            self._queued_places.add(img.sha256)
+            if len(self._queued_places) >= SAMPLE_SIZE:
+                self._sample_full.set()
+        return True
+
+    def _take_place(self, sha256: str) -> bool:
+        """A test: gives the picture one of the SAMPLE_SIZE places; False when all are taken. One that failed keeps its
+        place for a later copy of the same content."""
+        if sha256 not in self._places:
+            if len(self._places) >= SAMPLE_SIZE:
+                return False
+            self._places[sha256] = len(self._places) + 1
+        return True
+
+    def _let_go(self, img: FetchedImage) -> None:
+        """A picture that was about to be queued is not: it gives back its share of the byte budget and leaves the
+        near-duplicate index, so that a copy waiting for its verdict goes on."""
+        self._budget.release(len(img.data))
+        self._groups.pop(img.sha256, None)
+        self._fingerprints.pop(img.sha256, None)
+        self._neardup.settle(img.sha256)
 
     def _in_flight(self) -> int:
         """Images being prepared or judged at once: CLASSIFY_IN_FLIGHT, else three per model slot, so
@@ -1464,17 +1780,23 @@ class Run:
         n = self._in_flight()
         in_flight = asyncio.Semaphore(n)
 
-        async def one(img: FetchedImage) -> None:
-            try:
-                await self._classify_one(img, tags)
-            finally:
-                in_flight.release()
-                self._budget.release(len(img.data))
+        def ended(task: asyncio.Task, n_bytes: int) -> None:
+            in_flight.release()
+            self._budget.release(n_bytes)
+            if not task.cancelled() and task.exception() is None:  # cut off by a Cancel: not finished with
+                self._done_with()
 
         async with asyncio.TaskGroup() as tg:
             while (img := await q.get()) is not None:
-                await in_flight.acquire()
-                tg.create_task(one(img))
+                n_bytes = len(img.data)
+                try:
+                    await in_flight.acquire()
+                    task = tg.create_task(self._classify_one(img, tags))
+                except BaseException:  # cancelled while waiting: this image is in no task yet
+                    self._budget.release(n_bytes)
+                    raise
+                # Not a `finally` in the task itself: a task cancelled before its first step never gets to one.
+                task.add_done_callback(lambda task, n=n_bytes: ended(task, n))
 
     async def _classify_tag(self, inp: ImageInput, tag: Tag) -> dict[str, Any]:
         """One description for one image, in its own model call: several descriptions packed into one
@@ -1557,11 +1879,15 @@ class Run:
         if bad is not None:
             self._bump("errors")
             self._error(f"classify {img.url[:200]}: {bad.get('message', 'error')}")
+            if self.opts.sample:
+                await self._record_sample(img, {}, str(bad.get("message") or "error"))
             return False  # not judged: a copy of it is
         if any(r.get("status") == "skipped" for r in outs):
             self._neardup.judged(img.sha256)
             self._finished_with(img.sha256)
             self._bump("skipped")
+            if self.opts.sample:
+                await self._record_sample(img, {}, TOO_SMALL_MESSAGE)
             return True
         self._bump("classified")
         if all(r.get("cached") for r in outs):
@@ -1569,6 +1895,11 @@ class Run:
         save_it, per_tag, confidence, evidence = self._verdict(
             {tag.id: r["tags"][tag.id] for tag, r in zip(tags, outs)}
         )
+        if self.opts.sample:  # yes or no: shown, never saved
+            self._neardup.judged(img.sha256)
+            self._finished_with(img.sha256)
+            await self._record_sample(img, per_tag)
+            return True
         if not save_it:
             self._neardup.judged(img.sha256)
             self._finished_with(img.sha256)
@@ -1614,6 +1945,37 @@ class Run:
                            "replaced_by": h["replaced_by"]})
         return True
 
+    async def _record_sample(self, img: FetchedImage, per_tag: dict[str, Any], error: str = "") -> None:
+        """A test: the card of a picture that has one of the places, with its answers or why there are none. A second
+        try with an identical copy (_another_try) takes the place of the first one's card."""
+        try:
+            if img.sha256 not in self.thumbs:
+                # Within the service's limit on pictures decoded at once, as _fingerprint is, and while the picture
+                # still holds its share of the byte budget.
+                gate = getattr(self.svc, "decode_gate", None)
+                if gate is None:
+                    thumb = await asyncio.to_thread(sample_thumb, img.data)
+                else:
+                    thumb = await gate.run(decode_pixels(img.data), sample_thumb, img.data)
+                if thumb is not None:
+                    self.thumbs[img.sha256] = thumb
+        except Exception as e:  # noqa: BLE001 - the answer is what counts: a card without a picture
+            log.info("run %s: no small copy of %s: %s", self.id, img.url[:200], type(e).__name__)
+        finally:  # also when Cancel comes in just now: the answer is there
+            item = {
+                "n": self._places.get(img.sha256, 0),
+                "sha256": img.sha256,
+                "url": "" if img.url[:5].lower() == "data:" else img.url,  # a whole picture, written out as text
+                "page": img.page,
+                "width": img.width,
+                "height": img.height,
+                "error": error,
+                "tags": per_tag,
+                "thumb": img.sha256 in self.thumbs,
+            }
+            self.samples[img.sha256] = item
+            self._publish({"type": "sample", "item": item})
+
     async def _keep_near_miss(self, img: FetchedImage, per_tag: dict[str, Any]) -> None:
         """A picture that was judged and not saved, but where some description's chance of "yes" was at least
         0.2, is kept for review (_review/): a copy for a website run, a reference for a folder scan. Up to the
@@ -1651,6 +2013,7 @@ class RunManager:
         self.svc = service
         self.browser = browser
         self.runs: dict[str, Run] = {}
+        self._tests: set[str] = set()  # the ids of the ones that are tests (RunOptions.sample)
         self._relaunch = relaunch
         self._relaunch_lock = asyncio.Lock()
 
@@ -1684,13 +2047,19 @@ class RunManager:
 
     def _prune(self) -> None:
         finished = [r for r in self.runs.values() if r.finished]  # oldest first
-        for r in finished[: max(0, len(finished) - self.KEEP_FINISHED)]:
+        # Only the last finished test stays, and tests do not count among the searches: none pushes a search out.
+        tests = [r for r in finished if r.id in self._tests]
+        searches = [r for r in finished if r.id not in self._tests]
+        for r in searches[: max(0, len(searches) - self.KEEP_FINISHED)] + tests[:-1]:
             del self.runs[r.id]
+        self._tests &= self.runs.keys()
 
     def create(self, opts: RunOptions) -> Run:
         self._prune()
         run = Run(uuid.uuid4().hex[:12], opts, self.s, self.svc, self.browser)
         self.runs[run.id] = run
+        if opts.sample:
+            self._tests.add(run.id)
         run.start()
         return run
 

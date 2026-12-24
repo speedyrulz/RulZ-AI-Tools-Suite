@@ -154,6 +154,37 @@ function XyEditor() {
   )
 }
 
+/** What could not be brought back, or was taken out because the chosen card does not have it. */
+function SetupNotes() {
+  const notes = useTests((s) => s.setupNotes)
+  const missing = useTests((s) => s.missingFiles)
+  const files = useTests((s) => s.ckptFiles)
+  const x = useTests((s) => s.x)
+  const y = useTests((s) => s.y)
+  const dismiss = useTests((s) => s.dismissSetupNotes)
+  // a file that was picked again is not missing any more
+  const gone = missing.filter((f) => !files.includes(f) && !x?.files.includes(f) && !y?.files.includes(f))
+  if (notes.length === 0 && gone.length === 0) return null
+  return (
+    <div role="status" className="flex items-start gap-2 rounded-lg border border-border bg-panel-2 p-3 text-[13px] text-warn-text">
+      <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden />
+      <ul className="min-w-0 flex-1 space-y-1 break-words">
+        {gone.length > 0 && (
+          <li>
+            Not on the chosen card, so taken out of the test: {gone.join(', ')}
+          </li>
+        )}
+        {notes.map((n) => (
+          <li key={n}>{n}</li>
+        ))}
+      </ul>
+      <Button size="sm" variant="ghost" onClick={dismiss}>
+        Dismiss
+      </Button>
+    </div>
+  )
+}
+
 /** The three kinds of test. */
 export function ModePanel() {
   const mode = useTests((s) => s.mode)
@@ -161,6 +192,7 @@ export function ModePanel() {
   return (
     <Card title="What to test">
       <div className="space-y-4">
+        <SetupNotes />
         <Segmented<TestMode>
           label="Kind of test"
           value={mode}

@@ -124,6 +124,11 @@ class VastEngine(QObject):
             self._dropped, self._emitted, self._acked, self._unwritten = set(), set(), set(), set()
         self._hashes = {}
 
+    @property
+    def stopping(self):
+        """True while a run the user ended still destroys or stops its instance."""
+        return self.active and self._action is not None
+
     def cancel(self, action):
         """Stop pulling and destroy or stop the instance now (action "destroy" or "stop"). False when the run has
         ended already, so nothing will act on it."""

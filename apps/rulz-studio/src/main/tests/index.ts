@@ -1,11 +1,15 @@
 // The LoRA test service: checks and expands a test, queues its cells on the scheduler, follows them, and files the
 // grid picture the page draws. Tests and prompt sets are kept in the app data folder.
 import { randomUUID } from 'node:crypto'
-import type { Job, JobState, LibraryItem, LoraInfo, PromptSet, Recipe, TestRun, TestSpec, TestStatus } from '@shared/types'
-import type { TestService, TestServiceDeps } from '../contracts'
+import { existsSync } from 'node:fs'
+import type { LoraEntry } from '@shared/loraFiles'
+import { reasonCounts } from '@shared/testExtend'
+import type { Job, JobSettings, JobState, LibraryItem, PromptSet, Recipe, TestRun, TestSpec, TestStatus } from '@shared/types'
+import type { BuiltJob, TestService, TestServiceDeps } from '../contracts'
 import { makeId } from '../scheduler/ids'
-import { expandTest, validateSpec } from './expand'
+import { expandTest, validateSpec, type ExpandedTest } from './expand'
 import { groupCheckpoints } from './groups'
+import { planReuse, type OldCell, type ReusePlan } from './reuse'
 import { createTestStore } from './store'
 
 const MAX_GRID_BYTES = 256 * 1024 * 1024
@@ -29,8 +33,11 @@ export interface TestServiceOptions extends TestServiceDeps {
 
 /** The service, plus what index.ts calls when the library changes behind its back (a picture trashed or added, a rebuild). */
 export type TestServiceImpl = TestService & {
-  /** Forget what was read from the library for these tests (all of them without a list) and emit again. */
-  libraryChanged(testIds?: string[]): void
+  /** Forget what was read from the library for these tests (all of them without a list) and emit again. `jobIds`: the
+   *  jobs of the pictures that changed, so the tests that reuse one of them are forgotten too. */
+  libraryChanged(testIds?: string[], jobIds?: string[]): void
+  /** The jobs whose pictures a test shows, its own and the reused ones; from its grid picture once it was removed. */
+  jobIdsOf(testId: string): string[]
 }
 
 /** True when `png` ends with an IEND chunk (length 0, type IEND, 4 CRC bytes). */
@@ -46,14 +53,14 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
   const store = createTestStore(deps.appDataDir)
   const usedIds = new Set<string>(store.tests().map((t) => t.id))
   /** The LoRA list last seen: build() looks LoRA files up in it, and a changed LoRA file takes its trigger words from it. */
-  let lastLoras: LoraInfo[] = []
+  let lastLoras: LoraEntry[] = []
   let lastSig: string | undefined
   /** What was read from the library per test (its cell pictures by job id), kept until the library changes for that test. */
   const libMaps = new Map<string, Map<string, LibraryItem>>()
   /** The last status of each test: a test with a grid and no live job is not computed again until it is forgotten. */
   const last = new Map<string, TestStatus>()
 
-  const loraInfo = (file: string): LoraInfo | undefined => lastLoras.find((l) => l.file === file)
+  const loraInfo = (file: string): LoraEntry | undefined => lastLoras.find((l) => l.file === file)
   const triggersFor = (file: string): string[] | undefined => loraInfo(file)?.triggers
 
   function recipeOf(spec: TestSpec): Recipe {
@@ -73,13 +80,14 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
   // ------------------------------------------------------------------ status
 
   /** The pictures of a test's cells in the library, by job id (oldest first, so the first output of a job is the one kept). */
-  function libMapOf(testId: string): Map<string, LibraryItem> {
-    let lib = libMaps.get(testId)
+  function libMapOf(run: TestRun): Map<string, LibraryItem> {
+    let lib = libMaps.get(run.id)
     if (!lib) {
       lib = new Map()
-      const page = deps.library.query({ testId, kind: 'image', sort: 'oldest', limit: 5000 })
+      // a reused picture carries the id of the test that made it, so it is asked for by its job
+      const page = deps.library.query({ testId: run.id, kind: 'image', sort: 'oldest', limit: 5000 }, { jobIds: run.cells.map((c) => c.jobId) })
       for (const it of page.items) if (!lib.has(it.jobId)) lib.set(it.jobId, it)
-      libMaps.set(testId, lib)
+      libMaps.set(run.id, lib)
     }
     return lib
   }
@@ -120,7 +128,7 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
         if (first && !deps.library.get(first)) return { state: 'gone' as const }
         return { state: j.state, itemId: first, error: j.error }
       }
-      const item = libMapOf(run.id).get(c.jobId)
+      const item = libMapOf(run).get(c.jobId)
       return item ? { state: 'done' as const, itemId: item.id } : { state: 'gone' as const }
     })
     const allEnded = cells.every((c) => TERMINAL.has(c.state))
@@ -175,23 +183,30 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
   }
 
   /** The LoRA list of the test's server (or the first online one) is read before the test is built, so the checks see real files. */
-  async function readLoras(spec: TestSpec): Promise<void> {
+  async function readLoras(spec: TestSpec, fresh = false): Promise<boolean> {
     try {
-      lastLoras = await deps.loras(spec.gpu === 'both' ? undefined : spec.gpu)
+      const gpu = spec.gpu === 'both' ? undefined : spec.gpu
+      const list = await (fresh ? deps.loras(gpu, true) : deps.loras(gpu))
+      // no server online gives an empty list: what was seen before says more about the files
+      if (list.length === 0 && lastLoras.length > 0) return false
+      lastLoras = list
+      return true
     } catch {
       // keep the list seen before
+      return false
     }
   }
 
   /** The ids of the test's jobs that are still unfinished: those its cells name, and any job that carries its id
-   *  (a test kept after a failed run has no cells, but its queued pictures can still be cancelled). */
+   *  (a test kept after a failed run has no cells, but its queued pictures can still be cancelled). Never a job of
+   *  another test, whose picture this one reuses. */
   function unfinishedJobs(run: TestRun): string[] {
     const all = deps.scheduler.list()
     const jobs = new Map(all.map((j) => [j.id, j]))
     const out = new Set<string>()
     for (const c of run.cells) {
       const j = jobs.get(c.jobId)
-      if (j && !TERMINAL.has(j.state as JobState)) out.add(j.id)
+      if (j && (j.testId ?? run.id) === run.id && !TERMINAL.has(j.state as JobState)) out.add(j.id)
     }
     for (const j of all) if (j.testId === run.id && !TERMINAL.has(j.state as JobState)) out.add(j.id)
     return [...out]
@@ -226,6 +241,142 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
     }
   }
 
+  // ------------------------------------------------------------------ starting a test
+
+  /** A cell's job as the scheduler would send it. */
+  function buildCell(settings: JobSettings, jobId: string): BuiltJob {
+    try {
+      return deps.recipes.build(settings, jobId, loraInfo)
+    } catch (e) {
+      throw new Error(`The test cannot be built: ${msg(e)}`)
+    }
+  }
+
+  /** What the cells of a test were to render, by cell; empty when its record does not expand to the same cells now. */
+  function oldSettings(run: TestRun): Map<string, JobSettings> {
+    const out = new Map<string, JobSettings>()
+    try {
+      const recipe = deps.recipes.get(run.spec.base.recipeId)
+      if (!recipe) return out
+      const { cols, rows, cells } = expandTest(run.spec, recipe, undefined, triggersFor)
+      if (cols.length !== run.cols.length || rows.length !== run.rows.length) return out
+      for (const c of cells) out.set(`${c.col}/${c.row}`, c.settings)
+    } catch {
+      // a variant that is gone: it is only used to say why a picture is not reused
+    }
+    return out
+  }
+
+  /** `fresh`: the LoRA list is read past its cache, so a file replaced a moment ago is seen. */
+  async function planExtend(testId: string, spec: TestSpec, fresh = false): Promise<{ expanded: ExpandedTest; reuse: ReusePlan }> {
+    const recipe = validated(spec)
+    const datesCurrent = await readLoras(spec, fresh)
+    // looked up after the wait: the test may have been removed meanwhile
+    const run = store.tests().find((t) => t.id === testId)
+    if (!run) throw new Error('The test to extend is not in the list any more.')
+    const jobs = new Map(deps.scheduler.list().map((j) => [j.id, j]))
+    libMaps.delete(testId)
+    const { cells } = statusOf(run, jobs)
+    if (cells.some((c) => !TERMINAL.has(c.state))) throw new Error('The test to extend is still being made. Wait until it is finished, or cancel it.')
+    const expanded = expandTest(spec, recipe, undefined, triggersFor)
+    const settings = oldSettings(run)
+    const old = cells.map((c, i): OldCell => {
+      const { jobId, col, row } = run.cells[i]
+      const filed = (c.state === 'done' && c.itemId && deps.library.get(c.itemId)) || undefined
+      // deleted outside the app: the library lists it until it looks at the folder again
+      const item = filed && existsSync(filed.file) ? filed : undefined
+      return { jobId, state: c.state, item, settings: filed?.settings ?? jobs.get(jobId)?.settings ?? settings.get(`${col}/${row}`) }
+    })
+    const reuse = planReuse({ recipe, wanted: expanded.cells.map((c) => c.settings), old, build: buildCell, lora: loraInfo, datesCurrent })
+    return { expanded, reuse }
+  }
+
+  /** Saves the test and queues its pictures, except for the cells that `reused` names a finished job for. */
+  async function start(spec: TestSpec, expanded: ExpandedTest, reused: (string | undefined)[]): Promise<TestStatus> {
+    /** The cells to render: the scheduler numbers its jobs by their place here. */
+    const queue = expanded.cells.flatMap((_c, i) => (reused[i] ? [] : [i]))
+    const cellsWith = (queued: ReadonlyMap<number, string>): TestRun['cells'] =>
+      expanded.cells.flatMap(({ col, row }, i) => {
+        const jobId = reused[i] ?? queued.get(i)
+        return jobId ? [{ col, row, jobId }] : []
+      })
+    const t = now()
+    for (const j of deps.scheduler.list()) usedIds.add(j.id)
+    const id = makeId(t, random, usedIds)
+    const name = spec.name.trim()
+    const stub: TestRun = {
+      id,
+      createdAt: t,
+      spec: { ...structuredClone(spec), name },
+      cols: expanded.cols,
+      rows: expanded.rows,
+      cells: []
+    }
+    // The test is saved before any picture is queued, so no queued picture is ever without its test.
+    store.add(stub) // a failed write stops here: nothing is queued
+    const forgetStub = (): void => {
+      try {
+        store.remove(id)
+      } catch {
+        // the empty record stays; it has no pictures and can be removed from the list
+      }
+    }
+    /** A run that failed after pictures may have been queued: they are cancelled and the stub removed. When they
+     *  cannot be cancelled the record stays (with the cells known, if they can be written), so the Test page can
+     *  still cancel or remove the test. */
+    const abort = async (why: string, cancel: () => Promise<void>, known: TestRun['cells']): Promise<never> => {
+      try {
+        await cancel()
+      } catch (ce) {
+        if (known.length > 0) {
+          try {
+            store.update({ ...stub, cells: known })
+          } catch {
+            // the empty record stays; its jobs are found by the test id
+          }
+        }
+        try {
+          emit(true)
+        } catch {
+          // the page may be closing
+        }
+        throw new Error(`${why} Its pictures could not be cancelled (${msg(ce)}), so the test was kept: cancel or remove it from the Test page.`)
+      }
+      forgetStub()
+      throw new Error(why)
+    }
+    let submitted: { batchId: string; jobIds: string[] } | undefined
+    try {
+      // the scheduler takes no empty list: a test of reused pictures alone queues nothing
+      if (queue.length > 0) {
+        submitted = deps.scheduler.submitJobs({
+          jobs: queue.map((i) => ({ settings: expanded.cells[i].settings })),
+          gpu: spec.gpu,
+          testId: id,
+          tags: ['test', `test: ${name}`]
+        })
+      }
+    } catch (e) {
+      // submitJobs may have queued some or all pictures before it failed: find them by the test id
+      const queued = deps.scheduler.list().filter((j) => j.testId === id && queue[j.index] !== undefined)
+      const known = cellsWith(new Map(queued.map((j) => [queue[j.index], j.id])))
+      return abort(`The pictures could not be queued (${msg(e)}).`, () => cancelJobs(unfinishedJobs(stub)), known)
+    }
+    const run: TestRun = { ...stub, cells: cellsWith(new Map(submitted?.jobIds.map((jobId, n) => [queue[n], jobId]))) }
+    try {
+      store.update(run)
+    } catch (e) {
+      if (!submitted) {
+        forgetStub()
+        throw new Error(`The test could not be saved (${msg(e)}).`)
+      }
+      const { batchId } = submitted
+      return abort(`The test could not be saved, so its pictures were cancelled (${msg(e)}).`, () => deps.scheduler.cancelBatch(batchId), run.cells)
+    }
+    const all = emit(true)
+    return all.find((s) => s.run.id === id) as TestStatus
+  }
+
   // ------------------------------------------------------------------ the service
 
   return {
@@ -241,83 +392,31 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
       await readLoras(spec)
       const expanded = expandTest(spec, recipe, undefined, triggersFor)
       // every picture must build now, so a bad cell stops the test before anything is queued
-      for (const cell of expanded.cells) {
-        try {
-          deps.recipes.build(cell.settings, 'probe-id', loraInfo)
-        } catch (e) {
-          throw new Error(`The test cannot be built: ${msg(e)}`)
-        }
-      }
-      const t = now()
-      for (const j of deps.scheduler.list()) usedIds.add(j.id)
-      const id = makeId(t, random, usedIds)
-      const name = spec.name.trim()
-      const stub: TestRun = {
-        id,
-        createdAt: t,
-        spec: { ...structuredClone(spec), name },
+      for (const cell of expanded.cells) buildCell(cell.settings, 'probe-id')
+      return start(spec, expanded, [])
+    },
+
+    async previewExtend(testId, spec) {
+      const { expanded, reuse } = await planExtend(testId, spec)
+      const render = reuse.reasons.length
+      return {
+        cells: expanded.cells.length,
         cols: expanded.cols,
         rows: expanded.rows,
-        cells: []
+        reused: expanded.cells.length - render,
+        render,
+        why: reasonCounts(reuse.reasons),
+        unknownDates: reuse.unknownDates
       }
-      // The test is saved before any picture is queued, so no queued picture is ever without its test.
-      store.add(stub) // a failed write stops here: nothing is queued
-      const forgetStub = (): void => {
-        try {
-          store.remove(id)
-        } catch {
-          // the empty record stays; it has no pictures and can be removed from the list
-        }
+    },
+
+    async extend(testId, spec, expectRender) {
+      const { expanded, reuse } = await planExtend(testId, spec, true)
+      const render = reuse.reasons.length
+      if (render > expectRender) {
+        throw new Error(`Nothing was started: this test would now render ${render} ${render === 1 ? 'picture' : 'pictures'}, not ${expectRender}. Look at the new count, then run it again.`)
       }
-      /** A run that failed after pictures may have been queued: they are cancelled and the stub removed. When they
-       *  cannot be cancelled the record stays (with the cells known, if they can be written), so the Test page can
-       *  still cancel or remove the test. */
-      const abort = async (why: string, cancel: () => Promise<void>, known: TestRun['cells']): Promise<never> => {
-        try {
-          await cancel()
-        } catch (ce) {
-          if (known.length > 0) {
-            try {
-              store.update({ ...stub, cells: known })
-            } catch {
-              // the empty record stays; its jobs are found by the test id
-            }
-          }
-          try {
-            emit(true)
-          } catch {
-            // the page may be closing
-          }
-          throw new Error(`${why} Its pictures could not be cancelled (${msg(ce)}), so the test was kept: cancel or remove it from the Test page.`)
-        }
-        forgetStub()
-        throw new Error(why)
-      }
-      let submitted: { batchId: string; jobIds: string[] }
-      try {
-        submitted = deps.scheduler.submitJobs({
-          jobs: expanded.cells.map((c) => ({ settings: c.settings })),
-          gpu: spec.gpu,
-          testId: id,
-          tags: ['test', `test: ${name}`]
-        })
-      } catch (e) {
-        // submitJobs may have queued some or all pictures before it failed: find them by the test id
-        const queued = deps.scheduler.list().filter((j) => j.testId === id)
-        const known = queued
-          .filter((j) => expanded.cells[j.index])
-          .sort((a, b) => a.index - b.index)
-          .map((j) => ({ col: expanded.cells[j.index].col, row: expanded.cells[j.index].row, jobId: j.id }))
-        return abort(`The pictures could not be queued (${msg(e)}).`, () => cancelJobs(unfinishedJobs(stub)), known)
-      }
-      const run: TestRun = { ...stub, cells: expanded.cells.map((c, i) => ({ col: c.col, row: c.row, jobId: submitted.jobIds[i] })) }
-      try {
-        store.update(run)
-      } catch (e) {
-        return abort(`The test could not be saved, so its pictures were cancelled (${msg(e)}).`, () => deps.scheduler.cancelBatch(submitted.batchId), run.cells)
-      }
-      const all = emit(true)
-      return all.find((s) => s.run.id === id) as TestStatus
+      return start(spec, expanded, reuse.jobIds)
     },
 
     list: () => computeAll(true),
@@ -418,9 +517,18 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
       emit()
     },
 
-    libraryChanged(testIds) {
-      if (testIds) for (const id of testIds) forget(id)
-      else {
+    jobIdsOf(testId) {
+      const run = store.tests().find((t) => t.id === testId) ?? deps.library.get(`${testId}-1`)?.test
+      const cells: unknown = run?.cells
+      return Array.isArray(cells) ? cells.map((c: { jobId?: unknown } | null) => c?.jobId).filter((j): j is string => typeof j === 'string') : []
+    },
+
+    libraryChanged(testIds, jobIds = []) {
+      if (testIds) {
+        for (const id of testIds) forget(id)
+        const changed = new Set(jobIds)
+        if (changed.size > 0) for (const t of store.tests()) if (t.cells.some((c) => changed.has(c.jobId))) forget(t.id)
+      } else {
         libMaps.clear()
         last.clear()
       }

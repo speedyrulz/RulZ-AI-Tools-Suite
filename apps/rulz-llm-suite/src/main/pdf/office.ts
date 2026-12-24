@@ -14,6 +14,14 @@ export interface OfficeText {
   count?: number
   /** The text was longer than a document may be and stops early. */
   cut?: boolean
+  /** The text by part, without the markers: one per slide or sheet, one for a Word document. Only when asked for. */
+  parts?: OfficePart[]
+}
+
+export interface OfficePart {
+  /** The slide number or sheet name; '' for Word. */
+  label: string
+  text: string
 }
 
 export const OFFICE_NAMES: Record<OfficeKind, string> = { docx: 'Word (.docx)', pptx: 'PowerPoint (.pptx)', xlsx: 'Excel (.xlsx)' }
@@ -439,14 +447,22 @@ function listedParts(main: string, rels: string, base: string, listTag: string, 
 }
 
 /** The text of a Word, PowerPoint or Excel file. Throws a PdfProblem for anything else or a damaged file. */
-export function readOffice(data: Uint8Array): OfficeText {
-  if (hasOle2Magic(data)) throw bad('This is an old Word, Excel or PowerPoint file (.doc, .xls, .ppt). Save it as .docx, .xlsx or .pptx to have it read.')
+export function readOffice(data: Uint8Array, opts: { parts?: boolean } = {}): OfficeText {
+  // A password-protected .docx, .xlsx or .pptx is stored in the same container as the old formats.
+  if (hasOle2Magic(data)) throw bad('This is an old Word, Excel or PowerPoint file (.doc, .xls, .ppt) or a password-protected one, so it cannot be read. Save it as .docx, .xlsx or .pptx without a password to have it read.')
   if (!hasZipMagic(data)) throw bad('This file is not a Word, PowerPoint or Excel file.')
   const zip = new Archive(data)
   const out = new Lines()
+  const parted: OfficePart[] = []
+  /** The lines since `from` as one part, taken here because a line of text can look like a marker. */
+  const addPart = (label: string, from: number): void => {
+    if (opts.parts) parted.push({ label, text: clean(out.lines.slice(from).join('\n')) })
+  }
+  const rest = (): { cut?: boolean; parts?: OfficePart[] } => ({ ...(out.cut ? { cut: true } : {}), ...(opts.parts ? { parts: parted } : {}) })
   if (zip.has('word/document.xml')) {
     docxText(zip.read(['word/document.xml']).get('word/document.xml') ?? '', out)
-    return { kind: 'docx', text: clean(out.lines.join('\n')), ...(out.cut ? { cut: true } : {}) }
+    addPart('', 0)
+    return { kind: 'docx', text: clean(out.lines.join('\n')), ...rest() }
   }
   if (zip.has('ppt/presentation.xml')) {
     const main = zip.read(['ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels'])
@@ -456,9 +472,11 @@ export function readOffice(data: Uint8Array): OfficeText {
       if (out.full) return
       if (i) out.push('')
       out.push(`[slide ${i + 1}]`)
+      const from = out.lines.length
       slideText(parts.get(path) ?? '', out)
+      addPart(String(i + 1), from)
     })
-    return { kind: 'pptx', text: clean(out.lines.join('\n')), count: slides.length, ...(out.cut ? { cut: true } : {}) }
+    return { kind: 'pptx', text: clean(out.lines.join('\n')), count: slides.length, ...rest() }
   }
   if (zip.has('xl/workbook.xml')) {
     const main = zip.read(['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'])
@@ -469,9 +487,11 @@ export function readOffice(data: Uint8Array): OfficeText {
       if (out.full) return
       if (i) out.push('')
       out.push(`[sheet ${name || i + 1}]`)
+      const from = out.lines.length
       sheetText(parts.get(path) ?? '', shared, out)
+      addPart(name || String(i + 1), from)
     })
-    return { kind: 'xlsx', text: clean(out.lines.join('\n')), count: sheets.length, ...(out.cut ? { cut: true } : {}) }
+    return { kind: 'xlsx', text: clean(out.lines.join('\n')), count: sheets.length, ...rest() }
   }
   throw bad('This zip file is not a Word, PowerPoint or Excel file.')
 }

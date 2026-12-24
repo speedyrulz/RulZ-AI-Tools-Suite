@@ -14,6 +14,20 @@ adult and lists children and teenagers under EXCLUDE, unless your description it
 **Tag name** is a short name for the search, made from your description. It's used in the name of the results folder.
 If you change it, use only lowercase letters, digits and underscores (up to 64), such as `red_hair_women`.
 
+## Test on 20 pictures
+
+Since 1.21.0. Click **Test on 20 pictures**, beside **Crawl & Download**, to try your descriptions before a long search.
+It runs the search as filled in, stops after 20 pictures and shows every one with the answer for each description: yes
+or no, the confidence and the reason. **Nothing is saved.**
+
+- Change **Save if confidence ≥** or any / all, and the page shows at once which pictures would be kept. A change to a
+  description or a checklist needs a new test; the page says so.
+- It takes the first 20 pictures it finds, or fewer when there are no more. A website may show others the next time.
+- A picture that fails, or is too small for the model, takes one of the 20 places and says why.
+- **Skip pictures already saved by past searches** does not apply to a test.
+- The full search downloads those pictures again, but the model does not have to check them again.
+- The results are gone once you start something else, reload the page after the test, or quit the app.
+
 ## Saved checklists
 
 A checklist you have tuned can be kept for next time, up to 200 of them.
@@ -67,6 +81,22 @@ A copy the same size or smaller than one already checked is skipped without aski
 the smaller one is hidden from the results and the zip. Hidden files stay in the run folder; nothing is deleted.
 Cropped versions of a picture are not detected as copies.
 
+## Skip pictures already saved
+
+Since 1.20.0, for websites and folders. Tick **Skip pictures already saved by past searches** (off by default) and the
+search leaves out every picture that any earlier search in the `output` folder saved, whatever it was looking for. The
+AI model is not asked about them. A counter shows how many were skipped; open it for a list with a link to each copy you
+already have.
+
+- The very same file is skipped, and so is a resized or re-compressed copy that is not larger than yours. A **larger**
+  copy is still checked, and saved if it matches; the smaller one stays where it is.
+- Pictures you [removed](Image-Crawler-Results-and-Past-Searches#remove-wrong-matches) count as saved too. Near-misses do
+  not.
+- Skipped pictures count toward **Max images**.
+- If you later delete the older search, **Run again, new images only** checks the skipped pictures again.
+- The first time can start slowly when you have many older searches: their pictures are looked at once. The status line
+  shows how far it is, and **Cancel** works.
+
 ## Settings
 
 Every setting of a search: how sure the model must be to save a picture, how far to crawl, how many pictures to
@@ -93,6 +123,7 @@ collect, and more.
 | Keep a picture when | With several descriptions: any or all must match. See [Several descriptions](#several-descriptions) | Any |
 | Near-duplicates | Off, Strict or Loose. See [Near-duplicates](#near-duplicates) | Strict |
 | Respect robots.txt | Website only: skip pages and pictures the site asks robots not to visit. A picture is checked against the robots.txt of the site that serves it; if a full-size original is ruled out, the page's own copy is used. An address that redirects is checked again at every step | Off |
+| Skip pictures already saved by past searches | Leave out what an earlier search already saved. See [Skip pictures already saved](#skip-pictures-already-saved) | Off |
 
 Tiny pictures (under 96 pixels on their short side, such as icons and buttons) are always skipped. Pictures in
 the newer AVIF format, which many sites now use, are kept like JPEG, PNG and WebP ones.

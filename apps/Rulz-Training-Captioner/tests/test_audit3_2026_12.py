@@ -13,11 +13,12 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QWheelEvent
-from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from captioner import backend, compare_dialog, config, edits, export, jobs, vast
 from captioner import folder_settings as fs
 from captioner.export_dialog import ExportDialog
+from captioner.prompt_dialogs import SaveAsDialog
 from captioner.vast_engine import UNPACK, VastEngine
 
 APP = Path(__file__).resolve().parent.parent
@@ -293,7 +294,7 @@ def test_save_as_asks_before_it_replaces_another_prompt(win, monkeypatch, answer
     old = dict(b)
     win.sys_edit.setPlainText("NEW ONE")
     monkeypatch.setattr(config, "save_prompts", lambda p: True)
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *x, **k: (b["name"], True)))
+    monkeypatch.setattr(SaveAsDialog, "exec", lambda dlg: dlg.name.setText(b["name"]) or True)
     answers.reply = QMessageBox.No
     win.save_prompt_as()
     assert win.prompts[1] == old and len(answers) == 1

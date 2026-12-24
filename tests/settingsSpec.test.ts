@@ -299,6 +299,15 @@ describe('the field table: shape', () => {
     expect(rows.some((r) => r.appId === 'music-trainer' && /licen/.test(dotted(r.field.path)))).toBe(false)
   })
 
+  it('carries every option the Image Tournament stores', () => {
+    const source = readFileSync(join(ROOT, 'apps', 'RulZ-Image-Tournament', 'src', 'MainForm.cs'), 'utf8')
+    const body = /void StoreOptions\(\)\s*\{([\s\S]*?)\n {8}\}/.exec(source)?.[1] ?? ''
+    const stored = [...body.matchAll(/_settings\.Set\("(\w+)"/g)].map((m) => m[1])
+    expect(stored).toContain('loserAction')
+    const carried = rows.filter((r) => r.storeKey === 'image-tournament/settings').map((r) => dotted(r.field.path))
+    expect(carried.sort()).toEqual(stored.sort())
+  })
+
   it('never carries the after-queue action, the notification links or a key in any store', () => {
     for (const r of rows) {
       expect(dotted(r.field.path), where(r)).not.toMatch(/after_queue|^notify|channels/)

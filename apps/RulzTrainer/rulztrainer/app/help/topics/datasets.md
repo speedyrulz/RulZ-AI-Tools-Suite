@@ -10,6 +10,7 @@ settings:
 - trigger_word
 - caption_dropout
 - caption_dropout_keep_trigger
+- cep_gamma
 - caption_ext
 - caption_lines
 - max_token_length
@@ -85,6 +86,7 @@ Each dataset caches its latents in its own `.rulz_cache`, so it trains again wit
 
 - [Trigger word](setting:trigger_word) is added to the captions, at the start of each one. A structured caption (FIBO's JSON, for example) takes it in its own field: for FIBO, in `short_description`.
 - [Caption dropout](setting:caption_dropout) trains some pictures with no caption. [Dropped captions keep the trigger word](setting:caption_dropout_keep_trigger) makes the dropped caption the trigger alone.
+- [Caption embedding noise](setting:cep_gamma) adds a little random noise to the encoded captions while training, so the model memorises its pictures less. Off by default; try 2.
 - [One caption per line](setting:caption_lines) turns each line of a `.txt` file into its own caption.
 - [Max caption tokens](setting:max_token_length) cuts longer captions off.
 - [Caption file ending](setting:caption_ext) is `.txt` by default.
@@ -108,6 +110,14 @@ For video models, [Frames per training clip](setting:train_frames) turns video f
 ## Sound recordings
 
 MiniMax H3 can also learn a voice from plain sound files in the dataset folder (`.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`). They need no video. Put a `.txt` of the same name beside each one with the exact words said. The Dataset page counts recordings beside video clips, and a folder of recordings only is a valid dataset. Other model families leave recordings out. This is experimental and not tested on the real weights. See [MiniMax H3](topic:minimax-h3).
+
+## Cleaning up a dataset
+
+In the new UI, a dataset's Pictures tab can filter the whole dataset: **Caption contains** (any case) and **Show** (All, No caption, Flagged by Check, Set aside).
+
+**Set aside** moves one picture and its caption to `excluded_by_look` inside the dataset. That folder never trains, and nothing is deleted or overwritten. **Undo** in the message, or **Restore** under Show > Set aside, brings it back. If its name was taken meanwhile, it gets a numbered one. Face ref and Body ref ticks are removed and are not ticked again.
+
+The **Captions** part of the Check tab lists captions used more than once, captions that are probably too long for the model, and words found in nearly every caption. It reads the caption files each time, so no check run is needed. Token counts are estimates.
 
 ## Caches
 

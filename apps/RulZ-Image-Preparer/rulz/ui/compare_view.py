@@ -1,24 +1,90 @@
 """Before/after viewer: side-by-side panes or a draggable split slider, with shared zoom and pan.
 
-In paint mode, left-dragging paints (or erases) shadow areas on the picture; right- or middle-dragging
-still pans. The painted areas show as a red tint on the original.
+In paint mode, left-dragging paints (or erases) with the chosen brush, Shadow or Remove; right- or middle-dragging
+still pans. The areas painted with it show as a red tint on the original. Those of the Remove brush also show on the
+processed picture: as a tint for as long as they aren't filled there, then only as an outline.
 """
 from __future__ import annotations
 
+import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor, QFont, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QTransform,
+)
 from PySide6.QtWidgets import QWidget
 
+from ..remove import RemoveEdit
 from ..shadows import ShadowEdit, Stroke, _draw
 from .theme import C
 
 SIDE, SLIDER = "side", "slider"
 PAINT, ERASE = "paint", "erase"
+SHADOW, REMOVE = "shadow", "remove"  # the two brushes
 GAP = 6
 MIN_ZOOM, MAX_ZOOM = 0.02, 32.0
 OVERLAY_MAX_SIDE = 1024
 UNDO_MASKS = 8  # strokes that Undo takes back without drawing all the others again (at most 1 MB each)
+
+
+class _Tint:
+    """The areas painted with one brush, as a tint at a modest size that is scaled up."""
+
+    def __init__(self):
+        self.pixmap: QPixmap | None = None
+        self._key = None  # (strokes, picture size) it was drawn for
+        self._mask: np.ndarray | None = None  # its painted area (uint8), kept to add strokes to
+        self._before: list[tuple] = []  # (key, mask) before each of the last strokes, for Undo
+        self._outline: QPainterPath | None = None
+
+    def draw(self, strokes: tuple[Stroke, ...], size: tuple[int, int] | None) -> None:
+        """size: the picture's (width, height). Only draws when the strokes or the size changed."""
+        key = strokes, size
+        if key == self._key:
+            return
+        old_key, old_mask = self._key, self._mask
+        self._key = key
+        self.pixmap = self._mask = self._outline = None
+        if not strokes or size is None:
+            self._before.clear()
+            return
+        w, h = size
+        f = min(1.0, OVERLAY_MAX_SIDE / max(w, h))
+        ow, oh = max(1, round(w * f)), max(1, round(h * f))
+        old = old_key[0] if old_key is not None else ()
+        n = len(old)
+        if old_mask is not None and old_key[1] == size and 0 < n < len(strokes) and strokes[:n] == old:
+            # The same picture with strokes added at the end (the usual case: one more stroke): draw only
+            # those onto the mask kept from last time. Redrawing every stroke took 0.5 s with 300 of them.
+            m = old_mask
+            self._before.append((old_key, m.copy()))
+            del self._before[:-UNDO_MASKS]
+            _draw(m, strokes[n:])
+        elif self._before and self._before[-1][0] == key:
+            m = self._before.pop()[1]  # Undo: the mask from before that stroke
+        else:
+            self._before.clear()
+            # Drawn at the overlay size, as render_mask(feather=False) does (its own limit is larger).
+            m = np.zeros((oh, ow), np.uint8)
+            _draw(m, strokes)
+        self._mask = m
+        rgba = np.zeros((oh, ow, 4), np.uint8)
+        rgba[..., 0] = 237
+        rgba[..., 3] = ((m.astype(np.float32) / 255.0) * 110).astype(np.uint8)
+        q = QImage(rgba.data, ow, oh, rgba.strides[0], QImage.Format_RGBA8888)
+        self.pixmap = QPixmap.fromImage(q.copy())
+
+    def outline(self) -> QPainterPath:
+        """The areas' edges, in fractions of the picture's width and height."""
+        if self._outline is None:
+            self._outline = path = QPainterPath()
+            if self._mask is not None:
+                h, w = self._mask.shape
+                edges, _ = cv2.findContours((self._mask > 127).view(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+                for edge in edges:
+                    path.addPolygon(QPolygonF([QPointF((x + 0.5) / w, (y + 0.5) / h) for x, y in edge[:, 0].tolist()]))
+                    path.closeSubpath()
+        return self._outline
 
 
 class CompareView(QWidget):
@@ -42,11 +108,11 @@ class CompareView(QWidget):
         self.tool: str | None = None  # PAINT, ERASE or None
         self.brush = 0.05  # radius as a fraction of the picture's longer side
         self.show_areas = False
+        self.kind = SHADOW  # the brush: SHADOW or REMOVE
         self._edit: ShadowEdit | None = None
-        self._overlay: QPixmap | None = None
-        self._overlay_key = None  # (strokes, picture size) the overlay was drawn for
-        self._overlay_mask: np.ndarray | None = None  # that overlay's painted area (uint8), kept to add strokes to
-        self._overlay_before: list[tuple] = []  # (key, mask) before each of the last strokes, for Undo
+        self._removed: RemoveEdit | None = None
+        self._tints = {SHADOW: _Tint(), REMOVE: _Tint()}
+        self._note, self._note_warns = "", False  # see set_note()
         # Fractions of the picture's width and height, not pixels: the full-size picture can replace the
         # thumbnail in the middle of a stroke, which put the points painted before it in the top-left corner.
         self._stroke: list[QPointF] = []
@@ -63,8 +129,7 @@ class CompareView(QWidget):
             self._zoom = None
             if orig is not None:
                 self._center = QPointF(orig.width() / 2, orig.height() / 2)
-        if self._edit is not None:
-            self.set_shadow(self._edit)  # the overlay follows the new picture size
+        self._draw_tints()  # they follow the new picture size
         self._emit_zoom()
         self.update()
 
@@ -81,14 +146,23 @@ class CompareView(QWidget):
         self._emit_zoom()
         self.update()
 
-    # ---- shadow painting -------------------------------------------------
+    def set_note(self, text: str, warn: bool = False):
+        """The Remove areas aren't filled in the processed picture, and why (short); "" when they are. While there is a
+        note, it takes the place of "Processed" and the areas are tinted there too."""
+        if (text, warn) != (self._note, self._note_warns):
+            self._note, self._note_warns = text, warn
+            self.update()
+
+    # ---- painted areas ---------------------------------------------------
     def set_tool(self, tool: str | None):
         self.tool = tool
-        self._stroke = []
-        if self._drag == "paint":
-            self._drag = None
         self.setCursor(Qt.BlankCursor if tool else Qt.OpenHandCursor)
-        self.update()
+        self.cancel_stroke()
+
+    def set_kind(self, kind: str):
+        """Which brush paints from now on. A stroke being painted belongs to the other one."""
+        self.kind = kind
+        self.cancel_stroke()
 
     def set_brush(self, fraction: float):
         self.brush = fraction
@@ -99,48 +173,31 @@ class CompareView(QWidget):
         self.update()
 
     def set_shadow(self, edit: ShadowEdit | None):
-        """The painted areas to show; their tint is redrawn at a modest size and scaled up (only when the
-        strokes or the picture size changed, not for each Shadow lift or Edge blend step)."""
+        """The painted shadow areas to show."""
         self._edit = edit
-        size = None if self._orig is None else (self._orig.width(), self._orig.height())
-        key = (edit.strokes if edit is not None else (), size)
-        if key == self._overlay_key:
-            self.update()
-            return
-        old_key, old_mask = self._overlay_key, self._overlay_mask
-        self._overlay_key = key
-        self._overlay = None
-        self._overlay_mask = None
-        if edit is not None and edit.strokes and self._orig is not None:
-            w, h = self._orig.width(), self._orig.height()
-            f = min(1.0, OVERLAY_MAX_SIDE / max(w, h))
-            ow, oh = max(1, round(w * f)), max(1, round(h * f))
-            old = old_key[0] if old_key is not None else ()
-            n = len(old)
-            if (old_mask is not None and old_key[1] == size and 0 < n < len(edit.strokes)
-                    and edit.strokes[:n] == old):
-                # The same picture with strokes added at the end (the usual case: one more stroke): draw only
-                # those onto the mask kept from last time. Redrawing every stroke took 0.5 s with 300 of them.
-                m = old_mask
-                self._overlay_before.append((old_key, m.copy()))
-                del self._overlay_before[:-UNDO_MASKS]
-                _draw(m, edit.strokes[n:])
-            elif self._overlay_before and self._overlay_before[-1][0] == key:
-                m = self._overlay_before.pop()[1]  # Undo: the mask from before that stroke
-            else:
-                self._overlay_before.clear()
-                # Drawn at the overlay size, as render_mask(feather=False) does (its own limit is larger).
-                m = np.zeros((oh, ow), np.uint8)
-                _draw(m, edit.strokes)
-            self._overlay_mask = m
-            rgba = np.zeros((oh, ow, 4), np.uint8)
-            rgba[..., 0] = 237
-            rgba[..., 3] = ((m.astype(np.float32) / 255.0) * 110).astype(np.uint8)
-            q = QImage(rgba.data, ow, oh, rgba.strides[0], QImage.Format_RGBA8888)
-            self._overlay = QPixmap.fromImage(q.copy())
-        else:
-            self._overlay_before.clear()
+        self._draw_tints()
         self.update()
+
+    def set_removed(self, edit: RemoveEdit | None):
+        """The areas painted with the Remove brush."""
+        self._removed = edit
+        self._draw_tints()
+        self.update()
+
+    def _draw_tints(self):
+        size = None if self._orig is None else (self._orig.width(), self._orig.height())
+        for kind, edit in ((SHADOW, self._edit), (REMOVE, self._removed)):
+            self._tints[kind].draw(edit.strokes if edit is not None else (), size)
+
+    # The Shadow brush's, as the tests look at them
+    _overlay = property(lambda self: self._tints[SHADOW].pixmap)
+    _overlay_mask = property(lambda self: self._tints[SHADOW]._mask)
+    _overlay_before = property(lambda self: self._tints[SHADOW]._before)
+
+    @property
+    def painting(self) -> bool:
+        """In the middle of a stroke."""
+        return self._drag == "paint"
 
     def _stroke_target(self) -> QRectF:
         """Where the picture lands in the pane the stroke started in. In Side by side, a stroke dragged on
@@ -268,32 +325,55 @@ class CompareView(QWidget):
             self._draw(p, left, self._orig)
             self._areas(p, left)
             self._draw(p, right, proc)
+            self._processed_areas(p, right)
             self._label(p, left, "Original", Qt.AlignLeft)
-            self._label(p, right, "Processing…" if self._busy else "Processed", Qt.AlignLeft)
+            self._processed_label(p, right, Qt.AlignLeft)
         else:
             pane = self._panes()[0]
             sx = self._split_x()
             self._draw(p, pane, proc)
+            self._processed_areas(p, pane)  # the original goes over its left part
             orig_clip = QRectF(pane.left(), pane.top(), sx - pane.left(), pane.height())
             self._draw(p, orig_clip, self._orig, pane)
             self._areas(p, orig_clip, pane)
             self._label(p, pane, "Original", Qt.AlignLeft)
-            self._label(p, pane, "Processing…" if self._busy else "Processed", Qt.AlignRight)
+            self._processed_label(p, pane, Qt.AlignRight)
             self._divider(p, sx)
         self._brush_cursor(p)
         p.end()
 
     def _areas(self, p: QPainter, clip: QRectF, pane: QRectF | None = None):
-        """The painted areas (and the stroke being painted) as a red tint over the original."""
-        if not (self.show_areas or self.tool) or (self._overlay is None and not self._stroke):
-            return
+        """The areas painted with the chosen brush (and the stroke being painted) as a red tint over the original."""
+        if self.show_areas or self.tool:
+            self._tinted(p, clip, pane, self._tints[self.kind].pixmap)
+
+    def _processed_areas(self, p: QPainter, pane: QRectF):
+        """The Remove areas over the processed picture. As a tint while the mark is still there, else only as an outline
+        and only to somebody who paints there or asked for it: what matters then is how the fill looks."""
+        chosen = self.kind == REMOVE
+        tint = self._tints[REMOVE]
+        if self._note or chosen and self._stroke:
+            self._tinted(p, pane, None, tint.pixmap if self._note else None, chosen)
+        if not self._note and chosen and (self.show_areas or self.tool and self._mouse is not None):
+            target = self._target(pane)
+            path = QTransform(target.width(), 0, 0, target.height(), target.left(), target.top()).map(tint.outline())
+            p.save()
+            p.setClipRect(pane)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            for color, width in ((QColor(0, 0, 0, 160), 3), (QColor(C["accent"]), 1.5)):
+                p.setPen(QPen(color, width))
+                p.drawPath(path)
+            p.restore()
+
+    def _tinted(self, p: QPainter, clip: QRectF, pane: QRectF | None, tint: QPixmap | None, stroke: bool = True):
+        """This tint and, with `stroke`, the stroke being painted."""
         target = self._target(pane or clip)
         p.save()
         p.setClipRect(clip)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        if self._overlay is not None:
-            p.drawPixmap(target, self._overlay, QRectF(self._overlay.rect()))
-        if self._stroke:
+        if tint is not None:
+            p.drawPixmap(target, tint, QRectF(tint.rect()))
+        if self._stroke and stroke:
             s = self.scale()
             pts = [QPointF(target.left() + q.x() * target.width(), target.top() + q.y() * target.height())
                    for q in self._stroke]
@@ -333,7 +413,11 @@ class CompareView(QWidget):
             p.drawPixmap(visible, pm, src)
         p.restore()
 
-    def _label(self, p: QPainter, pane: QRectF, text: str, align):
+    def _processed_label(self, p: QPainter, pane: QRectF, align):
+        self._label(p, pane, self._note or ("Processing…" if self._busy else "Processed"), align,
+                    bool(self._note) and self._note_warns)
+
+    def _label(self, p: QPainter, pane: QRectF, text: str, align, warn: bool = False):
         f = QFont(self.font())
         f.setPixelSize(12)
         f.setBold(True)
@@ -343,8 +427,8 @@ class CompareView(QWidget):
         r = QRectF(x, pane.top() + 12, w, 24)
         path = QPainterPath()
         path.addRoundedRect(r, 12, 12)
-        p.fillPath(path, QColor(0, 0, 0, 170))
-        p.setPen(QColor("#ffffff"))
+        p.fillPath(path, QColor(C["warn_bg"]) if warn else QColor(0, 0, 0, 170))
+        p.setPen(QColor(C["warn_text"] if warn else "#ffffff"))
         p.drawText(r, Qt.AlignCenter, text)
 
     def _divider(self, p: QPainter, x: float):
@@ -393,16 +477,21 @@ class CompareView(QWidget):
     def mouseMoveEvent(self, e):
         pos = e.position()
         old, self._mouse = self._mouse, pos
+        if old is None and self.kind == REMOVE:
+            self.update()  # the outline of what is filled shows while the mouse is here
         if self._drag == "paint":
             q = self._to_picture(pos)
             # keep points a few screen pixels apart so long strokes stay light
             t, last = self._stroke_target(), self._stroke[-1]
             if abs(q.x() - last.x()) * t.width() + abs(q.y() - last.y()) * t.height() >= 3:
                 self._stroke.append(q)
-                # the tint is painted over the original, in the first pane, whichever pane the stroke is made in
-                t = self._target(self._panes()[0])
-                self._update_brush(old, pos, *(QPointF(t.left() + s.x() * t.width(), t.top() + s.y() * t.height())
-                                               for s in (last, q)))
+                # The tint is painted over the original, in the first pane, whichever pane the stroke is made in, and
+                # the Remove brush's in both
+                self._update_brush(old, pos)
+                for pane in self._panes()[:2 if self.kind == REMOVE else 1]:
+                    t = self._target(pane)
+                    self._update_brush(*(QPointF(t.left() + s.x() * t.width(), t.top() + s.y() * t.height())
+                                         for s in (last, q)))
             else:
                 self._update_brush(old, pos)
         elif self._drag == "split":

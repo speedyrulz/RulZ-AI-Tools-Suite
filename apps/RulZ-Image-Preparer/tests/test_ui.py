@@ -28,6 +28,7 @@ from rulz.ui.auto_crop import AutoCropDialog, Found  # noqa: E402
 from rulz.ui.main_window import ITEM_ROLE, MainWindow  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
+auto_crop.ensure_crop_ready = lambda _parent: True  # SAM is not set up here: the tests put their own search in its place
 theme.apply(app)
 
 

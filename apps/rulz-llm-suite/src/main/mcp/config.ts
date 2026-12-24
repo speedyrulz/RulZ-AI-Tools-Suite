@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { cutAt } from '@shared/tools'
+import { cutAt, wellFormed } from '@shared/tools'
 import type { McpServerConfig, ToolResult } from '@shared/types'
 
 export const EMPTY_CONFIG = '{\n  "mcpServers": {}\n}\n'
@@ -112,16 +112,21 @@ const MAX_RESULT_CHARS = 24000
 
 /** The arguments of a tool call as the model wrote them (none = an empty object), or the answer to a call that is not JSON. */
 export function parseToolArgs(text: string): { args: Record<string, unknown> } | { error: ToolResult } {
+  let args: unknown
   try {
-    return { args: text.trim() ? JSON.parse(text) : {} }
+    args = text.trim() ? JSON.parse(text) : {}
   } catch {
     return { error: { text: `The tool arguments were not valid JSON: ${text}`, isError: true } }
   }
+  // Some models write null for a tool they give no arguments.
+  if (args === null) return { args: {} }
+  if (typeof args !== 'object' || Array.isArray(args)) return { error: { text: `The tool arguments must be a JSON object such as {"name": "value"}, not: ${text}`, isError: true } }
+  return { args: args as Record<string, unknown> }
 }
 
-/** A result cut to the length a model gets. */
+/** A result cut to the length a model gets, without half characters: llama-server refuses the whole request for one. */
 export function truncateResult(text: string): string {
-  return text.length > MAX_RESULT_CHARS ? `${text.slice(0, cutAt(text, MAX_RESULT_CHARS))}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]` : text
+  return wellFormed(text.length > MAX_RESULT_CHARS ? `${text.slice(0, cutAt(text, MAX_RESULT_CHARS))}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]` : text)
 }
 
 /** What a server's tool call returned, as text for the model. */

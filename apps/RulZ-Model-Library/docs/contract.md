@@ -473,7 +473,8 @@ exact path, which must match `*.rulz-partial-[0-9a-f]{12}`) when the action ends
 Name `.rulz-model-trash` (already skipped by scans). Location per file, which must be on the **same filesystem** as
 the file (checked with `st_dev`) and **not inside any root** (checked by real path):
 
-- Windows: `<drive>:\.rulz-model-trash` for a file on drive `<drive>:`. UNC and network paths: delete refused ("no
+- Windows: `<drive>:\.rulz-model-trash` for a file on drive `<drive>:`, or on the local drive a junction in its path leads
+  to (0.13.8). UNC and network paths: delete refused ("no
   holding folder for network paths").
 - WSL: `~/.rulz-model-trash` when the file's real folder is on the home folder's filesystem;
   `/mnt/<x>/.rulz-model-trash` when the file's real folder (links resolved) is under `/mnt/<x>/`; anything else
@@ -706,8 +707,8 @@ Rules:
   the entry folder fails the journal is kept, so the entry stays listed.
 - **Journal updates** (`moving` -> `held`) replace the entry's own journal with `os.replace` (temp file, fsync); model
   files only ever move with `rename_noreplace`.
-- **Holding folders listed by `held()`:** Windows `<drive>:\.rulz-model-trash` for the drive of every Windows root
-  (or `RULZ_ML_HOLDING_WIN`); WSL `~/.rulz-model-trash` plus `/mnt/<x>/.rulz-model-trash` for every WSL root under
+- **Holding folders listed by `held()`:** Windows `<drive>:\.rulz-model-trash` for the drive of every Windows root,
+  by its path or by where a junction leads (or `RULZ_ML_HOLDING_WIN`); WSL `~/.rulz-model-trash` plus `/mnt/<x>/.rulz-model-trash` for every WSL root under
   `/mnt/<x>`, by its path or by where a link leads (or `RULZ_ML_HOLDING_WSL`), and every folder in
   `holding-folders.json` (0.13.2: the holding folders used before, whose drive may have no source now). A mapped network drive on Windows has no holding folder either.
 - **Side files with a case-variant sibling model** (`flux.safetensors` and `FLUX.safetensors` on Linux): the side
@@ -1218,7 +1219,8 @@ What is removed, and every check before it, is unchanged; only the number of hel
   would only fail again, each time after its own timeout. Nothing is removed that was not confirmed: an entry not
   emptied stays held, and the next Empty or auto-empty tries it again. (0.3.0: an Empty by hand of a `held` entry
   with files missing removes what is there, then the journal, so a half-finished Empty can be retried; the
-  auto-empty leaves an entry with files missing alone. An entry stuck in `moving` is never emptied.) An entry the helper removed just before it
+  auto-empty leaves an entry with files missing alone. An entry stuck in `moving` is not emptied, see
+  0.13.8 for the one exception.) An entry the helper removed just before it
   died is reported as not emptied; the Holding tab's next listing shows it gone. Shutdown is checked between batches.
 - **Helper starts** (counted around `wsl.run_agent`) for N entries of one WSL holding folder: plan, confirm and
   removal once each (3) instead of 3N, plus one removal run per further 25 ids or 8,000 characters. Measured: N = 10,
@@ -1438,7 +1440,8 @@ styles (the design guide could not be read).
 ## Pickle check (`picklescan.py`, `index.py`, `service.py`)
 
 - Only `.ckpt`, `.pt`, `.pth`, `.bin`. Opcodes are walked with `pickletools.genops`; nothing is ever unpickled or
-  imported. Zip layouts (every `.pkl` entry) and raw layouts (any protocol, several streams in a row) are read.
+  imported. Zip layouts (every `.pkl` entry), raw layouts (any protocol, several streams in a row) and
+  PyTorch's old tar layout (0.13.8) are read.
 - One byte budget of 64 MiB per file. A file is a pickle when a walk reaches `STOP`, starts with `PROTO`, or met a
   reference or a call before it broke; a failed probe is read again with the full budget before a file is called
   `not-pickle`. Bytes behind the last clean stream are raw storage only when the broken walk recorded nothing at all.
@@ -1479,6 +1482,7 @@ styles (the design guide could not be read).
   raises code `incomplete`, `held()` reports `emptiable` false, `plan_action('empty')` refuses ("The move into the
   holding folder did not finish for this entry, so Empty is switched off for it. Restore puts back the files that are
   there."), and Empty all skips it. *Restore* stays on: it puts back the files present and skips missing ones.
+  (0.13.8: with none of its files present there is nothing to restore, and Empty by hand takes the entry off the list.)
 - **An entry in state `held` with files missing** (or with no files or no entry folder left) can be emptied by hand:
   Empty removes what is there, then the journal. The auto-empty leaves it alone.
 - **The auto-empty binds each file to its journal identity**: size, mtime_ns and inode must match the journal's
@@ -1691,7 +1695,7 @@ raises. A ref is `{'name': str, 'node': str, 'directory': str, 'url': str}`.
   parses inside WSL and prints one line per file (`{"type": "workflow", "path", "size", "mtime", "kind", "refs",
   "error"}`; files known unchanged are passed on stdin as `{"path", "size", "mtime"}` lines and answered with
   `{"type": "same", "path"}`, so they are not parsed again).
-- Workflow folders are scanned at each scan (start-up, **Rescan all**, the automatic rescan) after the model folders,
+- Workflow folders are scanned at each scan (start-up, **Rescan** at the top of the page, the automatic rescan) after the model folders,
   and by their own **Rescan**. A folder that is off or removed has its rows dropped. A scan of workflow folders never
   blocks file actions longer than a model scan does (same scan slot).
 
@@ -2527,3 +2531,104 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
 - `missing_links` accepts a ref's `url` only when its raw text starts with `https://`, one of `LINK_HOSTS` or a subdomain of
   it, and then `/`, `?`, `#`, `:443` or the end, with no backslash or control character anywhere. Do not go back to
   `urlsplit` for this: it and a browser can name different hosts for one address. Anything else gets the search links.
+
+# 0.13.8: fixes of an audit
+
+- **Index writes** are `with conn:` or roll back by hand. A write that gives up on a lock must never leave its transaction
+  open: the thread would read old rows and fail every later write.
+- **Index write after a file operation** (`_index_row`): code `index`, and the message says what did happen to the file. A
+  batch adds its own "was moved to the holding folder, but then"; the inbox counts the file as moved.
+  A copy whose original could not be held keeps the hold's own code: `index` always means the whole action worked.
+- **`held()`** still returns the side it could list. `held_problems()` names the sides it could not, and `space()` has them
+  in `holding.unread` (only when there are any). The Holding tab never says "Nothing" while there is one.
+- **An entry in `moving` with none of its files present** is `emptiable`: `fsops.empty` checks that itself, by hand only
+  (never with `older_than`). The entry folder is removed first, so anything in it keeps the journal.
+- **Windows junctions** (`_linked_drive`): the drive a file is really on is used only when its volume differs from the one in
+  its path. A `subst` drive keeps its own letter; a network drive still has no holding folder.
+- **A verified copy's plan** asks the destination's file system whether the partial's longer name fits.
+  Windows says it with error 123, 206 or 3, not ENAMETOOLONG.
+- **Pickle check, `RULES_VERSION` 3:**
+  - Zip: the directory must be where the end record (or the zip64 record its locator names) says. `zipfile` finds it by its
+    size, PyTorch by the offset. Otherwise `unknown`.
+  - Zip: an entry counts by both its names (`filename` can come from extra field 0x7075, which PyTorch ignores).
+  - Tar with the members `storages`, `tensors` or `pickle`: walked for `danger`, never better than `unknown`. The same file
+    is walked as a raw pickle too.
+- **Messages after an await in a dialog** go to the page's layout (`page_slot()`, `in_slot(self.page)`), as the dialog may be
+  deleted by then.
+- **Start scripts:** the environment is looked at only when depcheck failed, and made again only when its Python is gone or
+  too old, or when it has neither NiceGUI nor a working pip. The base Python is checked before anything is removed.
+- **Listening:** an address that cannot be used has its own message. The tray watches 127.0.0.1, so it refuses an IPv6
+  address; `--console` accepts one.
+
+# 0.14.0: missing models and "Needed by"
+
+- **`workflows.unmet_refs(rows, records, comfy_sides, comfy_roots)`** is pure: the models the workflows name and ComfyUI
+  cannot load, one entry per cleaned name and folder kind. Met means an exact `RecordIndex.find` match, unless ComfyUI is
+  on one side only and every match is on the other. `RecordIndex.under` adds the ComfyUI folders that are not in
+  `MODEL_DIRS`: a file in the folder the ref names (`frame_interpolation`), in `t2i_adapter` for `controlnet`, or, for a
+  ref that gives no folder, in any such folder (`animatediff_models`). Names keep their case (WSL). No text it, `check_refs` or `missing_links` returns holds a lone surrogate: NiceGUI cannot send one.
+- **`Library._unmet()`** runs it over the turned-on workflow folders and the library, without the Downloads inbox and
+  without links whose target is gone. It is cached (the inbox asks every few seconds) and keeps small dicts, at most
+  `MISSING_FILES` per model and shared between models, never the records.
+- **`Library.missing_models()`** gives each entry one reason, first match wins: `other_side`, `holding` (held from that
+  exact place), `inbox` (a complete download that is not a copy of a library file), `elsewhere`, `holding_elsewhere`,
+  `not_found`. The page never says a file is deleted. `notes` say what makes the list incomplete. It lists the holding
+  folders, so it runs off the UI loop. `missing_version()` is cheap and does not change with hash progress: the page
+  reads again only when it changed, on opening and on **Refresh**.
+- **`held()`** entries have `restorable`: whether Restore accepts them.
+- **Restored files:** Restore adds no index row, so the restored model paths are kept in memory and count as present until
+  a complete scan of their source, or until they are held, moved or removed.
+- **Read marks:** the index's `meta` table has one mark per source, tied to its side and path, set by a complete scan and
+  cleared by one that failed or was cancelled. An index of an older version marks, once, the sources its finished scans
+  listed.
+- **Inbox rows** have `needed_by`, `needed_total`, `needed_folders` and `needed_note`, and `suggest_from` can be
+  `workflow`. `inbox.ref_folder` checks the raw name before `clean_name`: a leading slash, a drive letter, `..`, a skipped
+  folder, more than 4 folders or a name `fsops.check_segment` refuses gives no suggestion. A row is not ticked when the
+  workflows disagree, when the folder does not fit the header or Civitai kind, or when neither knows the kind. The move
+  plan, its fingerprint and the move are unchanged.
+
+# 0.15.0: true free space for WSL
+
+WSL keeps its files in a virtual disk (`ext4.vhdx`) on a Windows drive, and reports that disk's own (large) free
+figure although the Windows drive may be nearly full. This release reports the drive and warns. It never shrinks the
+file, stops WSL or runs a `wsl` command for this, stores nothing and sends nothing.
+
+## `wslhost.py` (Windows side only; `wsl_agent.py` never imports it)
+
+- `distro_disk(distro) -> dict | None`: `{'vhdx', 'vhdx_bytes', 'host_label', 'host_free', 'host_total'}`. It reads
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\{guid}`: `DistributionName` (compared without case),
+  `BasePath` (a leading `\\?\` taken off, `%VAR%` expanded), `VhdFileName` (default `ext4.vhdx`, a plain file name
+  only) and `Version` (1 gives `None`). `vhdx_bytes` is the size on disk (`GetCompressedFileSizeW`), as the file may be
+  sparse. The host figures are `shutil.disk_usage` of `BasePath`. `None` off Windows and on anything unreadable or odd;
+  it never raises, and one bad subkey does not hide the others. Under `RULZ_ML_TEST_ROOT` the real registry is not read.
+- `shortfall(nbytes, host, where)`: the warning text, or `''` when `nbytes + fsops.FREE_MARGIN <= host_free` or
+  `host` is `None`.
+
+## Library
+
+- `wsl_disk() -> None | {'distro', 'vhdx', 'vhdx_bytes', 'used', 'free_inside', 'host_label', 'host_free',
+  'host_total', 'held_back'}` for the active distro. `used` and `free_inside` are `disk_usage` of the distro's root over
+  `\\wsl.localhost` (with the trailing backslash Windows wants on a share); `held_back = max(0, vhdx_bytes - used)`, an estimate. `None` when no turned-on WSL folder is on
+  WSL's own disk (not under `/mnt/<x>`). It can start the distro: call it off the UI loop.
+- `space()` adds `'wsl_disk'` only when there is one.
+- `disk_space()` chooses the WSL folder among those not under `/mnt/<x>` (these count for the drive `X:`), and the `WSL` entry also has `host_label`,
+  `host_free` and `host_total` when they are known.
+
+## Warnings (never a refusal)
+
+- A single move that copies into a WSL folder not under `/mnt/<x>` warns when all moved bytes plus `FREE_MARGIN`
+  exceed `host_free`. Not with `warnings=False`.
+- The inbox plan has no such warning per item, but one line in its `warnings` for the summed bytes of the included
+  copies into WSL's own disk.
+- The drive is read at most once per plan. The warnings are in neither fingerprint, so changing free space never
+  causes `PlanChanged`. All refusals and free-space checks are unchanged.
+
+## Pages
+
+- Space tab (both looks): a **WSL disk** card when `space()` has `wsl_disk`, also on the empty library; **Low space**
+  (icon and words) when `host_free / host_total < 0.10`.
+- New look: the WSL meter also says `C: N free` (`, low` under 10%, and then the bar is marked low). `host_label` and
+  `host_free` are part of the meter's change check.
+- The Space lists wrap in a narrow window, and under 700 px the new look's page is never wider than the window.
+
+Not tested for real: the registry layout and `GetCompressedFileSizeW` on a running distro's disk file.

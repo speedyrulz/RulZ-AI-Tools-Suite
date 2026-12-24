@@ -3,14 +3,18 @@ import type { AllModelLabels, ModelLabel } from './modelLabels'
 import type { AllModeDefaults, AppMode, ModeDefaults } from './modes'
 import type { AdventureDesktopInvoke, AdventureIpcEvents, AdventureIpcInvoke } from './adventure'
 import type { BatchOptions, BatchRun, BatchSplit } from './batch'
-import type { BenchmarkRequest, BenchmarkRun } from './benchmark'
+import type { BenchActive, BenchmarkRequest, BenchmarkRun, BenchSeriesRequest } from './benchmark'
+import type { ChatSearchResult } from './chatSearch'
 import type { CloudIpcEvents, CloudIpcInvoke } from './cloud'
 import type { EngineUpdateIpcEvents, EngineUpdateIpcInvoke } from './engineUpdate'
 import type { DiscoverIpcEvents, DiscoverIpcInvoke } from './discover'
 import type { GuidedIpcEvents, GuidedIpcInvoke } from './guided'
+import type { NotifyIpcEvents, NotifyIpcInvoke } from './notify'
 import type { NovelIpcEvents, NovelIpcInvoke } from './novel'
+import type { OfficeAttachmentResult } from './office'
 import type { PdfAttachmentResult } from './pdf'
 import type { PhoneIpcEvents, PhoneIpcInvoke, WritingIpcEvents, WritingIpcInvoke } from './phone'
+import type { PreviewIpcEvents, PreviewIpcInvoke } from './preview'
 import type { BatchTarget, NinferStats, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
 import type { WritingBenchIpcInvoke } from './writingBench'
 import type { CompareIpcInvoke } from './compare'
@@ -56,6 +60,8 @@ import type {
   ReExportOptions,
   ReOutcome,
   FileToolScope,
+  FolderProject,
+  FolderProjectEntry,
   ReExportResult,
   ReGenerateProgress,
   ReGenerateRequest,
@@ -115,7 +121,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke, QuantizeIpcInvoke, RagIpcInvoke, VoiceIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke, QuantizeIpcInvoke, RagIpcInvoke, VoiceIpcInvoke, PreviewIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -167,7 +173,14 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
    * model first. Returns the new run; progress arrives as bench:changed events.
    */
   'bench:start': (req: BenchmarkRequest) => BenchmarkRun
-  /** Stops the running benchmark: the current combination is ended and its model unloaded. */
+  /**
+   * Benchmarks up to MAX_BENCH_SERIES models one after another, one ordinary run each (BenchmarkRun.series). Every request
+   * is checked before anything is unloaded. Returns the first run.
+   */
+  'bench:startSeries': (req: BenchSeriesRequest) => BenchmarkRun
+  /** The benchmark in progress, or null; changes arrive as bench:activeChanged. */
+  'bench:active': () => BenchActive | null
+  /** Stops the benchmark, a whole queue included: the current combination is ended and its model unloaded. */
   'bench:stop': () => void
   'bench:delete': (runId: string) => void
 
@@ -205,12 +218,18 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'conversations:get': (id: string) => Conversation | null
   'conversations:save': (conversation: Conversation) => ConversationSummary
   'conversations:delete': (id: string) => void
+  /** Finds text inside the saved chats. null = a newer search took its place. */
+  'conversations:search': (query: string) => ChatSearchResult | null
   /** Asks for a folder, then writes the chats as Markdown or JSON files into it. null = the user cancelled. */
   'chatExport:docs': (req: ChatDocsExportRequest) => ChatDocsExportResult | null
   /** Asks for a new folder, then writes train.jsonl, pairs.jsonl and manifest.json from rated, edited and regenerated replies. null = cancelled. */
   'chatExport:training': (req: ChatTrainingExportRequest) => ChatTrainingExportResult | null
   'folders:list': () => string[]
   'folders:save': (folders: string[]) => void
+  /** The project settings of the chat folders that have any. Rejects when the file cannot be read; it is then never written until this succeeds. */
+  'folders:settings': () => FolderProjectEntry[]
+  /** Saves one folder's project settings; null, or settings that set nothing, forgets them. */
+  'folders:saveSettings': (folder: string, project: FolderProject | null) => void
 
   'mcp:getConfig': () => McpConfigState
   'mcp:saveConfig': (text: string) => McpServerStatus[]
@@ -222,6 +241,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'mcp:cancelTool': (callKey: string) => void
   /** The text of a PDF attached to a chat (read in a worker thread); `ok: false` says why there is none. */
   'attachments:readPdf': (name: string, bytes: Uint8Array, readKey: string) => PdfAttachmentResult
+  /** The text of a Word, Excel or PowerPoint file, read the same way; 'attachments:cancelPdf' stops it too. */
+  'attachments:readOffice': (name: string, bytes: Uint8Array, readKey: string) => OfficeAttachmentResult
   'attachments:cancelPdf': (readKey: string) => void
   /** The tool round asked for by `requestId` is over (next round started, or the turn ended). */
   'chat:releaseTurn': (requestId: string) => void
@@ -287,7 +308,7 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
-export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents, DatasetIpcEvents, JudgeIpcEvents, QuantizeIpcEvents, RagIpcEvents, VoiceIpcEvents {
+export interface IpcEvents extends NovelIpcEvents, NotifyIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents, DatasetIpcEvents, JudgeIpcEvents, QuantizeIpcEvents, RagIpcEvents, VoiceIpcEvents, PreviewIpcEvents {
   'models:changed': ModelEntry[]
   'models:modeDefaults': AllModeDefaults
   'models:labels': AllModelLabels
@@ -296,6 +317,8 @@ export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEve
   'adapters:convertLog': string
   /** A benchmark run changed (started, a combination finished or started, stopped, done). */
   'bench:changed': BenchmarkRun
+  /** A benchmark started, went on to its next model, or ended (null). */
+  'bench:activeChanged': BenchActive | null
   'instances:changed': LoadedInstance[]
   'instances:error': InstanceErrorEvent
   /** The model gate changed hands (any taker, main's own jobs included). */

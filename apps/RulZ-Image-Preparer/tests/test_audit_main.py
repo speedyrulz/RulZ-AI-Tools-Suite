@@ -278,6 +278,8 @@ class ThreadedPreviewTests(_Window):
 
     def test_previews_are_made_off_the_gui_thread_with_a_few_jobs_out(self):
         w = self.win
+        w.resize(1000, 1600)  # all 60 are near the view, whatever the font
+        app.processEvents()
         _fill(w, 60)
         log = self._wrap_process()
         w._on_global("color", 40)

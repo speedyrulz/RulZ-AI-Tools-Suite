@@ -5,6 +5,7 @@ import dataclasses
 import math
 import re
 from dataclasses import dataclass, field
+from numbers import Integral, Real
 from pathlib import Path
 
 import yaml
@@ -1327,6 +1328,12 @@ QUANT_FIELDS = ("model_file_quant", "text_encoder_file_quant", "transformer_quan
                 "sample_model_quant")
 
 
+# limits that may be written as .inf in a config file: no limit
+NO_LIMIT_KEYS = ("max_grad_norm", "hull_clip", "hull_factor_cap", "hull_safety_cap", "hull_gain_max",
+                 "automagic_clip_threshold", "automagic_max_lr", "keel_face_gain_max", "likeness_lr_max",
+                 "loss_watch_high", "loss_watch_fence", "id_loss_sigma_max", "race_drop_margin", "race_pick_minutes")
+
+
 @dataclass
 class TrainConfig:
     # --- job ---
@@ -1485,6 +1492,9 @@ class TrainConfig:
     trigger_word: str = ""
     caption_dropout: float = 0.05
     caption_dropout_keep_trigger: bool = True  # a dropped caption keeps the trigger word (else the empty prompt)
+    # Conditional Embedding Perturbation (cep.py): uniform noise on a training batch's text features, its standard
+    # deviation in % of each token's own size. 0 = off, up to 15; OneTrainer suggests 2
+    cep_gamma: float = 0.0
     # every non-empty line of a .txt caption file is its own caption (the trigger word added to each); each time the
     # picture trains one line is picked at random. Off: the file is one caption. A .json caption is always one
     caption_lines: bool = False
@@ -2700,8 +2710,44 @@ class TrainConfig:
             if f.name in QUANT_FIELDS and (getattr(self, f.name) is None or not str(getattr(self, f.name)).strip()):
                 setattr(self, f.name, f.default)
 
+    def validate_numbers(self) -> None:
+        """Every number setting holds a number: text, NaN, a fraction where a whole number belongs and infinity (but for
+        NO_LIMIT_KEYS) are refused here by name. The run would fail on them later without naming the setting, or
+        finish with a LoRA that did not train."""
+        for f in dataclasses.fields(self):
+            kind, value = str(f.type), getattr(self, f.name)
+            many = kind in ("list[int]", "list[float]") and isinstance(value, (list, tuple))
+            kind = kind[5:-1] if many else kind
+            if kind not in ("int", "float"):
+                continue
+            for v in value if many else (value,):
+                if v is None and not many:
+                    continue
+                known = isinstance(v, Integral) or (isinstance(v, Real) and math.isfinite(v))
+                if kind == "int" and not (known and v == int(v)):
+                    raise ValueError(f"{f.name} must be a whole number, got {v!r}")
+                if not known and not (v == math.inf and f.name in NO_LIMIT_KEYS):
+                    raise ValueError(f"{f.name} must be a number, got {v!r}")
+        if self.steps < 0:
+            raise ValueError(f"steps must be 0 or more, got {self.steps!r}")
+        if self.resolution <= 0 and not self.resolutions:  # (resolutions replaces it)
+            raise ValueError(f"resolution must be above 0, got {self.resolution!r}")
+
+    def validate_crop_captions(self) -> None:
+        """The crop caption templates that crop_augment uses can be filled in (dataset.crop_caption)."""
+        mode = (self.crop_augment or "none").lower()
+        keys = ("crop_face_caption", "crop_bust_caption")[:2 if mode == "face+bust" else 1]
+        for key in keys if mode != "none" else ():
+            template = getattr(self, key)
+            try:
+                str(template or "").format(caption="", raw="", trigger="")
+            except (KeyError, IndexError, ValueError, AttributeError, TypeError) as exc:
+                raise ValueError(f"{key}: only {{caption}}, {{raw}} and {{trigger}} can be used in it (write {{{{ for "
+                                 f"a plain {{ and }}}} for a plain }}), got {template!r}") from exc
+
     def validate(self) -> None:
         self.fill_empty_quants()
+        self.validate_numbers()
         self.validate_link()
         self.sample_int8_attention = bool(self.sample_int8_attention)
         self.sample_speed_boost = bool(self.sample_speed_boost)
@@ -2822,6 +2868,8 @@ class TrainConfig:
                                  "rank, so at 0 the LoRA would train nothing and be saved empty")
         if not 0.0 <= float(self.caption_dropout) <= 1.0:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
+        if not 0.0 <= float(self.cep_gamma) <= 15.0:
+            raise ValueError(f"cep_gamma is a percentage, 0 (off) to 15, got {self.cep_gamma!r}")
         if self.int8_backward not in ("bf16", "int8"):
             raise ValueError(f"int8_backward must be bf16 or int8, got {self.int8_backward!r}")
         if not isinstance(self.fused_lora, bool):
@@ -2839,6 +2887,7 @@ class TrainConfig:
             if not (0.0 < float(mp) <= 16.0):
                 raise ValueError(f"resolutions must be megapixel values in (0, 16], got {mp!r}")
         self.validate_datasets()
+        self.validate_crop_captions()
         from .clean_share import parse as parse_clean_share
 
         parse_clean_share(self.clean_share)
@@ -2939,7 +2988,8 @@ class TrainConfig:
             raise ValueError("psoft_svd must be lowrank or full and psoft_svd_niter 0 or more")
         if self.network_type == "psoft":
             if self.dora:
-                raise ValueError("dora works on a LoRA or a LoKr; PSOFT rotates a subspace instead (turn one off)")
+                raise ValueError("dora works on a LoRA, LoKr, LoHa or GLoRA; PSOFT rotates a subspace instead (turn one "
+                                 "off)")
             if self.lora_plus_ratio > 1:
                 raise ValueError("lora_plus_ratio raises the learning rate of a LoRA's up matrix; PSOFT has no up / down "
                                  "pair (set lora_plus_ratio to 0)")

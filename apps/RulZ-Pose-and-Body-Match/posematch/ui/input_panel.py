@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import QFileDialog, QFrame, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from posematch.contract import CONF_THRESHOLD, JOINT_INDEX, Person
 from posematch.imageio import SUPPORTED_EXTENSIONS, load_image
@@ -281,6 +281,7 @@ class InputPanel(QFrame):
     """Drop, browse or paste an image. ``input_chosen(path)`` says which file to analyse."""
 
     input_chosen = Signal(str)
+    batch_requested = Signal(list, int)  # images for the Batch window, and how many files are none
     person_clicked = Signal(int)
     _decoded = Signal(int, object, int, int)  # token, preview QImage or None, original width, height
 
@@ -303,8 +304,11 @@ class InputPanel(QFrame):
         self.header = SectionHeader("Input", "image")
         self.browse_button = Button("Browse", "secondary", "sm", icon="folder-open")
         self.paste_button = Button("Paste", "secondary", "sm", icon="clipboard-paste")
+        self.batch_button = Button("Batch", "secondary", "sm")
+        self.batch_button.setToolTip("Match many images at once")
         self.header.addAction(self.browse_button)
         self.header.addAction(self.paste_button)
+        self.header.addAction(self.batch_button)
         col.addWidget(self.header)
 
         self.drop_zone = DropZone("Drop an image here", "or browse for one, or paste it (Ctrl+V)")
@@ -315,10 +319,14 @@ class InputPanel(QFrame):
         col.addWidget(self.drop_zone, 1)
 
         self.status = WrappedLabel("", "ui", "muted")
-        col.addWidget(self.status)
+        self._status_row = QHBoxLayout()
+        self._status_row.setContentsMargins(0, 0, 0, 0)
+        self._status_row.addWidget(self.status, 1)
+        col.addLayout(self._status_row)
 
         self.browse_button.clicked.connect(self.browse)
         self.paste_button.clicked.connect(self.paste)
+        self.batch_button.clicked.connect(lambda _checked=False: self.batch_requested.emit([], 0))
         self.drop_zone.filesDropped.connect(self._on_dropped)
         self.image_view.person_clicked.connect(self.person_clicked)
         self._decoded.connect(self._on_decoded, Qt.ConnectionType.QueuedConnection)
@@ -330,6 +338,14 @@ class InputPanel(QFrame):
         pad = 20 if new else 14  # space-5 in the new look, space-3.5 in the old
         theme.set_margins(self.layout(), pad, pad, pad, pad, 16 if new else 12)
         self.drop_zone.setMinimumHeight(theme.pick(230, 220))
+        # The new look's column is too narrow for a third button beside the title: Batch goes under
+        # the picture there.
+        if new:
+            self.header.removeAction(self.batch_button)
+            self._status_row.addWidget(self.batch_button, 0, Qt.AlignmentFlag.AlignTop)
+        else:
+            self._status_row.removeWidget(self.batch_button)
+            self.header.addAction(self.batch_button)
 
     # -- choosing ---------------------------------------------------------------------------
     def browse(self) -> None:
@@ -381,13 +397,19 @@ class InputPanel(QFrame):
         self.set_status("There is no image on the clipboard.", "muted")
 
     def _on_dropped(self, files: list[str]) -> None:
+        """One image is searched; several open the Batch window."""
         usable = [f for f in files if os.path.isfile(f) and is_supported(f)]
         if not usable:
             self.set_status(_why_unusable(files[0]) if files else "There is no file to use.", "error")
             return
+        if len(usable) > 1:
+            self.batch_requested.emit(usable, len(files) - len(usable))
+            return
         self.use_path(usable[0])
-        if len(files) > 1:
-            self.set_status("Only one image is matched at a time; the first one was used.", "muted")
+        others = len(files) - 1
+        if others:
+            what = "file that is not an image was" if others == 1 else "files that are not images were"
+            self.set_status(f"{others} {what} left out.", "muted")
 
     def use_path(self, path: str) -> None:
         """Announce the image at once and decode its preview in a background thread (a large

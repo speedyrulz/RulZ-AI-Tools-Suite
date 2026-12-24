@@ -156,6 +156,14 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory). In the
   shrink mode (and for the rank table) it also blocks LoRAs whose ranks add up to more than 4096 in one layer, and a
   LoRA that holds a value that is not a finite number stops with the name of the file and the layer.
+- **Strength per block (0.36.0).** **Block strengths** under each LoRA sets a factor from -10 to 10 for every block that LoRA
+  changes, on top of its weight; 0 leaves the block out and 1 changes nothing. It counts in the merge, the shrink and the rank
+  table, and the check after saving looks at a layer of every changed block. With **Keep every rank** one LoRA is enough
+  when a block strength is set. Choosing another file sets the strengths back to 1. An app older than 0.36.0 ignores
+  block strengths without a warning, also in jobs that wait in the queue.
+- **Block table (0.36.0).** **Compute** shows how large each LoRA's weight change is in every block, with the weights and block
+  strengths above, and how much two LoRAs overlap: 1 is the same direction, 0 unrelated, below 0 against each other. It
+  is about the weights, not about how strong the effect looks in an image.
 - **Check after saving.** The app reads the saved file back and compares 16 of its layers with the weighted sum of the
   inputs. For an exact merge they must agree within the rounding of the saved precision.
 - **Saving.** The result and its `.recipe.json` (inputs, weights, mode, rank, app version, the inputs' header hashes)
@@ -174,6 +182,11 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   instead of freezing Windows.
 
 ![The LoRA merge page shrinking three LoRAs to rank 32 (made-up files)](docs/screenshots/06-lora-merge-dark.png)
+
+**Try this LoRA (0.35.0):** a finished LoRA merge or extract has this button, also in History. It asks for the base model and
+sets up a sweep of the LoRA at strength 0, 0.25, 0.5, 0.75 and 1. This replaces the merge on the Merge page, so the
+message afterwards offers **Undo**. Nothing is rendered until you press **Start sweep**. For a full checkpoint, the
+text-encoder part of a merged LoRA stays on in every column, also at 0.
 
 </details>
 
@@ -630,6 +643,7 @@ to see whether a difference holds for other seeds). With a **second setting** th
 | Block ratio | Per block: the blocks you choose take the value, the others keep theirs |
 | Multiplier | Add difference |
 | Strength of one LoRA | Any mode with LoRAs, including Bake LoRAs |
+| LoRA file (0.36.0) | Any mode: 2 to 8 LoRA files, one per column |
 | Model file | None: 2 to 8 diffusion-model files, one per column, for example a model and its quantized copies |
 
 - **Block ratio** shows what a group of blocks does. Choose the blocks one by one, as a range or a whole group; only the
@@ -676,8 +690,15 @@ to see whether a difference holds for other seeds). With a **second setting** th
   diffusion-model merge needs a workflow with a UNETLoader, a checkpoint merge one with a CheckpointLoaderSimple.
 - **Video workflows work too.** When a workflow has no image output, its video output (SaveVideo with CreateVideo,
   SaveWEBM, SaveAnimatedWEBP, SaveAnimatedPNG or VHS_VideoCombine) is used: the app previews the decoded frames as
-  images instead of making the video. A grid cell shows the first frame; no video file or audio is written. This is
+  images instead of making the video. A grid cell shows the first frame; a sweep can keep the video too, see **Video clips**. This is
   how a MiniMax H3 video model is measured for quantization.
+- **Video clips (0.37.0):** with **Keep video clips** on, a sweep of a video workflow also keeps an mp4 (H.264) next to each image.
+  It is on by default for video workflows. A cell with a clip has a film mark; the clip plays in the full-size view, and
+  the compare view plays two clips in step. Clips start without sound; turn it on when the workflow makes sound.
+  - The first frame is still the image of the cell, for the grid, scores, stars and saving.
+  - Clips need the app's own server and a ComfyUI with CreateVideo and SaveVideo. A clip can have at most 100 MB, and the
+    clips of one sweep 2 GB; what does not fit is left out with a note. A clip that fails never costs the image.
+  - An mp4 holds ComfyUI's own metadata, including your prompt. Keep that in mind when you share one.
 - **Only what the image needs runs.** The app picks one image output (a SaveImage first) and leaves out every node that
   output does not need: other outputs and previews, comparers, a second pass that only feeds a preview, and prompt
   generators such as LLM or vision-API nodes, because the grid's prompt replaces their text. A model loader on a side
@@ -685,6 +706,30 @@ to see whether a difference holds for other seeds). With a **second setting** th
 - **Warnings** say what the app found and changed: where the prompt came from, LoRA loaders of the workflow that are
   applied on top of the merge, a negative prompt that uses the same text field as the positive one, and the outputs
   left out.
+- **LoRA file (0.36.0)** puts 2 to 8 LoRA files side by side, for example the epochs of one LoRA. The files go in an extra LoRA
+  that exists only for the sweep, with its own strength, or take the place of a LoRA of the merge. The second setting can
+  be their strength: 0 shows the image without them. Every file is checked first, and one that does not fit stops the
+  start. **Use this value** puts the chosen file on the Merge page. Zoom in is not offered. An app older than 0.36.0
+  does not list these sweeps; they are still there when you update again.
+- **Test sets (0.35.0):** the bar at the top of the page saves the workflow with its prompts or seeds under a name (up to 50
+  sets). **Load** fills in only those; the setting, its values and the Merge page stay. The set points to the workflow file:
+  if the file is gone you are asked to choose one, and if it changed the page says so. **Update** saves what is on the
+  page over the chosen set.
+- **Finish missing images (0.35.0):** a sweep that was cancelled, failed, or has failed images gets only the missing ones, in the
+  same sweep, with the settings and workflow it was started with. Finished images and stars stay. A model, LoRA or input
+  file that changed or is gone stops it. The app asks first when it cannot check a file, or when the ComfyUI version, the
+  server or an old version of this app differs. It does not check the files your workflow loads by itself (such as
+  the VAE), custom nodes, ComfyUI's start options or the graphics card. Sweeps made on two cards cannot be finished this way.
+- **Input files (0.34.0):** the app's own ComfyUI server has its own input folder. When the workflow loads an image, video
+  or audio file that is not there, a sweep takes it from your ComfyUI folder and puts a copy, named `rulz_…`, in the own
+  server's input folder; it stays there for the next sweep. A file that is in neither folder stops the start, with its
+  name. This knows ComfyUI's own loaders and those of VideoHelperSuite. On a server by URL nothing is copied.
+- **The LoRAs are checked first (0.34.0),** with the rules of the Merge page. A LoRA that does not fit model A stops the
+  start, because every column would look the same. One that fits partly, or that could not be checked, gives a warning
+  on the sweep and on Results. The app also counts the LoRA weights ComfyUI's log says it did not load; no such warning
+  does not prove that every weight was applied. This needs the own server; Model file sweeps skip the check.
+- **Overnight (0.34.0):** Windows does not go to sleep by itself while a sweep, the queue or scoring runs (the screen may
+  turn off). The launcher gets a note when a sweep is done or failed.
 - The images run one at a time, column by column, so the models of one column are loaded once. **Cancel** removes only
   this grid's job from the queue or stops it while it runs (on a server you share, a job that is already running
   finishes and its image is dropped).
@@ -765,6 +810,26 @@ speed and VRAM table above.
   - LPIPS needs the `lpips` package and its weights. The **Install lpips** button installs the package into the app's own
     folder (never into your ComfyUI venv); it needs internet once. The weights (about 233 MB) download the first time
     LPIPS is used. Without them you get SSIM, and the page says what is missing.
+- **Zoom in (0.35.0):** pick one cell and start a new sweep with up to five values between its neighbours, in both settings
+  of a two-setting sweep. It uses the workflow, prompts and seeds saved with the old sweep, makes all images anew on one
+  card, and leaves the old sweep, the Merge page and the Sweep page's form alone. Model file sweeps do not have it.
+- **Likeness (0.37.0):** scores how much each image looks like a person, from 0 to 100, against reference photos you choose.
+  8 to 20 clear photos of one person work best, and a body score needs photos from the head to at least mid-thigh. The
+  table shows the overall, face and body score per setting, and names a best one only when it leads clearly on the same
+  prompts or seeds. A LoRA at 0 in the sweep becomes the zero point and is not ranked.
+  - It needs RulZ AI Trainer 4.117.0 or newer, installed by the launcher, and its scoring models; the card has a button to
+    download them. It runs on the processor, while no sweep runs, for up to 400 images at a time.
+  - The photos stay where they are. The app remembers their paths, and saves their file names with the scores in a
+    `likeness.json` beside the sweep.
+  - An overcooked LoRA can score high too, so look at the images yourself.
+- **Add to this sweep (0.36.0):** add or remove values, LoRA or model files, prompts or seeds of a finished or stopped sweep. You get
+  a new sweep: images whose merge, prompt and seed are the same are copied, with their stars, and only the rest are made.
+  The old sweep does not change. It uses the workflow saved with the old sweep and has the same checks as Finish missing
+  images. Scores and votes are not copied. Sweeps made on two cards do not have it, and it cannot be added to the queue.
+- **Blind pick (0.35.0)** shows two images of the same prompt or seed without saying which setting made them. Press Left or
+  Right for the better one, Down for can't tell, S to skip, Backspace to undo. **Show ranking** then lists 2 to 8 settings
+  by their share of wins (a tie counts as half), with the number of comparisons; few comparisons say little. Votes are
+  saved with the sweep, so you can stop and go on later. A vote no longer counts when one of its images is made again.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
   labelled PNG of the whole grid, or of the page shown (scaled down to at most 4096 pixels wide and 24 million pixels); **Save image** in the full-size view saves one cell.
 
@@ -941,7 +1006,7 @@ Where the parts of the app are, for anyone who works on it.
 | `src/main/index.ts` | Window, IPC handlers, connection status. |
 | `src/main/settings.ts` | Settings file with defaults and checks. |
 | `src/main/comfy/` | ComfyUI client: HTTP, websocket events, parsing of `/system_stats` and `/object_info`. |
-| `src/main/loras/` | LoRA merges, shrinks and the rank table: the maths, the worker threads and the service. |
+| `src/main/loras/` | LoRA merges, shrinks, the rank table and the block table: the maths, the worker threads and the service. |
 | `src/main/lpips/` | Installing the `lpips` package into the app's own folder. |
 | `src/main/merge/` | Merges: file checks, ComfyUI graphs, the job runner, moving files on Windows. |
 | `src/main/extract/` | Extracting a LoRA: checks, the Python script that computes it, running and cancelling it. |
@@ -949,7 +1014,8 @@ Where the parts of the app are, for anyone who works on it.
 | `src/main/combine/` | TIES and DARE: checks, the Python script that computes the model, and the app's own check of the result in a worker thread. The exact maths is in `src/shared/combine.ts`; `tests/combine-golden.py` checks the script against it. |
 | `src/main/proc/` | Starting and stopping a Python process on Windows, shared by extracting, comparing and combining. |
 | `src/main/queue/` | The job queue: its file, the loop, and one adapter per kind of job that calls the service above it. |
-| `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, its folder, starred cells. |
+| `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, finishing missing images (`finish.ts`), adding to a sweep (`add.ts`), its folder, starred cells, blind votes. |
+| `src/main/testSets/` | `test-sets.json`: the saved test sets of the Sweep page. |
 | `src/main/history/` | `history.json`: finished merges, bakes, combines, LoRA merges, extracts and quantize runs. |
 | `src/main/quant/` | Quantizing: checks, runs the bundled engine (quick builds, measurements, mix builds, verifications), parses its output, moves the result; `reports.ts` keeps reports and mixes. |
 | `src/main/quant/winEngine.ts` | How one engine run is started on Windows: ComfyUI's Python in its own process, the memory-guard and GPU rules, and what a failed run means. For a rental it also sets the environment: the three keys (an empty one means none, so the engine reads no other key store), the app's SSH key file, and Windows' own OpenSSH first in `PATH`. |
@@ -997,6 +1063,13 @@ images yet, and rentals on Windows were tried twice. Look at the vast.ai console
   int8 models at 512x512: one sweep of 4 images (2 ratios, 2 seeds; about 45 s, and about 12 s before it to start the second
   server), and one that was cancelled while both cards rendered. Not tried on real cards: **Model A alone** on two cards,
   sweeps of two settings, Model file sweeps, queued sweeps, and a second server that is lost during a sweep.
+- Not tried with a real server or model yet (0.34.0): bringing over input files, the LoRA check of a sweep and its count of
+  skipped weights, and staying awake during a sweep.
+- Not tried with a real server, model or RulZ AI Trainer yet (0.37.0): likeness scores and video clips.
+- Not tried with a real server or model yet (0.36.0): LoRA files as columns, Add to this sweep, and block strengths with real
+  LoRAs.
+- Not tried with a real server or model yet (0.35.0): finishing missing images, Zoom in, Try this LoRA, and Blind pick on a
+  real sweep.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps

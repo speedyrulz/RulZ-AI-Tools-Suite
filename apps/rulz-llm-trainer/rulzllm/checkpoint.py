@@ -7,13 +7,19 @@ are never the export format (rsLoRA folding is export-only: rulzllm.model.peft_i
     optimizer.pt         {"optimizer": AdamW state_dict, "scheduler": LambdaLR state_dict}
     rng.pt               python, numpy, torch CPU and every CUDA device's generator state
     trainer_state.json   step, epoch, index in the epoch's step plan, kept blocks, data fingerprint, training_hash,
-                         losses and held-out history, versions; written LAST, so its presence marks a complete folder
+                         losses and held-out history, versions; written LAST, so its presence marks a complete folder.
+                         "extra": true when it was saved only because its held-out loss was a new best
 
 A checkpoint is written into `checkpoints/.tmp-step-N-<pid>-<hex>/` and renamed to `step-N` only when every file is
 there and on the disk, so a crash or a full disk during a save leaves the previous checkpoints and never a torn one. A
 complete one whose rename was refused to the end (another program kept a file in it open) stays under its temporary
 name: `candidates` finds it and `adopt` moves it into place on the next resume. Every file loads
 with `torch.load(weights_only=True)` or as JSON / safetensors: nothing in a checkpoint runs code when it is read.
+
+Which ones stay (prune, after every save): the newest one, the newest `keep` ordinary ones, every one the user pinned
+(rulzllm.keep) and, with the run's held-out history given, the best measured one of those on disk. An extra one takes no
+place among the `keep` and goes once it is none of these. When the pins cannot be read nothing is deleted. A folder to
+delete first loses its trainer_state.json, so it is incomplete at once, then the pins are read once more, then it goes.
 
     path = save(job_dir, step, lora_set=..., info=..., optimizer=..., scheduler=..., state={...}, keep=3)
     ckpt = latest(job_dir)                      # newest complete step-N folder, or None
@@ -36,8 +42,10 @@ import uuid
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
+from safetensors import SafetensorError, safe_open
 from safetensors.torch import load_file, save_file
+
+from . import keep as keepio
 
 log = logging.getLogger("rulzllm")
 
@@ -52,6 +60,7 @@ FILES = (LORA_FILE, LORA_CONFIG_FILE, OPTIMIZER_FILE, RNG_FILE, STATE_FILE)
 STEP_RE = re.compile(r"step-(\d+)")
 TMP_PREFIX = ".tmp-step-"
 TMP_RE = re.compile(r"\.tmp-step-(\d+)-\d+-[0-9a-f]+")
+DELETING = STATE_FILE + ".deleting"  # trainer_state.json of a checkpoint that is being deleted
 DAMAGED_PREFIX = "damaged-"  # damaged-step-N: a checkpoint that could not be read, moved aside by a resume
 # on Windows a folder cannot be renamed while any file in it is open: a virus scan or a backup of a fresh optimizer.pt
 # (hundreds of MB) can take a while
@@ -279,9 +288,10 @@ def set_aside(path) -> Path | None:
 
 
 def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dict, keep: int | None = None,
-         rng: dict | None = None) -> Path:
+         rng: dict | None = None, held_out: list | None = None) -> Path:
     """Write `checkpoints/step-<step>/` (see the module docstring) and, with `keep`, prune to the newest `keep`
-    complete checkpoints. A complete `step-<step>` that is already there is kept as it is (the same step saved twice:
+    complete checkpoints, the pinned ones and, with `held_out` (the run's history, this step's row included), the best
+    measured one. A complete `step-<step>` that is already there is kept as it is (the same step saved twice:
     a STOP or the end of the run on a save_every step) and returned. `state` is the trainer_state.json content; the
     step, format and time are added here. `rng` (an rng_state() taken earlier) is saved instead of the generators'
     state now: after an attempted step the generators have moved on, the checkpoint must hold where step `step`
@@ -291,21 +301,36 @@ def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dic
     final = step_dir(job_dir, step)
     if is_complete(final):
         if keep:
-            prune(job_dir, keep)
+            prune(job_dir, keep, held_out=held_out)
         return final
     _sweep_tmp(root)
     tmp = root / f"{TMP_PREFIX}{int(step)}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     tmp.mkdir()
     written = False
     try:
-        save_file(lora_set.raw_state(), str(tmp / LORA_FILE), metadata={"format": FORMAT})
-        _write_json(tmp / LORA_CONFIG_FILE, _lora_config(lora_set, info))
-        torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict()}, tmp / OPTIMIZER_FILE)
-        torch.save(rng if rng is not None else rng_state(), tmp / RNG_FILE)
-        for name in (LORA_FILE, OPTIMIZER_FILE, RNG_FILE):  # (the JSON files are synced as they are written)
-            _sync(tmp / name)
-        _write_json(tmp / STATE_FILE, {"format": FORMAT, **state, "step": int(step), "saved": time.time()})
-        _sync_dir(tmp)
+        try:
+            save_file(lora_set.raw_state(), str(tmp / LORA_FILE), metadata={"format": FORMAT})
+            _write_json(tmp / LORA_CONFIG_FILE, _lora_config(lora_set, info))
+            torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict()}, tmp / OPTIMIZER_FILE)
+            torch.save(rng if rng is not None else rng_state(), tmp / RNG_FILE)
+            for name in (LORA_FILE, OPTIMIZER_FILE, RNG_FILE):  # (the JSON files are synced as they are written)
+                _sync(tmp / name)
+            _write_json(tmp / STATE_FILE, {"format": FORMAT, **state, "step": int(step), "saved": time.time()})
+            _sync_dir(tmp)
+        except (OSError, RuntimeError, SafetensorError) as e:
+            # a full disk is a bare C++ stream error in torch.save; running out of memory stays what it is
+            if isinstance(e, torch.OutOfMemoryError) or "out of memory" in str(e).lower():
+                raise
+            shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                left = shutil.disk_usage(root).free / 2 ** 30
+                free = f" ({left:.1f} GiB free on that drive)"
+            except OSError:
+                left, free = None, ""
+            do = "free some space and resume" if left is not None and left < 2 else "resume once the cause is gone"
+            stands = f" The earlier checkpoints are still there: {do}." if list_steps(job_dir) else ""
+            raise CheckpointError(f"checkpoint step-{int(step)} could not be written to {root}{free}: "
+                                  f"{type(e).__name__}: {e}.{stands}") from e
         written = True  # from here the folder is a whole checkpoint: whatever fails, it is not deleted
         try:
             if final.exists():  # an incomplete leftover of the same step (a copy cut short): replaced
@@ -322,27 +347,87 @@ def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dic
             shutil.rmtree(tmp, ignore_errors=True)
     _drop_superseded(job_dir, int(step))
     if keep:
-        prune(job_dir, keep)
+        prune(job_dir, keep, held_out=held_out)
     return final
 
 
-def prune(job_dir, keep: int) -> list[Path]:
-    """Delete all but the newest `keep` complete checkpoints (and incomplete step folders older than the newest
-    complete one). Returns the folders removed."""
-    keep = max(1, int(keep))
-    steps = list_steps(job_dir)
-    removed = []
-    for s in steps[:-keep]:
-        p = step_dir(job_dir, s)
-        shutil.rmtree(p, ignore_errors=True)
-        removed.append(p)
-    if steps:
-        for s in list_steps(job_dir, complete_only=False):
-            p = step_dir(job_dir, s)
-            if s < steps[-1] and not is_complete(p):
-                shutil.rmtree(p, ignore_errors=True)
-                removed.append(p)
+def prune(job_dir, keep: int, *, held_out: list | None = None) -> list[Path]:
+    """Delete the complete checkpoints that nothing protects (module docstring; `held_out`: also keep the best measured
+    one) and the incomplete step folders older than the newest complete one. Returns the folders removed. Never raises:
+    a checkpoint that stays too long is no reason to end a run."""
+    removed: list[Path] = []
+    try:
+        _prune(job_dir, max(1, int(keep)), held_out, removed)
+    except keepio.PinsUnreadable as e:
+        log.warning("No old checkpoint is deleted this time: %s", e)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Old checkpoints could not be cleaned up (%s: %s); the next save tries again", type(e).__name__, e)
     return removed
+
+
+def _prune(job_dir, keep: int, held_out: list | None, removed: list[Path]) -> None:
+    pins = keepio.read_pins(job_dir)
+    for s in pins:
+        _undo_deleting(step_dir(job_dir, s))
+    steps = list_steps(job_dir)
+    if not steps:
+        return
+    extra = {s: _is_extra(step_dir(job_dir, s)) for s in steps}
+    protected = {steps[-1], *pins, *[s for s in steps if extra[s] is False][-keep:],
+                 *[s for s in steps if extra[s] is None]}  # (not known: it stays until it can be read)
+    if held_out is not None:
+        best = keepio.best_of(held_out, steps)
+        if best is not None:
+            protected.add(best[0])
+    old = [s for s in steps if s not in protected]
+    old += [s for s in list_steps(job_dir, complete_only=False)
+            if s < steps[-1] and s not in protected and s not in old and not is_complete(step_dir(job_dir, s))]
+    for s in old:
+        if _delete(job_dir, s):
+            removed.append(step_dir(job_dir, s))
+
+
+def _is_extra(path: Path) -> bool | None:
+    """Whether a checkpoint was saved only because of a new best held-out loss; None when its trainer_state.json cannot
+    be opened now (another program has it open). A damaged one counts as ordinary."""
+    try:
+        return read_state(path).get("extra") is True
+    except DamagedCheckpoint:
+        return False
+    except CheckpointError as e:
+        return None if e.__cause__ is not None else False
+
+
+def _delete(job_dir, step: int) -> bool:
+    """Delete one checkpoint folder unless it is pinned by now. A pin set at this very moment is not lost: the folder is
+    made incomplete before the last look at the pins, and set_pin looks at the folder after it has written the pin
+    (rulzllm.keep.set_pin)."""
+    if step in keepio.read_pins(job_dir):
+        return False
+    path = step_dir(job_dir, step)
+    try:
+        keepio.replace(path / STATE_FILE, path / DELETING)
+    except FileNotFoundError:
+        pass  # incomplete already
+    except OSError as e:
+        log.warning("%s is not deleted this time, another program has a file in it open (%s)", path.name, e)
+        return False
+    try:
+        pinned = step in keepio.read_pins(job_dir)
+    except keepio.PinsUnreadable:
+        _undo_deleting(path)
+        raise
+    if pinned:
+        _undo_deleting(path)
+        return False
+    shutil.rmtree(path, ignore_errors=True)
+    return True
+
+
+def _undo_deleting(path: Path) -> None:
+    """Make a checkpoint whose deletion had only begun (_delete) complete again."""
+    if all((path / (DELETING if name == STATE_FILE else name)).is_file() for name in FILES):
+        keepio.replace(path / DELETING, path / STATE_FILE)
 
 
 # ------------------------------------------------------------------------------------------------ reading

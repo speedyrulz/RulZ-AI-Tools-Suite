@@ -382,3 +382,27 @@ def test_the_daemon_polls_the_notes(events, tmp_path, monkeypatch):
         KeyboardInterrupt()))
     assert rulz_fleet.cmd_daemon(Fleet(), SimpleNamespace(every=None)) == 0
     assert polled == [home]
+
+
+def test_the_tick_attaches_the_picture_of_the_run_that_ended(ui, events, tmp_path, monkeypatch):
+    webui, sent, procs = ui
+    posted = []
+    monkeypatch.setattr(webui, "notify_post", lambda event, **media: posted.append((event["kind"], media)))
+    monkeypatch.setitem(webui._notify_cache, "data", None)
+    webui.rulz_notify.save(webui.SETTINGS_FILE, {"channels": [{"id": "a", "url": "https://ntfy.sh/t",
+                                                               "send_pictures": True}]})
+    Image = pytest.importorskip("PIL.Image")
+    samples = tmp_path / "out" / "tickjob" / "samples"
+    webui_folder = samples.parent
+    real = webui.queue_tick
+
+    def tick():
+        if webui_folder.is_dir():
+            samples.mkdir(exist_ok=True)
+            Image.new("RGB", (8, 8)).save(samples / "step000009_0.png")
+        real()
+
+    monkeypatch.setattr(webui, "queue_tick", tick)
+    run_and_end(webui, procs, tmp_path, {"done": True, "step": 9, "total": 9})
+    [(kind, media)] = [p for p in posted if p[0] != "queue_empty"]
+    assert kind == "run_finished" and sorted(media) == ["picture"] and media["picture"]()[2] == "image/jpeg"

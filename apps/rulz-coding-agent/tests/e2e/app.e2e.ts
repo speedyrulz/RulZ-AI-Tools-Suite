@@ -285,8 +285,14 @@ describe('RulZ Coding Agent', () => {
     await page.getByRole('button', { name: 'Settings' }).click()
     await page.getByRole('switch', { name: 'Let my phone connect' }).click()
     await page.getByRole('img', { name: 'QR code for pairing the phone app' }).waitFor()
+    const saved = (): { remoteToken: string; remoteStayAwake: boolean } => JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8'))
+    const stayAwake = page.getByRole('switch', { name: 'Stay awake while phone access is on' })
+    expect(await stayAwake.getAttribute('aria-checked')).toBe('false')
+    await stayAwake.click()
+    await expect.poll(() => saved().remoteStayAwake).toBe(true)
+    expect(await stayAwake.getAttribute('aria-checked')).toBe('true')
     await page.screenshot({ path: join(shots, '7-phone-access.png') })
-    const { remoteToken } = JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')) as { remoteToken: string }
+    const { remoteToken } = saved()
     expect(remoteToken.length).toBeGreaterThan(20)
 
     // A stand-in for the phone app.
@@ -319,6 +325,22 @@ describe('RulZ Coding Agent', () => {
     await page.getByRole('heading', { name: 'Your projects' }).waitFor()
     expect((await phone('projects:open', join(projectsDir, 'E2E App'))).ok).toBe(true)
     await page.getByText('Your app is packaged:').waitFor()
+
+    // Only this computer decides whether it stays awake.
+    expect((await phone('settings:update', { remoteStayAwake: false })).ok).toBe(true)
+    expect(saved().remoteStayAwake).toBe(true)
+    // The phone sends a picture; one it did not take for a picture is refused.
+    const project = join(projectsDir, 'E2E App')
+    const picture = await page.screenshot()
+    const send = async (name: string): Promise<{ ok: boolean; value: unknown; error?: string }> => {
+      const { uploadId, chunkBytes } = (await phone('pdf:uploadBegin', project, name, picture.length)).value as { uploadId: string; chunkBytes: number }
+      for (let i = 0; i * chunkBytes < picture.length; i++) await phone('pdf:uploadChunk', uploadId, i, picture.subarray(i * chunkBytes, (i + 1) * chunkBytes).toString('base64'))
+      return phone('pdf:uploadEnd', uploadId)
+    }
+    expect(await send('Photo.png')).toMatchObject({ ok: true, value: { kind: 'image', name: expect.stringMatching(/^Photo\.(png|jpg)$/) } })
+    expect(await send('Photo.pdf')).toMatchObject({ ok: false, error: expect.stringContaining('This file is a picture') })
+    // It may ask for a picture of the app, which isn't running here.
+    expect(await phone('run:screenshot', project, 'phone')).toMatchObject({ ok: false, error: 'Run your app first, then look at it.' })
     ws.close()
   })
 

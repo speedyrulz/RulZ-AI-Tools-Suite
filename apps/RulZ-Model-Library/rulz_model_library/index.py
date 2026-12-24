@@ -93,6 +93,7 @@ LIGHT_COLUMNS = ('key', 'side', 'path', 'name', 'root_id', 'size', 'mtime', 'hea
                  'sha256', 'hash_state', 'sha_size', 'sha_mtime', 'run')
 _UNREAD = object()
 MTIME_TOLERANCE = 0.002
+ROOT_READ = 'root_read:'  # meta keys: the source (side and path) whose last scan saw the whole folder
 HASH_MTIME_TOLERANCE = 1e-3
 USE_RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)  # UPDATE ... RETURNING
 
@@ -444,19 +445,22 @@ class Index:
             d[c] = bool(d.get(c))
         return d
 
+    # Every write is `with conn:` or rolls back by hand: a write that gave up on a lock would else leave its transaction
+    # open, and that thread would read old rows and fail to write until the app is restarted.
+
     # ---- scans
 
     def begin_scan(self, roots: list[str] | None = None) -> int:
         conn = self._conn()
-        cur = conn.execute('INSERT INTO scans(started, roots_json) VALUES (?, ?)',
-                           (time.time(), json.dumps(roots or [])))
-        conn.commit()
+        with conn:
+            cur = conn.execute('INSERT INTO scans(started, roots_json) VALUES (?, ?)',
+                               (time.time(), json.dumps(roots or [])))
         return int(cur.lastrowid)
 
     def finish_scan(self, scan_id: int) -> None:
         conn = self._conn()
-        conn.execute('UPDATE scans SET finished=? WHERE id=?', (time.time(), scan_id))
-        conn.commit()
+        with conn:
+            conn.execute('UPDATE scans SET finished=? WHERE id=?', (time.time(), scan_id))
 
     def last_finished(self) -> float | None:
         row = self._conn().execute('SELECT MAX(finished) AS f FROM scans').fetchone()
@@ -541,8 +545,8 @@ class Index:
     def finish_root(self, root_id: str, scan_id: int) -> int:
         """After a complete scan of a root: drop the rows of that root that scan did not see (rows only)."""
         conn = self._conn()
-        cur = conn.execute('DELETE FROM files WHERE root_id=? AND seen_scan IS NOT ?', (root_id, scan_id))
-        conn.commit()
+        with conn:
+            cur = conn.execute('DELETE FROM files WHERE root_id=? AND seen_scan IS NOT ?', (root_id, scan_id))
         if cur.rowcount:
             self._bump()
         return cur.rowcount
@@ -550,8 +554,9 @@ class Index:
     def delete_side(self, side: str) -> int:
         """Drop every row of one side (rows only; files are never touched)."""
         conn = self._conn()
-        cur = conn.execute('DELETE FROM files WHERE side=?', (side,))
-        conn.commit()
+        with conn:
+            cur = conn.execute('DELETE FROM files WHERE side=?', (side,))
+            conn.execute('DELETE FROM meta WHERE k LIKE ? AND v LIKE ?', (ROOT_READ + '%', '["%s",%%' % side))
         self._bump()
         return cur.rowcount
 
@@ -564,15 +569,42 @@ class Index:
 
     def set_meta(self, key: str, value: str) -> None:
         conn = self._conn()
-        conn.execute('INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)', (key, value))
-        conn.commit()
+        with conn:
+            conn.execute('INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)', (key, value))
 
     def delete_root(self, root_id: str) -> int:
         conn = self._conn()
-        cur = conn.execute('DELETE FROM files WHERE root_id=?', (root_id,))
-        conn.commit()
+        with conn:
+            cur = conn.execute('DELETE FROM files WHERE root_id=?', (root_id,))
+            conn.execute('DELETE FROM meta WHERE k=?', (ROOT_READ + root_id,))
         self._bump()
         return cur.rowcount
+
+    # ---- which sources were read completely (0.14.0)
+
+    def set_root_read(self, root_id: str, side: str, path: str, read: bool) -> None:
+        """Record that the last scan of a source saw its whole folder, or (read=False) that it did not."""
+        self.set_meta(ROOT_READ + root_id, json.dumps([side, path]) if read else '')
+
+    def root_read(self, root_id: str, side: str, path: str) -> bool:
+        """Was this folder (not another one that had the id before) read completely by its last scan?"""
+        return self.get_meta(ROOT_READ + root_id) == json.dumps([side, path])
+
+    def mark_old_roots(self, roots) -> None:
+        """Once per index: an index of an older version has no marks, so a source that a finished scan listed counts as
+        read (the scan log does not say whether that scan saw all of it)."""
+        if self.get_meta('root_marks'):
+            return
+        listed: set = set()
+        for row in self._conn().execute('SELECT roots_json FROM scans WHERE finished IS NOT NULL').fetchall():
+            try:
+                listed.update(json.loads(row['roots_json'] or '[]'))
+            except (ValueError, TypeError):
+                continue
+        for r in roots:
+            if r.id in listed:
+                self.set_root_read(r.id, r.side, r.path, True)
+        self.set_meta('root_marks', '1')
 
     # ---- rows after a file action (rows only; the action itself changed the file)
 
@@ -633,15 +665,15 @@ class Index:
     def set_kind(self, key: str, kind: str) -> None:
         """0.10.0: the kind of a row after a Downloads inbox move (it follows the new model-type folder)."""
         conn = self._conn()
-        conn.execute('UPDATE files SET kind=? WHERE key=?', (kind, key))
-        conn.commit()
+        with conn:
+            conn.execute('UPDATE files SET kind=? WHERE key=?', (kind, key))
         self._bump()
 
     def delete_key(self, key: str) -> int:
         """Drop one row (the file went to the holding folder)."""
         conn = self._conn()
-        cur = conn.execute('DELETE FROM files WHERE key=?', (key,))
-        conn.commit()
+        with conn:
+            cur = conn.execute('DELETE FROM files WHERE key=?', (key,))
         self._bump()
         return cur.rowcount
 
@@ -775,22 +807,22 @@ class Index:
         """Mark the rows of this real file as failed. With size and mtime (the ones the failed attempt started from)
         only the rows that still have them are marked: a row a rescan has since changed keeps its newer state."""
         conn = self._conn()
-        if size is not None and mtime is not None:
-            conn.execute("UPDATE files SET hash_state='error', hash_error=? WHERE side=? AND real_path=? "
-                         "AND size=? AND ABS(mtime-?) < ?",
-                         (message[:300], side, real_path, int(size), float(mtime), HASH_MTIME_TOLERANCE))
-        else:
-            conn.execute("UPDATE files SET hash_state='error', hash_error=? WHERE side=? AND real_path=?",
-                         (message[:300], side, real_path))
-        conn.commit()
+        with conn:
+            if size is not None and mtime is not None:
+                conn.execute("UPDATE files SET hash_state='error', hash_error=? WHERE side=? AND real_path=? "
+                             "AND size=? AND ABS(mtime-?) < ?",
+                             (message[:300], side, real_path, int(size), float(mtime), HASH_MTIME_TOLERANCE))
+            else:
+                conn.execute("UPDATE files SET hash_state='error', hash_error=? WHERE side=? AND real_path=?",
+                             (message[:300], side, real_path))
         self._bump()
 
     def set_runs(self, runs: dict) -> None:
         """runs: key -> run dict or None, for the keys that changed."""
         conn = self._conn()
-        for key, run in runs.items():
-            conn.execute('UPDATE files SET run=? WHERE key=?', (json.dumps(run) if run else None, key))
-        conn.commit()
+        with conn:
+            for key, run in runs.items():
+                conn.execute('UPDATE files SET run=? WHERE key=?', (json.dumps(run) if run else None, key))
         self._bump()
 
     # ---- Civitai cache
@@ -810,9 +842,9 @@ class Index:
 
     def put_civitai(self, sha256: str, data: dict) -> None:
         conn = self._conn()
-        conn.execute('INSERT OR REPLACE INTO civitai(sha256, json, checked_at) VALUES (?, ?, ?)',
-                     (sha256, json.dumps(data), data.get('checked_at') or time.time()))
-        conn.commit()
+        with conn:
+            conn.execute('INSERT OR REPLACE INTO civitai(sha256, json, checked_at) VALUES (?, ?, ?)',
+                         (sha256, json.dumps(data), data.get('checked_at') or time.time()))
         self._bump()
 
     # ---- Civitai version lists (0.8.0): one row per Civitai model number
@@ -888,9 +920,9 @@ class Index:
         stored = dict(result)
         if rules is not None:
             stored['_rules'] = rules
-        conn.execute('INSERT OR REPLACE INTO pickle_scans(key, size, mtime, verdict, json, checked_at) '
-                     'VALUES (?, ?, ?, ?, ?, ?)', (key, int(size), float(mtime), verdict, json.dumps(stored), time.time()))
-        conn.commit()
+        with conn:
+            conn.execute('INSERT OR REPLACE INTO pickle_scans(key, size, mtime, verdict, json, checked_at) '
+                         'VALUES (?, ?, ?, ?, ?, ?)', (key, int(size), float(mtime), verdict, json.dumps(stored), time.time()))
         self._bump()
 
     def pickle_map(self) -> dict[str, dict]:
@@ -932,8 +964,8 @@ class Index:
         if not self._repair:
             return 0
         conn = self._conn()
-        cur = conn.execute("DELETE FROM pickle_scans WHERE verdict='unchecked'")
-        conn.commit()
+        with conn:
+            cur = conn.execute("DELETE FROM pickle_scans WHERE verdict='unchecked'")
         if cur.rowcount:
             self._bump()
         return cur.rowcount
@@ -943,8 +975,8 @@ class Index:
         if not self._repair:
             return 0
         conn = self._conn()
-        cur = conn.execute('DELETE FROM pickle_scans WHERE key NOT IN (SELECT key FROM files)')
-        conn.commit()
+        with conn:
+            cur = conn.execute('DELETE FROM pickle_scans WHERE key NOT IN (SELECT key FROM files)')
         if cur.rowcount:
             self._bump()
         return cur.rowcount
