@@ -25,6 +25,10 @@ static class ImageGridTests
     {
         string dir = Path.Combine(Path.GetTempPath(), "RulZImageGridTests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
+        // Keep the tests away from the user's real settings and pasted pictures, which some of them would delete. Before
+        // anything else, as the app asks for the folder only once, the first time it needs it.
+        Environment.SetEnvironmentVariable("RULZ_IMAGEGRID_DATA", Path.Combine(dir, "settings"));
+        if (!AwayFromRealSettings(dir)) return 1;
         try
         {
             PinTests.Run(dir, Check);
@@ -73,6 +77,15 @@ static class ImageGridTests
         }
         Console.WriteLine(failures == 0 ? "All Image Grid tests passed." : failures + " Image Grid test(s) failed.");
         return failures == 0 ? 0 : 1;
+    }
+
+    // On its own: .NET can look up the folder already when it compiles a method that names it, which has to be after Main set the variable.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static bool AwayFromRealSettings(string dir)
+    {
+        if (Settings.Folder.StartsWith(Path.GetFullPath(dir), StringComparison.OrdinalIgnoreCase)) return true;
+        Console.WriteLine("FAIL: the tests would use the real settings, so none was run: " + Settings.Folder);
+        return false;
     }
 
     // RULZ_BACKGROUND is on for 1, true, yes and on (any case, spaces ignored) and off for everything else.
