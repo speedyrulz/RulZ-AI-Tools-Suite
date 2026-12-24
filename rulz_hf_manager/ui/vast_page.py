@@ -559,8 +559,22 @@ def fixed_commit(source: vast.Source) -> str:
 
 
 def version_note(source: vast.Source) -> str:
-    """What is to say about the version a source names ('' for the newest files of main)."""
-    return fixed_commit(source) or (f'branch {source.revision}' if source.revision not in (None, '', 'main') else '')
+    """What is to say about the version a source names ('' for the newest files of main). A name does not tell a
+    branch from a tag, so neither word is used."""
+    rev = source.revision or ''
+    if fixed := fixed_commit(source):
+        return fixed
+    if rev.startswith('refs/pr/'):
+        return f'pull request #{rev.removeprefix("refs/pr/")}'
+    return f'version {rev}' if rev not in ('', 'main') else ''
+
+
+def kit_source_text(source: vast.Source) -> str:
+    """A source on a kit's card. Only a whole repo's label says what kind it is, so the others get it added."""
+    notes = [] if source.whole else [hub.KIND_LABEL[source.kind].lower()]
+    if not fixed_commit(source) and (version := version_note(source)):
+        notes.append(version)  # a fixed commit has a line of its own
+    return source.label + (f' ({", ".join(notes)})' if notes else '')
 
 
 def kit_name_error(name: str, renaming: str = '') -> str | None:
@@ -571,7 +585,7 @@ def kit_name_error(name: str, renaming: str = '') -> str | None:
         return str(e)
     if renaming and name.casefold() != renaming.casefold() and kits.get(name):
         return 'Another kit has this name.'
-    return None
+    return kits.TAKEN if kits.is_taken(name) else None
 
 
 def kit_dest_text(kit: kits.Kit) -> str:
@@ -589,20 +603,82 @@ def kit_how_text(kit: kits.Kit) -> str:
     return ' | '.join(bits)
 
 
-def kit_losses(sources: list[vast.Source], results: list) -> tuple[list[str], list[int]]:
-    """What of a kit is not there any more, from the listings (``results``: a list of file rows or an error for each
-    source): the lines that say it, and the positions of the sources that still have something to send."""
-    lines, rest = [], []
+def sentence(text: str) -> str:
+    """With a full stop, so that the next sentence does not run into it."""
+    return text if text.endswith(('.', '!', '?')) else f'{text}.'
+
+
+def first_of(names: list[str], limit: int = 5) -> str:
+    """The names on one line; of many only the first, and how many more there are."""
+    more = len(names) - limit
+    return ', '.join(names[:limit]) + (f' and {more} more' if more > 0 else '')
+
+
+def listing_problem(e: BaseException) -> str:
+    """In plain words, why a kit's files could not be listed when nothing says that they are gone."""
+    status = getattr(getattr(e, 'response', None), 'status_code', None)
+    if status == 401:
+        return 'Your Hugging Face token was rejected (401). Check it in Settings.'
+    if isinstance(e, ConnectionError) or (isinstance(e, hub.HTTP_TRANSPORT) and not isinstance(e, hub.HTTP_TIMEOUTS)):
+        return 'Could not reach the Hugging Face Hub. Check your connection and try again.'
+    if isinstance(status, int) and status >= 500:
+        return f'The Hugging Face Hub has a problem right now ({status}). Try again in a little while.'
+    return sentence(hub.friendly_error(e))
+
+
+def kit_losses(sources: list[vast.Source], results: list) -> tuple[list[str], list[str], list[int]]:
+    """What of a kit cannot be sent, from the listings (``results``: ``vast.list_kit_files``'s answer or an error for
+    each source): the lines for what could not be checked, the lines for what is gone, and the positions of the
+    sources that still have something to send."""
+    problems, lines, rest = [], [], []
     for n, (s, found) in enumerate(zip(sources, results)):
         if isinstance(found, BaseException):
-            lines.append(f'{s.label}: {hub.friendly_error(found)} All of this item is left out.')
-        elif not found:  # a bucket folder that is gone lists as nothing, without an error
+            if hub.is_gone(found):
+                lines.append(f'{s.label}: {sentence(hub.friendly_error(found))} All of this item is left out.')
+            else:
+                problems.append(f'{s.label}: {listing_problem(found)}')
+            continue
+        rows, gone = found
+        if gone:
+            dirs = set(s.dirs)
+            lines.append(f'{s.repo_id}: not there any more: '
+                         + first_of([f'{p}/' if p in dirs else p for p in gone], 20))
+        elif not rows:
             lines.append(f'{s.label}: there are no files there any more.')
-        else:
-            if gone := [d for d in s.dirs if not any(row[0].startswith(d.rstrip('/') + '/') for row in found)]:
-                lines.append(f'{s.repo_id}: no files any more in {", ".join(gone)}')
+        if rows and (s.whole or set(s.paths) - set(gone)):
             rest.append(n)
-    return lines, rest
+    return problems, lines, rest
+
+
+def kit_dropped(old: list[vast.Source], new: list[vast.Source]) -> list[str]:
+    """What the kit's ``old`` sources hold that the ``new`` ones do not, to be named before one replaces the other."""
+    def key(s: vast.Source) -> tuple:
+        return s.kind, s.repo_id, s.revision or 'main'
+
+    whole = {key(s) for s in new if s.whole}
+    paths: dict[tuple, set[str]] = {}
+    dirs: dict[tuple, set[str]] = {}
+    for s in new:
+        paths.setdefault(key(s), set()).update(s.paths)
+        dirs.setdefault(key(s), set()).update(s.dirs)
+
+    def kept(k: tuple, path: str) -> bool:
+        parts = path.split('/')
+        return path in paths[k] or any('/'.join(parts[:i]) in dirs[k] for i in range(1, len(parts)))
+
+    out = []
+    for s in old:
+        k = key(s)
+        if k in whole:
+            continue
+        label = s.label + (f' ({note})' if (note := version_note(s)) else '')
+        if k not in paths:
+            out.append(label)
+        elif s.whole:
+            out.append(f'{label}: only a part of it stays')
+        elif lost := [f'{p}/' if p in s.dirs else p for p in s.paths if not kept(k, p)]:
+            out.append(f'{s.repo_id}: {first_of(lost)}')
+    return out
 
 
 # --------------------------------------------------------------------------------------------------
@@ -635,8 +711,11 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
     client = ui.context.client  # the page: what start() shows must not hang on the dialog, which can be closed first
     # dest_chosen: the folder box was set by the user, not only filled in when the dialog opened
     # start_done: set when the last press of Send has ended, however it did
-    state: dict = {'listed': {}, 'plan': None, 'info': None, 'dest_chosen': False, 'info_done': False,
-                   'start_done': None, 'token_ticket': 0}
+    # known: every listing that came back, also while nothing is planned; listing: set while no listing is on its way
+    state: dict = {'listed': {}, 'known': {}, 'plan': None, 'info': None, 'dest_chosen': False, 'info_done': False,
+                   'start_done': None, 'token_ticket': 0, 'listing': asyncio.Event()}
+    full = list(sources)  # as they were handed in: "Go on with the rest" always shortens from these
+    results: list = [None] * len(full)  # a kit's listings, kept for "Try again"
     if kit is not None:
         # The kit's folder counts as chosen. A cache kit without one takes this instance's HF_HOME when it is known.
         state.update(dest_chosen=bool(kit.dest), cache_picked=kit.layout == 'cache' and not kit.dest)
@@ -700,8 +779,9 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
             ui.button('Save as kit', icon='bookmark_add', on_click=lambda: once.run('kit', save_as_kit, grace=0)) \
                 .props('flat no-caps').classes('mr-auto') \
                 .tooltip('Keep what is sent, how and where to under a name, for your next rental')
-            ui.button('Add to transfer list', icon='playlist_add',
-                      on_click=lambda: (add_to_basket(sources), dialog.submit(None))).props('flat no-caps')
+            if kit is None:  # the transfer list keeps only what to send: a kit's folder and filters would be lost
+                ui.button('Add to transfer list', icon='playlist_add',
+                          on_click=lambda: (add_to_basket(sources), dialog.submit(None))).props('flat no-caps')
             ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat')
             start_btn = ui.button('Send', icon='send', on_click=lambda: start())
             start_btn.disable()
@@ -745,27 +825,48 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
 
     draw_sources()
 
-    def draw_lost(lines: list[str], go=None) -> None:
-        """What of the kit is not there. ``go``: the button that goes on with the rest, until it was pressed."""
+    def draw_lost(title: str, lines: list[str], action: tuple | None = None) -> None:
+        """What of the kit cannot be sent. ``action``: (hint, button text, icon, what the button does)."""
         lost_box.clear()
         with lost_box:
             with ui.row().classes('w-full items-center gap-2 no-wrap rz-warn'):
                 ui.icon('warning')
-                ui.label('Not there any more, or no access:' if go else 'Left out of this send:') \
-                    .classes('text-sm font-medium')
+                ui.label(title).classes('text-sm font-medium')
             with ui.column().classes('w-full gap-1 max-h-40 overflow-auto no-wrap'):
                 for line in lines:
                     ui.label(line).classes('text-xs rz-warn break-words w-full shrink-0')
-            if go:
+            if action:
+                hint, text, icon, handler = action
                 with ui.row().classes('w-full items-center justify-end gap-2'):
-                    ui.label('Go on without that, or press Cancel.').classes('text-xs rulz-muted mr-auto')
-                    ui.button('Go on with the rest', icon='arrow_forward', on_click=go).props('outline no-caps')
+                    ui.label(hint).classes('text-xs rulz-muted mr-auto')
+                    ui.button(text, icon=icon, on_click=handler).props('outline no-caps')
         lost_box.set_visibility(True)
+
+    def never_sendable(chosen: list[vast.Source], mode: str, texts: tuple[str, str]) -> str | None:
+        """Why Send would stay off for these on any instance (None when it would not)."""
+        # A source whose files are not known counts as empty: the layout's own rules still apply to it.
+        listed = {n: state['known'].get(n, []) for n in range(len(chosen))}
+        try:
+            plan = vast.build_plan(chosen, mode, *map(vast.split_patterns, texts), listed=listed)
+        except ValueError as e:
+            return str(e)
+        if clashes := plan.collisions():
+            return (f'{len(clashes)} file(s) would get the same name (e.g. {clashes[0]}): keep the folders or use a '
+                    'folder per repo.')
+        return None
 
     async def save_as_kit() -> None:
         # What the dialog shows when the button is pressed: the sources left after "Go on", and these boxes.
         path, mode = (dest.value or '').strip(), layout.value
         chosen, texts = list(sources), (include.value or '', exclude.value or '')
+        if not state['listing'].is_set():
+            ui.notify('Listing the files first...')
+        await state['listing'].wait()  # which files there are decides whether this can be sent at all
+        if dialog.is_deleted:
+            return
+        if why := never_sendable(chosen, mode, texts):
+            notify_error(why, prefix='This kit could not be sent, so it was not saved: ')
+            return
         if mode == 'cache':
             # The instance's own HF_HOME, or a folder that only waits to be replaced by it, is not saved: the next
             # instance has its own.
@@ -781,12 +882,14 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                             validation=kit_name_error)
         if not name or dialog.is_deleted:
             return
-        old = kits.get(name)
-        if old and not await confirm(
-                'Replace the kit?', f'There is a kit named "{old.name}" already, with {len(old.sources)} item(s). '
-                f'The new one has {len(chosen)} item(s) and takes its place.',
-                ok_label='Replace', ok_color='negative'):
-            return
+        if old := kits.get(name):
+            question = (f'There is a kit named "{old.name}" already, with {len(old.sources)} item(s). The new one has '
+                        f'{len(chosen)} item(s) and takes its place.')
+            if dropped := kit_dropped(old.sources, chosen):  # also after "Go on": the new list is the shorter one
+                more = [f'... and {len(dropped) - 10} more'] if len(dropped) > 10 else []
+                question += '\n\nThe kit would no longer have:\n' + '\n'.join(dropped[:10] + more)
+            if not await confirm('Replace the kit?', question, ok_label='Replace', ok_color='negative'):
+                return
         if dialog.is_deleted:
             return
         try:
@@ -957,10 +1060,13 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                     with client:  # the dialog may have been closed while the call ran
                         notify_vast_error(e, prefix='Could not start: ')
                 return
-            if mode == 'cache':
-                # Only a folder of the user's own is kept for the next time: the next instance has its own HF_HOME.
-                settings.vast_cache_dest = '' if path in ((state['info'] or {}).get('hf_home') or []) else path
-            vast.remember_destination(path)
+            homes = (state['info'] or {}).get('hf_home') or []
+            # A folder the kit filled in does not become the next normal Send's default, just as its layout does not.
+            if kit is None or path != kit.dest and path not in homes:
+                if mode == 'cache':
+                    # Only a folder of the user's own is kept: the next instance has its own HF_HOME.
+                    settings.vast_cache_dest = '' if path in homes else path
+                vast.remember_destination(path)
             state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
             if not client.is_deleted:
                 with client:
@@ -1004,34 +1110,75 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
             replan()  # the cache layout's example uses the instance's HF_HOME when the folder box is empty
 
         async def files() -> None:
+            state['listing'].clear()
+            try:
+                await (list_all() if kit is None else list_of_kit())
+            finally:
+                state['listing'].set()
+
+        async def list_all() -> None:
             # All sources at once: a transfer list of ten repos is ten Hub listings, not ten in a row.
-            results = await asyncio.gather(*(run.io_bound(vast.list_source_files, s) for s in sources),
-                                           return_exceptions=True)
+            listings = await asyncio.gather(*(run.io_bound(vast.list_source_files, s) for s in sources),
+                                            return_exceptions=True)
             if dialog.is_deleted:
                 return
-            if kit is not None:
-                lines, rest = kit_losses(sources, results)
-                if lines:
-                    # Nothing is planned, so Send stays off, until the user says to go on without what is gone.
-                    summary.text = 'Not all of this kit can be sent.' if rest else 'Nothing of this kit can be sent.'
-                    draw_lost(lines, (lambda: go_on(lines, rest, results)) if rest else None)
-                    return
-            for n, (s, r) in enumerate(zip(sources, results)):
+            for n, (s, r) in enumerate(zip(sources, listings)):
                 if isinstance(r, BaseException):
                     summary.text = f'{s.repo_id}: {hub.friendly_error(r)}'
                     return
-                state['listed'][n] = r
+                state['listed'][n] = state['known'][n] = r
             replan()
 
-        async def go_on(lines: list[str], rest: list[int], results: list) -> None:
-            nonlocal sources
-            state.pop('send_token', None)  # asked again: a repo that is left out must not decide whether the token goes
-            sources = [sources[n] for n in rest]
-            state['listed'] = {i: results[n] for i, n in enumerate(rest)}
-            draw_lost(lines)
-            draw_sources()
+        async def list_of_kit() -> None:
+            # "Try again" asks only for what could not be checked: the rest has its answer.
+            todo = [n for n, r in enumerate(results)
+                    if r is None or isinstance(r, BaseException) and not hub.is_gone(r)]
+            got = await asyncio.gather(*(run.io_bound(vast.list_kit_files, full[n]) for n in todo),
+                                       return_exceptions=True)
+            if dialog.is_deleted:
+                return
+            for n, r in zip(todo, got):
+                results[n] = r
+            state['known'] = {n: r[0] for n, r in enumerate(results) if not isinstance(r, BaseException)}
+            problems, lines, rest = kit_losses(full, results)
+            if problems:
+                # Nothing is planned, so Send stays off; what is only unreachable must not be left out as if gone.
+                summary.text = 'Could not check all of this kit.'
+                draw_lost('Could not check this kit:', problems + lines,
+                          ('Send stays off until this works.', 'Try again', 'refresh',
+                           try_again))
+                return
+            if lines:
+                # Nothing is planned, so Send stays off, until the user says to go on without what is gone.
+                summary.text = 'Not all of this kit can be sent.' if rest else 'Nothing of this kit can be sent.'
+                draw_lost('Not there any more, or no access:', lines,
+                          ('Go on without that, or press Cancel.', 'Go on with the rest', 'arrow_forward',
+                           lambda: go_on(lines, rest)) if rest else None)
+                return
+            lost_box.set_visibility(False)
+            state['listed'] = dict(state['known'])
+            replan()
+
+        def check_token_again() -> None:
+            state.pop('send_token', None)  # an answer for another list must not decide whether the token goes
             token_label.text = 'Checking whether your Hugging Face token is needed...'
             token_icon.name = 'hourglass_top'
+
+        async def try_again() -> None:
+            check_token_again()
+            lost_box.set_visibility(False)
+            summary.text = 'Listing files...'
+            # Only the listing is guarded: the token check can take longer, and its button is there again before that.
+            await gather_in(chips, once.run('retry', files, grace=0), token())
+
+        async def go_on(lines: list[str], rest: list[int]) -> None:
+            nonlocal sources
+            check_token_again()  # a repo that is left out must not decide whether the token goes
+            sources = [vast.without_paths(full[n], results[n][1]) for n in rest]
+            state['listed'] = {i: results[n][0] for i, n in enumerate(rest)}
+            state['known'] = dict(state['listed'])
+            draw_lost('Left out of this send:', lines)
+            draw_sources()
             replan()
             await token()
 
@@ -1061,6 +1208,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
 
     ui.timer(0.05, load, once=True)
     await await_dialog(dialog)
+    state['listing'].set()  # closed before the listing began: nothing may go on waiting for it
     if state['start_done'] is not None:  # closed while Send still ran: the transfer may start all the same
         await state['start_done'].wait()
     if state.get('started') and on_started:
@@ -2427,9 +2575,7 @@ async def vast_page() -> None:
             with ui.column().classes('gap-0 flex-1 min-w-[220px]'):
                 ui.label(name).classes('font-medium break-words w-full')
                 for s in kit.sources[:3]:
-                    branch = '' if fixed_commit(s) else version_note(s)
-                    ui.label(s.label + (f' ({branch})' if branch else '')) \
-                        .classes('text-xs rulz-mono break-words w-full')
+                    ui.label(kit_source_text(s)).classes('text-xs rulz-mono break-words w-full')
                 if len(kit.sources) > 3:
                     ui.label(f'... and {len(kit.sources) - 3} more ({len(kit.sources)} items)') \
                         .classes('text-xs rulz-muted') \

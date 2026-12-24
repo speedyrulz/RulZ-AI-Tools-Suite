@@ -14,6 +14,9 @@ VERSION = 1
 NAME_LIMIT = 80
 
 
+TAKEN = 'A kit that this version cannot read has this name. Choose another one.'
+
+
 @dataclass
 class Kit:
     name: str
@@ -22,7 +25,7 @@ class Kit:
     include: str = ''  # the filter boxes' text, as typed (vast.split_patterns reads it)
     exclude: str = ''
     dest: str = ''  # empty: no folder of its own (the cache layout's HF_HOME differs from instance to instance)
-    overrides: list[dict] = field(default_factory=list)  # reserved: a destination per file
+    overrides: list[dict] = field(default_factory=list)  # reserved for a destination per file: not supported yet
     v: int = VERSION
 
     def to_dict(self) -> dict:
@@ -56,8 +59,10 @@ class Kit:
         overrides = data.get('overrides', [])
         if not isinstance(overrides, list) or not all(isinstance(o, dict) for o in overrides):
             raise ValueError('This kit is damaged (overrides).')
+        if overrides:  # sent without them, files would land elsewhere than saved; saved again, they would be lost
+            raise ValueError('This kit was saved by a newer version of the app.')
         # One bad source fails the whole kit: sending the rest would look like the whole setup.
-        return cls(name, [_source(s) for s in sources], layout, overrides=copy.deepcopy(overrides), **texts)
+        return cls(name, [_source(s) for s in sources], layout, **texts)
 
 
 def _source(data: object) -> vast.Source:
@@ -98,6 +103,14 @@ def _is_named(data: object, name: str) -> bool:
     return kit is not None and kit.name.casefold() == name.strip().casefold()
 
 
+def is_taken(name: str) -> bool:
+    """Whether a stored kit that cannot be read here has this name. Two kits of one name would be mixed up once a newer
+    version reads both."""
+    with config.lock():
+        return any(_read(item) is None and isinstance(item, dict) and isinstance(item.get('name'), str)
+                   and item['name'].strip().casefold() == name.strip().casefold() for item in config.get().vast_kits)
+
+
 def list_kits() -> list[Kit]:
     """The readable kits, in the order they were first saved."""
     with config.lock():
@@ -126,6 +139,8 @@ def save(kit: Kit) -> Kit:
     stored = Kit.from_dict(kit.to_dict())  # what is written can be read back
     data = stored.to_dict()
     with config.lock():
+        if is_taken(stored.name):
+            raise ValueError(TAKEN)
         items: list[dict] = []
         placed = False
         for item in config.get().vast_kits:
@@ -154,6 +169,8 @@ def rename(old: str, new: str) -> bool:
         items = config.get().vast_kits
         if not any(_is_named(item, old) for item in items):
             return False
+        if is_taken(name):
+            raise ValueError(TAKEN)
         if name.casefold() != old.strip().casefold() and any(_is_named(item, name) for item in items):
             raise ValueError('Another kit has this name.')
         # A new dict, never the stored one changed: a failed save puts the old list back.
@@ -178,7 +195,7 @@ def rename_ref(kind: str, old_id: str, new_id: str) -> None:
         if _read(item) is None:  # a newer version's kit may not mean what these keys mean here
             return item
         out = copy.deepcopy(item)  # the stored dicts are never changed in place: a failed save puts the old list back
-        for ref in (*out['sources'], *out.get('overrides', [])):
+        for ref in out['sources']:
             if ref.get('kind') == kind and ref.get('repo_id') == old_id:
                 ref['repo_id'] = new_id
         return out
