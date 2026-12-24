@@ -130,6 +130,23 @@ def test_other_rates_start_on_in_too(trimmed, tmp_path):
     assert got[0] == src.frames[0][1] and len(got) == 24
 
 
+@needs_ffmpeg
+def test_one_hidden_frame_in_a_fast_part_of_an_uneven_video(tmp_path):
+    """(phones record at uneven rates: a frame there is much shorter than the average one)"""
+    path = str(tmp_path / "v.mp4")
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=160x96:rate=60:duration=2", "-vf",
+            "setpts='if(lt(N,60),N/60,1+(N-60)/10)/TB'", "-frames:v", "100", "-fps_mode", "vfr", "-c:v", "libx264",
+            "-g", "250", "-pix_fmt", "yuv420p", path)
+    hide_start(path, 1, 60)
+    src = Source(path)
+    a, b = src.frames[0][0], src.frames[10][0]
+    assert src.info.start_time - src.info.keyframes[0] < src.info.frame_duration / 2
+    out = tmp_path / "png"
+    out.mkdir()
+    run(build_frames_command(src.info, a, b, str(out), "c", NVENC))
+    assert [md5(str(out / x)) for x in sorted(os.listdir(out))] == reference_pngs(src, tmp_path / "ref")[:10]
+
+
 def test_only_a_hidden_keyframe_is_passed_over():
     def info(container, keyframes):
         return VideoInfo(path="v", container=container, codec="h264", fps=30.0, duration=10.0, start_time=0.0,

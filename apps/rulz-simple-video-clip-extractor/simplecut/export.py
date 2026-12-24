@@ -280,7 +280,7 @@ def seek_keyframe(info: VideoInfo, start: float) -> float:
     k = info.keyframe_at(start)
     if k is None:
         k = info.prev_keyframe(start)
-    if k is None or "mov" in info.container.split(",") and k < info.start_time - info.frame_duration / 2:
+    if k is None or "mov" in info.container.split(",") and k < info.start_time - info.keyframe_tolerance:
         k = info.start_time
     return min(k, start)
 
