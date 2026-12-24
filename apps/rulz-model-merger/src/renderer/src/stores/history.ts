@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { HistoryEntry } from '@shared/history'
-import { call, errText, invoke } from '../lib/api'
+import { errText, invoke } from '../lib/api'
 import { combineJobIsActive, combineStartReason } from '../lib/combine'
 import { extractJobIsActive, extractStartReason } from '../lib/extract'
 import { buildBlockState, gridBlockReason } from '../lib/grid'
@@ -26,6 +26,8 @@ interface HistoryStore {
   entries: HistoryEntry[]
   /** True once the first list has arrived. */
   loaded: boolean
+  /** Why the last read of the history failed, or null. */
+  error: string | null
   filter: HistoryFilter
   query: string
   setFilter: (f: HistoryFilter) => void
@@ -122,6 +124,7 @@ function openPage(p: Page): void {
 export const useHistory = create<HistoryStore>((set, get) => ({
   entries: [],
   loaded: false,
+  error: null,
   filter: 'all',
   query: '',
 
@@ -130,9 +133,13 @@ export const useHistory = create<HistoryStore>((set, get) => ({
 
   refresh: async () => {
     const seq = ++refreshSeq
-    const list = await call('history:list')
-    if (!list || seq !== refreshSeq) return
-    set({ entries: sortEntries(list), loaded: true })
+    try {
+      const list = await invoke('history:list')
+      if (seq === refreshSeq) set({ entries: sortEntries(list), loaded: true, error: null })
+    } catch (e) {
+      // The page shows it, with a button to try again; what was read before stays on it.
+      if (seq === refreshSeq) set({ error: errText(e) })
+    }
   },
 
   reopen: async (e) => {

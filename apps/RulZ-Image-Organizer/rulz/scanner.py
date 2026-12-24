@@ -43,12 +43,28 @@ class Cancelled(Exception):
     pass
 
 
+def _own_folders() -> set[str]:
+    """The folders RulZ keeps its own pictures in, as ``_same`` spells them."""
+    data = config.data_dir()
+    return {_same(str(data / name)) for name in ("thumbs", "faces", "undo")}
+
+
+def _same(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
 def _walk(root: str, should_stop: Callable[[], bool], unreadable: set[str] | None = None):
-    """Yield (path, size, mtime) of every image and video under ``root``.
+    """Yield (path, size, mtime) of every image and video under ``root``, without RulZ's own thumbnails and face
+    pictures: in a library folder that holds the data folder (a whole user folder or drive) each scan would take in the
+    thumbnails the last one made, and make thumbnails of those.
 
     Folders and files that can't be read right now (access denied, a network hiccup) are added to
     ``unreadable``, so the caller can tell "gone" from "couldn't look".
     """
+    own = _own_folders()
+    names = {os.path.basename(p) for p in own}  # only a folder with one of these names is looked at closer
+    if _under(_same(root), own):
+        return
     stack = [root]
     while stack:
         if should_stop():
@@ -62,6 +78,8 @@ def _walk(root: str, should_stop: Callable[[], bool], unreadable: set[str] | Non
                         continue
                     try:
                         if e.is_dir(follow_symlinks=False):
+                            if os.path.normcase(name) in names and _same(e.path) in own:
+                                continue
                             stack.append(e.path)
                         elif os.path.splitext(name)[1].lower() in config.IMAGE_EXTS or video.is_video(name):
                             st = e.stat()
@@ -926,6 +944,16 @@ def _retry_passing_errors(db: Database) -> None:
         db.set_setting("passing_errors_retried", 1)
 
 
+def _retry_long_text(db: Database) -> None:
+    """Once per library: a picture with a very long text or comment in it was given up on (see ``imaging``)."""
+    if db.get_setting("png_text_retried"):
+        return
+    with db.transaction():
+        db.x("UPDATE photos SET faces_done=0, error=NULL WHERE kind=0 AND faces_done=1 AND "
+             "(error LIKE 'ValueError: Decompressed data too large%' OR error LIKE 'ValueError: Comment is too long%')")
+        db.set_setting("png_text_retried", 1)
+
+
 def _away(db: Database) -> set[int]:
     """The library folders that can't be reached now (a drive or share that is away)."""
     return {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
@@ -938,6 +966,7 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
     crops were (re)written, so the UI can drop stale cached copies: an edited photo keeps its id, and
     SQLite hands a deleted face's id to the next new face."""
     _retry_passing_errors(db)
+    _retry_long_text(db)
     away = _away(db)
     pending = [r for r in db.q("SELECT id, folder_id, path, mtime, width, height FROM photos WHERE faces_done=0 "
                                f"AND kind=0 AND id NOT IN ({recycle.HELD}) ORDER BY id")

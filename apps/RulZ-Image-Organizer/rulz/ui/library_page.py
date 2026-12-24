@@ -567,9 +567,9 @@ class LibraryPage(QWidget):
         """Save a threshold change that is still waiting for the slider to settle, and AI fields being typed."""
         self.ai_card.flush()
         if self._threshold_dirty:
-            self._threshold_dirty = False
             self._save_timer.stop()
             self.ctx.db.set_setting("match_threshold", f"{self.slider.value() / 100:.2f}")
+            self._threshold_dirty = False  # not before: a busy library raises, and the change still has to be saved
 
     def _write_sidecars(self):
         if dialogs.confirm(self, "Write XMP sidecars",

@@ -56,8 +56,7 @@ def ask_text(parent, title: str, prompt: str, text: str = "", ok_text: str = "Sa
              placeholder: str = "") -> str | None:
     dlg = _Base(parent, title)
     if prompt:
-        lb = QLabel(prompt)
-        lb.setWordWrap(True)
+        lb = label(prompt, wrap=True)
         lb.setProperty("muted", True)
         dlg.lay.addWidget(lb)
     edit = QLineEdit(text)
@@ -72,9 +71,7 @@ def ask_text(parent, title: str, prompt: str, text: str = "", ok_text: str = "Sa
 
 def confirm(parent, title: str, text: str, ok_text: str = "OK", danger: bool = False) -> bool:
     dlg = _Base(parent, title)
-    lb = QLabel(text)
-    lb.setWordWrap(True)
-    dlg.lay.addWidget(lb)
+    dlg.lay.addWidget(label(text, wrap=True))
     dlg.add_buttons(ok_text, danger=danger)
     return run(dlg)
 
@@ -99,9 +96,7 @@ def info_dialog(parent, title: str, text: str, *, send: tuple[str, object] | Non
     function) for a Send to button beside OK (a secondary one: OK stays the only primary button); the function returns
     the sentence to show once it has asked, or None."""
     dlg = _Base(parent, title)
-    lb = QLabel(text)
-    lb.setWordWrap(True)
-    dlg.lay.addWidget(lb)
+    dlg.lay.addWidget(label(text, wrap=True))
     row = QHBoxLayout()
     row.addStretch(1)
     if send is not None:
@@ -355,7 +350,7 @@ class _ExportDialog(_Base):
         self.path.setPlaceholderText("Choose a folder…")
         self._base = base or ""
         if self._base:
-            who = export.safe_name(self.person.name, "Unnamed")
+            who = export.folder_name(self.person.name, "Unnamed")
             self.path.setText(os.path.normpath(os.path.join(self._base, who)))
         self._update()
 
@@ -537,8 +532,7 @@ class PersonPicker(_Base):
         self.allow_new = allow_new
         self.result_value = None
         if hint:
-            lb = QLabel(hint)
-            lb.setWordWrap(True)
+            lb = label(hint, wrap=True)
             lb.setProperty("muted", True)
             self.lay.addWidget(lb)
         self.search = QLineEdit()
@@ -698,7 +692,8 @@ def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
         lst.itemDoubleClicked.connect(lambda _: dlg.accept())
         if not run(dlg):
             return None
-        target = db.person(lst.currentItem().data(Qt.UserRole))
+        # Not read again: a person who went meanwhile makes merge_people raise Gone, which shows a message.
+        target = next(p for p in people if p.id == lst.currentItem().data(Qt.UserRole))
     elif not confirm(parent, "Merge people",
                      f"Combine these {len(people)} groups into one person"
                      + (f" named “{names[0]}”" if names else "") + "?" + undo_hint(parent),

@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Organizer"
-APP_VERSION = "2.5.6"
+APP_VERSION = "2.7.0"
 
 
 def background_mode() -> bool:
