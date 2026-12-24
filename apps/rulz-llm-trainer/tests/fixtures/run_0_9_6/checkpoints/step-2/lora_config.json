@@ -1,0 +1,52 @@
+{
+  "rank": 4,
+  "alpha": 8.0,
+  "rslora": false,
+  "targets": "all-linear",
+  "exclude": [],
+  "modules": [
+    "model.layers.0.self_attn.q_proj",
+    "model.layers.0.self_attn.k_proj",
+    "model.layers.0.self_attn.v_proj",
+    "model.layers.0.self_attn.o_proj",
+    "model.layers.0.mlp.gate_proj",
+    "model.layers.0.mlp.up_proj",
+    "model.layers.0.mlp.down_proj",
+    "model.layers.1.self_attn.q_proj",
+    "model.layers.1.self_attn.k_proj",
+    "model.layers.1.self_attn.v_proj",
+    "model.layers.1.self_attn.o_proj",
+    "model.layers.1.mlp.gate_proj",
+    "model.layers.1.mlp.up_proj",
+    "model.layers.1.mlp.down_proj"
+  ],
+  "kinds": {
+    "model.layers.0.self_attn.q_proj": "linear",
+    "model.layers.0.self_attn.k_proj": "linear",
+    "model.layers.0.self_attn.v_proj": "linear",
+    "model.layers.0.self_attn.o_proj": "linear",
+    "model.layers.0.mlp.gate_proj": "linear",
+    "model.layers.0.mlp.up_proj": "linear",
+    "model.layers.0.mlp.down_proj": "linear",
+    "model.layers.1.self_attn.q_proj": "linear",
+    "model.layers.1.self_attn.k_proj": "linear",
+    "model.layers.1.self_attn.v_proj": "linear",
+    "model.layers.1.self_attn.o_proj": "linear",
+    "model.layers.1.mlp.gate_proj": "linear",
+    "model.layers.1.mlp.up_proj": "linear",
+    "model.layers.1.mlp.down_proj": "linear"
+  },
+  "peft_exclude": [],
+  "model_info": {
+    "family": "qwen3",
+    "model_type": "qwen3",
+    "n_layers": 2,
+    "hidden": 16,
+    "vocab": 478,
+    "tied": false,
+    "softcap": null,
+    "logit_scale": 1.0,
+    "base_format": "bf16",
+    "prepared_path": null
+  }
+}

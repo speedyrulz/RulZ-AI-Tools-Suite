@@ -219,6 +219,17 @@ def test_6_a_text_file_whose_name_is_not_utf8_is_refused(tmp_path, latin1_folder
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows file names are Unicode")
+def test_6_the_inspection_lists_the_refused_file_name(tmp_path, latin1_folder, tiny_tokenizer):
+    from rulzllm import datainspect
+
+    (latin1_folder / "ok.txt").write_text("The miller counted sacks of grain.", encoding="utf-8")
+    cfg = rcfg.from_dict({"name": "x", "output_dir": "o", "model": {"path": "m"},
+                          "data": {"sources": [{"path": str(latin1_folder), "kind": "text"}]}})
+    index = datainspect.inspect(cfg, tiny_tokenizer, tmp_path / "out")
+    assert [r["reason"] for r in index["refused"]] == [formats.REFUSE_NAME]
+    assert "\\udce9" in index["refused"][0]["document"]
+
+
 def test_6_a_jsonl_file_whose_name_is_not_utf8_is_named(latin1_folder, tiny_tokenizer):
     path = latin1_folder / os.fsdecode(b"caf\xe9.jsonl")
     write_jsonl(path, [GOOD])

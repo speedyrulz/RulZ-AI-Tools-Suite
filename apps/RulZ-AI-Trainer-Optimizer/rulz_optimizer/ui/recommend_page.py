@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 import shutil
 import tempfile
 from pathlib import Path
@@ -10,13 +11,23 @@ from typing import Any, Callable
 
 from nicegui import background_tasks, ui
 
-from .. import bridge, caption_check, estimate as estimate_mod, framing, marks, race, settings, trainer_keys, yourruns
+from .. import bridge, caption_check, estimate as estimate_mod, framing, marks, otherpeople, people, race, races, \
+    readiness, settings, trainer_keys, yourruns
 from . import common
 from .common import AppState, Output
+from .people_card import PeopleCard
+from .ready_card import ReadyCard
 
 
 CAPTION_FILES_SHOWN = 50  # file names listed under a caption issue before "and N more"
 YOUR_RUNS_SHOWN = 5  # runs listed under "Your runs" before "and N more"
+HINTS_SHOWN = 5  # hints from other people's runs shown before the rest are folded away
+HINTS_TITLE = "Hints from your runs of other people"
+HINTS_RULE_LINE = ("From your marks only, no proof of cause: Good runs of at least 2 other people used the value, and a "
+                   "larger share of people in Good runs than in Bad. A person is told apart by the trigger word and "
+                   "the dataset folder names, and counts once.")
+OTHER_RUN_LABEL = "a run of another person"
+OTHER_RECIPE_LINE = "These settings come from a run of another person, not of the person on this page."
 READING_LINE = "Reading your runs in RulZ AI Trainer's history..."
 NO_TRAINER_LINE = "RulZ AI Trainer not found, so your earlier runs cannot be read. Set its folder in Settings."
 NO_RUNS_LINE = "No earlier runs of this model and subject in RulZ AI Trainer's history."
@@ -84,8 +95,20 @@ RACE_COST_LINE = "Every row trains all the steps, so the race costs as much as o
 RACE_NOT_COUNTED_LINE = "Probe renders, model loading and downloads are extra and not counted."
 RACE_WEAK_LINE = ("A race on one seed is weak evidence. The Runs tab shows the verdict; repeat it on the second seed "
                   "before trusting a row.")
-RACE_SECOND_LINE = "Also save a second-seed copy"
+RACE_SECOND_LINE = "Also run the second seed (saved or queued with the first)"
+QUEUE_SECOND_BUTTON = "Queue seed 2 only"
+MAYBE_QUEUED_LINE = "It may already be queued. Check the queue before trying again."
+QUEUE_AGAIN_BUTTON = "Queue again"
+SEED_HANDLED_LINE = "Seed {seed} of this race was queued or dismissed already: nothing was queued."
+SEED_FILE_LINE = "The saved config of the second seed is gone or changed: queue the race again."
+NOT_COMPARED_LINE = " It was compared with {then}, not with your current {now}."
+_busy_seeds: set[str] = set()  # second seeds being queued right now, in any tab
+_unclear_races: set[tuple[str, str]] = set()  # (races.json, race job) whose first seed may or may not be queued
 PAGE_CHANGED_LINE = "The page changed: nothing more was done."
+# after switching to another saved person: what an export started before says, without naming anyone
+SWITCHED_DONE_LINE = "An export started before you switched person has finished."
+SWITCHED_FAILED_LINE = "An export started before you switched person did not finish. Check the queue."
+HIDDEN_SEEDS_LINE = "Second seeds waiting for other datasets: {n}. Pick that person to see them."
 # the dataset check under the scan
 NO_CHECK_LINE = "No dataset check yet."
 CHECK_STALE_LINE = "The photos changed since this check."
@@ -123,6 +146,7 @@ class DatasetCheck:
         self.cancel_flag = False
         self.prog: dict[str, Any] = {"fraction": 0.0, "text": ""}
         self.bar = self.ptext = self.timer = None
+        self.on_change: Callable[[], None] | None = None  # the page's summary follows every redraw
         with self.box:
             with ui.row().classes("items-center gap-2 no-wrap"):
                 ui.icon("fact_check").classes("rz-sec-icon")
@@ -155,7 +179,26 @@ class DatasetCheck:
             self.results[key] = res if isinstance(res, dict) else {"ok": False, "message": "No answer."}
             self.draw(key)
 
+    def states(self) -> list[tuple]:
+        """(folder name, readiness state, framing view or None) of every folder."""
+        out = []
+        for key in self.cols:
+            res = self.results.get(key)
+            view = None
+            if self.running == key or res is None:
+                state = readiness.RUNNING
+            elif not res.get("ok"):
+                state = readiness.NOT_RUN
+            else:
+                view = framing.framing_view(res.get("report"), self.knowledge)
+                state = readiness.NOT_RUN if not view.has_report else \
+                    readiness.OUT_OF_DATE if view.stale else readiness.DONE
+            out.append((Path(key).name or key, state, view))
+        return out
+
     def draw(self, key: str) -> None:
+        if self.on_change is not None:
+            self.on_change()
         col = self.cols.get(key)
         if col is None or col.is_deleted:
             return
@@ -287,10 +330,22 @@ def build(state: AppState) -> None:
     auto_job = {"name": ""}  # the job name this page filled in: it follows the model and trigger until the user types one
     # "Your runs": gen = the newest history request (an older, slower answer is dropped); status = idle, loading,
     # message (nothing to compare: the line says why) or ready (ev holds the evidence); arch_of = the history's
-    # {run id: model family} for the estimate; undo = the recommendation before "Use this run's recipe"; box = the
-    # column of the section
-    yours: dict[str, Any] = {"gen": 0, "status": "idle", "message": "", "ev": None, "arch_of": None, "undo": None,
-                             "box": None}
+    # {run id: model family} for the estimate; box = the column of the section
+    yours: dict[str, Any] = {"gen": 0, "status": "idle", "message": "", "ev": None, "arch_of": None, "box": None,
+                             "others": None, "picked": None}  # picked: the run chosen among other people's
+    # the applied changes (recipes and race sides), the newest last, each undone on its own: {"before": the
+    # recommendation before it, "label": what was applied, "note": the rest of the line, "kind": "recipe" or "side"}
+    applied: list[dict[str, Any]] = []
+    raced: dict[str, Any] = {"data": {}}  # races.json as last read
+    pending: dict[str, dict] = {}  # id (the races.json key) -> a second seed that still has to be queued
+    # saved people: pick = bumped by every pick (an export from before then says nothing about its files); only = after
+    # a pick, the dataset folders whose second seeds may be shown
+    person: dict[str, Any] = {"pick": 0, "only": None, "filling": False}
+    scanning = {"gen": 0, "on": False}  # the newest scan: a slower, older one is thrown away
+    captions: dict[str, Any] = {"state": readiness.NOT_RUN, "issues": [], "warning": ""}
+    checks: dict[str, Any] = {"view": None}  # the DatasetCheck on the page
+    ready: dict[str, Callable[[], None]] = {"draw": lambda: None}  # set once every field exists
+    dialogs: list[Any] = []  # the race and apply dialogs, closed when another person is picked
 
     head: dict[str, Any] = {}  # the new look's page header: its line under the title
 
@@ -402,6 +457,7 @@ def build(state: AppState) -> None:
             scan_btn = common.secondary_button("Scan folders", "search")
             scan_spinner = ui.spinner(size="sm")
             scan_spinner.set_visibility(False)
+        ready_card = ReadyCard(lambda word: trigger_in.set_value(word), lambda: detect_vram())
         scan_box = ui.column().classes("w-full gap-2")
         caption_box = ui.column().classes("w-full gap-2")  # the caption issues of the scan, under its results
         caption_slot = {"n": 0}  # the newest caption check: an older, slower one is dropped
@@ -444,6 +500,7 @@ def build(state: AppState) -> None:
             check_slot["n"] += 1
             mine = check_slot["n"]
             check_box.clear()
+            checks["view"] = None
             if state.scan is None or not state.folders:
                 return
             trainer = common.get_trainer()
@@ -460,6 +517,8 @@ def build(state: AppState) -> None:
 
             view = DatasetCheck(check_box, state.folders, trainer, knowledge, resolutions,
                                 lambda: check_slot["n"] == mine)
+            view.on_change = lambda: ready["draw"]()
+            checks["view"] = view
             background_tasks.create(view.load())
 
         def refresh_captions() -> None:
@@ -470,8 +529,12 @@ def build(state: AppState) -> None:
             sc, box = state.scan, caption_box
             if sc is None:
                 box.clear()
+                captions.update(state=readiness.NOT_RUN, issues=[], warning="")
+                ready["draw"]()
                 return
             trigger = (trigger_in.value or "").strip() or None
+            captions.update(state=readiness.RUNNING, issues=[], warning="")
+            ready["draw"]()
 
             async def run_check() -> None:
                 if mine != caption_slot["n"]:
@@ -484,6 +547,9 @@ def build(state: AppState) -> None:
                     failed = ""
                 if mine != caption_slot["n"]:
                     return
+                captions.update(state=readiness.NOT_RUN if failed else readiness.DONE, issues=issues,
+                                warning=dataset_scan.trigger_warning(sc.trigger_found, trigger) or "")
+                ready["draw"]()
                 box.clear()
                 with box:
                     warning = dataset_scan.trigger_warning(sc.trigger_found, trigger)
@@ -515,31 +581,51 @@ def build(state: AppState) -> None:
             if not folders:
                 ui.notify("Enter at least one dataset folder.", type="warning")
                 return
+            scanning.update(gen=scanning["gen"] + 1, on=True)
+            mine = scanning["gen"]
             scan_btn.disable()
             rec_btn.disable()  # a recommendation made while the scan runs would be for the old dataset
             reset_result()  # and the old Export card is for the old dataset: hide it while the scan runs
             check_slot["n"] += 1  # the old dataset's check stops, and goes
             check_box.clear()
+            checks["view"] = None
             scan_spinner.set_visibility(True)
+            ready["draw"]()
             try:
                 missing = await common.io(_missing_folders, folders)
+                if mine != scanning["gen"]:
+                    return  # another person was picked: this scan is not for the page any more
                 if missing:
                     ui.notify("Not a folder: " + ", ".join(missing), type="negative")
                     return
                 trigger = (trigger_in.value or "").strip() or _trigger_from(folders)
-                state.scan = await common.io(dataset_scan.scan, folders)
+                found = await common.io(dataset_scan.scan, folders)
+                if mine != scanning["gen"]:
+                    return
+                state.scan = found
                 state.folders = folders
+                if person["only"] is not None and not people.norm_set(folders) <= person["only"]:
+                    _missing, person["only"] = await common.io(look_at, [str(f) for f in folders])
+                    if mine != scanning["gen"]:
+                        return
+                    draw_pending()
                 if not trigger_in.value:
                     trigger_in.set_value(trigger)
                 settings.get().last["folders"] = [str(f) for f in folders]
                 settings.get().last["trigger"] = trigger_in.value or ""
                 settings.save_quietly()
             except Exception as e:  # noqa: BLE001
-                ui.notify(f"Scan failed: {e}", type="negative")
+                if mine == scanning["gen"]:
+                    ui.notify(f"Scan failed: {e}", type="negative")
             finally:
-                scan_btn.enable()
-                rec_btn.enable()
-                scan_spinner.set_visibility(False)
+                if mine == scanning["gen"]:
+                    scanning["on"] = False
+                    scan_btn.enable()
+                    rec_btn.enable()
+                    scan_spinner.set_visibility(False)
+                    ready["draw"]()
+            if mine != scanning["gen"]:
+                return
             show_scan()
             state.changed()
 
@@ -607,10 +693,13 @@ def build(state: AppState) -> None:
     with rec_grid:
         inputs_col = ui.column().classes("rz-rec-inputs w-full gap-3")
         results_col = ui.column().classes("rz-rec-results w-full gap-3")
-    for card in (model_card, dataset_card, goals_card):
+    people_card = PeopleCard(lambda entry: pick_person(entry))
+    for card in (people_card.card, model_card, dataset_card, goals_card):
         card.move(inputs_col)
     result_box.move(results_col)
     export_card.move(results_col)
+    with results_col:
+        pending_box = ui.column().classes("w-full gap-2")
 
     def build_empty() -> None:
         from .new.frame import empty_state
@@ -726,7 +815,9 @@ def build(state: AppState) -> None:
         """Forget the recommendation and everything shown for it (the table, the Export card, the red button)."""
         newest["n"] += 1
         estimate_gen["n"] += 1
-        yours.update(gen=yours["gen"] + 1, status="idle", message="", ev=None, arch_of=None, undo=None, box=None)
+        yours.update(gen=yours["gen"] + 1, status="idle", message="", ev=None, arch_of=None, box=None, others=None,
+                     picked=None)
+        applied.clear()
         state.rec = None
         result_box.clear()
         written.clear()  # files of another model or dataset are not replaced without asking
@@ -734,10 +825,12 @@ def build(state: AppState) -> None:
         common.promote(save_btn, False)
         promote_rec(True)
         show_empty()
+        ready["draw"]()
 
     def show_result() -> None:
         result_box.clear()
         show_empty()
+        ready["draw"]()
         rec = state.rec
         if rec is None:
             return
@@ -745,6 +838,7 @@ def build(state: AppState) -> None:
         with result_box:
             with common.section("Recommended settings", "tune",
                                 f"{rec.steps} steps for {len(state.scan.images) if state.scan else '?'} images."):
+                draw_applied()
                 for w in rec.warnings:
                     with ui.row().classes("items-center gap-2 no-wrap"):
                         ui.icon("warning").classes("rz-warn")
@@ -761,13 +855,18 @@ def build(state: AppState) -> None:
                     srcs = common.source_texts(k, rec.model_id, c.sources)
                     if not srcs and c.origin == "trainer_wizard":
                         srcs.append(common.WIZARD_SOURCE)
-                    mine_run = c.origin == yourruns.YOUR_RUN
+                    mine_run = c.origin in (yourruns.YOUR_RUN, yourruns.OTHER_RUN)
+                    # another person's job name stays out of the table (the chip's tip)
+                    run_job = None if not mine_run else "" if c.origin == yourruns.OTHER_RUN else \
+                        getattr(c, "run_job", "") or ""
                     note = yourruns.setting_line(ev, key, c.value) if ev is not None else None
                     race_info = None
                     if key in raceable and c.confidence == "DISP" and not mine_run:
                         race_info = {"blocked": blocked} if blocked else {"on_click": lambda key=key: ask_race(rec, key)}
+                    result = raced_row(rec, key) if key in raceable else {}
+                    result["mine"] = isinstance(c, races.RaceChoice)
                     rows.append((key, common.fmt_value(c.value), c.why or "", c.confidence, "; ".join(srcs), note,
-                                 (getattr(c, "run_job", "") or "") if mine_run else None, race_info))
+                                 run_job, race_info, result))
                 common.settings_table(rows)
             with common.section("Your runs", "history",
                                 "Earlier runs of this model and subject in RulZ AI Trainer's history."):
@@ -796,24 +895,86 @@ def build(state: AppState) -> None:
             return None, {}
         return bridge.history_runs(trainer), marks.load_marks()
 
-    def subject_for(rec: Any) -> str:
+    def trigger_for(rec: Any) -> str | None:
         """The trigger word the recommendation uses (recommend() already cleaned a folder-derived one), else the goals'
-        trigger, else the first scanned folder's name."""
+        trigger."""
         choice = rec.choices.get("trigger_word")
-        trigger = (choice.value if choice is not None else None) or (rec.goals.trigger if rec.goals else None)
-        return yourruns.subject_of(trigger, [f.name for f in state.folders])
+        return (choice.value if choice is not None else None) or (rec.goals.trigger if rec.goals else None)
 
-    def begin_yours(keep_undo: bool = False) -> int:
-        """A new history request: every older answer is dropped from now on; the section reads "Reading your runs...".
-        keep_undo keeps the recipe's Undo (the recommendation it belongs to is still shown)."""
-        undo = yours["undo"] if keep_undo else None
-        yours.update(gen=yours["gen"] + 1, status="loading", message="", ev=None, arch_of=None, undo=undo)
+    def subject_for(rec: Any) -> str:
+        """trigger_for(rec), else the first scanned folder's name."""
+        return yourruns.subject_of(trigger_for(rec), [f.name for f in state.folders])
+
+    def begin_yours() -> int:
+        """A new history request: every older answer is dropped from now on; the section reads "Reading your runs..."."""
+        yours.update(gen=yours["gen"] + 1, status="loading", message="", ev=None, arch_of=None, others=None)
         return yours["gen"]
+
+    # ------------------------------------------------------------------ the applied change, and your races
+    def draw_applied() -> None:
+        if not applied:
+            return
+        change = applied[-1]
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("check_circle").classes("rulz-muted")
+            ui.label(change["label"] + (f" {change['note']}" if change["note"] else "")).classes("text-sm")
+            common.ghost_button("Undo", "undo", undo_applied, small=True)
+
+    def apply_change(before: Any, new_rec: Any, label: str, note: str, kind: str) -> None:
+        applied.append({"before": before, "label": label, "note": note, "kind": kind})
+        state.rec = new_rec
+        out.show("")
+        show_result()
+        state.changed()
+
+    def undo_applied() -> None:
+        if not applied or state.rec is None:
+            return
+        state.rec = applied.pop()["before"]
+        out.show("")
+        show_result()
+        state.changed()
+
+    async def load_races() -> None:
+        """Read races.json off the UI thread; redraw the table when a result of this model appeared or went."""
+        try:
+            data = await common.io(races.load)
+        except Exception:  # noqa: BLE001 - the page works without it
+            return
+        old, raced["data"] = raced["data"], data
+        rec = state.rec
+        if rec is None or data == old:
+            return
+        if any(e["model"] == rec.model_id and e.get("outcome") for d in (old, data) for e in d.values()):
+            show_result()
+
+    def raced_row(rec: Any, key: str) -> dict:
+        """The result of your race of this setting for the table row: {"line", "on_click"} ({} without one)."""
+        # the folders as the export writes them (links and mapped drives resolved), which is what a race entry holds
+        folders = race.dataset_folders(rec.config()) or [
+            str(f) for f in (state.scan.folders if state.scan else common.parse_folders(folders_box.value))]
+        found = races.latest(raced["data"], rec.model_id, key, subject_for(rec), folders)
+        if found is None:
+            return {}
+        entry, same_person = found
+        result = {"line": races.line(entry, same_person)}
+        value = race._effective(rec.config(), key)
+        compared = yourruns.same_value(value, entry["current"])
+        if not compared and not isinstance(rec.choices.get(key), races.RaceChoice):
+            result["line"] += NOT_COMPARED_LINE.format(then=yourruns.fmt_value(entry["current"]),
+                                                       now=yourruns.fmt_value(value))
+        side = races.winner(entry) if same_person and compared else None
+        new = races.changes(rec, entry["sides"][side]) if side else {}
+        if new:
+            result["on_click"] = lambda key=key, side=side, new=new: ask_side(rec, key, side, new)
+        return result
+
+    state.on_races_changed.append(lambda: background_tasks.create(load_races()))
 
     async def load_yours(mine: int) -> None:
         """Read the history and the marks off the UI thread, rank the runs of this model and subject, draw them, and
         refresh the estimate with the history's model families. An answer that is no longer the newest is dropped."""
-        message, ev, arch_of = "", None, None
+        message, ev, arch_of, others = "", None, None, None
         try:
             history, saved = await common.io(load_history)
             if history is None:
@@ -824,7 +985,11 @@ def build(state: AppState) -> None:
                 rec = state.rec
                 if mine != yours["gen"] or rec is None:
                     return
-                ev = await common.io(yourruns.evidence, history, saved, rec.model_id, subject_for(rec))
+                # without a scan the folders field still says who is on the page
+                folders = [str(f) for f in state.folders or common.parse_folders(folders_box.value)]
+                subject = subject_for(rec)
+                others = await common.io(otherpeople.collect, history, saved, rec.model_id, trigger_for(rec), folders)
+                ev = await common.io(yourruns.evidence, history, saved, rec.model_id, subject, others.others)
                 arch_of = yourruns.arch_map(history)
         except Exception as e:  # noqa: BLE001
             message = f"Could not read your runs: {e}"
@@ -834,7 +999,7 @@ def build(state: AppState) -> None:
             yours.update(status="message", message=message)
             draw_yours()
             return
-        yours.update(status="ready", ev=ev, arch_of=arch_of)
+        yours.update(status="ready", ev=ev, arch_of=arch_of, others=others)
         show_result()  # the settings table gets its lines about your runs
         background_tasks.create(refresh_estimates(state.rec))
 
@@ -877,17 +1042,41 @@ def build(state: AppState) -> None:
             if len(ev.runs) > YOUR_RUNS_SHOWN:
                 ui.label(f"and {len(ev.runs) - YOUR_RUNS_SHOWN} more").classes("text-xs rulz-muted")
             values = yourruns.recipe(ev)
-            if not values:
-                return
-            if yours["undo"] is None:
-                common.secondary_button("Use this run's recipe", "content_paste",
-                                        lambda: ask_recipe(ev, values))
-            else:
-                with ui.row().classes("items-center gap-2"):
-                    ui.icon("check_circle").classes("rulz-muted")
-                    note = f" {yours['unchecked']}" if yours.get("unchecked") else ""
-                    ui.label(f"Using the recipe of {ev.best.job or ev.best.id}.{note}").classes("text-sm")
-                    common.ghost_button("Undo", "undo", undo_recipe, small=True)
+            if values and (not applied or applied[-1]["kind"] != "recipe"):
+                common.secondary_button("Use this run's recipe", "content_paste", lambda: ask_recipe(ev, values))
+            draw_others()
+
+    def draw_others() -> None:
+        """Hints from your runs of other people, under Your runs: no job name outside the recipe picker."""
+        pool, rec = yours["others"], state.rec
+        if pool is None or rec is None:
+            return
+        found = otherpeople.hints(pool, rec.config())
+        if not found:
+            ui.label(otherpeople.missing_text(pool)).classes("text-sm rulz-muted")
+            return
+        ui.label(HINTS_TITLE).classes("text-sm font-semibold")
+        ui.label(HINTS_RULE_LINE).classes("text-xs rulz-muted")
+        for hint in found[:HINTS_SHOWN]:
+            ui.label(otherpeople.line(hint)).classes("text-sm")
+        if len(found) > HINTS_SHOWN:
+            with ui.expansion(f"{len(found) - HINTS_SHOWN} more hints").classes("w-full text-sm"):
+                for hint in found[HINTS_SHOWN:]:
+                    ui.label(otherpeople.line(hint)).classes("text-sm")
+        if skipped := otherpeople.skipped_text(pool):
+            ui.label(skipped).classes("text-xs rulz-muted")
+        runs = {run.id: run for run in otherpeople.recipe_runs(pool)}
+        if not runs:
+            return
+        names: dict[str, str] = {}
+        for ident, run in runs.items():
+            name = run.job or run.id
+            names[ident] = name if name not in names.values() else f"{name} ({ident})"
+        chosen = yours["picked"] if yours["picked"] in names else next(iter(names))  # kept over redraws
+        pick = ui.select(names, label="Good run of another person", value=chosen,
+                         on_change=lambda e: yours.update(picked=e.value)).classes("w-full")
+        ui.label("Takes the whole recipe of the chosen run. You can undo it.").classes("text-xs rulz-muted")
+        common.secondary_button("Use this recipe", "content_paste", lambda: ask_other_recipe(runs.get(pick.value)))
 
     def check_recipe(trainer: Any, new_rec: Any) -> tuple[bool, str]:
         """The config the new recommendation exports (with the job name in the field, else the default one), checked
@@ -901,34 +1090,37 @@ def build(state: AppState) -> None:
         with export_card:  # the button's own section is redrawn (a dialog inside it would go with it)
             await recipe_dialog(ev, values)
 
-    async def recipe_dialog(ev: Any, values: dict) -> None:
-        rec = state.rec
-        if rec is None or ev.best is None:
-            ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
+    async def ask_other_recipe(run: Any) -> None:
+        values = yourruns.recipe(None, run) if run is not None else {}
+        if not values:
             return
-        job = ev.best.job or ev.best.id
-        defaults = yourruns.recipe_defaults(ev)
+        with export_card:
+            await recipe_dialog(None, values, run, OTHER_RUN_LABEL)
+
+    def change_lines(rec: Any, values: dict, defaults: set) -> None:
+        with ui.column().classes("gap-0"):
+            for key, new in values.items():
+                old = rec.choices.get(key)
+                tags = []
+                if old is None:
+                    text = f"{key}: (not set) -> {yourruns.fmt_value(new)}"
+                elif yourruns.same_value(old.value, new):
+                    text = f"{key}: {yourruns.fmt_value(new)}"
+                    tags.append("same")
+                else:
+                    text = f"{key}: {yourruns.fmt_value(old.value)} -> {yourruns.fmt_value(new)}"
+                if key in defaults:
+                    tags.append("default")
+                ui.label(text + (f" ({', '.join(tags)})" if tags else "")).classes("text-sm rulz-mono")
+
+    async def change_dialog(title: str, yes: str, body: Callable[[], None], make: Callable[[], Any]) -> Any:
+        """Show what would change and, on yes, check it with the trainer. Returns (the new recommendation, a note when
+        it could not be checked) or None."""
         busy = {"on": False}
         with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
-            ui.label(f"Use the recipe of {job}?").classes("rz-dialog-title")
-            with ui.column().classes("gap-0"):
-                for key, new in values.items():
-                    old = rec.choices.get(key)
-                    tags = []
-                    if old is None:
-                        text = f"{key}: (not set) -> {yourruns.fmt_value(new)}"
-                    elif yourruns.same_value(old.value, new):
-                        text = f"{key}: {yourruns.fmt_value(new)}"
-                        tags.append("same")
-                    else:
-                        text = f"{key}: {yourruns.fmt_value(old.value)} -> {yourruns.fmt_value(new)}"
-                    if key in defaults:
-                        tags.append("default")
-                    ui.label(text + (f" ({', '.join(tags)})" if tags else "")).classes("text-sm rulz-mono")
-            ui.label("Steps, save and probe intervals, batch size and datasets stay as recommended.") \
-                .classes("text-sm rulz-muted")
-            if defaults:
-                ui.label(RECIPE_DEFAULT_LINE).classes("text-sm rulz-muted")
+            dialogs.append(dialog)
+            ui.label(title).classes("rz-dialog-title")
+            body()
             if common.get_trainer() is None:
                 ui.label(RECIPE_UNCHECKED_LINE).classes("text-sm rulz-muted")
             checking = ui.label(RECIPE_CHECKING_LINE).classes("text-sm rulz-muted")
@@ -945,7 +1137,7 @@ def build(state: AppState) -> None:
                 if busy["on"]:
                     return
                 try:
-                    new_rec = yourruns.apply_recipe(rec, values, ev.best)
+                    new_rec = make()
                 except ValueError as e:
                     show_problem(str(e))
                     return
@@ -979,30 +1171,57 @@ def build(state: AppState) -> None:
 
             with ui.row().classes("w-full justify-end gap-2"):
                 common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
-                use_btn = common.secondary_button("Use recipe", on_click=use)
-        result = await common.answer_of(dialog)
+                use_btn = common.secondary_button(yes, on_click=use)
+        return await common.answer_of(dialog)
+
+    def use_change(rec: Any, result: Any, label: str, kind: str) -> None:
         if result is None:
             return
         new_rec, unchecked = result  # unchecked: "" when the trainer accepted it, else the status line's note
         if state.rec is not rec:
             ui.notify("The recommendation changed meanwhile: nothing was applied.", type="warning")
             return
-        yours["undo"] = rec
-        yours["unchecked"] = unchecked
-        state.rec = new_rec
-        out.show("")
-        show_result()
-        state.changed()
+        apply_change(rec, new_rec, label, unchecked, kind)
 
-    def undo_recipe() -> None:
-        before = yours["undo"]
-        if before is None or state.rec is None:
+    async def recipe_dialog(ev: Any, values: dict, run: Any = None, label: str = "") -> None:
+        """The recipe of ev.best, or of `run` of another person: `label`, then its job name on screen only."""
+        rec = state.rec
+        source = run or (ev.best if ev is not None else None)
+        if rec is None or source is None:
+            ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
             return
-        yours["undo"] = None
-        state.rec = before
-        out.show("")
-        show_result()
-        state.changed()
+        job = source.job or source.id
+        if label:
+            job = f"{label} ({job})"
+        defaults = yourruns.recipe_defaults(ev, source)
+
+        def body() -> None:
+            if label:
+                ui.label(OTHER_RECIPE_LINE).classes("text-sm")
+            change_lines(rec, values, defaults)
+            ui.label("Steps, save and probe intervals, batch size and datasets stay as recommended.") \
+                .classes("text-sm rulz-muted")
+            if defaults:
+                ui.label(RECIPE_DEFAULT_LINE).classes("text-sm rulz-muted")
+
+        result = await change_dialog(f"Use the recipe of {job}?", "Use recipe", body,
+                                     lambda: yourruns.apply_recipe(rec, values, source, *([label] if label else [])))
+        # "other": the button for your own best run stays while another person's recipe is in use
+        use_change(rec, result, f"Using the recipe of {job}.", "other" if label else "recipe")
+
+    async def ask_side(rec: Any, key: str, side: str, new: dict) -> None:
+        with export_card:  # the clicked button's section is redrawn, and a dialog inside it would go with it
+            if state.rec is not rec:
+                ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
+                return
+
+            def body() -> None:
+                change_lines(rec, new, set())
+                ui.label("Only these settings change; everything else stays as it is.").classes("text-sm rulz-muted")
+
+            result = await change_dialog(f"Use the {side} side?", "Use this side", body,
+                                         lambda: races.apply_side(rec, new, key, side))
+            use_change(rec, result, f"Using the {side} side of your race of {key}.", "side")
 
     async def do_recommend() -> None:
         if knowledge is None or not state.model_id or state.model_id not in models:
@@ -1016,8 +1235,13 @@ def build(state: AppState) -> None:
         rec_btn.disable()
         scan_btn.disable()  # a scan started now would change the dataset under this recommendation
         started = newest["n"]
+        picked = person["pick"]
+        who = {"folders": [str(f) for f in common.parse_folders(folders_box.value)],
+               "trigger": (trigger_in.value or "").strip(), "model": state.model_id,
+               "variant": variant_select.value or "", "goal": goal.value, "focus": focus.value, "target": target.value,
+               "vram_gb": vram.value, "base_config": base_cfg.value or ""}
         # before any await: a history answer for the recommendation shown until now is dropped from here on
-        begin_yours(keep_undo=True)
+        begin_yours()
         draw_yours()
         try:
             goals = collect_goals()
@@ -1030,14 +1254,16 @@ def build(state: AppState) -> None:
             ui.notify(f"Could not recommend: {e}", type="negative")
             if started == newest["n"] and state.rec is not None:
                 # the old recommendation stays: read its runs again (its answer was dropped above)
-                background_tasks.create(load_yours(begin_yours(keep_undo=True)))
+                background_tasks.create(load_yours(begin_yours()))
             return
         finally:
-            rec_btn.enable()
-            scan_btn.enable()
+            if not scanning["on"]:  # a person picked meanwhile is being scanned: the scan turns them on again
+                rec_btn.enable()
+                scan_btn.enable()
         if started != newest["n"]:
             return  # the model or the dataset changed meanwhile: this result is for the old one
         state.rec = rec
+        applied.clear()
         state.focus = "rec"
         out.show("")  # the last export's result was about the recommendation before
         mine_yours = begin_yours()  # the section starts with "Reading your runs..."
@@ -1055,6 +1281,9 @@ def build(state: AppState) -> None:
         state.changed()
         background_tasks.create(refresh_estimates(rec))
         background_tasks.create(load_yours(mine_yours))
+        background_tasks.create(load_races())
+        if who["folders"]:
+            background_tasks.create(save_person(who, picked))
 
     rec_btn.on_click(do_recommend)
 
@@ -1073,6 +1302,12 @@ def build(state: AppState) -> None:
         if copied:
             job = " ".join(str(copied[0][1] or "").split())
             text += f"\nValues from your run{' ' + job if job else ''}: {', '.join(k for k, _ in copied)}"
+        other = [k for k, c in rec.choices.items() if c.origin == yourruns.OTHER_RUN]
+        if other:  # no job name: the file belongs to this person and travels with them
+            text += f"\nValues from {OTHER_RUN_LABEL}: {', '.join(other)}"
+        from_race = [k for k, c in rec.choices.items() if isinstance(c, races.RaceChoice)]
+        if from_race:
+            text += f"\nValues from your race: {', '.join(from_race)}"
         return text
 
     def save_yaml(rec: Any, job: str, path: Path, overwrite: bool) -> Path:
@@ -1083,11 +1318,16 @@ def build(state: AppState) -> None:
         return common.export_dir() / f"{job}.yaml"
 
     async def export_one(kind: str, job: str, write: Callable[[Path, bool], Path], still: Callable[[], bool] | None = None,
-                         vast_folders: list[Path] | None = None, validate_vast: bool = False) -> tuple[str, bool | None]:
+                         vast_folders: list[Path] | None = None, validate_vast: bool = False,
+                         approved: set[str] | None = None,
+                         own: dict[str, tuple[int, int] | None] | None = None) -> tuple[str, bool | None, str, bool]:
         """Write one config the way Save does (never replacing a file without asking) and, for validate / local / vast,
         hand it to the trainer. Returns (the text to show, ok); never raises. still(): false once the page changed (it
         is asked after the write and before each trainer call: then nothing more is done). vast_folders: the datasets
-        to copy for the vast.ai queue (default: the page's). validate_vast: validate the file before the vast.ai queue."""
+        to copy for the vast.ai queue (default: the page's). validate_vast: validate the file before the vast.ai queue.
+        approved: see common.queue_vast. own: used instead of the page's record of the files it wrote. The third item is
+        the job name (the queue's, when it renamed the run), the fourth is True when queueing failed but the run may be
+        queued all the same."""
         class _PageChanged(Exception):
             pass
 
@@ -1098,41 +1338,48 @@ def build(state: AppState) -> None:
                 raise _PageChanged()
             return write(p, overwrite)
 
+        sent = False  # the queue was called
         try:
             path = await common.io(export_path, job)
             try:
-                path = await common.write_config(guarded, path, written)
+                path = await common.write_config(guarded, path, written if own is None else own)
             except _PageChanged:
-                return PAGE_CHANGED_LINE, None
+                return PAGE_CHANGED_LINE, None, job, False
             if path is None:
-                return "Not saved: the existing file was kept.", None
+                return "Not saved: the existing file was kept.", None, job, False
             if still is not None and not still():
-                return PAGE_CHANGED_LINE, False
+                return PAGE_CHANGED_LINE, False, job, False
             trainer = common.get_trainer()
             if kind == "save":
-                return f"Saved {path}\nLoad it in the RulZ AI Trainer WebUI with 'Config file' -> Load.", True
+                return f"Saved {path}\nLoad it in the RulZ AI Trainer WebUI with 'Config file' -> Load.", True, job, False
             if trainer is None:
                 return (f"Saved {path}\nRulZ AI Trainer not found: set its folder in Settings to "
-                        "validate or queue."), False
+                        "validate or queue."), False, job, False
             if kind == "validate":
-                ok, msg = await common.io(bridge.validate, trainer, path)
+                result = await common.io(bridge.validate, trainer, path)
             elif kind == "local":
-                ok, msg = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
+                sent = True
+                result = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
             else:
                 folders = list(vast_folders) if vast_folders is not None else \
                     list(state.scan.folders) if state.scan else common.parse_folders(folders_box.value)
                 if not folders:
-                    return "Scan the dataset folders first: the vast.ai queue copies them to the instance.", False
+                    return ("Scan the dataset folders first: the vast.ai queue copies them to the instance.", False, job,
+                            False)
                 if validate_vast:  # the fleet tool does not validate: a bad race would only fail on the rented machine
                     ok, msg = await common.io(bridge.validate, trainer, path)
                     if not ok:
-                        return f"{path}\n{msg}\nNot queued: RulZ AI Trainer does not accept this config.", False
+                        return (f"{path}\n{msg}\nNot queued: RulZ AI Trainer does not accept this config.", False, job,
+                                False)
                     if still is not None and not still():
-                        return PAGE_CHANGED_LINE, False
-                ok, msg = await common.queue_vast(trainer, path, job, folders, still)
-            return f"{path}\n{msg}", ok
+                        return PAGE_CHANGED_LINE, False, job, False
+                sent = True
+                result = await common.queue_vast(trainer, path, job, folders, still, approved)
+            ok, msg = result
+            return (f"{path}\n{msg}", ok, getattr(result, "job", None) or job,
+                    bool(getattr(result, "unclear", False)))
         except Exception as e:  # noqa: BLE001
-            return f"Failed: {e}", False
+            return f"Failed: {e}", False, job, sent
 
     async def act(kind: str) -> None:
         rec = state.rec
@@ -1148,10 +1395,14 @@ def build(state: AppState) -> None:
             ui.notify("An export is still running.", type="warning")
             return
         hold_buttons()
+        picked = person["pick"]
         try:
-            text, ok = await export_one(kind, job, lambda p, overwrite: save_yaml(rec, job, p, overwrite),
-                                        still=lambda: state.rec is rec)
-            if state.rec is rec:
+            text, ok, _job, _unclear = await export_one(kind, job, lambda p, overwrite: save_yaml(rec, job, p, overwrite),
+                                              still=lambda: state.rec is rec)
+            if picked != person["pick"]:
+                written.clear()
+                say_switched(ok)
+            elif state.rec is rec:
                 out.show(text, ok)
             else:  # a line under another recommendation would read as if it were about that one
                 written.clear()
@@ -1238,18 +1489,31 @@ def build(state: AppState) -> None:
             second, _ = race.race_config(cfg, rows, seed=race.second_seed(first.get("seed", trainer_keys.DEFAULTS.get("seed"))))
             second["job_name"] = race_job + "_s2"
             total = race.race_cost(rows, first["steps"])
+            seeds = [first.get("seed", trainer_keys.DEFAULTS.get("seed")), second["seed"]]
+            both_notes = [n for n in notes if not n.startswith((f"{len(rows)} rows x ", "One seed is not enough"))]
+            both_notes.append(f"{len(rows)} rows x {first['steps']} steps x 2 seeds = {2 * total} training steps.")
+            both_notes.append(f"Seeds {seeds[0]} and {seeds[1]}: trust a row only if it is ahead (or behind) on both.")
+            set_keys = {s.name: list(s.set) for s in sides}
+            sent = {"model": rec.model_id, "subject": subject_for(rec), "key": key,
+                    "current": race._effective(rec.config(), key), "rows": first["race_configs"],
+                    "sides": {r["name"]: races.side_values(cfg, r, set_keys[r["name"]]) for r in rows
+                              if r["name"] in set_keys},
+                    "steps": first["steps"], "folders": race.dataset_folders(first)}
             arch, _steps, resolution, batch, name = estimate_inputs(rec)
             try:
                 est = estimate_both(arch, total, resolution, batch, name, yours["arch_of"])
+                both_est = estimate_both(arch, 2 * total, resolution, batch, name, yours["arch_of"])
                 est_failed = ""
             except Exception as e:  # noqa: BLE001
-                est, est_failed = (None, None), f"Could not estimate the time: {e}"
+                est, both_est, est_failed = (None, None), (None, None), f"Could not estimate the time: {e}"
             names = [str(r["name"]) for r in rows]
             return {"rows": rows, "names": names, "cfg": first, "second": second, "notes": notes, "steps": first["steps"],
                     "total": total, "est": est, "est_failed": est_failed, "job": race_job, "folders": folders,
+                    "seeds": seeds, "entry": sent, "sent_ok": set(), "both_notes": both_notes, "both_est": both_est,
                     "header": header(rec) + f"\nRace of {key}: {', '.join(names)}"}
 
         with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4").style("width: 720px; max-width: 92vw"):
+            dialogs.append(dialog)
             ui.label(f"Race these: {key}").classes("rz-dialog-title")
             ui.label(f"The recommendation uses {key} = {common.fmt_value(current.value) if current else '?'} (the "
                      "current row). Each side below trains as its own row on the same images and the same noise, and "
@@ -1298,27 +1562,34 @@ def build(state: AppState) -> None:
                 problem = f"Could not set up the race: {type(e).__name__}: {e}"
             if mine != flow["gen"] or dialog.is_deleted:
                 return  # the sides changed while this was worked out
+            if plan is None:
+                plan_box.clear()
+                with plan_box, ui.row().classes("items-start gap-2 no-wrap"):
+                    ui.icon("warning").classes("rz-warn")
+                    ui.label(problem).classes("text-sm rz-warn min-w-0")
+                return
+            flow["plan"] = plan
+            draw_plan()
+            for btn in buttons:
+                btn.enable()
+
+        def draw_plan() -> None:
+            plan, both = flow["plan"], bool(second_cb.value)
+            if plan is None:
+                return  # being worked out: it is drawn with the box's value when it arrives
             plan_box.clear()
             with plan_box:
-                if plan is None:
-                    with ui.row().classes("items-start gap-2 no-wrap"):
-                        ui.icon("warning").classes("rz-warn")
-                        ui.label(problem).classes("text-sm rz-warn min-w-0")
-                    return
                 ui.label("Rows: " + ", ".join(plan["names"]) + f". Job name: {plan['job']}.").classes("text-sm")
-                for note in plan["notes"]:
+                for note in plan["both_notes" if both else "notes"]:
                     ui.label(note).classes("text-sm rulz-muted")
                 ui.label(RACE_COST_LINE).classes("text-sm")
-                local, vast = plan["est"]
+                local, vast = plan["both_est" if both else "est"]
                 if plan["est_failed"]:
                     ui.label(plan["est_failed"]).classes("text-xs rulz-muted")
                 for where, est in (("This PC", local), ("vast.ai", vast)):
                     if est is not None:
                         ui.label(f"{where}: {est.text}").classes("text-xs rulz-muted")
                 ui.label(RACE_NOT_COUNTED_LINE).classes("text-xs rulz-faint")
-            flow["plan"] = plan
-            for btn in buttons:
-                btn.enable()
 
         def schedule() -> None:
             # at once, before the new plan is worked out: a click on Save must not send the plan of the old boxes
@@ -1355,6 +1626,7 @@ def build(state: AppState) -> None:
             await refresh()
 
         twin_cb.on_value_change(lambda _: schedule())
+        second_cb.on_value_change(lambda _: draw_plan())  # the same rows and files: only the cost shown changes
         background_tasks.create(setup())
         try:
             result = await common.answer_of(dialog)
@@ -1369,30 +1641,367 @@ def build(state: AppState) -> None:
         await run_race_export(kind, plan, with_second, lambda: state.rec is rec and newest["n"] == page_gen)
 
     async def run_race_export(kind: str, plan: dict, with_second: bool, still: Callable[[], bool]) -> None:
-        """Save the race config (and the second-seed copy) the way Save does, then Validate / Queue it when asked.
-        still() turns false when the recommendation or the page changed: nothing more is done then."""
+        """Save the race config (and the second seed's) the way Save does, then Validate / Queue it when asked: a queue
+        queues both seeds, the second only after the first worked. still() turns false when the recommendation or the
+        page changed: nothing more is done then."""
         if export_lock["n"]:
             ui.notify("An export is still running: wait for it to finish.", type="warning")
             return
+        queueing = kind in ("local", "vast")
+        mine = (str(races.races_path()), plan["job"])
+        if queueing and mine in _unclear_races:
+            if not await common.confirm(MAYBE_QUEUED_LINE, QUEUE_AGAIN_BUTTON):
+                return
+            if export_lock["n"] or not still():
+                return
         hold_buttons()
+        picked = person["pick"]
+        entry_key = None
         try:
-            cfg, text_header = plan["cfg"], plan["header"]
-            text, ok = await export_one(kind, cfg["job_name"],
-                                        lambda p, overwrite: export.write(cfg, p, text_header, overwrite=overwrite),
-                                        still, vast_folders=plan["folders"], validate_vast=True)
-            if with_second and ok is True and still():  # only after the primary was written and its action worked
-                second = plan["second"]
-                text2, ok2 = await export_one("save", second["job_name"],
-                                              lambda p, overwrite: export.write(second, p, text_header,
-                                                                                overwrite=overwrite), still)
-                text += "\n\nSecond-seed copy: " + text2
-                ok = ok2 if ok2 is not True else True
-            if not still():
+            seed1, seed2 = plan["seeds"]
+            text, ok, job1, unclear = await race_one(kind, plan, plan["cfg"], still)
+            first_ok = ok is True
+            queued = queueing and first_ok
+            if queueing:
+                (_unclear_races.add if unclear else _unclear_races.discard)(mine)
+                if unclear:
+                    text += "\n" + MAYBE_QUEUED_LINE
+            seeds = {str(seed1): {"job": job1, "queued": queued}}
+            second = plan["second"]
+            if with_second:
+                seeds[str(seed2)] = {"job": second["job_name"], "queued": False}
+            entry = {**plan["entry"], "seeds": seeds}
+            config2, problem = None, ""
+            if queued:
+                # this race is queued anew: older second seeds of it are no longer offered
+                folders = entry["folders"]
+                for old in [i for i, item in pending.items()
+                            if races.same_race(plan["job"], folders, item["name"], item["raced"])]:
+                    del pending[old]
+                draw_pending()
+                if with_second:
+                    config2 = str(await common.io(export_path, second["job_name"]))
+                    entry.update(race_job=plan["job"], queue=kind, config2=config2,
+                                 config2_sha=races.fingerprint(second))
+                # recorded before the second seed: a restart in between must not lead to queueing the first again
+                try:
+                    await common.io(races.dismiss_job, plan["job"], folders)
+                    entry_key = await common.io(races.record, entry)
+                    _busy_seeds.add(entry_key)
+                except Exception as e:  # noqa: BLE001 - the race itself is queued
+                    problem = f"\n\nThe race record could not be saved: {e}"
+            missing, unclear2 = False, False  # missing: the first is queued, the second is not
+            if with_second:
+                text2, ok2, job2 = "", None, second["job_name"]
+                if first_ok and still():
+                    if entry_key:  # should the app stop while queueing, it may be queued
+                        problem += await note_seed(entry_key, seed2, job2, False, True)
+                    text2, ok2, job2, unclear2 = await race_one(kind if queueing else "save", plan, second, still)
+                    if unclear2:
+                        text2 += "\n" + MAYBE_QUEUED_LINE
+                    if queueing and ok2 is True:
+                        seeds[str(seed2)] = {"job": job2, "queued": True}
+                    if entry_key:
+                        problem += await note_seed(entry_key, seed2, job2, ok2 is True, unclear2)
+                elif queued:  # keep its config, so it can still be queued after a restart
+                    await race_one("save", plan, second, None)
+                if queued:
+                    missing = not seeds[str(seed2)]["queued"]
+                    head = f"Seed {seed1} is queued. Seed {seed2} is not queued.\n\n" if missing else ""
+                    text = f"{head}Seed {seed1}: {text}\n\nSeed {seed2}: {text2 or PAGE_CHANGED_LINE}"
+                    ok = not missing
+                elif text2:
+                    text += "\n\nSecond-seed copy: " + text2
+                    ok = ok2 if ok2 is not True else True
+            if not queued and not still():
                 text, ok = PAGE_CHANGED_LINE, False
+            if kind == "save" and first_ok:
+                try:
+                    await common.io(races.record, entry)
+                except Exception as e:  # noqa: BLE001 - the race itself is saved
+                    problem = f"\n\nThe race record could not be saved: {e}"
+            text += problem
+            if missing:
+                pending[entry_key or uuid.uuid4().hex] = {
+                    "name": plan["job"], "key": entry_key, "kind": kind, "seeds": plan["seeds"], "second": second,
+                    "config2": config2, "header": plan["header"], "folders": plan["folders"],
+                    "raced": entry["folders"],  # as the config has them: resolved, without a folder inside another
+                    "sent_ok": plan["sent_ok"], "unclear": unclear2}
+                draw_pending()
+            if picked != person["pick"] or not still():
+                written.clear()  # as act() does: the second seed was saved after the page was reset
+            if picked != person["pick"]:
+                say_switched(ok)
+                return
             out.show(text, ok)
             ui.notify(text.splitlines()[0], type="positive" if ok else "warning")
         finally:
+            _busy_seeds.discard(entry_key)
             release_buttons()
+
+    async def note_seed(key: str, seed: int, job: str, queued: bool, unclear: bool) -> str:
+        """Note in races.json what became of a seed; the line to add when that fails."""
+        try:
+            await common.io(races.set_seed, key, seed, job, queued, unclear)
+        except Exception as e:  # noqa: BLE001
+            return f"\n\nThe race record could not be saved: {e}"
+        return ""
+
+    async def race_one(kind: str, plan: dict, cfg: dict, still: Callable[[], bool] | None) -> tuple:
+        return await export_one(kind, cfg["job_name"],
+                                lambda p, overwrite: export.write(cfg, p, plan["header"], overwrite=overwrite),
+                                still, vast_folders=plan["folders"], validate_vast=True, approved=plan["sent_ok"])
+
+    def may_show(item: dict) -> bool:
+        """After a saved person was picked, only the second seeds of that dataset are shown."""
+        return person["only"] is None or people.norm_set(item["folders"]) <= person["only"]
+
+    def draw_pending(message: str = "") -> None:
+        """The second seeds still to queue. Its own box: it stays when the model or the recommendation changes."""
+        pending_box.clear()
+        with pending_box:
+            if message:
+                ui.label(message).classes("text-sm rz-pre")
+            hidden = sum(not may_show(item) for item in pending.values())
+            if hidden:
+                ui.label(HIDDEN_SEEDS_LINE.format(n=hidden)).classes("text-sm rulz-muted")
+            shown = {ident: item for ident, item in pending.items() if may_show(item)}
+            names = [item["name"] for item in shown.values()]
+            for ident, item in shown.items():
+                seed1, seed2 = item["seeds"]
+                which = item["name"]
+                if names.count(which) > 1:  # two people with one trigger word
+                    which += f" ({', '.join(map(str, item['folders']))})"
+                with ui.card().classes("rulz-card w-full gap-2 p-3.5"):
+                    ui.label(f"Race {which}: seed {seed1} is queued, seed {seed2} is not.").classes("text-sm")
+                    with ui.row().classes("gap-2"):
+                        common.secondary_button(QUEUE_SECOND_BUTTON, "playlist_add",
+                                                lambda ident=ident: queue_second(ident), small=True)
+                        common.ghost_button("Dismiss", "close", lambda ident=ident: dismiss_second(ident), small=True)
+
+    async def load_pending() -> None:
+        """The second seeds races.json still holds, after a reload or a restart."""
+        try:
+            found = await common.io(races.pending_seconds)
+        except Exception:  # noqa: BLE001 - the page works without it
+            return
+        added = False
+        for key, (e, seed1, seed2, cfg) in found.items():
+            if key in _busy_seeds or key in pending or any(
+                    races.same_race(e["race_job"], e["folders"], item["name"], item["raced"])
+                    for item in pending.values()):
+                continue
+            pending[key] = {"name": e["race_job"], "key": key, "kind": e["queue"], "seeds": [seed1, seed2],
+                            "second": cfg, "config2": e["config2"], "header": None,
+                            "sha": e["config2_sha"],
+                            "folders": [Path(f) for f in e["folders"]], "raced": e["folders"], "sent_ok": set(),
+                            "unclear": bool(e["seeds"][str(seed2)].get("unclear"))}
+            added = True
+        if added:
+            draw_pending()
+
+    async def dismiss_second(ident: str) -> None:
+        with results_col:  # the clicked button is redrawn below
+            item = pending.pop(ident, None)
+            if item is None:
+                return
+            draw_pending()
+            if item["key"]:
+                try:
+                    await common.io(races.dismiss, item["key"])
+                except Exception as e:  # noqa: BLE001
+                    ui.notify(f"The race record could not be saved: {e}", type="warning")
+
+    async def queue_second(ident: str) -> None:
+        with results_col:  # the clicked button is redrawn below
+            if export_lock["n"]:
+                ui.notify("An export is still running: wait for it to finish.", type="warning")
+                return
+            item = pending.get(ident)
+            if item is None or ident in _busy_seeds:
+                return
+            _busy_seeds.add(ident)  # before any await: a second click queues nothing
+            try:
+                await queue_pending(ident, item)
+            finally:
+                _busy_seeds.discard(ident)
+
+    async def queue_pending(ident: str, item: dict) -> None:
+        key, seed2, second = item["key"], item["seeds"][1], item["second"]
+        unclear = item["unclear"]
+        if key:  # another tab may have queued or dismissed it
+            saved = (await common.io(races.load)).get(key)
+            if saved is not None:
+                known = saved["seeds"].get(str(seed2)) or {}
+                if known.get("queued") or saved.get("dismissed"):
+                    pending.pop(ident, None)
+                    draw_pending(SEED_HANDLED_LINE.format(seed=seed2))
+                    return
+                unclear = unclear or known.get("unclear", False)
+        if unclear and not await common.confirm(MAYBE_QUEUED_LINE, QUEUE_AGAIN_BUTTON):
+            return
+        if export_lock["n"] or pending.get(ident) is not item:
+            return
+
+        def write(path: Path, overwrite: bool) -> Path:
+            kept = Path(item["config2"]) if item["config2"] else None
+            if kept is not None:
+                saved_cfg = races.seed_config(kept, second["model_arch"], second["race_configs"], seed2,
+                                              race.dataset_folders(second), item.get("sha"))
+                if saved_cfg is not None and (item["header"] is None
+                                              or races.fingerprint(saved_cfg) == races.fingerprint(second)):
+                    return kept
+            if item["header"] is None:
+                raise ValueError(SEED_FILE_LINE)
+            return export.write(second, path, item["header"], overwrite=overwrite)
+
+        pending.pop(ident)
+        draw_pending()
+        hold_buttons()
+        try:
+            problem = await note_seed(key, seed2, second["job_name"], False, True) if key else ""
+            text, ok, job2, unclear = await export_one(item["kind"], second["job_name"], write,
+                                                       vast_folders=item["folders"], validate_vast=True,
+                                                       approved=item["sent_ok"], own={})
+            text = f"Seed {seed2}: {text}"
+            if unclear:
+                text += "\n" + MAYBE_QUEUED_LINE
+            if key:
+                problem += await note_seed(key, seed2, job2, ok is True, unclear)
+            if ok is not True:
+                item["unclear"] = unclear
+                pending[ident] = item
+            draw_pending(text + problem if may_show(item) else "")
+            ui.notify(f"Seed {seed2} is queued." if ok is True else f"Seed {seed2} is not queued.",
+                      type="positive" if ok is True else "warning")
+        finally:
+            release_buttons()
+
+    background_tasks.create(load_pending())
+
+    # ------------------------------------------------------------------ saved people, and "Ready to train?"
+    def say_switched(ok: bool | None) -> None:
+        ui.notify(SWITCHED_DONE_LINE if ok else SWITCHED_FAILED_LINE, type="info" if ok else "warning")
+
+    async def save_person(who: dict, picked: int) -> None:
+        try:
+            key = await common.io(people.remember, who)
+        except Exception as e:  # noqa: BLE001 - the recommendation is there all the same
+            with results_col:
+                ui.notify(f"This person could not be saved: {e}", type="warning")
+            return
+        await people_card.load()
+        if picked == person["pick"] and people.norm_set(common.parse_folders(folders_box.value)) == \
+                people.norm_set(who["folders"]) and (trigger_in.value or "").strip() == who["trigger"]:
+            people_card.show(key)
+
+    def look_at(folders: list[str]) -> tuple[list[str], frozenset]:
+        """(the folders that are not there, the folders as typed and as they resolve). Blocking."""
+        names = set(people.norm_set(folders))
+        for f in folders:
+            try:
+                names.add(people.norm(Path(f).resolve()))
+            except (OSError, RuntimeError):
+                pass
+        return _missing_folders([Path(f) for f in folders]), frozenset(names)
+
+    async def pick_person(entry: dict) -> None:
+        with results_col:  # a background task has no place of its own for the notices of the scan
+            await fill_for(entry)
+
+    async def fill_for(entry: dict) -> None:
+        """Everything of the person shown until now goes first, then the fields are filled and the folders scanned."""
+        person["pick"] += 1
+        mine = person["pick"]
+        scanning.update(gen=scanning["gen"] + 1, on=False)  # a scan still running is not for this page any more
+        for dialog in dialogs:
+            if not dialog.is_deleted:
+                dialog.submit(None)
+        dialogs.clear()
+        reset_result()
+        state.scan, state.folders, state.goals = None, [], None
+        show_scan()
+        refresh_captions()  # with no scan these two empty their boxes and drop a check still running
+        refresh_check()
+        out.show("")
+        auto_job["name"] = ""
+        job_in.set_value("")
+        person["only"] = people.norm_set(entry["folders"])
+        draw_pending()
+        state.changed()
+        scan_btn.enable()
+        rec_btn.enable()
+        scan_spinner.set_visibility(False)
+
+        person["filling"] = True  # the fields change one by one: the picked name stays meanwhile
+        said = []
+        if entry["model"] in model_select.options:
+            model_select.set_value(entry["model"])
+            if entry["variant"] in variant_select.options:
+                variant_select.set_value(entry["variant"])
+            else:
+                variant_select.set_value(None)  # nothing of the person shown before stays
+                if entry["variant"]:
+                    said.append(f"The saved variant {entry['variant']} is not in the knowledge base any more: check "
+                                "the variant.")
+        else:
+            said.append(f"The saved model {entry['model']} is not in the knowledge base any more: pick the model.")
+        goal.set_value(entry["goal"])
+        focus.set_value(entry["focus"])
+        target.set_value(entry["target"])
+        folders_box.set_value("\n".join(entry["folders"]))
+        trigger_in.set_value(entry["trigger"])
+        vram.set_value(entry["vram_gb"])
+        base_cfg.set_value(entry["base_config"])
+        person["filling"] = False
+        people_card.say(" ".join(said))
+        try:
+            missing, names = await common.io(look_at, entry["folders"])
+        except Exception:  # noqa: BLE001 - the scan says what is wrong
+            missing, names = [], person["only"]
+        if mine != person["pick"]:
+            return
+        person["only"] = names
+        draw_pending()
+        if missing:
+            said.append("This folder no longer exists: " + ", ".join(missing) + ".")
+            people_card.say(" ".join(said))
+            ready["draw"]()
+            return
+        await do_scan()
+
+    def draw_ready() -> None:
+        if state.scan is None and state.rec is None and not scanning["on"]:
+            ready_card.draw(None)
+            return
+        typed = common.parse_folders(folders_box.value)
+        changed = state.scan is not None and typed != state.folders
+        scan_state = readiness.RUNNING if scanning["on"] else readiness.NOT_RUN if state.scan is None \
+            else readiness.OUT_OF_DATE if changed else readiness.DONE
+        rec = state.rec
+        rec_state = readiness.NOT_RUN if rec is None else \
+            readiness.OUT_OF_DATE if changed or collect_goals() != rec.goals else readiness.DONE
+        view = checks["view"]
+        sc = state.scan
+        trigger = (trigger_in.value or "").strip() or _trigger_from(state.folders)
+        ready_card.draw(readiness.assess(
+            knowledge=knowledge, model_id=state.model_id or "", scan=sc, scan_state=scan_state, trigger=trigger,
+            vram_gb=vram.value, rec=rec, rec_state=rec_state,
+            caption_state=captions["state"] if sc is not None else readiness.NOT_RUN,
+            caption_issues=captions["issues"], caption_warning=captions["warning"],
+            trainer_checks=view.states() if view is not None and sc is not None else []))
+
+    def inputs_changed() -> None:
+        if not person["filling"]:
+            people_card.follow(common.parse_folders(folders_box.value), trigger_in.value or "")
+        draw_ready()
+
+    ready["draw"] = draw_ready
+    for field in (folders_box, trigger_in):
+        field.on_value_change(lambda _: inputs_changed())
+    for field in (vram, goal, focus, target, base_cfg, variant_select, model_select):
+        field.on_value_change(lambda _: draw_ready())
+    background_tasks.create(people_card.load())
 
 
 def _one_of(value: Any, others: tuple[str, ...], default: str) -> str:
