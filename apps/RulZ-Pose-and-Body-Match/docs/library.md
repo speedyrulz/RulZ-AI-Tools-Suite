@@ -459,3 +459,34 @@ The check is read-only: it opens the database as `rank` does (section 10), takes
 no model. The connection is closed while the folders are listed, so the database can be written
 or the library removed meanwhile; a library that is gone at the end raises `LibraryError`.
 `cancelled()` is called on the calling thread, between sources and every few hundred files.
+
+## 13. Grouping similar poses
+
+`group_similar(ids, joints3d, conf, ...)` in `posematch/library/grouping.py` folds bursts of
+near-identical results. It reads no database and no file. `ids` are the results after the filters,
+best first, as `(file_id, person, mirrored)`, with their saved, unmirrored joints and confidences.
+
+- Going down the list, a result joins the first (oldest) group whose best result it is close to,
+  else it starts a group. Only a group's best is compared, never the other members.
+- Close: these three are all at or over the limit (`GROUP_LIMIT`, 85, from 0 to 100), less 0.00001
+  for rounding, so that identical pictures fold at 100 too: the pose score, the facing score, and
+  100 - (100 - the worst limb's score) / `WORST_LIMB` (2.5). The last one is there because the pose
+  score is a mean over about ten limbs: a forearm turned by 40 degrees alone still gives 95. At 85 no
+  limb may be off by more than about 34 degrees.
+- Limbs that one of the two pictures does not show are not compared. So at most `MAX_ONE_SIDED` (1)
+  of the shoulders, elbows, wrists, hips, knees and ankles may be seen in only one of them; else a
+  waist-up picture would be close to a standing and to a sitting person. A pair that cannot be
+  compared, or has no facing score, is not close.
+- 85 was chosen on made-up bursts of 10 with every joint moved at random: 1 cm folds into one tile,
+  2 cm into 1.3 on average, 3 cm into about 5. At 95 a 2 cm burst does not fold at all. Real bursts
+  have not been measured.
+- A mirrored result is compared as shown, as the mirror image of the saved person
+  (`mirror_joints3d`). The scoring itself runs with `allow_mirror=False`. The group's best is the
+  query; the other direction differs by rounding only. `has_joint_conf` changes nothing here.
+- Only the first `MAX_GROUPED` (500) results are grouped. The rest come back in `singles`, and
+  `not_checked` counts them. `groups` and `singles` hold every position of the input exactly once.
+- A `GroupingCache` (one per thread) keeps how alike each pair is, so another limit or other
+  weights reuse them; a pair not met before is still compared. It is bound to the caller's `token`
+  and emptied by the next run with another one. It holds at most 1,500 different ids (about 20 MB) and starts
+  again when a run would not fit.
+- `cancelled()` is asked before each group. A stopped run returns `cancelled=True` and no groups.
