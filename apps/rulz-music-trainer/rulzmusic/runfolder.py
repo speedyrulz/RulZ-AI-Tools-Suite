@@ -1,6 +1,6 @@
 """What a run folder holds, without torch: the settings it ran with and its checkpoints.
 
-Try it, Continue (rulzmusic.resume) and the checkpoint export read a run through here. A run folder can hold its
+Try it, Continue (rulzmusic.resume), Reuse settings (webui/formstore.py) and the checkpoint export read a run through here. A run folder can hold its
 settings twice: `run_config.json`, which the trainer writes with every default filled in, and `config.yaml`, which the
 WebUI wrote to start it. `run_config.json` wins (it is what really ran); `config.yaml` is read only when there is none.
 """
@@ -20,6 +20,11 @@ def run_config(run: str | Path) -> RunConfig:
     if (run / "config.yaml").is_file():
         return RunConfig.from_yaml(run / "config.yaml")
     raise FileNotFoundError(f"{run} is not a run folder (no run_config.json or config.yaml)")
+
+
+def has_settings(run: str | Path) -> bool:
+    """Whether `run_config` finds a settings file in the folder."""
+    return (Path(run) / "run_config.json").is_file() or (Path(run) / "config.yaml").is_file()
 
 
 def checkpoint_dir(run: str | Path, step: int) -> Path:

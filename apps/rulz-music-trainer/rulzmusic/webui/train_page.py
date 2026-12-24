@@ -7,16 +7,17 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from . import dataset, prep, settings, state
+from . import dataset, formstore, prep, settings, state
 from .frame import confirm, frame, notify_error, notify_ok
-from .jobs import JobError, job_taken, suggest_free_name
+from .jobs import JobError, job_taken, list_runs, suggest_free_name
 from .license_dialog import ensure_sa3_license, license_info, open_license_dialog
 from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_NEUTRAL_CAPTION, FAMILY_LABELS,
                         FINETUNE_EXPLAIN, FINETUNE_OPTIMIZER_LABELS, PROBE_DEVICES, apply_finetune_switch,
                         form_defaults, list_deltas, race_refusal, ranks_of, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
                         TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, output_root_of, run_config_fields, sa3_adapters,
                         sa3_max_seconds, sa3_variants, to_config, to_yaml, validate, YUE2_DEFAULTS,
-                        HEARTMULA_DEFAULTS)
+                        HEARTMULA_DEFAULTS, SA3_LICENSE_NEEDED)
+from ..runfolder import has_settings
 from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title, set_hint
 
@@ -56,6 +57,13 @@ def _race_settings() -> dict[str, dict[str, str]]:
     except Exception:  # noqa: BLE001
         pass
     return _FALLBACK_RACE_SETTINGS
+
+
+def _sources(root: Path) -> dict[str, str]:
+    """The "Settings from" choices: the saved presets, then the runs in the output folder that hold their settings."""
+    found = {f"preset:{name}": f"Preset: {name}" for name in sorted(formstore.presets(), key=str.lower)}
+    found.update({f"run:{r['path']}": f"Run: {r['name']}" for r in list_runs(root) if has_settings(r["path"])})
+    return found
 
 
 def build() -> None:
@@ -249,10 +257,17 @@ def build() -> None:
             ft_box.set_visibility(ft_on)
             race_group.set_visibility(not ft_on)
             errors, cfg = validate(form, st.settings.hf_cache_dir)
+            remote = is_remote()
+            unaccepted = bool(cfg) and cfg["family"] in ("yue2", "stableaudio3") and not cfg["model"]["license_accepted"]
+            license_gate.set_visibility(unaccepted)
+            mode = str(form.get("timestep_mode") or "reference")
+            timestep_row.set_visibility(mode != "reference")
+            timestep_label.set_text(f"Timestep mode {mode}, from a loaded run or preset.")
+            if unaccepted and is_sa3 and not remote:  # a send opens the licence dialog itself
+                errors = errors + [SA3_LICENSE_NEEDED]
             show_banner_errors(errors)
             busy = st.jobs.is_running() or st.prep.is_running() or is_race_running()
             probes_on = bool(form.get("probes_enabled", True))
-            remote = is_remote()
             start.set_text("Send to vast.ai" if remote else "Start training")
             start.props(f"icon={'cloud_upload' if remote else 'play_arrow'}")
             start.set_enabled(not errors if remote else (not errors and not busy))
@@ -272,6 +287,7 @@ def build() -> None:
             else:
                 race_note_label.set_text(setting_info.get("note", "") if isinstance(setting_info, dict) else "")
             yaml_view.set_content(to_yaml(cfg) if cfg else "# fix the fields above to see the config")
+            st.remember_form()
             if slow["first"]:  # the first paint is complete: the rights line and the choices are right from the start
                 slow["first"] = False
                 apply_slow(compute_slow(slow_key()))
@@ -279,11 +295,13 @@ def build() -> None:
                 slow["dirty"], slow["last"] = True, time.monotonic()
 
         async def on_family_change(e) -> None:
-            if syncing["busy"]:
-                return
             chosen_family = str(e.value or "acestep15")
+            # Equal to the form's: the toggle was only set to show it (back after a declined licence; this handler runs
+            # later, so `syncing` cannot say so), and switching "to" it would accept YuE2's licence without asking.
+            if syncing["busy"] or chosen_family == str(form.get("family") or "acestep15"):
+                return
             if chosen_family == "yue2":
-                if form.get("family") != "yue2" and not await confirm_yue2_license():
+                if not await confirm_yue2_license():
                     syncing["busy"] = True
                     try:
                         family_toggle.set_value(str(form.get("family") or "acestep15"))
@@ -292,6 +310,7 @@ def build() -> None:
                     return
                 form["family"] = "yue2"
                 form["license_accepted"] = True
+                form["timestep_mode"] = "reference"  # a loaded run can leave another; there is no field for it
                 form["variant"], form["adapter"], form["dora"] = "3b", "lora", False
                 form.update(YUE2_DEFAULTS)  # its timestep mode is set in to_config: the form keeps the others'
                 prompt_list.refresh()
@@ -300,6 +319,7 @@ def build() -> None:
             if chosen_family == "heartmula":
                 form["family"] = "heartmula"
                 form["license_accepted"] = False
+                form["timestep_mode"] = "reference"
                 form["variant"], form["adapter"], form["dora"] = "3b", "lora", False
                 form.update(HEARTMULA_DEFAULTS)
                 prompt_list.refresh()
@@ -310,7 +330,6 @@ def build() -> None:
                     before = str(form.get("family") or "acestep15")
                     accepted = await ensure_sa3_license(st)
                     if not accepted and before in ("yue2", "heartmula"):  # stay on it, with its settings
-                        form["license_accepted"] = before == "yue2"  # the dialog cleared it
                         syncing["busy"] = True
                         try:
                             family_toggle.set_value(before)
@@ -333,6 +352,7 @@ def build() -> None:
                         return
                 form["family"] = "stableaudio3"
                 form["license_accepted"] = True
+                form["timestep_mode"] = "reference"
                 sa3_vars = sa3_variants()
                 if form.get("variant") not in sa3_vars:
                     form["variant"] = sa3_vars[0]
@@ -351,6 +371,7 @@ def build() -> None:
             else:
                 form["family"] = "acestep15"
                 form["license_accepted"] = False
+                form["timestep_mode"] = "reference"
                 if form.get("variant") not in TRAIN_VARIANTS:
                     form["variant"] = "base"
                 if form.get("adapter") not in ADAPTER_LABELS:
@@ -373,7 +394,115 @@ def build() -> None:
             finally:
                 dialog.delete()
 
+        async def accept_license() -> None:
+            if form.get("family") == "yue2":
+                if await confirm_yue2_license():
+                    form["license_accepted"] = True
+            else:
+                await ensure_sa3_license(st)
+            refresh()
+
+        def default_timesteps() -> None:
+            form["timestep_mode"] = "reference"
+            refresh()
+
         text, number, select, switch = bound_fields(form, lambda: refresh())
+
+        note, st.loaded_note = st.loaded_note, None  # said once, on the page that shows what was loaded
+        if note:
+            with ui.row().classes("rz-banner info items-start gap-2 no-wrap w-full").mark("loaded-note") as note_box:
+                ui.icon("info")
+                with ui.column().classes("gap-0 flex-1 min-w-0"):
+                    ui.label(note["title"]).classes("text-sm")
+                    for line in note["lines"]:
+                        ui.label(line).classes("text-sm")
+                ui.button(icon="close", on_click=lambda: note_box.set_visibility(False), color=None) \
+                    .props("flat round dense").classes("rz-icon-btn").tooltip("Close")
+
+        with card("Settings from", "history", "Load a past run's settings or a saved preset. Loading replaces the "
+                  "settings on this page."):
+            with ui.row().classes("w-full items-center gap-3"):
+                source_sel = ui.select({}, label="Past run or preset", on_change=lambda: sync_source()) \
+                    .props("outlined dense").classes("flex-1 min-w-0").mark("settings-from")
+                load_btn = button("Load", icon="download").mark("load-settings")
+                save_preset_btn = button("Save as preset", icon="bookmark_add").mark("save-preset")
+                delete_preset_btn = button("Delete preset", icon="delete").mark("delete-preset")
+
+        def sync_source() -> None:
+            chosen = str(source_sel.value or "")
+            load_btn.set_enabled(bool(chosen))
+            delete_preset_btn.set_visibility(chosen.startswith("preset:"))
+
+        async def fill_sources() -> None:
+            try:
+                found = await run.io_bound(_sources, output_root_of(form))
+            except OSError as e:
+                notify_error(f"Could not read the presets: {e}")
+                return
+            if found != source_sel.options:
+                source_sel.set_options(found, value=source_sel.value if source_sel.value in found else None)
+            sync_source()
+
+        async def load_settings() -> None:
+            kind, _, what = str(source_sel.value or "").partition(":")
+            if not what:
+                return
+            try:
+                if kind == "preset":
+                    st.loaded_note = formstore.load_preset(form, what)
+                else:
+                    loaded = await run.io_bound(formstore.read_run, what, dict(form), st.settings.hf_cache_dir)
+                    st.loaded_note = formstore.use_run(form, loaded)
+            except (OSError, ValueError) as e:
+                notify_error(e)
+                return
+            ui.navigate.to("/train")  # the page is built from the form
+
+        async def save_preset() -> None:
+            with ui.dialog() as dialog, ui.card().classes("max-w-xl"):
+                ui.label("Save as preset").classes("text-lg")
+                ui.label("A preset keeps the settings, not the run name, dataset, output folder or Race group, so it "
+                         "works on any dataset.").classes("rz-hint")
+                preset_name = ui.input("Preset name").props("outlined dense maxlength=64").classes("w-full") \
+                    .mark("preset-name")
+                with ui.row():
+                    button("Save", kind="primary", on_click=lambda: dialog.submit(str(preset_name.value or "").strip())) \
+                        .mark("preset-save")
+                    button("Cancel", on_click=lambda: dialog.submit(""))
+            try:
+                chosen = await dialog
+            finally:
+                dialog.delete()
+            if not chosen:
+                return
+            try:
+                if chosen in formstore.presets() and not await confirm(
+                        "Replace the preset?", f"There is already a preset called {chosen}.", ok_label="Replace"):
+                    return
+                formstore.save_preset(chosen, form)
+            except (OSError, ValueError) as e:
+                notify_error(f"Could not save the preset: {e}")
+                return
+            notify_ok(f"Saved the preset {chosen}.")
+            await fill_sources()
+            source_sel.set_value(f"preset:{chosen}")
+
+        async def delete_preset() -> None:
+            kind, _, chosen = str(source_sel.value or "").partition(":")
+            if kind != "preset" or not await confirm("Delete the preset?", f"{chosen} is removed.", ok_label="Delete"):
+                return
+            try:
+                formstore.delete_preset(chosen)
+            except OSError as e:
+                notify_error(f"Could not delete the preset: {e}")
+                return
+            await fill_sources()
+
+        load_btn.on_click(load_settings)
+        save_preset_btn.on_click(save_preset)
+        delete_preset_btn.on_click(delete_preset)
+        sync_source()
+        ui.timer(0.05, fill_sources, once=True)
 
         with card("Run", "folder_special"):
             name_input = text("Name", "name", "Run folder and file name of the exported LoRA")
@@ -395,6 +524,14 @@ def build() -> None:
                     sa3_license_link = ui.link(lic_init["name"], lic_init["license_url"], new_tab=True) \
                         .classes("rz-link text-xs").mark("sa3-model-license-link")
                 sa3_license_row.set_visibility(False)
+                with ui.row().classes("items-center gap-2").mark("license-gate") as license_gate:
+                    ui.label("Not accepted yet for this model.").classes("text-sm rz-warn")
+                    button("Read and accept", on_click=lambda: accept_license()).mark("license-gate-accept")
+                license_gate.set_visibility(False)
+                with ui.row().classes("items-center gap-2").mark("timestep-line") as timestep_row:
+                    timestep_label = ui.label("").classes("text-sm rulz-muted")
+                    button("Use the default", on_click=lambda: default_timesteps()).mark("timestep-default")
+                timestep_row.set_visibility(False)
                 family_init = str(form.get("family") or "acestep15")  # the choices must hold the form's values
                 if family_init in ("yue2", "heartmula"):
                     init_variants, init_adapters = {"3b": "3B"}, {"lora": "LoRA"}
@@ -550,6 +687,7 @@ def build() -> None:
 
             extract_btn.on_click(run_extract)
             ui.timer(10.0, refresh_extract_choices)
+            ui.timer(10.0, fill_sources)
 
         with card("Samples", "music_note", "Short renders during training, to hear what the LoRA learns."):
             with ui.row().classes("w-full gap-3 items-start"):
