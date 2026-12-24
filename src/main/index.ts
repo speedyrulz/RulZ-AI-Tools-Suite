@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, protocol, safeStorage, screen, shell } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, powerSaveBlocker, protocol, safeStorage, screen, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -46,6 +46,7 @@ import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { sendFolder, SendTo } from './sendTo'
 import { knownFolder } from './shortcuts'
 import { Store } from './store'
+import { BusyWatch } from './busyWatch'
 import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
@@ -207,8 +208,11 @@ async function main(): Promise<void> {
   })
   /** The Workflows window and its pictures, IPC and notices (flowWindow.ts); made once the notifications are set up. */
   let workflows: Workflows | null = null
+  /** Keeps the PC awake while an app works (busyWatch.ts); made once the window's state can be asked. */
+  let busyWatch: BusyWatch | null = null
   const apps = new AppManager({
     store,
+    onStatus: (id, port, answer) => busyWatch?.observe(id, port, answer),
     usage,
     workflowBlocks: (id) => flow.blocks(id),
     catalogDir,
@@ -560,6 +564,28 @@ async function main(): Promise<void> {
   /** The running apps are looked for, one PowerShell every 10 seconds, only while the window can be seen. */
   const syncWatching = (): void => apps.setWatching(mainVisible() && !cover.get())
 
+  /** Windows' own sleep timer is held off while an app reports a job; the screen may still turn off. */
+  let sleepBlocker: number | null = null
+  busyWatch = new BusyWatch({
+    targets: () => apps.workTargets(),
+    ask: (port) => apps.askWork(port),
+    awake: {
+      set: (on) => {
+        if (on) sleepBlocker ??= powerSaveBlocker.start('prevent-app-suspension')
+        else if (sleepBlocker !== null) {
+          powerSaveBlocker.stop(sleepBlocker)
+          sleepBlocker = null
+        }
+      }
+    },
+    enabled: () => sysMode === 'real' && store.getSettings().keepAwakeWhileBusy !== false,
+    visible: mainVisible,
+    emit: (id, work) => apps.setWork(id, work),
+    log,
+    now: () => performance.now(),
+    timers
+  })
+
   /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
   const interactive = (): void => {
     // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
@@ -571,6 +597,7 @@ async function main(): Promise<void> {
     rentals.settingsChanged()
     void jobNews.start()
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
+    busyWatch?.start()
   }
 
   // ---- IPC ----
@@ -589,6 +616,7 @@ async function main(): Promise<void> {
     }
     if ('trayMode' in patch || 'startWithWindows' in patch) applyLoginItem()
     if ('trayMode' in patch || 'warnIdleRentals' in patch) rentals.settingsChanged()
+    if ('keepAwakeWhileBusy' in patch) busyWatch?.kick()
     return next
   }
   handle('settings:update', async (patch) => {
@@ -1058,6 +1086,7 @@ async function main(): Promise<void> {
   // The shortcut, the tray icon and its timer go with the launcher.
   app.on('will-quit', () => {
     rentals.dispose()
+    busyWatch?.dispose()
     jobNews.dispose()
     workflows?.dispose()
     sendTo.close()

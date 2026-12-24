@@ -29,7 +29,7 @@ An app that a launcher update added to the catalog shows **New** until you open 
   compact list with one row per app. The launcher remembers the choice.
 - **Tiles** show only the app's icon and name, so many more apps fit on one screen: 16 installed apps fit without
   scrolling at the launcher's standard window size. A status appears under the name only when there is something to
-  say: **Running**, **Update**, **Files missing**, **Setup incomplete**, **Not installed**, **New**, or the progress
+  say: **Working**, **Running**, **Update**, **Files missing**, **Setup incomplete**, **Not installed**, **New**, or the progress
   of an install or update. One click on a tile starts an installed app; for an app that is not installed or not
   ready to start, it opens the app's page. Point at a tile (or move to it with Tab) for its **...** button. Its menu
   has **Open page** and, depending on the app's state, **Open in browser** and **Stop…** (while it runs), **Update**,
@@ -181,6 +181,8 @@ window unless you turn it on. Closing the console window stops the app.
 ### Running apps and Stop
 
 A green **Running** mark shows which apps are open. **Stop** closes one after asking.
+While one of the browser apps below works on something, the mark says what, for example **Working: A training run**, and
+Windows does not go to sleep by itself (see [Settings](Settings-and-Launcher-Updates)).
 
 <details>
 <summary>More details</summary>

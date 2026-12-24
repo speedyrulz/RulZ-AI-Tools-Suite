@@ -541,11 +541,13 @@ export async function signalTray(mutex: string, event: string): Promise<TraySign
   return 'error'
 }
 
-/** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
-export function localGet(port: number, path: string, timeoutMs: number): Promise<{ status: number; body: string } | null> {
+type LocalAnswer = { status: number; body: string } | 'refused' | 'silent'
+
+/** One GET on this PC: the answer, or whether nothing listens there ('refused') or nothing came in time ('silent'). */
+function getOnce(port: number, path: string, timeoutMs: number): Promise<LocalAnswer> {
   return new Promise((resolve) => {
     let settled = false
-    const done = (v: { status: number; body: string } | null): void => {
+    const done = (v: LocalAnswer): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -566,16 +568,31 @@ export function localGet(port: number, path: string, timeoutMs: number): Promise
     })
     const timer = setTimeout(() => {
       req.destroy()
-      done(null)
+      done('silent')
     }, timeoutMs)
-    req.on('error', () => done(null))
+    req.on('error', (e: NodeJS.ErrnoException) => done(e.code === 'ECONNREFUSED' ? 'refused' : 'silent'))
   })
+}
+
+/** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
+export async function localGet(port: number, path: string, timeoutMs: number): Promise<{ status: number; body: string } | null> {
+  const r = await getOnce(port, path, timeoutMs)
+  return typeof r === 'string' ? null : r
 }
 
 /** What GET /_rulz/status of a browser app on this PC's port answers; null when nothing answers within the time. */
 export async function statusPage(port: number): Promise<StatusAnswer | null> {
   const r = await localGet(port, '/_rulz/status', PROBE_TIMEOUT_MS)
   return r ? readStatusAnswer(r.status, r.body) : null
+}
+
+/** How long the question about running work waits: a busy app answers late. */
+const WORK_TIMEOUT_MS = 5000
+
+/** The same page asked about running work, where "nothing listens" and "no answer in time" mean different things. */
+export async function workPage(port: number): Promise<StatusAnswer | 'refused' | 'silent'> {
+  const r = await getOnce(port, '/_rulz/status', WORK_TIMEOUT_MS)
+  return typeof r === 'string' ? r : readStatusAnswer(r.status, r.body)
 }
 
 /** nvidia-smi's cards, or why there are none: not installed ("No NVIDIA GPU found") or its short error. */

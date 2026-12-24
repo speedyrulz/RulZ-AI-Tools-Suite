@@ -215,6 +215,12 @@ export interface JobState {
   missing?: RequirementId[]
 }
 
+/**
+ * What a running browser app says it is working on. 'none': it reports no job (some runs are not reported, so this does
+ * not prove it is idle). 'unknown': no readable answer.
+ */
+export type AppWork = { state: 'busy'; what: string } | { state: 'none' } | { state: 'unknown' }
+
 export interface AppView {
   app: CatalogApp
   icon: string
@@ -234,6 +240,8 @@ export interface AppView {
   running: boolean
   /** A browser app that is running and answers on its port: the page to open (always on 127.0.0.1). Absent reads as null. */
   browserUrl?: string | null
+  /** Only while a browser app runs; null or absent: not known yet. */
+  work?: AppWork | null
   job: JobState | null
   /** New to the catalog: not installed, and not yet opened or installed by the user (see seen.ts). */
   isNew: boolean
@@ -447,6 +455,8 @@ export interface Settings {
   startWithWindows?: boolean
   /** A Windows notification when a vast.ai instance looks idle (only while trayMode is on); undefined = on. */
   warnIdleRentals?: boolean
+  /** Keeps Windows from going to sleep by itself while an app reports a job. Unset: on. */
+  keepAwakeWhileBusy?: boolean
   /** A Windows notification and a news item when a long job ends in an app; undefined = on. */
   jobNotifications?: boolean
   /** Ids of the apps (shared/jobNews JOB_APPS) whose jobs are not announced. Absent: none is muted. */

@@ -22,7 +22,7 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { githubUrl } from '@shared/catalog'
 import { refFor, requirementRefLabel } from '@shared/requirements'
-import { gpuNote } from '@shared/running'
+import { gpuNote, workLine } from '@shared/running'
 import type { AppView, GpuStatus } from '@shared/types'
 import { worksWithRows } from '@shared/worksWith'
 import { AppActions, jobDetail, useJob } from '../components/AppActions'
@@ -352,6 +352,10 @@ export function AppPage({
         </div>
 
         {installed && app.gpuHeavy && !view.running && <GpuNote appId={app.id} />}
+        {/* While it works, the badge above already says so. */}
+        {view.work && view.work.state !== 'busy' && workLine(view) && (
+          <div className="relative border-t border-border px-7 py-2 text-xs text-muted">{workLine(view)}</div>
+        )}
         {installed && !!app.launch.options?.length && <LaunchOptions view={view} />}
 
         {job && (job.phase === 'error' || job.phase === 'cancelled') && (
