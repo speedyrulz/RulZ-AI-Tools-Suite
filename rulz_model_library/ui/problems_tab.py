@@ -15,8 +15,10 @@ from .common import (copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_
 class ProblemsTab:
     """Lists files with flags other than 'duplicate'."""
 
-    def __init__(self, library: Any, on_inspect: Callable[[str], None] | None = None) -> None:
+    def __init__(self, library: Any, on_inspect: Callable[[str], None] | None = None,
+                 actions: Any = None) -> None:
         self.library = library
+        self.actions = actions  # ActionDialogs: without it there is no Repair button
         self.on_inspect = on_inspect
         self._summary: Any = None
         self._list_box: Any = None
@@ -28,12 +30,13 @@ class ProblemsTab:
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
-            with ui.row().classes('w-full items-center gap-2 rz-banner info'):
+            with ui.row().classes('w-full items-center gap-2 rz-banner info no-wrap'):
                 ui.icon('info')
                 ui.label(
-                    'Files listed here are only reported, never changed by this tab, and may be damaged copies. '
-                    'Use the Library tab to rename, move or delete one.'
-                ).classes('text-sm')
+                    'These files may be damaged copies. Nothing is done to them until you choose to. A file that is '
+                    'Changed on disk can be repaired from a healthy copy. Use the Library tab to rename, move or '
+                    'delete one.'
+                ).classes('text-sm min-w-0')
 
             self._summary = ui.label('').classes('text-xs rulz-muted')
             self._list_box = ui.column().classes('w-full gap-3')
@@ -64,14 +67,17 @@ class ProblemsTab:
 
             for rec in items:
                 key = rec['key']
+                blocker = str(rec.get('repair_blocker') or '')  # 0.17.0: a repair of it is open
                 problem_flags = [f for f in (rec.get('flags') or []) if f.lower() != 'duplicate']
                 with ui.card().classes('w-full rulz-card p-4 gap-2'):
                     with ui.row().classes('w-full items-start justify-between gap-2 flex-wrap'):
-                        with ui.column().classes('gap-1 min-w-0 flex-1'):
+                        # the buttons go under the text when there is no room for both side by side
+                        with ui.column().classes('gap-1 min-w-0 flex-1').style('flex-basis: 360px'):
                             with ui.row().classes('items-center gap-2 flex-wrap'):
                                 for fl in problem_flags:
                                     ui.label(flag_label(fl)).classes(f'rz-badge {flag_tone(fl)}')
-                                ui.label(rec.get('name', '')).classes('text-sm font-medium')
+                                ui.label(rec.get('name', '')).classes('text-sm font-medium') \
+                                    .style('overflow-wrap: anywhere; min-width: 0')
                                 ui.label(kind_label(rec.get('kind', ''))).classes('rz-badge rz-muted')
                                 ui.label(fmt_size(rec.get('size'))).classes('text-xs rulz-mono rulz-muted')
                                 ui.label(rec.get('root_label', '')).classes('text-xs rulz-muted')
@@ -99,20 +105,29 @@ class ProblemsTab:
                                     'Another file with the same name has different contents. One copy may be incomplete or altered.'
                                 ).classes('text-xs rz-warn')
 
-                        with ui.row().classes('items-center gap-1 no-wrap'):
+                        with ui.row().classes('items-center gap-1 flex-wrap rz-problem-actions'):
+                            if rec.get('repairable') and self.actions is not None:
+                                ui.button('Repair from a healthy copy', icon='healing',
+                                          on_click=lambda _=None, k=key: self.actions.open_repair(k)) \
+                                    .props('outline dense no-caps size=sm')
                             if self.on_inspect is not None:
                                 ui.button('Inspect', icon='visibility', on_click=lambda k=key: self.on_inspect(k)) \
                                     .props('flat dense no-caps size=sm')
                             if any(f.lower() == 'changed on disk' for f in problem_flags):
                                 if callable(getattr(self.library, 'verify_again', None)):
-                                    ui.button('Hash again', icon='refresh',
-                                              on_click=lambda k=key: self._hash_again(k)) \
+                                    again = ui.button('Hash again', icon='refresh',
+                                                      on_click=lambda k=key: self._hash_again(k)) \
                                         .props('outline dense no-caps size=sm').tooltip(
+                                            blocker or
                                             'Read this file from the disk again, to rule out a one-off read error.')
+                                    again.set_enabled(not blocker)
                                 if callable(getattr(self.library, 'accept_new_contents', None)):
-                                    ui.button('Accept the new contents', icon='check',
-                                              on_click=lambda k=key: self._ask_accept(k), color=None) \
+                                    accept = ui.button('Accept the new contents', icon='check',
+                                                       on_click=lambda k=key: self._ask_accept(k), color=None) \
                                         .props('unelevated dense no-caps size=sm').classes('rz-danger-btn')
+                                    if blocker:
+                                        accept.disable()
+                                        accept.tooltip(blocker)
                             ui.button('Open folder', icon='folder_open',
                                       on_click=lambda k=key: open_in_explorer(self.library, k)) \
                                 .props('flat dense no-caps size=sm')
@@ -128,8 +143,13 @@ class ProblemsTab:
         ui.label(f"Stored hash: {str(v.get('expected') or '')[:16]}...  Hash found at the re-check of "
                  f"{fmt_date(v.get('checked_at'))}: {str(v.get('found') or '')[:16]}...") \
             .classes('text-xs rulz-mono rulz-muted')
-        ui.label('The app does not repair or delete the file. If the Duplicates tab shows another copy with the old '
-                 'hash, that copy may be the good one.').classes('text-xs rulz-muted')
+        ui.label('Repair from a healthy copy moves this file to Holding and puts a checked copy in its place. Accept '
+                 'keeps this file as it is and stores its new hash.').classes('text-xs rulz-muted')
+        if rec.get('repairable') is False:  # a link, a look-only file, a repair of it that is not finished, ...
+            ui.label(str(rec.get('repair_refusal') or '') or
+                     ('This is a link: repair the file it points to.' if rec.get('is_link') else
+                      'A repair of this file is not finished: see the message at the top of the page.')) \
+                .classes('text-xs rz-warn')
 
     async def _hash_again(self, key: str) -> None:
         try:
@@ -146,8 +166,9 @@ class ProblemsTab:
         """Confirm first: say what happens (the hash changes, the notes are copied) and what does not (the file)."""
         text = ('The hash found at the re-check becomes this file\'s checksum, so it is no longer reported as changed. '
                 'Notes, tags and the favourite flag of the old checksum are copied to the new one when it has none '
-                '(the old checksum keeps its own: other copies may still have the old contents). The file itself is '
-                'not repaired, moved or deleted.')
+                '(the old checksum keeps its own: other copies may still have the old contents). Accept does not '
+                'repair, move or delete the file: to get the old contents back, use Repair from a healthy copy '
+                'instead.')
         self._accept_key = key
         if self._accept_dialog is None:  # made once and reused
             with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):

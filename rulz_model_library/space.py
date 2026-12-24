@@ -63,12 +63,15 @@ def not_checked(entry: dict) -> bool:
 
 def holding_total(entries: list[dict] | None) -> dict:
     """Exactly what Empty all would remove: the entries it takes and their size. not_checked / not_checked_bytes:
-    the entries it leaves out because their kept copy was never confirmed (0.9.0 round 4)."""
+    the entries it leaves out because their kept copy was never confirmed (0.9.0 round 4). repairs / repairs_bytes
+    (only when there are any): the damaged files of repairs, which it leaves out too (0.17.0)."""
     able = [e for e in (entries or []) if emptiable(e)]
     take = [e for e in able if not not_checked(e)]
-    left = [e for e in able if not_checked(e)]
+    kept = [e for e in able if not_checked(e) and e.get('reason') == 'repair']
+    left = [e for e in able if not_checked(e) and e.get('reason') != 'repair']
     return {'bytes': sum(int(e.get('size') or 0) for e in take), 'entries': len(take),
-            'not_checked': len(left), 'not_checked_bytes': sum(int(e.get('size') or 0) for e in left)}
+            'not_checked': len(left), 'not_checked_bytes': sum(int(e.get('size') or 0) for e in left),
+            **({'repairs': len(kept), 'repairs_bytes': sum(int(e.get('size') or 0) for e in kept)} if kept else {})}
 
 
 def space(records: list[dict], held: list[dict] | None = None) -> dict:
