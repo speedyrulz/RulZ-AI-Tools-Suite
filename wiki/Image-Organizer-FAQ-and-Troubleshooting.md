@@ -140,6 +140,23 @@ Standing and sitting are only decided when the person's legs are visible, so clo
 **An expression looks wrong.**
 Expressions are estimates. You can see what RulZ decided for each face in the viewer.
 
+## Dates and ages
+
+**A photo has the wrong date.**
+Choose **Change date...** and give the right day, month or year. See [[Photo Viewer|Image-Organizer-Photo-Viewer#change-the-date]]. Your file is not changed.
+
+**My camera's clock was wrong for a whole trip.**
+Select those photos, choose **Change date...**, then **Shift**.
+
+**What does "file date" mean?**
+RulZ has no date taken for this photo, only the date of the file on your disk. That date is often wrong. Right after an update it can also mean that RulZ has not read the file yet (**Reading dates...**).
+
+**Do other programs see my new date?**
+No. It is only kept in RulZ. It is used in the file names and list of **Export for family tree...**.
+
+**No age is shown.**
+The person needs a name and a [[birthday|Image-Organizer-People-and-Corrections#birthdays-and-ages]], and the photo needs a date you gave or a date inside the file.
+
 ## Viewing
 
 **How do I zoom into a photo?**

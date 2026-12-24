@@ -7,7 +7,7 @@ The **People** page shows everyone RulZ found, as circles. **Named** people come
 A group needs the same face in at least two photos before it appears. People who show up only once stay unassigned. You can name them under [Unsorted faces](#unsorted-faces), or tag them by hand (see [[Photo Viewer|Image-Organizer-Photo-Viewer]]).
 
 ## Name someone
-Click a circle to open the person, then click their name (or **Rename**) and type a name. If you type a name you've already used, RulZ asks whether they are the same person and offers to **merge** the two. Clear the name and save to make them unnamed again.
+Click a circle to open the person, then click their name (or **Rename**) and type a name. If you type a name you've already used, RulZ asks whether they are the same person and offers to **merge** the two. Clear the name and save to make them unnamed again. Their birthday is removed too.
 
 ## Same person?
 When two people look alike, a **Same person?** card appears above the People page. It shows both, with a few faces each. Click a side to open that person.
@@ -38,17 +38,30 @@ Right-click a person for **Open**, **Rename...** (or **Add a name...**), **Merge
 ## A person's page
 ![A person's photos](images/image-organizer/person-photos.jpg)
 
-The buttons at the top are **Rename**, **Merge with...**, **Export** (a training set, a family tree for named people, or XMP sidecars; see [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]]), **Hide / Unhide** and a **More** menu with **Show in timeline**, **Split...** and **Ungroup this person...**. The back arrow (or clicking **People** in the sidebar again) returns to all people.
+The buttons at the top are **Rename**, **Merge with...**, **Export** (a training set, a family tree for named people, or XMP sidecars; see [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]]), **Hide / Unhide** and a **More** menu with **Show in timeline**, **Birthday...**, **Split...** and **Ungroup this person...**. The back arrow (or clicking **People** in the sidebar again) returns to all people.
 
 It has these tabs:
 
 - **Photos**: every photo they're in, by month.
-- **Timeline**: their photos by year. Opening a photo from here marks their face in the viewer.
+- **Timeline**: their photos by year, with their age if they have a [birthday](#birthdays-and-ages). Opening a photo from here marks their face in the viewer.
 - **Faces**: one tile per face. Use this to fix mistakes. Click a face to open its photo with that face highlighted. It also has **Split...** and the choice of order.
 - **Review suggestions**: unassigned faces that look like this person, with a match percentage. The tab shows how many there are once you've opened it.
 
 ### Select photos of a person
-On the **Photos** and **Timeline** tabs, tick the circle on a photo (or `Ctrl`+click, `Shift`+click for a range, or `Ctrl+A`). A bar offers **Copy to folder...**, **Favourite**, **Add to album...** and **Delete...**, which moves them to the Recycle Bin ([[how that works|Image-Organizer-Library-and-Scanning#move-photos-to-the-recycle-bin]]). Right-click a photo for the same choices plus **Show in folder** and **Copy path**. You can also drag the selected photos into another app.
+On the **Photos** and **Timeline** tabs, tick the circle on a photo (or `Ctrl`+click, `Shift`+click for a range, or `Ctrl+A`). A bar offers **Copy to folder...**, **Favourite**, **Add to album...**, [[Change date...|Image-Organizer-Photo-Viewer#change-the-date]] and **Delete...**, which moves them to the Recycle Bin ([[how that works|Image-Organizer-Library-and-Scanning#move-photos-to-the-recycle-bin]]). Right-click a photo for the same choices plus **Show in folder** and **Copy path**. You can also drag the selected photos into another app.
+
+### Birthdays and ages
+On the page of a named person, open **More** and choose **Birthday...**. Pick the day, month and year. The day, or the day and month, can stay **Unknown**. **Remove birthday** takes it away. `Ctrl+Z` undoes it.
+
+- The page shows it beside the photo count, such as **Born May 14, 1990**.
+- The viewer shows the age beside each person: **Age 3**, **Age 3 or 4**, **8 months old** or **Newborn**. Two ages show when a date is not fully known.
+- The **Timeline** tab says the age for each year, such as **age 28 or 29**.
+- A photo counts only if it has a date you gave or a date inside the file. The date of the file on your disk says nothing about an age.
+- When photos are dated before the person was born, the page says so, for example **3 photos are dated before Emma was born.** Click **Show** to see them, and **Show all** to go back. Either a date or a name is wrong. [[Change date...|Image-Organizer-Photo-Viewer#change-the-date]] fixes the date.
+- Someone born on 29 February has their birthday on 1 March in other years.
+- Search by age, such as `Emma age 3`; see [[Search and Filters|Image-Organizer-Search-and-Filters#ages]].
+
+**Merging.** If the people you merge have different birthdays, RulZ asks **Which birthday is right?** You can also pick **No birthday**. **Cancel** changes nothing. If only one has a birthday, the merged person keeps it. `1990` and `May 14, 1990` fit together, so the full date is kept.
 
 ### Often with
 Once a person has a name, their page shows a row of the people who share the most photos with them, with how many. Click one to search for the photos with both of them.

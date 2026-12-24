@@ -19,6 +19,7 @@ from io import BytesIO
 from typing import Callable, Iterable
 
 import numpy as np
+from PIL import Image
 
 from . import clustering, config, imaging, recycle, video
 from .db import Database, from_blob
@@ -173,7 +174,7 @@ def _leave_out(db: Database, root: str, found: dict[str, tuple[int, float]], kno
 
 def _has_work(db: Database, photo_id: int) -> bool:
     """True when the user did something with it that would be lost with its row."""
-    return bool(db.one("""SELECT EXISTS(SELECT 1 FROM photos WHERE id=?1 AND favorite=1)
+    return bool(db.one("""SELECT EXISTS(SELECT 1 FROM photos WHERE id=?1 AND (favorite=1 OR date_user IS NOT NULL))
         OR EXISTS(SELECT 1 FROM album_photos WHERE photo_id=?1)
         OR EXISTS(SELECT 1 FROM faces WHERE photo_id=?1 AND (assigned_by='user' OR manual=1 OR ignored=1))
         OR EXISTS(SELECT 1 FROM faces f JOIN rejections r ON r.face_id=f.id WHERE f.photo_id=?1)
@@ -393,9 +394,20 @@ def _write_swaps(db: Database, swaps: _Swaps, found: dict[str, tuple[int, float]
 
 
 # A changed file is analyzed again; its faces stay until then, and the user's work on them moves over to the new
-# detection (_replace_faces). Its hashes and position are of the old picture: they are read again with the faces.
+# detection (_replace_faces). Its hashes, position and date are of the old picture: they are read again with the faces
+# (the fingerprint alone doesn't say so: it can be the same, see _uncompressed). The date the user gave stays.
 _READ_AGAIN = ("UPDATE photos SET size=?, mtime=?, fp=?, faces_done=0, error=NULL, phash=NULL, dhash=NULL, lat=NULL, "
-               "lon=NULL, duration_ms=NULL, meta_done=0 WHERE id=?")
+               "lon=NULL, duration_ms=NULL, meta_done=0, date_fp=NULL WHERE id=?")
+# taken_at only follows the file while the user gave no date; with one, date_before does (see db.SCHEMA). Said in the
+# SQL, because they can do so in the window while this thread is reading the file. Takes the date twice.
+_TAKEN_AT = ("taken_at=CASE WHEN date_user IS NULL THEN ? ELSE taken_at END, "
+             "date_before=CASE WHEN date_user IS NOT NULL THEN ? END")
+# date_fp of a photo whose file's date was read (see db.SCHEMA), and the photos where that is still to do. Also those
+# where taken_at says something else: backfill_meta only writes the oldest dates there, and an older RulZ can have read
+# a changed file with the same fingerprint since, so neither of the two is sure to be right.
+_READ_FP = "COALESCE(fp, '')"
+_DATE_UNREAD = (f"(date_fp IS NOT {_READ_FP} OR "
+                "(date_user IS NULL AND date_file IS NOT NULL AND date_file IS NOT taken_at))")
 
 
 # ---- photos whose name another file has -----------------------------------------------------------------------------
@@ -1283,9 +1295,9 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
                     new_faces += _replace_faces(db, row, full_size, found, crops)
                     if row.get("new_fp"):
                         db.x("UPDATE photos SET fp=? WHERE id=?", (row["new_fp"], row["id"]))
-                    db.x("UPDATE photos SET width=?, height=?, taken_at=?, faces_done=1, error=?, phash=?, dhash=?, "
-                         "lat=?, lon=?, meta_done=1 WHERE id=?",
-                         (w, h, taken_at or row["mtime"], err, *meta, row["id"]))
+                    db.x(f"UPDATE photos SET width=?, height=?, {_TAKEN_AT}, date_file=?, date_fp={_READ_FP}, "
+                         "faces_done=1, error=?, phash=?, dhash=?, lat=?, lon=?, meta_done=1 WHERE id=?",
+                         (w, h, *[taken_at or row["mtime"]] * 2, taken_at or None, err, *meta, row["id"]))
                 new_photos.append(row["id"])
             if err != _UNREACHABLE:
                 done += 1
@@ -1384,10 +1396,31 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
     photo was taken, and a date before 1901. Each file is decoded once, on a few threads; the results are saved in
     small batches, so a stopped scan goes on from there. Nothing is saved for a file that isn't the one the row is
     about (the next scan sees the change), or that can't be read now (it is tried again)."""
+    rows = db.q("SELECT id, folder_id, path, size, mtime FROM photos WHERE faces_done=1 AND meta_done=0 "
+                f"AND kind=0 AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
+
+    def write(row, result) -> bool:
+        meta, taken_at = result
+        # The date in the file is kept as well, so that backfill_dates needn't read the file again (see _DATE_UNREAD).
+        cur = db.x(f"UPDATE photos SET phash=?, dhash=?, lat=?, lon=?, meta_done=1, date_file=?, date_fp={_READ_FP} "
+                   "WHERE id=? AND size IS ? AND mtime IS ? AND faces_done=1 AND meta_done=0",
+                   (*meta, taken_at or None, row["id"], row["size"], row["mtime"]))
+        if not cur.rowcount or taken_at is None or taken_at >= _OLD_DATES:
+            return False
+        db.x(f"UPDATE photos SET {_TAKEN_AT} WHERE id=?", (taken_at, taken_at, row["id"]))
+        return True
+
+    return _backfill(db, rows, lambda row: _read_meta(row["path"], row["size"], row["mtime"]), write,
+                     "Reading photo details…", progress, changed, should_stop)
+
+
+def _backfill(db: Database, rows: list, read: Callable, write: Callable, text: str, progress: Progress,
+              changed: Callable[[], None], should_stop: Callable[[], bool]) -> int:
+    """Read something from the files of these photos on a few threads, and save it in small batches. ``read(row)`` runs
+    on a pool thread; None: not now. ``write(row, what it returned)`` runs in a transaction, and says whether the photo
+    has another date now. Returns how many photos there were, without those on a drive that is away."""
     away = _away(db)
-    rows = [r for r in db.q("SELECT id, folder_id, path, size, mtime FROM photos WHERE faces_done=1 AND meta_done=0 "
-                            f"AND kind=0 AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
-            if r["folder_id"] not in away]
+    rows = [r for r in rows if r["folder_id"] not in away]
     total = len(rows)
     if not total:
         return 0
@@ -1398,12 +1431,8 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
     def save():
         nonlocal new_dates
         with db.transaction():
-            for row, meta, taken_at in ready:
-                cur = db.x("UPDATE photos SET phash=?, dhash=?, lat=?, lon=?, meta_done=1 WHERE id=? AND size IS ? AND "
-                           "mtime IS ? AND faces_done=1 AND meta_done=0", (*meta, row["id"], row["size"], row["mtime"]))
-                if cur.rowcount and taken_at is not None and taken_at < _OLD_DATES:
-                    db.x("UPDATE photos SET taken_at=? WHERE id=?", (taken_at, row["id"]))
-                    new_dates = True
+            for row, result in ready:
+                new_dates = write(row, result) or new_dates
         ready.clear()
 
     workers = max(2, min(4, (os.cpu_count() or 4) // 2))
@@ -1416,7 +1445,7 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
             row = next(todo, None)
             if row is None:
                 break
-            window.append((row, pool.submit(_read_meta, row["path"], row["size"], row["mtime"])))
+            window.append((row, pool.submit(read, row)))
 
     try:
         fill()
@@ -1428,9 +1457,9 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
             result = job.result()
             fill()
             if result is not None:
-                ready.append((row, *result))
+                ready.append((row, result))
             seen += 1
-            progress(seen, total, f"Reading photo details… {seen:,} of {total:,}")
+            progress(seen, total, f"{text} {seen:,} of {total:,}")
             now = time.monotonic()
             if len(ready) >= META_BATCH or (ready and now - last_save > 2):
                 save()
@@ -1443,6 +1472,69 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
         if ready:
             save()
     return total
+
+
+def backfill_dates(db: Database, progress: Progress, changed: Callable[[], None],
+                   should_stop: Callable[[], bool]) -> int:
+    """Read the date in the file of every photo and video where that wasn't done from this file yet: all of a library
+    from before 2.10.0 once, and what an older RulZ analyzed since. Only the start of a file is read. The photos the
+    other passes still have to read are left to them. Saved, stopped and tried again as in ``backfill_meta``.
+
+    taken_at follows where the file has a date, except where the user gave one: there date_before does. Without a date
+    in the file both stay as they are. Returns how many photos were looked at."""
+    rows = db.q(f"SELECT id, folder_id, path, size, mtime, fp, kind FROM photos WHERE {_DATE_UNREAD} AND "
+                "(error IS NOT NULL OR meta_done=1) AND (kind=1 OR faces_done=1) "
+                f"AND id NOT IN ({recycle.HELD}) ORDER BY id")
+
+    def write(row, result) -> bool:
+        taken_at = result[0]
+        before = db.one("SELECT taken_at FROM photos WHERE id=?", (row["id"],))
+        db.x("UPDATE photos SET taken_at=CASE WHEN date_user IS NULL THEN COALESCE(?1, taken_at) ELSE taken_at END, "
+             # An older RulZ read a changed file since: date_before is the old one's, and taken_at was written over.
+             f"date_before=CASE WHEN date_user IS NOT NULL THEN COALESCE(?1, CASE WHEN date_fp > '' AND date_fp IS NOT "
+             f"{_READ_FP} THEN mtime END, date_before) END, "
+             f"date_file=?1, date_fp={_READ_FP} WHERE id=?2 AND size IS ?3 AND mtime IS ?4 AND fp IS ?5",
+             (taken_at, row["id"], row["size"], row["mtime"], row["fp"]))
+        return before != db.one("SELECT taken_at FROM photos WHERE id=?", (row["id"],))
+
+    return _backfill(db, rows, _read_date, write, "Reading dates…", progress, changed, should_stop)
+
+
+def _read_date(row) -> tuple | None:
+    """Runs on a pool thread: ``(the date in the file or None,)``. None: it is another file now (also when it changed
+    while it was read), or it can't be read at the moment (see ``_read_meta``)."""
+    before = _as_known(row)
+    if before is None:
+        return None
+    try:
+        if row["kind"]:
+            taken_at = video.read_mp4(row["path"]).taken_at
+        else:
+            with Image.open(row["path"]) as im:
+                # Asked for its EXIF, Pillow decodes the whole picture of a PNG first, in case there is some behind it.
+                behind = im.format != "PNG" or _png_text_behind(row["path"])
+                taken_at = imaging._exif_date(im.getexif() if behind else Image.Image.getexif(im))
+    except Exception as e:  # noqa: BLE001 - damaged, or no picture at all: it has no date
+        if _passing(e, row["path"]):
+            return None
+        taken_at = None
+    return (taken_at or None,) if _as_known(row) == before else None
+
+
+def _png_text_behind(path: str) -> bool:
+    """Does a PNG have EXIF or text after its picture? Only the heads of its chunks are read."""
+    with open(path, "rb", buffering=0) as f:
+        pos, picture = 8, False
+        while True:
+            f.seek(pos)
+            head = f.read(8)
+            if len(head) < 8 or head[4:] == b"IEND":
+                return False
+            if head[4:] == b"IDAT":
+                picture = True
+            elif picture and head[4:] in (b"eXIf", b"tEXt", b"zTXt", b"iTXt"):
+                return True
+            pos += 12 + int.from_bytes(head[:4], "big")
 
 
 def _read_meta(path: str, size, mtime) -> tuple | None:
@@ -1575,11 +1667,10 @@ def list_videos(db: Database, progress: Progress, changed: Callable[[], None], s
                     imaging.save_thumbnail(picture, config.thumb_path(row["id"]))
                 except OSError:
                     continue
-                db.x("UPDATE photos SET width=?, height=?, duration_ms=?, taken_at=?, lat=?, lon=?, meta_done=1 "
-                     "WHERE id=? AND size IS ? AND mtime IS ?",
-                     (about.width, about.height, about.duration_ms,
-                      row["mtime"] if about.taken_at is None else about.taken_at, *(about.position or (None, None)),
-                      row["id"], row["size"], row["mtime"]))
+                db.x(f"UPDATE photos SET width=?, height=?, duration_ms=?, {_TAKEN_AT}, date_file=?, "
+                     f"date_fp={_READ_FP}, lat=?, lon=?, meta_done=1 WHERE id=? AND size IS ? AND mtime IS ?",
+                     (about.width, about.height, about.duration_ms, *[about.taken_at or row["mtime"]] * 2,
+                      about.taken_at or None, *(about.position or (None, None)), row["id"], row["size"], row["mtime"]))
                 if rewritten is not None:
                     rewritten([row["id"]], [])
             done += 1
@@ -1871,6 +1962,8 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     changed()
     # Last, so that People never waits for it (an older library has every photo to read once).
     if backfill_meta(db, progress, changed, should_stop):
+        changed()
+    if backfill_dates(db, progress, changed, should_stop):
         changed()
     if list_videos(db, progress, changed, should_stop, rewritten):
         changed()

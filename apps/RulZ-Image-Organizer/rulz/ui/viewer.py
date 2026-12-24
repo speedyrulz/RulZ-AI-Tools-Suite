@@ -17,13 +17,15 @@ from PySide6.QtGui import (QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiA
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSlider, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .. import config, imaging, places, search, video
+from .. import config, dates, imaging, places, search, video
 from ..ai import settings as ai_settings
 from ..db import Face
 from ..duplicates import size_text
 from ..scanner import unparked
 from . import dialogs, player as player_module, theme
-from .common import button, circle_pixmap, face_image, show_in_explorer, show_menu, open_default
+from .common import (button, circle_pixmap, date_mark, face_image, menu_action, open_default, show_in_explorer,
+                     show_menu)
+from .date_dialog import change_date
 from .dragout import drag_files
 from .thumbs import ThumbLoader
 
@@ -603,9 +605,21 @@ class ImageCanvas(QWidget):
         self.update()
 
 
+def _age_line(born: str | None, photo) -> str:
+    """What a person's row says about how old they are on this photo; "" when that can't be told."""
+    if not born or photo is None or not photo.dated:  # the date of the file on disk says nothing about an age
+        return ""
+    said = dates.age_text(dates.photo_age(born, photo))
+    if said is None:
+        return "Before their birthday"
+    if said == "newborn":
+        return "Newborn"
+    return f"{said[0].upper()}{said[1:]} old" if "month" in said else f"Age {said}"
+
+
 class _PersonRow(QFrame):
-    """What a row of the People list shows: the face, who it is, a second line and what was estimated about them.
-    A subclass adds what stands at the end of ``self.lay``."""
+    """What a row of the People list shows: the face, who it is, their age, a second line and what was estimated about
+    them. A subclass adds what stands at the end of ``self.lay``."""
 
     def __init__(self, face: Face, second_line: str):
         super().__init__()
@@ -626,10 +640,15 @@ class _PersonRow(QFrame):
         self.name = QLabel(face.person_name or ("Unnamed person" if face.person_id else "Unknown"))
         self.name.setTextFormat(Qt.PlainText)
         self.name.setStyleSheet("font-weight: 600;")
+        self.name.setWordWrap(True)  # a long name would be cut off
+        self.age = QLabel()
+        self.age.setStyleSheet("font-size: 12px;")
+        self.age.hide()
         sub = QLabel(second_line)
         sub.setProperty("muted", True)
         sub.setStyleSheet(f"color: {theme.C['muted']}; font-size: 12px;")
         col.addWidget(self.name)
+        col.addWidget(self.age)
         col.addWidget(sub)
         tags = face.tags()
         if tags:
@@ -639,6 +658,11 @@ class _PersonRow(QFrame):
             t.setToolTip("Estimated automatically")
             col.addWidget(t)
         self.lay.addLayout(col, 1)
+
+    def set_age(self, age: str) -> None:
+        """Say how old they are here ("": nothing to say)."""
+        self.age.setText(age)
+        self.age.setVisible(bool(age))
 
 
 class FaceRow(_PersonRow):
@@ -807,6 +831,11 @@ class AppearanceRow(_PersonRow):
         self.setToolTip("Go to where they appear (Enter)")
         self.setAccessibleName(f"{self.name.text()}, {when}")
 
+    def set_age(self, age: str) -> None:
+        super().set_age(age)
+        when = f"{video.clock(self.face.from_ms)} – {video.clock(self.face.to_ms)}"
+        self.setAccessibleName(", ".join(x for x in (self.name.text(), age, when) if x))
+
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             self.jumped.emit(self.face)
@@ -946,6 +975,8 @@ class ViewerPage(QWidget):
         self.canvas.navigate.connect(self.step)
         self.canvas.resized.connect(self._canvas_resized)
         self.canvas.viewChanged.connect(self._view_changed)
+        self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(lambda at: self._photo_menu(self.canvas.mapToGlobal(at)))
         left.addWidget(self.canvas, 1)
         self._build_video_bar(left)
         root.addLayout(left, 1)
@@ -965,7 +996,20 @@ class ViewerPage(QWidget):
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
         self.details.linkActivated.connect(self._open_place)
         self.details.setStyleSheet("line-height: 150%;")
-        il.addWidget(self.details)
+        self.details.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        dl = QHBoxLayout()
+        dl.setSpacing(2)
+        dl.addWidget(self.details, 1)
+        self.date_btn = QToolButton()  # beside the date, the first line of the details
+        theme.set_icon(self.date_btn, "edit", "muted", 16)
+        self.date_btn.setFixedSize(30, 30)
+        self.date_btn.setFocusPolicy(Qt.TabFocus)  # a click leaves the arrow keys with the viewer
+        self.date_btn.setCursor(Qt.PointingHandCursor)
+        self.date_btn.setToolTip("Change date…")
+        self.date_btn.setAccessibleName("Change date")
+        self.date_btn.clicked.connect(self._change_date)
+        dl.addWidget(self.date_btn, 0, Qt.AlignTop)
+        il.addLayout(dl)
         il.addSpacing(10)
 
         # AI tags and Look for answers (hidden while AI is off and the photo has none)
@@ -1146,6 +1190,7 @@ class ViewerPage(QWidget):
             self.title.setText("")
             self.position.setText("")
             self.details.setText("")
+            self.date_btn.setVisible(False)
             self._clear_rows()
             self.people_hint.setText("")
             self._show_favorite(False, enabled=False)
@@ -1590,11 +1635,11 @@ class ViewerPage(QWidget):
             self.setFocus()  # ← / → browse again after the dialog
 
     def _set_details(self, ph):
-        try:
-            taken = imaging.local_datetime(ph.taken_at).strftime("%A, %B %d, %Y · %I:%M %p") if ph.taken_at \
-                else "Unknown"
-        except (OSError, OverflowError, ValueError):  # Windows refuses dates before 1970 (a file-date fallback)
-            taken = "Unknown"
+        self.date_btn.setVisible(True)
+        taken = dates.known(ph)  # only what is known of it
+        mark = date_mark(ph)
+        if mark:  # kept in one piece when the line wraps
+            mark = f" <span style='color:{theme.C['muted']}'>({mark.replace(' ', '&nbsp;')})</span>"
         dims = f"{ph.width} × {ph.height}" if ph.width else ""
         mp = f" · {ph.width * ph.height / 1e6:.1f} MP" if ph.width else ""
         facts = f"{dims}{mp} · {size_text(ph.size)}"
@@ -1602,7 +1647,7 @@ class ViewerPage(QWidget):
             facts = " · ".join(x for x in (video.clock(ph.duration_ms), dims, size_text(ph.size)) if x)
         where = self._place_html(ph)
         self.details.setText(
-            f"<b>{taken}</b><br>"
+            f"<b>{taken}</b>{mark}<br>"
             f"<span style='color:{theme.C['muted']}'>{facts}</span><br>{where}<br>"
             # as they are on disk: "&amp;" in a name is no "&", and two spaces stay two
             f"<span style='white-space:pre-wrap'>{html.escape(os.path.basename(ph.path))}</span><br>"
@@ -1727,8 +1772,9 @@ class ViewerPage(QWidget):
     def _show_rows(self):
         """The rows of a photo's faces, once it is decoded: those of a photo only stepped past are never made."""
         faces = self._faces
-        for f in faces:
+        for f, age in zip(faces, self._ages(self._photo(), faces)):
             row = FaceRow(f)
+            row.set_age(age)
             row.clicked.connect(self._face_menu)
             self.rows.insertWidget(self.rows.count() - 1, row)
         self.people_hint.setText(
@@ -1738,14 +1784,20 @@ class ViewerPage(QWidget):
     def _load_appearances(self, ph, faces: list) -> None:
         """The people of a video: one row for each time someone comes on screen, in the order they come."""
         self._clear_rows()
-        for f in faces:
+        for f, age in zip(faces, self._ages(ph, faces)):
             row = AppearanceRow(f)
+            row.set_age(age)
             row.jumped.connect(self._jump)
             row.menu_wanted.connect(self._face_menu)
             self.rows.insertWidget(self.rows.count() - 1, row)
         self.people_hint.setText(self._video_people_hint(ph, faces))
         self.seek.set_marks(self._marks())
         self._update_boxes()
+
+    def _ages(self, ph, faces: list) -> list[str]:
+        """The age line of each of these faces on this photo."""
+        born = self.ctx.db.birthdays() if faces else {}
+        return [_age_line(born.get(f.person_id), ph) for f in faces]
 
     def _clear_rows(self):
         while self.rows.count() > 1:
@@ -1789,13 +1841,42 @@ class ViewerPage(QWidget):
         if self.isVisible():
             self.setFocus()  # ← / → browse again after a choice made from the info panel
 
+    # ---- the date -------------------------------------------------------------
+    def _change_date(self):
+        ph = self._photo() if self.ids else None
+        if ph is None:
+            return
+        if change_date(self, self.ctx, [ph.id]):
+            self.changed = True
+            now = self._photo()
+            if now is None:  # gone while the dialog was open
+                self._load()
+            else:
+                self._set_details(now)
+                self._load_faces()  # the ages
+        if self.isVisible():
+            self.setFocus()
+
+    def _photo_menu(self, pos: QPoint):
+        if not self.ids or self._photo() is None:
+            return
+        m = QMenu(self)
+        menu_action(m, "edit", "Change date…", self._change_date)
+        m.addSeparator()
+        menu_action(m, "open_folder", "Show in folder", self._show_in_folder)
+        menu_action(m, "photos", "Open with default app", self._open_default)
+        show_menu(m, pos)
+        if self.isVisible():
+            self.setFocus()
+
     def reload_after_undo(self):
-        """An undo changed this photo's faces or favourite: show them as they are now."""
+        """An undo changed this photo's faces, favourite or date: show them as they are now."""
         ph = self._photo()
         if ph is None:
             self._load()  # says the photo is gone
             return
         self._show_favorite(ph.favorite)
+        self._set_details(ph)
         if self._hl_merged and self.ctx.db.person(self._hl_merged[-1]) is not None:  # their merge was undone
             self._hl_person = self._hl_merged.pop()
             if self._video is not None:
@@ -1997,5 +2078,7 @@ class ViewerPage(QWidget):
             self._toggle_faces()
         elif k == Qt.Key_H:
             self._toggle_favorite()
+        elif k == Qt.Key_Menu or (k == Qt.Key_F10 and e.modifiers() & Qt.ShiftModifier):
+            self._photo_menu(self.canvas.mapToGlobal(self.canvas.rect().center()))
         else:
             super().keyPressEvent(e)

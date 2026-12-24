@@ -1,6 +1,6 @@
 # Undo
 
-Since 1.10.0, RulZ Image Organizer can undo your own changes to people, faces, favourites and albums.
+Since 1.10.0, RulZ Image Organizer can undo your own changes to people, faces, favourites, dates, birthdays and albums.
 
 ## What you can undo
 
@@ -10,6 +10,7 @@ Press **Ctrl+Z** to undo your last change:
 - a face you moved to someone, confirmed, said no to, marked "not a face" (or took back with **This is a face**), tagged by hand or removed
 - an answer on the **Same person?** card, and a move in **Split...**
 - a favourite you set or cleared
+- a date you changed (several photos at once are one step), and a birthday you set, changed or removed
 - albums you made, renamed, deleted, filled or emptied, or gave a cover
 
 A text box you are typing in keeps Ctrl+Z for its own text.

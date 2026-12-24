@@ -9,14 +9,15 @@ from PySide6.QtGui import QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from .. import clustering
+from .. import clustering, dates
 from ..db import Companion, Database
 from ..scanner import unparked
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
+from .birthday import BornLine, add_ages, edit_birthday
 from .common import (SelectionBar, Segmented, button, button_text, circle_pixmap, ctx_items, face_image, h_scroll,
-                     label, menu_action, month_sections, open_default, photo_tile, plural, show_in_explorer, show_menu,
-                     year_sections)
+                     label, menu_action, month_sections, only_tiles, open_default, photo_tile, plural,
+                     show_in_explorer, show_menu, year_sections)
 from .merge_card import MergeCard
 from .slideshow import ids_to_play, play_button
 from .split_view import SplitPage
@@ -362,7 +363,8 @@ class PersonPage(QWidget):
         self.ctx, self.owner = ctx, owner
         self.person_id: int | None = None
         self._cache: OrderedDict[int, _PersonData] = OrderedDict()
-        self._shown: tuple[int, int] | None = None  # (person, version) currently in the grids
+        # (person, version, the only photos shown or None) currently in the Photos grid
+        self._shown: tuple | None = None
         self._shown_sug: tuple[int, int] | None = None  # same, for the suggestions grid
         self._shown_faces: tuple[int, int] | None = None  # same, for the faces grid
         self._shown_tl: tuple[int, int] | None = None  # same, for the timeline grid
@@ -386,7 +388,7 @@ class PersonPage(QWidget):
         head = QHBoxLayout()
         head.setContentsMargins(16, 16, 28, 8)
         head.setSpacing(14)
-        back = QPushButton()
+        self.back_btn = back = QPushButton()
         theme.set_icon(back, "back", "text", 18)
         back.setProperty("flat", True)
         back.setToolTip("Back to People")
@@ -408,7 +410,7 @@ class PersonPage(QWidget):
         name_row.addWidget(self.name)
         name_row.addStretch(1)
         col.addLayout(name_row)
-        self.sub = label("", "Muted")
+        self.sub = label("", "Muted", wrap=True)  # a birthday makes it too long for a narrow window
         self.sub.setContentsMargins(8, 0, 0, 0)
         col.addWidget(self.sub)
         head.addLayout(col, 1)
@@ -423,6 +425,8 @@ class PersonPage(QWidget):
         mm = QMenu(more)
         menu_action(mm, "photos", "Show in timeline", lambda: self.ctx.search_photos(self._p().name)
                     if self._p() and self._p().name else None)
+        self.born_action = menu_action(mm, "edit", "Birthday…", self._birthday)
+        mm.setToolTipsVisible(True)  # says why Birthday… is off
         self.split_action = menu_action(mm, "people", "Split…", self._split)
         menu_action(mm, "block", "Ungroup this person…", self._ungroup)
         more.setMenu(mm)
@@ -434,9 +438,14 @@ class PersonPage(QWidget):
         em.addSeparator()
         menu_action(em, "tag", "Write XMP sidecars", lambda: self.ctx.write_sidecars(person_id=self.person_id))
         self.export_btn.setMenu(em)
-        for b in (self.rename_btn, self.merge_btn, self.hide_btn, self.export_btn, more):
+        self.head_btns = (self.rename_btn, self.merge_btn, self.hide_btn, self.export_btn, more)
+        for b in self.head_btns:
             head.addWidget(b)
+        self._hidden = False  # the person on the page is hidden from People
         lay.addLayout(head)
+        self.born_line = BornLine(ctx)
+        self.born_line.changed.connect(self._born_narrowed)
+        lay.addWidget(self.born_line)
 
         self.often = OftenWith()
         self.often.chosen.connect(self._show_together)
@@ -476,14 +485,16 @@ class PersonPage(QWidget):
 
         # selection bars
         self.photo_bar = SelectionBar()  # for the Photos and Timeline tabs
-        self.photo_bar.add(button("Copy to folder…", "open_folder", tooltip="Copy or move these photos to a folder on "
-                                                                            "this PC")) \
-            .clicked.connect(lambda: self._transfer(self._picked()))
+        self.copy_btn = self.photo_bar.add(button("Copy to folder…", "open_folder", tooltip="Copy or move these photos "
+                                                                                            "to a folder on this PC"))
+        self.copy_btn.clicked.connect(lambda: self._transfer(self._picked()))
         self.fav_btn = self.photo_bar.add(button("Favourite", "heart", tooltip="Mark these photos as favourites (or "
                                                                                "take them off again)"))
         self.fav_btn.clicked.connect(lambda: self._favorite(self._picked()))
-        self.photo_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album")) \
-            .clicked.connect(lambda: self._add_to_album(self._picked()))
+        self.album_btn = self.photo_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album"))
+        self.album_btn.clicked.connect(lambda: self._add_to_album(self._picked()))
+        self.date_btn = self.photo_bar.add(button("Change date…", "edit", tooltip="Say when these photos were taken"))
+        self.date_btn.clicked.connect(lambda: self._change_date(self._picked()))
         self.recycle_btn = self.photo_bar.add(button("Delete…", "delete", danger=True,
                                                          tooltip="Move these photos to the Recycle Bin"))
         self.recycle_btn.clicked.connect(lambda: self._recycle(self._picked()))
@@ -576,10 +587,14 @@ class PersonPage(QWidget):
         self.name.setText(button_text(p.name) if p.name else "Add a name")
         self.name.setStyleSheet("font-size: 24px; font-weight: 600; text-align: left; padding: 2px 6px;"
                                 + ("" if p.name else f"color: {theme.C['muted']};"))
+        born = f"Born {dates.text(p.born, weekday=False)}".replace(" ", "\u00a0") if p.born else ""  # kept together
         self.sub.setText(f"{ctx_items(self.ctx, p.photo_count)} · {plural(p.face_count, 'face')}"
-                         + (" · hidden from People" if p.hidden else ""))
+                         + (f" · {born}" if born else "") + (" · hidden from People" if p.hidden else ""))
+        self.born_action.setEnabled(bool(p.name))
+        self.born_action.setToolTip("Add or change their birthday" if p.name else "Name this person first")
         self.avatar.setPixmap(circle_pixmap(face_image(p.cover_face_id), 76))
-        self.hide_btn.setText("Unhide" if p.hidden else "Hide")
+        self._hidden = bool(p.hidden)
+        self._fit_head()
         self.family_action.setEnabled(bool(p.name))  # a family tree needs a name
         self.split_action.setEnabled(p.face_count > 1)
         self.split_btn.setEnabled(p.face_count > 1)
@@ -592,9 +607,9 @@ class PersonPage(QWidget):
             self._clear_photos()
         if reset_scroll:
             self._like = None  # opened anew: the order is worked out afresh
-        if self._shown != (p.id, data.version) or reset_scroll:
-            self._shown = (p.id, data.version)
-            self.photos.set_sections(data.photo_sections, keep_scroll=not reset_scroll)
+            self.born_line.widen()
+        self.born_line.look(p)
+        self._show_photos(data, reset_scroll)
         self.suggest.set_empty("Nothing to review", f"There are no other unassigned faces that look like {who}.")
         if self.stack.currentIndex() == self.TAB_SUGGEST:
             self._show_suggestions(reset_scroll)
@@ -609,6 +624,26 @@ class PersonPage(QWidget):
         self._update_hint()
         self.play_btn.setEnabled(bool(self._shown_grid().flat))
         return True
+
+    def _show_photos(self, data: "_PersonData", reset_scroll: bool = False):
+        """The Photos tab: all of them, or only those dated before the birthday."""
+        only = frozenset(self.born_line.ids) if self.born_line.narrowed else None
+        shown = (self.person_id, data.version, only)
+        if self._shown != shown or reset_scroll:
+            self._shown = shown
+            sections = data.photo_sections if only is None else only_tiles(data.photo_sections, only)
+            self.photos.set_sections(sections, keep_scroll=not reset_scroll)
+
+    def _born_narrowed(self, pressed: bool):
+        if self.person_id is None:
+            return
+        if pressed:
+            self._clear_photos()
+            if self.born_line.narrowed and self.stack.currentIndex() != self.TAB_PHOTOS:
+                self.tabs.set_current(self.TAB_PHOTOS)
+                self._tab_changed(self.TAB_PHOTOS)
+        self._show_photos(self._data(self.person_id), reset_scroll=pressed)
+        self.play_btn.setEnabled(bool(self._shown_grid().flat))
 
     # ---- often with --------------------------------------------------------------
     def _update_companions(self, p):
@@ -702,6 +737,8 @@ class PersonPage(QWidget):
         data = self._data(self.person_id)
         if data.timeline_sections is None:
             data.timeline_sections = year_sections(data.photos or [], data.make_tile)
+            p = self._p()
+            add_ages(data.timeline_sections, p.born if p else None)
         if self._shown_tl != (self.person_id, data.version) or reset_scroll:
             reset_scroll = reset_scroll or self._shown_tl is None or self._shown_tl[0] != self.person_id
             self._shown_tl = (self.person_id, data.version)
@@ -756,6 +793,9 @@ class PersonPage(QWidget):
         # What is selected on one tab isn't seen on the other: start afresh.
         self._clear_photos()
         self.stack.setCurrentIndex(i)
+        if i != self.TAB_PHOTOS and self.born_line.narrowed:  # leaving the tab ends it
+            self.born_line.widen()
+            self._show_photos(self._data(self.person_id))
         if i == self.TAB_SUGGEST:
             self._show_suggestions()
         elif i == self.TAB_TIMELINE:
@@ -776,6 +816,10 @@ class PersonPage(QWidget):
         target = dialogs.merge_into(self, self.ctx.db, self.person_id)
         if target is not None:
             self.person_id = target
+            self.ctx.data_changed(photos=False)
+
+    def _birthday(self):
+        if edit_birthday(self, self.ctx, self.person_id):
             self.ctx.data_changed(photos=False)
 
     def _who(self) -> str:
@@ -817,8 +861,48 @@ class PersonPage(QWidget):
     def _photos_sel(self):
         tiles = self._picked()
         self.photo_bar.update_count(len(tiles))
-        self.fav_btn.setText("Remove favourite" if tiles and all(t.fav for t in tiles) else "Favourite")
+        self._fit_bar()  # the favourite button says what it would do now
         self._update_hint()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_head()
+        self._fit_bar()
+
+    def _fit_head(self):
+        """A narrow window has no room for the header's button labels beside a name and a birthday: icons then."""
+        texts = (("Rename", self.rename_btn), ("Merge with…", self.merge_btn),
+                 ("Unhide" if self._hidden else "Hide", self.hide_btn))
+        for text, b in texts:
+            b.setText(text)
+            b.setAccessibleName(text)
+            b.setToolTip("")
+        # 240 for the name and what is under it, 44 beside the row and 14 between two things.
+        need = sum(w.sizeHint().width() + 14 for w in (self.back_btn, self.avatar, *self.head_btns)) + 240 + 44
+        if need > self.width():
+            for text, b in texts:
+                b.setText("")
+                b.setToolTip(text)
+
+    def _fit_bar(self):
+        """The photo bar's labels, shorter ones when the full ones don't fit (the tooltips say the same)."""
+        tiles = self._picked()
+        all_fav = bool(tiles) and all(t.fav for t in tiles)
+        fav = "Remove favourite" if all_fav else "Favourite"
+        self.copy_btn.setText("Copy to folder…")
+        self.album_btn.setText("Add to album…")
+        self.fav_btn.setText(fav)
+        self.fav_btn.setAccessibleName(fav)
+        bar = self.photo_bar
+        items = [bar.close_btn, bar.text, *(bar.actions.itemAt(i).widget() for i in range(bar.actions.count()))]
+        # From the size hints: the layout counts nothing for a button that hasn't been shown yet. 48 is the space
+        # beside the bar, 20 inside it, 6 between two things.
+        narrow = sum(w.sizeHint().width() + 6 for w in items) + 20 + 48 > self.width()
+        if narrow:
+            self.copy_btn.setText("Copy…")
+            self.album_btn.setText("Album…")
+            self.fav_btn.setText("")
+        theme.set_icon(self.fav_btn, "heart_fill" if narrow and all_fav else "heart", "text", 16)
 
     def _clear_photos(self):
         self.photos.clear_selection()
@@ -841,6 +925,14 @@ class PersonPage(QWidget):
         if tiles and self.ctx.recycle_photos(tiles):
             self._clear_photos()
 
+    def _change_date(self, tiles: list):
+        if not tiles:
+            return
+        from .date_dialog import change_date  # only when it is asked for
+
+        if change_date(self, self.ctx, [t.key for t in tiles]):
+            self._clear_photos()
+
     def _photo_menu(self, tile, pos):
         picked = self._picked() or [tile]
         all_fav = all(t.fav for t in picked)
@@ -856,6 +948,7 @@ class PersonPage(QWidget):
         menu_action(m, "heart_fill" if all_fav else "heart", "Remove from favourites" if all_fav else
                     "Add to favourites", lambda: self._favorite(picked))
         menu_action(m, "album", "Add to album…", lambda: self._add_to_album(picked))
+        menu_action(m, "edit", "Change date…", lambda: self._change_date(picked))
         m.addSeparator()
         menu_action(m, "delete", "Move to Recycle Bin…", lambda: self._recycle(picked))
         show_menu(m, pos)

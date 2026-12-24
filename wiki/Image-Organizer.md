@@ -15,6 +15,8 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 | Copy or move photos to a folder on my PC | [[Library and Scanning|Image-Organizer-Library-and-Scanning#copy-or-move-photos-to-a-folder]] |
 | Name people, merge groups, fix mistakes | [[People and Corrections|Image-Organizer-People-and-Corrections]] |
 | Find photos by person, smile, direction, pose or date | [[Search and Filters|Image-Organizer-Search-and-Filters]] |
+| Correct a wrong date | [[Photo Viewer|Image-Organizer-Photo-Viewer#change-the-date]] |
+| Add birthdays and search by age | [[People and Corrections|Image-Organizer-People-and-Corrections#birthdays-and-ages]] |
 | Mark favourites, make albums, see photos from this day | [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]] |
 | See and search photos by where they were taken | [[Places|Image-Organizer-Places]] |
 | Play videos and find the people in them | [[Videos|Image-Organizer-Videos]] |
@@ -35,6 +37,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 - **Automatic people groups** that you name, merge and correct. Your corrections are never undone by later scans.
 - **Backup:** save your names, albums, favourites, tags and face pictures in one file, and restore it. Your photos are not in it. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]].
 - **Search like you talk:** `Mom smiling, Dad`, `facing left`, `standing`, `June 2019`, `on this day`.
+- **Dates and ages:** correct wrong dates, add birthdays and search `Mom age 3`. Your files are not changed.
 - **Favourites and albums:** mark photos with a heart, collect photos in your own albums, and see **On this day** on the Photos page. See [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]].
 - **Places:** browse your photos by country and town, or search `Mom in Paris 2019`. It works offline from the GPS position in your photos. See [[Places|Image-Organizer-Places]].
 - **Videos:** your home videos show with your photos, and RulZ finds the people in them. Click a face to go to that moment. See [[Videos|Image-Organizer-Videos]].
@@ -50,6 +53,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.10.0 | **Dates and ages**: **Change date...** says when a photo or video was really taken: a day, a month, only the year, or a shift for a wrong camera clock. Your files are not changed. Give named people a **birthday** to see how old they were, and search `Mom age 3`. After the update RulZ reads the date in every file once more. As with every update, the undo list is cleared. See [[Photo Viewer|Image-Organizer-Photo-Viewer#change-the-date]] and [[People and Corrections|Image-Organizer-People-and-Corrections#birthdays-and-ages]]. |
 | 2.9.0 | **People cleanup**: a **Same person?** card asks about people who look alike. **Least alike first** shows likely wrong faces at the top. **Split...** takes a second person out of a group. **Unsorted faces** lets you name or dismiss many faces at once, and take back "not a face". As with every update, the undo list is cleared. See [[People and Corrections|Image-Organizer-People-and-Corrections]]. |
 | 2.8.0 | **Zoom**: the mouse wheel, `+` / `-` and a double click zoom into a photo in the viewer (not videos). **Slideshow**: play what a page shows, or your selected photos, full screen; videos are skipped unless you switch them on. **Full screen**: `F11`. RulZ no longer freezes in a rare case while it reads thumbnails. See [[Photo Viewer|Image-Organizer-Photo-Viewer#zoom]]. |
 | 2.7.0 | **Backup**: a new card on the Library page saves your names, albums, favourites, tags and face pictures in one file, by hand or every week, and restores it. Your photos are not in it. **Find folder...** keeps your work when a folder moved to another drive letter, a new drive or a new name. **Missing photos**: when very many files of a folder are gone, a scan keeps them and asks before it removes them. A **damaged library** found at start can be restored from a backup right there. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]] and [[Library and Scanning|Image-Organizer-Library-and-Scanning#a-folder-moved]]. |

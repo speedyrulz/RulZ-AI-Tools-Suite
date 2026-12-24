@@ -300,7 +300,7 @@ def test_the_selection_bar_and_the_menu_have_favourite_album_and_copy(qapp, wind
     d.grid.selected = {ids[1], ids[2]} & {t.key for t in d.grid.flat} or {d.grid.flat[0].key}
     d.grid.selectionChanged.emit()
     bar = [b.text() for b in d.sel_bar.findChildren(QPushButton) if b.text()]
-    assert bar == ["Favourite", "Add to album…", "Copy to folder…"]
+    assert bar == ["Favourite", "Add to album…", "Copy to folder…", "Change date…"]
     d.fav_btn.click()
     assert window.db.favorite_ids() >= set(d.grid.selected)
     _wait(qapp, lambda: all(t.fav for t in d.grid.selected_tiles()) or not d.grid.selected)
@@ -308,7 +308,7 @@ def test_the_selection_bar_and_the_menu_have_favourite_album_and_copy(qapp, wind
     menu = _menu_into(monkeypatch, places_page)
     d._menu(d.grid.flat[0], None)
     assert menu.shown[-1] == ["Open", "Remove from favourites" if d.grid.flat[0].fav else "Add to favourites",
-                              "Add to album…", "Copy to folder…"]
+                              "Add to album…", "Copy to folder…", "Change date…"]
     albums, copies = [], []
     monkeypatch.setattr(window, "add_to_album", lambda ids_: albums.append(ids_) or True)
     monkeypatch.setattr(window, "copy_photos", lambda ids_, paths=None: copies.append((ids_, paths)) or True)

@@ -4,7 +4,7 @@ Since 2.7.0. The **Backup** card on the **Library** page saves your library in o
 
 ## What is in a backup
 
-Your names, albums, favourites, tags, face pictures and the rest of what RulZ found out.
+Your names, birthdays, your own dates, albums, favourites, tags, face pictures and the rest of what RulZ found out.
 
 ## What is not in it
 
