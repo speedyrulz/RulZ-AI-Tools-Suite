@@ -3,12 +3,14 @@ import { Save, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cellAt, columnValueUnavailable, gridDims } from '../../lib/grid'
+import { cn } from '../../lib/format'
 import { zoomOffReason } from '../../lib/zoom'
 import { cellWhereText, columnLabel, keyDirection, neighbour, neighbourOnPage, rowLabel, sameCell, slotOf, type Direction } from '../../lib/results'
 import { useGrid } from '../../stores/grid'
 import { useResults } from '../../stores/results'
-import { Badge, Button } from '../ui'
+import { Badge, Button, DialogMark } from '../ui'
 import { saveCellImage, saveMix } from './actions'
+import { useClips } from './ClipPlayer'
 import { CellImage, StarButton } from './parts'
 import { ScoreLine } from './ScoreLine'
 import { ZoomInButton } from './ZoomIn'
@@ -21,6 +23,7 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
   const { cols, rows } = gridDims(job)
   const done = open ? cellAt(job, open.col, open.row)?.status === 'done' : false
   const noMix = columnValueUnavailable(job)
+  const clip = useClips(job, [open, null])
   // Why Zoom in is off, in words too. A Model file sweep has its note already, and a missing image shows itself.
   const noZoom = useGrid((s) => (open && done && !noMix ? zoomOffReason(s.grids, job, [open]) : null))
 
@@ -37,7 +40,11 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
       image={
         open ? (
           <div className="text-center">
-            <CellImage job={job} cell={open} className="mx-auto max-h-[calc(100vh-220px)] w-auto max-w-full object-contain" />
+            <div className="relative mx-auto w-fit">
+              <CellImage job={job} cell={open} className={cn('mx-auto w-auto max-w-full object-contain', clip.controls ? 'max-h-[calc(100vh-270px)]' : 'max-h-[calc(100vh-220px)]')} />
+              {clip.layers[0]({ className: 'rounded-md' })}
+            </div>
+            {clip.controls}
             <ScoreLine job={job} cell={open} className="mt-2 text-[13px] text-muted tabular-nums" />
           </div>
         ) : null
@@ -118,6 +125,7 @@ export function FullSizeFrame({
             if (!sameCell(next, open)) setOpen(next)
           }}
         >
+          <DialogMark />
           {open && (
             <>
               <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3">

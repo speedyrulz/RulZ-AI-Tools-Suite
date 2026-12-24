@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS } from '@shared/defaults'
 import { applyLogLine, applyLogSnapshot, type EngineBuildRecord, type EngineLogLine } from '@shared/engineUpdate'
 import type { AppSettings, EngineInfo } from '@shared/types'
 import { CheckoutLock } from '../src/main/engine/checkoutLock'
+import { JobNotifier } from '../src/main/notify'
 import { EngineService } from '../src/main/engine/engine'
 import { parseVersion } from '../src/main/engine/engine'
 import {
@@ -529,7 +530,30 @@ describe('update', () => {
     expect(w.trash).toHaveBeenCalledWith(join(CO, 'build-cuda-b13171'))
     const s = w.updater.status()
     expect(s.outcome?.message).toMatch(/cancelled/)
+    expect(s.outcome).toMatchObject({ ok: false, build: null, cancelled: true })
     expect(s.builds).toEqual([])
+  })
+
+  it('gives no notification for a cancelled update, and one for a failed one', async () => {
+    const shown: string[] = []
+    const watched = (w: ReturnType<typeof world>): ReturnType<typeof world> => {
+      const n = new JobNotifier({ enabled: () => true, windowFocused: () => false, quitting: () => false, background: false, show: (title) => void shown.push(title), open: () => undefined })
+      w.deps.onStatus = (s) => n.engineUpdate(s)
+      return w
+    }
+    const gate = deferred<ProcResult>()
+    const w = watched(world({ cmakeGate: gate.promise }))
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await vi.waitFor(() => expect(w.updater.status().step).toMatch(/Building/))
+    w.updater.cancel()
+    gate.resolve({ code: 1, output: 'killed', stdout: '' })
+    await w.finished()
+    expect(shown).toEqual([])
+    const bad = watched(world({ cmakeGate: Promise.resolve({ code: 1, output: 'error', stdout: '' }) }))
+    await bad.updater.start({ build: 13171, addUpstream: false })
+    await bad.finished()
+    await vi.waitFor(() => expect(shown).toEqual(['llama.cpp build failed']))
+    expect(bad.updater.status().outcome).not.toHaveProperty('cancelled')
   })
 
   it('retries the trash after cancel while files are still locked', async () => {

@@ -276,6 +276,12 @@ class DetachedInstance(QObject):
         return self._stop_requested
 
     @property
+    def ended_gently(self) -> bool:
+        """See ``Instance.ended_gently``. Here the output comes from its log file: the reader's end report says
+        that it has read all of it."""
+        return self._stop_requested and self._stop_stage == 0 and self._end_seen
+
+    @property
     def released(self) -> bool:
         return self._released
 
