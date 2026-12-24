@@ -120,3 +120,13 @@ def test_the_saved_names(tmp_path):
     assert store.names("b") == {"z"}
     (tmp_path / "file").write_text("")
     SeenStore(tmp_path / "file" / "below").save("a", {"x"})   # cannot be written: no error
+
+
+@pytest.mark.parametrize("after, reason", [
+    ("\n\nIMPORTANT: PLEASE READ THIS\n\nmore\n", "IMPORTANT: PLEASE READ THIS"),
+    ("\n[INFO] another node says hello\nnot a reason\n", ""),
+])
+def test_a_reason_that_starts_on_a_later_line(after, reason):
+    parser = read("[WARNING] Cannot import /c/np module for custom nodes: " + after
+                  + "[INFO] \nImport times for custom nodes:\n[INFO]    0.1 seconds (IMPORT FAILED): /c/np\n[INFO] \n")
+    assert [n.reason for n in parser.report.failed] == [reason]

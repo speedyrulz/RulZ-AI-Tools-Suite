@@ -29,7 +29,8 @@ _BASE = "--base-directory"
 MARK = "rcl-folder "
 
 _DRIVE = re.compile(r"^[A-Za-z]:\\")
-_WSL_SHARE = re.compile(r"^\\\\wsl(?:\.localhost|\$)\\[^\\]+")
+# \\server\share: a share mounted in WSL, or WSL's own \\wsl.localhost\distro. Not \\?\ or \\.\ (devices).
+_SHARE = re.compile(r"^\\\\[^\\.][^\\]*\\[^\\]+")
 
 
 def folder_options(args: list[str], known: set[str]) -> dict[str, str]:
@@ -106,12 +107,13 @@ def wsl_script(profile: Profile, catalog: Catalog, kind: str) -> str:
 
 
 def openable(path: str) -> bool:
-    """Whether a path WSL answered with may be given to Windows: a drive path or a WSL share."""
+    """Whether a path WSL answered with may be given to Windows: a drive path or a share (WSL's own, or
+    a network share that is mounted in WSL)."""
     if not path or any(ord(ch) < 32 or ch in '"<>|*?' for ch in path):
         return False
     if ".." in path.split("\\"):
         return False
-    return bool(_DRIVE.match(path) or _WSL_SHARE.match(path))
+    return bool(_DRIVE.match(path) or _SHARE.match(path))
 
 
 @dataclass(frozen=True)

@@ -102,6 +102,7 @@ class ReportParser:
         self.done = False             # nothing more is read
         self._partial = ""
         self._reasons: dict[str, str] = {}
+        self._reason_for = ""         # the node whose reason has not come yet: its error began with an empty line
         self._rows: list[Node] = []
         self._in_table = False
         self._tagged = False          # the rows carried a level tag such as [INFO]
@@ -142,7 +143,7 @@ class ReportParser:
         if text.startswith(LOG_PREFIX.strip()):
             return
         if not self._in_table:
-            self._before_table(text)
+            self._before_table(text, tagged)
             return
         row = _ROW.match(line)
         if row:
@@ -163,17 +164,23 @@ class ReportParser:
             if self._foreign >= FOREIGN_LINES:
                 self._complete()
 
-    def _before_table(self, text: str) -> None:
+    def _before_table(self, text: str, tagged: bool) -> None:
         if text == _HEADER:
             self._in_table = True
             return
+        if self._reason_for and (text or tagged):
+            if not tagged:
+                self._reasons[self._reason_for] = _short(text)
+            self._reason_for = ""
         if "custom nodes" in text or "comfy_entrypoint" in text:
             for pattern, fixed in _REASONS:
                 found = pattern.search(text)
                 if found:
                     path = found.group(1)
                     if path in self._reasons or len(self._reasons) < MAX_REASONS:
-                        self._reasons[path] = _short(fixed if fixed is not None else found.group(2))
+                        reason = _short(fixed if fixed is not None else found.group(2))
+                        self._reasons[path] = reason
+                        self._reason_for = "" if reason else path
                     break
         if _GUI_LINE in text:
             self.done = True   # the table comes before this line: this start has none

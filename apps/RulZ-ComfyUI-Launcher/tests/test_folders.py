@@ -62,10 +62,11 @@ def test_an_empty_windows_comfyui_folder(catalog):
 
 @pytest.mark.parametrize("path, good", [
     ("C:\\a, b\\output", True), ("\\\\wsl.localhost\\Ubuntu\\home\\u", True), ("\\\\wsl$\\Ubuntu", True),
-    ("\\\\server\\share", False), ("\\\\wsl.localhost", False), ("relative", False), ("C:x", False),
+    ("\\\\nas\\share\\ComfyUI\\output", True), ("\\\\nas", False), ("\\\\?\\C:\\a", False),
+    ("\\\\.\\pipe\\x", False), ("\\\\wsl.localhost", False), ("relative", False), ("C:x", False),
     ("C:\\a\\..\\b", False), ("C:\\a\"b", False), ("calc.exe", False), ("http://x", False), ("", False),
 ])
-def test_only_drive_and_wsl_paths_are_opened(path, good):
+def test_only_drive_and_share_paths_are_opened(path, good):
     assert folders.openable(path) is good
     answer = folders.parse_answer(OUT, 0, f"noise\nrcl-folder ok {path}\n")
     assert (answer.path == path and not answer.error) if good else (not answer.path and answer.error)

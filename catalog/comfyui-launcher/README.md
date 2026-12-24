@@ -276,8 +276,9 @@ follow `--base-directory` only. Ticked options and **Extra arguments** both coun
 path starts at the ComfyUI folder. A running server's folders are those of the settings it was started with.
 
 For a configuration in WSL, WSL finds the folder and translates it for Windows (`wslpath -w`), so `~`, mounted
-drives and links work. Only a drive path or a `\\wsl.localhost\` path is opened. Nothing is created: a folder that
-does not exist is named in the status bar. Extra model folders from `extra_model_paths.yaml` are not opened.
+drives and links work. Only a drive path or a share (`\\wsl.localhost\`, or a network share mounted in WSL) is
+opened. Nothing is created: a folder that does not exist is named in the status bar. Extra model folders from
+`extra_model_paths.yaml` are not opened.
 
 ## How GPU selection works
 
