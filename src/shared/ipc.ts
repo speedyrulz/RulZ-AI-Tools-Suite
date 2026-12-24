@@ -5,6 +5,7 @@ import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } f
 import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
 import type { BackupAnswer, PreviewAnswer, RestoreChoice, RestorePreview, RestoreResult, UndoResult, UndoView } from './settingsBackup'
 import type { SpaceWarning } from './space'
+import type { HeldAsk, HeldVersion } from './versions'
 import type {
   AppView,
   InstallOptions,
@@ -124,12 +125,15 @@ export interface IpcInvoke {
   'apps:repair': (appId: string) => void
   /** The app's "Other versions": up to 10 releases, newest first. Asks GitHub when called (the page's list is opened). Throws a plain error text. */
   'apps:versions': (appId: string) => VersionList
+  /** For a backup's held apps, installed or not: whether the saved version can still be installed. Only reads. Never throws. */
+  'apps:heldVersions': (items: HeldAsk[]) => HeldVersion[]
   /** Installs one release (a tag from 'apps:versions') through the update job; any but the newest turns Hold on. */
   'apps:installVersion': (appId: string, tag: string) => void
   /** Holds the app at its version (no updates offered), or releases the hold. */
   'apps:setHold': (appId: string, held: boolean) => void
   'apps:cancel': (appId: string) => void
-  'apps:launch': (appId: string) => void
+  /** `stay`: the launcher stays open also with "close on launch" on. */
+  'apps:launch': (appId: string, stay?: boolean) => void
   /** Takes away the notice that the app closed right after starting. */
   'apps:dismissClosed': (appId: string) => void
   /** Removes the app; files go to the Recycle Bin. For installs the launcher didn't make, only forgets them. */
@@ -205,6 +209,13 @@ export interface IpcInvoke {
   'settingsBackup:undo': (confirmId: string, closedByOwner: string[]) => UndoResult
   /** Looks again at which apps run, for the same confirm id. Null when the confirm id is old. */
   'settingsBackup:check': (confirmId: string) => RestorePreview | null
+  /**
+   * A new preview, with a new confirm id, of the file read for `backupId` (after its apps were installed, or when a preview
+   * has run out). The confirm ids before it stay invalid. Null when another file was opened or the preview was closed.
+   */
+  'settingsBackup:again': (backupId: string) => RestorePreview | null
+  /** Forgets the file read for `backupId`, and its confirm id. */
+  'settingsBackup:close': (backupId: string) => void
 
   /** The launcher's page says whether other windows cover it completely: the look at the running programs waits meanwhile. */
   'window:covered': (covered: boolean) => void

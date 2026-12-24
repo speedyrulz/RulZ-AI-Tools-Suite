@@ -1,12 +1,22 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import type { HomeFilter } from '@shared/arrange'
+import {
+  batchSummary,
+  INSTALL_BLOCKS_UPDATE_ALL,
+  INSTALL_RUNNING,
+  UPDATE_ALL_BLOCKS_INSTALL,
+  type BatchItem,
+  type BatchResult
+} from '@shared/backupInstall'
 import { appendLogLines } from '@shared/log'
 import { refFor } from '@shared/requirements'
+import type { PreviewAnswer, RestorePreview } from '@shared/settingsBackup'
 import type { SpaceWarning } from '@shared/space'
 import { updatable as updatableView } from '@shared/versions'
 import type { AppView, JobState, SelfUpdate, RequirementRef, RequirementStatus, Settings, ThemeName } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
+import { installBatch, type BatchProgress } from '../lib/installBatch'
 import { runQueue, type QueueResult } from '../lib/queue'
 import { applyThemeClass, initialTheme } from '../lib/theme'
 
@@ -22,6 +32,20 @@ let spaceWarned: Set<string> | null = null
 
 export function isActive(job: JobState | null | undefined): job is JobState {
   return !!job && !FINISHED.has(job.phase)
+}
+
+/** Installing the apps of a backup, and its end until the dialog that shows it is closed. */
+export interface BackupInstallState {
+  backupId: string
+  /** The preview the batch started from, then the new one made when it has ended. Null when that could not be made. */
+  preview: RestorePreview | null
+  running: boolean
+  cancelling: boolean
+  /** The apps of this batch, in the order they are installed. */
+  items: { appId: string; name: string }[]
+  progress: BatchProgress | null
+  /** Those of the apps that were not tried are there from the start; the others come as they end. */
+  results: BatchResult[]
 }
 
 interface AppsState {
@@ -45,6 +69,8 @@ interface AppsState {
   selfProgress: number | null
   /** True while Update all works through the apps one at a time. */
   updatingAll: boolean
+  /** Kept here, not in the dialog: closing that does not end the installs. */
+  backupInstall: BackupInstallState | null
 
   init: () => Promise<void>
   refresh: () => Promise<void>
@@ -53,6 +79,16 @@ interface AppsState {
   setHomeFilter: (filter: HomeFilter) => void
   dismissJob: (id: string) => void
   updateAll: () => Promise<void>
+  /** Opens a backup file. While its apps are being installed, or their end was not seen yet, gives that one's preview. */
+  openBackup: () => Promise<PreviewAnswer>
+  /** Installs `items` one after the other (see batchPlan). Refused, in words, while Update all runs. */
+  installFromBackup: (preview: RestorePreview, items: BatchItem[], left: BatchResult[]) => Promise<void>
+  /** Cancels the app being installed and leaves the rest. */
+  cancelBackupInstall: () => void
+  /** The restore dialog was closed. */
+  closeBackup: (backupId: string) => void
+  /** Which drives are short of space for installing these apps, asked once for all of them. It only warns. */
+  batchSpace: (appIds: string[]) => Promise<SpaceWarning[]>
   updateSettings: (patch: Partial<Settings>) => Promise<void>
   setTheme: (theme: ThemeName) => Promise<void>
 }
@@ -80,6 +116,7 @@ export const useApps = create<AppsState>((set, get) => ({
   selfUpdate: null,
   selfProgress: null,
   updatingAll: false,
+  backupInstall: null,
 
   init: async () => {
     // StrictMode runs effects twice in development; subscribe only once.
@@ -160,6 +197,10 @@ export const useApps = create<AppsState>((set, get) => ({
 
   updateAll: async () => {
     if (get().updatingAll) return
+    if (get().backupInstall?.running) {
+      toast.warning(INSTALL_BLOCKS_UPDATE_ALL)
+      return
+    }
     set({ updatingAll: true })
     let results: QueueResult[]
     try {
@@ -187,6 +228,85 @@ export const useApps = create<AppsState>((set, get) => ({
     const failed = results.length - updated
     if (failed) toast.warning(`Updated ${updated} of ${updated + failed} apps`)
     else if (updated > 1) toast.success(`Updated ${updated} apps`)
+  },
+
+  openBackup: async () => {
+    const batch = get().backupInstall
+    if (batch) {
+      if (batch.running && batch.preview) return { ok: true, preview: batch.preview }
+      const preview = await invoke('settingsBackup:again', batch.backupId).catch(() => null)
+      if (preview) {
+        set({ backupInstall: { ...batch, preview } })
+        return { ok: true, preview }
+      }
+      set({ backupInstall: null })
+    }
+    return invoke('settingsBackup:open')
+  },
+
+  installFromBackup: async (preview, items, left) => {
+    const refusal = get().backupInstall?.running ? INSTALL_RUNNING : get().updatingAll ? UPDATE_ALL_BLOCKS_INSTALL : null
+    if (refusal) {
+      toast.warning(refusal)
+      return
+    }
+    if (!items.length) return
+    const { backupId } = preview
+    // Set before anything waits, so that Update all can't start beside it.
+    const queued = items.map(({ appId, name }) => ({ appId, name }))
+    set({ backupInstall: { backupId, preview, running: true, cancelling: false, items: queued, progress: null, results: left } })
+    const patch = (change: (batch: BackupInstallState) => Partial<BackupInstallState>): void =>
+      set((s) => (s.backupInstall ? { backupInstall: { ...s.backupInstall, ...change(s.backupInstall) } } : {}))
+    try {
+      await installBatch(items, {
+        views: async () => {
+          const apps = await invoke('apps:list')
+          set({ apps })
+          return apps
+        },
+        job: (id) => get().jobs[id],
+        dismissJob: (id) => get().dismissJob(id),
+        defaultDir: (id) => invoke('apps:defaultDir', id),
+        install: (id, opts) => invoke('apps:install', id, opts),
+        installVersion: (id, tag) => invoke('apps:installVersion', id, tag),
+        hold: (id) => invoke('apps:setHold', id, true),
+        cancel: (id) => invoke('apps:cancel', id),
+        wait: waitForJob,
+        cancelled: () => get().backupInstall?.cancelling === true,
+        onStep: (progress) => patch(() => ({ progress })),
+        onResult: (result) => patch((b) => ({ progress: null, results: [...b.results, result] }))
+      })
+    } finally {
+      // The apps just installed can be restored in a new preview; the old confirm id stays as it was.
+      const next = await invoke('settingsBackup:again', backupId).catch(() => null)
+      patch(() => ({ preview: next, running: false, cancelling: false, progress: null }))
+      toast.info(batchSummary(get().backupInstall?.results ?? []).headline)
+    }
+  },
+
+  cancelBackupInstall: () => {
+    const batch = get().backupInstall
+    if (!batch?.running) return
+    set({ backupInstall: { ...batch, cancelling: true } })
+    // Between two jobs there is none to cancel: the queue sees the flag.
+    if (batch.progress) void invoke('apps:cancel', batch.progress.appId).catch(() => undefined)
+  },
+
+  closeBackup: (backupId) => {
+    const batch = get().backupInstall
+    if (batch?.running && batch.backupId === backupId) return
+    if (batch?.backupId === backupId) set({ backupInstall: null })
+    void invoke('settingsBackup:close', backupId).catch(() => undefined)
+  },
+
+  batchSpace: async (appIds) => {
+    try {
+      const items = await Promise.all(appIds.map(async (appId) => ({ appId, dir: await invoke('apps:defaultDir', appId) })))
+      return items.length ? await invoke('apps:space', items) : []
+    } catch (e) {
+      console.warn('Free space not checked:', errorMessage(e))
+      return []
+    }
   },
 
   updateSettings: async (patch) => {

@@ -172,8 +172,10 @@ apps in one file, and puts them back on this PC or another one.
 ![The restore list](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/settings-restore.png)
 
 1. Press **Back up settings** and choose where to save the file. Not in an app's settings folder: the launcher refuses that.
-2. To put settings back, install the apps, close them, and press **Restore...**. Some apps must have been started once, so
-   that their settings exist; the list says which.
+2. Press **Restore...** and open the file. Apps from the backup that are missing on this PC are listed with a tick:
+   **Install** installs the ticked ones, one after another (see [Installing the apps of a backup](#installing-the-apps-of-a-backup)).
+   Installed apps must be closed. Some must have been started once, so that their settings exist: the list says which and
+   has **Start it** for them. Close the app again, then choose **Check again**.
 3. Look through the list. Ordinary settings come back with their app. Tick the others one by one.
 4. Press **Restore**. **Undo** takes the last restore back, also after the launcher was restarted.
 
@@ -189,13 +191,24 @@ apps in one file, and puts them back on this PC or another one.
 - **These need a tick:** what belongs to one PC (ports, graphics cards, program folders), addresses outside this PC, and
   switches that let an app act by itself, open it to other devices, or ask you less. Each shows the value now and the value
   in the backup.
-- The list of installed apps is only a note for now: the launcher does not install from it. A backup with only that list
-  has nothing to restore.
 - Only the listed settings change. Everything else in an app's settings stays, and nothing is deleted.
 - A folder that is not on this PC is left out, and the list says so. Network folders (`\\server\share`) are left out too.
 - A setting you changed after the restore stays as you have it when you press **Undo**.
 - The Image Tournament's **Delete permanently** and the Model Library's holding time are never restored.
 - Enter your keys again on a new PC: **Settings**, then **Keys**, and in the apps that have their own.
+
+### Installing the apps of a backup
+
+- Every app goes to its default folder, with the optional parts and shortcuts it had. Nothing is started.
+- An app that was **held** is installed at its newest version first, then switched to the version you had, and held there. If
+  that release is gone, the nearest older one is offered. If your version was not found or could not be looked up, the app is not
+  ticked: tick it to get the newest version, not held.
+- An app you had added by hand is not ticked, because you may keep it somewhere else.
+- The launcher warns once when a drive is short of space for all ticked apps together.
+- You can close the window: installing goes on, and **Show progress** on the Maintenance page brings it back.
+  **Cancel installing** stops the current app and leaves out the rest.
+- **Update all** and an install from a backup never run at the same time. Settings can be restored once installing is done.
+- At the end you see how many apps were installed, and every app that was not, or not at its saved version, with the reason.
 
 ## Launcher updates
 
