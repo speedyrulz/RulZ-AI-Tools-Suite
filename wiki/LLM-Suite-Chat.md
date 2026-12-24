@@ -7,7 +7,7 @@ The Chat page (Ctrl+1) has your chats on the left, the conversation in the middl
 ## Chats
 
 - **New chat** (Ctrl+N) starts an empty chat with your default system prompt and sampling settings, or the selected model's own [Chat settings](LLM-Suite-Loading-Models#settings-per-mode). A chat is saved as you go.
-- Each chat has a **⋯** button with rename (double-clicking the chat also renames it), pin, move to a folder, duplicate and delete. **Delete moves the chat to the Recycle Bin.**
+- Each chat has a **⋯** button with rename, pin, move to a folder, duplicate, export and delete. Double-clicking the chat also renames it. **Delete moves the chat to the Recycle Bin.**
 - Use **New folder** to group chats, and the search box to filter by title. Pinned chats stay at the top. A folder's **⋯** menu has **Delete folder (keeps chats)**.
 - Click the chat's title above the conversation to rename it.
 
@@ -15,9 +15,12 @@ The Chat page (Ctrl+1) has your chats on the left, the conversation in the middl
 
 Type in the box at the bottom and press **Enter** (Shift+Enter for a new line). **Esc** or the stop button stops a reply. If a dialog or menu is open, or you are editing a message or a title, Esc closes or cancels that instead.
 
-The line under the message box says which model answers, and where: for example **Chatting with ... on vast.ai** for a model on a [rental](LLM-Suite-vast-ai), or that your messages go to OpenRouter for an [OpenRouter](LLM-Suite-OpenRouter) model. Settings an OpenRouter model does not take are greyed out in the chat settings panel.
+The line under the message box says which model answers, and where:
 
-If the model you picked isn't loaded yet, sending a message loads it first with its saved settings (for an OpenRouter model, it connects it). If it is already loading, the message waits for that load instead of restarting it (since 0.15.1).
+- **Chatting with ... on vast.ai** for a model on a [rental](LLM-Suite-vast-ai).
+- That your messages go to OpenRouter, for an [OpenRouter](LLM-Suite-OpenRouter) model. Settings such a model does not take are greyed out in the chat settings panel.
+
+If the model you picked isn't loaded yet, sending a message loads it first with its saved settings (an OpenRouter model is connected). If it is already loading, the message waits for that load instead of restarting it (since 0.15.1).
 
 ### Sending while it replies
 
@@ -26,20 +29,44 @@ You can keep typing while the model answers: **Enter** stops the reply and sends
 <details>
 <summary>More details</summary>
 
-Since 0.5.0 you can keep typing while a reply is being written, for example when you see the model thinking about something you already know the answer to. While a reply streams in the open chat:
+Since 0.5.0 you can keep typing while a reply is being written, for example when you see the model thinking about something you already know the answer to. A local model can't read new input in the middle of a reply, so both options stop the reply or wait for it.
 
-- **Enter** (or the arrow button) is **Send now**: the reply stops, what it had so far stays in the chat (its thinking too, marked *Stopped here to add your note*), and your note is sent right away. The note reaches the model together with a quote of its thinking so far, so it carries on from there instead of starting over. The restart is quick because the engine reuses what it already read.
-- **Ctrl+Enter** (or the clock button) is **Send after reply**: the note waits above the message box and is sent as soon as the reply finishes. Use its arrow to send it now instead, or **×** to cancel it. If you press Stop yourself, a waiting note stays there until you send or cancel it.
+**Send now** (**Enter**, or the arrow button)
 
-A local model can't read new input in the middle of a reply, which is why both options stop or wait for it.
+- The reply stops. What it had so far stays in the chat, its thinking too, marked *Stopped here to add your note*.
+- Your note is sent right away, together with a quote of the model's thinking so far, so it carries on from there instead of starting over.
+- The restart is quick because the engine reuses what it already read.
 
-Each reply shows its **tokens per second**, the number of generated tokens, the time to first token, the prompt size (and how much was served from cache), and why it stopped (**Finished**, **Hit the token limit**, **Called tools**, **Stopped** or **Error**). A reply from an [OpenRouter](LLM-Suite-OpenRouter) model also shows its **Cost at OpenRouter** when OpenRouter reports a cost above zero.
+**Send after reply** (**Ctrl+Enter**, or the clock button)
+
+- The note waits above the message box and is sent as soon as the reply finishes.
+- Use its arrow to send it now instead, or **×** to cancel it.
+- If you press Stop yourself, a waiting note stays there until you send or cancel it.
+
+</details>
+
+### The line under a reply
+
+Each reply shows its speed in tokens per second and why it stopped.
+
+<details>
+<summary>Everything the line shows</summary>
+
+- **Tokens per second**, the number of generated tokens and the time to first token.
+- The prompt size, and how much of it was served from cache.
+- Why it stopped: **Finished**, **Hit the token limit**, **Called tools**, **Stopped** or **Error**.
+- **Cost at OpenRouter** for a reply from an [OpenRouter](LLM-Suite-OpenRouter) model, when OpenRouter reports a cost above zero.
 
 </details>
 
 ### Reasoning
 
-Models that "think" before answering show a collapsible **Thinking** block with a running timer; it folds away when the answer starts. **Settings → New chats → Expand reasoning blocks by default** keeps them open, including in chats you open later. **Keep reasoning open after the answer** (since 0.4.0) only stops a block from folding when the answer starts, so older replies still open folded. Either way you can fold a block by clicking it.
+Models that "think" before answering show a collapsible **Thinking** block with a running timer; it folds away when the answer starts. You can fold or open a block by clicking it.
+
+Two switches in **Settings → New chats** change this:
+
+- **Expand reasoning blocks by default** keeps them open, including in chats you open later.
+- **Keep reasoning open after the answer** (since 0.4.0) only stops a block from folding when the answer starts, so older replies still open folded.
 
 ### Thinking mode
 
@@ -72,27 +99,50 @@ Click the paperclip, drag files onto the window, or paste.
 
 - **Images** (up to 20 MB) are sent to the model **if it was loaded with a vision projector**. Otherwise you get a warning and the images are ignored. See [Model Library](LLM-Suite-Model-Library#sidecar-files).
 - **Text and code files** (up to 2 MB) are inserted into your message as fenced code blocks.
-- **PDFs** (up to 50 MB, since 0.32.0): their text is inserted the same way, with a marker for each page, so it works with any model. It is cut at 400,000 characters, with a note. A scanned PDF has no text to read, so nothing is attached (there is no OCR). A long PDF fills the context quickly; let the model read parts of it with the [`read_pdf` tool](LLM-Suite-MCP-Tools#reading-pdfs) instead.
+- **PDFs** (up to 50 MB, since 0.32.0): their text is inserted the same way, with a marker for each page, so it works with any model.
+  - The text is cut at 400,000 characters, with a note.
+  - A scanned PDF has no text to read, so nothing is attached (there is no OCR).
+  - A long PDF fills the context quickly; let the model read parts of it with the [`read_pdf` tool](LLM-Suite-MCP-Tools#reading-pdfs) instead.
 
 </details>
 
 ### Working with messages
 
-Hover a message for its actions: **copy**, **edit**, **regenerate** (or resend, for your own message), **continue** (keep going from where a reply stopped), **branch** (copy the chat up to that message into a new chat) and **delete**. Editing your own message can resend it from that point.
+Hover a message for its actions:
 
-**Copy** copies the message's text without its reasoning. **Delete** on your own message also deletes the reply that answers it, so no answer is left without its question; on a reply it deletes only that reply. Since 0.6.0 a pop-up offers **Undo**, which puts the deleted messages back where they were. Delete is unavailable while a reply is being written.
+| Action | What it does |
+| --- | --- |
+| **Copy** | Copies the message's text without its reasoning. |
+| **Edit** | Changes the text. Editing your own message can resend it from that point. |
+| **Regenerate** (**Resend** on your own message) | Asks for the reply again. |
+| **Continue** | Keeps going from where a reply stopped. |
+| **Branch** | Copies the chat up to that message into a new chat. |
+| **Delete** | On your own message, also deletes the reply that answers it, so no answer is left without its question. On a reply, deletes only that reply. |
+
+Since 0.6.0 a pop-up offers **Undo** after a delete, which puts the deleted messages back where they were. Delete is unavailable while a reply is being written.
 
 ## Prompt library (0.72.0)
 
-Save prompts you use often and call them up by typing **/** in an empty chat box: `/sum` lists the prompts whose title starts with or contains "sum", the ones you use most first. **↑ ↓** choose, **Enter** or **Tab** uses one, **Esc** closes the list. The text goes into the box, where you can still change it before you send.
+Save prompts you use often and call them up by typing **/** in an empty chat box.
 
-A prompt can have fields, written `{{name}}` or `{{name|default}}`. Picking such a prompt asks for them in a small form (**Ctrl+Enter** inserts). `{{date}}`, `{{time}}` and `{{clipboard}}` fill themselves.
+- `/sum` lists the prompts whose title or text contains "sum": titles that start with it first, then the ones you use most.
+- **↑ ↓** choose, **Enter** or **Tab** uses one, **Esc** closes the list.
+- The text goes into the box, where you can still change it before you send.
 
-The **book** button next to the paperclip opens the library: **New prompt**, edit the title (the `/` command) and text, **Delete**, and **Import** or **Export** the whole list as JSON. **Save as prompt** on any message you wrote opens it with that text. The library is kept in `prompts.json` in the app's data folder.
+The **book** button next to the paperclip opens the library: **New prompt**, edit the title (the `/` command) and text, **Delete**, and **Import** or **Export** the whole list as JSON. **Save as prompt** on any message you wrote opens it with that text.
+
+<details>
+<summary>Prompts with fields, and where the library is kept</summary>
+
+- A prompt can have fields, written `{{name}}` or `{{name|default}}`. Picking such a prompt asks for them in a small form (**Ctrl+Enter** inserts).
+- `{{date}}`, `{{time}}` and `{{clipboard}}` fill themselves.
+- The library is kept in `prompts.json` in the app's data folder.
+
+</details>
 
 ## Token probabilities (0.75.0)
 
-Switch on **Token probabilities** in a chat's settings panel (right side). Each reply then keeps how likely every token was, with the model's five likeliest other picks.
+Switch on **Keep each token's probability** under **Token probabilities** in a chat's settings panel (right side). Each reply then keeps how likely every token was, with the model's five likeliest other picks.
 
 - The **%** button under a reply shows the reply token by token, shaded by how unsure the model was.
 - Click a token to see the other picks and their odds.
@@ -109,69 +159,124 @@ The **Compare** tab at the top of the Chat page (0.67.0) sends one prompt to two
 3. Vote **A**, **B**, **Tie** or **Skip** (keys 1, 2, 3 and S). Each vote updates the **Scoreboard**, an Elo rating across all your compares, worked out the same way as the [Writing benchmark](LLM-Suite-Writing-Mode).
 4. **Continue with A** (or B) turns that side into a normal chat with the same model, settings and LoRA strengths.
 
-**Blind mode** hides which candidate is which. The sides are shuffled each turn and nothing shows in either column until both have finished. The names, speeds and any errors appear after you vote. A blind compare of two *different* models needs both loaded before you start (with **Unload previous model on load** turned off), so no load during a turn gives the answer away. Blind compares of one model against itself load as usual.
+Compare runs on models on this PC. While it answers, nothing else (a chat, a batch, a phone job) uses the models. Sessions are saved and can be reopened or deleted from the Compare list.
 
-Compare runs on models on this PC. While it answers, nothing else (a chat, a batch, a phone job) uses the models. **Stop** ends both sides; if a model is still loading, Compare waits for the load to finish and unloads it again before anything else can start. Sessions are saved and can be reopened or deleted from the Compare list.
+**Blind mode** hides which candidate is which until you have voted.
+
+<details>
+<summary>Blind mode and stopping</summary>
+
+**Blind mode**
+
+- The sides are shuffled each turn, and nothing shows in either column until both have finished.
+- The names, speeds and any errors appear after you vote. **Continue with** appears once every turn is voted on or skipped.
+- A blind compare of two *different* models needs both loaded before you start (with **Settings → Models → Unload the previous model when loading another** turned off), so no load during a turn gives the answer away.
+- Blind compares of one model against itself load as usual.
+
+**Stop** ends both sides. If a model is still loading, Compare waits for the load to finish and unloads it again before anything else can start.
+
+</details>
 
 ### Judge model (0.76.0)
 
-**Judge…** in a compare (and in a [writing benchmark](LLM-Suite-Writing-Mode#writing-benchmark) run) lets a model of your choice, on this PC, a rental or OpenRouter, read both answers to each prompt and say which is better, with a one-line reason.
+**Judge…** in a compare (and in a [writing benchmark](LLM-Suite-Writing-Mode#writing-benchmark) run) lets a model of your choice, on this PC or at OpenRouter, read both answers to each prompt and say which is better, with a one-line reason.
 
-- **Both orders** (on by default) asks twice with the answers swapped. A judge that changes its mind gives a tie.
+- **Ask in both orders** (on by default) asks twice with the answers swapped. A judge that changes its mind gives a tie.
 - You can say what to judge on; the default asks for the more helpful, correct and well-written answer.
-- Verdicts are kept beside your votes, never in place of them. In blind mode the judge's verdict shows after you vote, and the run shows how often the judge agreed with you.
+- Verdicts are kept beside your votes, never in place of them. In blind mode the judge's verdict shows after you vote.
+- You also see how often the judge agreed with you.
 - The scoreboard switches between **Your votes** and **Judge's verdicts**.
 
 Judging runs in the background, one pair at a time, so chats can use the model between pairs. A stopped judging run carries on where it left off.
 
 ## Export and training data
 
-Since 0.63.0. **Export** in the chat header, in a chat's menu, or in a folder's menu:
+Since 0.63.0. **Export** in the chat header, in a chat's menu, or in a folder's menu saves chats as files, or turns the replies you liked into training data for RulZ LLM Trainer.
 
-- **Export as Markdown** or **Export as JSON** saves the chat (or every chat in the folder) into a folder you pick. The
-  Markdown has the model's thinking in a collapsed block, names the attachments and summarises tool calls. An existing
-  file is never overwritten: a number is added to the name. Files never go into the app's own data folder.
+- **Export as Markdown** or **Export as JSON** saves the chat (or every chat in the folder) into a folder you pick.
 - **Thumbs up / thumbs down** under a reply rate it. Click the same thumb again to take the rating back.
-- **Export training data…** (also **from all chats**) writes into a new, empty folder:
-  - `train.jsonl`: replies you rated up, kept after regenerating others away, or edited (your text is used), each with
-    the conversation before it.
-  - `pairs.jsonl`: preference pairs: the kept or rated-up reply over the ones you regenerated away or rated down, and
-    your edited text over the model's own.
-  - `manifest.json`: what was exported, and how many replies were left out and why.
+- **Export training data…** (also **from all chats**) writes three files into a new, empty folder:
 
-  RulZ LLM Trainer reads the folder as it is. RulZ LLM Trainer learns from every reply in a training row, so a reply
-  that comes after one you rated down, stopped, or that ended on an error or the token limit is left out of
-  `train.jsonl` (its pairs are still exported). Replies that were cut off, stopped, ended on an error or are empty are
-  never training targets; prompts with images are left out, and email addresses are replaced.
+| File | What is in it |
+| --- | --- |
+| `train.jsonl` | Replies you rated up, kept after regenerating others away, or edited (your text is used), each with the conversation before it. |
+| `pairs.jsonl` | Preference pairs: the reply you kept, rated up or edited over the ones you regenerated away (unless you had rated those up), and your edited text over the model's own. |
+| `manifest.json` | What was exported, and how many replies were left out and why. |
 
-Regenerated and edited replies are recorded from 0.63.0 on; older chats have only what you rate in them.
+RulZ LLM Trainer reads the folder as it is.
+
+<details>
+<summary>What is left out, and file details</summary>
+
+**Markdown and JSON**
+
+- The Markdown has the model's thinking in a collapsed block, names the attachments and summarises tool calls.
+- An existing file is never overwritten: a number is added to the name.
+- Files never go into the app's own data folder.
+
+**Training data**
+
+- RulZ LLM Trainer learns from every reply in a training row. So a reply that comes after one you rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still exported).
+- Replies that were cut off, stopped, ended on an error or are empty are never training targets.
+- Prompts with images are left out, and email addresses are replaced.
+- Regenerated and edited replies are recorded from 0.63.0 on; older chats have only what you rate in them.
+
+</details>
 
 ## Document folders (0.80.0)
 
 A chat can draw on folders of your own files: notes, Markdown, text, code and PDFs (scanned PDFs have no text).
 
-1. In **Settings ▸ Document folders**, choose an **embedding model**: a small GGUF embedding model from your models folder, such as nomic-embed-text, bge-small or multilingual-e5. It runs in its own `llama-server` on the CPU by default (**GPU layers 0**), so the chat model keeps the GPUs.
-2. **Add folder**. The app splits the files into parts and indexes them; the index lives in the app's data and your files are only read. It updates when files change and, since 0.95.2, when the app starts, and **Index again** does it by hand. Hidden folders, `node_modules`, `.git` and build folders are skipped.
+1. In **Settings ▸ Document folders**, choose an **embedding model**: a small GGUF embedding model from your models folder, such as nomic-embed-text, bge-small or multilingual-e5.
+2. **Add folder**. The app splits the files into parts and indexes them.
 3. In a chat's settings panel, tick the folders under **Document folders**.
 
-Each message then gets the parts of those files most related to it (6 by default, within a token budget you set), placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages); click it for the list and scores. **Try a search** in Settings shows what a message would get.
+Each message then gets the parts of those files most related to it, placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages); click it for the list and scores.
+
+<details>
+<summary>Indexing and settings</summary>
+
+- The embedding model runs in its own `llama-server` on the CPU by default (**GPU layers** 0), so the chat model keeps the GPUs.
+- The index lives in the app's data, and your files are only read.
+- The index updates when files change and, since 0.95.2, when the app starts. **Index again** does it by hand.
+- Hidden folders, `node_modules`, `.git` and build folders are skipped.
+- A message gets 6 parts by default (**Parts per message**), within a token budget you set (**Most tokens they take**, 3,000 by default).
+- **Try a search** in Settings shows what a message would get.
+
+</details>
 
 Chats with OpenRouter models get no parts unless you switch on **Also for OpenRouter chats**, because the text would then leave your PC.
 
 ## Voice (0.81.0)
 
-**Dictation.** The microphone button next to the chat box (or **Ctrl+Shift+Space**) records until you click it again; whisper.cpp then writes the words into the box. The same button is in Writing's scene editor (it types at the cursor), the character interview and Adventure. Audio stays on your PC.
+**Dictation.** The microphone button next to the chat box (or **Ctrl+Shift+Space**) records until you click it again; whisper.cpp then writes the words into the box. Audio stays on your PC.
+
+The same button is in Writing's scene editor (it types at the cursor), the character interview and Adventure.
 
 **Read-aloud.** The speaker button under a reply reads it aloud (code, links and thinking are skipped); click it again to stop. **Read new replies aloud** in Settings does it for every reply.
 
 **Setting it up** in **Settings ▸ Voice**:
 
-- **Get whisper.cpp** (CPU or CUDA) downloads the official Windows build from whisper.cpp's GitHub release, checked against GitHub's sha256. Or point to your own `whisper-server.exe`.
-- **Get speech model** downloads a whisper model (Base or Small, English-only or any language, or Large v3 turbo), checked against its sha256. Base and Small are fast enough on the CPU, which is the default (**Use the GPU** off).
-- **Language**: detect, or a fixed language.
-- Read-aloud uses `llama-tts` from your llama.cpp build (build the `llama-tts` target too) with the OuteTTS and WavTokenizer models: **Get read-aloud models** downloads them (670 MB). It runs on the GPU by default (**GPU layers**; 0 for the CPU, slow).
+- For dictation: **Get whisper.cpp** (CPU or CUDA), then **Get speech model**.
+- For read-aloud: build the `llama-tts` target of your llama.cpp too, then **Get read-aloud models** (670 MB).
 
-whisper.cpp starts on first use and stops after ten idle minutes.
+<details>
+<summary>More about the voice settings</summary>
+
+**Dictation**
+
+- **Get whisper.cpp** downloads the official Windows build from whisper.cpp's GitHub release, checked against GitHub's sha256. Or point to your own `whisper-server.exe`.
+- **Get speech model** downloads a whisper model (Base or Small, English-only or any language, or Large v3 turbo), checked against its sha256.
+- Base and Small are fast enough on the CPU, which is the default (**Use the GPU** off).
+- **Language**: detect, or a fixed language.
+- whisper.cpp starts on first use and stops after ten idle minutes.
+
+**Read-aloud**
+
+- It uses `llama-tts` from your llama.cpp build with the OuteTTS and WavTokenizer models.
+- It runs on the GPU by default (**GPU layers**; 0 for the CPU, slow).
+
+</details>
 
 ## Context
 
@@ -215,12 +320,23 @@ Each chat's system prompt, sampling, thinking and tool settings, which you can s
 | **Sampling** | Temperature, Top K, Top P, Min P, repeat, presence and frequency penalties, max response tokens, seed and stop strings. The reset button restores the model's own defaults for the chat's mode, or those from **Settings → New chats**. |
 | **Repetition and variety** | DRY, XTC and **Avoid words** (see below). A badge shows how many are on. |
 | **Thinking** | Thinking on or off, reasoning effort, thinking budget and budget message. See [Thinking mode](#thinking-mode). |
+| **Token probabilities** | Keeps how likely each token of a reply was. See [Token probabilities](#token-probabilities-0750). |
+| **Document folders** | The folders of your own files this chat draws on. See [Document folders](#document-folders-0800). |
 | **Tools (MCP)** | **Let the model use tools** switches tool use on or off, and in on-demand mode it lists the tools loaded in this chat (click one to unload it, or **Clear**). See [MCP Tools](LLM-Suite-MCP-Tools). |
-| **Adapters** (0.18.0+) | Shown when the chat's model was loaded with [LoRA adapters](LLM-Suite-Loading-Models#lora-adapters): an on/off switch, a 0–2 strength slider and a number box (-4 to 4) for each, starting from the strengths it was loaded with. **Use model defaults** goes back to them. Changes apply from the next message without reloading, but the model processes the chat again from the start. Models at OpenRouter have no adapters. |
+| **Adapters** (0.18.0+) | On/off and strength of each LoRA adapter the chat's model was loaded with (see below). |
 | **Structured output** | Constrain replies to a JSON schema. The schema must be valid JSON. |
 | **Context** | The overflow behaviour described above. |
 
-The preset, system prompt, sampling, thinking, adapter and structured output settings belong to each chat, so changing them doesn't affect your other chats. The **Let the model use tools** switch and the **Context** choice are app-wide: they apply to every chat.
+**Adapters**
+
+- Each [LoRA adapter](LLM-Suite-Loading-Models#lora-adapters) has an on/off switch, a 0–2 strength slider and a number box (-4 to 4), starting from the strengths it was loaded with. **Use model defaults** goes back to them.
+- Changes apply from the next message without reloading, but the model processes the chat again from the start.
+- Models at OpenRouter have no adapters.
+
+**Which chats a setting applies to**
+
+- **Let the model use tools** and the **Context** choice are app-wide: they apply to every chat.
+- All the others belong to each chat, so changing them doesn't affect your other chats.
 
 </details>
 
@@ -233,9 +349,9 @@ Three optional samplers for long creative writing that cut word-for-word repeats
 
 Three samplers that help with long creative writing. All are off by default, so chats you don't change send the same requests as before.
 
-- **DRY** penalises text that would repeat an earlier passage word for word, which works better for prose than **Repeat penalty** (that one also penalises common words and names). Turn it on with **DRY multiplier** (0.8 is typical). **Sequence breakers** reset the matching; add character names there so DRY doesn't steer away from them.
+- **DRY** penalises text that would repeat an earlier passage word for word, which works better for prose than **Repeat penalty** (that one also penalises common words and names). Turn it on with **DRY multiplier** (0.8 is typical). **DRY sequence breakers** reset the matching; add character names there so DRY doesn't steer away from them.
 - **XTC** now and then removes the most likely next words when several are likely, for less predictable prose. **XTC probability** turns it on (0.5 is typical); **XTC threshold** above 0.5 turns it off.
-- **Avoid words** discourages each word you list, one per line, at the **Strength** you set (100 means effectively never). It works on tokens, so list distinctive words such as *tapestry* or *testament*: in a phrase made of common words, every word of it would be avoided.
+- **Avoid words** discourages each word you list, one per line, at the **Avoid strength** you set (100 means effectively never). It works on tokens, so list distinctive words such as *tapestry* or *testament*: in a phrase made of common words, every word of it would be avoided.
 
 DRY and XTC can also be set as a model's defaults in its load settings, and the [local API server](LLM-Suite-Local-API-Server) accepts them in a model's load config.
 

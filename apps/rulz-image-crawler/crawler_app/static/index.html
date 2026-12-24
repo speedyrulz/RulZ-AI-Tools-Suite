@@ -193,6 +193,11 @@
   .link-btn:hover:not(:disabled):not(.primary) { background: none; border-color: transparent; }
   progress.bar { width: 100%; height: 10px; display: block; margin: 8px 0; accent-color: var(--accent); }
   .export-note { margin: 8px 0; }
+  .slider select { width: auto; }
+  /* Removed pictures (1.19.0): dimmed, with their buttons and the "Removed" label left clear; no Remove while a search runs */
+  .card.removed .thumb, .card.removed .meta > :not(.links):not(.mark-row):not(.pill) { opacity: .45; }
+  .card .meta > .pill { align-self: flex-start; }
+  #grid:not(.can-remove) .remove-btn { display: none; }
 </style>
 </head>
 <body>
@@ -314,6 +319,9 @@
           <div class="check" title="Only follow links in the start address's folder and below, e.g. /gallery/cats/... but not /blog/"><input id="stayInPath" type="checkbox"><label for="stayInPath" style="margin:0;color:inherit;font-size:inherit">Stay in this folder</label></div>
         </div>
         <div class="field web-only">
+          <div class="check" title="Also read the next pages of a gallery or list, even past Max link depth. Max pages and your link patterns still apply to them"><input id="followNext" type="checkbox" checked><label for="followNext" style="margin:0;color:inherit;font-size:inherit">Follow Next page links</label></div>
+        </div>
+        <div class="field web-only">
           <div class="check"><input id="robots" type="checkbox"><label for="robots" style="margin:0;color:inherit;font-size:inherit">Respect robots.txt</label></div>
         </div>
       </div>
@@ -420,10 +428,24 @@
       <label for="minConf" style="margin:0">Show confidence ≥ <b id="minConfVal">0.70</b></label>
       <input id="minConf" type="range" min="0.7" max="1" step="0.01" value="0.7">
       <span id="shownCount" class="hint"></span>
+      <label for="matchSort" style="margin:0">Sort by</label>
+      <select id="matchSort">
+        <option value="found">Order found</option>
+        <option value="conf-high">Confidence, high to low</option>
+        <option value="conf-low">Confidence, low to high</option>
+        <option value="large">Largest first</option>
+        <option value="small">Smallest first</option>
+        <option value="page">Source page</option>
+      </select>
       <a id="zipBtn" class="btn primary" href="#">Download shown as zip</a>
       <button id="exportBtnOpen" type="button" class="hidden">Export as training dataset</button>
       <button id="sendBtn" type="button" class="hidden"
               title="Opens every kept picture of this search in RulZ Image Preparer (the confidence slider does not change what is sent). Nothing is moved or copied.">Send to Image Preparer</button>
+    </div>
+    <div id="removedNote" class="banner hidden" role="status"></div>
+    <div id="removeError" class="error hidden" role="alert"></div>
+    <div id="removedBox" class="chips hidden">
+      <button id="showRemovedBtn" type="button" aria-pressed="false">Show removed (0)</button>
     </div>
     <div id="sendNote" class="folder hint hidden" role="status"></div>
     <div id="folder" class="folder hint"></div>
@@ -448,6 +470,23 @@
           <div id="rvNearEmpty" class="empty hidden">No near-misses were kept for this description.</div>
         </div>
       </div>
+      <div class="rule-block hidden" id="measureBox">
+        <h3 id="measureTitle">Which confidence fits your marks</h3>
+        <div id="measureNeed" class="hint"></div>
+        <div id="measureFigures">
+          <div class="side-by-side">
+            <div id="measureCurrent"></div>
+            <div>
+              <div id="measureSuggested"></div>
+              <div class="actions" style="margin-top:8px">
+                <button id="useConfBtn" type="button">Use this confidence</button>
+              </div>
+            </div>
+          </div>
+          <div id="measureUse" class="hint" role="status"></div>
+        </div>
+        <div id="measureNote" class="hint"></div>
+      </div>
       <div class="rule-block" id="teachBox">
         <h3 id="teachTitle">Teach it</h3>
         <div id="teachCount" class="hint"></div>
@@ -465,6 +504,10 @@
           <button id="suggestBtn" type="button">Suggest a tighter checklist</button>
           <button id="recheckBtn" type="button">Re-check this run</button>
           <a id="exportBtn" class="btn hidden" href="#">Export labels</a>
+        </div>
+        <div id="chosenBox" class="hidden">
+          <span id="chosenNote" class="hint" role="status"></span>
+          <button id="chosenClear" type="button" class="link-btn" aria-label="Clear the chosen re-check confidence">Clear</button>
         </div>
         <div id="suggestNote" class="hint" role="status"></div>
         <div class="hint">Re-check judges the pictures already saved in this search again, with the new checklist of every description
@@ -617,12 +660,12 @@
     ["pages_blocked", "pages skipped (robots.txt or redirected away)"],
     ["images_blocked", "pictures skipped (robots.txt)"],
     ["links_filtered", "links skipped (your link patterns)"],
-    ["near_misses", "near-misses kept"], ["seen_before", "seen before, skipped"],
+    ["near_misses", "near-misses kept"], ["seen_before", "seen before, skipped"], ["next_pages", "next pages followed"],
   ];
   // Shown only when non-zero.
   const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "near_duplicates", "skipped",
                                   "originals", "too_small_mp", "pages_blocked", "images_blocked", "links_filtered",
-                                  "near_misses", "seen_before"]);
+                                  "near_misses", "seen_before", "next_pages"]);
   const FINAL = new Set(["done", "cancelled", "failed"]);
   const STATUS_TEXT = { starting: "Starting", running: "Running", paused: "Paused", done: "Done",
                         cancelled: "Cancelled", failed: "Failed" };
@@ -995,6 +1038,7 @@
         put("delay", opts.page_delay_s);
         tick("originals", opts.prefer_originals);
         tick("stayInPath", opts.stay_in_path);
+        $("followNext").checked = !!opts.follow_next;  // not tick(): a search from before 1.18.0 ran without it
         tick("robots", opts.respect_robots);
         $("followInclude").value = (opts.follow_include || []).join("\n");
         $("followExclude").value = (opts.follow_exclude || []).join("\n");
@@ -1067,6 +1111,7 @@
     };
     if (!folderMode) {  // folder scans ignore link patterns
       const lines = (id) => $(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      body.follow_next = $("followNext").checked;
       body.follow_include = lines("followInclude");
       body.follow_exclude = lines("followExclude");
       for (const [list, box] of [[body.follow_include, "Only follow links containing"],
@@ -1160,6 +1205,8 @@
     status = null;  // the previous run's final status must not leak into this one (renderCounts, onerror)
     problems = [];
     matches.clear();
+    runRemoved = new Set();
+    runRemovedProblem = "";
     showLive();
     setError($("runError"), "");
     show($("progress"), true);
@@ -1176,6 +1223,7 @@
     es = new EventSource(`/api/runs/${id}/events`);
     es.addEventListener("snapshot", (ev) => {
       const run = JSON.parse(ev.data).run;
+      setRunRemoved(run);
       syncMatches(run.matches);
       renderStats(run.stats, run.current_page);
       renderErrors(run.errors);
@@ -1232,11 +1280,12 @@
   }
 
   async function refreshSnapshot() {
-    const id = runId;
+    const id = runId, seq = removeSeq;
     try {
       const run = await api(`/api/runs/${id}`);
       if (id !== runId) return;  // another run is shown now: this answer is for the old one
       // Saves that finished after the stream closed (a Cancel during a save) show here.
+      if (seq === removeSeq) setRunRemoved(run);  // else a Remove was made meanwhile: this answer may be older
       syncMatches(run.matches);
       renderErrors(run.errors);
       renderStats(run.stats, null);
@@ -1245,7 +1294,9 @@
     loadHistory();
   }
 
+  let lastStats = {};  // the current search's, to repaint its match count after a Remove
   function renderStats(stats, current) {
+    lastStats = stats;
     const box = $("stats");
     const folder = runSource === "folder";
     box.replaceChildren(...STAT_LABELS
@@ -1289,7 +1340,12 @@
   // ---- results -----------------------------------------------------------------------------
   // The grid shows either the current search (live) or a past one from the history list. With several
   // descriptions, chips choose one (chip = its tag id) or "All" (chip = null).
-  let view = { live: true, base: null, count: 0, shown: 0, tags: [], mode: "any", chip: null };
+  let view = { live: true, base: null, count: 0, shown: 0, tags: [], mode: "any", chip: null,
+               removed: new Set(), removedProblem: "", showRemoved: false };
+  // Removed pictures (1.19.0). The current search's are kept apart from the view, so that they are still known after
+  // a past search was looked at. removed_problem: why the list cannot be read; every picture is shown then.
+  let runRemoved = new Set(), runRemovedProblem = "";
+  let removeSeq = 0, removing = 0;  // Removes and Restores made, and those still on their way
   let viewSeq = 0;  // goes up whenever another search is chosen or shown: a slow answer for an earlier choice is dropped
   let sendReady = false;  // Send to: this page is on this PC and the suite launcher is there (/api/health says so)
 
@@ -1309,18 +1365,66 @@
   }
   const visible = (m) => !m.replaced_by;
 
+  // ---- sort by (1.19.0): the view only, never the zip, an export or the files -------------------------
+  const foundAt = new WeakMap();  // match -> running number: "Order found" survives cards being made again
+  let foundCount = 0;
+  const byText = new Intl.Collator(undefined, { numeric: true }).compare;  // page2 before page10
+  const pixels = (m) => (m.width && m.height ? m.width * m.height : null);
+  // The confidence a card shows: the chosen description's, else the match's own.
+  function headConfidence(m) {
+    const own = view.chip !== null ? (m.tags || {})[view.chip] : null;
+    return Number(own ? own.confidence : m.confidence);
+  }
+  const confidenceKey = (m) => (Number.isFinite(headConfidence(m)) ? headConfidence(m) : null);
+  const SORTS = {  // value -> [what is compared (null = not known), direction]
+    "conf-high": [confidenceKey, -1], "conf-low": [confidenceKey, 1],
+    large: [pixels, -1], small: [pixels, 1], page: [(m) => m.page || null, 1],
+  };
+  let sortBy = "found";
+  try { const kept = localStorage.getItem("matchSort"); if (Object.hasOwn(SORTS, kept)) sortBy = kept; } catch {}
+  $("matchSort").value = sortBy;
+  // Not known goes last in either direction; ties stay in the order found.
+  function compareCards(a, b) {
+    const x = a._match, y = b._match;
+    if (Object.hasOwn(SORTS, sortBy)) {
+      const [key, direction] = SORTS[sortBy], p = key(x), q = key(y);
+      if (p === null || q === null) {
+        if (p !== q) return p === null ? 1 : -1;
+      } else {
+        const d = typeof p === "string" ? byText(p, q) : p - q;
+        if (d) return direction * d;
+      }
+    }
+    return foundAt.get(x) - foundAt.get(y);
+  }
+  // Moves the cards there are, so that no thumbnail is loaded again.
+  function sortGrid() { $("grid").append(...[...$("grid").children].sort(compareCards)); }
+  $("matchSort").addEventListener("change", () => {
+    sortBy = $("matchSort").value;
+    try { localStorage.setItem("matchSort", sortBy); } catch {}
+    sortGrid();
+  });
+
   function addMatch(m) {
     if (!visible(m) || matches.has(m.sha256)) return;  // hidden behind a larger copy: never shown
     matches.set(m.sha256, m);
+    foundAt.set(m, ++foundCount);
     if (!view.live) return;
     // Only the new card is checked against the slider: re-checking every card for each new match
     // made a big run's page slower with every match.
     const c = card(m);
+    const gone = paintRemoved(c);
     const on = passes(c, Number($("minConf").value));
-    show(c, on);
-    $("grid").append(c);
-    view.count = matches.size;
-    if (on) view.shown++;
+    show(c, on && (view.showRemoved || !gone));
+    // Its sorted place, found by halving: the cards there already are in order.
+    const cards = $("grid").children;
+    let lo = 0, hi = cards.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (compareCards(cards[mid], c) <= 0) lo = mid + 1; else hi = mid;
+    }
+    $("grid").insertBefore(c, cards[lo] || null);
+    if (!gone) { view.count++; if (on) view.shown++; }
     renderCounts();
   }
 
@@ -1341,11 +1445,105 @@
     if (!matches.delete(sha256) || !view.live) return;
     const c = [...$("grid").children].find(x => x._match && x._match.sha256 === sha256);
     if (!c) return;
-    if (!c.classList.contains("hidden")) view.shown--;
+    const gone = c.classList.contains("removed");
+    if (!gone && !c.classList.contains("hidden")) view.shown--;
+    if (!gone) view.count--;
     c.remove();
-    view.count = matches.size;
     renderCounts();
   }
+
+  // ---- remove and restore (1.19.0) -------------------------------------------------------------------
+  // What a snapshot of the current search says about its removed pictures.
+  function setRunRemoved(run) {
+    const next = new Set(run.removed || []), problem = run.removed_problem || "";
+    const same = problem === runRemovedProblem && next.size === runRemoved.size && [...next].every(f => runRemoved.has(f));
+    runRemoved = next;
+    runRemovedProblem = problem;
+    if (same || !view.live) return;
+    view.removed = new Set(next);
+    view.removedProblem = problem;
+    renderMatches();
+    redrawReview();
+  }
+
+  // Review's cards say which are removed: drawn again now when they are on screen, else when the tab is opened.
+  function redrawReview() {
+    if (!review) return;
+    review.drawn = null;
+    if (tab === "review" && review.name === view.name) renderReview();
+  }
+
+  // A card's Removed state and its button; true when the picture is removed.
+  function paintRemoved(c) {
+    const file = c._match.file, gone = view.removed.has(file), word = gone ? "Restore" : "Remove";
+    c.classList.toggle("removed", gone);
+    const b = c.querySelector(".remove-btn");
+    b.textContent = word;
+    b.setAttribute("aria-label", `${word} ${file}`);
+    b.title = gone
+      ? "Puts this picture back into the whole search, for all its descriptions."
+      : "Takes this picture out of the whole search, for all its descriptions: the counts, the zip, the export and " +
+        "Review's re-check leave it out. The file stays on this PC, and Restore brings it back.";
+    return gone;
+  }
+
+  async function changeRemoved(c, button) {
+    const name = view.name, file = c._match.file, removed = !view.removed.has(file);
+    if (!name) return;
+    const word = removed ? "remove" : "restore";
+    const hadFocus = document.activeElement === button;
+    setError($("removeError"), "");
+    button.disabled = true;
+    const seq = ++removeSeq;
+    removing++;
+    let answer;
+    try {
+      answer = await api(`/api/history/${encodeURIComponent(name)}/removed`,
+                         { method: "POST", body: JSON.stringify({ file, removed }) });
+    } catch (e) {
+      if (view.name === name) setError($("removeError"), `Couldn't ${word} the picture: ${e.message}`);
+      else {
+        $("historyError").textContent = `Couldn't ${word} a picture in ${name}: ${e.message}`;
+        show($("historyError"), true);
+      }
+      button.disabled = false;
+      if (hadFocus && button.isConnected) button.focus();
+      return;
+    } finally {
+      removing--;
+      button.disabled = false;
+    }
+    const alone = seq === removeSeq && !removing;
+    removeSeq++;  // a snapshot asked for while this was on its way is older than this answer
+    // The server's whole list, unless another change was on its way at the same time: two answers can arrive in either
+    // order, so the one that comes last may be the older list. Then only this one picture is changed.
+    const updated = (set) => {
+      if (alone) return new Set(answer.removed);
+      if (removed) set.add(file); else set.delete(file);
+      return set;
+    };
+    const current = folderName(liveFolder) === name;
+    if (current) { runRemoved = updated(runRemoved); runRemovedProblem = ""; }
+    if (view.name === name) {
+      view.removed = updated(view.removed);
+      view.removedProblem = "";  // it was written, so the list is sound again
+      renderMatches();
+      redrawReview();
+      if (view.live) renderStats({ ...lastStats, matches: view.count }, null);
+      // The card may be hidden now: the keyboard goes on to the next one.
+      if (hadFocus && button.isConnected) {
+        const cards = [...$("grid").children], at = cards.indexOf(c);
+        const next = [c, ...cards.slice(at + 1), ...cards.slice(0, at).reverse()].find(x => !x.classList.contains("hidden"));
+        (next ? next.querySelector(".remove-btn") : $("showRemovedBtn")).focus();
+      }
+    }
+    loadHistory();
+  }
+
+  $("showRemovedBtn").addEventListener("click", () => {
+    view.showRemoved = !view.showRemoved;
+    renderMatches();
+  });
 
   // "Only follow links containing: a, b. Never follow links containing: c." for a search that used link patterns.
   function patternsText(options) {
@@ -1364,6 +1562,7 @@
   }
   function resetSlider() {
     const min = sliderMin();
+    $("minConf").step = "0.01";
     $("minConf").min = String(min);
     $("minConf").value = String(min);
     $("minConfVal").textContent = min.toFixed(2);
@@ -1376,30 +1575,35 @@
     if (!several) { box.replaceChildren(); return; }
     const chip = (label, id) => {
       const b = el("button", { type: "button", "aria-pressed": String(view.chip === id) }, label);
-      b.addEventListener("click", () => {
-        view.chip = id;
-        renderChips();
-        resetSlider();
-        // each card's headline confidence and evidence are the chosen description's
-        $("grid").replaceChildren(...[...$("grid").children].map(c => card(c._match)));
-        renderMatches();
-      });
+      b.addEventListener("click", () => chooseChip(id));
       return b;
     };
     box.replaceChildren(chip("All", null), ...view.tags.map(t => chip(tagLabel(t), t.id)));
+  }
+  function chooseChip(id) {
+    view.chip = id;
+    renderChips();
+    resetSlider();
+    // each card's headline confidence and evidence are the chosen description's, and so is its sorted place
+    $("grid").replaceChildren(...[...$("grid").children].map(c => card(c._match)));
+    sortGrid();
+    renderMatches();
   }
 
   function showView(v, list, tags, mode, title, folder, note) {
     viewSeq++;
     const shownList = list.filter(visible);
-    view = { ...v, count: shownList.length, shown: 0, tags, mode, chip: null };
+    view = { removed: new Set(), removedProblem: "", ...v, count: 0, shown: 0, tags, mode, chip: null, showRemoved: false };
+    shownList.forEach(m => foundAt.set(m, ++foundCount));
     review = null;  // another search: its review is read again when the tab is opened
     setError($("reviewError"), "");
+    setError($("removeError"), "");
     sendSay("");  // what was said about sending another search's pictures
     selectTab("matches", false);
     $("patternsNote").textContent = note || "";
     $("resultsTitle").textContent = title;
     $("grid").replaceChildren(...shownList.map(card));
+    sortGrid();
     renderChips();
     resetSlider();
     $("folder").textContent = folder ? `Saved to: ${folder}` : "";
@@ -1410,8 +1614,8 @@
   }
 
   function showLive() {
-    showView({ live: true, base: `/api/runs/${runId}`, name: folderName(liveFolder) }, [...matches.values()], runTags, runMode, "4. Matches",
-             liveFolder, runNote);
+    showView({ live: true, base: `/api/runs/${runId}`, name: folderName(liveFolder), removed: new Set(runRemoved),
+               removedProblem: runRemovedProblem }, [...matches.values()], runTags, runMode, "4. Matches", liveFolder, runNote);
   }
   $("backToRun").addEventListener("click", () => {
     showLive();
@@ -1439,8 +1643,8 @@
     const meta = el("div", { class: "meta" });
     // A chip chosen: that description's confidence and evidence; else the match's own (best or weakest).
     const own = view.chip !== null ? (m.tags || {})[view.chip] : null;
-    const head = own ? { confidence: Number(own.confidence), evidence: own.evidence } : m;
-    meta.append(el("span", { class: "conf" }, `${Math.round(head.confidence * 100)}% confident`),
+    const head = own || m;
+    meta.append(el("span", { class: "conf" }, `${Math.round(headConfidence(m) * 100)}% confident`),
                 el("span", { class: "evidence" }, head.evidence || ""));
     if (view.tags.length > 1) {
       const got = passedTags(m);
@@ -1454,8 +1658,12 @@
     links.append(el("a", { href: fileUrl, download: m.file }, "Download"));
     if (m.url && !/^https?:|^\(inline/.test(m.url)) meta.append(el("span", { class: "path" }, `From ${m.url}`));
     if (/^https?:/.test(m.page)) links.append(el("a", { href: m.page, target: "_blank", rel: "noopener noreferrer" }, "Source page"));
+    const remove = el("button", { type: "button", class: "link-btn remove-btn" });
+    remove.addEventListener("click", () => changeRemoved(c, remove));
+    links.append(remove);
     meta.append(links);
     c.append(thumb, meta);
+    paintRemoved(c);
     return c;
   }
 
@@ -1476,12 +1684,16 @@
   // The slider moved or the view changed: re-check every card.
   function renderMatches() {
     const min = Number($("minConf").value);
-    let shown = 0;
+    let count = 0, shown = 0;
     for (const c of $("grid").children) {
+      const gone = paintRemoved(c);
       const on = passes(c, min);
-      show(c, on);
+      show(c, on && (view.showRemoved || !gone));
+      if (gone) continue;  // in neither number
+      count++;
       if (on) shown++;
     }
+    view.count = count;
     view.shown = shown;
     renderCounts();
   }
@@ -1489,12 +1701,20 @@
   function renderCounts() {
     const min = Number($("minConf").value);
     $("shownCount").textContent = `${view.shown} of ${view.count} shown`;
-    show($("emptyMsg"), view.count === 0);
-    $("emptyMsg").textContent = !view.live || FINAL.has(status) ? "No matching images were found." : "No matches yet.";
+    const gone = $("grid").childElementCount - view.count;
+    if (!gone) view.showRemoved = false;  // all restored: the next Remove hides its card again
+    show($("removedBox"), gone > 0);
+    $("showRemovedBtn").textContent = `Show removed (${gone})`;
+    $("showRemovedBtn").setAttribute("aria-pressed", String(view.showRemoved));
+    $("removedNote").textContent = view.removedProblem;
+    show($("removedNote"), !!view.removedProblem);
+    show($("emptyMsg"), view.count === 0 && !view.showRemoved);
+    $("emptyMsg").textContent = gone ? "Every match of this search is removed. Press Show removed to see them."
+      : !view.live || FINAL.has(status) ? "No matching images were found." : "No matches yet.";
     const zip = $("zipBtn");
     const tag = view.chip !== null ? `&tag=${encodeURIComponent(view.chip)}` : "";
     zip.href = view.base ? `${view.base}/zip?min_confidence=${min}${tag}` : "#";
-    show(zip, view.shown > 0);
+    show(zip, view.shown > 0 && !view.removedProblem);  // a plain link: it would open the server's refusal
     updateTabs();
     show($("exportBtnOpen"), exportable());
   }
@@ -1544,6 +1764,7 @@
   function reviewable() { return !!view.name && (!view.live || FINAL.has(status)); }
   function updateTabs() {
     const on = reviewable();
+    $("grid").classList.toggle("can-remove", on);
     show($("resultsTabs"), on);
     show($("exportBtnOpen"), on && view.shown > 0);
     show($("sendBtn"), on && sendReady && view.count > 0);
@@ -1568,7 +1789,7 @@
     $("rvMatchesTitle").textContent = "Matches";
     $("rvNearTitle").textContent = "Near-misses";
     $("teachTitle").textContent = "Teach it";
-    for (const id of ["reviewChips", "rvMatchesEmpty", "rvNearEmpty", "exportBtn"]) show($(id), false);
+    for (const id of ["reviewChips", "rvMatchesEmpty", "rvNearEmpty", "exportBtn", "measureBox", "chosenBox"]) show($(id), false);
     $("oldRubric").value = $("newRubric").value = "";
     $("suggestBtn").textContent = "Suggest a tighter checklist";
     $("suggestBtn").disabled = $("recheckBtn").disabled = true;
@@ -1584,7 +1805,9 @@
       const d = await api(`/api/history/${encodeURIComponent(name)}/review`);
       if (name !== view.name) return;  // another search is shown now
       review = { name, near: d.near_misses, labels: d.labels, capped: d.near_misses_capped, capMsg: d.capped_message,
-                 tag: view.tags.length ? view.tags[0].id : null, newRubric: {}, busy: false, suggesting: false, shown: { matches: [], near: [] } };
+                 tag: view.tags.length ? view.tags[0].id : null, newRubric: {}, busy: false, suggesting: false, shown: { matches: [], near: [] },
+                 // the figures per description; the confidence chosen for a re-check; which mark's answer they are from
+                 stats: d.stats || {}, threshold: {}, sent: {}, painted: {} };
       renderReview();
     } catch (e) {
       if (name === view.name) setError($("reviewError"), `Couldn't open the review: ${e.message}`);
@@ -1642,6 +1865,10 @@
     meta.append(el("span", { class: "conf" }, kind === "match" ? `${conf}% confident` : `Said ${r.match ? "yes" : "no"}, ${conf}% sure`),
                 el("span", { class: "evidence" }, r.evidence || ""));
     if (sizeText(entry)) meta.append(el("span", { class: "dims" }, sizeText(entry)));
+    if (kind === "match" && view.removed.has(key)) {  // still markable: a mark says what it is, not that it is wanted
+      c.classList.add("removed");
+      meta.append(el("span", { class: "pill" }, "Removed"));
+    }
     meta.append(markRow(key));
     c.append(thumb, meta);
     return c;
@@ -1674,11 +1901,19 @@
     put(value);
     paint();
     updateTeach();
+    const sent = (r.sent[tagId] || 0) + 1;
+    r.sent[tagId] = sent;
     const buttons = row.querySelectorAll("button");
     buttons.forEach(b => b.disabled = true);  // one request per picture at a time: the last click wins on the server too
     try {
-      await api(`/api/history/${encodeURIComponent(r.name)}/labels`,
-                { method: "POST", body: JSON.stringify({ tag_id: tagId, key, value }) });
+      const res = await api(`/api/history/${encodeURIComponent(r.name)}/labels`,
+                            { method: "POST", body: JSON.stringify({ tag_id: tagId, key, value }) });
+      // answers can arrive out of order: an older mark's figures never replace a newer one's
+      if (res && res.stats && sent > (r.painted[tagId] || 0)) {
+        r.painted[tagId] = sent;
+        r.stats[tagId] = res.stats;
+        if (review === r) paintMeasure();
+      }
     } catch (e) {
       put(prev);
       if (review === r) {
@@ -1714,7 +1949,92 @@
     $("oldRubric").value = tag.rubric || "";
     $("newRubric").value = review.newRubric[tag.id] || "";
     $("suggestNote").textContent = "";
+    paintMeasure();
   }
+
+  // ---- the suggested confidence (1.19.0) ---------------------------------------------------------
+  const MEASURE_MIN = 3;  // as on the server: marked Right, and marked Wrong, before any figure is shown
+  const percent = (x) => `${Math.round(x * 100)}%`;
+
+  // One confidence's two figures, under `heading`. `right`: how many pictures are marked Right.
+  function figures(box, heading, f, right) {
+    box.replaceChildren();
+    if (!f) { box.append(el("b", {}, heading)); return; }
+    box.append(
+      el("b", {}, `${heading}: ${f.threshold.toFixed(2)}`),
+      el("div", {}, f.precision === null
+        ? "Precision: \u2013 (it would keep none of the marked pictures)"
+        : `Precision: of the marked pictures it would keep, ${f.kept_right} of ${f.kept_right + f.kept_wrong} are right ` +
+          `(${percent(f.precision)})`),
+      el("div", {}, `Recall: of the pictures you marked Right, it keeps ${f.kept_right} of ${right} (${percent(f.recall)})`));
+  }
+
+  function paintMeasure() {
+    const tag = reviewTag(), m = review.stats[tag.id];
+    paintChosen();
+    show($("measureBox"), !!m);
+    if (!m) return;
+    $("measureTitle").textContent = view.tags.length > 1
+      ? `Which confidence fits your marks: ${tagLabel(tag)}` : "Which confidence fits your marks";
+    $("measureNeed").textContent = m.ready ? ""
+      : `Mark at least ${MEASURE_MIN} Right and ${MEASURE_MIN} Wrong to see how well a confidence separates them. ` +
+        `Marked so far: ${m.right} Right, ${m.wrong} Wrong.`;
+    show($("measureNeed"), !m.ready);
+    show($("measureFigures"), m.ready);
+    show($("measureNote"), m.ready);
+    if (!m.ready) return;
+    figures($("measureCurrent"), m.current ? "This search used" : "This search recorded no confidence of its own", m.current,
+            m.right);
+    figures($("measureSuggested"),
+            m.suggested ? "Suggested" : "No suggestion: the model said yes to none of the pictures you marked Right",
+            m.suggested, m.right);
+    const use = $("useConfBtn"), s = m.suggested && m.suggested.threshold;
+    show(use, !!m.suggested);
+    const below = !!m.suggested && s < Number(tag.threshold || 0);
+    use.textContent = below ? "Use this confidence (on re-check)" : "Use this confidence";
+    $("measureUse").textContent = !m.suggested || review.threshold[tag.id] !== s ? ""
+      : below ? `${s.toFixed(2)} is below what this search saved at, so it takes effect when you press Re-check this run.`
+      : `The Matches slider was moved to ${s.toFixed(2)}. Re-check this run uses it too.`;
+    // counted here: a Remove made since the figures came changes this number only
+    const gone = review.shown.matches.filter(x => view.removed.has(x.file) && (review.labels[tag.id] || {})[x.file] !== undefined);
+    $("measureNote").textContent = "These figures cover only the pictures you marked, not every picture." +
+      (gone.length ? ` ${gone.length} of the marked pictures ${gone.length === 1 ? "is" : "are"} removed: ` +
+        `${gone.length === 1 ? "it counts" : "they count"} here, but a re-check leaves removed pictures out, ` +
+        "so its result can differ." : "");
+  }
+
+  function paintChosen() {
+    const chosen = view.tags.filter(t => review.threshold[t.id] !== undefined);
+    show($("chosenBox"), chosen.length > 0);
+    $("chosenNote").textContent = chosen.length
+      ? "Re-check this run will use " + chosen.map(t => `confidence ${review.threshold[t.id].toFixed(2)}` +
+          `${view.tags.length > 1 ? ` for ${tagLabel(t)}` : ""} instead of ${Number(t.threshold).toFixed(2)}`).join(", ") + "."
+      : "";
+  }
+
+  $("useConfBtn").addEventListener("click", () => {
+    const tag = reviewTag(), m = review.stats[tag.id];
+    if (!m || !m.suggested) return;
+    const s = m.suggested.threshold;
+    review.threshold[tag.id] = s;
+    if (s >= Number(tag.threshold || 0)) {
+      // several descriptions: the slider applies to the chosen chip, so this description is chosen
+      if (view.tags.length > 1) chooseChip(tag.id);
+      const slider = $("minConf");
+      slider.value = String(s);
+      // the slider counts its steps from its lowest value: one that is no whole step (0.333) would be moved
+      if (Number(slider.value) !== s) { slider.step = "any"; slider.value = String(s); }
+      $("minConfVal").textContent = s.toFixed(2);
+      renderMatches();
+    }
+    paintMeasure();
+  });
+
+  $("chosenClear").addEventListener("click", () => {
+    review.threshold = {};
+    paintMeasure();
+    $("recheckBtn").focus();  // the button just pressed is gone
+  });
 
   $("newRubric").addEventListener("input", () => { if (review) review.newRubric[review.tag] = $("newRubric").value; });
 
@@ -1747,7 +2067,8 @@
     setError($("reviewError"), "");
     // The new checklist of every description where one was written, else the old one.
     const tags = view.tags.map(t => ({
-      id: t.id, rubric: (r.newRubric[t.id] || "").trim() || t.rubric, threshold: t.threshold, prompt: t.prompt || "",
+      id: t.id, rubric: (r.newRubric[t.id] || "").trim() || t.rubric, threshold: r.threshold[t.id] ?? t.threshold,
+      prompt: t.prompt || "",
     }));
     const bad = tags.find(t => !t.rubric || t.rubric.length > 2000);
     if (bad) { setError($("reviewError"), `The checklist for '${bad.id}' must be 1 to 2000 characters.`); return; }
@@ -2313,6 +2634,7 @@
     if (it.run_id && it.run_id === runId) {
       showLive();
       resumed = true;
+      if (FINAL.has(status)) refreshSnapshot();  // what was removed may have changed (another tab, a repaired file)
     } else if (it.run_id && !FINAL.has(it.status)) {
       // a search still running that this page wasn't showing: it is the current search again
       resumed = await resumeWatching(it.run_id, wanted);
@@ -2322,7 +2644,8 @@
       try {
         const doc = await api(`/api/history/${encodeURIComponent(it.id)}`);
         if (!wanted()) return;
-        showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}`, name: it.id }, doc.matches,
+        showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}`, name: it.id,
+                   removed: new Set(doc.removed || []), removedProblem: doc.removed_problem || "" }, doc.matches,
                  tagsOf(doc), doc.mode === "all" ? "all" : "any", `Past search: ${whatText(it)} in ${where(it)}`,
                  doc.folder, patternsText(doc.options));
       } catch (e) {

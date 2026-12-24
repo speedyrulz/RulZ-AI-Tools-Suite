@@ -1,7 +1,7 @@
 // Unsaved-edit journal: .rulz/unsaved/<path with / as __>.json (data safety rule 4).
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { assertAppPath, writeBytesAtomic } from './files'
+import { assertAppPath, readBytes, writeBytesAtomic } from './files'
 import { moveToTrash } from './trash'
 
 export interface Journal {
@@ -20,11 +20,19 @@ export async function writeJournal(folder: string, rel: string, text: string, ba
   await writeBytesAtomic(folder, join(dirOf(folder), nameOf(rel)), join(folder, '.rulz', 'tmp'), Buffer.from(JSON.stringify(j), 'utf8'))
 }
 
-/** The journal of a path, or null when there is none or it cannot be read. */
+/**
+ * The journal of a path, or null when there is none or its content is damaged. Throws when the file is there but stays
+ * unreadable (locked by another program): it may hold the only copy of the user's edits, so it never counts as missing.
+ */
 export async function readJournal(folder: string, rel: string): Promise<Journal | null> {
-  await assertAppPath(folder, join(dirOf(folder), nameOf(rel)))
+  const path = join(dirOf(folder), nameOf(rel))
+  await assertAppPath(folder, path)
+  const bytes = await readBytes(folder, path).catch((err) => {
+    throw new Error(`The unsaved edits kept for ${rel} could not be read (${(err as Error).message}). Another program may be using ${journalRel(rel)}. Wait a moment, then try again.`)
+  })
+  if (!bytes) return null
   try {
-    const j = JSON.parse(await fs.readFile(join(dirOf(folder), nameOf(rel)), 'utf8')) as Partial<Journal>
+    const j = JSON.parse(bytes.toString('utf8')) as Partial<Journal>
     if (typeof j.text !== 'string' || typeof j.savedAt !== 'string') return null
     return { text: j.text, baseHash: typeof j.baseHash === 'string' ? j.baseHash : '', savedAt: j.savedAt }
   } catch {

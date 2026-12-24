@@ -164,7 +164,11 @@ class AICard(QFrame):
         if self._dirty:  # it couldn't be saved: keep what was typed
             self._update()
             return
-        s = ai_settings.load()
+        try:
+            s = ai_settings.load(strict=True)
+        except OSError:  # another program holds the file for a moment: what is shown stays (it could be saved later)
+            self._update()
+            return
         self.mode.set_current(self.MODES.index(s["mode"]))
         for edit, value in ((self.urls, s["urls"]), (self.key, s["api_key"])):
             if edit.text().strip() != value:  # saved without the spaces: don't take away one just typed
@@ -187,10 +191,10 @@ class AICard(QFrame):
             self._save()
 
     def _save(self, mode: str | None = None):
-        s = ai_settings.load()
-        s.update(mode=mode or self.MODES[self.mode.current()], urls=self.urls.text().strip(),
-                 model=self.model.currentText().strip(), api_key=self.key.text().strip())
         try:
+            s = ai_settings.load(strict=True)  # never the defaults for a file that can't be read: they'd replace it
+            s.update(mode=mode or self.MODES[self.mode.current()], urls=self.urls.text().strip(),
+                     model=self.model.currentText().strip(), api_key=self.key.text().strip())
             ai_settings.save(s)
         except OSError as e:
             self._save_error = f"Couldn't save the AI settings: {e.strerror or e}"
@@ -294,7 +298,12 @@ class AICard(QFrame):
 
     def _advanced(self):
         self.flush()
-        s = ai_settings.load()
+        try:
+            s = ai_settings.load(strict=True)
+        except OSError as e:
+            dialogs.info(self, "Can't open the settings", f"The AI settings can't be read right now: {e.strerror or e}\n\n"
+                         "Another program may have the file open. Please try again in a moment.")
+            return
         dlg = AdvancedDialog(self, s)
         if dialogs.run(dlg):
             try:
