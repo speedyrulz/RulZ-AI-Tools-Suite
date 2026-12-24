@@ -164,10 +164,23 @@ describe('the Test LoRAs panel', () => {
     expect(p[0].body.confirm).toBe(true)
     expect(String(p[0].body.start_key)).toMatch(/^[A-Za-z0-9_-]{8,80}$/)
     const d = p[0].body.draft as Record<string, unknown>
-    expect(d).toMatchObject({ target: 'pc', name: 'LoRA test', seeds: [1, 2], strengths: [0.8, 1, 1.2], devices: ['cuda:0'] })
+    expect(d).toMatchObject({ target: 'pc', name: 'LoRA test', seeds: [1, 2], strengths: [0.8, 1, 1.2], devices: ['cuda:0'], base: true })
     expect(d.picks).toEqual([{ key: 'run:a::a_000500.safetensors' }, { key: 'run:b::b.safetensors' }])
     expect(location.pathname).toBe('/app/compare/test/pc/t1')
     expect(location.search).toBe('?runs=history%3Aa:1,history%3Ab:2')
+  })
+
+  it('has "Also render without the LoRA" ticked, and sends the draft without it once it is unticked', async () => {
+    const s = new Server()
+    await mount(s)
+    await until(() => !startBtn().disabled, 'the check')
+    const box = [...document.querySelectorAll('label')].find((l) => l.textContent === 'Also render without the LoRA')!.querySelector('input')!
+    expect(box.checked).toBe(true)
+    await click(box)
+    expect(box.checked).toBe(false)
+    await advance(600)
+    await flush()
+    expect((s.posts('/api/v1/tests/check').at(-1)!.body.draft as { base: boolean }).base).toBe(false)
   })
 
   it('checks again only after the draft has stood still, and does not ask while a number is wrong', async () => {

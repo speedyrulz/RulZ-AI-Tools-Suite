@@ -2181,8 +2181,11 @@ No GPU and nothing written. `draft`:
 ```
 {target: "pc" | "<instance>", name, picks: [{key}] (order = c1, c2 ...), soups: [[pick index, ...]],
  prompts: [{text, kind: "face" | "body" | "both"}], seeds: [1, 2] or "1, 2", strengths: [0.8, 1.0] or "0.8 1",
- devices: ["cuda:0", ...]}
+ devices: ["cuda:0", ...], base: true | false}
 ```
+
+`base` ("Also render without the LoRA"; the page ticks it, a draft without the key means false; 400 when it is not a
+boolean) adds strength 0, rendered once for the whole test (`without_once`), and `pictures` counts it once.
 
 400 for an unknown or repeated key, a soup index out of range, a bad device or prompt kind. Answer:
 
@@ -2242,11 +2245,21 @@ asks an instance.
         strengths, devices, pictures},
  results: null | {complete, scale ("run" | "references" | null), scale_note, best_strength: {cid: strength | null},
                   winner: null | {contestant, strength, combined, label}, render: {width, height, steps, cfg, seconds,
-                  gpus}},
+                  gpus}, measures: null | {clarity, framing: {ok, note}, copy: {ok, note, limit, baseline}},
+                  suggested: null | {contestant, strength, label (null when nothing is suggested), why,
+                  not_checked: [..]}},
  grid: {columns: [{contestant, label, kind, strength, face, body, gold, combined, n, winner, best}],
         rows: [{prompt_index, prompt, kind, seed, cells: [null | {face, body, gold, combined, img}]}]},
  exports: {grid: ["grid.jpg" | "grid_01.jpg" ...], scores: bool, report: bool}}
 ```
+
+- A test with the extra measures (`docs/lora-test-contract.md`, section 4) also has, on each column, `clarity, soft,
+  framing: {kept, counted, base_miss} | null, copy, copied, copy_limit` and, on each cell, `clarity, frame, kept, copy,
+  copy_of` (a file name, never a folder). `measures` and `suggested` are null for a test of an older Trainer, and the
+  page then shows none of it. A suggestion naming an unknown contestant or strength 0 is shown as none.
+- The strength 0 column is shown as "No LoRA" with no Pick button; a winner at strength 0 reads "Winner: no LoRA
+  (strength 0) ... No save scored higher." (the last sentence only on a complete test). The suggestion is shown under the winner, labelled as advice, with what was
+  not checked. A pick's strength is null when the file's best strength is 0.
 
 - States: `queued`, `loading`, `rendering`, `scoring` (active), and `done`, `stopped`, `refused`, `failed`, `lost`
   ("Lost on the instance": the instance no longer has a test it had; not active, nothing to stop), `unknown`. A dead
@@ -3068,8 +3081,8 @@ classic refusals (the dataset itself or a folder inside it, not a folder) come b
 
 ### Pictures, thumbnails, full-size pictures
 
-- `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24` (limit 1 to 96; 400 `bad_request` otherwise) ->
-  `{"total", "offset", "pictures": [{"name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"},
+- `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24&q=&show=all` (limit 1 to 96; 400 `bad_request` otherwise) ->
+  `{"total", "matching", "offset", "pictures": [{"flags", "moved"?, "name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"},
   "refs": {"face", "body"}, "look": {...} | null}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
   "json_captions", "family", "control_note"?}`. A caption that is a link out of the dataset (its resolved file is
   elsewhere) or cannot be read (locked, no right) is not read: that picture's `caption` has `"error"` (a sentence),
@@ -3078,9 +3091,16 @@ classic refusals (the dataset itself or a folder inside it, not a folder) come b
   the sha256 of the caption file's bytes, or `"none"` when there is none. `refs` says whether the picture is one of the
   draft's face or body likeness references. `look` is `{"score", "marked", "baseline"}` from the saved look scan and marks (slice 2), or null. A first page (offset 0) also cleans
   upload parts left over 6 hours, as the classic tab does.
+- The filter covers the whole list before the page is cut. `q`: pictures whose caption text holds it, any case.
+  `show`: `all`, `no_caption` (no caption file, or only blank text), `flagged` (in a finding of the saved check report,
+  near-identical groups included) or `moved` (the pictures in `excluded_by_look`); anything else is 400 `bad_request`.
+  With both, a picture must pass both. `total` stays the dataset's picture count, `matching` is how many pass (the pages
+  are of these). `flags` are the finding kinds of the picture (`near_duplicate` for a group), `[]` with no report.
+  With `show=moved` each picture has `"moved": true` and `name` is its path inside `excluded_by_look`.
 - `GET /api/v1/datasets/{id}/thumb/{name}` -> a JPEG thumbnail (`make_thumbs`, kept in the dataset's
   `.rulz_cache/thumbs`). `GET /api/v1/datasets/{id}/image/{name}` -> the picture. Both: `nosniff`, ETag / 304 as the
-  other file routes; 400 `name`, 404 `name` (no such picture, not a picture type).
+  other file routes; 400 `name`, 404 `name` (no such picture, not a picture type). With `?moved=1` the name is inside
+  `excluded_by_look` (a set aside picture); without it a name in that folder stays 400. No write route takes one.
 
 ### Caption save
 
@@ -3233,7 +3253,8 @@ scan now takes the same claim and lets it go in a `finally` (it says "Look scan 
   `mode`: the kind last scanned or marked, else the one with a saved scan (face first). `device` is `cpu` for faces,
   the draft's Body score device for bodies. A picture replaced since its score scores null; `suggested` is
   `lookfilter.suggest` (under the fence: 4 scored pictures at least, median - 1.5 x IQR, floor 0.25 for faces; never a
-  baseline). The pictures route fills each picture's `look` `{"score", "marked", "baseline"}` from the same kind.
+  baseline). `baselines` leaves out pictures no longer there (set aside, deleted); the saved scan keeps them, so they
+  are answered again once they are back. The pictures route fills each picture's `look` `{"score", "marked", "baseline"}` from the same kind.
 - `POST /api/v1/datasets/{id}/look/scan` `{"mode": "face" | "body", "baselines": [names]}` -> `{"job"}` (kind
   `look`). Faces on the CPU; bodies on the draft's Body score device, claimed as above when it is asked for: 409
   `gpu_busy` with the classic refusal text while training, a LoRA test, intruder reduction or a scoring holds it. The
@@ -3288,8 +3309,35 @@ scan now takes the same claim and lets it go in a `finally` (it says "Look scan 
   job's locals; on a failure the error's traceback too, `lookfilter.shed_frames`), then `drop_body` collects and
   empties the CUDA cache, then the claim goes.
 
+**Setting single pictures aside** (`dsscan.pictures_move_out` / `pictures_move_back`).
+- `POST /api/v1/datasets/{id}/pictures/move-out` `{"names": [names], "apply": false}` -> the plan (as near-dups);
+  `{"names", "apply": true, "token"}` -> `{"moved": [names], "places": {name: path inside excluded_by_look}, "errors",
+  "draft_rev", "datasets"}`. Only pictures of the dataset's own list: 400 `name`, 404 `name`, 409 `refused` (a link),
+  409 `changed` (the token), 409 `busy`, 409 `not_added`. Their references leave the draft and their look marks are
+  cleared. A picture whose caption cannot follow is moved back and reported in `errors`, so a pair is never split.
+- `POST /api/v1/datasets/{id}/pictures/move-back` `{"names": [paths inside excluded_by_look]}` -> `{"moved":
+  [restored names], "errors", "gone": [names asked that were not set aside any more], "excluded", "datasets"}`. The
+  others still come back; 404 `name` only when none of the names is set aside. 400 `bad_request` / `name`, 409 `busy`,
+  `refused`. Nothing is overwritten: a name taken meanwhile gets a numbered one. References are not ticked again.
+- A picture that had to be numbered inside `excluded_by_look` has its own name kept in
+  `<dataset>/.rulz_cache/set_aside.json` (`{"from": {place: original}}`), so bringing it back (here or Move all back)
+  restores that name when it is free. The file is not trusted: an entry that is not the numbered form of the original,
+  in the same folder, is ignored.
+- A caption shared with another picture, clip or recording of the same stem is copied, not moved.
+
+`GET /api/v1/datasets/{id}/check` also answers `"captions": {"limit", "repeated": [{"text", "pictures"}],
+"too_long": [{"name", "tokens"}], "common": [{"word", "count", "of", "pictures"}]}` (`rulztrainer/captioncheck.py`).
+It is worked out from the caption files at every read, with or without a saved report, and is not stored in
+`check.json` (its version stays). `limit` is how many tokens of a caption the draft's model reads (null when the model
+is not known); token counts are estimates. JSON captions are only compared for repeats. `common` needs at least 10
+captions and lists words in 90% or more, without the trigger word, class words and everyday words.
+
+The pictures route's `flags` come from the saved report alone and are kept until `check.json` changes: they do not
+work out whether the report is stale, which stats the whole dataset.
+
 Moves take the `move` mark (refused while anything runs on the dataset); a move out takes the write guard per
-picture, Move all back one guard for the classic `move_back` (a few file renames). The demo
+picture, Move all back one guard for the classic `move_back` (a few file renames). The page sends single-picture moves
+one after another, so a second click never answers 409 `busy`. The demo
 (`scripts/demo_datasets.py`): the check's copy detector is `DemoChecker` (pixels; its face and pose models are
 refused, which the report says), the look embedders are `demo_embed` (mean colour) and the Body scan claim is a no-op.
 `seed()` saves a check of `demo-pairs` (one near-identical group, 7 pictures) and a face scan of `demo-anna`.

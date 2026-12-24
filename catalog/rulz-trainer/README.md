@@ -3700,6 +3700,16 @@ too.
   is downloaded when it ends. Each test runs as its own process (`python -m rulztrainer.loratest run <folder>`), so the
   WebUI stays responsive and a page reload does not stop it. **Stop** finishes the picture in hand and scores what is
   there.
+- **Also render without the LoRA** (ticked for a new test): adds one column of the base model alone (strength 0), one
+  more picture per prompt and seed. It is what "did this save help at all" is judged against.
+- **Framing, softness, copies:** after scoring, each column also says how many pictures kept the framing their prompt
+  asks for (headshot, waist-up, full body), whether it turned soft beside the other columns, and whether a picture
+  redraws one of the run's training photos (SSCD; a 99 MB download the first time, and the run's `copy_check` off or
+  missing dataset folders mean it is not checked). Each says why when it could not run.
+- **Suggested (advice):** under the winner the test names the strength and file it would take: the highest likeness
+  among those that kept the framing, are not soft and copy nothing, at the lower strength when two are within 2 points,
+  with the counts and what was not checked. When no save beats the model without a LoRA it says that. The winner and the
+  best strengths are still the highest likeness. The limits are not yet checked against many real tests.
 - **Results:** a grid (rows prompt x seed, columns LoRA x strength) with each picture's combined score, a table of
   column means (face, body, gold, combined), the best strength per LoRA and the winner. Scores use the run's own scale
   when every LoRA comes from runs with the same face model, body score and gold face and the run's recorded scale can
@@ -5272,6 +5282,20 @@ dataset to open it:
   it is bigger than the Recycle Bin's size limit or on a network drive. Linux, Docker and vast.ai have no Recycle Bin:
   there it is deleted for good, and the confirmation says so. It is refused while a run (going or queued) trains on
   the dataset. Folders added from elsewhere only have *Remove from list*, and Hugging Face zip datasets keep *Forget*.
+
+**Cleaning up a dataset (new UI).** On a dataset's Pictures tab:
+- **Filter the whole dataset**, not only the page shown: *Caption contains* (any case) and *Show* (All, No caption,
+  Flagged by Check, Set aside). Both apply together.
+- **Set aside** on a picture moves it and its caption to `excluded_by_look/` inside the dataset, which never trains.
+  Nothing is deleted or overwritten. A caption still being typed is saved first; if it cannot be saved, the picture
+  stays. Quick clicks are done one after the other.
+- **Undo** (in the message) brings back what was just set aside; **Restore**, under *Show > Set aside*, brings one
+  picture back at any time. A name taken meanwhile gets a numbered one (`a_2.png`). Face ref and Body ref ticks are
+  removed when a picture is set aside and are not ticked again.
+- **Captions** on the Check tab lists, without running anything, captions used on more than one picture, captions that
+  are probably too long for the model (an estimate of its tokens) and words in nearly every caption (90% or more of at
+  least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
+  missing-trigger warning: the Trainer adds the trigger itself.
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.

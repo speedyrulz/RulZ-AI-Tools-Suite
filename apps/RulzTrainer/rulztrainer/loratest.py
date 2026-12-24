@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import atomic
+from . import atomic, promptcheck, testmeasures
 
 log = logging.getLogger("rulztrainer")
 
@@ -373,6 +373,14 @@ def without_once(spec: dict, strengths) -> bool:
     return spec.get("without_once") is True and any(strength_name(float(s)) == strength_name(0.0) for s in strengths)
 
 
+def picture_count(n_contestants: int, strengths, n_prompts: int, n_seeds: int, once: bool = False) -> int:
+    """How many pictures a test renders; once (without_once): strength 0 for the first contestant only."""
+    total = n_contestants * len(strengths) * n_prompts * n_seeds
+    if once and n_contestants:
+        total -= (n_contestants - 1) * n_prompts * n_seeds
+    return total
+
+
 def image_rel(cid: str, strength: float, pi: int, seed: int) -> str:
     """images/<contestant_id>/s<strength>_p<prompt_index>_seed<seed>.png, strength with two decimals."""
     return f"images/{cid}/s{strength_name(strength)}_p{pi}_seed{seed}.png"
@@ -567,9 +575,7 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
             if file_kind(f["lora_path"]) == "kohya":
                 raise SpecError(f"devices: {f['lora']} is a kohya file, which two or more GPUs cannot load; use one device")
 
-    total = (len(files) + len(soups)) * len(strengths) * len(prompts) * len(seeds)
-    if without_once(spec, strengths):  # strength 0 is the base model alone: rendered for the first contestant only
-        total -= (len(files) + len(soups) - 1) * len(prompts) * len(seeds)
+    total = picture_count(len(files) + len(soups), strengths, len(prompts), len(seeds), without_once(spec, strengths))
     if total > MAX_CELLS:
         raise SpecError(f"{total} pictures is more than the {MAX_CELLS} a test may render")
 
@@ -1123,12 +1129,32 @@ class LikenessScorer:
         r = self.core.apply_scale(rows, self.scale_info, self.fw, self.bw, self.gold_select)[0]
         return {"face": r["face"], "body": r["body"], "gold": r["gold"], "combined": r["overall"]}
 
+    def frame(self, path: Path, expect: str) -> dict | None:
+        """The picture's framing (promptcheck.read_frame), from the face boxes score() has just found and the body
+        scorer's pose; None without a face reference. Read while the models are loaded: close() drops them."""
+        from . import promptcheck
+
+        if self.refs is None or self.refs.face is None:
+            return None
+        return promptcheck.read_frame(path, expect, self.refs.face, self.refs.body)
+
     def close(self) -> None:
         self.refs = None
 
 
 def make_scorer(plan: Plan, scale: str, note: str | None, face_refs: list[str], body_refs: list[str]):
     return LikenessScorer(plan, scale, note, face_refs, body_refs, plan.devices[0])
+
+
+def make_copy_checker(models_dir: str, provider: str):
+    """The SSCD copy check for testmeasures, on the face scorer's device as in training (the CPU by default)."""
+    import torch
+
+    from . import facesim
+    from .copycheck import CopyChecker
+
+    index = facesim.cuda_index(provider)
+    return CopyChecker(models_dir, f"cuda:{index}" if index is not None and torch.cuda.is_available() else "cpu")
 
 
 @dataclass
@@ -1141,6 +1167,8 @@ class Hooks:
     prepare_prompts: Callable | None = None  # (cfg, prompts, device)
     cook_soup: Callable | None = None  # (paths, out, weights, cfg) -> report
     make_scorer: Callable | None = None  # (plan, scale, note, face_refs, body_refs) -> scorer: .score(path, kind) -> dict, .close()
+    # (a scorer may also have .frame(path, expect) -> promptcheck.frame_of(...) for the framing measure)
+    make_copy_checker: Callable | None = None  # (models_dir, face_provider) -> copycheck.CopyChecker
     release_gpu: Callable | None = None
     status_every: float = STATUS_EVERY
 
@@ -1153,6 +1181,7 @@ class Hooks:
         return Hooks(read_config=self.read_config or read_config, make_runner=self.make_runner or make_runner,
                      make_job=self.make_job or make_job, prepare_prompts=self.prepare_prompts or prepare_prompts,
                      cook_soup=self.cook_soup or cook_soup, make_scorer=self.make_scorer or make_scorer,
+                     make_copy_checker=self.make_copy_checker or make_copy_checker,
                      release_gpu=self.release_gpu or release, status_every=self.status_every)
 
 
@@ -1202,11 +1231,17 @@ def pick_best(columns: list[dict], order: list[str]) -> tuple[dict, dict | None]
 
 def _round_cells(cells: list[dict]) -> list[dict]:
     """The cells as written: scores rounded to two decimals (aggregating and ranking use the full values)."""
-    return [{**c, **{k: _r(c[k]) for k in ("face", "body", "gold", "combined") if k in c}} for c in cells]
+    return [{**c, **{k: _r(c[k]) for k in ("face", "body", "gold", "combined", "clarity") if k in c},
+             **({"copy": _copy_r(c["copy"])} if "copy" in c else {})} for c in cells]
+
+
+def _copy_r(v):
+    return None if v is None else round(float(v), 4)  # (a cosine, as the training probes log it)
 
 
 def _round_columns(columns: list[dict]) -> list[dict]:
-    return [{**c, **{k: _r(c[k]) for k in ("face", "body", "gold", "combined")}} for c in columns]
+    return [{**c, **{k: _r(c[k]) for k in ("face", "body", "gold", "combined", "clarity") if k in c},
+             **({"copy": _copy_r(c["copy"])} if "copy" in c else {})} for c in columns]
 
 
 # ---------------------------------------------------------------- the run
@@ -1423,13 +1458,26 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
     scale, note = decide_scale(plan)
     face_refs, body_refs = resolve_refs(plan)
     scorer = h.make_scorer(plan, scale, note, face_refs, body_refs) if (face_refs or body_refs) else None
+    expects = [promptcheck.guess_expect(p) for p in plan.prompts]
+    frames: dict[str, dict | None] = {}  # the framing of each picture, read while the face model is loaded
+    frame_problem = "No face reference, so the framing could not be read."
     try:
         if scorer is not None:
             scale, note = getattr(scorer, "scale", scale), getattr(scorer, "scale_note", note)
+            read_frame = getattr(scorer, "frame", None)
+            if read_frame is not None and face_refs:
+                frame_problem = None
             for n, cell in enumerate(cells):
                 status.update(current=f"scoring {n + 1} of {len(cells)}")
                 s = scorer.score(test_dir / cell["image"], plan.kinds[cell["prompt"]])
                 cell.update({k: s.get(k) for k in ("face", "body", "gold", "combined")})  # full precision
+                if read_frame is not None and expects[cell["prompt"]]:
+                    try:  # its own try: a framing that cannot be read never fails the scoring
+                        frames[cell["image"]] = read_frame(test_dir / cell["image"], expects[cell["prompt"]])
+                    except Exception as e:  # noqa: BLE001
+                        if frame_problem is None:
+                            log.warning("LoRA test: could not read a picture's framing (%s)", e)
+                        frame_problem = f"The framing could not be read: {str(e)[:200]}"
         else:
             for cell in cells:
                 cell.update(face=None, body=None, gold=None, combined=None)
@@ -1441,11 +1489,20 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
 
     columns = build_columns(cells, order)
     best, winner = pick_best(columns, order)
+    # framing, clarity and copies, and the advice they give (testmeasures.py): extra keys; the winner is not theirs
+    status.update(current="measuring framing, clarity and copies of training photos")
+    configs = {f["id"]: [f["cfg"]] for f in plan.files}
+    configs.update({s["id"]: [plan.cfg_of(o) for o in s["of"]] for s in plan.soups})
+    measures, suggested = testmeasures.measure(
+        test_dir, cells, columns, order=order, expects=expects, full=len(pairs), frames=frames,
+        why_no_frames=frame_problem, configs=configs, base=plan.base, make_checker=h.make_copy_checker,
+        complete=not stopped)
+    h.release_gpu()
     results = {
         "version": RESULTS_VERSION, "test_id": plan.spec["test_id"], "complete": not stopped, "scale": scale,
         "scale_note": note, "contestants": out_contestants, "cells": _round_cells(cells),
         "columns": _round_columns(columns),
-        "best_strength": best,
+        "best_strength": best, "measures": measures, "suggested": suggested,
         "winner": None if winner is None else {"contestant": winner["contestant"], "strength": winner["strength"],
                                                "combined": _r(winner["combined"])},
         "render": {"width": settings["width"], "height": settings["height"], "steps": settings["steps"],
