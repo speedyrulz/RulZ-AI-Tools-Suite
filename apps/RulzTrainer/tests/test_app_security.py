@@ -217,3 +217,9 @@ def test_the_walk_catches_a_route_that_forgot_local_only(monkeypatch):
                                             ("", ("", None)), ("[::1]x", ("", None)), ("a:b", ("", None))])
 def test_split_host(value, expected):
     assert security.split_host(value) == expected
+
+
+def test_a_machine_name_with_letters_outside_ascii_is_known_as_the_browser_sends_it():
+    policy = security.HostPolicy(names={"B\u00fcro"}, env={})
+    assert policy.allowed("xn--bro-hoa:7870") and policy.allowed("xn--bro-hoa.local")
+    assert not policy.allowed("xn--bro-hoa.evil.example")

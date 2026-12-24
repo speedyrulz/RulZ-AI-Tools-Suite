@@ -450,6 +450,33 @@ class Options:
     workers: str = "auto"  # "process": one worker process per GPU even for one GPU (auto: only for two or more)
 
 
+# settings that hold free text: a prompt may start with "//", and none of them is ever opened as a file
+FREE_TEXT = {"sample_prompts", "sample_negative", "probe_face_prompt", "probe_body_prompt", "probe_checks", "probe_subject",
+             "reward_prompts", "selftrain_prompts", "trigger_word", "trigger", "reg_caption", "crop_face_caption",
+             "crop_bust_caption", "isolation_class", "subject_class", "class", "experiment", "experiment_arm"}
+
+
+def network_path(value) -> bool:
+    """rulz_plan.network_text's rule plus the NT form (\\??\\...): a Windows network or device path, told by its text
+    alone. The instance writes the run's settings, and on Windows only looking up such a path can reach its host over
+    SMB and hand it the person's credentials."""
+    text = value.strip().replace("/", "\\") if isinstance(value, str) else ""
+    return text.startswith(("\\\\", "\\??\\"))
+
+
+def refuse_network(field: str, value) -> None:
+    """NotReady when a value from the instance (its lists and rows included) is a network path."""
+    if isinstance(value, dict):
+        for key, v in value.items():
+            if key not in FREE_TEXT:
+                refuse_network(f"{field}.{key}", v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            refuse_network(field, v)
+    elif isinstance(value, str) and any(network_path(part) for part in value.split(";")):  # (some hold several paths)
+        raise NotReady(f"{field} names a network path; it is not opened on this PC", retry=False)
+
+
 def find_local_file(name: str, size: int, folders: list[Path]) -> Path | None:
     """A file called `name` of exactly `size` bytes under one of the folders: a model that is on this PC under the
     name the instance knows it by (a file of the same name and another size is another model)."""
@@ -706,6 +733,7 @@ class Helper:
         self._wok()
         if prep.get("run_token") != run["run_token"]:
             raise NotReady("the run's files are from an earlier run", retry=True)
+        refuse_network("family", prep.get("family"))  # (render_hash looks for a folder of this name)
         try:
             same = prep.get("protocol") == shared.PROTOCOL and prep.get("render_hash") == shared.render_hash(prep["family"])
         except Exception as e:  # noqa: BLE001 - e.g. a family this checkout has no folder for
@@ -722,7 +750,12 @@ class Helper:
         # this PC's models folder: --models-dir, else the app's own models/ (a local run's default). Never the
         # instance's models_dir, which is a Linux path
         models = Path(self.o.models_dir).expanduser() if self.o.models_dir else APP / "models"
-        for field, info in (prep.get("files") or {}).items():
+        files = prep.get("files") or {}
+        for field, value in cfg.items():  # before models_dir is set and files are found: this PC's may be a network folder
+            if field not in FREE_TEXT and field not in files:
+                refuse_network(field, value)
+        for field, info in files.items():
+            refuse_network(field, [info.get("name"), info.get("repo"), info.get("file")])
             cfg[field] = self._resolve_file(field, info, models, override)
         cfg.update(cache_dir=str(work / "cache"), device=self.devices[0] if self.use_pool else self.o.device,
                    models_dir=str(models))
@@ -805,7 +838,8 @@ class Helper:
             raise NotReady(f"{field}: {found} is {found.stat().st_size} bytes, the run's {name} is {size}")
         if found is None:
             if needless:
-                return str(info.get("path") or name)  # not read here: the instance's own path stays in the config (a string: a Linux path)
+                path = str(info.get("path") or name)  # not read here: the instance's own path stays in the config (a string: a Linux path)
+                return re.split(r"[\\/]", path)[-1] if network_path(path) else path
             raise NotReady(f"Missing on this PC: {name} ({field}). Put it under {models}, or turn the helper off.")
         return str(found)
 
@@ -889,6 +923,9 @@ class Helper:
             for j in jobs:
                 if real not in Path(j.out_path).resolve().parents:
                     raise RuntimeError(f"a picture path leaves the work folder: {j.out_path}")
+                # such rounds are never handed out (the contract, section 3), and these paths would name files of this PC
+                if any(getattr(j, k, None) for k in ("start_image", "end_image", "ref_images", "text_path", "context_path")):
+                    raise RuntimeError("a round that names picture or feature files of its own is not rendered here")
             for j in jobs:  # the render saves with Image.save, which makes no folders
                 Path(j.out_path).parent.mkdir(parents=True, exist_ok=True)
             render_start = time.monotonic()

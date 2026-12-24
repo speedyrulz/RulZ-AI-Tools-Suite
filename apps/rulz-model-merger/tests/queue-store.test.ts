@@ -276,5 +276,9 @@ describe('what the page sends comes through unchanged', () => {
     expect(validateGridRequest(grid)).toEqual(grid)
     const models = { ...grid, axis: { kind: 'modelFile' as const, loraIndex: null, values: [0, 1], models: ['a.safetensors', 'b.safetensors'] }, axisY: undefined }
     expect(validateGridRequest(models)).toEqual({ ...models, axisY: undefined })
+    // Keep video clips: yes and no are kept apart from "not said" (an older queue file).
+    for (const clips of [true, false]) expect(JSON.parse(JSON.stringify(validateGridRequest({ ...grid, clips })))).toEqual({ ...grid, clips })
+    expect('clips' in validateGridRequest(grid)).toBe(false)
+    for (const clips of ['yes', 1, null, {}]) expect(() => validateGridRequest({ ...grid, clips })).toThrow('video clips')
   })
 })

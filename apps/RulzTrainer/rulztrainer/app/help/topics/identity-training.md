@@ -42,7 +42,7 @@ How the likeness is scored is in [Identity probe scores](topic:identity-probe-sc
 | Body focus | 1.5 / 3 | 30% / 70% | face + bust | both |
 | Body only | 1 / 3 | 0 / 100% | none | body only (no face references) |
 
-The curriculum is on for the three in the middle. Guided also recommends the adapter (a LoRA for every model), block swap for a card the model does not fit, LoRA Isolation, the look warm-up and how many checkpoints to keep.
+The curriculum is on for the three in the middle. Guided also recommends the adapter (OFT for a character on Krea 2, LoKr at factor 4 for a character on Ideogram 4, else a LoRA), block swap for a card the model does not fit, LoRA Isolation, the look warm-up and how many checkpoints to keep.
 
 ## The recipe and what was measured
 

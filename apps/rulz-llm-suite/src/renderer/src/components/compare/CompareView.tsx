@@ -128,7 +128,8 @@ export function CompareView({ onBack }: { onBack: () => void }) {
             <h1 className="min-w-0 flex-1 truncate font-[family-name:var(--font-display)] text-base font-semibold">{opened.session.title}</h1>
             {runningId === opened.session.id && <Badge tone="accent">Running</Badge>}
           </div>
-          <SessionView session={opened.session} />
+          {/* Keyed: a clicked notification can switch the session, and a prompt typed for one must not be sent to the other. */}
+          <SessionView key={opened.session.id} session={opened.session} />
         </div>
       </div>
     )
