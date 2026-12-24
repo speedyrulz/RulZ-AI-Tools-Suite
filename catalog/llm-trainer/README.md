@@ -149,7 +149,7 @@ Two more settings on the Train page, both off by default:
 - **Also export the best checkpoint** writes a second export into `exports/` when the best checkpoint is not the last one.
 
 The held-out loss needs held-out samples. Without them, keeping the best, stopping early and exporting the best do
-nothing, and Check data and the log say so.
+nothing, and the training log says so.
 
 ### Using settings again
 
