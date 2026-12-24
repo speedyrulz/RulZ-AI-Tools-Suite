@@ -150,6 +150,11 @@ anything: files that do not decode, very short or silent songs, clipping, long s
 rates, fake stereo, missing captions or lyrics, broken sidecars, and captions or lyrics shared by several songs. A
 second check only reads songs that changed, and the wizard says what the last check found.
 
+Since 0.24.11 it also flags captions and lyrics that are too long for the family chosen on the Train page: ACE-Step 1.5
+reads 256 tokens of the prompt (caption, BPM, key and length) and 512 of the lyrics, Stable Audio 3 reads 256 of the
+caption, and the rest is cut off. The count uses the model's tokenizer when it is already on the computer, else it is an
+estimate and says so. The trainer logs a warning when it cuts a text.
+
 ## Settings worth knowing
 
 The settings that matter most: crop length, rank and learning rate, model variant, adapter type and base precision. The Wizard picks starting values for you.
@@ -257,8 +262,13 @@ The **Try it** page renders a run's LoRA from your own prompts without a trainin
 write up to four prompts (caption and lyrics) and press **Render**. Each prompt is rendered without the LoRA first and
 then at each strength, all with the same seed, so the only difference is the LoRA. **Strength sweep** fills in 0.5,
 0.75, 1 and 1.25: a LoRA that sounds best below 1 was trained too hard, one that needs more than 1 too little.
-**ComfyUI workflow at X** writes a workflow with that strength next to the LoRA. It is a GPU job like training and is
-not available for a full fine-tune. Not yet run with real models.
+It is a GPU job like training and is not available for a full fine-tune. Not yet run with real models.
+
+**ComfyUI workflow at X** (ACE-Step 1.5 and Stable Audio 3; one button per prompt and strength) writes a workflow for
+what you heard: that checkpoint, strength, prompt, seed, length, sampler steps and guidance. A checkpoint that is not the
+run's final one is exported first as `<name>-step<step>.safetensors`; copy the LoRA the message names into
+`ComfyUI/models/loras`. ComfyUI runs its own sampler, so the song is close, not identical, and ACE-Step's node gets the
+first training song's BPM, key and time signature. Checked on the CPU only, not yet loaded into ComfyUI.
 
 ### Publish to Hugging Face (0.19.0)
 
@@ -436,6 +446,9 @@ it).
   GPUs page without a run have no timer, and the dialogs say so. They also say when the timer cannot be added to your own
   vast.ai template, and when a stopped machine you start has none. On a machine RulZ AI Trainer rented, this app
   switches nothing on or off: that app's own timer stays, and knows that this PC is there while this app works on it.
+- **An interrupted instance** (a lost bid or a host reboot) that comes back with no run going fails the send, which
+  says what **Retry** does: before the run started it goes on from the failed step; after it, it never trains again.
+  Saved checkpoints stay on the instance's disk until you destroy it (**Download files** on the Fleet tab).
 - **Install:** an instance without the Music Trainer gets it after a confirm (into `/workspace/RulzMusicTrainer`, with
   its own Python environment, about 10 minutes).
 - **Results:** the run shows on the Monitor and Compare pages while it trains; logs, samples and the exported LoRA
@@ -612,6 +625,14 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.11:** **Four fixes.** Checked with tests on the CPU only: not yet on a GPU, in ComfyUI or on a rented instance.
+  - **Try it:** the ComfyUI workflow button is now for what you heard (the rendered checkpoint, prompt and settings), not
+    the run's final export with the first song's prompt.
+  - **Health check:** captions and lyrics too long for the model are flagged, and training logs when it cuts one.
+  - **vast.ai:** the message after an interrupted instance no longer points to a page that does not exist, and says what
+    Retry really does.
+  - **Cache:** clearing an out-of-date cache deletes only the cache's own files, not other `.pt` files in a `cache_dir`
+    you set by hand.
 - **0.24.10:** **Less VRAM and RAM, from an audit; training, songs and scores come out the same.**
   - VRAM, training: YuE2's lyrics-and-melody loss no longer keeps about 0.75 MB per token (an estimated 4 GB on a 4 minute
     song), HeartMuLa's loss no longer keeps extra full-size copies of its output, and gradients are freed before samples

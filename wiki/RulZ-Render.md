@@ -8,6 +8,10 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.22.0**: **Use a column** takes the winner of a test to the Create page, saves it as a look or sweeps its strength.
+  **Set up again** puts an old test back on the Test page and names files that are gone. Fixed: checkpoint files that
+  were missing vanished from a test without a word, and two training runs could both have a column called "step 1000"
+  (`RulZ-Render-Setup-0.22.0.exe`).
 - **0.21.0**: two new buttons for the pictures selected in the Gallery. **Upscale** enlarges up to 64 at once, each with
   its own prompt, LoRAs and model. **Export for training** copies them to a folder with a caption file each, ready for RulZ
   AI Trainer (`RulZ-Render-Setup-0.21.0.exe`).
@@ -176,6 +180,9 @@ your servers, shows live previews and files every result in a gallery that remem
    - **X/Y grid:** columns and optional rows over LoRA file, LoRA strength, variant, steps, guidance, sampler, seed or
      a find-and-replace in the prompt.
    - **Prompt sets:** saved lists of prompts that add rows, each prompt with each seed.
+   - **Use a column** (on a finished test): pick the best column, then **Use on Create**, **Save as look** or **Sweep its
+     strength**.
+   - **Set up again** puts an old test back on the page, so you can change something and run it once more.
 
    RulZ Render shows the picture count first, asks above 64 and refuses above 400. A test runs on one card (the RTX 50
    card by default). When it ends, the app draws one grid picture labelled with the columns, rows, test name, recipe,

@@ -110,6 +110,12 @@ the prompt (other clothes, extra jewellery).
 
   **Score likeness** gives every picture of a test a face and body score against someone's photos. See
   [Likeness scores](#likeness-scores) below.
+
+  **Use a column** on a finished test takes one column further: **Use on Create** (your prompt and seed there stay),
+  **Save as look**, or **Sweep its strength**. The settings and trigger words come from a picture of that column. The best
+  column is chosen for you only when the likeness scores name a clear one. **Set up again** puts an old test back on the
+  page with its own prompts, seeds and card, and names every file that is not there any more. When two training runs
+  both have a "step 1000" column, the labels also carry the name of the run.
 - **Queue:** every job with its server, state, live preview and why it is waiting. Cancel one job, one batch or
   everything.
 - **Gallery:** filter by prompt text, recipe, model family, model file, LoRA, tag, rating and date. The detail view

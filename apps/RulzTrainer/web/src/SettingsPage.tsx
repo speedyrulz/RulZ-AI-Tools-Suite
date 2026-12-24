@@ -20,6 +20,7 @@ interface SettingsData {
   notify: { configured: boolean; channels: number }
   after: AfterInfo | null
   autostop: QueueInfo['autostop']
+  pc?: { keep_awake: boolean; windows: boolean }
   native_dialog?: boolean
 }
 
@@ -311,6 +312,11 @@ export function SettingsPage() {
     toast(what === 'resume' ? 'The move is finished.' : 'The move is cancelled.')
     load()
   })
+  const keepAwake = (on: boolean) => guard(async () => {
+    await sendJson('PUT', '/api/v1/settings/pc', { keep_awake: on })
+    toast(on ? 'Saved: this PC stays awake while it works.' : 'Saved: this PC can go to sleep while it works.')
+    load()
+  })
   const autostop = (armed: boolean) => guard(async () => {
     await sendJson('PUT', '/api/v1/settings/autostop', { armed })
     toast(armed ? 'The instance stops itself when the runs are done.' : 'Autostop is off.')
@@ -322,6 +328,7 @@ export function SettingsPage() {
   })
   const a = data.after
   const stop = data.autostop
+  const pc = data.pc
   return (
     <div className="rz-page st">
       <h1 className="rz-h1">Settings</h1>
@@ -334,11 +341,11 @@ export function SettingsPage() {
           <button type="button" className="rz-btn rz-btn--secondary" disabled={!local} onClick={() => setNotify(true)}><I.Pencil className="rz-icon" aria-hidden />Edit notifications</button>
         </Card>
         {!stop && (
-          <Card title="When the queue ends" icon="Power" off={!local} note="What this PC does once the last waiting run is done.">
+          <Card title="When the queue ends" icon="Power" off={!local} note="What this PC does once the last waiting run is done. A download from vast.ai that is still going is waited for.">
             {a?.counting && (
               <div className="st-count" role="status">
                 <I.Clock className="rz-icon" aria-hidden />
-                <span>{AFTER_LABEL[a.action] ?? a.action} in {a.seconds_left ?? 0} s.</span>
+                <span>{a.held ? `Waiting for a download from vast.ai to finish. Then a new countdown starts: ${AFTER_LABEL[a.action] ?? a.action}.` : `${AFTER_LABEL[a.action] ?? a.action} in ${a.seconds_left ?? 0} s.`}</span>
                 <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!local || busy} onClick={cancelAfter}>Cancel</button>
               </div>
             )}
@@ -362,6 +369,12 @@ export function SettingsPage() {
             {stop.text && <p className="cv-hint">{stop.text}</p>}
             {stop.armed && stop.seconds_left != null && <p className="cv-sum rz-tnum">Stopping in {stop.seconds_left} s.</p>}
             <button type="button" className="rz-btn rz-btn--danger" disabled={busy || stop.can_stop === false} onClick={stopNow}><I.Power className="rz-icon" aria-hidden />Stop the instance now</button>
+          </Card>
+        )}
+        {pc?.windows && (
+          <Card title="This PC" icon="Pc" off={!local}>
+            <div className="rz-check"><CheckBox checked={pc.keep_awake} onChange={() => { if (local && !busy) keepAwake(!pc.keep_awake) }} label="Keep this PC awake while it works" /><span className="rz-check__label">Keep this PC awake while it works</span></div>
+            <p className="cv-hint">Windows does not go to sleep by itself during a training run, a queue that is not paused, a LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can still turn off.</p>
           </Card>
         )}
         {comfy?.available && (

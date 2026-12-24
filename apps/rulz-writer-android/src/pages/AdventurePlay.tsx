@@ -10,7 +10,9 @@ import { MapSheet, PassageMenuSheet, SettingsSheet, StateSheet } from '../compon
 import { ActionBox, ChoiceList, JobStatus, PassageCard } from '../components/adventure/Reading'
 import { createSaveGuard } from '../components/adventure/editHelpers'
 import { Button, IconButton, Sheet, TopBar } from '../components/ui'
+import { safeFileName } from '../lib/manuscript'
 import { link } from '../lib/remote'
+import { shareText } from '../lib/share'
 import { adventureError, running, useAdventure } from '../stores/adventure'
 import { useUi } from '../stores/ui'
 
@@ -64,13 +66,10 @@ export function AdventurePlay() {
   const exportStory = async (): Promise<void> => {
     try {
       const story = await link.invoke('adventure:exportMarkdown', adv.id, position)
-      if (navigator.share) await navigator.share({ title: adv.setup.title, text: story })
-      else {
-        await navigator.clipboard.writeText(story)
-        toast.success('Copied the story')
-      }
+      const result = await shareText({ title: adv.setup.title, name: `${safeFileName(adv.setup.title)}.md`, mime: 'text/markdown', text: story })
+      if (result === 'copied') toast.success('Copied the story')
     } catch (e) {
-      if (!(e instanceof Error && e.name === 'AbortError')) toast.error(adventureError(e))
+      toast.error(adventureError(e))
     }
   }
   const writeChoice = (id: string): void => {

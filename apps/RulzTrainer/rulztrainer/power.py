@@ -1,7 +1,7 @@
 """After-queue actions: put this PC to sleep, hibernate it, shut it down or run a command.
 
-Standard library only. Nothing here decides when: the WebUI starts a countdown when the queue runs empty, asks
-blockers() again when it ends, and only then calls run(). RULZ_POWER_DRY_RUN=1 makes run() report the command
+Standard library only. Nothing here decides when: the WebUI starts a countdown when the queue runs empty, holds it
+while only a vast.ai download is in the way, asks blockers() again when it ends, and only then calls run(). RULZ_POWER_DRY_RUN=1 makes run() report the command
 instead of running it (tests, and trying the setting out)."""
 from __future__ import annotations
 
@@ -100,6 +100,7 @@ class AfterQueue:
         self._lock = threading.Lock()
         self.action, self.command = "nothing", ""
         self.deadline: float | None = None
+        self._held = False  # the countdown waits for something (hold); deadline is None then
         self._notice = ""
 
     def configure(self, action: str, command: str = "") -> None:
@@ -108,10 +109,14 @@ class AfterQueue:
             self.action = action if action in ACTIONS else "nothing"
             self.command = str(command or "")
             if self.action == "nothing":
-                self.deadline = None
+                self.deadline, self._held = None, False
 
     def counting(self) -> bool:
-        return self.deadline is not None
+        """An action is on its way: the countdown runs, or it is held and will start again."""
+        return self.deadline is not None or self._held
+
+    def held(self) -> bool:
+        return self._held
 
     def seconds_left(self) -> int | None:
         with self._lock:
@@ -125,13 +130,31 @@ class AfterQueue:
         """The queue has just become empty: start the countdown when an action is set. Returns the sentence that
         says so (for the notification), or None when nothing was started."""
         with self._lock:
-            if self.action in ("nothing",) or self.deadline is not None:
+            if self.action in ("nothing",) or self.counting():
                 return None
             self.deadline = self.now() + self.seconds
             return f"The PC will {VERBS[self.action]} in {int(self.seconds)} s"
 
+    def hold(self) -> bool:
+        """Something that only has to be waited for is in the way: the countdown stops, the action stays chosen.
+        True when a countdown was running."""
+        with self._lock:
+            if self.deadline is None:
+                return False
+            self.deadline, self._held = None, True
+            return True
+
+    def resume(self) -> bool:
+        """The wait is over: a full countdown starts again. True when it was held."""
+        with self._lock:
+            if not self._held:
+                return False
+            self.deadline, self._held = self.now() + self.seconds, False
+            return True
+
     def _reset(self, notice: str) -> None:
         self.action, self.command, self.deadline, self._notice = "nothing", "", None, notice
+        self._held = False
 
     def _saved(self) -> None:
         if self.save is not None:
@@ -141,9 +164,9 @@ class AfterQueue:
                 pass
 
     def cancel(self, why: str = "Cancelled") -> bool:
-        """End the countdown and switch the action off. False when none was counting."""
+        """End the countdown (running or held) and switch the action off. False when there was none."""
         with self._lock:
-            if self.deadline is None:
+            if not self.counting():
                 return False
             self._reset(why)
         self._saved()
