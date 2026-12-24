@@ -1603,25 +1603,39 @@ export class AppManager {
     const app = this.app(appId)
     const release = this.reserve(appId)
     try {
-      const info = this.o.store.getInstalled(appId)
-      if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't update it.`)
-      // Also stops Reinstall (a release app's repair is an update) from quietly undoing a chosen older version.
-      if (info.held) {
-        throw new Error(`${app.name} is held at ${info.versionLabel ?? info.version ?? 'its version'}. Release the hold first to update or reinstall it.`)
-      }
-      await this.assertAnswers(app, info.dir)
-      await this.assertNoWorkflow(appId)
-      await this.assertNotRunning(app, info, 'update')
-      // Looked at before the check, which then needs no waiting.
-      const looks = app.install.kind !== 'source' ? await this.looksInside(app, info.dir) : new Map<InstalledInfo, Look>()
-      this.unchanged(app, info)
-      // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
-      // which empties it (electron-builder's NSIS RMDir /r); git and the source archive only add to it.
-      if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'updating it replaces that folder and', looks)
+      const { info, looks } = await this.checkUpdate(app, false)
+      this.assertStillUpdatable(app, info, looks)
       this.startUpdate(app, info, checkSpace)
     } finally {
       release()
     }
+  }
+
+  /**
+   * The checks of an update that wait. assertStillUpdatable follows directly before anything is changed. `mayRun`: the
+   * app may still be open, for a caller that closes it afterwards; that caller has to call assertNotRunning itself then.
+   */
+  private async checkUpdate(app: CatalogApp, mayRun: boolean): Promise<{ info: InstalledInfo; looks: Map<InstalledInfo, Look> }> {
+    const info = this.o.store.getInstalled(app.id)
+    if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't update it.`)
+    // Also stops Reinstall (a release app's repair is an update) from quietly undoing a chosen older version.
+    if (info.held) {
+      throw new Error(`${app.name} is held at ${info.versionLabel ?? info.version ?? 'its version'}. Release the hold first to update or reinstall it.`)
+    }
+    await this.assertAnswers(app, info.dir)
+    await this.assertNoWorkflow(app.id)
+    if (!mayRun) await this.assertNotRunning(app, info, 'update')
+    // Looked at before the check, which then needs no waiting.
+    const looks = app.install.kind !== 'source' ? await this.looksInside(app, info.dir) : new Map<InstalledInfo, Look>()
+    return { info, looks }
+  }
+
+  /** The checks of an update on the current records. Not async: nothing can change between them and the update's start. */
+  private assertStillUpdatable(app: CatalogApp, info: InstalledInfo, looks: Map<InstalledInfo, Look>): void {
+    this.unchanged(app, info)
+    // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
+    // which empties it (electron-builder's NSIS RMDir /r); git and the source archive only add to it.
+    if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'updating it replaces that folder and', looks)
   }
 
   /** What an update (or an install of another version) puts back: the shortcuts and optional parts the install has. */
