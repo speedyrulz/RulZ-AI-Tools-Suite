@@ -917,7 +917,7 @@ class NewFrame(QObject):
         self.undo.setEnabled(w.a_undo.isEnabled())
         self.redo.setEnabled(w.a_redo.isEnabled())
         self.undo.setToolTip(f"{w.a_undo.text()} (Ctrl+Z)".replace("&&", "&"))
-        self.redo.setToolTip(f"{w.a_redo.text()} (Ctrl+Y)")
+        self.redo.setToolTip(f"{w.a_redo.text()} (Ctrl+Y)".replace("&&", "&"))
         if self.side_name == "activity" and not self.side.isHidden():
             self.polls += 1  # the vast.ai runs are read from their files: every few seconds is enough
             self._refresh_activity(full=self.polls % VAST_POLLS == 0)
