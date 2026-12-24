@@ -126,6 +126,17 @@ SIGNED_IN_JS = """(() => {
   try { window.SharedWorker = function SharedWorker() { return blocked(true); }; } catch (e) {}
 })();"""
 
+# Not signed in: only the popups are off, as a browser's popup blocker does (Chromium run by Playwright has none).
+# window.open(url, "_self") is no popup: it moves the page itself on, which some start pages do.
+NO_POPUPS_JS = r"""(() => {
+  try {
+    const native = window.open;
+    window.open = function open(url, target) {
+      return /^_(self|top|parent)$/i.test(target) ? native.apply(window, arguments) : null;
+    };
+  } catch (e) {}
+})();"""
+
 
 
 def _linked_alone(cand: ImageCandidate, seen: set[str]) -> ImageCandidate | None:
@@ -144,6 +155,9 @@ def _unwatched(e: BaseException) -> str:
 
 def _duration(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
+
+
+BROWSER_PROBE_S = 5.0  # how long a new search waits to hear whether the browser still works
 
 
 async def close_quietly(what: str, closer: Callable[[], Awaitable[Any]]) -> None:
@@ -231,7 +245,7 @@ STAT_KEYS = (
     "pages_crawled", "pages_queued", "pages_failed", "pages_blocked", "images_blocked",
     "images_found", "images_fetched", "fetch_errors", "duplicates", "near_duplicates",
     "classified", "cached", "skipped", "too_small_mp", "originals", "errors", "matches", "links_filtered",
-    "near_misses", "seen_before",
+    "near_misses", "seen_before", "next_pages",
 )
 
 MAX_TAGS = 8  # descriptions per search
@@ -278,6 +292,9 @@ class RunOptions:
     # Only this flag is kept here (and so in matches.json and queue.json), never a site, cookie or state.
     # Folder scans and re-checks ignore it.
     use_signin: bool = False
+    # 1.18.0: follow each page's "next page" link at that page's own link depth. Off here (and in RunIn) so that runs
+    # built in code, old runs and old queue items behave as before; the page's box is ticked and sends it.
+    follow_next: bool = False
 
     def __post_init__(self) -> None:
         if not self.tags:
@@ -362,7 +379,7 @@ class Run:
         # Respect robots.txt: asked about each address a picture download is redirected to (set by _crawl).
         self._redirect_allowed: Callable[[str], Awaitable[bool]] | None = None
         self._refused: set[str] = set()  # signed in: addresses not opened because they could sign out (told once each)
-        self._own_pages: set[Any] = set()  # signed in: the pages the crawler opened (any other one is closed)
+        self._own_pages: set[Any] = set()  # the pages the crawler opened (any other one is closed)
         self._expect_own_page = False  # load_page is opening the crawler's next page
         self._closing_pages: set[asyncio.Task] = set()  # signed in: pages being closed in the background
 
@@ -624,6 +641,9 @@ class Run:
         self._signed_in = storage_state is not None
         if self._signed_in:
             await self._install_guard()
+        else:  # popups would stay open, and running, until the search ends
+            await self._context.add_init_script(NO_POPUPS_JS)
+            self._context.on("page", self._on_context_page)
         self._mark_running()
 
         fetch_q = FetchLine(200, self._gate)
@@ -756,9 +776,11 @@ class Run:
         request (load_page calls goto only after this; a new page is about:blank and asks for nothing). Fails closed:
         when they cannot be set up, the page is not loaded. Only once all is set up does the page become the crawler's
         own, and the only one: every other page (a popup, or the last page when its close hung) loses that and is
-        closed, so its requests are aborted by _guard_net from then on."""
+        closed, so its requests are aborted by _guard_net from then on. Not signed in, no request is watched: only the
+        page is made the crawler's own and the others are closed."""
         try:
-            await self._watch_page(page)
+            if self._signed_in:
+                await self._watch_page(page)
             page.on("close", lambda p: self._own_pages.discard(p))
             stale = [p for p in self._context.pages if p is not page]
             self._own_pages.clear()
@@ -992,7 +1014,12 @@ class Run:
         start = normalize_page_url(o.url)
         guard = risky_link if self._signed_in else None
         robots = Robots(self._context, s.fetch_timeout_s, self._error, guard) if o.respect_robots else None
-        queue: deque[tuple[str, int]] = deque([(start, 0)]) if start else deque()
+        # Two waiting lines of (address, link depth): ordinary links, and the chain of "next page" links that begins at
+        # the start page (only the start page itself without Follow Next page links). While both have pages waiting they
+        # take turns, so that a small Max pages reads the listing's later pages and what they link to, not just one kind.
+        queue: deque[tuple[str, int]] = deque()
+        chain: deque[tuple[str, int]] = deque([(start, 0)]) if start else deque()
+        chain_turn = True
         # Page keys (see urls.page_key: www and http/https variants are one page) of everything queued
         # or read, and of the pages actually read, under the address they ended up at after redirects.
         seen_pages = {page_key(start)} if start else set()
@@ -1026,11 +1053,86 @@ class Run:
             has defined the site."""
             return site is None or (site_key(u) == site and in_path_scope(u, scope))
 
+        def may_follow(link: str) -> bool:
+            """Passes the link patterns and, signed in, could not sign out or change the account. A link that doesn't
+            is counted as filtered, once."""
+            if link_allowed(link, o.follow_include, o.follow_exclude) and not (self._signed_in and risky_link(link)):
+                return True
+            if link not in filtered_links:
+                # Not in seen_pages: another form of the same page (http/https, www) may still pass the patterns.
+                filtered_links.add(link)
+                self._bump("links_filtered")
+            return False
+
+        def in_reach(link: str) -> bool:
+            return site_key(link) == site and in_path_scope(link, scope) and looks_like_page(link)
+
+        # Follow Next page links: what each page read led to, {page key: (its links, its "next page" link)}.
+        led_to: dict[str, tuple[list[str], str | None]] = {}
+
+        def queue_links(links: list[str], depth: int) -> int:
+            """Queues the links of a page at `depth` that are new and in the crawl; how many."""
+            n = 0
+            for link in links if depth < o.max_depth else ():
+                key = page_key(link)
+                if key not in seen_pages and in_reach(link) and may_follow(link):
+                    seen_pages.add(key)
+                    queue.append((link, depth + 1))
+                    n += 1
+            return n
+
+        def follow_chain(link: str | None, depth: int) -> int:
+            """The chain's next page: queues it, or, when a numbered link had it read already as an ordinary page
+            (one level deeper, so perhaps without its links), takes it as read at the chain's depth and goes on to its
+            own next page. How many links that queued or brought nearer."""
+            n = 0
+            passed: set[str] = set()
+            while link:
+                key = page_key(link)
+                if key in passed:  # pages that lead to each other in a ring
+                    break
+                passed.add(key)
+                if follow_next(link, depth, True):
+                    self._bump("next_pages")
+                    return n + 1
+                if key not in led_to or not in_reach(link) or not may_follow(link):
+                    break
+                links, link = led_to[key]
+                n += queue_links(links, depth)
+            return n
+
+        def follow_next(link: str, depth: int, in_chain: bool) -> bool:
+            """Queues a page's "next page" link at that page's own depth. True when that queued it or brought it
+            nearer."""
+            if not in_reach(link) or not may_follow(link):
+                return False
+            key = page_key(link)
+            line = chain if in_chain else queue
+            if key not in seen_pages:
+                seen_pages.add(key)
+                line.append((link, depth))
+                return True
+            # Numbered page links have often queued it already, one level deeper. Not waiting there: already read, or
+            # already next in the chain.
+            for i, (waiting, d) in enumerate(queue):
+                if page_key(waiting) != key:
+                    continue
+                if in_chain:
+                    del queue[i]
+                    chain.append((waiting, min(d, depth)))
+                elif d > depth:
+                    queue[i] = (waiting, depth)
+                else:
+                    return False
+                return True
+            return False
+
         try:
-            while queue and loaded < o.max_pages and self.stats["images_found"] < o.max_images:
+            while (queue or chain) and loaded < o.max_pages and self.stats["images_found"] < o.max_images:
                 await self._resume.wait()
-                url, depth = queue.popleft()
-                self.stats["pages_queued"] = len(queue)
+                in_chain = bool(chain) and (chain_turn or not queue)
+                url, depth = (chain if in_chain else queue).popleft()
+                self.stats["pages_queued"] = len(queue) + len(chain)
                 if page_key(url) in crawled:  # already read: an earlier link redirected there
                     continue
                 if robots and not await robots.allowed(url):
@@ -1048,11 +1150,13 @@ class Run:
                     await self._resume.wait()  # Pause pressed during the delay holds this page too
                 self.current_page = url
                 self._dirty = True
+                # Only a page that is loaded uses up its line's turn. After the start page the chain goes first.
+                chain_turn = not in_chain if loaded else True
                 try:
-                    self._expect_own_page = self._signed_in
+                    self._expect_own_page = True
                     page = await load_page(
                         self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl,
-                        on_page=self._guard_page if self._signed_in else None,
+                        on_page=self._guard_page,
                     )
                 except PageError as e:
                     next_load_at = time.monotonic() + delay
@@ -1060,7 +1164,7 @@ class Run:
                         # Start page failed over https, which we only guessed (no scheme was typed): try http once.
                         # A typed https:// is never downgraded.
                         http_tried = True
-                        queue.appendleft(("http://" + url[len("https://"):], depth))
+                        chain.appendleft(("http://" + url[len("https://"):], depth))
                         self._error(f"page {url}: {e}; retrying over http")
                         continue
                     self._bump("pages_failed")
@@ -1167,28 +1271,15 @@ class Run:
                 if asking is not None:
                     asking.cancel()  # what is still unanswered was not needed (Max images)
 
-                if depth < o.max_depth:
-                    for link in page.links:
-                        key = page_key(link)
-                        if (
-                            key not in seen_pages
-                            and site_key(link) == site
-                            and in_path_scope(link, scope)
-                            and looks_like_page(link)
-                        ):
-                            # signed in: never a link that could sign out or change the account (counted as filtered)
-                            if link_allowed(link, o.follow_include, o.follow_exclude) and not (
-                                self._signed_in and risky_link(link)
-                            ):
-                                seen_pages.add(key)
-                                queue.append((link, depth + 1))
-                                links_followed += 1
-                            elif link not in filtered_links:
-                                # Not in seen_pages: another form of the same page (http/https, www) may
-                                # still pass the patterns. Each distinct link is counted once.
-                                filtered_links.add(link)
-                                self._bump("links_filtered")
-                self.stats["pages_queued"] = len(queue)
+                links_followed += queue_links(page.links, depth)
+                if o.follow_next:
+                    led_to[final] = led_to[page_key(url)] = (page.links, page.next)
+                    if in_chain:
+                        links_followed += follow_chain(page.next, depth)
+                    elif page.next and follow_next(page.next, depth, False):
+                        links_followed += 1
+                        self._bump("next_pages")
+                self.stats["pages_queued"] = len(queue) + len(chain)
             if self.stats["pages_crawled"] == 1 and self.stats["links_filtered"] > 0 and links_followed == 0:
                 self._error("No links on the start page matched your link patterns, so only the start page was read.")
         finally:
@@ -1566,15 +1657,30 @@ class RunManager:
     async def ensure_browser(self) -> None:
         """Starts Chromium again if it has stopped (crashed, or closed by hand), so the next run
         works instead of every run failing until the app is restarted. Runs already going keep the
-        browser they have."""
+        browser they have. is_connected() stays True when Playwright's own driver process has died, so the browser is
+        also asked to do something."""
         if self._relaunch is None:
             return
         async with self._relaunch_lock:
             connected = getattr(self.browser, "is_connected", None)
-            if connected is None or connected():
+            if connected is None or (connected() and await self._browser_answers()):
                 return
             log.warning("Chromium has stopped; starting it again")
             self.browser = await self._relaunch()
+
+    async def _browser_answers(self) -> bool:
+        """False only when the browser refuses at once, as it does when the driver is gone. One that is merely slow
+        (another search is using it) counts as working: starting it again would end that search."""
+        try:
+            async with asyncio.timeout(BROWSER_PROBE_S):
+                context = await self.browser.new_context()
+        except TimeoutError:
+            return True
+        except Exception as e:  # noqa: BLE001 - Playwright raises a plain Exception when its driver is gone
+            log.warning("the browser does not answer: %s", str(e).splitlines()[0] if str(e) else type(e).__name__)
+            return False
+        await close_quietly("test context", context.close)
+        return True
 
     def _prune(self) -> None:
         finished = [r for r in self.runs.values() if r.finished]  # oldest first

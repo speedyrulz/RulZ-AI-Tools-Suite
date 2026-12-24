@@ -102,6 +102,14 @@ class SourceError(LibraryError):
     """A path given as a source cannot be used."""
 
 
+def _damaged(db: Path, exc: sqlite3.DatabaseError) -> LibraryError:
+    return LibraryError(
+        f"{db} cannot be read as a library database ({exc}). It may be damaged. Close the app, rename "
+        f"{db.name} together with {db.name}-wal and {db.name}-shm if they are there, then add the "
+        f"libraries again"
+    )
+
+
 def readonly_uri(db: Path) -> str:
     """The SQLite URI that opens `db` for reading only. as_uri() percent-encodes spaces and the
     like; a network path gives file://server/..., which SQLite refuses (it takes no host name),
@@ -142,7 +150,7 @@ def connect(data_dir: str | Path) -> sqlite3.Connection:
     Autocommit mode: use `transaction(conn)` to group writes. Foreign keys on, WAL mode.
     A database of another schema_version or format_version raises LibraryVersionError, and its
     content is not changed (SQLite may still fold a WAL file left by a crash into it, which keeps
-    the content the same).
+    the content the same). A damaged file raises LibraryError; it is never renamed or deleted here.
     """
     folder = Path(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
@@ -154,8 +162,11 @@ def connect(data_dir: str | Path) -> sqlite3.Connection:
         _init_or_check(conn, db)
         # Only after the version check passed: a refused database must not be changed at all.
         conn.execute("PRAGMA journal_mode = WAL")
-    except BaseException:
+    except BaseException as exc:
         conn.close()
+        # An OperationalError (locked, disk full, cannot open) is not damage: it stays as it is.
+        if isinstance(exc, sqlite3.DatabaseError) and not isinstance(exc, sqlite3.OperationalError):
+            raise _damaged(db, exc) from exc
         raise
     return conn
 
@@ -190,7 +201,9 @@ def connect_readonly(data_dir: str | Path) -> sqlite3.Connection:
                 raise LibraryError(f"{db} is not a library database (it has no meta table)")
             meta = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM meta")}
         except sqlite3.DatabaseError as exc:
-            if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
+            if not isinstance(exc, sqlite3.OperationalError):
+                raise _damaged(db, exc) from exc
+            if "locked" in str(exc):
                 raise
             raise LibraryError(f"{db} cannot be read as a library database ({exc})") from exc
         _check_version(meta, db)

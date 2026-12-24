@@ -12,6 +12,7 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from functools import lru_cache
 from typing import Callable
@@ -86,11 +87,30 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_HTTPSConnection, req, context=self._context)
 
 
+def _origin(url: str) -> tuple:
+    u = urllib.parse.urlsplit(url)
+    return u.scheme, u.hostname, u.port or {"http": 80, "https": 443}.get(u.scheme)
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """The API key goes only to the server the user typed: urllib would hand it on to wherever that one points. A
+    question about a photo isn't sent on at all (urllib would ask again without the photo)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.data is not None:
+            raise AIError(f"The server sent the request on to {newurl}. If that is right, type that address as the "
+                          "server address.")
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin(new.full_url) != _origin(req.full_url):
+            new.remove_header("Authorization")
+        return new
+
+
 @lru_cache(maxsize=2)
 def _build_opener(direct: bool):
     """Made at the first request: each one loads the system's certificates."""
     proxies = [urllib.request.ProxyHandler({})] if direct else []
-    return urllib.request.build_opener(*proxies, _HTTPHandler, _HTTPSHandler)
+    return urllib.request.build_opener(*proxies, _HTTPHandler, _HTTPSHandler, _Redirects)
 
 
 def _opener(url: str):
@@ -106,6 +126,8 @@ def _request(url: str, api_key: str, timeout: float, body: dict | None = None) -
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     if api_key:
+        if not (api_key.isascii() and api_key.isprintable()):  # http.client's own message would show the key
+            raise AIError("The API key has a line break or a character that can't be sent. Paste it again.")
         headers["Authorization"] = "Bearer " + api_key
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
     try:
@@ -116,15 +138,18 @@ def _request(url: str, api_key: str, timeout: float, body: dict | None = None) -
             text = e.read().decode("utf-8", "replace")
         except OSError:
             text = ""
-        raise HTTPStatusError(e.code, _server_message(text) or e.reason or "", e.headers.get("Retry-After")) from None
+        raise HTTPStatusError(e.code, _server_message(text, api_key) or e.reason or "", e.headers.get("Retry-After")) from None
     try:
         return json.loads(raw)
     except ValueError:
         raise AIError(f"{url} didn't answer like an AI server (the reply isn't JSON). Check the address.") from None
 
 
-def _server_message(text: str) -> str:
-    """The error message out of an OpenAI-style error body, or the start of the body."""
+def _server_message(text: str, api_key: str) -> str:
+    """The error message out of an OpenAI-style error body, or the start of the body. Without the key: some servers
+    repeat it ("Incorrect API key provided: ...")."""
+    if len(api_key) >= 8:  # not for a made-up one such as "none"
+        text = text.replace(api_key, "***")
     try:
         err = json.loads(text).get("error")
         if isinstance(err, dict) and err.get("message"):
@@ -134,6 +159,22 @@ def _server_message(text: str) -> str:
     except (ValueError, AttributeError):
         pass
     return text.strip()[:300]
+
+
+def _raise_error_in(data, api_key: str) -> None:
+    """AIError with the server's own words when a reply with status 200 holds an error (LM Studio, OpenRouter)."""
+    if isinstance(data, dict) and data.get("error"):
+        said = _server_message(json.dumps(data, ensure_ascii=False), api_key)
+        raise AIError(f"The server answered with an error: {said}")
+
+
+def _content(message: dict) -> str:
+    """The text of a reply; some servers send it as a list of parts (their thinking apart from the answer)."""
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(p if isinstance(p, str) else p["text"] for p in content
+                          if isinstance(p, str) or (isinstance(p, dict) and isinstance(p.get("text"), str)))
+    return str(content)
 
 
 def _is_timeout(e: BaseException) -> bool:
@@ -146,10 +187,11 @@ def list_models(url: str, api_key: str = "", timeout: float = 10) -> list[str]:
     """Model names the server offers (GET /v1/models)."""
     try:
         data = _request(url.rstrip("/") + "/models", api_key, timeout)
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         raise AIError(_unreachable(url, e)) from None
     models = data.get("data") if isinstance(data, dict) else None
     if not isinstance(models, list):
+        _raise_error_in(data, api_key)
         return []
     return sorted({str(m["id"]) for m in models if isinstance(m, dict) and m.get("id")}, key=str.lower)
 
@@ -198,13 +240,14 @@ def chat(ep: dict, api_key: str, system: str, user: str, image_b64: str, *, max_
             raise
     try:
         choice = data["choices"][0]
-        content = choice["message"].get("content") or ""
+        content = _content(choice["message"])
     except (KeyError, IndexError, TypeError, AttributeError):
+        _raise_error_in(data, api_key)
         raise AIError("The server's reply had no answer in it.") from None
     finish = choice.get("finish_reason")
-    if not str(content).strip() and finish == "length":
+    if not content.strip() and finish == "length":
         raise AIError(OUT_OF_TOKENS)
-    return str(content), finish
+    return content, finish
 
 
 def is_retryable(e: BaseException) -> bool:
@@ -297,8 +340,17 @@ def parse_answer_reply(text: str, finish: str | None) -> bool:
     return parse_answer(text)
 
 
+# "I'm sorry, but I can't assist with that": a list of tags never starts like this
+_REFUSAL = re.compile(r"\W*(?:(?:i'm|i am) (?:(?:really|very|so) )?(?:sorry|unable|not able)\b|sorry[,.! ]+(?:but )?i\b"
+                      r"|i (?:can't|cannot|can not|won't)\b|unfortunately,? i\b)", re.IGNORECASE)
+
+
+_TAGS_AFTER = re.compile(r"\b(?:tags|keywords)\b[^:,;\n]*:[\s*_]*(?=\w)", re.IGNORECASE)
+
+
 def parse_tags(text: str, max_tags: int, cut_off: bool = False) -> list[str]:
-    """The model's reply as a clean tag list: lowercase, no duplicates, no sentences, at most max_tags.
+    """The model's reply as a clean tag list: lowercase, no duplicates, no sentences, at most max_tags. A model that
+    says it won't or can't raises AIError: its excuse would be kept as the photo's tags.
     `cut_off`: the reply hit the token limit, so its last tag may be half a word and is dropped."""
     if cut_off:
         text = re.sub(r"[,;\n][^,;\n]*\Z", "", text.rstrip())
@@ -307,6 +359,11 @@ def parse_tags(text: str, max_tags: int, cut_off: bool = False) -> list[str]:
     if first.rstrip(" \t\r*_").endswith(":") and (rest.strip() or cut_off):  # "Here are the tags:" is not a tag
         text = _FENCE.sub("", rest.strip())
     text = _LABEL.sub("", text)
+    if _REFUSAL.match(text.replace("’", "'")):
+        after = _TAGS_AFTER.search(text)  # "I can't identify the person. Tags: beach, dog"
+        if after:
+            return parse_tags(text[after.end():], max_tags)
+        raise AIError(f"The model didn't tag the photo: “{text.strip()[:80]}”")
     tags: list[str] = []
     seen = set()
     for part in re.split(r"[,;\n]+", text):

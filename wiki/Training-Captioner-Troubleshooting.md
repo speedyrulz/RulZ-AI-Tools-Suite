@@ -2,6 +2,12 @@
 
 First step for almost everything: open **View ▸ Log**. It shows the exact `llama-server` command line, the server's own output and any per-image errors (`FAILED photo.jpg: …`).
 
+- [Setup errors](#setup-errors)
+- [Captioning problems](#captioning-problems)
+- [Caption on vast.ai](#caption-on-vastai)
+- [Files and captions](#files-and-captions)
+- [App problems](#app-problems)
+
 ## Setup errors
 
 ### "llama-server.exe not found: set its path in Settings."
@@ -32,6 +38,12 @@ Loading took over 15 minutes. Very large models on a slow disk can; otherwise ch
 You chose the External backend with an empty URL list.
 
 ## Captioning problems
+
+### "The reply is not from an OpenAI-compatible server"
+The address answered with a web page or with nothing. Check **Endpoint URLs** in **Settings ▸ Backend**: the port may be wrong, or it is the address of a web page and not of the API. The message shows how the reply began.
+
+### "The API key in Settings ▸ Backend has a character no key has"
+The key was probably copied from a page that shows it shortened (`sk-1234…5678`). Copy the whole key and paste it again.
 
 ### Empty captions / "Ran out of tokens before answering"
 A thinking model spent its whole token budget reasoning, or stopped in the middle of its thinking. The image is marked red and nothing is saved, so the `.txt` never ends up holding just your prefix or the model's half-finished notes (versions before 1.3.0 could save those; look for captions that are only your prefix, or that contain `<think>`). Tick **Disable thinking** (Settings ▸ Generation), or if you want thinking, raise **Max new tokens** and set a sensible **Thinking limit**. For an external server, turn thinking off in that program.
@@ -88,6 +100,12 @@ More in [Caption on vast.ai](Training-Captioner-vast.ai). The log (**View ▸ Lo
 ### "Add a vast.ai API key first."
 **Search offers** needs a key. Paste one in the window and press **Save key**, set `VAST_API_KEY`, or run `vastai set api-key`.
 
+### "ssh and scp could not be found"
+The app needs both to reach the rented instance, and checks before it rents anything. Add Windows' **OpenSSH Client** (Settings ▸ System ▸ Optional features) and restart the app.
+
+### "vast.ai's list of instances could not be read"
+The app could not check whether an instance exists, so one may still be billing. Check your internet connection and the vast.ai key, then use **Server ▸ vast.ai runs…** again, or look at the vast.ai console.
+
 ### "No offer holds this model on GPU right now."
 No rentable machine has enough VRAM for the model with these settings. Try fewer **Parallel requests**, a smaller **Context per request**, or the next smaller model.
 
@@ -102,8 +120,8 @@ The run stops instead of running slowly on the CPU. Pick a smaller model or fewe
 
 ## Files and captions
 
-### "Images share a caption file"
-Two or more images have the same name with different extensions, such as `photo.png` and `photo.jpg`. They both use `photo.txt`, so captioning or editing one overwrites the other's caption, and a trainer can't tell which image it belongs to. Rename or remove one image of each pair; the full list is in **View ▸ Log**.
+### "Files share a caption file"
+Two or more files (images or clips) have the same name with different extensions, such as `photo.png` and `photo.jpg`. They both use `photo.txt`, so captioning or editing one overwrites the other's caption, and a trainer can't tell which image it belongs to. Rename or remove one image of each pair; the full list is in **View ▸ Log**.
 
 ### "Could not write … .txt"
 The folder is read-only or protected, the file is read-only (*The caption file is read-only*), or the file is open in another program. Check permissions and try again. Dataset folders on cloud-synced or network drives sometimes lock files. Since 1.5.0 the old caption is left as it was when saving fails.
@@ -118,10 +136,15 @@ The caption file is there but can't be read: another program has it locked, or y
 Since 1.5.0, a settings or prompts file that can't be used (not valid JSON, a value of the wrong type, an entry that isn't a prompt) is copied or moved aside under that name, and the app uses the defaults (or the prompts that were fine). Open the `.bad` file to recover what you need, then delete it. They are in `%APPDATA%\RulzCaptioner` (or your `RULZ_CAPTIONER_DIR`). Before 1.5.0 a broken prompts file was replaced by the built-in prompts, and a wrongly typed setting stopped the app from starting.
 
 ### "Settings not saved" / "Prompts not saved"
-`settings.json` or `prompts.json` couldn't be opened when the app started (another program, such as a backup tool or a virus scanner, had it locked), so the app doesn't write over it: it may hold settings or prompts worth keeping. Your change lasts until you close the app. Close the other program and restart the app, then make the change again.
+`settings.json` or `prompts.json` couldn't be saved. Either:
+
+- it couldn't be read when the app started (another program, such as a backup tool or a virus scanner, had it locked), so the app doesn't write over it: it may hold settings or prompts worth keeping, or
+- another program has it open now, or the disk is full.
+
+Your change lasts until you close the app. Close the other program or free some space, restart the app, then make the change again.
 
 ### My edit did not save
-Edits are saved when you **click out of the box** (or press `Tab`). Before closing the app with a box still open, click another card first. `Esc` while editing throws the change away.
+Edits are saved when you **click out of the box** (or press `Tab`). Closing the app saves an open box too, and asks first when that fails (since 2.8.4). `Esc` while editing throws the change away.
 
 ### Captions loaded with strange characters
 Captions are written as UTF-8. Files that aren't UTF-8 are read as Windows-1252 (the usual Windows encoding for Western languages), so captions from older Windows tools load correctly, and Notepad's "Unicode" (UTF-16) files are read too (since 1.5.0). Other encodings (for example a Chinese or Japanese Windows code page) can still show odd characters; re-save those files as UTF-8.
@@ -134,7 +157,7 @@ Captions are written as UTF-8. Files that aren't UTF-8 are read as Windows-1252 
 ### `run.bat` closes immediately or says setup failed
 Python 3.10+ must be installed and on `PATH`. Open a terminal and run `python --version`. Then run the manual steps in [Installation](Training-Captioner-Installation#2-run-it) to see the error.
 
-If the window never appears after a first run that was interrupted, the `.venv` folder exists but its packages are missing, and `run.bat` doesn't install them again. Delete `.venv` and run `run.bat` again.
+If the window never appears after a first run that was interrupted, run `run.bat` again: since 2.8.4 it installs the packages that are missing. With an older version, delete the `.venv` folder first.
 
 ### Window is blank or the theme looks wrong
 Toggle **View ▸ Light mode**. If that does not help, delete `%APPDATA%\RulzCaptioner\settings.json` to reset settings.

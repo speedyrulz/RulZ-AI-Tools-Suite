@@ -2,11 +2,11 @@ import os
 import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QRadioButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from .check import CHECKS
+from .check import CHECKS, MGIT_LIMIT, SDXL_LIMIT
 from . import config, placeholders, video
 from .config import VIDEO_SYSTEM, VIDEO_USER, detect_gpus
 from .ignore_ui import IgnoredList
@@ -233,6 +233,7 @@ class SettingsForm(QWidget):
                                      "are flagged.\nEdit \u25b8 Remove banned words\u2026 removes them after a "
                                      "preview.")
         f3.addRow("Banned words", self.banned_words)
+        self._add_token_limit(f3, s.get("token_limit", 0))
         v.addSpacing(8)
         v.addLayout(f3)
         v.addStretch(1)
@@ -249,6 +250,35 @@ class SettingsForm(QWidget):
                 form.setRowWrapPolicy(QFormLayout.WrapAllRows)
             for lbl in self.findChildren(QLabel):
                 lbl.setWordWrap(True)
+
+    def _add_token_limit(self, form, limit):
+        """Training for: the token limit of the usual text encoders, or a number of one's own."""
+        self.train_for = QComboBox()
+        for name, value in (("Off", 0), (f"SDXL ({SDXL_LIMIT} tokens)", SDXL_LIMIT),
+                            (f"MGIT ({MGIT_LIMIT} tokens)", MGIT_LIMIT), ("Custom", -1)):
+            self.train_for.addItem(name, value)
+        limit = max(0, limit)
+        at = self.train_for.findData(limit)
+        self.train_for.setCurrentIndex(at if at >= 0 else self.train_for.findData(-1))
+        self.custom_limit = QSpinBox()
+        self.custom_limit.setRange(1, max(100_000, limit))
+        self.custom_limit.setSuffix(" tokens")
+        self.custom_limit.setValue(limit or 150)
+        self.train_for.setToolTip("A longer caption is flagged \"too long\". The count is an estimate: it includes a "
+                                  "trigger word the caption lacks\nand, at SDXL's limit, its start and end tokens.")
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.train_for, 1)
+        lay.addWidget(self.custom_limit)
+        custom = self.train_for.findData(-1)
+        self.custom_limit.setVisible(self.train_for.currentIndex() == custom)
+        self.train_for.currentIndexChanged.connect(lambda i: self.custom_limit.setVisible(i == custom))
+        form.addRow("Training for", row)
+
+    def _token_limit(self):
+        value = self.train_for.currentData()
+        return self.custom_limit.value() if value < 0 else value
 
     def _add_choice(self, layout, button):
         """A radio button or tick box. In the side panel a long text is cut where its explanation starts (at a
@@ -274,6 +304,15 @@ class SettingsForm(QWidget):
     def _gpu_note_update(self, *_):
         self.gpu_note.setVisible(bool(self.gpu_checks) and not any(c.isChecked() for _, c in self.gpu_checks))
 
+    def set_values(self, values):
+        """Show new values of some settings (a prompt's remembered ones); the other fields keep what they hold."""
+        fields = {"temperature": self.temp.setValue, "max_tokens": self.maxtok.setValue,
+                  "max_image_side": self.side.setValue, "single_line": self.single.setChecked,
+                  "required_words": self.required_words.setText}
+        for key, value in values.items():
+            if key in fields:
+                fields[key](value)
+
     def result_settings(self):
         s = dict(self.s)
 
@@ -298,6 +337,7 @@ class SettingsForm(QWidget):
             flag_words=self.flag_words.text().strip(),
             required_words=self.required_words.text().strip(), banned_words=self.banned_words.text().strip(),
             review_skip=",".join(code for code, c in self.review_checks if not c.isChecked()),
+            token_limit=self._token_limit(),
         )
         return s
 
