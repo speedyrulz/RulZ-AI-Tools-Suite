@@ -1,12 +1,13 @@
-import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, Percent, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, Volume2, VolumeX, LoaderCircle } from 'lucide-react'
-import { memo, useEffect, useRef, useState, type ComponentProps } from 'react'
+import { BookMarked, Check, ChevronLeft, ChevronRight, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, Percent, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, Volume2, VolumeX, LoaderCircle } from 'lucide-react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type Ref } from 'react'
 import type { PlaceRef } from '@shared/chatSearch'
-import type { ChatMessage, GenerationStats } from '@shared/types'
+import { withVersion, type ChatMessage, type GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
 import { cn, formatBytes, formatDuration, formatNumber } from '../../lib/format'
+import { versionSpot, type VersionSpot } from '../../lib/replyVersions'
 import { useApp } from '../../stores/app'
 import { toast } from 'sonner'
-import { chatBenchRefusal, isChatBusy, isPoolChat, useChat } from '../../stores/chat'
+import { chatBenchRefusal, isChatBusy, isPoolChat, isWritingHere, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
 import { usePrompts } from '../../stores/prompts'
 import { Button, IconButton, ProgressBar, Textarea, Tooltip } from '../ui'
@@ -74,6 +75,52 @@ function IdleButton({ disabled, ...props }: ComponentProps<typeof IconButton>) {
   return <IconButton {...props} disabled={busy || disabled} />
 }
 
+/** "2 of 3" with arrows that show the other versions of a regenerated reply; they change nothing in the chat. */
+function VersionArrows({ spot, onView, ref }: { spot: VersionSpot; onView: (id: string) => void; ref: Ref<HTMLDivElement> }) {
+  // A reply being written in this chat ends the look at another version (viewEnds); one in another chat does not matter.
+  const writing = useChat(isWritingHere)
+  // aria-disabled and not disabled: a disabled button loses the keyboard focus, so stepping to the first or last version would.
+  const arrow = (id: string | undefined): Pick<ComponentProps<typeof IconButton>, 'aria-disabled' | 'className' | 'onClick'> => ({
+    'aria-disabled': writing || !id,
+    className: 'aria-disabled:pointer-events-none aria-disabled:opacity-40',
+    onClick: () => !writing && id && onView(id)
+  })
+  return (
+    <div ref={ref} className="flex items-center">
+      <IconButton size="sm" label="Previous version" {...arrow(spot.previous)}>
+        <ChevronLeft size={13} />
+      </IconButton>
+      <span className="text-[11px] tabular-nums text-faint" aria-live="polite" aria-atomic="true">
+        {`${spot.n} of ${spot.of}`}
+      </span>
+      <IconButton size="sm" label="Next version" {...arrow(spot.next)}>
+        <ChevronRight size={13} />
+      </IconButton>
+    </div>
+  )
+}
+
+/** Under another version of a reply: says it is not the one in the chat, and on the last reply offers to use it. */
+function OtherVersionNote({ messageId, versionId, isLast, onBack }: { messageId: string; versionId: string; isLast: boolean; onBack: () => void }) {
+  const poolOwned = useChat((s) => isPoolChat(s, s.current?.id))
+  const busy = useChat(isChatBusy)
+  // A practice chat was graded on the reply it has.
+  const practice = useChat((s) => !!s.current?.re?.practice)
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+      <span>This version is not the reply in the chat.{!isLast && !practice && ' To use it, press Back, branch into a new chat from this reply, and choose this version there.'}</span>
+      {isLast && !practice && (
+        <Button size="sm" disabled={poolOwned || busy} onClick={() => useChat.getState().restoreReply(messageId, versionId)}>
+          Use this reply
+        </Button>
+      )}
+      <Button size="sm" variant="ghost" onClick={onBack}>
+        Back
+      </Button>
+    </div>
+  )
+}
+
 export const MessageItem = memo(function MessageItem({
   message,
   isLast,
@@ -91,17 +138,33 @@ export const MessageItem = memo(function MessageItem({
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
   const [showProbs, setShowProbs] = useState(false)
+  // The version of the reply on screen; null = the one in the chat. A reply being written in this chat goes back to that one.
+  const [viewId, setViewId] = useState<string | null>(null)
+  const viewEnds = useChat((s) => viewId !== null && isWritingHere(s))
+  useEffect(() => {
+    if (viewEnds) setViewId(null)
+  }, [viewEnds])
+  // Only the chat's own reply is searched, so a jump shows that one; before the list scrolls to the match.
+  useLayoutEffect(() => {
+    if (reveal) setViewId(null)
+  }, [reveal])
+  const arrows = useRef<HTMLDivElement>(null)
+  // The chat's reply is being read aloud: its Stop button stays while another version is on screen.
+  const reading = useVoice((s) => s.speakingId === message.id)
+  const spot = streaming ? null : versionSpot(message, viewEnds ? null : viewId)
+  const other = !!spot?.other && viewId !== null
+  const shown = other ? withVersion(message, viewId) : message
   const expandThinking = useApp((s) => s.settings?.expandThinking ?? false)
   const keepThinkingOpen = useApp((s) => s.settings?.keepThinkingOpen ?? false)
   // A batch run writes this chat in the main process: nothing here may change it.
   const poolOwned = useChat((s) => isPoolChat(s, s.current?.id))
   // An error of a reply from an OpenRouter model (limit, key, credits) is fixed on the OpenRouter page.
-  const fromCloud = useModels((s) => s.models.some((m) => m.cloud && (m.cloud.slug === message.stats?.modelName || m.id === s.activeModelId)))
+  const fromCloud = useModels((s) => s.models.some((m) => m.cloud && (m.cloud.slug === shown.stats?.modelName || m.id === s.activeModelId)))
   const { regenerate, continueMessage, deleteMessage, branchFrom, rateMessage } = useChat.getState()
   const isUser = message.role === 'user'
 
-  let reasoning = message.reasoning ?? ''
-  let content = message.content
+  let reasoning = shown.reasoning ?? ''
+  let content = shown.content
   let reasoningOpen = streaming && !content
   if (!reasoning && !isUser) {
     const split = splitThink(content)
@@ -122,6 +185,7 @@ export const MessageItem = memo(function MessageItem({
   const rateable = !isUser && !streaming && !message.toolCalls?.length && !!content.trim() && !message.error
   const actions = (
     <div className={cn('flex items-center gap-0.5', isUser && 'justify-end')}>
+    {spot && <VersionArrows ref={arrows} spot={spot} onView={(id) => setViewId(id === message.id ? null : id)} />}
     <div className={cn('flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100', isUser && 'justify-end')}>
       <IconButton size="sm" label={copied ? 'Copied' : 'Copy'} onClick={copy}>
         {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -131,31 +195,37 @@ export const MessageItem = memo(function MessageItem({
           <BookMarked size={13} />
         </IconButton>
       )}
-      <IconButton size="sm" label="Edit" onClick={() => setEditing(true)} disabled={streaming || poolOwned}>
-        <Pencil size={13} />
-      </IconButton>
-      <IdleButton size="sm" label={isUser ? 'Resend' : 'Regenerate'} onClick={() => void regenerate(message.id)} disabled={poolOwned}>
-        <RotateCcw size={13} />
-      </IdleButton>
-      {!isUser && isLast && (
-        <IdleButton size="sm" label="Continue" onClick={() => void continueMessage(message.id)} disabled={poolOwned}>
-          <FastForward size={13} />
-        </IdleButton>
+      {/* These act on the reply in the chat, so another version on screen has none of them. */}
+      {!other && (
+        <>
+          <IconButton size="sm" label="Edit" onClick={() => setEditing(true)} disabled={streaming || poolOwned}>
+            <Pencil size={13} />
+          </IconButton>
+          <IdleButton size="sm" label={isUser ? 'Resend' : 'Regenerate'} onClick={() => void regenerate(message.id)} disabled={poolOwned}>
+            <RotateCcw size={13} />
+          </IdleButton>
+          {!isUser && isLast && (
+            <IdleButton size="sm" label="Continue" onClick={() => void continueMessage(message.id)} disabled={poolOwned}>
+              <FastForward size={13} />
+            </IdleButton>
+          )}
+          {!isUser && content.trim() && <ReadAloudButton id={message.id} text={content} disabled={streaming} />}
+          {!isUser && !!message.tokenProbs?.length && (
+            <IconButton size="sm" label={showProbs ? 'Hide token probabilities' : 'Token probabilities'} active={showProbs} onClick={() => setShowProbs(!showProbs)}>
+              <Percent size={13} />
+            </IconButton>
+          )}
+          <IconButton size="sm" label="Branch into a new chat" onClick={() => void branchFrom(message.id)} disabled={streaming}>
+            <GitBranch size={13} />
+          </IconButton>
+          <IdleButton size="sm" label={isUser ? 'Delete with its reply' : 'Delete'} onClick={() => deleteMessage(message.id)} disabled={poolOwned}>
+            <Trash2 size={13} />
+          </IdleButton>
+        </>
       )}
-      {!isUser && content.trim() && <ReadAloudButton id={message.id} text={content} disabled={streaming} />}
-      {!isUser && !!message.tokenProbs?.length && (
-        <IconButton size="sm" label={showProbs ? 'Hide token probabilities' : 'Token probabilities'} active={showProbs} onClick={() => setShowProbs(!showProbs)}>
-          <Percent size={13} />
-        </IconButton>
-      )}
-      <IconButton size="sm" label="Branch into a new chat" onClick={() => void branchFrom(message.id)} disabled={streaming}>
-        <GitBranch size={13} />
-      </IconButton>
-      <IdleButton size="sm" label={isUser ? 'Delete with its reply' : 'Delete'} onClick={() => deleteMessage(message.id)} disabled={poolOwned}>
-        <Trash2 size={13} />
-      </IdleButton>
+      {other && reading && <ReadAloudButton id={message.id} text={message.content} />}
     </div>
-    {rateable && (
+    {rateable && !other && (
       <div className={cn('flex items-center gap-0.5 transition-opacity', !message.rating && 'opacity-0 group-hover:opacity-100')}>
         <IconButton size="sm" label={message.rating === 'up' ? 'Good reply (click to clear)' : 'Good reply'} active={message.rating === 'up'} onClick={() => rateMessage(message.id, 'up')} disabled={poolOwned}>
           <ThumbsUp size={13} />
@@ -203,9 +273,10 @@ export const MessageItem = memo(function MessageItem({
     <div className="group">
       {reasoning && (
         <ThinkingBlock
+          key={shown.id}
           reasoning={reasoning}
           streaming={reasoningOpen}
-          durationMs={message.reasoningMs}
+          durationMs={shown.reasoningMs}
           defaultOpen={expandThinking}
           keepOpen={keepThinkingOpen}
           reveal={reveal?.field === 'thinking' ? reveal : null}
@@ -224,18 +295,18 @@ export const MessageItem = memo(function MessageItem({
             ))}
           </div>
         ))}
-      {showProbs && !streaming && message.tokenProbs?.length ? <TokenProbsView message={message} /> : content && <Markdown text={content} live={streaming} find="content" />}
+      {showProbs && !streaming && !other && message.tokenProbs?.length ? <TokenProbsView message={message} /> : content && <Markdown text={content} live={streaming} find={other ? undefined : 'content'} />}
       {message.toolCalls?.map((c) => <ToolCallBlock key={c.id} call={c} reveal={reveal?.block === c.id ? reveal : null} />)}
-      {message.interrupted && (
+      {shown.interrupted && (
         <div className="mt-1 flex items-center gap-1.5 text-xs text-faint">
           <CornerDownRight size={13} />
           Stopped here to add your note; the model saw its thinking so far.
         </div>
       )}
-      {message.error && (
+      {shown.error && (
         <div className="mt-2 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
           <TriangleAlert size={14} className="mt-px shrink-0" />
-          <span className="min-w-0 flex-1 whitespace-pre-wrap">{message.error}</span>
+          <span className="min-w-0 flex-1 whitespace-pre-wrap">{shown.error}</span>
           {fromCloud && (
             <button className="shrink-0 underline underline-offset-2 hover:text-text" onClick={() => useApp.getState().setPage('openrouter')}>
               Open the OpenRouter page
@@ -243,8 +314,20 @@ export const MessageItem = memo(function MessageItem({
           )}
         </div>
       )}
-      {!streaming && !!message.ragSources?.length && <RagSources sources={message.ragSources} />}
-      {!streaming && message.stats && <StatsLine stats={message.stats} />}
+      {!streaming && !!shown.ragSources?.length && <RagSources key={shown.id} sources={shown.ragSources} />}
+      {!streaming && shown.stats && <StatsLine stats={shown.stats} />}
+      {other && (
+        <OtherVersionNote
+          messageId={message.id}
+          versionId={shown.id}
+          isLast={isLast}
+          onBack={() => {
+            setViewId(null)
+            // Back goes away with the note.
+            arrows.current?.querySelector('button')?.focus()
+          }}
+        />
+      )}
       {!streaming && <div className="mt-1">{actions}</div>}
     </div>
   )
