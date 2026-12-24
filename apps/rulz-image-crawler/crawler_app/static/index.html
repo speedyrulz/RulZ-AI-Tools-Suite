@@ -593,6 +593,8 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
+  // The first n characters, never ending in half an emoji (the app cannot store that)
+  const cut = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
 
   function paintThemeBtn() {
     const light = document.documentElement.dataset.theme === "light";
@@ -802,7 +804,7 @@
     try {
       const res = await api("/api/rubric", { method: "POST", body: JSON.stringify({ prompt }) });
       if (seq !== r.seq || !rows.includes(r)) return;  // a saved checklist was used meanwhile, or the row removed: it wins
-      fillChecklist(r, res.rubric, res.id, res.suggested_threshold, prompt.slice(0, 80));
+      fillChecklist(r, res.rubric, res.id, res.suggested_threshold, cut(prompt, 80));
     } catch (e) {
       if (seq === r.seq) setError(r.genError, e.message);
     } finally {
@@ -971,7 +973,7 @@
       r.rubric.value = t.rubric || "";
       r.tagId.value = t.id || "";
       r.threshold.value = t.threshold ?? opts.threshold ?? 0.7;
-      r.saveName.value = (t.prompt || t.id || "").slice(0, 80);
+      r.saveName.value = cut(t.prompt || t.id || "", 80);
       show(r.block, true);
     });
     const mode = document.querySelector(`input[name="mode"][value="${opts.mode === "all" ? "all" : "any"}"]`);
@@ -1022,7 +1024,7 @@
       // an empty box is Number("") = 0, which would save everything: refuse it, never send 0
       if (rawThreshold === "" || !(threshold >= 0 && threshold <= 1)) return `${which}: the confidence must be between 0 and 1.`;
       seen.add(id);
-      tags.push({ id, rubric, threshold, prompt: r.prompt.value.trim().slice(0, 300) });
+      tags.push({ id, rubric, threshold, prompt: cut(r.prompt.value.trim(), 300) });
     }
     return tags;
   }
@@ -1825,7 +1827,7 @@
     $("queueClearBtn").disabled = !finished;
     $("queueClearBtn").dataset.fk = "clear";
     $("queueNote").textContent = queue.readonly
-      ? "The queue was saved by a newer version of the app, so it is shown here but can't be changed."
+      ? queue.readonly_why || "The queue was saved by a newer version of the app, so it is shown here but can't be changed."
       : [queue.paused && waiting ? "The queue is paused: press Resume queue to start the first waiting search." : "", queue.note]
           .filter(Boolean).join(" ");
     show($("queueEmpty"), items.length === 0);
