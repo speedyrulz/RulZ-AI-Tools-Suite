@@ -66,7 +66,9 @@
 .ds-pic__flags { display: flex; align-items: flex-start; gap: var(--space-1); font: var(--text-caption); color: var(--warn-text); overflow-wrap: anywhere; }
 .ds-pic__flags .rz-icon { width: var(--icon-sm); height: var(--icon-sm); flex: none; margin-top: 2px; }
 .ds-pic__text { margin: 0; font: var(--text-ui); color: var(--body); overflow-wrap: anywhere; white-space: pre-wrap; max-height: 120px; overflow: auto; }
-.ds-pic > .rz-btn { margin-top: auto; }
+.ds-pic > .rz-btn, .ds-pic__acts { margin-top: auto; }
+.ds-pic__acts { display: flex; flex-direction: column; gap: var(--space-1\.5); }
+.ds-pic__mark .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 .ds-filter { display: flex; flex-wrap: wrap; gap: var(--space-4); margin: var(--space-2) 0 var(--space-3); }
 .ds-filter__q { flex: 1 1 240px; max-width: 420px; }
 .ds-filter__hint { font: var(--text-caption); color: var(--muted); }
@@ -135,6 +137,34 @@ p.ds-filter__hint { margin: 0; }
 .ds-lk__row img { width: 56px; height: 56px; object-fit: cover; border-radius: var(--radius-md); flex: none; background: var(--panel-2); }
 .ds-lk__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* ---------- ignore areas: the painting editor, the whole window ---------- */
+.me { position: fixed; inset: 0; z-index: 85; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); overflow: auto; background: var(--panel); }
+.me:focus { outline: none; }
+.me__bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.me__name { flex: 1 1 0; font: var(--text-card-title); overflow-wrap: anywhere; min-width: 0; }
+.me__lede, .me__hint { margin: 0; max-width: 90ch; font: var(--text-caption); color: var(--muted); }
+.me__note { margin: 0; }
+.me__state { display: flex; flex-wrap: wrap; gap: var(--space-4); font: var(--text-ui); }
+.me__state > span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.me__ok { color: var(--ok-text); }
+.me .rz-dialog__foot { flex-wrap: wrap; }
+.me__fail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+/* the picture as large as fits, the paint and the painting area exactly over it */
+.me__stage { flex: 1 1 auto; min-height: 240px; display: flex; align-items: center; justify-content: center; container-type: size; }
+.me__frame { position: relative; overflow: hidden; width: min(100cqw, 100cqh * var(--me-w) / var(--me-h)); aspect-ratio: var(--me-w) / var(--me-h); background: var(--media-bg); }
+.me__frame img, .me__frame canvas, .me__area { position: absolute; inset: 0; width: 100%; height: 100%; }
+.me__frame img, .me__frame canvas { pointer-events: none; user-select: none; }
+.me__frame canvas { color: var(--accent); opacity: 0.55; }
+.me__area { cursor: crosshair; touch-action: none; }
+.me__area:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: -2px; }
+/* the brush: a ring that shows on dark and on light pictures */
+.me__cursor { position: absolute; aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid var(--text); border-radius: var(--radius-full); box-shadow: 0 0 0 1px var(--bg); pointer-events: none; }
+.me__tools { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-3) var(--space-5); }
+.me__tool { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); max-width: 100%; }
+.me__tool--size { flex: 1 1 200px; max-width: 360px; }
+.me__size { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--control-sm); font: var(--text-ui); }
+.me__size input { flex: 1 1 auto; min-width: 0; height: var(--control-sm); accent-color: var(--accent); }
+
 /* ---------- hugging face rows ---------- */
 .ds-hf { display: flex; flex-direction: column; gap: var(--space-3); }
 .ds-hf__row { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); }
@@ -157,4 +187,8 @@ p.ds-filter__hint { margin: 0; }
   .ds-bar .rz-btn { min-height: var(--control-md); }
   .ds-pathrow { flex-direction: column; }
   .ds-lk__row { flex-wrap: wrap; }
+  .me { padding: var(--space-2); }
+  .me__stage { flex: none; height: 55vh; }
+  .me__tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+  .me__tool:first-child, .me__tool--size { grid-column: 1 / -1; max-width: none; }
 }

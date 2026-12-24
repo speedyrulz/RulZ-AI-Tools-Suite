@@ -6,6 +6,7 @@ import type { Observation } from './notifier'
 import { checkPress, type NotificationPress, type PressCheck } from './notificationAnswer'
 import { runningTask, samePath } from './projectState'
 import { RemoteLink, UnconfirmedError, type LinkState } from './remote'
+import { RunWatch, type RunSeen } from './runWatch'
 
 // Several computers at once. The computer on screen keeps the app's one connection (`link` in remote.ts) and
 // its stores; every other saved computer gets a watcher: its own connection (same handshake, backoff and
@@ -38,6 +39,8 @@ export interface WatcherHooks {
   changed: (w: Watcher) => void
   /** A state to compare with the last one (notifications). false: nobody took it yet (the observer comes later). */
   observed: (w: Watcher, o: Observation) => unknown
+  /** The connection learned something about the computer's queue or practice batches. false: nobody took it yet. */
+  runs?: (w: Watcher, seen: RunSeen) => unknown
   /** The computer turned the phone away (wrong code, locked): saved, so it isn't tried again by itself. */
   denied: (w: Watcher, reason: string) => void
   /** The watcher stopped with tasks seen running that no full state reported yet: whoever reads the computer next must. */
@@ -71,6 +74,8 @@ export class Watcher {
    */
   private lastFull: Observation | null = null
   private stopped = false
+  /** The computer's queue and practice batches. */
+  private readonly runs: RunWatch
 
   constructor(
     readonly computer: Computer,
@@ -82,6 +87,8 @@ export class Watcher {
     this.link = makeLink()
     this.link.maxBackoffMs = WATCHER_MAX_BACKOFF_MS
     this.summary = { ...EMPTY_SUMMARY, ...seed, link: { kind: 'idle' }, ready: false }
+    // Before the listeners below: the batch state counts as not known yet before the computer's whole state is asked for.
+    this.runs = new RunWatch(this.link, (seen) => (this.stopped ? undefined : this.hooks.runs?.(this, seen)))
     this.offs.push(
       this.link.onState((s) => {
         if (this.stopped) return
@@ -119,6 +126,7 @@ export class Watcher {
     if (this.stopped) return
     this.stopped = true
     for (const off of this.offs) off()
+    this.runs.stop()
     this.link.disconnect()
     // Tasks seen starting while a full state was on its way (or before anyone took the reports): handed over, so
     // the one that ended meanwhile is still reported once the computer's next state is read (on screen, say).
@@ -139,6 +147,11 @@ export class Watcher {
     const o = { ...this.lastFull, ...this.current(), seenRunning }
     this.lastFull = this.current()
     fn(o)
+  }
+
+  /** Hands what the queue and the practice batches did before anyone took it to an observer that started late (before replay). */
+  replayRuns(fn: (seen: RunSeen) => void): void {
+    if (!this.stopped) this.runs.replay(fn)
   }
 
   /** What a notification button press is checked against: only after the whole state arrived on this connection. */
@@ -213,6 +226,7 @@ export class Watcher {
       for (const id of o.seenRunning ?? []) this.missed.add(id)
       if (o.runningTaskId) this.missed.add(o.runningTaskId)
     }
+    this.runs.project(state?.project.path ?? null)
   }
 
   private onEvent(e: AgentEvent): void {
@@ -296,6 +310,11 @@ export class WatcherSet {
       this.watchers.set(c.id, w)
       w.start()
     }
+  }
+
+  /** Hands what every watcher saw of the queue and practice batches to an observer that started late. */
+  replayRuns(fn: (w: Watcher, seen: RunSeen) => void): void {
+    for (const w of this.watchers.values()) w.replayRuns((seen) => fn(w, seen))
   }
 
   /** Hands every watcher's last full state to an observer that started late. */

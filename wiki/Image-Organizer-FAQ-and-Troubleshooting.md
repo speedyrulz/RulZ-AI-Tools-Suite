@@ -18,7 +18,7 @@ No, not unless you ask. It never edits your photos and never deletes them for go
 - **[[XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]]:** small `.xmp` files next to your photos. Later it replaces only the ones it wrote itself.
 
 **Where is my data, and how do I reset it?**
-In `%LOCALAPPDATA%\RulZ Image Organizer` (Library page, **About** box, **Open**). Close the app and delete that folder to start fresh. Your photos are untouched.
+In `%LOCALAPPDATA%\RulZ Image Organizer` (Library page, **About** box, **Open**). Close the app and delete that folder to start fresh. Your photos are untouched. To keep your names, [[make a backup|Image-Organizer-Backup-and-Restore]] in another folder first.
 
 ## Installing
 
@@ -29,7 +29,7 @@ The app isn't code-signed (a certificate costs money). Click **More info**, then
 Make sure you unzipped the whole folder (don't run the .exe from inside the zip) and that you're on 64-bit Windows 10 or 11. Antivirus tools sometimes quarantine unsigned apps; allow the folder if so.
 
 **It says "RulZ couldn't open your library".**
-The library file may be damaged, or its drive may be full or read-only. Your photos are not affected.
+The library file may be damaged, or its drive may be full or read-only. Your photos are not affected. If RulZ can tell that the file is damaged, it offers **Restore from backup...** instead (see [below](#backup-and-restore)).
 
 1. Check the drive's free space.
 2. If you have a copy of `library.db`, put it back.
@@ -66,6 +66,12 @@ It couldn't be read (corrupt, or an unsupported format). Other photos are not af
 **I moved or renamed photos; did I lose my tags?**
 No, as long as they stay inside the same library folder: RulZ recognizes moved and renamed files and keeps their faces and names. A photo moved in Explorer into a different library folder is treated as a new photo. To move photos between library folders and keep their tags, use **Copy to folder...** on the Photos page with **Keep the originals where they are** unticked.
 
+**I moved a whole folder, or its drive letter changed.**
+Select the folder on the Library page and click **Find folder...**. Don't add it as a new folder. See [Library and Scanning](Image-Organizer-Library-and-Scanning#a-folder-moved).
+
+**RulZ says photos are missing.**
+Many files of one folder are gone, so the scan kept their names, albums and favourites. Choose **Find folder...** if the folder moved, **Remove them** to drop them for good, or **Not now**. Files that come back are picked up by a later scan. Only large losses are kept like this; smaller ones are removed as before. See [the exact limits](Image-Organizer-Library-and-Scanning#many-photos-are-missing).
+
 **I edited a photo (or rated it in Explorer); are its tags gone?**
 No. It is analyzed again, and your names and corrections move over to the same faces found in the same places. Boxes you drew stay unless the picture was rotated, mirrored or cropped. See [Library and Scanning](Image-Organizer-Library-and-Scanning#when-scanning-happens).
 
@@ -80,22 +86,62 @@ A scan was running. RulZ waits for the current step to be saved, usually a secon
 
 </details>
 
+## Backup and restore
+
+**Are my photos in the backup?**
+No. It has your names, albums, favourites, tags and face pictures. Keep a copy of your photos too. Thumbnails and the AI API key are not in it either.
+
+**RulZ says "Your library is damaged".**
+Click **Restore from backup...**, pick a backup and confirm with **Restore**. The damaged library is kept in a `before-restore-...` folder. With no backup, see [The library is damaged](Image-Organizer-Backup-and-Restore#the-library-is-damaged).
+
+**It refuses my backup as newer.**
+It was made by a newer version of RulZ. Update RulZ, then restore it.
+
+**What are the `before-restore-...` folders?**
+Your library as it was before a restore. RulZ never removes them, and they take space. Delete them yourself when you no longer need them.
+
+**After a restore, some `.xmp` sidecars are not updated.**
+Sidecars that RulZ rewrote after that backup are left alone, as if another program had changed them.
+
 ## People
 
 **No people appear.**
-A group needs the same face in at least two photos. People who appear once stay unassigned. Also check **Show hidden people**.
+A group needs the same face in at least two photos. People who appear once stay unassigned. You can name them under **Unsorted faces** on the People page. Also check **Show hidden people**.
 
 **Two different people are in one group.**
-Open the person, go to **Faces**, select the wrong ones and use **Not {name}** or **Move to...**. If it keeps happening, move the sensitivity slider on the Library page towards **Stricter** and click **Apply and regroup**.
+Open the person, go to **Faces**, select the wrong ones and use **Not {name}** or **Move to...**. **Least alike first** puts the likely wrong ones at the top. If there are many, use [**Split...**](Image-Organizer-People-and-Corrections#split-a-person). If it keeps happening, move the sensitivity slider on the Library page towards **Stricter** and click **Apply and regroup**.
 
 **One person is split into several groups.**
-Select the groups on the People page and click **Merge**, or move the slider towards **Looser**.
+Select the groups on the People page and click **Merge**, or move the slider towards **Looser**. The **Same person?** card also asks about groups that look alike.
+
+**I marked a face "not a face" by mistake.**
+Open **Unsorted faces** on the People page, switch to **Not faces**, select it and click **This is a face**.
+
+**I answered "No" to "Same person?" by mistake.**
+Press `Ctrl+Z`. Later, you can still select the two people and **Merge** them.
+
+**The "Same person?" card is gone.**
+Its close button hides it until RulZ restarts. It also only shows when RulZ has two people to ask about.
 
 **A face was missed.**
 Use **Tag a face** in the [[Photo Viewer|Image-Organizer-Photo-Viewer]] and drag a box around it.
 
 **Will "Apply and regroup" delete my names?**
-No. It only rebuilds unnamed groups that you haven't merged or hidden. Names, merged and hidden groups and manual corrections are kept.
+No. It only rebuilds unnamed groups that you haven't merged, hidden or split. Names, merged, hidden and split groups and manual corrections are kept.
+
+## Names from other programs
+
+**Can I bring over the names from Picasa, Lightroom, digiKam or Windows Live Photo Gallery?**
+Yes, with **Library**, **Other photo programs**, **Import names...** RulZ only reads the files. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars#import-names]].
+
+**It found no names.**
+The program may keep them only in its own database. Tell it to save them to the files, then try again. Keep the `.xmp` and `.picasa.ini` files beside their photos, inside your library folders.
+
+**Some names have faces "without a matching face".**
+RulZ only names faces it found itself. You can add a missed face with **Tag a face** in the [[Photo Viewer|Image-Organizer-Photo-Viewer]].
+
+**The import gave someone the wrong name.**
+Press `Ctrl+Z` to undo the whole import. Or correct single faces on the person's page.
 
 ## Search
 
@@ -107,6 +153,37 @@ Standing and sitting are only decided when the person's legs are visible, so clo
 
 **An expression looks wrong.**
 Expressions are estimates. You can see what RulZ decided for each face in the viewer.
+
+## Dates and ages
+
+**A photo has the wrong date.**
+Choose **Change date...** and give the right day, month or year. See [[Photo Viewer|Image-Organizer-Photo-Viewer#change-the-date]]. Your file is not changed.
+
+**My camera's clock was wrong for a whole trip.**
+Select those photos, choose **Change date...**, then **Shift**.
+
+**What does "file date" mean?**
+RulZ has no date taken for this photo, only the date of the file on your disk. That date is often wrong. Right after an update it can also mean that RulZ has not read the file yet (**Reading dates...**).
+
+**Do other programs see my new date?**
+No. It is only kept in RulZ. It is used in the file names and list of **Export for family tree...**.
+
+**No age is shown.**
+The person needs a name and a [[birthday|Image-Organizer-People-and-Corrections#birthdays-and-ages]], and the photo needs a date you gave or a date inside the file.
+
+## Viewing
+
+**How do I zoom into a photo?**
+Turn the mouse wheel, press `+` and `-`, or double-click. `0` fits it again. Videos can't be zoomed. See [[Photo Viewer|Image-Organizer-Photo-Viewer#zoom]].
+
+**I can't drag the photo out of the viewer.**
+While zoomed in, a drag moves around the photo. Press `0`, then drag it out.
+
+**The slideshow skips my videos.**
+That is the default. Switch **Videos** on in the slideshow's bar. Move the mouse to see the bar.
+
+**How do I get out of full screen?**
+Press `F11`. On the main pages `Esc` works too, after it has cleared any selection. In a slideshow, `Esc` or `F11` closes it.
 
 ## Other
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 import os
 from contextlib import nullcontext
@@ -325,8 +326,25 @@ def save_thumbnail(img: Image.Image, dest: Path) -> None:
     scale = min(scale, 1440 / max(w, h)) if max(w, h) * scale > 1440 else scale
     thumb = img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS) \
         if scale < 1 else img
+    _write_jpeg(thumb, dest, quality=85, optimize=True)
+
+
+def _write_jpeg(img: Image.Image, dest: Path, **options) -> None:
+    """Pillow, given a path, writes to the disk by itself and doesn't always notice that the drive was full: the end of
+    the picture was missing then. So it is made in memory, and Python writes it: whole, or it raises and leaves none."""
+    out = io.BytesIO()
+    img.save(out, "JPEG", **options)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    thumb.save(dest, "JPEG", quality=85, optimize=True)
+    f = open(dest, "wb")
+    try:
+        with f:
+            f.write(out.getbuffer())
+    except OSError:
+        try:
+            os.unlink(dest)
+        except OSError:
+            pass
+        raise
 
 
 def save_face_crop(img: Image.Image, box_norm, dest: Path) -> None:
@@ -347,8 +365,7 @@ def face_crop(img: Image.Image, box_norm) -> Image.Image:
 
 
 def save_crop(crop: Image.Image, dest: Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    crop.save(dest, "JPEG", quality=88)
+    _write_jpeg(crop, dest, quality=88)
 
 
 def fingerprint(file: str | BinaryIO, size: int) -> str:

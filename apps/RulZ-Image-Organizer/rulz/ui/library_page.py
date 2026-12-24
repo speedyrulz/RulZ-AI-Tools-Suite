@@ -1,17 +1,71 @@
-"""Library settings: watched folders, scanning and face-grouping sensitivity."""
+"""Library settings: watched folders, scanning, backup and face-grouping sensitivity."""
 from __future__ import annotations
 
 import os
 import threading
+import time
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem,
-                               QProgressBar, QScrollArea, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
+                               QProgressBar, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
-from .. import config, transfer
+from .. import config, scanner, transfer
 from . import dialogs, theme
 from .ai_panel import AICard
-from .common import Segmented, button, ctx_items, label, media_count, plural
+from .common import ElidedLabel, Segmented, button, ctx_items, label, media_count, plural
+
+
+# Backup settings are about this PC, so they live in settings.ini and not in the library: a restore leaves them alone.
+BACKUP_KEEP = 5
+_BACKUP = "backup/"
+
+
+def _setting(key: str, default: str = "") -> str:
+    return str(config.settings().value(_BACKUP + key, default))
+
+
+def save_backup_setting(key: str, value) -> None:
+    config.settings().setValue(_BACKUP + key, value)
+
+
+def backup_folder() -> str:
+    return _setting("folder")
+
+
+def backup_weekly() -> bool:
+    return _setting("weekly").lower() in ("true", "1")
+
+
+def backup_keep() -> int:
+    try:
+        return max(1, min(50, int(_setting("keep") or BACKUP_KEEP)))
+    except ValueError:
+        return BACKUP_KEEP
+
+
+def last_backup() -> float:
+    """When the last backup that worked was made (unix seconds), 0 for none."""
+    try:
+        return float(_setting("last") or 0)
+    except ValueError:
+        return 0.0
+
+
+def backup_problem() -> str:
+    """Why the last weekly backup didn't happen, "" when nothing is wrong."""
+    return _setting("problem")
+
+
+class _NoWheelSpinBox(QSpinBox):
+    """A spin box the wheel scrolls past. For a number that decides what gets deleted: scrolling the page with the
+    pointer over it must not change it."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.StrongFocus)  # not WheelFocus: scrolling past doesn't take the focus either
+
+    def wheelEvent(self, e):
+        e.ignore()  # the page scrolls instead
 
 
 class Card(QFrame):
@@ -72,11 +126,21 @@ class LibraryPage(QWidget):
         self.remove_btn.clicked.connect(self._remove)
         self.open_btn = button("Open", "open_folder")
         self.open_btn.clicked.connect(lambda: self._open_folder(self.list.currentItem()))
+        self.find_btn = button("Find folder…", "search",
+                               tooltip="The folder was moved or renamed? Show RulZ where it is now.")
+        self.find_btn.clicked.connect(self._find)
         row.addWidget(self.add_btn)
         row.addWidget(self.remove_btn)
         row.addWidget(self.open_btn)
+        row.addWidget(self.find_btn)
         row.addStretch(1)
         folders.lay.addLayout(row)
+        # a line for each folder with photos that a scan kept although their files are gone
+        self.held_box = QVBoxLayout()
+        self.held_box.setSpacing(8)
+        folders.lay.addLayout(self.held_box)
+        self.held_rows: list[tuple] = []  # (folder id, the line, its text label, its button)
+        self._held_shown: list | None = None
         lay.addWidget(folders)
 
         # scanning -----------------------------------------------------------
@@ -100,6 +164,8 @@ class LibraryPage(QWidget):
         self.stats = label("", "Muted")
         scan.lay.addWidget(self.stats)
         lay.addWidget(scan)
+
+        lay.addWidget(self._build_backup())
 
         # videos ---------------------------------------------------------------
         vids = Card("Videos", "Videos in your folders are listed with a picture, their date and length, and can be "
@@ -159,18 +225,29 @@ class LibraryPage(QWidget):
         grp.lay.addLayout(row)
         lay.addWidget(grp)
 
-        # XMP sidecars, written only when asked --------------------------------------
+        # other programs: XMP sidecars written, and names imported, only when asked -----
         xmp_card = Card("Other photo programs",
-                        "Write a small .xmp file next to each photo with the names of the people in it (and 5 stars "
-                        "for favourites), so Lightroom, digiKam and others can read them. Written only when you ask: "
-                        "here for the whole library, or from the selection bar on Photos and a person's page. Your "
-                        "photos are never changed, and RulZ never deletes a sidecar or overwrites one from another "
-                        "program.")
+                        "Write XMP sidecars puts a small .xmp file next to each photo with the names of the people in "
+                        "it (and 5 stars for favourites), for Lightroom, digiKam and others; it is also on Photos and "
+                        "a person's page. RulZ never deletes a sidecar or overwrites one from another program. Import "
+                        "names reads the face names those programs, Windows Live Photo Gallery and Picasa stored with "
+                        "your photos; you choose which to take. Your photos are never changed.")
         row = QHBoxLayout()
         self.xmp_btn = button("Write XMP sidecars…", "tag")
         self.xmp_btn.clicked.connect(self._write_sidecars)
         row.addWidget(self.xmp_btn)
+        self.names_btn = button("Import names…", "person")
+        self.names_btn.clicked.connect(self._import_names)
+        row.addWidget(self.names_btn)
         row.addStretch(1)
+        xmp_card.lay.addLayout(row)
+        row = QHBoxLayout()
+        self.names_state = label("", "Muted", wrap=True)
+        row.addWidget(self.names_state, 1)
+        self.names_cancel_btn = button("Cancel", flat=True)
+        self.names_cancel_btn.setAccessibleName("Don't read the names")
+        self.names_cancel_btn.clicked.connect(self._cancel_names)
+        row.addWidget(self.names_cancel_btn)
         xmp_card.lay.addLayout(row)
         lay.addWidget(xmp_card)
 
@@ -192,7 +269,8 @@ class LibraryPage(QWidget):
                                   "or faces ever leave your computer, except photos you send to an AI server on "
                                   "another computer (AI tagging and search above).", "Muted", wrap=True))
         data_row = QHBoxLayout()
-        data_row.addWidget(label(f"Library data: {config.data_dir()}", "Muted"), 1)
+        self.data_path = ElidedLabel(f"Library data: {config.data_dir()}", "Muted")
+        data_row.addWidget(self.data_path, 1)
         ob = button("Open", "open_folder", flat=True)
         ob.clicked.connect(lambda: os.startfile(config.data_dir()))
         data_row.addWidget(ob)
@@ -205,6 +283,105 @@ class LibraryPage(QWidget):
         ctx.scanner.finished.connect(self._finished)
         self._scan_state()
 
+    def _build_backup(self) -> Card:
+        card = Card("Backup", "Saves your names, albums, favourites, tags and face pictures in one file. Your photos "
+                              "themselves are not in it, so keep a copy of those too.")
+        row = QHBoxLayout()
+        self.backup_path = QLineEdit()
+        self.backup_path.setReadOnly(True)
+        self.backup_path.setProperty("plain", True)
+        self.backup_path.setPlaceholderText("No backup folder chosen yet")
+        self.backup_path.setAccessibleName("Backup folder")
+        self.backup_choose_btn = button("Choose folder…", "open_folder")
+        self.backup_choose_btn.clicked.connect(self._choose_backup_folder)
+        self.backup_open_btn = button("Open", "open_folder")
+        self.backup_open_btn.clicked.connect(self._open_backup_folder)
+        row.addWidget(self.backup_path, 1)
+        row.addWidget(self.backup_choose_btn)
+        row.addWidget(self.backup_open_btn)
+        card.lay.addLayout(row)
+        row = QHBoxLayout()
+        self.backup_btn = button("Back up now")
+        self.backup_btn.clicked.connect(lambda: self.ctx.back_up())
+        self.backup_reason = label("", "Muted", wrap=True)
+        row.addWidget(self.backup_btn)
+        row.addWidget(self.backup_reason, 1)
+        row.addStretch(0)
+        card.lay.addLayout(row)
+        row = QHBoxLayout()
+        self.weekly = QCheckBox("Back up every week")
+        self.weekly.toggled.connect(self._weekly_toggled)
+        keep_label = label("Keep the last")
+        self.keep_spin = _NoWheelSpinBox()
+        self.keep_spin.setRange(1, 50)
+        self.keep_spin.setFixedWidth(76)
+        self.keep_spin.setAccessibleName("Keep the last backups")
+        self.keep_spin.setToolTip("Older backups in the folder are deleted after a new one is made.")
+        self.keep_spin.valueChanged.connect(lambda n: save_backup_setting("keep", n))
+        keep_label.setBuddy(self.keep_spin)
+        row.addWidget(self.weekly)
+        row.addSpacing(24)
+        row.addWidget(keep_label)
+        row.addWidget(self.keep_spin)
+        row.addWidget(label("backups; older ones are deleted", "Muted"))
+        row.addStretch(1)
+        card.lay.addLayout(row)
+        self.backup_status = label("", "Muted", wrap=True)
+        self.backup_status.setTextFormat(Qt.PlainText)
+        card.lay.addWidget(self.backup_status)
+        row = QHBoxLayout()
+        self.restore_btn = button("Restore from backup…")
+        self.restore_btn.clicked.connect(lambda: self.ctx.restore_backup())
+        row.addWidget(self.restore_btn)
+        row.addStretch(1)
+        card.lay.addLayout(row)
+        return card
+
+    def refresh_backup(self) -> None:
+        folder = backup_folder()
+        running, restoring = self.ctx.scanner.backing_up, self.ctx.scanner.restoring
+        self.backup_path.setText(folder)
+        reason = ("A restore is running." if restoring else "A backup is running." if running else
+                  "" if folder else "Choose a backup folder first.")
+        self.backup_btn.setEnabled(not reason)
+        self.backup_btn.setToolTip(reason)
+        self.backup_reason.setText(reason)
+        self.backup_open_btn.setEnabled(bool(folder))
+        self.restore_btn.setEnabled(not restoring)
+        for w, show in ((self.weekly, lambda: self.weekly.setChecked(backup_weekly())),
+                        (self.keep_spin, lambda: self.keep_spin.setValue(backup_keep()))):
+            w.blockSignals(True)
+            show()
+            w.blockSignals(False)
+        last = last_backup()
+        text = (f"Last backup: {time.strftime('%Y-%m-%d %H:%M', time.localtime(last))}" if last else "No backup yet")
+        problem = backup_problem()
+        self.backup_status.setText(f"{text}\n{problem}" if problem else text)
+
+    def _weekly_toggled(self, on: bool) -> None:
+        save_backup_setting("weekly", "true" if on else "false")
+        if not on:
+            save_backup_setting("problem", "")  # nothing is tried again any more, so don't say that it will be
+            self.refresh_backup()
+
+    def _choose_backup_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Choose a folder for your backups",
+                                                backup_folder() or os.path.expanduser("~"))
+        if not path:
+            return
+        save_backup_setting("folder", os.path.normpath(path))
+        save_backup_setting("problem", "")  # it was about the folder of before
+        self.refresh_backup()
+
+    def _open_backup_folder(self) -> None:
+        path = backup_folder()
+        if not path:
+            return
+        try:
+            os.startfile(path)
+        except OSError as e:
+            dialogs.info(self, "Folder not found", f"Windows can't open\n{path}\n\n{e.strerror or e}")
+
     def update_theme(self):
         self.theme_seg.set_current(0 if theme.is_dark() else 1)
 
@@ -215,6 +392,8 @@ class LibraryPage(QWidget):
         cur = self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None
         self.list.clear()
         removing = self.ctx.scanner.removing
+        held = [h for h in scanner.held_folders(db) if h.folder_id not in removing]
+        kept = {h.folder_id: h.missing for h in held}
         for f in db.folders():
             if f["id"] in removing:
                 it = QListWidgetItem(theme.icon("folder", theme.C["muted"], 22), f"{f['path']}\nRemoving…")
@@ -225,6 +404,7 @@ class LibraryPage(QWidget):
             it.setData(Qt.UserRole, f["id"])
             it.setData(Qt.UserRole + 1, f["path"])
             it.setData(Qt.UserRole + 2, ctx_items(self.ctx, f["n"]))
+            it.setData(Qt.UserRole + 3, kept.get(f["id"], 0))
             self._style_folder(it, self._exists.get(f["path"], True))  # not known yet: assume it is there
             self.list.addItem(it)
             if f["id"] == cur:
@@ -234,6 +414,8 @@ class LibraryPage(QWidget):
             it.setFlags(Qt.NoItemFlags)
             self.list.addItem(it)
         self._sel()
+        self._show_held(held)
+        self.refresh_backup()
         self._check_folders([f["path"] for f in db.folders() if f["id"] not in removing])
         self.flush_settings()  # don't let the refresh below undo a change that hasn't been saved yet
         s = db.stats()
@@ -250,7 +432,46 @@ class LibraryPage(QWidget):
 
     def _style_folder(self, it: QListWidgetItem, exists: bool) -> None:
         it.setIcon(theme.icon("folder", theme.C["text"] if exists else theme.C["muted"], 22))
-        it.setText(f"{it.data(Qt.UserRole + 1)}\n{it.data(Qt.UserRole + 2)}" + ("" if exists else " · folder not found"))
+        missing = it.data(Qt.UserRole + 3)
+        state = "" if exists else " · folder not found"
+        if missing:
+            state += f" · {ctx_items(self.ctx, missing)} missing, kept"
+        it.setText(f"{it.data(Qt.UserRole + 1)}\n{it.data(Qt.UserRole + 2)}{state}")
+
+    def _show_held(self, held: list) -> None:
+        """A warning line in the Folders card for each folder with kept photos. Made again only when that changed, so
+        that a refresh during a scan doesn't take the focus away from its button."""
+        shown = [(h.folder_id, h.path, ctx_items(self.ctx, h.missing)) for h in held]
+        if shown == self._held_shown:
+            return
+        self._held_shown = shown
+        for _, frame, *_rest in self.held_rows:
+            frame.hide()
+            frame.deleteLater()
+        self.held_rows = []
+        for folder_id, path, what in shown:
+            frame = QFrame()
+            frame.setObjectName("Warning")
+            row = QHBoxLayout(frame)
+            row.setContentsMargins(14, 10, 14, 10)
+            row.setSpacing(12)
+            text = label(f"RulZ kept {what} of {path} whose files are missing.", wrap=True)
+            text.setTextFormat(Qt.PlainText)
+            row.addWidget(text, 1)
+            decide = button("Decide…")
+            decide.clicked.connect(lambda _=False, f=folder_id: self.ctx.decide_held(f))
+            row.addWidget(decide)
+            self.held_box.addWidget(frame)
+            self.held_rows.append((folder_id, frame, text, decide))
+        # Made after the rest of the page, so Tab would reach them last: put them after the folder buttons.
+        before = self.find_btn
+        for *_rest, decide in self.held_rows:
+            QWidget.setTabOrder(before, decide)
+            before = decide
+
+    def forget_folder_state(self) -> None:
+        """A folder was moved: what was seen of the old places says nothing any more."""
+        self._exists.clear()
 
     def _check_folders(self, paths: list[str]) -> None:
         """Ask a background thread which folders exist; the answer arrives as _folders_checked."""
@@ -292,9 +513,17 @@ class LibraryPage(QWidget):
         ok = it is not None and bool(it.flags() & Qt.ItemIsEnabled)
         self.remove_btn.setEnabled(ok)
         self.open_btn.setEnabled(ok)
+        self.find_btn.setEnabled(ok)
+
+    def _find(self):
+        it = self.list.currentItem()
+        if it is not None and it.data(Qt.UserRole) is not None:
+            self.ctx.find_folder(it.data(Qt.UserRole))
 
     # ---- actions -------------------------------------------------------------
     def add_folder(self):
+        if self.ctx.refused_while_restoring():
+            return
         path = QFileDialog.getExistingDirectory(self, "Add a folder with photos", os.path.expanduser("~\\Pictures"))
         if not path:
             return
@@ -322,7 +551,7 @@ class LibraryPage(QWidget):
 
     def _remove(self):
         it = self.list.currentItem()
-        if it is None:
+        if it is None or self.ctx.refused_while_restoring():
             return
         # Read now: a scan can refresh this list (and delete the item) while the dialog is open.
         folder_id, path = it.data(Qt.UserRole), it.data(Qt.UserRole + 1)
@@ -385,7 +614,26 @@ class LibraryPage(QWidget):
                            ok_text="Write sidecars"):
             self.ctx.write_sidecars()
 
+    def _import_names(self):
+        self.ctx.read_names()
+        self._names_state()
+
+    def _cancel_names(self):
+        self.ctx.scanner.cancel_names()
+        self._names_state()
+
+    def _names_state(self):
+        """The line under the buttons while a reading of names runs or waits its turn."""
+        running, waiting = self.ctx.scanner.names_running, self.ctx.scanner.names_waiting
+        self.names_btn.setEnabled(not (running or waiting))
+        self.names_state.setText("Reading the names…" if running else
+                                 "RulZ reads the names when it has finished what it is doing now." if waiting else "")
+        self.names_state.setVisible(running or waiting)
+        self.names_cancel_btn.setVisible(running or waiting)
+
     def _regroup(self):
+        if self.ctx.refused_while_restoring():
+            return
         self.flush_settings()
         self.ctx.scanner.regroup(self.slider.value() / 100)
 
@@ -398,6 +646,8 @@ class LibraryPage(QWidget):
         thread = self.ctx.scanner.thread
         self.stop_btn.setVisible(running and thread is not None and thread.job == "scan")
         self.regroup_btn.setEnabled(not running)
+        self._names_state()
+        self.refresh_backup()
         self.progress.setVisible(running)
         if running:
             self.progress.setRange(0, 0)

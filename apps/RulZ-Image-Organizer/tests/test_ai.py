@@ -350,6 +350,18 @@ def test_job_counts_failures_and_unreadable_photos(qapp, db, tmp_path, stub):
     assert db.ai_found(sid) == {ids[0]} and len(db.ai_todo_search(sid, None)) == 2  # failures aren't cached
 
 
+def test_a_missing_photo_without_its_name_shows_no_made_up_path(qapp, db, tmp_path, stub):
+    from rulz import scanner
+    from rulz.ai.jobs import AIController, Job
+
+    _photos(db, tmp_path, ["red"])
+    db.x("INSERT INTO photos(folder_id, path, fp, faces_done) VALUES(1, ?, 'fpx', 1)",
+         (scanner.parked(str(tmp_path / "gone.jpg"), 2),))
+    _own(stub)
+    msg, _ok = _run(qapp, AIController(), Job("look", queries=["red"]))
+    assert "1 photo failed" in msg and "the file is missing" in msg and ".missing" not in msg, msg
+
+
 def test_job_stops_when_no_server_answers(qapp, db, tmp_path, data_dir):
     import socket
 

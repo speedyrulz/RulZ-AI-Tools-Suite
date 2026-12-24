@@ -2632,3 +2632,182 @@ file, stops WSL or runs a `wsl` command for this, stores nothing and sends nothi
 - The Space lists wrap in a narrow window, and under 700 px the new look's page is never wider than the window.
 
 Not tested for real: the registry layout and `GetCompressedFileSizeW` on a running distro's disk file.
+
+# 0.16.0: verified backup (level 3)
+
+Copies of chosen model files in a folder on another drive, checked, and copied back on request. `backups.py` (all the
+logic), thin methods in `service.py`, `ui/backup_tab.py`. Built and tested with temp folders as drives and a fake WSL
+helper. **Not tried on a real USB drive or with a real WSL disk.**
+
+## Promises
+
+- An original is only ever read.
+- Nothing on the backup drive is overwritten or deleted by the app, except the partial copies `fsops.op_copy` made
+  itself during a copy that failed, and an empty folder it just made. A damaged marker or manifest is renamed to
+  `.broken-<time>`.
+- **Backed up** (state `ok`) means: copied, read back, flushed, and seen again under its final name on the right drive.
+- A drive that is not connected never turns a result into `missing` or `changed`.
+- No backup file ever becomes an index row.
+
+## The folder and the marker
+
+- Settings `backup_path` (the full local path of the `RulZ-Model-Backup` folder, `''` = off) and `backup_id` (32 hex).
+  Both good, or off. `save_settings` carries them over and `update_settings` refuses them.
+- `set_backup_folder(parent)` makes `<parent>/RulZ-Model-Backup`, or takes that folder when it is given itself, with the
+  marker `rulz-backup.json`: `{"version": 1, "id": <32 hex>}`. A good marker is taken over.
+- Refused: while an action runs; a UNC path; a network or CD drive; a folder inside a backup folder; a link, junction or
+  non-folder anywhere in the path; a holding folder; overlap in either direction with a source, a workflow folder, the
+  inbox, the data folder or a holding folder; a folder of that name with other content and neither a marker nor
+  manifests; a marker of a newer version.
+- A marker that is missing or damaged in a folder with good manifests gives `needs_marker`: `use_backup_folder()` writes
+  it again. A marker with the right id on another volume than the one remembered gives `copied_drive`:
+  `use_backup_folder(new=True)` gives that drive its own id, and its manifests are read as a new backup folder.
+- `turn_off_backup()` forgets the two settings only. Nothing on the drive or in `backups.json` changes.
+
+## On the drive
+
+- One folder per content: `<first 16 hex of the SHA-256>`, or with `-2` to `-9`. In it the model, its side files and
+  `backup.rulz-manifest`.
+- Manifest (at most 1 MiB): `{version: 1, sha256, name, size, files: [{name, size, sha256}], kind, origin: {side, path},
+  mtime_ns, copied_at, app}`. A new one is written under a temporary name, flushed and renamed without overwriting.
+- Everything read from the drive is untrusted: small plain files only, folder names of that form, a manifest's SHA-256
+  must fit its folder, names must be plain (no path, no partial name, not the marker or manifest), at most 64 side files.
+
+## `backups.json` (data folder)
+
+`{version: 1, places: {<backup_id>: {volume: st_dev or null, items: {<sha256>: {folder, name, size, files, kind,
+origin, copied_at, checked_at, state, uncached, finished, error}}, partials: ["<folder>/<partial name>"]}}}`
+
+- Item `state`: `ok`, `unconfirmed`, `unchecked`, `missing`, `changed`, `error`.
+- Every write is atomic, with the previous content kept as `backups.json.bak` first.
+- A file that cannot be read, is damaged or is from a newer version is never written over. New backups are refused;
+  Check and Copy back work from the manifests, with results kept in memory only. For a damaged or newer file:
+  `restore_backup_store()` (the `.bak`) or `rebuild_backup_store()` (from the manifests of the current folder, every
+  entry `unchecked`), both keeping the old file as `backups.json.broken-<time>`.
+- A backup folder the list does not know is read into it from its manifests, as `unchecked`. Choosing the folder again
+  and **Check the backups** also add backups on the drive that the list does not have (made by another PC, or not
+  readable before). Known records stay.
+- `finished` False: the last steps of the backup did not end. Whatever a check says, only backing up again makes it `ok`.
+
+## States
+
+- Folder (`backup_look()['state']`): `off`, `connected`, `not_connected`, `other_drive` (no marker and no manifests, or
+  another id), `copied_drive`, `needs_marker`, `read_only` (only after a write failed: the app never writes to find out;
+  a later backup may still try). `connected` and `read_only` count as usable.
+- List (`status`): `none`, `backed_up` (state `ok`), `unconfirmed`, `unchecked`, `missing`, `changed`, `error`.
+
+## Library methods
+
+A refusal is a `ValueError` whose text can be shown. `PlanChanged`: show a new plan.
+
+- `backup_look() -> {state, message, path, free, total, leftovers: [{path, size}], store: {state: ok|missing|unreadable|
+  damaged, detail, read_only, backup_ok}}`. Changes nothing. Blocks.
+- `set_backup_folder(parent)`, `use_backup_folder(new=False)` (both answer like `backup_look`), `turn_off_backup()`,
+  `restore_backup_store()`, `rebuild_backup_store()`.
+- `backup_list() -> {state, connected, message, store, items}`. One item per SHA-256 of the library and the stored
+  backups (`in_library` False when no file has it), and one per file without a current hash (`sha256` `''`). Item keys:
+  `sha256, key, name, path, side, size, kind, copies, in_library, reason` (`trained`, `favourite`, `not_on_civitai`,
+  `not_looked_up`, `other`), `favourite, default, why_not, status, backup_name, folder, origin, copied_at, checked_at,
+  uncached, error`. `path` is the file in the library now, `origin` where the backup was made from. `default`: trained or favourite, no `why_not`, no `ok` record. Blocks.
+- `backup_plan(shas) -> {items, included, refused, total_bytes, free, warnings, fingerprint}`; item: `sha256, key, name,
+  path, side, size, target, files: [{path, size, model}], already_there, refusal, warnings, included`. Blocks.
+- `backup_run(shas, fingerprint)`: in the action slot, op `backup-batch`. `last`: `{op, ok, code, message, time, total,
+  done: [{sha256, name, path, to, adopted, note}], not_done: [{sha256, name, path, why}], refused}`.
+- `backup_check(shas=None)`: op `backup-check`. `last`: `{op, ok, code, message, time, done: [sha256],
+  bad: [{sha256, name, state, error}], total}`.
+- `copy_back_plan(sha, root_id, folder, new_name='')` (the answer of `plan_action`) and `copy_back(..., fingerprint)`:
+  op `copy-back`.
+- `missing_models()`: reason `backup`, and every item has `backup`: `None` or `{sha256, name, size, state, copied_at,
+  checked_at, connected}`. `missing_version()` includes the store revision, the last seen state and the id.
+
+## Plan and run
+
+- Refused per content: already `ok`; only in the Downloads inbox or gone; a file no action may touch; a hash that is not
+  current; a problem flag other than **Unsafe pickle** (a warning); a link without a model file name; a size that
+  differs from the index; a name the list could not hold (over 255 bytes, also as a partial); the same volume or drive letter as the backup folder, or WSL's disk file on that drive; a
+  file of 4 GiB or more on FAT; a date outside 1980 to 2107 on FAT or exFAT; the sum so far plus 1 GiB not fitting; no
+  free folder name.
+- A Hugging Face cache only file has `why_not` in the list.
+- A model file of the same size already in a folder of this content is reported as `already_there`; the plan does not
+  hash it. The run reads it first: equal, it is adopted (record, and a manifest where there is no good one); else a new
+  copy goes to the next folder. It can be adopted even when there is no room for a new copy.
+- A `changed` record's folder is left alone: the new copy takes another name.
+- The fingerprint covers the backup id and path, and per content the file, its identity, the side files, the target
+  folder and the files that would be read. Not free space, operation ids or partial names.
+- The run takes one file at a time, plans it again, and stops at the first failure, on Cancel or on closing. Finished
+  backups stay recorded. Scans and other file actions are refused meanwhile (the automatic emptying aside).
+
+### Order per file, and what a crash leaves
+
+| Step | A crash here leaves | Next time |
+| --- | --- | --- |
+| 1. The right drive is there; `mkdir` of the content folder (never its parents) | An empty folder | It is skipped, the next name is used |
+| 2. Partial names recorded in `backups.json` | The same, with names recorded | As above |
+| 3. `op_copy`: every file to a partial, read back, then renamed (side files first, the model last) | Partials, maybe some side files under their final names | Partials are listed as leftovers |
+| 4. Recorded as `unconfirmed` (`finished` False), its partials taken off the list; manifest written | A complete copy, `unconfirmed`, with or without a manifest | Read, compared and adopted |
+| 5. Files flushed (folders too on Linux) | A complete copy with a manifest, `unconfirmed` | Adopted |
+| 6. The right drive again, every file seen with its size | The same | Adopted |
+| 7. Recorded as `ok` | Recorded | Nothing to do |
+
+- A failure in steps 4 to 6 leaves the record `unconfirmed` and stops, also when the drive is gone.
+- A failed copy (step 3): the folder is removed only when empty. `op_copy`'s word that a partial is gone counts only when
+  the right drive can be looked at afterwards.
+- A copy that does not match the SHA-256 (`backup-mismatch`) records nothing; the page offers a re-check of the original,
+  never **Hash the original again**.
+- An action without an end line is logged at the next start; nothing on the drive is removed.
+- The app's own `.new` temporary files of the marker or manifest can stay after a crash; they are not listed.
+
+## Check
+
+Reads every file of a backup with `fsops._open_verify` and compares size and SHA-256, never times. A result that is not
+good is read a second time, and stored only when the right drive is still there. `missing` is for the model; a side file
+that is gone or differs gives `changed`. A read error never replaces `changed`. An `unconfirmed` backup stays
+`unconfirmed` when it matches: only backing it up again finishes it. Oldest check first.
+Results are written to the list at most every 5 seconds and at the end. Can be cancelled. Writes nothing
+to the drive.
+
+## Copy back
+
+- No index row. The source is the backup, hashed while it is copied against its SHA-256; any record state may be tried
+  when the model is there with its size.
+- The destination is checked like a move target (a turned-on source that takes files, not a backup folder). The model is
+  never overwritten; a side file whose name exists is left out and named. `new_name` renames model and side files.
+- The copied model gets the manifest's `mtime_ns`.
+- A WSL destination runs in the agent with the source as `/mnt/<x>`. When the agent does not see the file, the plan is
+  refused and names `wsl --shutdown`. Nothing is written over `\\wsl.localhost`. A destination on WSL's own disk keeps
+  the 0.15.0 free-space warning.
+- A crash leaves a partial (and perhaps some side files) in the destination; the action log names the partials.
+- After success the model counts as present for **Missing** until the source is scanned; the page offers the rescan.
+- `op_copy` gained optional fields, used only here and by the backup: `skip_existing_sides`, `new_name`,
+  `dest_must_exist`, `mtime_ns`, and the result `uncached`. `uncached` False means a drive refused unbuffered reads on
+  Windows; on Linux it is best effort.
+
+## Protection from scans and actions
+
+- `headers.in_backup(path)`: a path segment named `RulZ-Model-Backup`, in any case. Such folders are skipped, as are
+  folders holding `rulz-backup.json` (renamed copies), roots and folders that really lead into one, and link files whose
+  target is in one.
+- A backup folder is refused as a source (added or detected), the inbox, a workflow folder, the target of a move or copy
+  back (also an inbox move), and as part of a folder suggested for an inbox file from a workflow. A file listed by an
+  older version inside one is refused for every action and as the kept copy, and leaves the list at the next scan.
+
+## Missing view
+
+Reason `backup` comes after `elsewhere` and before `holding_elsewhere` and `not_found`. It matches the name on the drive
+or the original name without case, with the same folder kind when both are known; `missing` and `changed` records are
+left out.
+
+## Errors
+
+Codes: `not_connected`, `changed`, `cancelled`, `nospace`, `read_only`, `backup-mismatch`, `unconfirmed`, `store`,
+`exists`, `os`, `invalid`, `busy`, `backup-bad` (a check found bad backups). History labels: **Back up**,
+**Back up (batch)**, **Check backups**, **Copy back from backup**.
+
+## Limits
+
+- Two partitions of one physical disk count as two drives. A sector-by-sector clone cannot be told from the original.
+- WSL's disk file is found through the registry; when that cannot be read, a WSL file on the backup's drive is not
+  refused.
+- Not scheduled. No network drives. No way in the app to delete a backup or to forget its record.
+- A stray `rulz-backup.json` in or above a source folder hides that folder from scans.
+- A backup whose library file changes stays under its old hash; the new contents are a new, not backed up entry.

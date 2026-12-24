@@ -230,6 +230,25 @@ describe('the This PC card', () => {
     expect(sent('PUT', '/api/v1/settings/pc')[0].body).toEqual({ gpu_busy_warn_gb: 0 })
     expect(q<HTMLInputElement>(GB).value).toBe('0')
   })
+  const TEST_BOX = '[role="checkbox"][aria-label="Test the LoRAs when a run ends"]'
+  it('switches the automatic test on, says what is skipped and how the last one went', async () => {
+    let on_ = false
+    const last = { note: 'Last run, a: Winner: the best save at strength 0.80 (combined 61.2).', state: 'done' }
+    on('GET /api/v1/settings', () => [200, withPc({ keep_awake: true, windows: false, auto_test: on_, auto_test_last: last })])
+    on('PUT /api/v1/settings/pc', (c) => { on_ = Boolean(c.body.auto_test); return [200, { ok: true }] })
+    await mount(createElement(SettingsPage))
+    expect(q(TEST_BOX).getAttribute('aria-checked')).toBe('false')
+    expect(text()).toContain('Not tested: runs you stopped, failed runs, video, races, fine-tunes, LoRA Isolation')
+    expect(text()).toContain(last.note)
+    await click(q(TEST_BOX))
+    expect(sent('PUT', '/api/v1/settings/pc')[0].body).toEqual({ auto_test: true })
+    expect(q(TEST_BOX).getAttribute('aria-checked')).toBe('true')
+  })
+  it('has no automatic test on a vast.ai instance', async () => {
+    on('GET /api/v1/settings', withPc({ keep_awake: true, windows: false, auto_test: null }))
+    await mount(createElement(SettingsPage))
+    expect(document.querySelector(TEST_BOX)).toBeNull()
+  })
   it('changes nothing from another computer', async () => {
     on('GET /api/v1/settings', withPc({ keep_awake: true, windows: true }, false))
     await mount(createElement(SettingsPage))

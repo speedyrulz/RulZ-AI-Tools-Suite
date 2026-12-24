@@ -153,32 +153,42 @@ def after_cancel(hooks: Hooks) -> dict:
 
 
 def _pc_view(hooks: Hooks) -> dict:
-    """The "This PC" settings; `windows`: whether keep_awake does anything here (the page shows its box only then)."""
-    from rulztrainer import awake, gpubusy
+    """The "This PC" settings; `windows`: whether keep_awake does anything here (the page shows its box only then).
+    auto_test: null where there is none (a vast.ai instance); auto_test_last: {"note", "state"} of the last one."""
+    from rulztrainer import autotest, awake, gpubusy
 
     saved = awake.load(hooks.settings_file) if hooks.settings_file is not None else dict(awake.DEFAULTS)
     warn = gpubusy.load(hooks.settings_file) if hooks.settings_file is not None else gpubusy.DEFAULT_GB
-    return {**saved, "gpu_busy_warn_gb": warn, "windows": awake.supported() and _instance(hooks) is None}
+    here = _instance(hooks) is None
+    tests = here and hooks.settings_file is not None and autotest.load(hooks.settings_file)
+    last = hooks.auto_test() if here and hooks.auto_test is not None else None
+    return {**saved, "gpu_busy_warn_gb": warn, "windows": awake.supported() and here,
+            "auto_test": tests if here else None, "auto_test_last": last or {"note": "", "state": ""}}
 
 
 def pc_put(hooks: Hooks, body) -> dict:
-    """Either setting or both; both are checked before anything is saved."""
-    from rulztrainer import awake, gpubusy
+    """Any of the settings; all are checked before anything is saved."""
+    from rulztrainer import autotest, awake, gpubusy
 
-    what = "keep_awake: true or false. gpu_busy_warn_gb: a number from 0 to 64. Send one or both."
-    if not isinstance(body, dict) or not ("keep_awake" in body or "gpu_busy_warn_gb" in body):
+    what = "keep_awake, auto_test: true or false. gpu_busy_warn_gb: a number from 0 to 64. Send one or more."
+    if not isinstance(body, dict) or not any(k in body for k in ("keep_awake", "gpu_busy_warn_gb", "auto_test")):
         raise bad(what)
-    if "keep_awake" in body and not isinstance(body["keep_awake"], bool):
+    if any(k in body and not isinstance(body[k], bool) for k in ("keep_awake", "auto_test")):
         raise bad(what)
     if "gpu_busy_warn_gb" in body and not gpubusy.valid(body["gpu_busy_warn_gb"]):
         raise bad(what)
-    if "keep_awake" in body and _instance(hooks) is not None:  # (the GPU warning does work on a rental)
-        raise state_error("A vast.ai instance has no setting for keeping awake.")
+    if _instance(hooks) is not None:  # (the GPU warning does work on a rental)
+        if "keep_awake" in body:
+            raise state_error("A vast.ai instance has no setting for keeping awake.")
+        if "auto_test" in body:
+            raise state_error("A vast.ai instance does not test LoRAs by itself yet.")
     if hooks.settings_file is None:
         raise ApiError(503, "unavailable", "There is no settings file in this server.")
     try:
         if "keep_awake" in body:
             awake.save(hooks.settings_file, {"keep_awake": body["keep_awake"]})
+        if "auto_test" in body:
+            autotest.save(hooks.settings_file, body["auto_test"])
         if "gpu_busy_warn_gb" in body:
             gpubusy.save(hooks.settings_file, body["gpu_busy_warn_gb"])
     except OSError as e:

@@ -19,6 +19,7 @@ import type { Machine, Run } from './types'
 import type { Loaded } from './useRuns'
 import { RemoteImg } from './RemoteFile'
 import { ClarityCard } from './ClarityParts'
+import { HeldOutCard } from './HeldOutCard'
 import { RunBand } from './RunBand'
 import type { BandModel } from './runBandModel'
 import { hasClarity, pictureClarityText } from './clarityModel'
@@ -332,6 +333,7 @@ export function Overview(p: OverviewProps) {
             {nums.lrSub && <dd className="rp-plain">{nums.lrSub.split(' \u00b7 ').map((t, i) => <Fragment key={i}>{i > 0 && ' \u00b7 '}<span className="rp-keep">{t}</span></Fragment>)}</dd>}
           </div>
           {(now.has || hasClarity(st, record)) && <ClarityCard answer={p.answer} />}
+          <HeldOutCard answer={p.answer} />
         </dl>
       </RunBand>
       <Banners list={bannerList} />

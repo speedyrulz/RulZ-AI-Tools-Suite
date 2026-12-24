@@ -38,4 +38,4 @@ While the search box on the **Photos** page is empty, a card can show photos tak
 - Click **See all** to search `on this day`.
 - Click the close button to hide the card until tomorrow.
 
-The card only shows when there are such photos. A photo taken on 29 February appears on 28 February in years without one.
+The card only shows when there are such photos. A photo of which you only know the month or year is not one of them. A photo taken on 29 February appears on 28 February in years without one.
