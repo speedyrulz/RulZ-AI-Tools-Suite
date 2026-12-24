@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import inspect
 import logging
 import threading
@@ -18,13 +19,15 @@ from typing import Any
 from nicegui import background_tasks, run
 from nicegui.server import Server
 
-from . import alerts, transfers
+from . import alerts, hub, transfers, unfinished
 from .hub import friendly_error
 
 log = logging.getLogger('rulz_hf_manager')
 
 
 NOT_STARTED = 'Not started: the app was closing.'
+INTERRUPTED = 'Interrupted: the app closed while this ran.'
+INTERRUPTED_EARLY = 'Interrupted: the app closed before this started.'
 CLOSE_LIMIT = 6.0  # seconds the end of the app may wait here: the tray gives all of it 10
 
 
@@ -48,7 +51,7 @@ class Job:
     id: int
     title: str
     icon: str = 'sync'
-    status: str = 'queued'  # queued | running | done | error | cancelled
+    status: str = 'queued'  # queued | running | done | error | cancelled | interrupted (in an earlier run of the app)
     progress: float | None = None
     message: str = ''
     detail: str = ''
@@ -69,7 +72,16 @@ class Job:
     cancel_fn: Callable[[], None] | None = None  # tells the running fn to stop; called on the event loop, must not wait
     dropped: Callable[[], Any] | None = None  # see JobManager.submit
     # Names what this job leaves half done on the disk, so that it can be cleared without touching another job's files.
+    # It also names the job in transfers.json.
     mark: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    # For Retry (see unfinished.py):
+    redo: dict | None = field(default=None, repr=False)  # what to do again; None: no Retry
+    no_retry: str = ''  # why there is none, a key of unfinished.NO_RETRY; '': not worth a word
+    account: str | None = None  # the user name it ran as; '': without a token, None: not known
+    token_mark: str | None = field(default=None, repr=False)  # tells its token from another one; in memory only
+    parts: dict[str, list[str]] = field(default_factory=dict, repr=False)  # unfinished files (see hub.by_folder)
+    earlier: bool = False  # from an earlier run of the app
+    save: Callable[..., None] = field(default=lambda **fields: None, repr=False)  # changes its item in the file
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
         if progress is not None:
@@ -83,6 +95,29 @@ class Job:
     def writing(self, paths: list[str]) -> None:
         """Called before a download writes into ``paths``: whoever has to cut it off removes them."""
         self.unfinished = paths
+
+    def will_write(self, parts: dict[str, list[str]]) -> None:
+        """Called once by a download, with every unfinished file it is going to write: should the app be killed, the
+        next run removes them."""
+        self.parts = parts
+        self.save(parts=parts)
+
+    def runs_as(self, token: str | None) -> None:
+        """The job works with ``token``. Finds out whose it is, in a thread of its own: the Hub may take its time."""
+        if self.redo is None:
+            return
+        mark = self.token_mark = token_mark(token)
+
+        def ask() -> None:
+            name = hub.account(token)
+            if self.token_mark == mark:  # not another one by now
+                self.account = name
+                self.save(user=name)
+        threading.Thread(target=ask, name=f'job-{self.id}-account', daemon=True).start()
+
+    @property
+    def can_retry(self) -> bool:
+        return self.redo is not None and self.status in ('error', 'cancelled', 'interrupted')
 
     @property
     def elapsed(self) -> float:
@@ -105,6 +140,10 @@ class Job:
         """For a job that runs in this process: call it between two items (and submit the job with ``stoppable``)."""
         if self.cancelling:
             raise JobCancelled
+
+
+def token_mark(token: str | None) -> str:
+    return hashlib.sha256(token.encode('utf-8', 'surrogatepass')).hexdigest() if token else ''
 
 
 async def _own_thread(fn: Callable[[Job], Any], job: Job) -> Any:
@@ -134,8 +173,10 @@ async def _own_thread(fn: Callable[[Job], Any], job: Job) -> Any:
 
 
 class JobManager:
-    def __init__(self, max_concurrent: int = 3) -> None:
+    def __init__(self, max_concurrent: int = 3, store: unfinished.Store | None = None) -> None:
         self.jobs: list[Job] = []
+        self.store = store
+        self.news = 0  # how many interrupted jobs were found that no page has mentioned yet
         self.version = 0
         self._next_id = 1
         self._sem: asyncio.Semaphore | None = None
@@ -152,18 +193,84 @@ class JobManager:
 
     def clear_finished(self) -> None:
         self.jobs = [j for j in self.jobs if j.active]
+        if self.store:
+            self.store.keep_only({j.mark for j in self.jobs})
         self.bump()
+
+    def dismiss(self, job: Job) -> None:
+        """Take one job that has ended out of the list, for good."""
+        if job.active:
+            return
+        self.jobs = [j for j in self.jobs if j is not job]
+        if self.store:
+            self.store.drop(job.mark)
+        self.bump()
+
+    # ---------------------------------------------------------------- the list that outlives the app (unfinished.py)
+
+    async def restore(self) -> None:
+        """A startup hook: show what earlier runs of the app did not finish. Nothing of it starts by itself."""
+        loop = asyncio.get_running_loop()
+
+        def found(items: list[dict]) -> None:
+            with contextlib.suppress(RuntimeError):  # the loop is closed: the app ended already
+                loop.call_soon_threadsafe(self._add_earlier, items)
+        if self.store:
+            self.store.start(found)
+
+    def _add_earlier(self, items: list[dict]) -> None:
+        below = min((j.id for j in self.jobs), default=1)  # under everything of this run
+        jobs = []
+        for n, i in enumerate(items, 1):
+            job = Job(below - n, i['title'], i['icon'], i['status'], created=i['created'], started=i['started'],
+                      finished=i['finished'], mark=i['mark'], redo=i['redo'], no_retry=i['no_retry'],
+                      account=i['user'], parts=i['parts'], earlier=True)
+            if job.status == 'error':
+                job.error = i['text']
+            elif job.status == 'interrupted':
+                job.message = INTERRUPTED if job.started else INTERRUPTED_EARLY
+            else:
+                job.message = i['text']
+            job.save = self._saver(job)
+            jobs.append(job)
+        self.jobs += jobs
+        self.news += sum(j.status == 'interrupted' for j in jobs)
+        self.bump()
+        # Off the loop, and not in the store's thread: a download folder on a network drive may be asleep.
+        threading.Thread(target=lambda: [transfers.clear_after_crash(j) for j in jobs], name='leftovers',
+                         daemon=True).start()
+
+    def _saver(self, job: Job) -> Callable[..., None]:
+        return lambda **fields: self.store.change(job.mark, **fields) if self.store else None
+
+    def _keep(self, job: Job) -> None:
+        """The job was submitted, started or ended: the file follows. Not for one that Retry is not for, unless its kind
+        is worth a word after a restart."""
+        if self.store and (job.redo is not None or job.no_retry in unfinished.KEPT):
+            if job.status == 'done':
+                self.store.drop(job.mark)
+            else:
+                # Cut off by the end of the app, not by the user: "Interrupted" at the next start.
+                cut_off = job.status == 'cancelled' and self.closing and not job.cancelling
+                self.store.put(unfinished.item(job, 'interrupted' if cut_off else job.status))
+        if job.status == 'done':
+            job.redo = None  # it can hold thousands of paths
 
     def submit(self, title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
                on_success: Callable[[Job], Any] | None = None,
                on_error: Callable[[Job], Any] | None = None, on_cancel: Callable[[Job], Any] | None = None,
-               limited: bool = True, stoppable: bool = False, dropped: Callable[[], Any] | None = None) -> Job:
+               limited: bool = True, stoppable: bool = False, dropped: Callable[[], Any] | None = None,
+               redo: dict | None = None, no_retry: str = '', instead_of: Job | None = None) -> Job:
         """Run ``fn(job)`` in a worker thread. Callbacks run on the event loop afterwards; ``on_cancel`` only when the
         cancelled job may have changed something. ``stoppable``: fn can be cancelled while it runs. ``dropped`` runs (in
         a thread) when the job ends before it started: it clears what fn would have cleared. While the app closes no
-        job starts: the one returned has ended already."""
+        job starts: the one returned has ended already. ``redo``, ``no_retry``: see ``Job``. ``instead_of``: the job
+        this one is the Retry of, which goes."""
+        if instead_of is not None:
+            self.dismiss(instead_of)
         job = Job(id=self._next_id, title=title, icon=icon, limited=limited, stoppable=stoppable,
-                  dropped=dropped)
+                  dropped=dropped, redo=redo, no_retry=no_retry)
+        job.save = self._saver(job)
         self._next_id += 1
         self.jobs.insert(0, job)
         # Only finished jobs are trimmed (oldest first): a running or queued one must stay in the drawer.
@@ -177,12 +284,21 @@ class JobManager:
                     drop.add(id(old))
             self.jobs = [j for j in self.jobs if id(j) not in drop]
         self.bump()
+        self._keep(job)
+        if redo is not None:  # also for one that never gets to run; ``transfers`` says so again when it does
+            threading.Thread(target=self._note_account, args=(job,), name=f'job-{job.id}-token', daemon=True).start()
         if self.closing:
             self._drop(job, NOT_STARTED)
         else:
             background_tasks.create(self._run(job, fn, on_success, on_error, on_cancel, limited),
                                     name=f'job-{job.id}')
         return job
+
+    @staticmethod
+    def _note_account(job: Job) -> None:
+        token = hub.current_token()  # may ask the Hub for a new one
+        if job.token_mark is None:
+            job.runs_as(token)
 
     @property
     def closing(self) -> bool:
@@ -197,12 +313,20 @@ class JobManager:
             if job.status == 'queued':
                 self._drop(job, NOT_STARTED)
 
+        until = time.monotonic() + CLOSE_LIMIT
+
         def end() -> None:
-            until = time.monotonic() + CLOSE_LIMIT
             transfers.stop_all(CLOSE_LIMIT)
             for thread in list(self._clearing):
                 thread.join(max(0.0, until - time.monotonic()))
         await asyncio.to_thread(end)  # off the loop, where the transfers' jobs end meanwhile
+        if self.store:
+            # Their processes are gone; how they ended is known a moment later. (What is not said in time reads as
+            # interrupted at the next start.)
+            soon = min(until, time.monotonic() + 1)
+            while any(j.status == 'running' and j.stoppable for j in self.jobs) and time.monotonic() < soon:
+                await asyncio.sleep(0.02)
+            await asyncio.to_thread(self.store.close, max(1.0, until - time.monotonic()))
 
     def cancel(self, job: Job) -> bool:
         """On the event loop, as ``_run``: so a waiting job cannot start in between. A running one ends a moment later
@@ -222,6 +346,7 @@ class JobManager:
         """End a job that has not started. On the event loop."""
         self._cancelled(job, text)
         job.finished = time.time()
+        self._keep(job)
         if job.dropped is not None:  # now, not when its turn comes: that can take hours, and these can be GBs
             # Not in a shared worker: they can all be busy, and what waits for one is thrown away when the app closes.
             thread = threading.Thread(target=job.dropped, name=f'job-{job.id}-dropped', daemon=True)
@@ -261,6 +386,7 @@ class JobManager:
                 return
             job.status = 'running'
             job.started = time.time()
+            self._keep(job)
             self.bump()
             try:
                 job.result = await (run.io_bound(work, job) if limited else _own_thread(work, job))
@@ -281,6 +407,7 @@ class JobManager:
             finally:
                 job.cancel_fn = None
                 job.finished = time.time()
+                self._keep(job)
                 self.bump()
         alerts.job_finished(job, failure)  # here, not in a page's callback: every tab may be closed
         if callback:
@@ -292,4 +419,4 @@ class JobManager:
                 log.debug('Job callback failed', exc_info=True)
 
 
-manager = JobManager()
+manager = JobManager(store=unfinished.Store())

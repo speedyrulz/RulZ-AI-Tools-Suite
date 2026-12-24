@@ -166,6 +166,7 @@ def no_ui_warnings(caplog):
 
 class FakeFS:
     kind = 'model'
+    repo_id = 'u/r'
     is_bucket = False
     revision = None
 

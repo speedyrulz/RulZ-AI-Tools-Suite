@@ -28,6 +28,8 @@ class FakeHub:
         self.wrong: set[str] = set()  # paths whose content is not what the listing says
         self.cut: set[str] = set()  # paths whose next answer breaks off in the middle
         self.auth: set[str | None] = set()  # the Authorization headers that came
+        self.users: dict[str, str] = {}  # token -> user name; any other token is refused
+        self.private: set[str] = set()  # repo ids
         self.hold: dict[str, threading.Event] = {}  # a file (half of it is sent) or 'preupload' / 'commit': waits here
         self.held = threading.Event()  # an answer waits now
         self.now = self.most = 0
@@ -76,6 +78,9 @@ class FakeHub:
 
             def route(self, path: str, body: bytes) -> None:
                 parts = path.strip('/').split('/')
+                if path == '/api/whoami-v2':
+                    name = fake.users.get((self.headers.get('Authorization') or '').removeprefix('Bearer '))
+                    return self.answer(json.dumps({'type': 'user', 'name': name}).encode(), 200 if name else 401)
                 if parts[0] == 'api':
                     repo, what = '/'.join(parts[2:4]), (parts[4] if len(parts) > 4 else '')
                     files = fake.files.get(repo)
@@ -101,7 +106,8 @@ class FakeHub:
                         return self.answer(json.dumps({'files': [
                             {'path': f['path'], 'uploadMode': 'regular', 'shouldIgnore': False}
                             for f in json.loads(body)['files']]}).encode())
-                    return self.answer(json.dumps({'id': repo, 'sha': COMMIT, 'siblings': []}).encode())
+                    return self.answer(json.dumps({'id': repo, 'sha': COMMIT, 'siblings': [],
+                                                   'private': repo in fake.private}).encode())
                 if fake.allowed is not None:
                     with lock:
                         if time.monotonic() - fake.began >= fake.window:
