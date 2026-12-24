@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .export import ExportSettings, NVENC_CODECS, FPS_PRESETS, parse_fps
+from .framegrid import model, snap
 from . import theme
 
 ASPECT_PRESETS = {
@@ -185,6 +186,46 @@ def save_ui_defaults(ui: UiDefaults):
     st.setValue("defaults/fixed_seconds", ui.fixed_seconds)
     st.setValue("defaults/fixed_frames", ui.fixed_frames)
     st.setValue("defaults/fixed_unit", ui.fixed_unit)
+
+
+# The video model the fixed length is counted for. Chosen in the main window, so Preferences leaves it alone.
+BUILTIN_MODEL_FRAMES = 81
+MAX_MODEL_FRAMES = 10_000_000
+
+
+def load_frame_model() -> tuple[str, int, str]:
+    """(key of a framegrid.MODELS entry or "" for off, frames, the rate of "Custom")."""
+    st = settings()
+    m = model(st.value("frame_model/key", "", type=str))
+    # (read as text: a damaged settings file can hold anything)
+    try:
+        frames = int(st.value("frame_model/frames", "", type=str))
+    except ValueError:
+        frames = BUILTIN_MODEL_FRAMES
+    if not 1 <= frames <= MAX_MODEL_FRAMES:
+        frames = BUILTIN_MODEL_FRAMES
+    try:
+        custom_fps = parse_fps(st.value("frame_model/custom_fps", "", type=str)) or "24"
+    except ValueError:
+        custom_fps = "24"
+    return m.key if m else "", snap(m, frames) if m else frames, custom_fps
+
+
+def save_frame_model(key: str, frames: int, custom_fps: str):
+    st = settings()
+    st.setValue("frame_model/key", key)
+    st.setValue("frame_model/frames", frames)
+    st.setValue("frame_model/custom_fps", custom_fps)
+
+
+def load_keep_setup() -> bool:
+    """Settings > Keep crop and length for the next video."""
+    # (read as text: with type=bool any damaged value but "false" and "0" would read as on)
+    return settings().value("keep_setup", "", type=str).lower() == "true"
+
+
+def save_keep_setup(on: bool):
+    settings().setValue("keep_setup", bool(on))
 
 
 # ------------------------------------------------------------------ widgets

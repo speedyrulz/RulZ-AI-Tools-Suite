@@ -16,6 +16,49 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.8.0**: **Group similar poses**, a switch in **Search options**. It is off at the start, and the results are then the
+same as before.
+
+- On, nearly the same poses (a burst, for example) share one tile: the best one, with a **+4** badge when it stands for
+  four more.
+- Click the badge or press Space to see them all. **Back** or Esc returns to where you were.
+- The **Similar** slider sets how alike they must be, and **Show top** then counts tiles.
+
+**0.7.0**: pin, hide and save several results.
+
+- **Pin** and **Hide**: right-click a result, or press P or H. The **Pinned** and **Hidden** chips show the marked pictures,
+  and hidden ones leave the matches.
+- A check marks a picture you have copied, saved or dragged out.
+- Select several results with Ctrl+click, Shift+click or Ctrl+A to pin, hide or save copies of all of them. Mirrored
+  matches are saved flipped, which can be switched off.
+- Marks belong to the picture, in every library, and stay when you clear the saved results or remove a library.
+
+**0.6.0**: **Check everyone in a photo**, a switch in **Search options**. It is off at the start, and the results are then
+the same as before.
+
+- On, a picture is ranked by the best matching person in it. Before, only the main person was compared.
+- A result matched by someone else says *Person 2 of 3* and outlines that person.
+- The compare view opens on the matched person and follows when a slider makes another one win. A person you click there
+  stays.
+- The pose skeleton is of the matched person.
+
+**0.5.0**: a notice for new images, and pose skeletons for ControlNet.
+
+- **New images**: the Library panel says how many images are new or changed since the last **Analyse**, for example *12
+  new images, 3 changed*. A folder or drive that cannot be read is named, and nothing is analysed by itself. **Look for
+  new images** in Settings turns it off.
+- **Pose skeleton**: right-click a result, or the input or the reference in the compare view, to copy or save the OpenPose
+  picture that ControlNet reads. A mirrored match also offers it flipped.
+- The old look's Settings window is tall enough for its text.
+
+**0.4.0**: **Search options**, a new button by the sliders. Everything in it is off at the start, and the results are then
+the same as before.
+
+- **Facing wanted** looks for your input's pose from another side, for example in profile or from behind.
+- **Compare** leaves the arms, the legs or the head out of the score.
+- **Show only** keeps the results that face a chosen way, have the arms or legs in frame, or had enough limbs to compare.
+- The compare view follows the same choices.
+
 **0.3.10**: the license notices of the Lucide icons are complete, with the right years and the MIT notice for the parts
 from Feather. The app itself is unchanged.
 
@@ -179,6 +222,8 @@ You need **Python 3.12, 3.13 or 3.14** (3.15 does not work yet) and, for the def
 4. **Review the results:** the best matches come first.
 5. **Use a match:** double-click it for the compare view, or drag it onto ComfyUI.
 
+To search for something else than the input shows, click **Search options** by the sliders.
+
 <details>
 <summary>More about analysing, sorting and copying</summary>
 
@@ -189,6 +234,52 @@ You need **Python 3.12, 3.13 or 3.14** (3.15 does not work yet) and, for the def
 - **Match mirrored poses** also finds mirror-image poses.
 - A minimum score and top-N limit trim the list.
 - Right-click a match to copy the image or its path, open its folder or save a copy.
+- **Pose skeleton** in the same menu copies or saves the matched person as an OpenPose picture for ControlNet
+  (`<name>-pose.png`). It has no hands and no face, and a hidden limb is the model's guess.
+- The panel says how many images are new or changed, when you choose a library and when you come back to the window.
+
+</details>
+
+<details>
+<summary>What the search options do</summary>
+
+- **Facing wanted**: keep the pose but look for references that face another way: front, three-quarter, profile, back
+  three-quarter or back. Left and right are the image's. **Same as input** is the default.
+- **Compare**: turn **Arms**, **Legs** or **Head** off to leave them out of the score. A part stays on when too little of
+  the input would be left to compare, and the app says so.
+- **Check everyone in a photo**: rank each picture by the best matching person in it, not only the main one. People much
+  smaller than the main person are skipped. ComfyUI still gets the whole picture.
+- **Show only**: hide results by the way they face, when their legs or arms are not in frame, or when fewer limbs were
+  compared than you ask for. The counts show how many results face each way. *In frame* means inside the picture; with
+  the NLF engine a limb hidden behind something still counts.
+- Your choices are remembered. While the options are closed, a line under the sliders shows what is on, and **Reset
+  options** puts everything back. In a small window the opened options take the place of the sliders.
+
+</details>
+
+<details>
+<summary>Group similar poses</summary>
+
+- Switch it on in **Search options**. Poses that are nearly the same and face the same way share one tile.
+- **Similar** goes from 50 to 100 and starts at 85. Higher asks for poses that are more alike.
+- Only the first 500 results are grouped; the line over the results says so.
+- Copy, save, drag, pin and hide act only on the tiles you selected. Hide a group's tile and the next best takes its
+  place.
+- Right-click a tile with a badge for **Show similar** and **Select all similar**.
+- A turned head, or a wrist that cannot be seen, may still be grouped with a different one.
+
+</details>
+
+<details>
+<summary>Pin, hide and save several</summary>
+
+- Right-click a result to **Pin** or **Hide** it, or press P or H. **Hidden** pictures leave the matches; the **Hidden**
+  chip shows them, and **Show again** brings one back.
+- Ctrl+click, Shift+click and Ctrl+A select several. A right-click on one of them is then for all: **Save N copies**, pin or
+  hide.
+- **Clear used mark** and **Clear all used marks** take away the check on pictures you have copied, saved or dragged out.
+- **Stop saving** ends a long save after the file it is writing.
+- A picture that was moved or renamed has no marks.
 
 </details>
 
@@ -241,7 +332,7 @@ Reference images are only read: the app never changes, moves or deletes them.
 
 | What | Where |
 | --- | --- |
-| Settings, the library database and thumbnails | `%LOCALAPPDATA%\RulZ Pose and Body Match\` |
+| Settings, marks, the library database and thumbnails | `%LOCALAPPDATA%\RulZ Pose and Body Match\` |
 | Error log | `logs\errors.log` in that folder |
 | Model files | `models\` in the app folder |
 

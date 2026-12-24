@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -eo pipefail
 cd "$(dirname "$0")"
-if [ ! -x venv/bin/python ]; then python3 -m venv venv; fi
+# asks for pip: a venv whose making failed (no python3-venv package) holds a python without it, and is made again
+if ! venv/bin/python -m pip --version >/dev/null 2>&1; then python3 -m venv --clear venv; fi
 PY=venv/bin/python
 "$PY" -m pip install --upgrade pip wheel
 # PyTorch is a ~3 GB download: keep a CUDA build of 2.9+ that is already in the venv (an update or repair would

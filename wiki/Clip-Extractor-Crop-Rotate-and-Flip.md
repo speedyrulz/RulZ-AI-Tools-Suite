@@ -30,6 +30,23 @@ Use **Reset box** to return to the full frame.
 - The order applied on export is: rotate, flip, crop, colour match, scale, then frame rate. (A lower frame rate is applied right after the crop instead, which is faster and gives the same pictures.) With [distortion repair](Clip-Extractor-Distortion-Repair) on, each frame is corrected before the crop, colour match and scale.
 - With distortion repair on, the crop box works on the corrected picture. If the repair crops away empty corners, the frame gets a little smaller and the box is fitted inside it.
 
+## Keep the crop for the next video
+
+New in 1.16.0. Turn on **Settings > Keep crop and length for the next video** to carry your setup to the next video you open, also after **Close video**. It is off by default, and the app remembers the choice.
+
+It carries:
+
+- the crop box, with its **Aspect** choice
+- the "Scale to" size
+- [Fixed length](Clip-Extractor-Fixed-Length-Clips) on or off
+
+It does **not** carry rotation, flip, colour match or distortion repair.
+
+- A video with the same frame size gets the same box.
+- Another frame size gets a box of the same shape, about as large for that frame and at the same place in it. A Free box over the whole frame covers the whole new frame, unless "Scale to" is on: then the box keeps the shape of that size, so the picture is not stretched.
+- The crop is not carried if the picture was rotated, flipped or repaired, because the box was drawn on that picture. The status bar says so.
+- Nothing is kept when you quit the app: only the menu choice is.
+
 ## Rotate
 
 **R** (or the Rotate button) turns the picture **90° clockwise**. Four presses return it to upright.

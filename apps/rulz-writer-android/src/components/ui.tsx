@@ -3,6 +3,7 @@ import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { ArrowLeft, X } from 'lucide-react'
 import { forwardRef, useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
+import { ReadingBar } from './ReadAloud'
 import { useUi } from '../stores/ui'
 
 // The computer app's controls, sized for fingers: taller buttons and fields, dialogs as sheets from the bottom.
@@ -196,6 +197,8 @@ export function Sheet({
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
           {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-border px-4 py-3">{footer}</div>}
+          {/* A sheet covers the page's bar: the voice never runs without a Stop button in reach. */}
+          {!inCapture && <ReadingBar />}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
