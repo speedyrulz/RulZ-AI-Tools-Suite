@@ -190,6 +190,7 @@ BUSY = {
     "a run": lambda w, m: m.setattr(w.webui, "_running", lambda: True),
     "a waiting run": lambda w, m: w.queue.update(waiting=[{}]),
     "a LoRA test": lambda w, m: m.setattr(w.webui, "lt_live_test", lambda: "t"),
+    "an automatic test that waits": lambda w, m: m.setattr(w.webui, "auto_tests_waiting", lambda: ["a"]),
     "scoring": lambda w, m: m.setattr(w.webui.scoreruns, "holder", lambda root: {"id": "s"}),
     "Render on this PC": lambda w, m: m.setattr(w.webui, "_RENDER_HELPERS", renderer(True)),
     "a vast.ai run": lambda w, m: w.fleet.running.append({}),

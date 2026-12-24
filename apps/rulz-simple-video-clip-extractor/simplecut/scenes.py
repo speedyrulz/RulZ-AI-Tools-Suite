@@ -13,6 +13,9 @@ differ from the frame before the cut, so a camera flash or one bad frame is not 
 
 Slow fades and dissolves have no single frame where the picture changes at once and are
 usually not found.
+
+The same thumbnails tell how bright each frame is, which is kept with the scores: "Fill with
+clips" can leave out black and faded parts (skip.py).
 """
 from __future__ import annotations
 
@@ -33,7 +36,7 @@ from .decoder import decoded_frames as _frames
 from .npzcache import Cancelled, _stored, cache_dir, cache_path, clean_dir, load_npz, save_npz
 
 try:
-    import cv2   # optional: only makes the frame difference faster
+    import cv2   # optional: only makes the frame difference and brightness faster
 except ImportError:
     cv2 = None
 
@@ -47,6 +50,7 @@ MIN_SCENE = 0.5             # seconds: of two cuts closer than this, only the st
 SENSITIVITY = {"low": 16.0, "normal": 10.0, "high": 6.0}   # the score a cut needs
 SENSITIVITY_LABELS = {"low": "Low", "normal": "Normal", "high": "High"}
 DEFAULT_SENSITIVITY = "normal"
+BRIGHT_SHARE = 0.001        # of the picture is as bright as `bright` or brighter: a few lights count, a speck doesn't
 THUMB_WORKERS = 4           # threads that shrink the decoded frames to thumbnails
 THUMB_BACKLOG = 8           # frames waiting for (or in) the shrinking at most; scores stay in frame order
 
@@ -57,9 +61,17 @@ class SceneScores:
     times: np.ndarray    # float64 frame times in seconds (the decoder's pts), ascending
     score: np.ndarray    # float32 change from the frame before, 0-100 (motion taken out)
     settle: np.ndarray   # float32 least difference of a frame SETTLE_FRAMES later from the frames before
+    # float32 brightness of the frame, 0-100: the average, and what only the brightest BRIGHT_SHARE of the picture
+    # reaches. None: not known (stored by a version before 1.19.0).
+    mean: np.ndarray | None = None
+    bright: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.times)
+
+    @property
+    def has_brightness(self) -> bool:
+        return self.mean is not None and self.bright is not None
 
     def cuts(self, sensitivity: str = DEFAULT_SENSITIVITY) -> list[float]:
         return pick_cuts(self, SENSITIVITY.get(sensitivity, SENSITIVITY[DEFAULT_SENSITIVITY]))
@@ -110,6 +122,22 @@ def _thumb(frame, tw: int, th: int) -> np.ndarray:
     return frame.reformat(width=tw, height=th, format="rgb24", interpolation="AREA").to_ndarray()
 
 
+def _luma(thumb: np.ndarray) -> np.ndarray:
+    """The brightness of every pixel, 0-255, as whole numbers. (A float matrix product is no slower by itself, but it
+    starts BLAS threads, which take the cores from the decoder.)"""
+    if cv2 is not None:
+        return cv2.cvtColor(thumb, cv2.COLOR_RGB2GRAY).ravel().astype(np.uint16)
+    x = thumb.reshape(-1, 3).astype(np.uint16)
+    return (x[:, 0] * 77 + x[:, 1] * 150 + x[:, 2] * 29 + 128) >> 8
+
+
+def _brightness(thumb: np.ndarray) -> tuple[float, float]:
+    """(mean, bright) of a thumbnail, see SceneScores."""
+    luma = _luma(thumb)
+    k = max(round(len(luma) * BRIGHT_SHARE), 1)
+    return int(luma.sum()) / len(luma) * (100 / 255), int(np.partition(luma, -k)[-k]) * (100 / 255)
+
+
 def scan(path: str, progress=None, cancelled=None) -> SceneScores:
     """Decode the video once and score every frame. progress(fraction) is called now and then;
     cancelled() returning True stops the scan with Cancelled."""
@@ -126,9 +154,14 @@ def scan(path: str, progress=None, cancelled=None) -> SceneScores:
         times, mafd = array("d"), array("f")
         recent: deque[np.ndarray] = deque(maxlen=SETTLE_FRAMES + LOOKBACK_FRAMES)   # the last thumbnails
         settle = array("f")
+        mean, bright = array("f"), array("f")
 
         def add(frame_time: float, thumb: np.ndarray) -> None:
             times.append(frame_time)
+            # (here and not in the threads: these short steps would only wait for each other there)
+            average, brightest = _brightness(thumb)
+            mean.append(average)
+            bright.append(brightest)
             mafd.append(_diff(thumb, recent[-1]) if recent else 0.0)
             # The frame SETTLE_FRAMES back gets its settle value now: how much this frame still
             # differs from the frames before that one, the least of up to LOOKBACK_FRAMES of them
@@ -171,7 +204,8 @@ def scan(path: str, progress=None, cancelled=None) -> SceneScores:
     m = np.frombuffer(mafd, dtype=np.float32).copy()
     settle_arr[1 + k:] = m[1 + k:]
     # (rounded the way they are stored, so a fresh scan and a reopened video pick the same cuts)
-    return SceneScores(np.frombuffer(times, dtype=np.float64).copy(), _stored(motion_score(m)), _stored(settle_arr))
+    return SceneScores(np.frombuffer(times, dtype=np.float64).copy(), _stored(motion_score(m)), _stored(settle_arr),
+                       *(_stored(np.frombuffer(b, dtype=np.float32)) for b in (mean, bright)))
 
 
 def motion_score(mafd: np.ndarray) -> np.ndarray:
@@ -210,15 +244,16 @@ def save_scores(video: str, s: SceneScores, stamp: tuple[int, float] | None = No
     date, like its clip list). `stamp` is the file's size and date when the scan began: a file
     that changed meanwhile (still being written or copied) is not stored. False when nothing
     was written."""
-    return save_npz(scores_path(video), video, SCORE_VERSION,
-                    {"times": s.times, "score": s.score.astype(np.float16), "settle": s.settle.astype(np.float16)},
-                    stamp)
+    arrays = {"times": s.times, "score": s.score.astype(np.float16), "settle": s.settle.astype(np.float16)}
+    if s.has_brightness:   # (no new SCORE_VERSION: earlier versions of the app read the file without these)
+        arrays.update(mean=s.mean.astype(np.float16), bright=s.bright.astype(np.float16))
+    return save_npz(scores_path(video), video, SCORE_VERSION, arrays, stamp)
 
 
 def load_scores(video: str) -> SceneScores | None:
     """The stored scores of this video, or None (never scanned, another file of that name since,
-    another scan version, or unreadable)."""
-    z = load_npz(scores_path(video), video, SCORE_VERSION, ("times", "score", "settle"))
+    another scan version, or unreadable). Without the brightness when that isn't stored or is damaged."""
+    z = load_npz(scores_path(video), video, SCORE_VERSION, ("times", "score", "settle"), ("mean", "bright"))
     if z is None:
         return None
     try:
@@ -231,7 +266,16 @@ def load_scores(video: str) -> SceneScores | None:
         return None
     if not (np.isfinite(times).all() and np.isfinite(score).all() and np.isfinite(settle).all()):
         return None
-    return SceneScores(times, score, settle)
+    brightness = [_stored_brightness(z.get(k), len(times)) for k in ("mean", "bright")]
+    return SceneScores(times, score, settle, *(brightness if all(b is not None for b in brightness) else ()))
+
+
+def _stored_brightness(a: np.ndarray | None, n: int) -> np.ndarray | None:
+    if a is None or a.shape != (n,) or a.dtype.kind != "f":
+        return None
+    a = a.astype(np.float32)
+    # (NaN fails the comparison; a hair over 100 is rounding)
+    return a if ((a >= 0) & (a <= 100.5)).all() else None
 
 
 def clean_scores(now: float | None = None):

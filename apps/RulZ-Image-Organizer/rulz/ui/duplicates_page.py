@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QMenu, QPushButton, QStackedW
 
 from .. import config, duplicates
 from ..duplicates import ALIKE, IDENTICAL, Group, Member, Request, size_text
+from ..scanner import unparked
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
 from .common import Segmented, button, label, menu_action, plural, show_menu, show_in_explorer
@@ -90,11 +91,13 @@ class _View:
         self.update_badges()
 
     def _section(self, g: Group) -> Section:
+        shown = {m.id: unparked(m.path) for m in g.members}
+        folder = {i: os.path.dirname(p) for i, p in shown.items()}
         tiles = [Tile(key=m.id, image=config.thumb_file(m.id), fallback=m.path,
-                      caption=os.path.basename(os.path.dirname(m.path)) or os.path.dirname(m.path),
+                      caption=os.path.basename(folder[m.id]) or folder[m.id],
                       subcaption=f"Stays: {m.problem}" if m.problem else
                       f"{m.width:,} × {m.height:,} · {size_text(m.size)}",
-                      tip=f"{m.path}\n{m.width:,} × {m.height:,} pixels, {size_text(m.size)}"
+                      tip=f"{shown[m.id]}\n{m.width:,} × {m.height:,} pixels, {size_text(m.size)}"
                           + (f"\nIt can't go to the Recycle Bin: {m.problem}." if m.problem else ""),
                       data=m, locked=bool(m.problem), version=m.version) for m in g.members]
         return Section(os.path.basename(g.members[0].path), tiles,
@@ -297,6 +300,15 @@ class DuplicatesPage(QWidget):
         self._stop.set()
         self._query.cancel()
 
+    def forget(self) -> None:
+        """The files are somewhere else now: end a running search and drop the groups, which name the old places.
+        The next refresh looks again."""
+        self.stop_finding()
+        self._searching, self.found, self.dirty = False, None, True
+        for v in self.views:
+            v.show([])
+        self.ticks_changed()
+
     def _reported(self, title: str, *_rest) -> None:
         if title == FILE_JOBS["duplicates"]:
             self._again = self.dirty = True
@@ -397,6 +409,8 @@ class DuplicatesPage(QWidget):
                                                   "again.")
 
     def remove(self) -> None:
+        if self.ctx.refused_while_restoring():
+            return
         view = self.view
         requests = view.requests()  # what is on screen now: a search can end while the dialog is open
         if not requests or self.ctx.scanner.removing_duplicates:

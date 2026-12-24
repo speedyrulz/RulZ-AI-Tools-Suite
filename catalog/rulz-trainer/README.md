@@ -726,7 +726,8 @@ not share that file.
 
 <details><summary>What a channel can tell you, and what is sent</summary>
 
-- **On this PC:** a run finished, failed, was stopped or is getting slower, or the queue ran empty.
+- **On this PC:** a run finished, failed, was stopped or is getting slower, an automatic LoRA test finished or failed,
+  or the queue ran empty.
 - **On vast.ai:** a run finished, failed, was lost or was continued after an interruption, a run could not be started,
   an instance went down, a watch you set went off, a send needs you.
 - **Spend:** your daily budget was passed, or the credit is running low.
@@ -789,6 +790,7 @@ type. It works once, after a 60 s countdown you can cancel.
   still going when the countdown ends.
 - A download from vast.ai is different: the countdown waits for it, the action stays chosen, and a full countdown
   starts when the download has finished.
+- An automatic LoRA test is waited for too: the queue does not count as empty until it is over.
 - It is not offered on a vast.ai instance, which has its own stop switch.
 
 </details>
@@ -811,6 +813,10 @@ the new UI) stops Windows from going to sleep by itself while this PC has work.
 - Not yet tried on a real Windows PC.
 
 </details>
+
+**Test the LoRAs when a run ends** (off by default; the *Queue* section, and *Settings* > *This PC* in the new UI) tests
+every finished run of this PC by itself, before the next queued run starts. See
+[Automatic test when a run ends](#automatic-test-when-a-run-ends).
 
 **A warning when a GPU is already in use** (on by default, from 2.5 GB; the *Queue* section, and *Settings* > *This PC*
 in the new UI) tells you when other programs, such as ComfyUI or a game, already hold that much of a GPU the run uses.
@@ -3853,6 +3859,9 @@ a resumed run keeps them.
 - A held-out photo that nearly matches a training photo (the near-duplicate check names such pairs before training) is
   not unseen.
 
+**The new UI's Overview** has a **Held-out identity** tile (since 5.24.0) when a run holds photos out: the subject's
+score on them at the last sweep, with the best and its step.
+
 **Monitor → Details** shows the held-out photos as thumbnails under the held-out charts, each with its file name and its
 own score.
 
@@ -5589,6 +5598,47 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
 
 The file format and the instance commands (`rulz_agent.py test-start | test-status | test-stop`,
 `rulz_remote.py pull --tests`) are in `docs/lora-test-contract.md`.
+
+### Automatic test when a run ends
+
+**Test the LoRAs when a run ends** is one switch for every run on this PC, off by default (Monitor > *Queue*, or
+*Settings* > *This PC* in the new UI). With it on, a run that finishes is tested before the next queued run starts.
+
+This PC only: a vast.ai instance does not test by itself yet. Not yet tried on a real GPU or with a real phone.
+
+<details><summary>What is tested, what is not, and what the queue does meanwhile</summary>
+
+- **What is tested:** the best save, the final one and the 2 newest step saves (each set of weights once; not the later
+  saves an earlier run left in the folder of a run you carried on from an older state), at strengths 0.8, 1.0 and 1.2,
+  plus one column without a LoRA. The prompts are the run's own probe prompts, else its first two sample prompts, else
+  a headshot and a full body preset, with two fixed seeds: up to 52 pictures, about 17 to 52 minutes as a rough guess.
+  It runs on the run's first training GPU and opens in Test LoRAs like any other test, named *Automatic test: my_lora*.
+  It does not record a **Pick**: that stays your choice.
+- **The message** names the winner, for example "Winner: the best save at strength 0.80 (combined 61.2)", and the
+  suggestion when that is another one, or why nothing is suggested ("Nothing passed: 1 copied a training photo"), or
+  says that no save beat the base model. It holds the job name, the save, the strength and the score, never a prompt, a
+  picture or a folder. When a test cannot start, the error itself is only beside the switch. A
+  channel you set up before this version does not have the two new events ticked: tick *An automatic LoRA test
+  finished* and *... failed or could not start* under **Notifications**.
+- **Not tested:** video, races, fine-tunes, LoRA Isolation runs (their trigger word exists only while they train), Wan
+  2.2 A14B, seed soups and noise checks, runs that did not train on an NVIDIA GPU, and runs that needed block swap or a
+  split model and have no **Sampling model** set. The test loads the whole model on one GPU, so those would run out of
+  memory: set a Sampling model that fits to have them tested. The summary before you start says so, and so does the
+  finished message. Per-person runs and runs a workflow started are not tested either, which the finished message says.
+  Runs you stopped, failed runs and runs without a saved LoRA are not tested: that is only in the line beside the
+  switch. That line always shows the last run, so the next run replaces it. A run that its own patience rule ended
+  early is tested.
+- **Sleep and shutdown wait** for a test that waits or runs, and it keeps the PC awake as other work does.
+- **When something is in the way:** a run or a LoRA test you started by hand, and a Score sample folders run, go first,
+  however long they take. While an intruder reduction run has the GPU, the test waits up to 60 minutes and is then
+  dropped with a message, so the queue does not wait for ever. A test that cannot start is dropped at once, with a
+  message, and is not tried again. **Stop** in Test LoRAs ends a running test and the queue goes on. Switching the
+  setting off drops a test that waits.
+- **A restarted WebUI** goes on with a test that waits or runs (`output/_autotests.json`). A run that ends while the
+  WebUI is closed is not tested. As before, a WebUI restarted with runs waiting and no training going pauses the queue,
+  also during a test.
+
+</details>
 
 ## Intruder reduction (`python -m rulztrainer.intruders`, experimental, since 4.59.0)
 
@@ -7693,6 +7743,30 @@ it:
   are probably too long for the model (an estimate of its tokens) and words in nearly every caption (90% or more of at
   least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
   missing-trigger warning: the Trainer adds the trigger itself.
+
+**Ignore areas (new UI).** *Ignore areas* on a picture opens an editor the size of the window. Paint over what
+training should not learn from (a watermark, a hand, another person, a logo); painted parts add nothing to the
+training loss and the rest of the picture trains as usual. **The photo file is never changed.** The model still sees a
+painted area as context around the rest, so this strongly reduces learning it and **guarantees nothing**.
+- *Brush* and *Eraser* with a size slider, *Undo*, *Clear* and *Save* (Ctrl+S). Closing with unsaved paint asks first.
+- Mouse, pen and touch paint. From the keyboard, with the painting area focused: arrow keys move the brush, Space or
+  Enter paints a dot, Shift with an arrow paints a line; B and E pick the tool, `[` and `]` the size.
+- The card shows the share, such as *12% ignored*. **Above 75% the editor warns**: the rest of that photo then trains
+  several times harder in each spot, since every picture counts the same. A photo painted over completely is left
+  out of the run.
+- The areas follow the picture through face and bust crops, mirroring, every training size and `background_kept`, on
+  one GPU, several and a parallel race. They go along with *Set aside* and *Restore*, *Copy from a folder* and a send
+  to vast.ai; an upload takes a `<picture name>.mask` file picked with the picture. An instance whose Trainer is too old
+  to know them would train the painted parts too, so a send, a queued run and a split race **do not start there**:
+  update it first (the Send dialog offers it and warns beforehand). A queued run goes on to the next instance.
+- Each mask is `ignore_masks/<picture name with its ending>.mask` in the dataset folder (a 1-bit PNG, black is
+  ignored). A photo replaced after painting has its mask left unused, and its card says so.
+  Paint never lands on a photo that was replaced while the editor was open: the save is refused.
+- **Masked photos are left out of the identity loss, the element boost and the Isolation pairs**; the run's log says
+  so. The region watch and the region sweeps (training and held-out photos) read the unpainted part alone. Videos,
+  edit pairs (FIBO 2.0) and regularisation pictures do not use masks, and the log says that too. Likeness references
+  still read the whole photo.
+- *Not tried yet on a real GPU or a rented instance: tested with small runs on the CPU.*
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.

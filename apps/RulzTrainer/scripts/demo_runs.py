@@ -1480,7 +1480,7 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
     - webui.FORM_FILE (Send to / Bring from the classic page): DIR/classic_form.json;
     - webui.PROBE_PRESETS_FILE (the user's probe prompt presets, Test LoRAs' prompt presets): DIR/configs/;
     - webui.DATASETS_ROOT (the dataset list and "add a folder"): DIR/datasets;
-    - webui.AUTOSTOP and webui.AFTER_QUEUE: the demo's;
+    - webui.AUTOSTOP, webui.AFTER_QUEUE and webui.AUTO_TESTS (automatic tests: none ever starts here): the demo's;
     - modellink.TOKEN_FILE (the Civitai token): DIR/home/civitai_token.json, CIVITAI_TOKEN removed;
     and the hooks: Start (a fake that makes the job folder under DIR/output with the config.yaml the real Start writes,
     and starts no process), Add to queue (the classic add, its run's output_dir DIR/output), the config files (DIR as
@@ -1494,7 +1494,7 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
     use_env(root, patch)
     import webui  # the pure helpers (probe_steps, sample_steps ...) live there (its import moves to the app folder)
 
-    from rulztrainer import machine, modellink, power
+    from rulztrainer import autotest, machine, modellink, power
     from rulztrainer.app import jobs
     from rulztrainer.train_queue import TrainQueue
 
@@ -1511,6 +1511,7 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
         patch.setattr(job, name, value)
     for name, value in (("QUEUE", queue), ("FORM_FILE", root / "classic_form.json"),
                         ("DATASETS_ROOT", root / "datasets"), ("AUTOSTOP", autostop), ("AFTER_QUEUE", after),
+                        ("AUTO_TESTS", autotest.AutoTests(root / "output" / "_autotests.json")),
                         ("PROBE_PRESETS_FILE", root / "configs" / "probe_presets.json")):
         patch.setattr(webui, name, value)
     patch.setattr(modellink, "TOKEN_FILE", root / "home" / "civitai_token.json")

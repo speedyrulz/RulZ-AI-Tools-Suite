@@ -101,6 +101,55 @@ def test_a_file_that_only_qt_can_open_is_still_shown(qapp, photo, monkeypatch):
     assert not thumbs._read(str(photo), None, 300).isNull()
 
 
+def test_a_video_is_never_read_as_a_picture(qapp, tmp_path, monkeypatch):
+    """The cover of an album or a place can be a video without a thumbnail: gigabytes."""
+    (tmp_path / "film.mp4").write_bytes(b"x")
+    monkeypatch.setattr(thumbs, "open_unlocked", lambda path: pytest.fail(f"opened {path}"))
+    assert thumbs._read(str(tmp_path / "missing.jpg"), str(tmp_path / "film.mp4"), 300).isNull()
+
+
+ICONS_WHILE_READING = """
+import faulthandler, sys, time
+from PySide6.QtCore import QRunnable, QThreadPool
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication
+from rulz.ui import thumbs
+
+faulthandler.dump_traceback_later(40, exit=True)
+app = QApplication([])
+picture, icon = sys.argv[1:]
+going = True
+
+class Reading(QRunnable):
+    def run(self):
+        while going:
+            assert not thumbs._read(picture, None, 200).isNull()
+
+pool = QThreadPool()
+pool.setMaxThreadCount(3)
+for _ in range(3):
+    pool.start(Reading())
+end = time.monotonic() + 3
+while time.monotonic() < end:
+    assert not QIcon(icon).pixmap(16, 16).isNull()
+going = False
+pool.waitForDone()
+print("no freeze", flush=True)
+"""
+
+
+def test_the_window_can_load_an_icon_while_thumbnails_are_read(tmp_path):
+    """It waited for Qt's lock on the picture formats with Python's lock in hand, and the thumbnail thread the other
+    way round: RulZ hung for good."""
+    Image.effect_noise((300, 200), 60).convert("RGB").save(tmp_path / "p.webp")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "RULZ_DATA_DIR": str(tmp_path / "data"), "QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": root}
+    got = subprocess.run([sys.executable, "-c", ICONS_WHILE_READING, str(tmp_path / "p.webp"),
+                          os.path.join(root, "assets", "icon.ico")], env=env, capture_output=True, text=True,
+                         timeout=60)
+    assert got.returncode == 0 and "no freeze" in got.stdout, got.stderr[-2000:]
+
+
 CLOSE_WHILE_READING = """
 import sys, time
 from PySide6.QtCore import QTimer

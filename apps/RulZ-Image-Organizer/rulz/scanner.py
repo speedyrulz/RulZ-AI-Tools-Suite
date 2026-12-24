@@ -4,7 +4,9 @@ UI-independent; the Qt worker in ``ui/worker.py`` drives it with callbacks.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -14,9 +16,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from io import BytesIO
-from typing import Callable
+from typing import Callable, Iterable
 
 import numpy as np
+from PIL import Image
 
 from . import clustering, config, imaging, recycle, video
 from .db import Database, from_blob
@@ -29,16 +32,33 @@ Progress = Callable[[int, int, str], None]
 BATCH = 1000
 # Seconds between the grouping passes that run during a long scan (stretched when grouping is slow).
 GROUP_EVERY = 20
+# The scan guard: when this many photos of a library folder are gone and they are more than this share of it, or when
+# at least HOLD_ALL are gone and they are more than half of it (or not one is there), the scan keeps them until the
+# user says yes (HeldFolder). A folder that is there but empty, or half filled, is what a drive swap, a restore or a
+# copy that still runs looks like: dropping the rows would take the names, albums and favourites along.
+HOLD_COUNT = 50
+HOLD_SHARE = 0.20
+HOLD_ALL = 10
 
 
 class Cancelled(Exception):
     pass
 
 
-def _own_folders() -> set[str]:
-    """The folders RulZ keeps its own pictures in, as ``_same`` spells them."""
-    data = config.data_dir()
-    return {_same(str(data / name)) for name in ("thumbs", "faces", "undo")}
+# What RulZ keeps pictures in, in its data folder: its own, and what a backup or a restore puts there (backup.py).
+OWN_FOLDERS = ("thumbs", "faces", "undo", "restore-staged", "backup-work")
+OWN_PREFIX = "before-restore-"
+
+
+def _is_own(name: str) -> bool:
+    name = os.path.normcase(name)
+    return name in OWN_FOLDERS or name.startswith(OWN_PREFIX)
+
+
+def _in_own(path: str, data: str) -> bool:
+    """Is ``path`` in one of RulZ's own folders? Both as ``_same`` spells them; ``data``: the data folder."""
+    data = data.rstrip(os.sep) + os.sep
+    return path.startswith(data) and _is_own(path[len(data):].split(os.sep, 1)[0])
 
 
 def _same(path: str) -> str:
@@ -53,9 +73,8 @@ def _walk(root: str, should_stop: Callable[[], bool], unreadable: set[str] | Non
     Folders and files that can't be read right now (access denied, a network hiccup) are added to
     ``unreadable``, so the caller can tell "gone" from "couldn't look".
     """
-    own = _own_folders()
-    names = {os.path.basename(p) for p in own}  # only a folder with one of these names is looked at closer
-    if _under(_same(root), own):
+    data = _same(str(config.data_dir()))
+    if _in_own(_same(root), data):
         return
     stack = [root]
     while stack:
@@ -70,7 +89,7 @@ def _walk(root: str, should_stop: Callable[[], bool], unreadable: set[str] | Non
                         continue
                     try:
                         if e.is_dir(follow_symlinks=False):
-                            if os.path.normcase(name) in names and _same(e.path) in own:
+                            if _is_own(name) and _in_own(_same(e.path), data):
                                 continue
                             stack.append(e.path)
                         elif os.path.splitext(name)[1].lower() in config.IMAGE_EXTS or video.is_video(name):
@@ -155,10 +174,12 @@ def _leave_out(db: Database, root: str, found: dict[str, tuple[int, float]], kno
 
 def _has_work(db: Database, photo_id: int) -> bool:
     """True when the user did something with it that would be lost with its row."""
-    return bool(db.one("""SELECT EXISTS(SELECT 1 FROM photos WHERE id=?1 AND favorite=1)
+    return bool(db.one("""SELECT EXISTS(SELECT 1 FROM photos WHERE id=?1 AND (favorite=1 OR date_user IS NOT NULL))
         OR EXISTS(SELECT 1 FROM album_photos WHERE photo_id=?1)
         OR EXISTS(SELECT 1 FROM faces WHERE photo_id=?1 AND (assigned_by='user' OR manual=1 OR ignored=1))
-        OR EXISTS(SELECT 1 FROM faces f JOIN rejections r ON r.face_id=f.id WHERE f.photo_id=?1)""", (photo_id,))[0])
+        OR EXISTS(SELECT 1 FROM faces f JOIN rejections r ON r.face_id=f.id WHERE f.photo_id=?1)
+        OR EXISTS(SELECT 1 FROM faces f JOIN not_same n ON n.a=f.id OR n.b=f.id WHERE f.photo_id=?1)""",
+                       (photo_id,))[0])
 
 
 def _is_changed(row, size: int, mtime: float) -> bool:
@@ -169,22 +190,41 @@ def _is_changed(row, size: int, mtime: float) -> bool:
 class _Swaps:
     """What _find_swaps found out: rows that go to another path of the folder, and what waits for the next scan."""
     moves: dict = field(default_factory=dict)    # path -> the row of the photo that is there now
-    dropped: list = field(default_factory=list)  # rows whose path is taken and whose photo is gone
+    dropped: list = field(default_factory=list)  # rows whose path is taken and whose photo is gone: see parked
     waiting: set = field(default_factory=set)    # paths to leave alone: it can't be told now whose photo is there
     wait_for: set = field(default_factory=set)   # (kind, fp) of the photos of the rows that wait
+
+
+def _alike(a: tuple, b: tuple) -> bool:
+    """Do two pictures with these (pHash, dHash) look alike, as Duplicates sees it?"""
+    from . import duplicates  # (it imports this module)
+
+    if None in (*a, *b):
+        return False
+    differ = [((x ^ y) & 0xFFFF_FFFF_FFFF_FFFF).bit_count() for x, y in zip(a, b)]
+    return differ[0] <= duplicates.PHASH_BITS and differ[1] <= duplicates.DHASH_BITS
+
+
+def _hashes(db: Database, photo_id: int) -> tuple:
+    return tuple(db.one("SELECT phash, dhash FROM photos WHERE id=?", (photo_id,)) or (None, None))
 
 
 def _edit_of(db: Database, old, new) -> bool:
     """The photo of row ``new`` was put over the one of ``old``: is it an edited copy of it ("a-edited.jpg" renamed to
     "a.jpg")? They look alike, and only the old one has something of the user's to lose."""
-    from . import duplicates  # (it imports this module)
-
-    a, b = (db.one("SELECT phash, dhash FROM photos WHERE id=?", (r["id"],)) for r in (old, new))
-    if a is None or b is None or None in (*a, *b):
-        return False
-    differ = [((x ^ y) & 0xFFFF_FFFF_FFFF_FFFF).bit_count() for x, y in zip(a, b)]
-    return (differ[0] <= duplicates.PHASH_BITS and differ[1] <= duplicates.DHASH_BITS
+    return (_alike(_hashes(db, old["id"]), _hashes(db, new["id"]))
             and _has_work(db, old["id"]) and not _has_work(db, new["id"]))
+
+
+def _edited(db: Database, row, path: str) -> bool | None:
+    """Does the new file at ``path`` look like the photo of ``row``? None: it can't be read now."""
+    look = _hashes(db, row["id"])
+    if None in look:
+        return False
+    try:
+        return _alike(look, imaging.look_hashes(imaging.load(path, config.DETECT_MAX_SIDE).image))
+    except Exception as e:  # noqa: BLE001 - Pillow raises all sorts for a damaged picture
+        return None if _passing(e, path) else False
 
 
 def _find_swaps(known: dict, found: dict[str, tuple[int, float]], missing: dict, held: set[int],
@@ -328,19 +368,20 @@ def _find_swaps(known: dict, found: dict[str, tuple[int, float]], missing: dict,
     return out
 
 
-def _write_swaps(db: Database, swaps: _Swaps, found: dict[str, tuple[int, float]]) -> tuple[list[int], list[int]]:
-    """Save the moves, all at once; returns the deleted (photo ids, face ids). Nothing when the library isn't as it was
-    (the user moved or removed a photo while files were read): the next scan looks again."""
+def _write_swaps(db: Database, swaps: _Swaps, found: dict[str, tuple[int, float]]) -> bool:
+    """Save the moves, all at once. The dropped rows let go of their paths (``parked``); whether they may be deleted is
+    judged with all the others that are missing. False, and nothing is saved, when the library isn't as it was (the
+    user moved or removed a photo while files were read): the next scan looks again."""
     rows = {r["id"]: r for r in (*swaps.moves.values(), *swaps.dropped)}
     with db.transaction():
         for r in rows.values():
             if not db.one("SELECT 1 FROM photos WHERE id=? AND path=? AND fp=?", (r["id"], r["path"], r["fp"])):
-                return [], []
+                return False
         for p in swaps.moves:
             there = db.one("SELECT id FROM photos WHERE path=?", (p,))
             if there is not None and there["id"] not in rows:
-                return [], []
-        deleted = db.delete_photos([r["id"] for r in swaps.dropped])
+                return False
+        _park(db, swaps.dropped)
         # Paths are unique: every row lets go of its old one before any gets its new one.
         db.conn.executemany("UPDATE photos SET path=? WHERE id=?",
                             [(f"?moving:{r['id']}", r["id"]) for r in swaps.moves.values()])
@@ -349,13 +390,356 @@ def _write_swaps(db: Database, swaps: _Swaps, found: dict[str, tuple[int, float]
         # The same fingerprint doesn't prove the same pixels for these: read again, unless the date came along too.
         db.conn.executemany(_READ_AGAIN, [(*found[p], r["fp"], r["id"]) for p, r in swaps.moves.items()
                                           if _uncompressed(p) and _is_changed(r, *found[p])])
-    return deleted
+    return True
 
 
 # A changed file is analyzed again; its faces stay until then, and the user's work on them moves over to the new
-# detection (_replace_faces). Its hashes and position are of the old picture: they are read again with the faces.
+# detection (_replace_faces). Its hashes, position and date are of the old picture: they are read again with the faces
+# (the fingerprint alone doesn't say so: it can be the same, see _uncompressed). The date the user gave stays.
 _READ_AGAIN = ("UPDATE photos SET size=?, mtime=?, fp=?, faces_done=0, error=NULL, phash=NULL, dhash=NULL, lat=NULL, "
-               "lon=NULL, duration_ms=NULL, meta_done=0 WHERE id=?")
+               "lon=NULL, duration_ms=NULL, meta_done=0, date_fp=NULL WHERE id=?")
+# taken_at only follows the file while the user gave no date; with one, date_before does (see db.SCHEMA). Said in the
+# SQL, because they can do so in the window while this thread is reading the file. Takes the date twice.
+_TAKEN_AT = ("taken_at=CASE WHEN date_user IS NULL THEN ? ELSE taken_at END, "
+             "date_before=CASE WHEN date_user IS NOT NULL THEN ? END")
+# date_fp of a photo whose file's date was read (see db.SCHEMA), and the photos where that is still to do. Also those
+# where taken_at says something else: backfill_meta only writes the oldest dates there, and an older RulZ can have read
+# a changed file with the same fingerprint since, so neither of the two is sure to be right.
+_READ_FP = "COALESCE(fp, '')"
+_DATE_UNREAD = (f"(date_fp IS NOT {_READ_FP} OR "
+                "(date_user IS NULL AND date_file IS NOT NULL AND date_file IS NOT taken_at))")
+
+
+# ---- photos whose name another file has -----------------------------------------------------------------------------
+# A row can be kept although its file is gone (the scan guard), and then another photo gets its name. The row must not
+# stay on that path: it would show the names and albums of one photo on another. So it is "parked": its path gets a
+# folder ".missing?<photo id>" before the file name. No file can be there: Windows allows no "?" in a name, and no scan
+# goes into a folder that starts with a dot. Everything that uses the path sees what it sees for any missing photo, with
+# the right file name and inside the same library folder. The photo is still found by its content wherever it turns up.
+_PARKED = re.compile(r"\.missing\?\d+")
+
+
+def unparked(path: str) -> str:
+    """The path the photo had before another file got its name; any other path as it is."""
+    folder, name = os.path.split(path)
+    up, last = os.path.split(folder)
+    return os.path.join(up, name) if _PARKED.fullmatch(last) else path
+
+
+def parked(path: str, photo_id: int) -> str:
+    folder, name = os.path.split(unparked(path))
+    return os.path.join(folder, f".missing?{photo_id}", name)
+
+
+def _park(db: Database, rows: Iterable) -> None:
+    """(Inside the caller's transaction.) A row that got another path meanwhile stays there."""
+    db.conn.executemany("UPDATE photos SET path=? WHERE id=? AND path=?",
+                        [(parked(r["path"], r["id"]), r["id"], r["path"]) for r in rows])
+
+
+# ---- the scan guard ------------------------------------------------------------------------------------------------
+HELD_KEY = "missing_held"  # settings: JSON, folder id -> _Hold
+
+
+@dataclass
+class HeldFolder:
+    """A library folder with photos whose files are gone, and that a scan kept for the user to decide about."""
+    folder_id: int
+    path: str
+    missing: int          # how many are kept
+    total: int            # photos and videos the library has in the folder, these included
+    asked: bool           # the user was asked about them and said "Not now"
+    ids: frozenset = field(default=frozenset(), repr=False)  # which ones: what an answer to this is about
+
+
+@dataclass
+class _Hold:
+    """What is kept for one folder, all photo ids (never used twice, unlike folder ids)."""
+    missing: set[int] = field(default_factory=set)  # kept by the last scan
+    told: set[int] = field(default_factory=set)     # the user was asked about these
+    keep: set[int] = field(default_factory=set)     # kept whatever their number (keep_missing)
+    allowed: set[int] = field(default_factory=set)  # the user said yes: the next scan may remove them
+
+
+_HOLD_SETS = ("missing", "told", "keep", "allowed")
+
+
+def _read_held(db: Database) -> dict[int, _Hold]:
+    """The saved state, as far as it is still true: rows that are gone are left out, and rows that are in another
+    folder now (one was added around theirs) are kept there, whatever their number: that folder is larger, so their
+    share of it says nothing, and the user wasn't asked."""
+    try:
+        raw = json.loads(db.get_setting(HELD_KEY) or "{}")
+        saved = {int(fid): _Hold(**{k: {int(i) for i in h.get(k, ())} for k in _HOLD_SETS})
+                 for fid, h in raw.items()}
+    except (ValueError, TypeError, AttributeError):  # not ours to understand: the next scan judges again
+        return {}
+    if not saved:
+        return {}
+    ids = sorted(set().union(*(h.missing for h in saved.values())))
+    folder_of: dict[int, int] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        folder_of.update(db.q(f"SELECT id, folder_id FROM photos WHERE id IN ({','.join('?' * len(part))})", part))
+    out: dict[int, _Hold] = {}
+    for fid, h in saved.items():
+        for i in h.missing:
+            now = folder_of.get(i)
+            if now is None:
+                continue
+            to = out.setdefault(now, _Hold())
+            to.missing.add(i)
+            for k in ("told", "keep", "allowed"):
+                if i in getattr(h, k):
+                    getattr(to, k).add(i)
+            if now != fid:
+                to.keep.add(i)
+    for fid, h in out.items():
+        if fid in saved:
+            h.told |= saved[fid].told  # also those that are back: gone again, they are no news
+    return out
+
+
+def _save_held(db: Database, held: dict[int, _Hold]) -> None:
+    text = json.dumps({fid: {k: sorted(getattr(h, k)) for k in _HOLD_SETS} for fid, h in held.items() if h.missing})
+    if text != (db.get_setting(HELD_KEY) or "{}"):
+        db.set_setting(HELD_KEY, text)
+
+
+def held_folders(db: Database) -> list[HeldFolder]:
+    """The folders with photos that a scan kept although their files are gone, for the user to decide about."""
+    held = _read_held(db)
+    return [HeldFolder(f["id"], f["path"], len(h.missing), f["n"], h.missing <= h.told, frozenset(h.missing))
+            for f in db.folders() if (h := held.get(f["id"])) is not None]
+
+
+def mark_asked(db: Database, folder_id: int, ids: Iterable[int] | None = None) -> None:
+    """"Not now": the photos stay, and the user isn't asked again until others are missing as well. ``ids``: the ones
+    the question was about (HeldFolder.ids), when a scan may have run since; None: all that are kept now."""
+    _answer(db, folder_id, ids, False)
+
+
+def allow_removal(db: Database, folder_id: int, ids: Iterable[int] | None = None) -> None:
+    """"Remove them": the next scan that gets through the folder may remove exactly these photos (``ids`` as for
+    ``mark_asked``), as far as their files are still gone then. Others that are missing by then are judged by
+    themselves. Nothing is removed here."""
+    _answer(db, folder_id, ids, True)
+
+
+def _answer(db: Database, folder_id: int, ids: Iterable[int] | None, yes: bool) -> None:
+    with db.transaction():  # a scan may be saving its own findings
+        held = _read_held(db)
+        h = held.get(folder_id)
+        if h is None:
+            return
+        about = h.missing if ids is None else h.missing & set(ids)
+        h.told |= about
+        h.allowed = set(about) if yes else set()
+        _save_held(db, held)
+
+
+def keep_missing(db: Database, folder_id: int, photo_ids: Iterable[int], back: Iterable[int] = ()) -> None:
+    """The files of these photos of a folder are gone, and no scan may remove one before the user said yes, however few
+    they are (relocate.py: "nothing is lost without asking"). Those that were kept already stay so, except the ones
+    that are ``back``. The user is asked (again) about all of them."""
+    ids, back = set(photo_ids), set(back)
+    with db.transaction():
+        held = _read_held(db)
+        ids |= held.pop(folder_id, _Hold()).missing - back
+        if ids:
+            held[folder_id] = _Hold(set(ids), keep=set(ids))
+        _save_held(db, held)
+
+
+def _forget_yes(db: Database, folder_id: int) -> None:
+    """The folder can't be looked at now. A yes is for one scan: it must not wait for whatever the drive holds when it
+    comes back, so the user is asked again then."""
+    h = _read_held(db).get(folder_id)
+    if h is None or not h.allowed:
+        return
+    with db.transaction():
+        held = _read_held(db)
+        if folder_id in held:
+            held[folder_id].allowed, held[folder_id].told = set(), set()
+            _save_held(db, held)
+
+
+def _large_loss(gone: int, total: int) -> bool:
+    return (gone >= HOLD_COUNT and gone > total * HOLD_SHARE) or (gone >= HOLD_ALL and gone > total / 2)
+
+
+def _match_kept(db: Database, fid: int, known: dict, found: dict[str, tuple[int, float]], skip: set[int],
+                fingerprint: Callable[[str, int], str]) -> tuple[int, set[int]]:
+    """There can be a file again under the name of a photo that was kept without one. It is that photo when it has the
+    same content, or when it looks like an edited copy and the photo itself isn't back under another name; then the row
+    goes on with it. Any other file is a new photo, and the kept row lets go of the name (``parked``). Returns how many
+    rows got an edited file, and the ids of those that can't be told now, because a file can't be read. ``skip``: rows
+    to leave alone.
+
+    What was found out is saved in between, so a stopped scan doesn't have to read all of it again."""
+    kept = (_read_held(db).get(fid) or _Hold()).missing
+    rows = [r for p, r in known.items() if r["id"] not in skip and (r["id"] in kept or unparked(p) != p)]
+    if not rows:
+        return 0, set()
+    spelled = {os.path.normcase(p): p for p in found}  # on Windows a name in other upper and lower case is the same
+    photos = {(r["kind"], r["fp"]) for r in known.values() if r["fp"]}
+    unsure: set[int] = set()
+    changed = 0
+    park: list = []
+    edits: list[tuple] = []  # (path, its size, date and fingerprint, row)
+    back: set[int] = set()
+    taken: set[str] = set()  # paths given to a row here
+    by_size: dict[tuple[int, int], list[str]] = {}  # (kind, size) -> the files that aren't as a row knows them
+
+    def elsewhere(r, at: str) -> bool | None:
+        """Is the photo of ``r``, byte for byte, in another file that no row has? None: that can't be told now. Such
+        files are read by every scan anyway, so this costs nothing more."""
+        if not by_size:
+            for p, now in found.items():
+                if p not in known or _is_changed(known[p], *now):
+                    by_size.setdefault((int(video.is_video(p)), now[0]), []).append(p)
+        fps = {fingerprint(p, r["size"]) for p in by_size.get((r["kind"], r["size"]), ())
+               if p != at and (p not in known or known[p]["fp"] != r["fp"])}
+        return True if r["fp"] in fps else None if "" in fps else False
+
+    def save():
+        nonlocal changed
+        if not (park or edits or back):
+            return
+        with db.transaction():
+            _park(db, park)
+            for path, *now, r in edits:
+                if db.x("UPDATE OR IGNORE photos SET path=? WHERE id=? AND path=?",
+                        (path, r["id"], r["path"])).rowcount:
+                    db.x(_READ_AGAIN, (*now, r["id"]))
+                    back.add(r["id"])
+                    changed += 1
+            held = _read_held(db)
+            if back and fid in held:
+                for ids in (held[fid].missing, held[fid].keep, held[fid].allowed):
+                    ids -= back
+                _save_held(db, held)
+        park.clear()
+        edits.clear()
+        back.clear()
+
+    try:
+        for r in rows:
+            name = unparked(r["path"])
+            at = name if name in found else spelled.get(os.path.normcase(name))
+            if at is None or at in taken:
+                continue
+            if at in known and known[at]["id"] != r["id"]:  # another photo of the library: _find_swaps looks at those
+                if name == r["path"]:
+                    park.append(r)
+                continue
+            size, mtime = found[at]
+            kind, fp = int(video.is_video(at)), fingerprint(at, size)
+            if not fp:
+                unsure.add(r["id"])
+                continue
+            if r["fp"] is None:
+                same = at == r["path"] and not _is_changed(r, size, mtime)
+            else:
+                same = (kind, fp) == (r["kind"], r["fp"])
+            if same:
+                if at == r["path"]:
+                    back.add(r["id"])
+                continue  # else it is found like every photo that was moved
+            # A picture that another row is about is that photo, however much the two look alike.
+            edit = kind == r["kind"] == 0 and (kind, fp) not in photos and _edited(db, r, at)
+            if edit and (own := elsewhere(r, at)) is not False:
+                edit = None if own is None else False  # its own file comes first: sync_files gives it that one
+            if edit is None:
+                unsure.add(r["id"])
+            elif edit:
+                taken.add(at)
+                edits.append((at, size, mtime, fp, r))
+            elif name == r["path"]:
+                park.append(r)
+            if len(park) + len(edits) + len(back) >= BATCH:
+                save()
+    finally:
+        save()
+    return changed, unsure
+
+
+def _there_now(gone: dict[int, str], root: str, should_stop: Callable[[], bool], progress: Progress
+               ) -> tuple[set[int], set[int]]:
+    """Which of these photos (id -> path) have a file by now, and which can't be told? Each folder is listed once, from
+    the library folder down, so nothing is asked about the files of a folder that is gone itself."""
+    names: dict[str, set[str] | None] = {}  # folder -> what is in it; None: it can't be read
+
+    def listed(folder: str) -> set[str] | None:
+        way = [folder]
+        while way[-1] != root and way[-1] not in names and (up := os.path.dirname(way[-1])) != way[-1]:
+            way.append(up)
+        for d in reversed(way):
+            if d in names:
+                continue
+            above = names.get(os.path.dirname(d)) if d != way[-1] else {os.path.normcase(os.path.basename(d))}
+            if not above or os.path.normcase(os.path.basename(d)) not in above:
+                names[d] = None if above is None else set()
+                continue
+            try:
+                with os.scandir(d) as it:
+                    names[d] = {os.path.normcase(e.name) for e in it}
+            except (FileNotFoundError, NotADirectoryError):
+                names[d] = None if d == root else set()  # without the library folder nothing can be said
+            except OSError:
+                names[d] = None
+        return names[folder]
+
+    there: set[int] = set()
+    unsure: set[int] = set()
+    for n, (i, path) in enumerate(gone.items()):
+        if should_stop():
+            raise Cancelled
+        if n % 500 == 0:
+            progress(n, len(gone), f"Looking for missing photos once more… {n:,} of {len(gone):,}")
+        folder, name = os.path.split(path)
+        inside = listed(folder)
+        if inside is None:
+            unsure.add(i)
+        elif os.path.normcase(name) in inside and os.path.isfile(path):
+            there.add(i)
+    return there, unsure
+
+
+def _remove_missing(db: Database, folder_id: int, gone: set[int], absent: set[int], other: set[int],
+                    name_taken: set[int], total: int) -> tuple[list[int], list[int]]:
+    """Delete the rows of photos whose files are ``gone``, unless it is a loss to ask the user about first; returns the
+    deleted (photo ids, face ids). ``absent``: every row whose file wasn't seen, also those that can't be told
+    (``gone`` included); ``other``: rows that have to stay, because a file that just turned up under their name may or
+    may not be theirs; ``name_taken``: rows whose name is that of another file; ``total``: rows of the folder.
+
+    The state, a yes that is used up and the deletion are saved together."""
+    with db.transaction():
+        if not db.one("SELECT 1 FROM folders WHERE id=?", (folder_id,)):
+            return [], []  # removed meanwhile, or in a folder that was added around it: that one is judged by itself
+        held = _read_held(db)
+        h = held.pop(folder_id, None) or _Hold()
+        go = (gone & h.allowed) - other
+        total -= len(go)
+        # Photos that were kept and can't be checked now (a subfolder that can't be read) are still a part of the loss.
+        rest = (gone - go) | other | (h.missing & absent - go)
+        nothing_seen = total >= HOLD_ALL and len(absent - go) >= total
+        if nothing_seen or _large_loss(len(rest), total):
+            kept = rest
+        else:
+            # What was kept stays kept until its files are back or the user says yes: while a folder is being copied
+            # back, the last few photos still to come must not go because the loss got small.
+            kept = (rest & (h.keep | h.missing)) | other
+        deleted = db.delete_photos(sorted(go | (gone - kept)))
+        ids = sorted(kept & name_taken)
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            _park(db, db.q(f"SELECT id, path FROM photos WHERE id IN ({','.join('?' * len(part))})", part))
+        if kept:
+            # A yes that couldn't be carried out for all of them is asked again.
+            held[folder_id] = _Hold(kept, set() if h.allowed else h.told, h.keep & kept)
+        _save_held(db, held)  # also without the folders that were removed
+    return deleted
 
 
 def _folder_over(db: Database, root: str) -> int | None:
@@ -381,52 +765,79 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
     for folder in db.folders():
         fid, root = folder["id"], folder["path"]
         if not os.path.isdir(root):
+            _forget_yes(db, fid)
             continue  # drive unplugged? keep what we have
         progress(0, 0, f"Looking for photos and videos in {root}")
-        known = {r["path"]: r for r in db.q("SELECT id, path, size, mtime, fp, kind, duration_ms FROM photos "
-                                         "WHERE folder_id=?", (fid,))}
+        data, top = _same(str(config.data_dir())), _same(root)
+        # What an older version took in from RulZ's own folders (_walk). These rows are no photos of the user, and so
+        # no loss: they go without a question.
+        near = _under(data, {top}) or _under(top, {data})
+        own = {r["id"] for r in db.q("SELECT id, path FROM photos WHERE folder_id=?", (fid,))
+               if _in_own(_same(r["path"]), data)} if near else set()
+
+        def rows_now() -> dict:
+            return {r["path"]: r for r in db.q("SELECT id, path, size, mtime, fp, kind, duration_ms FROM photos "
+                                               "WHERE folder_id=?", (fid,)) if r["id"] not in own}
+
+        known = rows_now()
         found: dict[str, tuple[int, float]] = {}
         unreadable: set[str] = set()
         for path, size, mtime in _walk(root, should_stop, unreadable):
             found[path] = (size, mtime)
             if len(found) % 500 == 0:
                 progress(0, 0, f"Looking for photos and videos… {len(found):,} found")
+        there = known.keys() & found.keys()
         _leave_out(db, root, found, known, unreadable, should_stop)
+        # Clips that aren't shown as videos any more: their files are there, so their rows are no loss. Unless the user
+        # did something with one: then its file is damaged or replaced, and that work would go with the row.
+        left_out = {known[p]["id"] for p in there if p not in found}
+        worked = {i for i in left_out if _has_work(db, i)}
+        left_out -= worked
+
+        read: dict[str, str] = {}  # fingerprints of the files that had to be looked into before all are
+
+        def fingerprint(path: str, size: int) -> str:
+            if should_stop():
+                raise Cancelled
+            if path not in read:
+                if len(read) % 250 == 249:
+                    progress(0, 0, f"Checking files… {len(read) + 1:,}")
+                read[path] = imaging.fingerprint(path, size)
+            return read[path]
+
+        edited, unsure = _match_kept(db, fid, known, found, held, fingerprint)
+        changed += edited
+        known = rows_now()
+        # Rows whose file wasn't seen so far, whatever the reason.
+        absent = {r["id"] for p, r in known.items() if p not in found and r["id"] not in left_out}
+        known_now = len(known) - len(left_out)
 
         missing = {p: r for p, r in known.items() if p not in found and r["id"] not in held}
         if unreadable:
             # A folder we couldn't list this time is not a deleted folder: keep its photos and their tags.
             missing = {p: r for p, r in missing.items() if not _under(p, unreadable)}
 
-        read: dict[str, str] = {}  # fingerprints of the files _find_swaps had to look into
-
-        def fingerprint(path: str, size: int) -> str:
-            if should_stop():
-                raise Cancelled
-            if len(read) % 250 == 249:
-                progress(0, 0, f"Checking files… {len(read) + 1:,}")
-            read[path] = imaging.fingerprint(path, size)
-            return read[path]
-
         swaps = _find_swaps(known, found, missing, held, fingerprint, lambda old, new: _edit_of(db, old, new))
-        if swaps.moves and not swaps.waiting.intersection(swaps.moves):
-            deleted = _write_swaps(db, swaps, found)
-            if rewritten is not None and deleted[0]:
-                rewritten(*deleted)
+        dropped = {r["id"] for r in swaps.dropped}
         for r in swaps.moves.values():
             missing.pop(r["path"], None)
+            absent.discard(r["id"])  # it is there, under another name
+        if swaps.moves and not swaps.waiting.intersection(swaps.moves) and _write_swaps(db, swaps, found):
+            # The photos that lost their names are missing like the others.
+            missing.update((p, r) for p, r in rows_now().items() if r["id"] in dropped)
+            absent |= dropped
         settled = swaps.waiting.union(swaps.moves)
         # By kind as well: a photo that got a video's name (or the reverse) is something else now, not a moved photo.
         missing_by_fp: dict[tuple[int, str], list] = {}
         for r in missing.values():
             if r["fp"]:
                 missing_by_fp.setdefault((r["kind"], r["fp"]), []).append(r)
-        # name -> sizes of the new files with that name (a duplicate's moved copy keeps its name and size)
-        new_names: dict[str, set[int]] = {}
+        # name -> the new files with that name, as (path, size) (a duplicate's moved copy keeps its name)
+        new_names: dict[str, list[tuple[str, int]]] = {}
         if missing_by_fp:
             for p, (size, _) in found.items():
                 if p not in known and p not in settled:
-                    new_names.setdefault(os.path.basename(p).lower(), set()).add(size)
+                    new_names.setdefault(os.path.basename(p).lower(), []).append((p, size))
         unsure_sizes: set[int] = set()  # sizes of files that couldn't be read: a missing photo may be one
         updated: list[tuple[int, int, float, str]] = []  # (photo id, size, mtime, fp) of changed files
         touched: list[tuple[float, int]] = []            # (mtime, photo id): new date, same content
@@ -472,6 +883,8 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                     if not fp:
                         unsure_sizes.add(size)
                         continue  # can't read it right now: leave it (and its tags) for the next scan
+                    if row["id"] in unsure:
+                        continue  # a kept row: _match_kept couldn't tell yet whether that is its photo
                     if fp == row["fp"] and row["size"] == size and not _uncompressed(path):
                         # Only the file date moved (a copy or backup tool, a DST shift on a FAT32 card):
                         # the picture is the same, so its faces and the user's corrections stay.
@@ -486,10 +899,11 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                 kind = int(video.is_video(path))
                 if (kind, fp) in swaps.wait_for:
                     continue  # may be the photo of a row that waits for the next scan
-                moved_row = _take_moved(missing_by_fp, (kind, fp), path, new_names)
+                moved_row = _take_moved(missing_by_fp, (kind, fp), path, new_names, fingerprint)
                 if moved_row is not None:
                     # Same file, new name/location: keep its faces and people.
                     moved.append((path, mtime, moved_row["id"]))
+                    absent.discard(moved_row["id"])
                     missing.pop(moved_row["path"], None)
                 else:
                     new_rows.append((fid, path, size, mtime, fp, mtime, kind))
@@ -498,11 +912,33 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
         flush()
         # A moved file keeps its size: a missing photo the size of an unreadable (new or changed) file may just have
         # moved.
-        gone = [r["id"] for r in missing.values() if r["size"] not in unsure_sizes]
-        if gone:
-            deleted = db.delete_photos(gone)
-            if rewritten is not None:
-                rewritten(*deleted)
+        gone = {r["id"]: p for p, r in missing.items() if r["size"] not in unsure_sizes}
+        free = own | (gone.keys() & left_out)
+        # Looked at once more: the files above can take minutes to check, and a copy or a drive may have gone on
+        # meanwhile. (A name in other upper and lower case is another file here, which has a row of its own.)
+        look = {i: p for i, p in gone.items() if i not in left_out and i not in worked}
+        spelled = {os.path.normcase(p) for p in found} if look else set()
+        name_taken = {i for i, p in look.items() if os.path.normcase(p) in spelled}
+        reappeared, cannot_tell = _there_now({i: p for i, p in look.items() if i not in name_taken}, root, should_stop,
+                                             progress)
+        seen = {r["id"] for p, r in known.items() if p in found}
+        back, other = set(), unsure & (absent | seen)
+        for i in reappeared:
+            r = missing[gone[i]]
+            try:
+                st = os.stat(r["path"])
+                same = fingerprint(r["path"], st.st_size) == r["fp"] if r["fp"] else \
+                    not _is_changed(r, st.st_size, st.st_mtime)
+            except OSError:
+                same = False
+            # Half a copy, or another photo: the next scan looks at it, and the row must not be taken for its row.
+            (back if same else other).add(i)
+        deleted = _remove_missing(db, fid, gone.keys() - left_out - back - cannot_tell - unsure, absent - back, other,
+                                  name_taken, known_now)
+        if free:
+            deleted = tuple(a + b for a, b in zip(deleted, db.delete_photos(sorted(free))))
+        if rewritten is not None and deleted[0]:
+            rewritten(*deleted)
     db.cleanup_people()
     return changed
 
@@ -530,7 +966,8 @@ def _replace_faces(db: Database, row, full_size, found: list, crops: list) -> li
     The user's work on the old faces carries over, so a re-analysis (the file changed: an edit, or just
     metadata such as a star rating written into it) doesn't lose it:
       * a new detection on the spot of an old one (IoU >= 0.5, best overlaps first) takes over its person,
-        how it was assigned, "not a face", the "not this person" answers, and being someone's profile photo;
+        how it was assigned, "not a face", the "not this person" and "not the same person" answers, and being
+        someone's profile photo;
       * boxes they drew stay while the picture is still laid out the same (same size, and old detections
         line up with new ones where there were any: not rotated or cropped), and a detection of the same
         face isn't added next to one.
@@ -577,6 +1014,7 @@ def _replace_faces(db: Database, row, full_size, found: list, crops: list) -> li
     # A detection that is an old detected face found again is never mistaken for a drawn one.
     skip = _covered_by_manual(boxes, [_box(o) for o in keep], exclude=set(match))
     new_ids: list[int] = []
+    goes_to: dict[int, int] = {}
     for i, (f, crop) in enumerate(zip(found, crops)):
         if i in skip:
             continue
@@ -589,12 +1027,14 @@ def _replace_faces(db: Database, row, full_size, found: list, crops: list) -> li
         if i not in match:
             continue
         best = prev[match[i]]
+        goes_to[best["id"]] = face_id
         db.x("UPDATE faces SET person_id=?, assigned_by=?, ignored=? WHERE id=?",
              (best["person_id"], best["assigned_by"], best["ignored"], face_id))
         db.conn.executemany("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)",
                             [(face_id, p) for p in rejected.get(best["id"], ())])
         db.conn.executemany("UPDATE people SET cover_face_id=? WHERE id=?",
                             [(face_id, p) for p in covers.get(best["id"], ())])
+    db.hand_on_pairs(goes_to)
     kept = {o["id"] for o in keep}
     db.delete_faces([o["id"] for o in old if o["id"] not in kept])
     return new_ids
@@ -628,13 +1068,13 @@ def _uncompressed(path: str) -> bool:
 
 
 def _take_moved(missing_by_fp: dict[tuple[int, str], list], fp: tuple[int, str], path: str,
-                new_names: dict[str, set[int]]):
+                new_names: dict[str, list[tuple[str, int]]], fingerprint: Callable[[str, int], str]):
     """Pick (and remove) the missing photo a new file at ``path`` was moved from, or None. ``fp``: (kind, fingerprint).
 
     Several missing photos can share a fingerprint (duplicate copies): prefer the one with the same file
-    name, so each renamed or moved copy keeps its own row and tags. Rows whose name and size another new
-    file has (``new_names``: lower-case name -> sizes) are left for that file; if every candidate is taken
-    that way, this file is an extra copy and gets a row of its own.
+    name, so each renamed or moved copy keeps its own row and tags. Rows whose name another new file with the
+    same content has (``new_names``: lower-case name -> files) are left for that file; if every candidate is
+    taken that way, this file is an extra copy and gets a row of its own.
     """
     rows = missing_by_fp.get(fp)
     if not rows:
@@ -643,8 +1083,11 @@ def _take_moved(missing_by_fp: dict[tuple[int, str], list], fp: tuple[int, str],
     names = [os.path.basename(r["path"]).lower() for r in rows]
     pick = next((i for i, n in enumerate(names) if n == name), None)
     if pick is None:
-        pick = next((i for i, (n, r) in enumerate(zip(names, rows)) if r["size"] not in new_names.get(n, ())),
-                    None)
+        def reserved(n: str, r) -> bool:
+            return any(size == r["size"] and p != path and fingerprint(p, size) == fp[1]
+                       for p, size in new_names.get(n, ()))
+
+        pick = next((i for i, (n, r) in enumerate(zip(names, rows)) if not reserved(n, r)), None)
         if pick is None:
             return None
     row = rows.pop(pick)
@@ -690,17 +1133,52 @@ def _twins(engine_factory: Callable[[], FaceEngine]) -> Callable[[], FaceEngine]
     return make
 
 
-def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
-    """Runs on a pool thread: decode, thumbnail, metadata, face detection and face crops.
+def _file_now(path: str) -> tuple | None:
+    """(size, date) of the file; None when it can't be reached."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _is_its_file(row, now: tuple) -> bool:
+    """Is the file at the row's path, with this (size, date), the one the row is about? Another photo can have got there
+    since the files were looked at, or while the row was kept without its own (the scan guard)."""
+    if row["size"] is not None and row["size"] != now[0]:
+        return False
+    if row["fp"]:
+        return imaging.fingerprint(row["path"], now[0]) == row["fp"]
+    return row["mtime"] is None or abs(row["mtime"] - now[1] / 1e9) <= 1
+
+
+def _prepare(row: dict, engine_factory: Callable[[], FaceEngine]) -> tuple:
+    """Runs on a pool thread: decode, thumbnail, metadata, face detection and face crops. Only of the file the row is
+    about: any other one is left for the next scan, which finds out whose it is.
 
     Each pool thread keeps its own FaceEngine (they're not thread-safe); the scan thread only writes.
     """
+    later = row, None, None, None, [], [], _UNREACHABLE  # stays pending, so the next scan tries again
+    now = _file_now(row["path"])
+    its_file = now is not None and ("size" not in row or _is_its_file(row, now))
+    if (now is not None and not its_file and not row.get("kept") and row["fp"] and row["size"] == now[0]
+            and row["mtime"] is not None and abs(row["mtime"] - now[1] / 1e9) <= 1):
+        # Changed in place with the same size and date (a program that keeps the date): no scan sees that as a change,
+        # so the photo would wait for ever. It is analyzed as it is now, and the row gets the new fingerprint.
+        row = {**row, "new_fp": imaging.fingerprint(row["path"], now[0])}
+        its_file = bool(row["new_fp"])
+    # A damaged file is noted for any other photo: the next scan sees that the file changed and starts anew. A kept one
+    # can get its own file back, which is no change.
+    if now is None or (row.get("kept") and not its_file):
+        return later
     try:
         li = imaging.load(row["path"], config.DETECT_MAX_SIDE)
+        if not its_file or _file_now(row["path"]) != now:
+            return later
         imaging.save_thumbnail(li.image, config.thumb_path(row["id"]))
     except Exception as e:  # unreadable / corrupt / unsupported
-        if _passing(e, row["path"]):  # stays pending, so the next scan tries again
-            return row, None, None, None, [], [], _UNREACHABLE
+        if _passing(e, row["path"]) or _file_now(row["path"]) != now:
+            return later
         return row, None, None, None, [], [], f"{type(e).__name__}: {e}"
     engine = getattr(_local, "engine", None)
     if engine is None:  # model loading errors are real failures: let them end the scan
@@ -710,7 +1188,7 @@ def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
         found = engine.detect(li.bgr())
     except Exception as e:  # pragma: no cover - defensive
         if _passing(e, row["path"]):
-            return row, None, None, None, [], [], _UNREACHABLE
+            return later
         found, err = [], f"Face detection failed: {e}"
     crops = [imaging.face_crop(li.image, f.box) for f in found]
     return row, li.full_size, li.taken_at, _meta(li), found, crops, err
@@ -760,8 +1238,10 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
     _retry_passing_errors(db)
     _retry_long_text(db)
     away = _away(db)
-    pending = [r for r in db.q("SELECT id, folder_id, path, mtime, width, height FROM photos WHERE faces_done=0 "
-                               f"AND kind=0 AND id NOT IN ({recycle.HELD}) ORDER BY id")
+    kept = set().union(*(h.ids for h in held_folders(db)))
+    pending = [{**r, "kept": r["id"] in kept}
+               for r in db.q("SELECT id, folder_id, path, size, mtime, fp, width, height FROM photos WHERE "
+                             f"faces_done=0 AND kind=0 AND id NOT IN ({recycle.HELD}) ORDER BY id")
                if r["folder_id"] not in away]
     total = len(pending)
     if not total:
@@ -813,9 +1293,11 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
                 w, h = full_size
                 with db.transaction():
                     new_faces += _replace_faces(db, row, full_size, found, crops)
-                    db.x("UPDATE photos SET width=?, height=?, taken_at=?, faces_done=1, error=?, phash=?, dhash=?, "
-                         "lat=?, lon=?, meta_done=1 WHERE id=?",
-                         (w, h, taken_at or row["mtime"], err, *meta, row["id"]))
+                    if row.get("new_fp"):
+                        db.x("UPDATE photos SET fp=? WHERE id=?", (row["new_fp"], row["id"]))
+                    db.x(f"UPDATE photos SET width=?, height=?, {_TAKEN_AT}, date_file=?, date_fp={_READ_FP}, "
+                         "faces_done=1, error=?, phash=?, dhash=?, lat=?, lon=?, meta_done=1 WHERE id=?",
+                         (w, h, *[taken_at or row["mtime"]] * 2, taken_at or None, err, *meta, row["id"]))
                 new_photos.append(row["id"])
             if err != _UNREACHABLE:
                 done += 1
@@ -914,10 +1396,31 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
     photo was taken, and a date before 1901. Each file is decoded once, on a few threads; the results are saved in
     small batches, so a stopped scan goes on from there. Nothing is saved for a file that isn't the one the row is
     about (the next scan sees the change), or that can't be read now (it is tried again)."""
+    rows = db.q("SELECT id, folder_id, path, size, mtime FROM photos WHERE faces_done=1 AND meta_done=0 "
+                f"AND kind=0 AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
+
+    def write(row, result) -> bool:
+        meta, taken_at = result
+        # The date in the file is kept as well, so that backfill_dates needn't read the file again (see _DATE_UNREAD).
+        cur = db.x(f"UPDATE photos SET phash=?, dhash=?, lat=?, lon=?, meta_done=1, date_file=?, date_fp={_READ_FP} "
+                   "WHERE id=? AND size IS ? AND mtime IS ? AND faces_done=1 AND meta_done=0",
+                   (*meta, taken_at or None, row["id"], row["size"], row["mtime"]))
+        if not cur.rowcount or taken_at is None or taken_at >= _OLD_DATES:
+            return False
+        db.x(f"UPDATE photos SET {_TAKEN_AT} WHERE id=?", (taken_at, taken_at, row["id"]))
+        return True
+
+    return _backfill(db, rows, lambda row: _read_meta(row["path"], row["size"], row["mtime"]), write,
+                     "Reading photo details…", progress, changed, should_stop)
+
+
+def _backfill(db: Database, rows: list, read: Callable, write: Callable, text: str, progress: Progress,
+              changed: Callable[[], None], should_stop: Callable[[], bool]) -> int:
+    """Read something from the files of these photos on a few threads, and save it in small batches. ``read(row)`` runs
+    on a pool thread; None: not now. ``write(row, what it returned)`` runs in a transaction, and says whether the photo
+    has another date now. Returns how many photos there were, without those on a drive that is away."""
     away = _away(db)
-    rows = [r for r in db.q("SELECT id, folder_id, path, size, mtime FROM photos WHERE faces_done=1 AND meta_done=0 "
-                            f"AND kind=0 AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
-            if r["folder_id"] not in away]
+    rows = [r for r in rows if r["folder_id"] not in away]
     total = len(rows)
     if not total:
         return 0
@@ -928,12 +1431,8 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
     def save():
         nonlocal new_dates
         with db.transaction():
-            for row, meta, taken_at in ready:
-                cur = db.x("UPDATE photos SET phash=?, dhash=?, lat=?, lon=?, meta_done=1 WHERE id=? AND size IS ? AND "
-                           "mtime IS ? AND faces_done=1 AND meta_done=0", (*meta, row["id"], row["size"], row["mtime"]))
-                if cur.rowcount and taken_at is not None and taken_at < _OLD_DATES:
-                    db.x("UPDATE photos SET taken_at=? WHERE id=?", (taken_at, row["id"]))
-                    new_dates = True
+            for row, result in ready:
+                new_dates = write(row, result) or new_dates
         ready.clear()
 
     workers = max(2, min(4, (os.cpu_count() or 4) // 2))
@@ -946,7 +1445,7 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
             row = next(todo, None)
             if row is None:
                 break
-            window.append((row, pool.submit(_read_meta, row["path"], row["size"], row["mtime"])))
+            window.append((row, pool.submit(read, row)))
 
     try:
         fill()
@@ -958,9 +1457,9 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
             result = job.result()
             fill()
             if result is not None:
-                ready.append((row, *result))
+                ready.append((row, result))
             seen += 1
-            progress(seen, total, f"Reading photo details… {seen:,} of {total:,}")
+            progress(seen, total, f"{text} {seen:,} of {total:,}")
             now = time.monotonic()
             if len(ready) >= META_BATCH or (ready and now - last_save > 2):
                 save()
@@ -973,6 +1472,69 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
         if ready:
             save()
     return total
+
+
+def backfill_dates(db: Database, progress: Progress, changed: Callable[[], None],
+                   should_stop: Callable[[], bool]) -> int:
+    """Read the date in the file of every photo and video where that wasn't done from this file yet: all of a library
+    from before 2.10.0 once, and what an older RulZ analyzed since. Only the start of a file is read. The photos the
+    other passes still have to read are left to them. Saved, stopped and tried again as in ``backfill_meta``.
+
+    taken_at follows where the file has a date, except where the user gave one: there date_before does. Without a date
+    in the file both stay as they are. Returns how many photos were looked at."""
+    rows = db.q(f"SELECT id, folder_id, path, size, mtime, fp, kind FROM photos WHERE {_DATE_UNREAD} AND "
+                "(error IS NOT NULL OR meta_done=1) AND (kind=1 OR faces_done=1) "
+                f"AND id NOT IN ({recycle.HELD}) ORDER BY id")
+
+    def write(row, result) -> bool:
+        taken_at = result[0]
+        before = db.one("SELECT taken_at FROM photos WHERE id=?", (row["id"],))
+        db.x("UPDATE photos SET taken_at=CASE WHEN date_user IS NULL THEN COALESCE(?1, taken_at) ELSE taken_at END, "
+             # An older RulZ read a changed file since: date_before is the old one's, and taken_at was written over.
+             f"date_before=CASE WHEN date_user IS NOT NULL THEN COALESCE(?1, CASE WHEN date_fp > '' AND date_fp IS NOT "
+             f"{_READ_FP} THEN mtime END, date_before) END, "
+             f"date_file=?1, date_fp={_READ_FP} WHERE id=?2 AND size IS ?3 AND mtime IS ?4 AND fp IS ?5",
+             (taken_at, row["id"], row["size"], row["mtime"], row["fp"]))
+        return before != db.one("SELECT taken_at FROM photos WHERE id=?", (row["id"],))
+
+    return _backfill(db, rows, _read_date, write, "Reading dates…", progress, changed, should_stop)
+
+
+def _read_date(row) -> tuple | None:
+    """Runs on a pool thread: ``(the date in the file or None,)``. None: it is another file now (also when it changed
+    while it was read), or it can't be read at the moment (see ``_read_meta``)."""
+    before = _as_known(row)
+    if before is None:
+        return None
+    try:
+        if row["kind"]:
+            taken_at = video.read_mp4(row["path"]).taken_at
+        else:
+            with Image.open(row["path"]) as im:
+                # Asked for its EXIF, Pillow decodes the whole picture of a PNG first, in case there is some behind it.
+                behind = im.format != "PNG" or _png_text_behind(row["path"])
+                taken_at = imaging._exif_date(im.getexif() if behind else Image.Image.getexif(im))
+    except Exception as e:  # noqa: BLE001 - damaged, or no picture at all: it has no date
+        if _passing(e, row["path"]):
+            return None
+        taken_at = None
+    return (taken_at or None,) if _as_known(row) == before else None
+
+
+def _png_text_behind(path: str) -> bool:
+    """Does a PNG have EXIF or text after its picture? Only the heads of its chunks are read."""
+    with open(path, "rb", buffering=0) as f:
+        pos, picture = 8, False
+        while True:
+            f.seek(pos)
+            head = f.read(8)
+            if len(head) < 8 or head[4:] == b"IEND":
+                return False
+            if head[4:] == b"IDAT":
+                picture = True
+            elif picture and head[4:] in (b"eXIf", b"tEXt", b"zTXt", b"iTXt"):
+                return True
+            pos += 12 + int.from_bytes(head[:4], "big")
 
 
 def _read_meta(path: str, size, mtime) -> tuple | None:
@@ -1105,11 +1667,10 @@ def list_videos(db: Database, progress: Progress, changed: Callable[[], None], s
                     imaging.save_thumbnail(picture, config.thumb_path(row["id"]))
                 except OSError:
                     continue
-                db.x("UPDATE photos SET width=?, height=?, duration_ms=?, taken_at=?, lat=?, lon=?, meta_done=1 "
-                     "WHERE id=? AND size IS ? AND mtime IS ?",
-                     (about.width, about.height, about.duration_ms,
-                      row["mtime"] if about.taken_at is None else about.taken_at, *(about.position or (None, None)),
-                      row["id"], row["size"], row["mtime"]))
+                db.x(f"UPDATE photos SET width=?, height=?, duration_ms=?, {_TAKEN_AT}, date_file=?, "
+                     f"date_fp={_READ_FP}, lat=?, lon=?, meta_done=1 WHERE id=? AND size IS ? AND mtime IS ?",
+                     (about.width, about.height, about.duration_ms, *[about.taken_at or row["mtime"]] * 2,
+                      about.taken_at or None, *(about.position or (None, None)), row["id"], row["size"], row["mtime"]))
                 if rewritten is not None:
                     rewritten([row["id"]], [])
             done += 1
@@ -1147,9 +1708,9 @@ def _replace_appearances(db: Database, photo_id: int, found: list[video.Appearan
     """Store the faces of a video that was read (inside the caller's transaction); returns the new face ids.
 
     When a changed video is read again, the user's work on its old faces (who it is, "not a face", the "not this
-    person" answers, profile pictures) goes to the new face that looks most like the old one, and to the nearest in
-    time of equal ones. Not to the one at the same time: after a cut, someone else is there. What finds no face
-    that looks like it is dropped with it."""
+    person" and "not the same person" answers, profile pictures) goes to the new face that looks most like the old
+    one, and to the nearest in time of equal ones. Not to the one at the same time: after a cut, someone else is
+    there. What finds no face that looks like it is dropped with it."""
     old = db.q("SELECT id, person_id, assigned_by, ignored, frame_ms, embedding FROM faces WHERE photo_id=? "
                "ORDER BY id", (photo_id,))
     new_ids = []
@@ -1198,6 +1759,8 @@ def _carry_over(db: Database, photo_id: int, old: list, found: list[video.Appear
     first = {}
     for *_, n, i in pairs:
         first.setdefault(n, i)
+    heirs: dict[int, int] = {}
+    junk = {i for n, i in goes_to.items() if old[n]["ignored"]}  # new faces that are "not a face"
     for n, o in enumerate(old):
         i = goes_to.get(n, first.get(n))
         if i is None:
@@ -1205,10 +1768,14 @@ def _carry_over(db: Database, photo_id: int, old: list, found: list[video.Appear
         if n in goes_to:
             db.x("UPDATE faces SET person_id=?, assigned_by=?, ignored=? WHERE id=?",
                  (o["person_id"], o["assigned_by"], o["ignored"], new_ids[i]))
-        # A second old face of the same new one only adds what doesn't speak against the first.
+        # A second old face of the same new one only adds what doesn't speak against the first. "Not the same person" is
+        # about the person it was with, so that goes on only when both were the same one's.
+        if n in goes_to or (o["person_id"] == taken[i] and i not in junk):
+            heirs[o["id"]] = new_ids[i]
         db.conn.executemany("INSERT OR IGNORE INTO rejections(face_id, person_id) VALUES(?,?)",
                             [(new_ids[i], p) for p in rejected.get(o["id"], ()) if p != taken[i]])
         db.x("UPDATE people SET cover_face_id=? WHERE cover_face_id=? AND id IS ?", (new_ids[i], o["id"], taken[i]))
+    db.hand_on_pairs(heirs)
 
 
 class _VideoRead:
@@ -1396,6 +1963,8 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     # Last, so that People never waits for it (an older library has every photo to read once).
     if backfill_meta(db, progress, changed, should_stop):
         changed()
+    if backfill_dates(db, progress, changed, should_stop):
+        changed()
     if list_videos(db, progress, changed, should_stop, rewritten):
         changed()
     n_videos = process_videos(db, progress, changed, should_stop, engine if callable(engine) else FaceEngine, rewritten)
@@ -1420,4 +1989,8 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     away = " and ".join(([count(photos, "photo")] if photos else []) + ([count(videos, "video")] if videos else []))
     if away:
         msg += f" · {away} couldn't be opened and will be tried again on the next scan"
+    kept = sum(h.missing for h in held_folders(db))
+    if kept:
+        msg += f" · {count(kept, 'missing photo')} {'was' if kept == 1 else 'were'} kept until you decide about " \
+               f"{'it' if kept == 1 else 'them'}"
     return msg

@@ -146,6 +146,19 @@ class QueueLock:
         self.threads.release()
 
 
+def write_whole(path: Path, data: dict) -> None:
+    """A JSON file written whole (callers hold its QueueLock, so one temporary name is enough). replace_file stands in
+    for atomic._replace: atomic loads PyTorch, and rulz_fleet.py imports this module for QueueLock without it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        replace_file(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
 class TrainQueue:
     def __init__(self, path: Path = QUEUE_FILE):
         self.path = Path(path)
@@ -169,16 +182,7 @@ class TrainQueue:
         return data
 
     def _write(self, data: dict) -> None:
-        """The queue written whole (callers hold the lock, so one temporary name is enough). replace_file stands in for
-        atomic._replace: atomic loads PyTorch, and rulz_fleet.py imports this module for QueueLock without it."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        try:
-            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-            replace_file(tmp, self.path)
-        finally:
-            with contextlib.suppress(OSError):
-                tmp.unlink(missing_ok=True)
+        write_whole(self.path, data)
 
     def snapshot(self, strict: bool = False) -> dict:
         """{"waiting": [entry], "paused": bool, "recent": [entry with "started" or "error"]}. Never changes the file. A

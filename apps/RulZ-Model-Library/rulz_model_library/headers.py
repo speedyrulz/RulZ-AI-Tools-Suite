@@ -30,6 +30,8 @@ FORMATS = {
 }
 SMALL_SKIPPED = ('bin', 'pt', 'pth')
 SKIP_DIRS = {'.git', '__pycache__', 'node_modules', '.rulz-model-trash'}
+BACKUP_DIR = 'RulZ-Model-Backup'  # 0.16.0: the backup folder on another drive: nothing in it is ever listed
+BACKUP_MARKER = 'rulz-backup.json'  # the file in it that says which backup it is (a renamed copy still has it)
 
 FOLDER_KINDS = {
     'loras': 'lora', 'lora': 'lora',
@@ -660,17 +662,52 @@ BROKEN_LINK = 'the link points to a file that is missing (an unfinished download
 _BROKEN_LINK_ERRNOS = {errno.ENOENT, errno.ENOTDIR, getattr(errno, 'ELOOP', errno.ENOENT)}
 
 
+def in_backup(path) -> bool:
+    """One of the path's folders (or its last part) is named like the backup folder: any case, '/' and '\\', and the
+    trailing dots and spaces Windows ignores. Looks at the text only."""
+    p = str(path or '').lower()
+    name = BACKUP_DIR.lower()
+    return name in p and any(s.rstrip(' .') == name for s in p.replace('\\', '/').split('/'))
+
+
+def has_marker(folder: str) -> bool:
+    """The backup marker file is directly in this folder."""
+    return os.path.lexists(os.path.join(folder, BACKUP_MARKER))
+
+
+def under_backup(path: str) -> bool:
+    """path is a backup folder or in one: by name, or because it or a folder above it holds the marker file. Give the
+    resolved path as well as the written one: links are not followed here."""
+    if in_backup(path):
+        return True
+    p = os.path.abspath(path)
+    while not has_marker(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            return False
+        p = parent
+    return True
+
+
 def iter_model_files(root: str, kind: str = 'custom', on_error=None):
     """Yield one dict per model file under root: path, size, mtime, fmt, is_link, real_path, error.
 
     Never follows folder symlinks. Skips .git, __pycache__, node_modules, .venv*, .rulz-model-trash and (trainer
-    roots) _crops. Under an hf_cache root only snapshots/ entries are listed and blobs/ is not walked."""
+    roots) _crops. Under an hf_cache root only snapshots/ entries are listed and blobs/ is not walked.
+    Nothing of a backup folder is ever yielded (0.16.0): not under its name in any case, not a renamed copy (the
+    marker file), not through a junction or a root that leads into one."""
     def err(path, e):
         if on_error:
             on_error(path, str(e))
 
     root = str(root)
+    if under_backup(root):
+        return
+    checked = []  # the resolved root, once a folder showed that it is not in a backup
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=lambda e: err(root, e)):
+        if any(n.lower() == BACKUP_MARKER for n in filenames):
+            dirnames[:] = []
+            continue
         keep = []
         for d in sorted(d for d in dirnames if not _skip_dir(d, kind)):
             if _bad_name(d):  # a folder name that is not valid UTF-8 (WSL): nothing under it can be stored
@@ -692,9 +729,31 @@ def iter_model_files(root: str, kind: str = 'custom', on_error=None):
                 continue
             if real_dir is None:
                 real_dir = _real_dir(dirpath)
+                if _leads_into_backup(checked, root, dirpath, real_dir):
+                    dirnames[:] = []
+                    break
             item = model_file_item(os.path.join(dirpath, name), on_error, real_dir=real_dir)
             if item is not None:
                 yield item
+
+
+def _leads_into_backup(checked: list, root: str, dirpath: str, real_dir: str) -> bool:
+    """A walked folder is really in a backup (a junction, or a root that leads into one). The marker is looked for in
+    the folders above only for the first folder and for one that is not where the walk says it is."""
+    rel = os.path.normcase(os.path.normpath(os.path.relpath(dirpath, root)))
+    real = os.path.normcase(real_dir)
+    if in_backup(real_dir):
+        return True
+    if checked and real == os.path.normpath(os.path.join(checked[0], rel)):
+        return False
+    if under_backup(real_dir):
+        return True
+    if not checked:
+        if rel == os.curdir:
+            checked.append(real)
+        elif real.endswith(os.sep + rel):
+            checked.append(real[:-len(rel)])
+    return False
 
 
 def _bad_name(name: str) -> bool:
@@ -727,9 +786,10 @@ def _real_dir(dirpath: str) -> str:
 def model_file_item(path: str, on_error=None, missing_ok: bool = False, real_dir: str | None = None):
     """What iter_model_files yields for the file at path, looked at now, or None when it would not list it: not a
     model format, a small .bin/.pt, not a regular file (a FIFO or device named x.safetensors: reading it could
-    block), or a file that cannot be stat'ed (reported through on_error; with missing_ok a file that is gone is not
-    reported). A link whose target is missing (ENOENT, ENOTDIR, ELOOP) is listed with error BROKEN_LINK. The WSL
-    helper's scan-headers uses it too, so a two-pass rescan lists exactly what one walk would.
+    block), a file or link that is in or leads into a backup folder (0.16.0; for a link the marker is looked for next
+    to its target and one folder up), or a file that cannot be stat'ed (reported through on_error; with missing_ok a
+    file that is gone is not reported). A link whose target is missing (ENOENT, ENOTDIR, ELOOP) is listed with error
+    BROKEN_LINK. The WSL helper's scan-headers uses it too, so a two-pass rescan lists exactly what one walk would.
 
     real_path is the fully resolved path for every file: for a link realpath(path), for any other file the resolved
     folder + the name. `real_dir` is that resolved folder when the caller has it already (iter_model_files resolves
@@ -761,6 +821,12 @@ def model_file_item(path: str, on_error=None, missing_ok: bool = False, real_dir
             real = os.path.join(real_dir, os.path.basename(path))
     except (OSError, ValueError):
         real = path
+    if in_backup(path) or in_backup(real):
+        return None
+    if is_link:
+        folder = os.path.dirname(real)
+        if has_marker(folder) or has_marker(os.path.dirname(folder)):
+            return None
     if _bad_name(real):  # the resolved path is not valid UTF-8 (a link or folder outside the root): not storable
         real = path
     return {'path': path, 'size': size, 'mtime': mtime, 'fmt': fmt, 'is_link': is_link, 'real_path': real,
@@ -768,7 +834,7 @@ def model_file_item(path: str, on_error=None, missing_ok: bool = False, real_dir
 
 
 def _skip_dir(name: str, kind: str) -> bool:
-    if name in SKIP_DIRS or name.startswith('.venv'):
+    if name in SKIP_DIRS or name.startswith('.venv') or in_backup(name):
         return True
     if kind == 'trainer' and name == '_crops':
         return True

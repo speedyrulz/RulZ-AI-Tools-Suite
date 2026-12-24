@@ -8,7 +8,7 @@ import math
 import os
 import random
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +17,7 @@ from PIL import Image, ImageOps
 from safetensors import SafetensorError
 from safetensors.torch import load_file
 
+from . import ignoremask
 from .archs import get_arch
 from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
@@ -77,6 +78,9 @@ class Item:
     small_latent_flip_path: Path | None = None
     small_width: int = 0
     small_height: int = 0
+    # the areas of this photo the user painted out (ignoremask.py): they add nothing to the loss, and follow the photo's
+    # crop, bucket and mirroring. Not loss_mask, which is a pair's: high_noise and the pair rules tell the two apart
+    ignore_mask: ignoremask.Mask | None = None
 
     def all_text_paths(self) -> set[str]:
         """Every cached text this picture can train on (caption dropout's aside)."""
@@ -112,6 +116,25 @@ class RegionBatch:
     # (patch factor 1); MiniMax-H3-Image / P-H3-Image: 4 cells per token (thinning.token_cells)
     keep: torch.Tensor | None = None
     token_keep: torch.Tensor | None = None
+    # ignored areas (Item.ignore_mask): [B, 1, h, w] float, 1 where a cell trains, 0 where it is painted out, mirrored as
+    # the maps are; None when no picture of the batch has any. `prior` stays the person's own (thinning.py picks its
+    # tokens with it), so what reads the background for a loss multiplies by this (trains)
+    trains: torch.Tensor | None = None
+
+    def watched_parts(self) -> list:
+        """Each picture's parts map for the region watch and its prior: ignored cells belong to no region."""
+        parts = [rm.parts for rm in self.meta]
+        if self.trains is None:
+            return parts
+        return [trained_parts(p, t) for p, t in zip(parts, self.trains)]
+
+
+def trained_parts(parts, trains):
+    """A parts map without a photo's ignored cells, which belong to no region; the very same map when none is ignored.
+    trains: [1, h, w], 1 where a cell trains (ignore_cells, mirrored as the map is), or None."""
+    if parts is None or trains is None or bool((trains >= 1).all()) or parts.shape[-2:] != trains.shape[-2:]:
+        return parts
+    return (parts.float() * trains.to(parts.device)).round().to(parts.dtype)
 
 
 def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tuple[int, int]:
@@ -442,6 +465,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
         used = set()
         missing = []
         aspect_mismatch = 0
+        masks = _MaskLog(root)
         for p in sorted(root.rglob("*")):
             if control and p.resolve().is_relative_to(control):
                 continue
@@ -452,6 +476,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 if clip_frames > 1:
                     clip = _clip_item(p, cfg, spec, root, cache, tag, clip_frames, arch)
                     if clip is not None:
+                        masks.unused(p, "video clips")
                         clip.repeats, clip.repeat_mult = spec.repeats * mult, mult
                         clip.loss_scale = float(spec.weight)
                         if folder:
@@ -460,6 +485,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                         n_images += 1
                 else:
                     n_skipped_videos += 1
+                    masks.unused(p, "video clips")
                 continue
             if p.suffix.lower() in AUDIO_EXTS and not skipped(p, root) and p.is_file():  # a sound recording
                 if rec_on:
@@ -485,6 +511,11 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
             except Exception as e:  # noqa: BLE001
                 log.warning("Skipping unreadable image %s: %s", p, e)
                 continue
+            if ref:
+                ignore = None
+                masks.unused(p, "edit pictures")
+            else:
+                ignore = masks.load(p, (w, h))
             n_images += 1
             if ref:
                 rw, rh = upright_size(ref)
@@ -501,6 +532,9 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 if (bw, bh) in seen:  # two resolutions clamped to the same bucket: keep one copy
                     continue
                 seen.add((bw, bh))
+                if ignore is not None and not bool(ignore_cells(ignore, bw, bh).any()):
+                    masks.nothing_left(p)  # (it could only add zeros, which the loss watch would read as learned)
+                    continue
                 stem = _hash(latent_key(p, transparent, colour)) + f"_{bw}x{bh}"
                 items.append(Item(
                     image=p, caption=caption, width=bw, height=bh,
@@ -512,8 +546,9 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                     side=side, repeats=spec.repeats * mult, dataset=str(root), repeat_mult=mult,
                     alt_captions=alts, alt_text_paths=[edit_text_cache_path(cfg, c, ref, bw, bh) if ref else text_cache_path(cfg, c) for c in alts],
                     ref=ref, ref_latent_path=(cache / "latents" / f"{_hash(latent_key(ref))}_{bw}x{bh}{tag}.safetensors") if ref else None,
-                    loss_scale=float(spec.weight),
+                    loss_scale=float(spec.weight), ignore_mask=ignore,
                 ))
+        masks.report(cfg, arch)
         if rec_files:
             n_images += _add_recordings(items, rec_files, first_item, cfg, spec, root, cache, tag, arch, folders)
         if missing:
@@ -551,6 +586,9 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 raise ValueError(f"No images found in {root}: its {n_sound_left} sound recording(s) are left out "
                                  "because audio_loss_weight is 0 (set it above 0 to train a voice from them)")
             raise ValueError(f"No images found in {root}")
+        if masks.gone and len(items) == first_item:
+            raise ValueError(f"Every picture in {root} is painted over completely (Ignore areas), so there is nothing to "
+                             "train: clear the ignored areas of the pictures you want to train")
         summary.append((root, n_images, sides, spec.repeats))
     if len(specs) > 1:
         from .config import side_to_mp
@@ -698,6 +736,85 @@ def reg_triggers(cfg: TrainConfig) -> list[str]:
     return sorted((w for w in words if w), key=len, reverse=True)
 
 
+class _MaskLog:
+    """One dataset's ignored areas while it is scanned: finds each picture's mask and says what became of them all. A
+    dataset without the ignore_masks folder reads and logs nothing."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.names = {str(p.relative_to(root / ignoremask.FOLDER)).lower() for p in ignoremask.files(root)}
+        self.used: set[str] = set()
+        self.shares: dict[Path, float] = {}
+        self.others: dict[str, int] = {}  # what this version does not mask -> how many of them have a mask
+        self.broken: list[str] = []
+        self.gone: list[Path] = []
+
+    def _claim(self, p: Path) -> bool:
+        if not self.names:
+            return False
+        key = (str(p.relative_to(self.root)) + ignoremask.EXT).lower()
+        if key not in self.names or not ignoremask.mask_path(self.root, p.relative_to(self.root)).is_file():
+            return False
+        self.used.add(key)
+        return True
+
+    def unused(self, p: Path, kind: str) -> None:
+        if self._claim(p):
+            self.others[kind] = self.others.get(kind, 0) + 1
+
+    def load(self, p: Path, size: tuple[int, int]) -> ignoremask.Mask | None:
+        if not self._claim(p):
+            return None
+        try:
+            mask = ignoremask.load(self.root, p, size)
+        except (ignoremask.MaskError, OSError) as e:
+            self.broken.append(f"{p.name} ({e})")
+            return None
+        if mask is not None:
+            self.shares[p] = mask.ignored
+        return mask
+
+    def nothing_left(self, p: Path) -> None:
+        if p not in self.gone:
+            self.gone.append(p)
+
+    def report(self, cfg: TrainConfig, arch) -> None:
+        root = self.root
+        if self.shares:
+            log.info("Dataset %s: %d picture%s ha%s ignored areas (%d%% of them on average): what is painted over adds "
+                     "nothing to the loss", root, len(self.shares), *(("", "s") if len(self.shares) == 1 else ("s", "ve")),
+                     round(100 * sum(self.shares.values()) / len(self.shares)))
+            off = [name for on, name in (
+                (cfg.id_loss_weight > 0, "the identity loss"),
+                (cfg.id_align or cfg.body_align, "identity alignment"),
+                (cfg.attn_localize, "attention localization"),
+                (cfg.element_boost, "Element boost"),
+                (cfg.isolation, "LoRA Isolation's side-by-side pairs"),
+                (wants_features(arch, cfg), "the feature loss")) if on]
+            if off:
+                log.info("Dataset %s: the pictures with ignored areas are left out of %s", root,
+                         ", ".join(off[:-1]) + (" and " if len(off) > 1 else "") + off[-1])
+            heavy = [p for p, share in self.shares.items() if share > ignoremask.HEAVY and p not in self.gone]
+            if heavy:
+                log.warning("Dataset %s: %d picture(s) are more than %d%% ignored, and the little that is left of each "
+                            "trains with the weight of a whole picture: %s", root, len(heavy),
+                            round(100 * ignoremask.HEAVY), _named(heavy))
+        if self.gone:
+            log.warning("Dataset %s: %d picture(s) are left out, as their ignored areas cover all that would train: %s",
+                        root, len(self.gone), _named(self.gone))
+        if self.broken:
+            log.warning("Dataset %s: the ignored areas of %d picture(s) are not used, so these train whole: %s%s", root,
+                        len(self.broken), ", ".join(self.broken[:5]), " ..." if len(self.broken) > 5 else "")
+        for kind, n in self.others.items():
+            log.warning("Dataset %s: %d of its %s have ignored areas, which this version does not use: they train whole",
+                        root, n, kind)
+        aside = tuple(d.lower() for d in SKIP_DIRS)  # (a picture set aside keeps its mask with it)
+        lost = [k for k in self.names - self.used if Path(k).parts[0] not in aside]
+        if lost:
+            log.info("Dataset %s: %d file(s) in %s belong to no picture that trains here", root, len(lost),
+                     ignoremask.FOLDER)
+
+
 def scan_reg(cfg: TrainConfig) -> list[Item]:
     """The regularisation dataset's items (cfg.reg_dir; [] when it is off): one per picture and training resolution of
     the run, marked `reg`, at the loss weight reg_weight, with its own caption and no trigger word, in the folder's own
@@ -793,6 +910,9 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
                  n_fallback, n_images, fallback)
     if n_videos:
         log.info("Regularisation folder %s: %d video file(s) left out (its pictures only)", root, n_videos)
+    if ignoremask.any_masks(root):
+        log.warning("Regularisation folder %s: some of its pictures have ignored areas, which are not used for "
+                    "regularisation pictures: they train whole", root)
     return items
 
 
@@ -1007,6 +1127,7 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
         return items
     out = list(items)
     added = {"face_crop": 0, "bust_crop": 0}
+    covered = 0  # crops with too little left beside the ignored areas
     for it in items:
         if it.category != "image" or it.ref is not None:
             continue
@@ -1037,6 +1158,14 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
             if (box[2] - box[0]) * (box[3] - box[1]) > cfg.crop_skip_cover * W * H:
                 continue
             bw, bh = bucket_size(box[2] - box[0], box[3] - box[1], cfg, it.side or None)
+            ignore = getattr(it, "ignore_mask", None)
+            if ignore is not None:
+                share = ignore.ignored_in(box)
+                if share > 1 - ignoremask.CROP_LEAST or not bool(ignore_cells(ignore, bw, bh, box).any()):
+                    covered += 1
+                    continue
+                if share <= 0:  # (nothing is painted inside it: a crop like any other)
+                    ignore = None
             caption = crop_caption(template, it.caption, cfg)
             alts = []  # caption_lines: the picture's other lines, each in the crop's template
             for c in getattr(it, "alt_captions", None) or []:
@@ -1055,10 +1184,13 @@ def augment_items(items: list[Item], cfg: TrainConfig, analysis: dict[str, dict]
                 region_path=cache / "regions" / f"{stem}_regions.safetensors",
                 side=it.side, repeats=it.repeats, dataset=it.dataset, repeat_mult=it.repeat_mult,
                 loss_scale=it.loss_scale, alt_captions=alts, alt_text_paths=[text_cache_path(cfg, c) for c in alts],
+                ignore_mask=ignore,
             ))
             added[category] += 1
     log.info("Crop augmentation: +%d face crops, +%d bust crops (%d items total)", added["face_crop"],
              added["bust_crop"], len(out))
+    if covered:
+        log.info("Crop augmentation: %d crops left out, as more than half of each is ignored", covered)
     return out
 
 
@@ -1746,14 +1878,56 @@ def pooled_loss_mask(path: Path, bw: int, bh: int) -> torch.Tensor:
     return got
 
 
-def batch_loss_mask(batch: list[Item]) -> torch.Tensor | None:
-    """[B, 1, h, w] loss mask of a batch (ones for an item without one), None when no item has a mask. Only
-    LoRA Isolation's side-by-side pairs have one; they have no flipped latent, so nothing here is ever mirrored."""
-    if not any(getattr(it, "loss_mask", None) for it in batch):
+def ignore_cells(mask: ignoremask.Mask, bw: int, bh: int, src_box=None) -> torch.Tensor:
+    """ignoremask.pooled, kept: [1, bh // 16, bw // 16], 1 where the photo (or its crop src_box) trains, unmirrored."""
+    key = (mask.digest, tuple(src_box) if src_box is not None else None, bw, bh)
+    got = _IGNORE_CELLS.get(key)
+    if got is None:
+        got = ignoremask.pooled(mask, bw, bh, src_box)
+        if len(_IGNORE_CELLS) > 4096:  # (a few KB each)
+            _IGNORE_CELLS.clear()
+        _IGNORE_CELLS[key] = got
+    return got
+
+
+_IGNORE_CELLS: dict = {}
+
+
+class TrainBatch(list):
+    """A batch with ignored areas on its way through the training step: the items, and the loss mask load_batch made for
+    the latents it picked. Only load_batch knows which pictures are mirrored this time, and the step (its retries and the
+    other GPUs' too) gets the batch alone."""
+
+    def __init__(self, items, loss_mask: torch.Tensor):
+        super().__init__(items)
+        self.loss_mask = loss_mask
+
+
+def train_batch(batch: list[Item], loaded) -> list[Item]:
+    """The batch to train on: a TrainBatch when a photo of it has ignored areas, else the very same list."""
+    if not any(getattr(it, "ignore_mask", None) is not None for it in batch):
+        return batch
+    return TrainBatch(batch, loaded.loss_mask)
+
+
+def batch_loss_mask(batch: list[Item], flips: list[bool] | None = None) -> torch.Tensor | None:
+    """[B, 1, h, w] loss mask of a batch (ones for an item without one), None when no item has a mask: LoRA Isolation's
+    side-by-side pairs (they have no flipped latent, so theirs is never mirrored) and photos with ignored areas. flips:
+    per item whether its mirrored latent was picked (load_batch); a TrainBatch carries the finished mask."""
+    got = getattr(batch, "loss_mask", None)
+    if got is not None:
+        return got
+    photo = [getattr(it, "ignore_mask", None) for it in batch]
+    if not any(getattr(it, "loss_mask", None) for it in batch) and not any(m is not None for m in photo):
         return None
     rows = []
-    for it in batch:
-        if getattr(it, "loss_mask", None):
+    for i, it in enumerate(batch):
+        if photo[i] is not None:
+            row = ignore_cells(photo[i], it.width, it.height, it.src_box)
+            if flips is None and it.latent_flip_path:  # never guessed: the wrong half of the photo would train
+                raise RuntimeError(f"The ignored areas of {it.image} need to know whether the picture is mirrored")
+            rows.append(row.flip(-1) if flips is not None and flips[i] else row)
+        elif getattr(it, "loss_mask", None):
             rows.append(pooled_loss_mask(it.loss_mask, it.width, it.height))
         else:
             rows.append(torch.ones(1, it.height // 16, it.width // 16))
@@ -1776,8 +1950,22 @@ class LoadedBatch(tuple):
         result.condition = condition
         result.audio_only = audio_only
         result.small_latents = None
-        result.loss_mask = None  # [B, 1, h, w] (load_batch: LoRA Isolation's pairs), None for a batch without one
+        # [B, 1, h, w] (load_batch: LoRA Isolation's pairs, photos with ignored areas), None for a batch without one
+        result.loss_mask = None
         return result
+
+
+def _without_face(rm, it: Item, flipped: bool):
+    """The region map of a photo with ignored areas: without its landmarks, which the identity loss alone reads (it
+    decodes and scores the whole face, painted parts included), and without its face box when more than half of that is
+    ignored, so Keel's face gain does not measure a face that hardly trains."""
+    face = rm.face_cells
+    if face is not None:
+        cells = ignore_cells(it.ignore_mask, it.width, it.height, it.src_box)
+        cells = cells.flip(-1) if flipped else cells
+        part = cells[0, face[1]:face[3], face[0]:face[2]]
+        face = None if part.numel() and float(part.mean()) < 0.5 else face
+    return replace(rm, face_cells=face, kps=None)
 
 
 def _load_cached(path) -> dict:
@@ -1810,6 +1998,7 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
     pad_embeds = arch.pad_embeds
 
     latents, rows, maps, paths, audio, conds = [], [], [], [], [], []
+    flips: list[bool] = []  # per item: its mirrored latent was picked
     smalls: list = []  # high_noise_downscale: the small latents (cleared below when a picture has none)
     want_small = small and float(getattr(cfg, "high_noise_downscale", 0.0) or 0.0) > 0
     i2v = wants_condition(arch)
@@ -1826,6 +2015,7 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
         flipped = False
         if it.latent_flip_path and rng.random() < 0.5:
             path, flipped = it.latent_flip_path, True
+        flips.append(flipped)
         cached = _load_cached(path)
         if getattr(it, "audio_only", False):  # a recording: its video side is zeros (the model sizes its rows by it)
             latents.append(torch.zeros(int(getattr(arch, "video_latent_channels", 24)), it.latent_frames,
@@ -1886,6 +2076,8 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
                 rm = uniform_region_map(it.width, it.height)
             if flipped:
                 rm = flip_region_map(rm, it.width)
+            if getattr(it, "ignore_mask", None) is not None:
+                rm = _without_face(rm, it, flipped)
             maps.append(rm)
     embeds, mask = pad_embeds(rows)
     regions = None
@@ -1895,7 +2087,11 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
     refs = torch.stack([_load_cached(it.ref_latent_path)["latent"] for it in batch]) if batch[0].ref else None
     out = LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
                       torch.stack(conds) if conds else None, audio_only=bool(batch) and all(only))
-    out.loss_mask = batch_loss_mask(batch)
+    out.loss_mask = batch_loss_mask(batch, flips)
+    if regions is not None and any(getattr(it, "ignore_mask", None) is not None for it in batch):
+        # (a pair in the batch keeps the prior it always had: its loss_mask is no ignored area)
+        regions.trains = torch.stack([m if getattr(it, "ignore_mask", None) is not None else torch.ones_like(m)
+                                      for it, m in zip(batch, out.loss_mask)])
     if want_small and len(smalls) == len(batch):
         out.small_latents = torch.stack(smalls)
     return out

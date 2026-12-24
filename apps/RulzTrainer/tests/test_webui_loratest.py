@@ -254,6 +254,30 @@ def test_start_that_cannot_launch_marks_the_test_failed(tmp_path):
     assert webui.lt_live_test(tmp_path / "output" / "_tests") is None
 
 
+def test_the_start_says_which_kind_of_answer_it_is(tmp_path, monkeypatch):
+    a = _job(tmp_path, "a", files=("final",))
+    picks = [{"path": a / "a.safetensors", "config": a / "config.yaml", "label": "a", "run_id": None}]
+    spec = webui.lt_build_spec("t", picks, [{"text": "p", "kind": "both"}], [1], [1.0], [], ["cuda:0"], base=tmp_path)
+
+    def start(spec=spec, held=None, launch=lambda d, b: None):
+        state, tid, _ = webui.lt_start_result(spec, held or {}, base=tmp_path, launch=launch)
+        return state, tid is not None
+
+    def broken(d, b):
+        raise RuntimeError("odd")
+
+    assert start(held={"cuda:0": "x"}) == ("busy", False)
+    assert start(spec={**spec, "prompts": []}) == ("refused", False)
+    assert start(launch=broken) == ("launch_failed", True)
+    assert webui.lt_live_test(tmp_path / "output" / "_tests") is None  # whatever it raised, nothing is left "queued"
+    assert start() == ("started", True) and start() == ("busy", False)
+
+    from rulztrainer import modelstore
+
+    monkeypatch.setattr(modelstore, "start_guard", lambda wait=0: (_ for _ in ()).throw(modelstore.CleanupBusy("x")))
+    assert start() == ("busy", False)
+
+
 def test_start_refuses_a_refused_spec_with_the_engines_reason(tmp_path):
     tid, msg = webui.lt_start({"contestants": [], "prompts": ["p"], "seeds": [1], "strengths": [1.0]}, {},
                               base=tmp_path, launch=lambda d, b: None)

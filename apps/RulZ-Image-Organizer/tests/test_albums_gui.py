@@ -259,7 +259,7 @@ def test_the_album_right_click_menu(qapp, window, tmp_path, monkeypatch):
     page = window.albums.detail
     page.grid.selected = {ids[0]}
     page._menu(page.grid.flat[0], QPoint(0, 0))
-    assert menu.shown[-1] == ["Open", "Add to favourites", "Use as album cover", "Remove from album"]
+    assert menu.shown[-1] == ["Open", "Add to favourites", "Change date…", "Use as album cover", "Remove from album"]
     menu.pick = "Add to favourites"
     page._menu(page.grid.flat[0], QPoint(0, 0))
     assert window.db.favorite_ids() == {ids[0]}
