@@ -24,6 +24,7 @@ import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from './grid'
 import type { GridFinishPlan } from './gridFinish'
+import type { ZoomChanges } from './zoom'
 import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
 import type { QueueAddRequest, QueueState } from './queue'
@@ -139,6 +140,10 @@ export interface IpcInvoke {
   /** Makes the missing images in the same sweep. Checks everything again; rejects for a block, or a confirm of the plan whose
    *  code is not in `confirmed`, and then nothing is changed. */
   'grid:finish': (gridId: string, confirmed: string[]) => GridJob
+  /** "Zoom in": starts a new sweep from a saved one, with its request and workflow and only these changes. */
+  'grid:zoom': (sourceId: string, changes: ZoomChanges) => GridJob
+  /** True when the models, LoRAs or input files are known to have changed since this sweep was made. */
+  'grid:filesChanged': (gridId: string) => boolean
   /** Whether this sweep can run on two cards, how its pages are split, and what the user must confirm. Starts nothing. The
    *  request may be unfinished. `secondIndex` picks the second card (default: the first other one). */
   'grid:checkTwoGpus': (req: GridRequest, secondIndex?: number | null) => GridTwoGpuCheck

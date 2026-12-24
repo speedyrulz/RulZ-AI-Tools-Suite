@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Toaster } from 'sonner'
 import { FinishMissingDialog } from './components/grid/FinishMissing'
 import { NavRail } from './components/shell/NavRail'
+import { ZoomInDialog } from './components/results/ZoomIn'
 import { TopBar } from './components/shell/TopBar'
 import { TooltipProvider } from './components/ui'
 import { HistoryPage } from './pages/HistoryPage'
@@ -101,6 +102,7 @@ export function App() {
         </div>
       </div>
       <FinishMissingDialog />
+      <ZoomInDialog />
       <Toaster theme={theme} position="bottom-right" />
     </TooltipProvider>
   )

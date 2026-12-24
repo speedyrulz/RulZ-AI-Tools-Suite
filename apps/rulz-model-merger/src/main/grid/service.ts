@@ -46,6 +46,7 @@ import {
   type GridTwoGpuState
 } from '@shared/grid'
 import { resumedAtOf, type GridFinishPlan } from '@shared/gridFinish'
+import { applyZoom } from '@shared/zoom'
 import type { MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
@@ -743,11 +744,16 @@ export class GridService extends EventEmitter {
   }
 
   async start(req: GridRequest): Promise<GridJob> {
+    return this.claimStart(() => this.startInner(req))
+  }
+
+  /** One start at a time, for a sweep of the Sweep page and for a zoomed one. */
+  private async claimStart(go: () => Promise<GridJob>): Promise<GridJob> {
     const busy = this.busyReason()
     if (busy) throw new BusyError(busy)
     this.starting = true
     try {
-      return await this.startInner(req)
+      return await go()
     } catch (e) {
       // Nothing was made: the second server goes, and a start that was stopped says why it was stopped, not what broke by it.
       const why = this.pendingStart?.abort ?? null
@@ -778,6 +784,52 @@ export class GridService extends EventEmitter {
     const { json, text: templateText, error: readError } = await this.readTemplateFile(req.templatePath)
     if (readError !== null) throw new Error(readError)
     return this.launch(req, templateText, start, await this.checkRun(req, json, connection, start))
+  }
+
+  /**
+   * "Zoom in": a new sweep made from a saved one. The window sends only what changes (values, rows); everything else, the
+   * workflow included, is what was saved with the source. From here it is a start like any other.
+   */
+  async zoom(id: unknown, changes: unknown): Promise<GridJob> {
+    const sourceId = this.cleanId(id)
+    return this.claimStart(() => this.zoomInner(sourceId, changes))
+  }
+
+  private async zoomInner(sourceId: string, changes: unknown): Promise<GridJob> {
+    // Asked before anything is awaited, as a start does.
+    const connection = this.d.getConnection()
+    connection.catch(() => undefined)
+    const source = await this.getJob(sourceId)
+    if (!source) throw new Error(GRID_UNKNOWN)
+    if (this.deleting.has(sourceId)) throw new Error('This sweep is being deleted.')
+    const req = applyZoom(source.request, changes)
+    this.tidyRequest(req)
+    // The workflow as it was when the source started, never the file it came from.
+    const { json, text, error } = await this.readTemplateFile(join(this.d.gridsDir, sourceId, 'template.json'))
+    if (error !== null) throw new Error(`The workflow that was saved with this sweep cannot be used. ${error}`)
+    return this.launch(req, text, null, await this.checkRun(req, json, connection, null), sourceId)
+  }
+
+  /** Whether the files a sweep read are known to be others now. False also when that cannot be told: it only words a hint. */
+  async filesChanged(id: unknown): Promise<boolean> {
+    const gridId = this.cleanId(id)
+    const conn = await this.d.getConnection()
+    const folders = conn.own ? (this.d.ownFolders?.() ?? null) : null
+    const job = await this.getJob(gridId)
+    if (!job || !folders) return false
+    const { json, error } = await this.readTemplateFile(join(this.d.gridsDir, gridId, 'template.json'))
+    if (error !== null) return false
+    try {
+      const req = structuredClone(job.request)
+      delete req.twoGpus
+      this.tidyRequest(req)
+      const info = this.tpl().inspectTemplate(json, req.templatePath)
+      const prompts = this.pagePrompts(req, { template: recOf(json), info, blockInputs: null, serverNames: new Map(), inputs: [] })
+      const found = await compareFiles(job, req, prompts, folders)
+      return found.blocks.length > 0 || found.differences.some((d) => d.code.startsWith('file-time:'))
+    } catch {
+      return false
+    }
   }
 
   /** Refuses a request that is not valid, and brings its values and file names into the form the rest relies on. */
@@ -907,7 +959,7 @@ export class GridService extends EventEmitter {
   }
 
   /** The rest of a start: brings the input files over, starts the second server, writes the folder and lets the sweep run. */
-  private async launch(req: GridRequest, templateText: string, start: PendingStart | null, run: RunCheck): Promise<GridJob> {
+  private async launch(req: GridRequest, templateText: string, start: PendingStart | null, run: RunCheck, sourceId?: string): Promise<GridJob> {
     const { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders, notes } = run
     // The own server has its own input folder: what the workflow reads is brought over before anything else is made.
     let inputs: InputRename[] = []
@@ -946,6 +998,7 @@ export class GridService extends EventEmitter {
       error: null,
       ...(files ? { files } : {}),
       ...(notes.length ? { notes } : {}),
+      ...(sourceId ? { sourceId } : {}),
       ...(two ? { lanes: two.lanes, referencesError: null } : {})
     }
     const ctx: Ctx = {
@@ -1778,6 +1831,8 @@ export class GridService extends EventEmitter {
       // Version 3 means two cards: its cards and pages must be sound, or scores could mix images of different cards.
       const twoCards = (typeof version === 'number' && version > GRID_VERSION) || request.twoGpus !== undefined || job.lanes !== undefined
       if (twoCards && !twoCardRecordReadable(request, job)) return null
+      // Only a hint where it came from: a damaged one is dropped, not the sweep.
+      if (job.sourceId !== undefined && !(typeof job.sourceId === 'string' && ID_PATTERN.test(job.sourceId))) delete job.sourceId
       if (job.status === 'running') {
         job.status = 'cancelled'
         cancelUnfinished(job)

@@ -15,6 +15,7 @@ import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
 import { ScoreCard } from '../components/results/ScoreCard'
 import { ScoreCharts } from '../components/results/ScoreCharts'
+import { ZoomInButton } from '../components/results/ZoomIn'
 import { useScores } from '../stores/scores'
 import { VerifyResults } from '../components/results/VerifyResults'
 import { Button, Card, Checkbox, Field, PageTitle, SELECT_CLASS, Segmented, StatusChip } from '../components/ui'
@@ -179,6 +180,7 @@ function GridResults() {
               <FolderOpen size={14} />
               Open folder
             </Button>
+            <ZoomInButton job={job} picks={picks} />
             <Button
               size="sm"
               variant="primary"
