@@ -154,6 +154,7 @@ export function App() {
       setGpuOpen(false)
       setInstallId(null)
       setNewsOpen(false)
+      useApps.setState({ updateAllPlan: null })
       openRentals()
     }
     const off = on('rentals:open', () => {
