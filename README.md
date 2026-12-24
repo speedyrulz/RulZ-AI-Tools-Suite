@@ -762,13 +762,53 @@ type. It works once, after a 60 s countdown you can cancel.
 - Then the action runs and the setting goes back to *Do nothing*, as it does when you cancel.
 - Nothing happens, and you are told why, if a run, a LoRA test, a vast.ai run or send, or rendering on this PC is
   still going when the countdown ends.
+- A download from vast.ai is different: the countdown waits for it, the action stays chosen, and a full countdown
+  starts when the download has finished.
 - It is not offered on a vast.ai instance, which has its own stop switch.
+
+</details>
+
+**Keep this PC awake while it works** (Windows only; on by default; the *Queue* section, and *Settings* > *This PC* in
+the new UI) stops Windows from going to sleep by itself while this PC has work.
+
+<details><summary>What counts as work, and what does not</summary>
+
+- **Counts:** a training run, waiting runs in a queue that is not paused, a LoRA test or scoring, a vast.ai run (active,
+  or waiting in a Fleet queue that is not paused), a send or a download, and the after-queue countdown.
+- *Render on this PC* counts for as long as it is switched on, also between its rounds, so turn it off when you are
+  done with it.
+- The screen can still turn off, and the sleep button and the lid work as before. When the work ends, and just before
+  the after-queue action, the PC may sleep again.
+- A training run also keeps the PC awake by itself, so a run that goes on after the WebUI is closed is covered;
+  switching the setting off does not change a run that is already going.
+- Fleet work done only from the command line, without the WebUI, is not covered.
+- A vast.ai run or send that stays listed as going keeps the PC awake until it ends or you switch this off.
+- Not yet tried on a real Windows PC.
+
+</details>
+
+**A warning when a GPU is already in use** (on by default, from 2.5 GB; the *Queue* section, and *Settings* > *This PC*
+in the new UI) tells you when other programs, such as ComfyUI or a game, already hold that much of a GPU the run uses.
+It is a warning only and the run still starts; 0 turns it off.
+
+<details><summary>Where it shows, and what it leaves out</summary>
+
+- It names the GPU and how much of its memory is taken: in the new UI's summary, on the wizard's last step, in the
+  classic *Before you start* dialog, and in the start message and `train.log` of a run started directly or by the
+  queue. The app cannot name the program.
+- A send to vast.ai never shows it, and an out-of-memory restart does not repeat it.
+- A GPU the app is using itself (a run, a LoRA test, scoring, *Render on this PC*) is left out, also for half a minute
+  after that ends: a queued run that starts right after another is therefore not checked on the GPUs the first one used.
+- A heavy desktop or browser can pass 2.5 GB by itself: raise the number then.
+- The summary reads the GPUs again only when a setting or the run state changes, so it can lag behind after you close a
+  program.
+- It needs `nvidia-smi`. Not yet tried on a real GPU.
 
 </details>
 
 <details><summary>Why these settings show only on the PC itself</summary>
 
-- The notification settings and the after-queue action are shown only on a page opened on the PC the WebUI runs on
+- The notification settings, the after-queue action and the two settings above are shown only on a page opened on the PC the WebUI runs on
   (not over Tailscale or the network): the command runs on this PC, and a test message can reach any address this PC
   can.
 - A saved URL is never sent back to the page: the dialog shows it masked, and you type a new one to replace it.
@@ -5471,6 +5511,15 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
 - **Seed soups (optional):** average two or more of the ticked LoRA, LoKr or LoHa files into one more contestant
   (exact for LoRA files, the config's rank for LoKr, its square for LoHa; not OFT, DoRA, GLoRA or kohya files, and not
   under a config with DoRA). The soup is saved in the test's folder.
+- **Also render without the LoRA** (ticked for a new test): adds one column of the base model alone (strength 0), one
+  more picture per prompt and seed. It is what "did this save help at all" is judged against.
+- **Also load** (optional): up to four other LoRAs, each at a fixed strength (0 to 2), on in every picture of the test,
+  the column without the LoRA included: a detail or style LoRA you will use together with yours. They are added the way
+  turbo and sample LoRAs are, and no file is changed. The results, exports and PDF name each file, its strength and how
+  many of its layers matched the model; a partial match warns, a file that matches nothing stops the test, and OFT,
+  DoRA, combined and GLoRA files are refused. This PC and one GPU only for now. The scores include these files' effect,
+  so they do not compare with the run's probes. Untested on a real GPU: compare with ComfyUI at the same strengths, and
+  expect more VRAM use.
 - **Where it runs:** this PC's GPUs (a GPU a training job uses cannot be picked, and the training queue waits while a
   test runs), or a vast.ai instance from the **Run on** list, which renders with the instance's own files and GPUs and
   is downloaded when it ends.
@@ -5484,6 +5533,14 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
   - **Blind compare** (since 4.17.0) takes two columns (a LoRA at a strength) and shows their pictures of the same
     prompt and seed side by side with the order shuffled and the names hidden; you vote X, Y or Same, and your votes
     and how often each automatic score agreed with you appear under **Your votes** on Previous Runs (see there).
+- **Framing, softness, copies:** after scoring, each column also says how many pictures kept the framing their prompt
+  asks for (headshot, waist-up, full body), whether it turned soft beside the other columns, and whether a picture
+  redraws one of the run's training photos (SSCD; a 99 MB download the first time, and the run's `copy_check` off or
+  missing dataset folders mean it is not checked). Each says why when it could not run.
+- **Suggested (advice):** under the winner the test names the strength and file it would take: the highest likeness
+  among those that kept the framing, are not soft and copy nothing, at the lower strength when two are within 2 points,
+  with the counts and what was not checked. When no save beats the model without a LoRA it says that. The winner and the
+  best strengths are still the highest likeness. The limits are not yet checked against many real tests.
 - **Saved and exported:** each test is kept in `output/_tests/<test id>/` (spec, status, pictures, results) and
   reopens without rendering again. Export writes the grid as JPEG pages (8 x 8 pictures each, with row labels),
   `scores.xlsx` and a PDF report.
@@ -7578,6 +7635,20 @@ it:
 </details>
 
 <details><summary>Look consistency filter (faces)</summary>
+
+**Cleaning up a dataset (new UI).** On a dataset's Pictures tab:
+- **Filter the whole dataset**, not only the page shown: *Caption contains* (any case) and *Show* (All, No caption,
+  Flagged by Check, Set aside). Both apply together.
+- **Set aside** on a picture moves it and its caption to `excluded_by_look/` inside the dataset, which never trains.
+  Nothing is deleted or overwritten. A caption still being typed is saved first; if it cannot be saved, the picture
+  stays. Quick clicks are done one after the other.
+- **Undo** (in the message) brings back what was just set aside; **Restore**, under *Show > Set aside*, brings one
+  picture back at any time. A name taken meanwhile gets a numbered one (`a_2.png`). Face ref and Body ref ticks are
+  removed when a picture is set aside and are not ticked again.
+- **Captions** on the Check tab lists, without running anything, captions used on more than one picture, captions that
+  are probably too long for the model (an estimate of its tokens) and words in nearly every caption (90% or more of at
+  least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
+  missing-trigger warning: the Trainer adds the trigger itself.
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
