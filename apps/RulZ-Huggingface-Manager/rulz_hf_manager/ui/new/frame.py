@@ -7,14 +7,13 @@ from __future__ import annotations
 
 import html
 import logging
-import shutil
-from pathlib import Path
 from typing import Any, Callable
 
 from nicegui import run, ui
 
 from ... import config, hub
 from ...jobs import manager
+from ...platform_utils import disk_room
 from ..theme import STATIC, STATIC_URL, PageLook
 from . import style
 from .icons import svg
@@ -35,15 +34,8 @@ PLACES = (  # (key, name, icon, address)
 
 def download_space() -> tuple[int, int] | None:
     """(free, total) bytes on the drive of the download folder (or of its nearest folder that exists)."""
-    path = Path(config.get().effective_download_dir())
-    for candidate in (path, *path.parents):
-        try:
-            if candidate.is_dir():
-                usage = shutil.disk_usage(candidate)
-                return int(usage.free), int(usage.total)
-        except OSError:
-            continue
-    return None
+    room = disk_room(config.get().effective_download_dir())
+    return None if room is None else (room.free, room.total)
 
 
 def pinned_items(settings: config.Settings) -> list[tuple[str, dict]]:

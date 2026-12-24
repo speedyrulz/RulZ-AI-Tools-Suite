@@ -149,6 +149,7 @@ static class CaptureImageGrid
         if (readme != null) Save(Capture(look), Path.Combine(readme, "04-choose-your-look.png"));
         look.Close();
 
+        typeof(MainWindow).GetMethod("ClearAllNow", Any).Invoke(win, null); // or closing asks to save the labels
         win.Close();
         Pump(200);
         app.Shutdown();
