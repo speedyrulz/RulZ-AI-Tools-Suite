@@ -9,12 +9,14 @@ engine; the host also drops replies that are no longer current):
     then, with a library chosen and its ReferenceSet loaded for this engine -> host.score -> ranked
     a click on another person, a slider, the mirror switch -> host.score again (arithmetic only)
     the wanted facing or the compared parts -> the same, with the person adjusted (``query_options``)
+    "Check everyone in a photo" -> the same, and every person of a reference is scored
     "Show only", minimum score, top N -> the list is filtered only
     library chosen, edited or analysed -> the ReferenceSet is read again, then scored again
     engine or card changed -> query, reference set and results are cleared, the input is searched again
 
     a result opened (double-click, Enter) -> the compare view shows it; a click on another input
     person, a slider or the mirror switch scores it again there; any change above clears it
+    a new ranking or filter while it is open -> it follows the person the list now has for that file
     a right-click on a result (grid or compare view) -> the hand-over menu; a drag -> the file
     a right-click on a result, or the compare view's input -> the pose skeleton (copy, save)
     library chosen, edited, analysed or cleared, engine changed, window active again -> the
@@ -308,11 +310,12 @@ class MainWindow(QMainWindow):
         self.controls.changed.connect(self._request_score)
         self.controls.changed.connect(self._update_compare)
         self.controls.filters_changed.connect(self._apply_filters)
+        self.controls.filters_changed.connect(self._follow_compare)
 
         self.results.summary_changed.connect(lambda _text: self.ui.header_changed())
         self.results.result_activated.connect(self.open_compare)
         self.results.context_menu_requested.connect(
-            lambda entry, menu: self._fill_menu(menu, entry, False, self, self.show_note))
+            lambda entry, menu: self._fill_menu(menu, entry, False, self, self.show_note, entry.person))
         self.results.drag_mime_provider = lambda entry: handover.mime_for(entry.path)
         self.flipped_copies.ready.connect(self._on_flipped_ready)
         self.flipped_copies.failed.connect(self._on_flipped_failed)
@@ -403,6 +406,7 @@ class MainWindow(QMainWindow):
             query_person=self._query_person(),
             wanted_facing=self.controls.query_options().facing,
             left_out=self._left_out(),
+            everyone=self.controls.check_everyone(),
         )
         compare = self._compare_window()
         shown = compare.current_entry()
@@ -429,7 +433,18 @@ class MainWindow(QMainWindow):
             return
         compare.update_scoring(list(self._analysis.people), self._person,
                                self.controls.weights(), self.controls.allow_mirror(),
-                               self._query_person(), self.controls.query_options().facing, self._left_out())
+                               self._query_person(), self.controls.query_options().facing, self._left_out(),
+                               self.controls.check_everyone())
+
+    def _follow_compare(self) -> None:
+        """A new ranking or other filters: the open compare view shows the person the list now has
+        for its file (it keeps a person the user clicked there)."""
+        compare = self.compare
+        if compare is None or not compare.isVisible() or not self.results.has_result():
+            return
+        shown = compare.current_entry()
+        if shown is not None:
+            compare.follow_ranking(self.results.entry_for(shown.path))
 
     def _clear_compare(self) -> None:
         self._drag_waiting = None
@@ -441,8 +456,8 @@ class MainWindow(QMainWindow):
     ) -> None:
         """The hand-over actions for a right-click in the grid or the compare view. ``parent``
         (a window, never the menu, which is deleted when it closes) owns the folder dialog.
-        ``person`` is the saved person of the reference the pose skeleton is drawn of (the list
-        ranks by the first; the compare view has the one picked there)."""
+        ``person`` is the saved person of the reference the pose skeleton is drawn of (in the grid
+        the one the entry matched, in the compare view the one shown there)."""
         if flipped and not entry.mirrored:
             # The compare view shows a re-picked person flipped: offer the flipped copy too.
             entry = dataclasses.replace(entry, mirrored=True)
@@ -679,7 +694,7 @@ class MainWindow(QMainWindow):
         self._rank_parts_left_out = bool(self._left_out())
         self.host.score(
             self._next("rank"), self._refset, self._query_person(),
-            self.controls.weights(), self.controls.allow_mirror(),
+            self.controls.weights(), self.controls.allow_mirror(), self.controls.check_everyone(),
         )
 
     def _on_references_ready(self, token, refset) -> None:
@@ -702,6 +717,7 @@ class MainWindow(QMainWindow):
         if self._current("rank", token):
             self.results.set_parts_left_out(self._rank_parts_left_out)
             self.results.set_result(result)
+            self._follow_compare()
 
     def _on_rank_failed(self, token, error: HostError) -> None:
         if self._current("rank", token):
