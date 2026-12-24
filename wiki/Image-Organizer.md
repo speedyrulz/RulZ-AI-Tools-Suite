@@ -18,6 +18,8 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 | Mark favourites, make albums, see photos from this day | [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]] |
 | See and search photos by where they were taken | [[Places|Image-Organizer-Places]] |
 | Play videos and find the people in them | [[Videos|Image-Organizer-Videos]] |
+| Back up your names and albums, or restore them | [[Backup and Restore|Image-Organizer-Backup-and-Restore]] |
+| Find a folder that moved | [[Library and Scanning|Image-Organizer-Library-and-Scanning#a-folder-moved]] |
 | Find and remove duplicate photos | [[Duplicates|Image-Organizer-Duplicates]] |
 | Undo a change with Ctrl+Z | [[Undo|Image-Organizer-Undo]] |
 | Export a person for LoRA training or a family tree, or share names with other photo programs | [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]] |
@@ -30,6 +32,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 ## Highlights
 
 - **Automatic people groups** that you name, merge and correct. Your corrections are never undone by later scans.
+- **Backup:** save your names, albums, favourites, tags and face pictures in one file, and restore it. Your photos are not in it. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]].
 - **Search like you talk:** `Mom smiling, Dad`, `facing left`, `standing`, `June 2019`, `on this day`.
 - **Favourites and albums:** mark photos with a heart, collect photos in your own albums, and see **On this day** on the Photos page. See [[Favourites and Albums|Image-Organizer-Favourites-and-Albums]].
 - **Places:** browse your photos by country and town, or search `Mom in Paris 2019`. It works offline from the GPS position in your photos. See [[Places|Image-Organizer-Places]].
@@ -46,6 +49,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.7.0 | **Backup**: a new card on the Library page saves your names, albums, favourites, tags and face pictures in one file, by hand or every week, and restores it. Your photos are not in it. **Find folder...** keeps your work when a folder moved to another drive letter, a new drive or a new name. **Missing photos**: when very many files of a folder are gone, a scan keeps them and asks before it removes them. A **damaged library** found at start can be restored from a backup right there. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]] and [[Library and Scanning|Image-Organizer-Library-and-Scanning#a-folder-moved]]. |
 | 2.6.0 | Fixes from a stability and security audit, listed under [What 2.6.0 fixes](#what-260-fixes). |
 | 2.5.6 | Less memory, with the same results. **Scanning** shares the big face models between its threads, and big PNG, TIFF and other see-through, greyscale or turned pictures need less memory to open. **Grouping faces** and **exporting** full-size photos need less too. The face models are let go of two minutes after you last drew a box, and minimizing the window frees most of the thumbnails. **AI with the Training Captioner's server**: RulZ waits when the Captioner is still loading its model instead of loading a second copy onto the graphics card, and its own server closes when you switch AI off or to another server. |
 | 2.5.5 | The photo viewer opens many large JPEGs faster, such as 24 megapixel photos. How faces and look-alikes are found stays the same. |

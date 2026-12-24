@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushB
 from .. import config
 from ..db import Photo
 from ..imaging import local_datetime
+from ..scanner import unparked
 from ..video import clock
 from . import theme
 from .tilegrid import Section, Tile
@@ -256,18 +257,21 @@ def ctx_items(ctx, n: int) -> str:
 
 
 def show_in_explorer(path: str) -> None:
+    # A missing photo whose name another file has now is under a made-up path in the library (scanner.parked): the user
+    # sees the folder and name it had. The file there is another photo, so it is never selected or opened for this one.
+    was = unparked(path)
+    folder = os.path.dirname(was)
     if os.path.exists(path):
         # One command line, the path always in quotes: a list quotes it only when it has a space, and Explorer
         # splits an unquoted path at its commas. A Windows path can't hold a quote.
         subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
-    elif os.path.isdir(os.path.dirname(path)):
+    elif os.path.isdir(folder):
         try:
-            os.startfile(os.path.dirname(path))
+            os.startfile(folder)
         except OSError as e:
-            _tell_gone("Couldn't show the file", f"Windows couldn't open this folder:\n{os.path.dirname(path)}\n\n"
-                       f"{e.strerror or e}")
+            _tell_gone("Couldn't show the file", f"Windows couldn't open this folder:\n{folder}\n\n{e.strerror or e}")
     else:
-        _tell_gone("Couldn't show the file", f"The file and its folder can't be found right now:\n{path}\n\nIt may "
+        _tell_gone("Couldn't show the file", f"The file and its folder can't be found right now:\n{was}\n\nIt may "
                    "have been moved or deleted, or its drive isn't connected.")
 
 
@@ -342,8 +346,8 @@ def open_default(path: str) -> None:
         if os.path.exists(path):
             _tell_gone("Couldn't open the file", f"Windows couldn't open this file:\n{path}\n\n{e.strerror or e}")
         else:
-            _tell_gone("Couldn't open the file", f"This file can't be found right now:\n{path}\n\nIt may have been "
-                       "moved or deleted, or its drive isn't connected.")
+            _tell_gone("Couldn't open the file", f"This file can't be found right now:\n{unparked(path)}\n\nIt may "
+                       "have been moved or deleted, or its drive isn't connected.")
 
 
 def h_scroll(content: QWidget, height: int) -> QScrollArea:

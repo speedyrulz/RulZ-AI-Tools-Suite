@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushBu
 
 from .. import attributes, config, places, rulz_sendto
 from .. import search as search_module
+from ..scanner import unparked
 from ..search import search
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
@@ -539,7 +540,8 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("open_folder"), "Show in folder", lambda: show_in_explorer(tile.data.path))
         m.addAction(theme.icon("photos"), "Open with default app", lambda: open_default(tile.data.path))
         m.addSeparator()
-        m.addAction(theme.icon("tag"), "Copy path", lambda: QGuiApplication.clipboard().setText(tile.data.path))
+        m.addAction(theme.icon("tag"), "Copy path",
+                    lambda: QGuiApplication.clipboard().setText(unparked(tile.data.path)))
         picked = self.grid.selected_tiles() if tile.key in self.grid.selected else [tile]
         m.addAction(theme.icon("open_folder"), "Copy to folder…", lambda: self._transfer(picked))
         m.addAction(theme.icon("tag"), "Write XMP sidecars", lambda: self._sidecars(picked))
@@ -622,7 +624,7 @@ class PhotosPage(QWidget):
             show_in_explorer(paths[0])
 
     def _copy_paths(self):
-        QGuiApplication.clipboard().setText("\n".join(self._selected_paths()))
+        QGuiApplication.clipboard().setText("\n".join(map(unparked, self._selected_paths())))
 
 
 def _album_term(name: str) -> str:

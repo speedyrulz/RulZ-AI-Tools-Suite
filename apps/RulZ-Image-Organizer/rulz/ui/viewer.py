@@ -1,6 +1,7 @@
 """Full-window photo and video viewer with face boxes, face corrections and manual face tagging."""
 from __future__ import annotations
 
+import errno
 import html
 import os
 import sqlite3
@@ -18,6 +19,7 @@ from .. import config, imaging, places, search, video
 from ..ai import settings as ai_settings
 from ..db import Face
 from ..duplicates import size_text
+from ..scanner import unparked
 from . import dialogs, player as player_module, theme
 from .common import button, circle_pixmap, face_image, show_in_explorer, show_menu, open_default
 from .dragout import drag_files
@@ -59,6 +61,9 @@ class _LoadJob(QRunnable):
             img = QImage(data, w, h, 3 * w, QImage.Format_RGB888).copy()
             self.sig.done.emit(self.gen, li.image, img, "")
         except Exception as e:
+            was = unparked(self.path)
+            if was != self.path:  # said as for any missing photo; Windows calls the made-up path an invalid one
+                e = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), was)
             self.sig.done.emit(self.gen, None, None, str(e))
 
 
@@ -1240,7 +1245,7 @@ class ViewerPage(QWidget):
             # as they are on disk: "&amp;" in a name is no "&", and two spaces stay two
             f"<span style='white-space:pre-wrap'>{html.escape(os.path.basename(ph.path))}</span><br>"
             f"<span style='color:{theme.C['muted']}; white-space:pre-wrap'>"
-            f"{html.escape(os.path.dirname(ph.path))}</span>")
+            f"{html.escape(os.path.dirname(unparked(ph.path)))}</span>")
 
     def _place_html(self, ph) -> str:
         """Where the photo was taken, as a link to that place on the Places page ("" when it has no position, or the

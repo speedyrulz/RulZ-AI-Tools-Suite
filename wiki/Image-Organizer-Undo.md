@@ -23,7 +23,12 @@ A text box you are typing in keeps Ctrl+Z for its own text.
 ## What is not undone
 
 - Scans, **Apply and regroup**, adding or removing library folders, AI tagging and **Look for**, **Copy to folder**, [[removing duplicates|Image-Organizer-Duplicates]], **Move to Recycle Bin**, and [[exports and sidecars|Image-Organizer-Exports-and-Sidecars]] are not undone.
+- **Remove them** for [missing photos](Image-Organizer-Library-and-Scanning#many-photos-are-missing) is not undone.
+- [[Restoring a backup|Image-Organizer-Backup-and-Restore]] replaces the library. The undo list is empty afterwards.
+- **Find folder...** is not undone either, but it keeps the list: earlier changes can still be undone after it.
 - **Apply and regroup**, removing a folder, removing duplicates, moving photos to the Recycle Bin and updating RulZ clear the list, because older changes can no longer be undone safely after them. Undo waits while they run.
+
+**Every update of RulZ clears the undo list.**
 
 ## Undo never overwrites newer changes
 

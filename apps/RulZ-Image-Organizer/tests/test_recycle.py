@@ -779,3 +779,45 @@ def test_the_self_test_uses_a_library_of_its_own(data_dir, tmp_path, fake_bin):
     f.write_bytes(b"x")
     fake_bin.mode = "permanent"
     assert recycle.self_test(str(f)) == 1 and f.read_bytes() == b"x"
+
+
+# ---- a row RulZ never made (a made-up backup was restored) -----------------------------------------------------------
+@pytest.mark.parametrize("state", [0, 1])
+@pytest.mark.parametrize("guard, original", [
+    ("diary.txt", "extra.jpg"), ("diary.txt", "gone.txt"), ("sub/.rulz-guard-0123456789abcdef.txt", "gone.txt"),
+    (".rulz-guard-0123456789abcdef.txt", "sub/gone.txt"), (".rulz-guard-diary.txt", "gone.txt"),
+    (".rulz-guard-0123456789abcdef.txt", "gone.jpg"), (".rulz-guard-0123456789abcdef0.txt", "gone.txt"),
+    (".rulz-guard-0123456789abcdef.txt", ".."), ("sub/../diary.txt", "sub/../gone.txt")])
+def test_a_row_that_isnt_a_guards_is_dropped_and_no_file_touched(db, folder, guard, original, state):
+    ids = _lib(db, folder)
+    (folder / "sub").mkdir()
+    (folder / guard).write_bytes(b"dear diary")
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    db.x("INSERT INTO recycle_guards(guard_path, original_path, photo_id, state, at) VALUES(?,?,?,?,0)",
+         (f"{folder}/{guard}", f"{folder}/{original}", ids[1], state))
+    assert recycle.recover_guards(db) == set()
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == before
+    assert _rows(db) == [] and _id(db, folder / "extra.jpg") == ids[1]
+
+
+def test_a_row_with_no_path_in_it_is_dropped(db, folder, monkeypatch):
+    _lib(db, folder)
+    monkeypatch.chdir(folder)
+    (folder / ".rulz-guard-1.jpg").write_bytes(b"x")
+    for row in ((b"\xff\x00", "a.jpg"), (".rulz-guard-1.jpg", "a.jpg"), (str(folder / ".rulz-guard-1.jpg\0"), "a.jpg"),
+                ("", "")):
+        db.x("INSERT INTO recycle_guards(guard_path, original_path) VALUES(?,?)", row)
+    assert recycle.recover_guards(db) == set() and _rows(db) == []
+    assert (folder / ".rulz-guard-1.jpg").exists()
+
+
+def test_every_guard_rulz_makes_has_the_form_it_looks_for(db, tmp_path, monkeypatch, fake_bin):
+    for n, name in enumerate(("a.jpg", "B.JPG", "no end", "two.dots.jpeg", ".jpg", "ü (2).HEIC")):
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        (folder / name).write_bytes(b"x")
+        seen = []
+        fake_bin.before = lambda *_: seen.extend(
+            recycle.is_guard(*r) for r in db.q("SELECT guard_path, original_path FROM recycle_guards"))
+        recycle.recycle(db, str(folder / name), lambda: None)
+        assert seen == [True], name

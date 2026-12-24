@@ -40,6 +40,9 @@ The first scan of a big library takes a while, roughly 5 to 10 photos per second
 
 Next: [[People and Corrections|Image-Organizer-People-and-Corrections]] and [[Search and Filters|Image-Organizer-Search-and-Filters]].
 
+## Back up your names
+Once you have named people, open **Library**, and in the **Backup** card click **Choose folder...**, then **Back up now**. Your photos are not in the backup, so keep a copy of them too. See [[Backup and Restore|Image-Organizer-Backup-and-Restore]].
+
 ## Upgrading
 With the launcher, click **Update** on the app's card. Without it, unzip the new version over the old folder (or next to it). Your library, names and corrections live separately in `%LOCALAPPDATA%\RulZ Image Organizer`, so they carry over. After an upgrade the next scan may add new information (for example poses) to photos it already knows; that runs once in the background and never changes your people groups.
 
