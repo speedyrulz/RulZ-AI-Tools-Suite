@@ -362,6 +362,7 @@ static class TournamentTests
         Directory.CreateDirectory(temp);
         try
         {
+            ResultsTests.Run(Check, temp);
             SameFileTests(temp);
             SavedStateTests(temp);
             SettingsSaveTests(temp);

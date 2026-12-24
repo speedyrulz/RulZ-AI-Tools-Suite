@@ -581,6 +581,7 @@ namespace RulZ.ImageTournament
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
+            if (e.Cancel) return; // a window of its own said no: the app stays open, so nothing may be marked as closing
             // A pick still being carried out (the Recycle Bin keeps the window responsive meanwhile) finishes
             // first and the window closes after it; otherwise its loser could be gone while the saved
             // tournament still lists it.
@@ -1024,6 +1025,10 @@ namespace RulZ.ImageTournament
             return true;
         }
 
+        // A results file written for a tournament.txt that then couldn't be: the next try writes the same one again (a program
+        // that holds tournament.txt for long would otherwise leave one file per try). Only saves use it, one at a time.
+        static int _resultsUnconfirmed;
+
         // Writes tournament.txt; null, or why it couldn't be written. Runs on a worker thread too: touches nothing but t.
         // current: for PickJournal.Prune, false once a pick was undone since t was copied.
         static string WriteState(Tournament t, Func<bool> current)
@@ -1031,6 +1036,14 @@ namespace RulZ.ImageTournament
             try
             {
                 Directory.CreateDirectory(Settings.Folder);
+                // First, under a number of its own: tournament.txt names the old one until it is replaced.
+                int number = t.Results.Count == 0 ? 0 : _resultsUnconfirmed > 0 ? _resultsUnconfirmed : ResultsFile.FreeNumber(Settings.Folder);
+                if (number > 0)
+                {
+                    ResultsFile.Write(Settings.Folder, number, t.Id, t.Results);
+                    _resultsUnconfirmed = number;
+                }
+                t.ResultsNumber = number;
                 string tmp = StatePath + ".tmp";
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
                 using (var w = new StreamWriter(fs))
@@ -1040,6 +1053,8 @@ namespace RulZ.ImageTournament
                     fs.Flush(true); // on disk before it replaces the old file, so a power cut can't leave it empty
                 }
                 JournalFile.Replace(tmp, StatePath);
+                _resultsUnconfirmed = 0;
+                ResultsFile.DeleteOthers(Settings.Folder, number);
             }
             catch (IOException ex) { return ex.Message; }
             catch (UnauthorizedAccessException ex) { return ex.Message; }
@@ -1066,6 +1081,7 @@ namespace RulZ.ImageTournament
             {
                 PickJournal.Delete(PicksPath);
                 File.Delete(StatePath);
+                ResultsFile.DeleteOthers(Settings.Folder, 0);
                 return true;
             }
             catch (IOException ex) { error = ex.Message; }
@@ -1547,6 +1563,7 @@ namespace RulZ.ImageTournament
             else if (s.Champion != null)
             {
                 s.TotalMatches = _t.MatchesPlayed;
+                s.CanShowStandings = _t.Results.Count > 0;
                 Text = AppName + " — Champion: " + Path.GetFileName(s.Champion);
             }
             else Text = AppName;
@@ -1603,6 +1620,21 @@ namespace RulZ.ImageTournament
             _sendNoteTimer.Start();
             UpdateStatus();
             _view.Focus();
+        }
+
+        // ---------- Standings ----------
+
+        internal void ShowStandings()
+        {
+            if (_t.HasMatch || _t.Champion == null || _t.Results.Count == 0 || _busy || Stopping || JustShown) return;
+            StandingsWindow.Show(this, _layout is NewLayout, Standings.Of(_t), DecodeSlots, AskOver);
+            if (!IsDisposed && !_closing) _view.Focus();
+        }
+
+        // A question or notice over another window of the app than this one.
+        DialogResult AskOver(Notice notice, IWin32Window owner)
+        {
+            return _layout.Ask(notice, owner);
         }
 
         // ---------- Picking ----------
@@ -1771,7 +1803,8 @@ namespace RulZ.ImageTournament
                 AddUndo(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo });
             }
             else ClearHistory(); // recycled or deleted: neither this pick nor any before it can be undone
-            _t.Choose(pick.KeepLeft);
+            _t.Choose(pick.KeepLeft, files.Missing ? LoserFate.Missing : files.MovedTo != null ? LoserFate.Moved
+                : files.Action == LoserAction.RecycleBin ? LoserFate.Recycled : files.Action == LoserAction.Delete ? LoserFate.Deleted : LoserFate.Kept, files.MovedTo);
             if (_collecting)
             {
                 if (files.MovedTo != null) _lostInScan.Remove(files.MovedTo); // back there after an undo

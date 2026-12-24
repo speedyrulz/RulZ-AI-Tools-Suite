@@ -39,7 +39,7 @@ From left to right:
 | **Keep zoom** | Keep zoom and position from one match to the next |
 | **Undo** | Undo the last pick |
 | **New Tournament** | Throw away the current tournament and start over. It asks first while matches are left; images that already lost stay where they were moved. |
-| **More** | **Flip view**, **Hide names until there is a champion**, **Decide later** and **Keep both** |
+| **More** | **Flip view**, **Hide names until there is a champion**, **Decide later**, **Keep both** and **Standings** |
 | **Light mode** | Switch between the dark and light looks |
 | **Try the new UI** | Switch to the new RulZ look (a preview). Your tournament and options stay as they are. |
 

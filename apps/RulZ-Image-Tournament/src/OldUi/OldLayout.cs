@@ -23,7 +23,7 @@ namespace RulZ.ImageTournament
         ComboBox _cmbAction;
         TextBox _txtLosers;
         CheckBox _chkSubfolders, _chkShuffle, _chkKeepZoom, _chkLight, _tglSide, _tglSplit;
-        bool _syncing, _match, _canLater, _canBoth;
+        bool _syncing, _match, _canLater, _canBoth, _canStandings;
         ThemedMenu _moreMenu;
 
         // Themed controls by role, re-colored by ApplyTheme.
@@ -134,7 +134,7 @@ namespace RulZ.ImageTournament
                     Anchor = AnchorStyles.Left,
                     Margin = new Padding(2, 3, 8, 3),
                 });
-            _btnMore = MakeButton("More ▾", "Decide later, keep both, flip view and hidden names");
+            _btnMore = MakeButton("More ▾", "Decide later, keep both, standings, flip view and hidden names");
             _btnMore.Click += delegate { ShowMore(); };
             bar.Controls.AddRange(new Control[]
             {
@@ -200,6 +200,8 @@ namespace RulZ.ImageTournament
             _moreMenu.AddLine();
             _moreMenu.Add("Decide later in this round", "Down or L", delegate { Form.DecideLater(); }).Enabled = _canLater;
             _moreMenu.Add("Keep both for the next round", "Up or B", delegate { Form.KeepBoth(); }).Enabled = _canBoth;
+            _moreMenu.AddLine();
+            _moreMenu.Add("Standings…", null, delegate { Form.ShowStandings(); }).Enabled = _canStandings; // once there is a champion
             _moreMenu.Closed += delegate { Form.FocusView(); };
             _moreMenu.Show(_btnMore, new Point(0, _btnMore.Height));
         }
@@ -385,6 +387,7 @@ namespace RulZ.ImageTournament
             _match = s.HasMatch;
             _canLater = s.CanDecideLater;
             _canBoth = s.CanKeepBoth;
+            _canStandings = s.CanShowStandings;
             ColorBigButtons();
             _btnUndo.Enabled = s.CanUndo;
         }
@@ -400,9 +403,9 @@ namespace RulZ.ImageTournament
             if (_btnSend.Visible != visible) _btnSend.Visible = visible;
         }
 
-        public override DialogResult Ask(Notice n)
+        public override DialogResult Ask(Notice n, IWin32Window owner)
         {
-            return MessageBox.Show(Form, n.Text, AppName, n.Buttons, n.Icon, n.Default);
+            return MessageBox.Show(owner, n.Text, AppName, n.Buttons, n.Icon, n.Default);
         }
     }
 }
