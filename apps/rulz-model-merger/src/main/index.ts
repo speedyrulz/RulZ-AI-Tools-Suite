@@ -23,6 +23,7 @@ import { ExtractService } from './extract/service'
 import { finalNoter } from './finalNote'
 import { ownFoldersOf } from './grid/inputs'
 import { keepAwake } from './keepAwake'
+import { BlindStore } from './grid/blindStore'
 import { GridService } from './grid/service'
 import { ScoreService } from './grid/scores'
 import { HistoryStore } from './history/store'
@@ -82,6 +83,7 @@ let diff!: DiffService
 let quant!: QuantService
 let grids!: GridService
 let scores!: ScoreService
+let blind!: BlindStore
 let lpips!: LpipsService
 let history!: HistoryStore
 /** The job queue (queue.json): runs the jobs added with "Add to queue" one after another, through the services above. */
@@ -382,6 +384,10 @@ function registerIpc(): void {
   handle('grid:delete', (id) => grids.delete(id))
   handle('grid:setFavourites', (id, cells) => grids.setFavourites(id, cells))
   handle('grid:listModelFiles', () => grids.listModelFiles())
+  handle('grid:blind', (id) => blind.load(id))
+  handle('grid:blindVote', (id, vote) => blind.vote(id, vote))
+  handle('grid:blindUndo', (id, left, right) => blind.undo(id, left, right))
+  handle('grid:blindClear', (id) => blind.clear(id))
   handle('grid:scores', (id) => scores.scores(id))
   handle('grid:scoreStart', (id, reference, rerender) => scores.start(id, reference, rerender))
   handle('grid:scoreCancel', (id) => scores.cancel(id))
@@ -717,6 +723,7 @@ async function main(): Promise<void> {
     if (job.status !== 'running' && !quitting) noteFinal({ kind: 'grid', job })
   })
   grids.on('twoGpuState', (state: GridTwoGpuState | null) => broadcast('grid:twoGpuState', state))
+  blind = new BlindStore(join(app.getPath('userData'), 'grids'), (id) => grids.getJob(id))
   scores = new ScoreService({
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
@@ -818,7 +825,7 @@ async function main(): Promise<void> {
       grids.close()
       // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
       await Promise.all([ownServer.dispose(), secondServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()]).catch(() => undefined)
-      await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved, testSets.whenIdle()])
+      await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved, testSets.whenIdle(), blind.whenIdle()])
       // Last: a rented machine that is being stopped above still needs the PC awake.
       awake.release()
     })

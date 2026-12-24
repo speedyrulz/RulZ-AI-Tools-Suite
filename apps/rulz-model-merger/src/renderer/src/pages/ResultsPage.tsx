@@ -9,6 +9,7 @@ import { FinishMissingButton } from '../components/grid/FinishMissing'
 import { LanesPanel } from '../components/grid/LanesPanel'
 import { PageSwitch } from '../components/grid/PageSwitch'
 import { SweepWarnings } from '../components/grid/SweepWarnings'
+import { BlindPick } from '../components/results/BlindPick'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
@@ -173,6 +174,7 @@ function GridResults() {
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
               Save grid image
             </Button>
+            <BlindPick key={job.id} job={job} />
             <Button size="sm" onClick={() => void call('grid:openFolder', job.id)}>
               <FolderOpen size={14} />
               Open folder
