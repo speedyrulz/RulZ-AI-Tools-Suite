@@ -1,6 +1,6 @@
 # RulZ Trainer Optimizer: plan for the 5 bug fixes and all 8 features
 
-Status: approved by the owner on 2026-12-24, including fix 6 of step 1. Built one step per release, from 0.40.1.
+Status: approved by the owner on 2026-12-24, including fix 6 of step 1. Built one step per release, from 0.40.2 (0.40.1 is the audit release)
 
 Scope: `apps/RulZ-AI-Trainer-Optimizer/`, its pages in `wiki/`, and `catalog/trainer-optimizer/README.md` (an exact copy of
 the app's README that a test compares). RulZ AI Trainer and the other apps are not changed.
