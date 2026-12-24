@@ -41,6 +41,9 @@ const inPage = <T>(code: string): Promise<T> => main().webContents.mainFrame.exe
 
 /** A real click (or key), as the window sees one, in the middle of an element. */
 async function click(selector: string, win = main()): Promise<void> {
+  // The browser drops clicks on a page it has not drawn yet; nobody can click what they don't see. A window that is never
+  // drawn (off the screen) is clicked all the same.
+  await until('the page to be drawn', () => win.webContents.executeJavaScript("performance.getEntriesByType('paint').length > 0") as Promise<boolean>, 3000).catch(() => undefined)
   const at = (await win.webContents.executeJavaScript(
     `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } })()`
   )) as { x: number; y: number }
