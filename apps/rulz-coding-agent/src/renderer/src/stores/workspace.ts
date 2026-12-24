@@ -159,16 +159,22 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       ...(same ? {} : { run: null })
     })
     const path = state.project.path
-    void invoke('run:state', path).then(
-      (run) => {
-        // Another project may have been opened while this was on its way.
-        if (isMine(path)) set({ run })
-      },
-      () => undefined
-    )
+    void askRun(path, () => invoke('run:state', path)).catch(() => undefined)
   }
 
   const isMine = (projectPath: string): boolean => get().project?.path.toLowerCase() === projectPath.toLowerCase()
+
+  /**
+   * Shows the answer of a call about the running app. Each change is told as an event too, and an app that ends at once
+   * can tell so before the answer to its start is here: what was told in the meantime is newer than the answer.
+   */
+  let runTold = 0
+  const askRun = async (projectPath: string, ask: () => Promise<RunState>): Promise<void> => {
+    const before = runTold
+    const run = await ask()
+    // Another project may have been opened while this was on its way.
+    if (runTold === before && isMine(projectPath)) set({ run })
+  }
 
   // ---- Streamed text, thoughts and command output are batched, then applied in one update ----
   let pendingText = new Map<string, { text: string; reasoning: string }>()
@@ -320,6 +326,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     if (e.type === 'state') {
       // The output that came before a new state belongs to it.
       flushRun()
+      runTold++
       set({ run: e.state })
     } else {
       pendingRun += e.chunk
@@ -527,7 +534,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:start', project.path) })
+        await askRun(project.path, () => invoke('run:start', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       } finally {
@@ -540,7 +547,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:stop', project.path) })
+        await askRun(project.path, () => invoke('run:stop', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -570,7 +577,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:preview', project.path) })
+        await askRun(project.path, () => invoke('run:preview', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -580,7 +587,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return
       try {
-        set({ run: await invoke('run:openInBrowser', project.path) })
+        await askRun(project.path, () => invoke('run:openInBrowser', project.path))
       } catch (e) {
         toast.error(errorMessage(e))
       }
@@ -678,7 +685,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const project = get().project
       if (!project) return false
       try {
-        set({ run: await invoke('run:setCommand', project.path, command), runCommand: command?.trim() || null })
+        await askRun(project.path, () => invoke('run:setCommand', project.path, command))
+        if (isMine(project.path)) set({ runCommand: command?.trim() || null })
         return true
       } catch (e) {
         toast.error(errorMessage(e))
