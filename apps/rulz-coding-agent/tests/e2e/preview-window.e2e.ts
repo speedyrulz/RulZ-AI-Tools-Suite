@@ -298,16 +298,19 @@ describe('files', () => {
     await openFile([spy, turned].map((b) => `<iframe${sandbox} src="http://shop.test:${web}/page/${encodeURIComponent(b)}"></iframe>`).join('') + '<script src="config.js"></script>')
     await until('what the frames got', async () => told(), (t) => t.length === 3)
     expect(told()).toEqual(['data page: refused', 'shared: refused', 'worker: refused'])
-    // The app's own page still gets it, and hears why its own workers would not.
+    // The app's own page and its workers still get it, and it hears why a sandboxed frame of its own would not.
     expect(await js('KEY')).toBe('sk-of-the-project')
-    expect((await until('the reason', state, (s) => s.errors.length > 0)).errors.map((e) => e.message).join()).toMatch(/A worker .* once the page has shown a frame from the internet/)
-    // Also after the frame is gone, until the preview is closed: a worker of it might still be there.
+    expect((await until('the reason', state, (s) => s.errors.length > 0)).errors.map((e) => e.message).join()).toMatch(/A sandboxed frame .* once the page has shown a frame from the internet/)
     const own = `new Promise((r) => { new Worker(URL.createObjectURL(new Blob(["try { importScripts('${file}'); postMessage(self.KEY) } catch (e) { postMessage('refused') }"]))).onmessage = (e) => r(e.data) })`
+    expect(await js(own)).toBe('sk-of-the-project')
+    // Also after the frame is gone, until the preview is closed: a worker of it might still be there.
+    const sandboxed = `new Promise((r) => { onmessage = (e) => r(e.data); const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.srcdoc = '<script src="${file}"></' + 'script><script>parent.postMessage(self.KEY || "refused", "*")</' + 'script>'; document.body.append(f) })`
     await openFile('x', 'next.html')
-    expect(await js(own)).toBe('refused')
+    expect(await js(sandboxed)).toBe('refused')
+    expect(await js(own)).toBe('sk-of-the-project')
     await h.run(() => (globalThis as unknown as G).__p.close())
     await openFile('x', 'next.html')
-    expect(await js(own)).toBe('sk-of-the-project')
+    expect(await js(sandboxed)).toBe('sk-of-the-project')
   })
 
   it('shows a PDF of the project in a frame', async () => {
@@ -718,7 +721,8 @@ describe('closing', () => {
     await openFile('<meta name="theme-color" id="theme" content="#fff"><p id="p">fine</p>')
     await js(`addEventListener('pagehide', () => { while (true) alert('no') }); setTimeout(() => { ${code} }, 0); 0`)
     await pause(300)
-    if (!code.includes('alert')) expect((await until('the reason', state, (s) => !!s.problem, 20_000)).problem).toMatch(/without end/)
+    const seen = (): Promise<{ problem?: string; memory: number }> => h.run(() => ({ problem: (globalThis as unknown as G).__p.state().problem, memory: Math.round(process.memoryUsage.rss() / 1e6) }))
+    if (!code.includes('alert')) expect((await until('the reason', seen, (s) => !!s.problem, 20_000)).problem).toMatch(/without end/)
     expect(await closeTime('close')).toBeLessThan(5000)
   })
 

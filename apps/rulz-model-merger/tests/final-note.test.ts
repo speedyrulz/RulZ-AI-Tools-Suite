@@ -70,6 +70,60 @@ describe('jobNoteFor', () => {
   })
 })
 
+const cell = (status: string) => ({ col: 0, row: 0, status })
+const grid = (over: Record<string, unknown> = {}, request: Record<string, unknown> = {}): FinalEntry =>
+  ({
+    kind: 'grid',
+    job: {
+      ...job(),
+      templateName: 'secret-workflow.json',
+      request: { axis: { kind: 'ratio' }, recipe: { a: 'flux\\sub/base.v2.safetensors' }, prompts: ['a secret prompt'], templatePath: 'C:\\secret\\w.json', ...request },
+      cells: [cell('done'), cell('done'), cell('error'), cell('cancelled')],
+      ...over
+    }
+  } as unknown as FinalEntry)
+
+describe('sweeps', () => {
+  it('done is done, error is failed, cancelled and running write nothing', () => {
+    expect(jobNoteFor(grid())).toMatchObject({ result: 'done', done: 2, failed: 1, seconds: 90, at: T0 + 90_000, where: 'pc' })
+    expect(jobNoteFor(grid({ status: 'error', error: 'Every cell failed.' }))?.result).toBe('failed')
+    expect(jobNoteFor(grid({ status: 'cancelled' }))).toBeNull()
+    expect(jobNoteFor(grid({ status: 'running', finishedAt: null }))).toBeNull()
+    expect(jobNoteFor(grid({ finishedAt: null }))).toBeNull()
+  })
+
+  it('titles with the file name of model A, never a prompt, a path or an error', () => {
+    expect(jobNoteFor(grid())?.title).toBe('Sweep base.v2')
+    expect(jobNoteFor(grid({}, { recipe: { a: 'D:\\models\\dev.sft' } }))?.title).toBe('Sweep dev')
+    expect(jobNoteFor(grid({}, { axis: { kind: 'modelFile' } }))?.title).toBe('Sweep of model files')
+    expect(JSON.stringify(jobNoteFor(grid({ status: 'error', error: 'boom' })))).not.toMatch(/secret|boom|flux|sub/)
+  })
+
+  it('a running sweep does not use up its end, and each end is noted once', () => {
+    const notes: JobNote[] = []
+    const noter = finalNoter((n) => notes.push(n), () => T0 + 100_000)
+    noter(grid({ status: 'running', finishedAt: null }))
+    noter(grid({ status: 'running' }))
+    noter(grid())
+    noter(grid({ favourites: [{ col: 0, row: 0 }] }))
+    expect(notes.length).toBe(1)
+    // The same sweep finished again later: another end, another key.
+    noter(grid({ finishedAt: T0 + 95_000 }))
+    expect(notes.length).toBe(2)
+    expect(notes[1].key).not.toBe(notes[0].key)
+    noter(grid({ id: 'j2', status: 'cancelled' }))
+    noter(grid({ id: 'j2', finishedAt: T0 + 99_000 }))
+    expect(notes.length).toBe(3)
+  })
+
+  it('starring an old sweep writes nothing', () => {
+    const notes: JobNote[] = []
+    const noter = finalNoter((n) => notes.push(n), () => T0 + 100_000)
+    noter(grid({ createdAt: T0 - 3_700_000, finishedAt: T0 - 3_600_000, favourites: [{ col: 0, row: 0 }] }))
+    expect(notes).toEqual([])
+  })
+})
+
 describe('finalNoter', () => {
   const clock = (): number => T0 + 100_000
   const run = (): { notes: JobNote[]; noter: (e: FinalEntry) => void } => {

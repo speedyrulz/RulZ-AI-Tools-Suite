@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import type { EncodedImage } from './imageProcess'
-import { resolveInProject } from './pathGuard'
+import { resolveInProject, unquotePath } from './pathGuard'
 
 export interface PageTarget {
   /** Address loaded in the hidden window. */
@@ -140,7 +140,7 @@ export async function splitPagePath(root: string, raw: string): Promise<{ path: 
 
 /** Works out which page to open: a local web address, or an HTML file in the project. */
 export async function pageTarget(root: string, input: unknown): Promise<PageTarget> {
-  const raw = typeof input === 'string' ? input.trim().replace(/^["']|["']$/g, '') : ''
+  const raw = typeof input === 'string' ? unquotePath(input) : ''
   if (!raw) throw new Error('Give the page to check: a local address like "http://localhost:5173" or an HTML file in the project like "index.html".')
   if (/^https?:\/\//i.test(raw)) {
     let url: URL
@@ -201,6 +201,18 @@ async function insideFolder(folder: string, path: string): Promise<boolean> {
 /** A UNC or other network path (\\host\share, //host/share): never opened by a practice page. */
 const isNetworkPath = (p: string): boolean => /^[\\/]{2}/.test(p)
 
+/** A file: URL on another computer (file://host/share, file:////host/share): only asking for it can send that computer the owner's Windows sign-in. */
+export function isNetworkFileUrl(url: string): boolean {
+  if (!/^file:/i.test(url)) return false
+  try {
+    const u = new URL(url)
+    if (u.host !== '' && u.host.toLowerCase() !== 'localhost') return true
+    return isNetworkPath(u.pathname) || isNetworkPath(u.pathname.replace(/%2f/gi, '/').replace(/%5c/gi, '\\'))
+  } catch {
+    return true
+  }
+}
+
 /** The local path of a file: URL with no host, or null (another scheme, a host, a network path, a bad URL). */
 function localFilePath(url: string): string | null {
   try {
@@ -227,7 +239,7 @@ function lexicallyInside(root: string, p: string): boolean {
  * computer) and any file outside the folder is refused.
  */
 export async function practicePageRefusal(root: string, input: unknown): Promise<string | null> {
-  const raw = typeof input === 'string' ? input.trim().replace(/^["']|["']$/g, '') : ''
+  const raw = typeof input === 'string' ? unquotePath(input) : ''
   if (!raw) return null
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^file:/i.test(raw) && !/^[a-z]:[\\/]/i.test(raw)) {
     return `"${raw}" is an address, not a file in this folder.`

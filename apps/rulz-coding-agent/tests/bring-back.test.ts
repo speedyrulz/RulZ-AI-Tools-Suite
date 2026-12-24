@@ -1162,6 +1162,36 @@ describe.runIf(await gitInstalled())('Bring it back', { timeout: 120_000 }, () =
       expect(await p.snaps.whyNotBringBack(point)).toBeNull()
     })
 
+    it('an undo that finishes one that failed halfway has none: part of the work was taken away before', async () => {
+      const p = project({ 'a.txt': 'a', 'b.txt': 'b' })
+      const snap = await p.snaps.begin('t', 't')
+      put(p.root, 'a.txt', 'A')
+      put(p.root, 'b.txt', 'B')
+      const inside = p.snaps as unknown as { git: (args: string[], opts?: object) => Promise<unknown> }
+      const run = inside.git.bind(p.snaps)
+      vi.spyOn(inside, 'git').mockImplementation(async (args, opts) => {
+        if (args[0] !== 'reset') return run(args, opts)
+        put(p.root, 'a.txt', 'a') // got this far
+        throw new Error('git reset failed: made up')
+      })
+      await expect(p.snaps.restore(snap, 't')).rejects.toThrow('made up')
+      vi.restoreAllMocks()
+      // Also when the app was closed in between.
+      const later = new GitSnapshots(p.gitDir, p.root)
+      expect(await later.restore(snap, 't')).toBeNull()
+      expect(tree(p.root)).toEqual({ 'a.txt': 'a', 'b.txt': 'b' })
+      // It counts for that one only, and not once a new task has started.
+      put(p.root, 'a.txt', 'A')
+      expect(await later.restore(snap, 't')).not.toBeNull()
+      vi.spyOn(later as unknown as typeof inside, 'git').mockImplementation(async (args, opts) => (args[0] === 'reset' ? Promise.reject(new Error('made up')) : run(args, opts)))
+      put(p.root, 'a.txt', 'A')
+      await expect(later.restore(snap, 't')).rejects.toThrow('made up')
+      vi.restoreAllMocks()
+      const next = await later.begin('t2', 't2')
+      put(p.root, 'b.txt', 'B')
+      expect(await later.restore(next, 't2')).not.toBeNull()
+    })
+
     it('copied restore points (no git) have none', async () => {
       const root = join(base, `c${++n}`)
       put(root, 'a.txt', 'a')

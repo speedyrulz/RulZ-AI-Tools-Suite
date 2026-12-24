@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { MAX_IMAGE_INPUT_BYTES, SCREENSHOT_MAX_SIDE } from '../../shared/pdf'
-import { childPids, killProcesses, listProcesses, ownProcesses, sameProgram, type KnownProcess, type ProcessInfo } from '../agent/childPids'
+import { childPids, killProcesses, listProcesses, ownProcesses, sameProgram, windowsPowerShell, type KnownProcess, type ProcessInfo } from '../agent/childPids'
 import { powershellArgs } from '../agent/commands'
 import { processImage, type ImageDecoder } from '../agent/imageProcess'
 import {
@@ -304,7 +304,7 @@ export function guardScript(pipe: string): string {
 }
 
 /** Starts the guard, or null when this computer won't let it (then the process list is all there is). */
-export async function startGuard(signal?: AbortSignal, timeoutMs = 10_000, shell = 'powershell.exe', address = (name: string): string => `\\\\.\\pipe\\${name}`): Promise<Guard | null> {
+export async function startGuard(signal?: AbortSignal, timeoutMs = 10_000, shell = windowsPowerShell(), address = (name: string): string => `\\\\.\\pipe\\${name}`): Promise<Guard | null> {
   const name = `rulz-guard-${randomBytes(16).toString('hex')}`
   let server: Server | undefined
   let socket: Socket | undefined

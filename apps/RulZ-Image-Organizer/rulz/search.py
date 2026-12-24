@@ -119,6 +119,11 @@ _ALBUM_RE = re.compile(r"\balbum:\s*(?:\"([^\"]*)\"|\u201c([^\u201d]*)\u201d|([^
 _PLACE_RE = re.compile(r"\bplace:\s*(?:\"([^\"]*)\"|\u201c([^\u201d]*)\u201d|([^,;]+))", re.IGNORECASE)
 
 
+def _month(word: str) -> int:
+    """The number of a month _DATE_RE found. Ignoring case, it also takes a Turkish i ("APRİL") and a long s."""
+    return _MONTHS[word.translate({0x130: "i", 0x131: "i", 0x17f: "s"}).lower()]
+
+
 @dataclass
 class DateTerm:
     years: tuple[int, int] | None = None   # first and last year, inclusive
@@ -129,6 +134,14 @@ class DateTerm:
         if self.this_day:
             return db.photos_taken(month=today.month, days=on_this_day_days(today), before_year=today.year)
         return db.photos_taken(years=self.years, month=self.month)
+
+
+def look_suggestion(text: str) -> str:
+    """How the search box offers an earlier Look for: in quotes when the search would take the words apart ("birthday
+    in june" has a date in it), so that picking it finds what the AI answered."""
+    apart = (re.search("[,;]", text) or any(p.search(text) for p in (_DATE_RE, _ALBUM_RE, _PLACE_RE))
+             or _norm(text) in FAVOURITE_WORDS)
+    return quote(text) if apart else text
 
 
 def _take_dates(group: str, names, keep=()) -> tuple[str, list[DateTerm]]:
@@ -168,11 +181,18 @@ def _take_dates(group: str, names, keep=()) -> tuple[str, list[DateTerm]]:
                     terms.append(DateTerm(years=(year, year)))  # "June 2019" with a person called June
                     cuts.append(m.span("y3"))
                 continue
-            term = DateTerm(years=(year, year), month=_MONTHS[m.group("m1").lower()])
+            month = _month(m.group("m1"))
+            rest = _DATE_RE.match(group, m.start("y3"))  # "June 2018-2019": that month of every year in the range
+            if rest is not None and rest.group("range") and not in_name(*rest.span()):
+                a, b = int(rest.group("y1")), int(rest.group("y2"))
+                terms.append(DateTerm(years=(min(a, b), max(a, b)), month=month))
+                cuts.append((m.start(), rest.end()))
+                continue
+            term = DateTerm(years=(year, year), month=month)
         elif m.group("year"):
             term = DateTerm(years=(int(m.group(0)),) * 2)
         else:
-            term = DateTerm(month=_MONTHS[m.group(0).lower()])
+            term = DateTerm(month=_month(m.group(0)))
         if _norm(m.group(0)) in names or in_name(*m.span()):
             continue
         terms.append(term)
