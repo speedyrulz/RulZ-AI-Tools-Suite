@@ -57,7 +57,7 @@ SWITCHES = (  # settings worth naming on the summary when they are on
     ("region_weights", "region-weighted loss"), ("element_boost", "element boost"), ("loss_watch", "loss watch"), ("per_image_lr", "per-image lr"),
     ("isolation", "LoRA Isolation"), ("finetune", "full fine-tune"), ("dora", "DoRA"),
     ("block_audit_every", "block audit"), ("resolution_shift", "resolution shift"),
-    ("weight_noise", "weight noise"), ("module_dropout", "module dropout"), ("automagic_lr_reset", "LR reset at Max lr"),
+    ("weight_noise", "weight noise"), ("cep_gamma", "caption embedding noise"), ("module_dropout", "module dropout"), ("automagic_lr_reset", "LR reset at Max lr"),
     ("automagic_taper", "late lr taper"),
 )
 

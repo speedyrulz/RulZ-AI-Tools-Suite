@@ -27,7 +27,7 @@ Each release is its own branch, PR, version bump and wiki update. Version number
 
 | Release | Features, in build order | Level | Size | Before merging |
 | --- | --- | --- | --- | --- |
-| A. Coding Agent 0.35.0 | 2, then the computer halves of 1 and 3 | 3 | Medium | CI; the owner tests on the PC after |
+| A. Coding Agent 0.37.0 | 2, then the computer halves of 1 and 3 | 3 | Medium | CI; the owner tests on the PC after |
 | B. Android 0.25.0 | 10, 4, 9 | 2 | Medium | CI |
 | C. Android 0.26.0 | The phone halves of 1 and 3 | 3 | Medium | **Owner tests on the phone** |
 | D. Android 0.27.0 | 8, then 7 | 3 | Medium | **Owner tests on the phone** |
@@ -35,7 +35,8 @@ Each release is its own branch, PR, version bump and wiki update. Version number
 
 Why this order:
 - A and B touch different apps, so they can be built side by side.
-- A holds all the computer work, so the phone needs one new computer version instead of three. C needs A released.
+- A holds all the computer work, so the phone needs one new computer version instead of three. C needs A released: it shows
+  its features only when the computer has 0.37.0 or later (0.35.0 went to the audit fixes).
 - B has no native Android code, so it can ship without waiting. It also puts the update notice in place early.
 - C waits for A and B. D waits for C and E for D, because they edit the same files (see "Files edited more than once").
 - 5 goes last: it uses the button code from 6 and the queue and batch state from 7.
@@ -302,7 +303,7 @@ One builder at a time per file, in this order:
 - **Design:** read the RulZ AI Tools design guide before any visible change, and use its tokens.
 - **Tests:** `npm test` and `npm run typecheck` in each changed app. The APK must build.
 - **Docs:** the README and wiki pages of each changed app. After a README change, run `tools/sync_catalog.py`.
-- **Version:** Android also needs `versionCode` raised by one (now 33).
+- **Version:** Android also needs `versionCode` raised by one (35 since 0.25.0).
 - **Test APKs** for C, D and E must be signed with the same key as the installed app, or Android won't install them over
   it. That key is on the owner's PC, so the APK is built there from the PR branch with `npm run android:apk`.
 
@@ -339,6 +340,8 @@ One builder at a time per file, in this order:
 
 | Release | Status |
 | --- | --- |
-| A. Coding Agent 0.35.0 | Being built 2026-12-24 |
-| B. Android 0.25.0 | Being built 2026-12-24 |
-| C to E | Not started |
+| A. Coding Agent 0.37.0 | Merged 2026-12-24 (PR 1017). To test on the PC |
+| Extra: Coding Agent 0.37.1 | Merged 2026-12-24 (PR 1023): a coding practice page could read files outside its folder through a web worker |
+| B. Android 0.25.0 | Released 2026-12-24 (PR 1007). To test on the phone |
+| C. Android 0.26.0 | Built 2026-12-24. Waits for the owner's test on the phone before it is merged |
+| D and E | Not started |

@@ -140,6 +140,72 @@ no checksum the instance can check, so they are compared by size only.
 
 </details>
 
+## Setup kits
+
+Do you send the same models to every new rental? Save them once as a kit, and send the kit to the next instance.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.18.0.
+
+1. Fill in the **Send to vast.ai** dialog as usual: what to send, the folder, the layout and the filters.
+2. Click **Save as kit** and give it a name. You do not have to send anything.
+3. On a new instance, click **Send** on the kit's card under **Setup kits** on the vast.ai page. The dialog opens filled in,
+   with the sizes and the free space; nothing goes until you click **Send** there. You can still change everything.
+
+Good to know:
+
+- A kit sends the **newest files** of its repos, not those of the day you saved it. A repo you picked at a fixed commit
+  stays at that commit, and the card says so.
+- **Something is not there any more** (deleted, renamed, or no access): the dialog names it, and **Send** stays off until you
+  click **Go on with the rest** or **Cancel**. When the Hub just cannot be reached, it offers **Try again**.
+- **Into the Hugging Face cache**: the kit uses the `HF_HOME` of each instance, unless you typed a folder of your own.
+- To change a kit, click **Send** on its card, change the dialog, and **Save as kit** under the same name. The app asks
+  first, and names what the kit would lose. The pencil renames a kit, the bin deletes it. Neither touches your files.
+- Kits are in the app's settings file on your computer. They hold no token and no instance. An older version of the app
+  removes them from that file when it saves its settings.
+
+</details>
+
+## Save files from the instance
+
+Before you end a rental, save what you made there (checkpoints, LoRAs, images) to a model, dataset or bucket of yours.
+
+<details>
+<summary>More details</summary>
+
+Since version 1.17.0. **The instance uploads the files itself**; nothing passes through your computer, and it keeps
+going when you close the app.
+
+1. Click **Save files** on the attached instance (or **Pick files to save...** under *Save from the instance*). Tick files
+   and folders, then **Next**.
+2. Look at **Left out, NOT saved**: what will not go, and why.
+3. Choose where: one of your models, datasets or buckets, a pasted link, or **New private bucket...**. Add a folder if you like.
+4. Click **Save**, and wait until the card says that all files are on the Hub and match the instance.
+
+**Before you end the rental, read the card.** The app never ends an instance, and does not tell you that it is safe to.
+
+- **"Saved"** means that each file was compared with its copy on Hugging Face, at the time the card names.
+- **"NOT saved"** lists what was left out, and files that were made or finished in the ticked folders after the list was
+  made (a training that still runs). Start a new save for those. Next to files you ticked one by one the app does not look:
+  tick the folder if new files may come.
+- **Never uploaded:** keys, logins and system files (`.ssh`, `.env`, saved tokens...), and text files with a Hugging Face
+  token or a private key in them, such as a notebook. The search reads the first 8 MB of a text file and does not look
+  inside images or models, so do not count on it alone.
+- **Links** to files are followed; linked folders are left out. Hidden files go only when you tick them.
+- **Files of the same name** on the Hub: the same content is skipped, other content is refused unless you tick **Replace**.
+  A bucket keeps no earlier version, so do not save the same names into it from two places at once.
+- **Public places** need an extra tick each time. When the place turns public during the save, the save stops.
+- **Cancel** stops it; what was already saved stays. **Retry** carries on, and asks again where needed.
+- Up to 20,000 files at a time.
+
+**Your token** goes to the instance for this, in memory only, never in a file there. Whoever controls that machine could
+still use it while the save runs. Set an **upload token** that can write only to that place under **Settings**: it then
+goes instead of your normal one.
+
+</details>
+
 ## Command prompt
 
 Run a command on the attached instance and watch its output, for example to check the GPU.

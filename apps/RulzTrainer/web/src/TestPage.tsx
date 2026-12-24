@@ -184,7 +184,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
   const [blind, setBlind] = useState<'choose' | Started | null>(null)
   const [votesOpen, setVotesOpen] = useKept('compare:votes-open', true)
   const [votesVersion, setVotesVersion] = useState(0)
-  const [pick, setPick] = useState<{ cid: string; label: string; slot: number; note: string } | null>(null)
+  const [pick, setPick] = useState<{ cid: string; label: string; slot: number; strength: number; note: string } | null>(null)
   const [openAt, setOpenAt] = useState<string | null>(null)
 
   // "Also load" files: on in every column, strength 0 included. Before there are results (running, failed, lost) the spec names them
@@ -331,7 +331,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                           {isBase(c.strength) ? <small className="rz-faint">{extra ? 'The base model with the Also load files: nothing to pick' : 'The base model alone: nothing to pick'}</small> : (
                             <>
                               <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!!blocked} title={blocked ?? `Pick the file ${c.label} used, at strength ${strengthText(c.strength)}`} aria-label={`Pick this file: ${c.label} at ${strengthText(c.strength)}`}
-                                onClick={() => setPick({ cid: c.contestant, label: c.label, slot: o.slot, note: pickNote(c) })}>
+                                onClick={() => setPick({ cid: c.contestant, label: c.label, slot: o.slot, strength: c.strength, note: pickNote(c) })}>
                                 <I.Download className="rz-icon" aria-hidden />Pick this file
                               </button>
                               {blocked && <small className="rz-faint">{blocked === SOUP_NO_PICK ? 'A soup is not saved as a file' : blocked === LOOSE_NO_PICK ? 'Not from a run' : blocked}</small>}
@@ -428,7 +428,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
             window.setTimeout(() => document.getElementById('cp-votes')?.scrollIntoView({ block: 'start' }), 50)
           }} />
       )}
-      {pick && <TestPick where={where} id={id} cid={pick.cid} label={pick.label} slot={pick.slot} note={pick.note} onClose={() => setPick(null)} />}
+      {pick && <TestPick where={where} id={id} cid={pick.cid} label={pick.label} slot={pick.slot} strength={pick.strength} note={pick.note} onClose={() => setPick(null)} />}
       {openIndex >= 0 && <Viewer items={viewer.items} index={openIndex} onIndex={(i) => setOpenAt(viewer.keys[i] ?? null)} onClose={() => setOpenAt(null)} />}
     </div>
   )

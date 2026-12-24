@@ -72,7 +72,8 @@ vi.mock('electron', async () => {
 })
 
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-files23-'))
-afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+// The 50,001 files of files-10 take Windows more than vitest's 10 s for a hook to delete on a busy PC.
+afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }), 120_000)
 afterEach(() => void vi.restoreAllMocks())
 let n = 0
 const newRoot = (): string => {

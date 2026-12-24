@@ -13,6 +13,8 @@ Arrow keys step a frame, Shift+arrows jump to keyframes, Space plays and pauses.
 | Shift+Left / Shift+Right | Previous / next **keyframe** |
 | Home / End | First / last frame |
 | Space | Play / pause (on the last frame, plays from the start) |
+| P | Loop on / off |
+| Ctrl+Page Down / Ctrl+Page Up | [Next / previous video](#next-and-previous-video) |
 | Click or drag the timeline | Scrub |
 
 The readout shows the time, the frame number, and a red **● keyframe** tag whenever the current frame is a keyframe. Light ticks on the timeline are the keyframes.
@@ -33,6 +35,18 @@ The preview converts colours the way video players do (using the video's own col
 
 Playback has sound. The speaker button mutes (**M**) and the slider sets the volume; both are remembered. During playback the audio is the master clock and the picture follows it, so they stay in sync. Videos with no audio track play against a normal clock. Stepping and scrubbing are silent.
 
+To save the sound of a selection as a WAV file, use **File > Save sound as WAV**. See [Exporting](Clip-Extractor-Exporting#save-the-sound-as-wav).
+
+## Loop
+
+The **Loop** button beside the speaker button (**P**) plays a range over and over. It is remembered.
+
+- With Fixed length on, it loops the clip box.
+- Otherwise it loops from In to Out. In alone loops to the end of the video, Out alone from the start.
+- With nothing marked it loops the whole video.
+
+The last frame shown is the last frame of the clip (the Out frame is not part of it). Play starts at the start of the range if the playhead is outside it or on its last frame. If you move the box or the marks while it plays, the loop follows at once. A range of one frame does not loop.
+
 ## Marking a clip
 
 - **Mark In (I)** is the **first frame** of the clip.
@@ -49,7 +63,12 @@ The marked range is shaded red on the timeline, with a white IN marker (black in
 
 ## Saving a single frame
 
-Press **S** (or the **Save frame PNG** button). The current frame is written at full resolution straight to your output folder, with no dialog. The name is `<video>_<timecode>_f<frame>.png` (plus `_repair` with distortion repair on and `_crop` with a crop), and an existing name gets `_1`, `_2`... rather than being overwritten. The PNG is written in the background, so the app stays responsive on 4K frames; the status bar shows where it went once it is saved.
+Press **S** (or the **Save frame PNG** button) to save the current frame at full resolution, with no dialog.
+
+- **Where:** straight to your output folder.
+- **Name:** `<video>_<timecode>_f<frame>.png`, plus `_repair` with distortion repair on and `_crop` with a crop.
+- **Name already taken:** it gets `_1`, `_2`... rather than being overwritten.
+- **In the background:** the app stays responsive on 4K frames, and the status bar shows where the PNG went once it is saved.
 
 Rotation, flip, crop, scale, colour matching and distortion repair are all applied to the PNG, so it matches what you see.
 
@@ -59,6 +78,18 @@ Rotation, flip, crop, scale, colour matching and distortion repair are all appli
 - A new video starts without your crop and Fixed length, unless **Settings > Keep crop and length for the next video** is on. See [Crop, Rotate and Flip](Clip-Extractor-Crop-Rotate-and-Flip#keep-the-crop-for-the-next-video).
 - **File > Close video** (Ctrl+W) unloads it and clears marks, crop, selection, rotation, flip, colour match and distortion repair.
 - **File > Open last export** (Ctrl+Shift+O) closes the current video and opens the most recent file you exported. It is remembered between runs. The menu item and the **Open last export** button are greyed out when there is no export yet or the file has been moved or deleted.
+
+## Next and previous video
+
+**File > Next video** (**Ctrl+Page Down**) and **File > Previous video** (**Ctrl+Page Up**) step through the videos without the Open dialog.
+
+- **Which videos:** those in the folder of the open video (not in subfolders), in the order Explorer shows them, so `clip2` comes before `clip10`.
+- **Drop two or more files, or a folder,** on the window to step through just those. Files that are not videos are left out; nothing else is, also not the app's own exports.
+- **Left out when you opened a file:** unfinished files of the app and its own exports (such as `holiday_clip_full.mp4` next to `holiday.mp4`). If you open an export yourself, exports are in the list too.
+- A [fixed copy](Clip-Extractor-Troubleshooting#the-app-says-a-file-is-several-recordings-joined-together) takes the place of its original.
+- The title shows where you are, for example `(12 of 40)`. At the first or last video the status bar says so; the list does not wrap around.
+- A file that can't be opened is passed over, and the status bar says which.
+- **Keep crop and length for the next video** works here too, and an export that is running goes on.
 
 ## See also
 

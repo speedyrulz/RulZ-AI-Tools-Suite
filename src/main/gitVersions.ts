@@ -57,6 +57,25 @@ export async function refuseDetachedHead(t: GitTools, folder: string, branch: st
  * owner's commits, and reset would drop them from the branch, so it is refused.
  */
 export async function gitUpdate(t: GitTools, folder: string, url: string, branch: string, sourceTagPrefix: string): Promise<void> {
+  await fetchBranch(t, folder, url, branch)
+  const merge = ['git', 'merge', '--ff-only', `origin/${branch}`]
+  if (!(await isShallow(t))) {
+    await runOrThrow(t, merge)
+  } else {
+    const behind = await isBehind(t, folder, branch)
+    if (!behind || (await t.run(merge)) !== 0) {
+      if (!behind) await refuseOwnCommits(t, folder, branch, sourceTagPrefix)
+      t.log('The folder is a shallow clone that cannot fast-forward; moving it to the branch instead.')
+      await refuseLocalChanges(t, folder)
+      await runOrThrow(t, ['git', 'fetch', '--progress', '--depth', '1', 'origin', branch])
+      await runOrThrow(t, ['git', 'reset', '--keep', `origin/${branch}`])
+    }
+  }
+  await runOrThrow(t, ['git', 'branch', `--set-upstream-to=origin/${branch}`])
+}
+
+/** Points origin at the app's repository and branch and fetches it. Changes nothing the app uses. */
+async function fetchBranch(t: GitTools, folder: string, url: string, branch: string): Promise<void> {
   await refuseDetachedHead(t, folder, branch)
   for (const step of [
     ['git', 'remote', 'set-url', 'origin', url],
@@ -65,31 +84,99 @@ export async function gitUpdate(t: GitTools, folder: string, url: string, branch
   ]) {
     await runOrThrow(t, step)
   }
-  const merge = ['git', 'merge', '--ff-only', `origin/${branch}`]
-  const shallow = (await t.capture(['rev-parse', '--is-shallow-repository'])) === 'true'
-  if (!shallow) {
+}
+
+async function isShallow(t: GitTools): Promise<boolean> {
+  return (await t.capture(['rev-parse', '--is-shallow-repository'])) === 'true'
+}
+
+/** Whether HEAD is an ancestor of the fetched branch. */
+async function isBehind(t: GitTools, folder: string, branch: string): Promise<boolean> {
+  // Exit 0: HEAD is an ancestor, 1: it is not. Anything else is an error, which says nothing about the history.
+  const code = await t.run(['git', 'merge-base', '--is-ancestor', 'HEAD', `origin/${branch}`])
+  if (code !== 0 && code !== 1) {
+    throw new Error(`Couldn't compare ${folder} with the branch ${branch} (git merge-base failed, exit code ${code}). See the log for details.`)
+  }
+  return code === 0
+}
+
+function ownCommits(folder: string, branch: string): Error {
+  return new Error(
+    `${folder} has commits that are not on the app's branch (${branch}), so the launcher won't move it. ` +
+      'Save them somewhere else or check out the branch yourself, then try again.'
+  )
+}
+
+async function refuseOwnCommits(t: GitTools, folder: string, branch: string, sourceTagPrefix: string): Promise<void> {
+  if (!(await launcherTagAtHead(t, sourceTagPrefix))) throw ownCommits(folder, branch)
+}
+
+/** An update whose commit is fetched and which nothing known stands in the way of: only the files have to be moved. */
+export interface GitPlan {
+  /** The commit the folder is at now, and the one it is moved to. */
+  head: string
+  commit: string
+  shallow: boolean
+  behind: boolean
+}
+
+/**
+ * The first half of gitUpdate, for an app that is still open: everything that needs the network or can refuse. The app's
+ * files stay as they are. Any local change is refused here (gitUpdate lets git decide), because by the time git would
+ * decide the app is closed.
+ */
+export async function gitPrepare(t: GitTools, folder: string, url: string, branch: string, sourceTagPrefix: string): Promise<GitPlan> {
+  await refuseLocalChanges(t, folder)
+  await fetchBranch(t, folder, url, branch)
+  const shallow = await isShallow(t)
+  const behind = await isBehind(t, folder, branch)
+  if (!behind) {
+    if (!shallow) throw ownCommits(folder, branch)
+    await refuseOwnCommits(t, folder, branch, sourceTagPrefix)
+    await runOrThrow(t, ['git', 'fetch', '--progress', '--depth', '1', 'origin', branch])
+  }
+  const head = await t.capture(['rev-parse', 'HEAD'])
+  const commit = await t.capture(['rev-parse', `origin/${branch}`])
+  if (!head || !commit) throw new Error(`Git can't read ${folder}. See the log for git's reason.`)
+  await refuseFilesInTheWay(t, folder, head, commit)
+  return { head, commit, shallow, behind }
+}
+
+/** Git moves nothing when the new version brings a file that is already there and is not git's: found while the app is open. */
+async function refuseFilesInTheWay(t: GitTools, folder: string, head: string, commit: string): Promise<void> {
+  const unknown = (): Error => new Error(`Couldn't check ${folder} for files in the way of the update. See the log for details.`)
+  const added = await t.capture(['diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', head, commit])
+  if (added === null) throw unknown()
+  const names = added.split('\0').filter(Boolean)
+  const found: string[] = []
+  // In parts: a command line has a limited length.
+  for (let i = 0; i < names.length; i += 100) {
+    // Ignored files don't count: git replaces those.
+    const there = await t.capture(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...names.slice(i, i + 100)])
+    if (there === null) throw unknown()
+    found.push(...there.split('\0').filter(Boolean))
+  }
+  if (!found.length) return
+  const more = found.length > 3 ? ` and ${found.length - 3} more` : ''
+  throw new Error(`The new version brings files that you already have in ${folder}: ${found.slice(0, 3).join(', ')}${more}. Move or rename yours first, then try again.`)
+}
+
+/** The second half: moves the folder to the commit that was fetched, whatever the branch is at by now. No network. */
+export async function gitApply(t: GitTools, folder: string, branch: string, plan: GitPlan): Promise<void> {
+  const merge = ['git', 'merge', '--ff-only', plan.commit]
+  if (!plan.shallow) {
     await runOrThrow(t, merge)
-  } else {
-    // Exit 0: HEAD is an ancestor, 1: it is not. Anything else is an error, which says nothing about the history.
-    const code = await t.run(['git', 'merge-base', '--is-ancestor', 'HEAD', `origin/${branch}`])
-    if (code !== 0 && code !== 1) {
-      throw new Error(`Couldn't compare ${folder} with the branch ${branch} (git merge-base failed, exit code ${code}). See the log for details.`)
-    }
-    const behind = code === 0
-    if (!behind || (await t.run(merge)) !== 0) {
-      if (!behind && !(await launcherTagAtHead(t, sourceTagPrefix))) {
-        throw new Error(
-          `${folder} has commits that are not on the app's branch (${branch}), so the launcher won't move it. ` +
-            'Save them somewhere else or check out the branch yourself, then try again.'
-        )
-      }
-      t.log('The folder is a shallow clone that cannot fast-forward; moving it to the branch instead.')
-      await refuseLocalChanges(t, folder)
-      await runOrThrow(t, ['git', 'fetch', '--progress', '--depth', '1', 'origin', branch])
-      await runOrThrow(t, ['git', 'reset', '--keep', `origin/${branch}`])
-    }
+  } else if (!plan.behind || (await t.run(merge)) !== 0) {
+    t.log('The folder is a shallow clone that cannot fast-forward; moving it to the branch instead.')
+    await refuseLocalChanges(t, folder)
+    await runOrThrow(t, ['git', 'reset', '--keep', plan.commit])
   }
   await runOrThrow(t, ['git', 'branch', `--set-upstream-to=origin/${branch}`])
+}
+
+/** After a gitApply that failed: the folder is certainly as it was before (same commit, no tracked file changed). */
+export async function gitUntouched(t: GitTools, plan: GitPlan): Promise<boolean> {
+  return (await t.capture(['rev-parse', 'HEAD'])) === plan.head && (await t.capture(['status', '--porcelain', '--untracked-files=no'])) === ''
 }
 
 /**

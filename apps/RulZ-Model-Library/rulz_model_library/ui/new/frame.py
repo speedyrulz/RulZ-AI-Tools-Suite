@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-CLEAN_UP = ('duplicates', 'problems', 'missing', 'runs')  # the views of the Clean up place
+CLEAN_UP = ('duplicates', 'problems', 'missing', 'runs', 'backup')  # the views of the Clean up place
 METER_SECONDS = 60.0  # how often the disk meters ask for free space
 LOW_FREE = 0.10  # a disk with less than this part free shows its meter in the warning colour
 
@@ -35,16 +35,22 @@ HELP = (
         '<b>Library</b> lists every model file in the folders you scan. Click a file to see its path, SHA-256, '
         'header, Civitai match, pictures, the workflows that use it, and to rename, move or delete it.',
         '<b>Inbox</b> shows finished downloads with the model folder each one should go to.',
-        '<b>Clean up</b> has four views: <b>Duplicates</b> (the same file more than once), <b>Problems</b> '
+        '<b>Clean up</b> has five views: <b>Duplicates</b> (the same file more than once), <b>Problems</b> '
         '(damaged, changed on disk, copies that differ, hash mismatches), <b>Missing</b> (models your saved '
-        'workflows name that ComfyUI may not find) and <b>Runs</b> (training runs with several saved files: keep '
-        'the ones you want).',
+        'workflows name that ComfyUI may not find), <b>Runs</b> (training runs with several saved files: keep '
+        'the ones you want) and <b>Backup</b> (checked copies of chosen models on another drive).',
         '<b>Space</b> shows where the disk space goes.',
         '<b>Holding</b> keeps deleted and moved-away files for the days set in Settings, so you can restore them.',
     ]),
     ('How Holding keeps files safe', [
         'Delete moves a file to a holding folder on the same disk; nothing is removed for good until its days are '
         'over or you press Empty. Restore puts it back where it was.',
+    ]),
+    ('Backup', [
+        'Choose a folder on another drive. Tick files and press <b>Back up ticked</b>: every copy is read back and '
+        'compared before it counts. Your own files are only read.',
+        '<b>Check</b> reads a backup again. <b>Copy back</b> puts a copy into a folder you choose and never '
+        'overwrites. Use Safely remove in Windows before you unplug the drive.',
     ]),
     ('What the flags mean', [
         '<b>Damaged?</b> the header could not be read: the file may be cut short.',
@@ -274,8 +280,9 @@ class NewFrame:
             missing = 'missing models, ' if 'missing' in views else ''
             for view, tab in views.items():
                 with ui.tab_panel(view).classes('p-0'):
-                    self._head('Clean up', f'Copies of the same file, files with problems, {missing}and training runs '
-                                           'with saved files to clear')
+                    self._head('Clean up', 'Checked copies of your chosen models on another drive' if view == 'backup'
+                               else f'Copies of the same file, files with problems, {missing}and training runs '
+                                    'with saved files to clear')
                     self._build_view_tabs(view)
                     tab.build()
             with ui.tab_panel('space').classes('p-0'):
@@ -293,7 +300,7 @@ class NewFrame:
         """The Clean up views this Library has, in the order of their tabs."""
         page = self.page
         tabs = {'duplicates': page.duplicates_tab, 'problems': page.problems_tab, 'missing': page.missing_tab,
-                'runs': page.runs_tab}
+                'runs': page.runs_tab, 'backup': page.backup_tab}
         return {view: tabs[view] for view in CLEAN_UP if tabs[view] is not None}
 
     def _library_actions(self) -> None:
@@ -312,7 +319,8 @@ class NewFrame:
 
     def _build_view_tabs(self, current: str) -> None:
         page = self.page
-        names = {'duplicates': 'Duplicates', 'problems': 'Problems', 'missing': 'Missing', 'runs': 'Runs'}
+        names = {'duplicates': 'Duplicates', 'problems': 'Problems', 'missing': 'Missing', 'runs': 'Runs',
+                 'backup': 'Backup'}
         with ui.element('div').classes('rz-view-tabs').props('role=tablist aria-label="Clean up"'):
             for view in self._views():
                 on = view == current
@@ -473,7 +481,8 @@ class NewFrame:
                 self._inbox_place.set_visibility(on)
 
     async def refresh_meters(self) -> None:
-        """One meter per disk that holds a turned-on folder: free space in words, the bar filled with what is used."""
+        """One meter per disk that holds a turned-on folder: free space in words, the bar filled with what is used.
+        WSL's entry also says the free space of the Windows drive holding its disk file, when that is known."""
         get = getattr(self.library, 'disk_space', None)
         if self._meters is None:
             return
@@ -485,7 +494,8 @@ class NewFrame:
         except Exception:
             log.debug('reading free space failed', exc_info=True)
             disks = []
-        sig = [(d.get('label'), d.get('free') // 2**30, d.get('total')) for d in disks or []]
+        sig = [(d.get('label'), d.get('free') // 2**30, d.get('total'), d.get('host_label'),
+                None if d.get('host_free') is None else d['host_free'] // 2**30) for d in disks or []]
         if sig == self._meters_sig:
             return
         self._meters_sig = sig
@@ -497,13 +507,21 @@ class NewFrame:
                 if total <= 0:
                     continue
                 used = max(0.0, min(1.0, 1 - free / total))
-                low = free / total < LOW_FREE
+                host, host_low = '', False
+                if d.get('host_free') is not None and d.get('host_total'):
+                    host_low = d['host_free'] / d['host_total'] < LOW_FREE
+                    host = f'{d.get("host_label")} {fmt_size(d["host_free"])} free' + (', low' if host_low else '')
+                low = free / total < LOW_FREE or host_low
                 with ui.element('div').props(
                         f'role=meter aria-valuemin=0 aria-valuemax=100 aria-valuenow={round(used * 100)} '
-                        f'aria-label="{d.get("label")}: {fmt_size(free)} free of {fmt_size(total)}"'):
+                        f'aria-label="{d.get("label")}: {fmt_size(free)} free of {fmt_size(total)}'
+                        f'{". " + host if host else ""}"'):
                     with ui.element('div').classes('rz-meter-row'):
                         ui.label(str(d.get('label') or '')).classes('rz-meter-name')
                         ui.label(f'{fmt_size(free)} free').classes('rz-meter-free')
+                    if host:
+                        with ui.element('div').classes('rz-meter-row').style('justify-content: flex-end'):
+                            ui.label(host).classes('rz-meter-free')
                     with ui.element('div').classes('rz-meter-bar' + (' rz-low' if low else '')):
                         ui.element('div').style(f'width: {used * 100:.1f}%')
         self._meters.set_visibility(bool(disks))

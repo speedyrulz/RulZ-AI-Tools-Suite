@@ -730,12 +730,37 @@ not share that file.
 - **On vast.ai:** a run finished, failed, was lost or was continued after an interruption, a run could not be started,
   an instance went down, a watch you set went off, a send needs you.
 - **Spend:** your daily budget was passed, or the credit is running low.
-- Only job names, steps and instance numbers are sent, to the service you choose; no folder paths, no settings, no
-  pictures.
+- Job names, steps and instance numbers are sent, to the service you choose; no folder paths and no settings, and
+  pictures only when you tick them (below).
 - Nothing is sent until you add a channel.
 - Vast.ai events are also sent while only `scripts/vast/rulz_fleet.py daemon` is running.
 - A run the out-of-memory recovery started again is not reported as failed, and events from before you added the first
   channel are not sent late.
+
+</details>
+
+**Pictures and a link.** Each channel has two boxes, *Send pictures* and *Link to the run*, both off. They add to the
+finished, failed and stopped messages of runs on this PC and of vast.ai runs. **A picture of a face leaves your PC**, and
+anyone who knows a public ntfy topic can read it.
+
+<details><summary>Which picture is sent, where the link goes, and who can see them</summary>
+
+- Other messages stay text. A stopped vast.ai run is told as finished.
+- The picture is the best probe render of the run (the winner's in a race), else the newest sample picture of the run
+  that ended (an earlier run's samples in the same job folder are not sent). In an image-edit run a sample of a prompt
+  comes before an edit sample; without sample prompts it is an edit of one of your training pictures that is sent.
+- It is a small JPEG copy (at most 1024 pixels on its longest side and 1 MB) with its metadata removed; the original is
+  never sent.
+- A run with no still picture gives the text alone. So does a picture the service refuses or that cannot be uploaded,
+  and the dialog then shows why under *Last problem*.
+- The link opens the run's **Pictures** page in the new UI over Tailscale, so start the WebUI with `--tailscale`
+  (`run_webui_tailscale.bat`). Without it the message has no link. Tap the notification (ntfy) or the link (Discord,
+  webhook).
+- ntfy.sh keeps the file for a few hours and Discord keeps it. A generic webhook gets the picture inside its JSON
+  (`picture`: `filename`, `mime`, `base64`; `link`). The link holds the names of your PC and of your tailnet.
+- A vast.ai picture comes from the files downloaded so far (every 5 minutes, and after the run ends), so it can be a
+  little old, and there is none when probe and sample downloads are off.
+- The old *Send pictures* box did nothing. A tick you made there is not carried over: tick the new box.
 
 </details>
 
@@ -1890,6 +1915,17 @@ steps at the clean end, where sigma is below 0.5 and faces and fine detail are r
     MSE run's. Judge it by samples and probes.
   - Unmeasured here: race `loss_type: band` against `mse` (it is a race setting). It works with region weights,
     loss weighting and every model.
+- **Signal correction noise** (`signal_correction_noise`, experimental, after AI-Toolkit's
+  `do_signal_correction_noise`; since 5.21.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
+  the training noise: `noise - k x0`, with `k = scale (1 - sigma) / (1 - sigma + scale sigma)`. The noised input and the
+  target both use it, so the model learns to push harder toward the picture.
+  - `k` is 0 at pure noise, and the picture's share of the input never turns negative.
+  - AI-Toolkit's default scale is 0.1. Its author warns that too high a scale can oversaturate or destabilise training.
+  - It changes the target, so the loss is not comparable with a run without it. Judge it by samples and probes.
+  - The clip's sound, LoRA Isolation's trigger-free pass, samples and probes keep plain noise.
+  - Unmeasured here: race `signal_correction_noise: 0.1` against `0` (it is a race setting). It works with every model
+    except Ostris MGIT, which trains without noise. On SDXL sigma is the flow noise level, not AI-Toolkit's
+    timestep / 1000, so the fade differs a little from AI-Toolkit's.
 
 </details>
 
@@ -5529,7 +5565,8 @@ The tab and button names here are the classic UI's (at `/classic`). In the new U
   column means (face, body, gold, combined), the best strength per LoRA and the winner.
   - Scores use the run's own scale when every LoRA comes from runs with the same face model, body score and gold face
     and the run's recorded scale can be read; otherwise they use the references' own scale and the page says so.
-    **Pick** puts a label on that run in Previous Runs; nothing is moved.
+    **Pick** puts a label on that run in Previous Runs; nothing is moved. The picked strength is also remembered for the
+    file's ComfyUI info card (see [Using the LoRA in ComfyUI](#using-the-lora-in-comfyui)).
   - **Blind compare** (since 4.17.0) takes two columns (a LoRA at a strength) and shows their pictures of the same
     prompt and seed side by side with the order shuffled and the names hidden; you vote X, Y or Same, and your votes
     and how often each automatic score agreed with you appear under **Your votes** on Previous Runs (see there).
@@ -7603,6 +7640,13 @@ Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word al
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
 caption), the base model's unconditional input.
 
+Caption embedding noise (`cep_gamma`, since 5.20.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
+noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption
+in Pre-training Data Makes Better Diffusion Models", NeurIPS 2024). As in OneTrainer (PR 1235), the value is the noise's
+standard deviation in percent of each token's own RMS, and 2 is the suggested start. Samples, probes, region sweeps and
+the caption cache stay clean, padding gets no noise, and the noise has a generator of its own, so timesteps and latent
+noise are the same at any value. It can vary per configuration in a race. Not yet measured on a real run here.
+
 The tab and button names here are the classic UI's (at `/classic`). In the new UI datasets are on the
 **Datasets** page.
 
@@ -7649,6 +7693,30 @@ it:
   are probably too long for the model (an estimate of its tokens) and words in nearly every caption (90% or more of at
   least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
   missing-trigger warning: the Trainer adds the trigger itself.
+
+**Ignore areas (new UI).** *Ignore areas* on a picture opens an editor the size of the window. Paint over what
+training should not learn from (a watermark, a hand, another person, a logo); painted parts add nothing to the
+training loss and the rest of the picture trains as usual. **The photo file is never changed.** The model still sees a
+painted area as context around the rest, so this strongly reduces learning it and **guarantees nothing**.
+- *Brush* and *Eraser* with a size slider, *Undo*, *Clear* and *Save* (Ctrl+S). Closing with unsaved paint asks first.
+- Mouse, pen and touch paint. From the keyboard, with the painting area focused: arrow keys move the brush, Space or
+  Enter paints a dot, Shift with an arrow paints a line; B and E pick the tool, `[` and `]` the size.
+- The card shows the share, such as *12% ignored*. **Above 75% the editor warns**: the rest of that photo then trains
+  several times harder in each spot, since every picture counts the same. A photo painted over completely is left
+  out of the run.
+- The areas follow the picture through face and bust crops, mirroring, every training size and `background_kept`, on
+  one GPU, several and a parallel race. They go along with *Set aside* and *Restore*, *Copy from a folder* and a send
+  to vast.ai; an upload takes a `<picture name>.mask` file picked with the picture. An instance whose Trainer is too old
+  to know them would train the painted parts too, so a send, a queued run and a split race **do not start there**:
+  update it first (the Send dialog offers it and warns beforehand). A queued run goes on to the next instance.
+- Each mask is `ignore_masks/<picture name with its ending>.mask` in the dataset folder (a 1-bit PNG, black is
+  ignored). A photo replaced after painting has its mask left unused, and its card says so.
+  Paint never lands on a photo that was replaced while the editor was open: the save is refused.
+- **Masked photos are left out of the identity loss, the element boost and the Isolation pairs**; the run's log says
+  so. The region watch and the region sweeps (training and held-out photos) read the unpainted part alone. Videos,
+  edit pairs (FIBO 2.0) and regularisation pictures do not use masks, and the log says that too. Likeness references
+  still read the whole photo.
+- *Not tried yet on a real GPU or a rented instance: tested with small runs on the CPU.*
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
@@ -10497,6 +10565,36 @@ ComfyUI Launcher (a ComfyUI in WSL is reached as `\\wsl.localhost\<distro>\...`)
 content is reported as already there; a different one asks whether to replace it or keep both.
 
 The copy is written under a temporary name (`.part`) and renamed when complete. Since 4.14.0.
+
+**The info card.** Beside the copy the trainer also writes two files, so the folder itself says how to use the LoRA:
+
+- `<name>.rulz.json`: the trigger word, the strength, steps and CFG, a turbo or sample LoRA, and the companion LoRAs
+  you tested with.
+- `<name>.preview.png`: one picture of what the LoRA was trained to make. **It is a picture of your subject**: if the
+  ComfyUI folder is shared or synced, the picture goes with it.
+
+To switch it off, untick **Write an info card beside each copy** in the ComfyUI folder settings (on by default).
+
+<details><summary>Where the card's numbers come from, and what it never does</summary>
+
+- `<name>` is the name the copy got (with **Keep both** its number too). A pair of expert files gets one card.
+- **Strength** is the one you picked in Test LoRAs: open **Pick** on a column, then press **Download** or **Copy to
+  ComfyUI** (in the classic tab, **Pick** is enough). It is remembered by the file's fingerprint, so a file that changed
+  since the test does not inherit it. Without a pick the card says 1.0, **not tested**.
+- **Steps and CFG** are those your picked test rendered with, else the run's sample settings. The card says so when they
+  belong to a separate sampling model or a distilled model, and it names no turbo LoRA for an already distilled one.
+- With Wan 2.2's Lightning pair they are the pair's own 4 steps at CFG 1, which is what the trainer renders with, and
+  the pair is named with its release folder. A sample LoRA's strength is given when it is not 1.0.
+- A test run on a vast.ai instance gives its steps and CFG only; the turbo and sample LoRAs come from the run's own
+  settings.
+- **Trigger word:** a LoRA Isolation run that read its class word from the captions gets no trigger word in the card,
+  with a note, because the saved settings hold only the plain trigger.
+- The card holds no folder paths, prompts or scores.
+- Only files this app wrote are overwritten. A card that cannot be written never fails the copy.
+- After you switch it off, cards already there are left as they are.
+- The card has not been tried with a real ComfyUI or LoRA manager yet.
+
+</details>
 
 <details><summary>MOSS-Image's file layout</summary>
 

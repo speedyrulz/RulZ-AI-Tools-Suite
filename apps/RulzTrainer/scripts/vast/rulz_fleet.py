@@ -60,7 +60,7 @@ for _path in (str(HERE), str(HERE.parents[1])):
 import rulz_plan  # noqa: E402
 import rulz_remote as remote  # noqa: E402
 
-from rulztrainer import storage  # noqa: E402  (standard library only)
+from rulztrainer import ignoremask, storage  # noqa: E402  (standard library only)
 from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
 
 
@@ -2403,6 +2403,8 @@ class Fleet:
         for item in entry.get("set") or []:
             args += ["--set", item]
         args += unit_overrides(entry.get("config"))
+        if painted_push(entry):  # (the dataset may not be there yet: the instance is told before it could look)
+            args.append("--ignored-areas")
         if entry.get("race_rows"):
             args += ["--race-rows", ",".join(entry["race_rows"])]
         if entry.get("overwrite"):
@@ -2497,6 +2499,9 @@ class Fleet:
                 outcome, message = "sent", "the connection dropped after it was sent"
             else:
                 try:
+                    painted = painted_push(entry) if snap.get("ignore_masks") is False else []
+                    if painted:  # before anything goes up
+                        raise Refused(ignoremask.refusal(painted))
                     self.push_files(target, entry)
                     config = self.push_datasets(target, entry, snap)
                 except (remote.Unreachable, Refused, SystemExit, OSError, subprocess.SubprocessError):
@@ -3711,6 +3716,17 @@ def units_refusal(message: str, job: str, iid) -> str:
             f"{'epochs' if named == ['region_sweep_every_unit'] else 'steps'}.")
 
 
+def painted_push(entry: dict) -> list[str]:
+    """The names of the folders this run sends whose pictures have ignored areas (ignoremask.py). An older Trainer would
+    train the painted parts without a word, so an instance with one refuses the run (rulz_agent.py start). Not the
+    regularisation folder, whose masks no version uses."""
+    config = entry.get("config")
+    reg = config.get("reg_dir") if isinstance(config, dict) else None
+    reg = Path(reg).name if isinstance(reg, str) and reg else None
+    return [Path(p).name for p in entry.get("push") or [] if isinstance(p, str) and p and not network_path(p)
+            and Path(p).name != reg and ignoremask.any_masks(p)]
+
+
 def check_entries(fleet: Fleet, entries: list[dict], taken=()) -> list[dict]:
     """The trainer's own checks on a reachable instance before anything is queued (start --dry-run). An entry that
     reads a Hugging Face zip dataset from the instance's datasets folder (hf_zip) is refused unless the dry run
@@ -3742,6 +3758,12 @@ def check_entries(fleet: Fleet, entries: list[dict], taken=()) -> list[dict]:
             raise
         taken.add(entry["job"].casefold())
     return plans
+
+
+def _newer_there(fleet: Fleet, pool: list[dict]) -> bool:
+    """Is there an instance among these whose Trainer may know ignored areas (by its last look)?"""
+    snaps = fleet.snapshots() if pool else {}
+    return any((snaps.get(str(i["id"])) or {}).get("ignore_masks") is not False for i in pool)
 
 
 def _checked(fleet: Fleet, st: dict, entry: dict, taken: set, may: bool, more: set = frozenset()) -> dict:
@@ -3803,7 +3825,8 @@ def _checked(fleet: Fleet, st: dict, entry: dict, taken: set, may: bool, more: s
         # this one just dropped out of reach
         fine_later = (entry.get("push") and ("Dataset folder not found" in message
                                              or "Regularisation folder not found" in message)) \
-            or ("already exists" in message and len(pool) > 1) or done.returncode == remote.SSH_FAILED
+            or ("already exists" in message and len(pool) > 1) or done.returncode == remote.SSH_FAILED \
+            or (ignoremask.TOO_OLD in message and _newer_there(fleet, pool[1:]))
         if not fine_later:
             raise Refused(units_refusal(message, entry["job"], inst["id"])
                           or f"{entry['job']} on instance {inst['id']}: {message}")
@@ -3995,7 +4018,7 @@ def cmd_daemon(fleet: Fleet, args) -> int:
     seen = fleet.read()["seq"]
     # notifications (the WebUI's channels, .rulz_settings.json) without the WebUI; the reader's cursor file keeps
     # the daemon and a running WebUI from sending one event twice
-    from rulztrainer import notify
+    from rulztrainer import notify, notify_media
     settings_file = HERE.parents[1] / ".rulz_settings.json"
     notifier = notify.Notifier(lambda: notify.load(settings_file))
     reader = notify.FleetEventReader(fleet.home)
@@ -4008,9 +4031,10 @@ def cmd_daemon(fleet: Fleet, args) -> int:
                 seen = entry["seq"]
                 print(json.dumps(entry, default=str), flush=True)
             try:
-                if notify.load(settings_file)["channels"]:
+                settings = notify.load(settings_file)
+                if settings["channels"]:
                     for entry in reader.poll():
-                        notifier.post(entry)
+                        notifier.post(entry, **notify_media.fleet_media(settings, settings_file, entry, lambda: fleet))
             except Exception as e:  # noqa: BLE001  (a bad channel must not stop the daemon)
                 print(f"[fleet] notify: {type(e).__name__}", file=sys.stderr, flush=True)
             job_notes.poll()  # never raises; nothing without the launcher's folder or a Fleet that ran

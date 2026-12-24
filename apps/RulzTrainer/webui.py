@@ -46,12 +46,13 @@ from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnam
 from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
+from rulztrainer import notify_media
 from rulztrainer import awake as rulz_awake  # Windows' "do not sleep" while this PC works
 from rulztrainer import gpubusy as rulz_gpubusy  # "a GPU of this run is already in use" (a warning only)
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
-from rulztrainer import modellink
+from rulztrainer import ignoremask, modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
@@ -313,12 +314,41 @@ def notifier():
     return NOTIFIER
 
 
-def notify_post(event: dict) -> None:
-    """Send an event to the channels that want it. Never raises: a broken channel must not touch a run or the queue."""
+def notify_post(event: dict, **media) -> None:
+    """Send an event to the channels that want it. Never raises: a broken channel must not touch a run or the queue.
+    media: the picture and link of a run's end (run_media, fleet_media), when a channel asks for them."""
     try:
-        notifier().post(event)
+        notifier().post(event, **media)
     except Exception as e:  # noqa: BLE001
         print(f"[notify] {type(e).__name__}", flush=True)
+
+
+def run_media(event: dict, job_dir, status: dict | None, started: float | None = None) -> dict:
+    """What the message about a run of this PC that ended may carry besides its words; {} unless a channel ticked
+    pictures or a link. Never raises."""
+    try:
+        return notify_media.local_media(notify_settings(), SETTINGS_FILE, event, job_dir, status, started)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
+        return {}
+
+
+def fleet_media(event: dict) -> dict:
+    """run_media for a vast.ai run: the picture is from the files downloaded so far. Never raises."""
+    try:
+        return notify_media.fleet_media(notify_settings(), SETTINGS_FILE, event, fleet)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
+        return {}
+
+
+def tailnet_url(url: str) -> None:
+    """Keep this WebUI's Tailscale address where a message's link is made from (the Fleet daemon reads it too);
+    "" takes it back. Never raises."""
+    try:
+        notify_media.set_address(SETTINGS_FILE, url)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] the Tailscale address was not saved ({type(e).__name__}): messages get no link", flush=True)
 
 
 def _after_queue_save(action: str, command: str) -> None:
@@ -1931,7 +1961,8 @@ def _queue_tick_locked() -> None:
     if done is not None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
     if ended is not None:
-        notify_post(ended)
+        media = run_media(ended, ended_run[0], ended_run[3], ended_run[1]) if ended_run is not None else {}
+        notify_post(ended, **media)
         if ended_run is not None and VAST_INSTANCE is None:  # the launcher's note (never raises; nothing without a launcher folder)
             rulz_jobnotes.post_local_end(ended, ended_run[0], ended_run[1], ended_run[2], ended_run[3])
     slow_notify()
@@ -4539,6 +4570,7 @@ class Form:
             folder_repeats=bool(v("folder_repeats")), caption_lines=bool(v("caption_lines")),
             trigger_word=s("trigger_word"), caption_dropout=float(v("caption_dropout")),
             caption_dropout_keep_trigger=bool(v("caption_dropout_keep_trigger")),
+            cep_gamma=float(v("cep_gamma") or 0),
             max_token_length=int(v("max_token_length")), recache=bool(v("recache")),
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
@@ -4636,7 +4668,7 @@ class Form:
             ffn_chunk_rows=int(v("ffn_chunk_rows") or 0) if "ffn_chunk_rows" in self.w else 0,
             clean_share=str(v("clean_share") or "").strip(),
             logit_mean=float(v("logit_mean")), logit_std=float(v("logit_std")), loss_weighting=v("loss_weighting"),
-            loss_type=v("loss_type") or "mse",
+            loss_type=v("loss_type") or "mse", signal_correction_noise=num("signal_correction_noise", float),
             run_report=bool(v("run_report")),
             **{unit: v(unit) or "steps" for unit in EVERY_KEYS.values() if unit in self.w},
             save_every=int(v("save_every")), keep_checkpoints=int(v("keep_checkpoints") or 0),
@@ -7378,6 +7410,7 @@ class JobFiles:
                 ui.notify(f"Could not copy {src.name}: {e}", type="negative")
                 return
             self.report_copy(result, target, arch)
+            await self.info_card([src], [target])
             if after is not None:
                 await after(target, folder)
             return
@@ -7401,6 +7434,20 @@ class JobFiles:
                 await self.pair_copy_failed(src, e, created)
                 return
         self.report_copy_many(results, arch)
+        await self.info_card([s for s, _ in pairs], [t for _, t in results])
+
+    async def info_card(self, sources: list[Path], targets: list[Path]) -> None:
+        """The info card beside a finished copy (comfycard.py), as the new UI writes it; it never fails the copy."""
+        from rulztrainer import comfycard, comfycopy
+
+        def write() -> dict:
+            if not comfycopy.card_enabled(self.comfy_settings_path()):
+                return {"written": False, "note": comfycard.stale_note(targets)}
+            return comfycard.write_card(sources, targets, comfycard.picks_path(lt_root()))
+
+        card = await run.io_bound(write)
+        if card and card.get("note"):
+            ui.notify(card["note"], type="info" if card["written"] else "warning", multi_line=True)
 
     async def pair_copy_failed(self, src: Path, error: Exception, created: list[Path],
                                outcome: str | None = None) -> None:
@@ -7483,6 +7530,7 @@ class JobFiles:
                 await self.pair_copy_failed(pairs[0][0], e, [], outcome=UNCHANGED_OUTCOME)
                 return
             self.report_copy_many(results, arch)
+            await self.info_card([s for s, _ in pairs], [t for _, t in results])
             if left:
                 ui.notify(f"Replaced, but could not delete {', '.join(left)} (the old copies): delete them by hand.",
                           type="warning")
@@ -7498,6 +7546,7 @@ class JobFiles:
                 await self.pair_copy_failed(src, e, created)
                 return
         self.report_copy_many(results, arch)
+        await self.info_card([s for s, _ in targets], [t for _, t in results])
 
     async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str, after=None, folder: str = ""):
         """Keep both or Replace (awaited by the click handler, so its notices reach this page). `after(target, folder)`:
@@ -7513,6 +7562,7 @@ class JobFiles:
             ui.notify(f"Could not copy {src.name}: {e}", type="negative")
             return
         self.report_copy(result, target, arch)
+        await self.info_card([src], [target])
         if after is not None:
             await after(target, folder)
 
@@ -7571,13 +7621,17 @@ class JobFiles:
                  "\\models\\loras")
             folder = ui.input("Folder", value=settings["comfy_loras"]).classes("w-full")
             subs = ui.switch("Put each model family in its own subfolder", value=settings["comfy_subfolders"])
+            card = ui.switch("Write an info card beside each copy",
+                             value=comfycopy.card_enabled(self.comfy_settings_path()))
+            hint("Adds name.rulz.json (trigger word, strength, steps, CFG) and name.preview.png, a picture of what "
+                 "the LoRA was trained to make.")
             with ui.row().classes("w-full justify-between items-center gap-2"):
                 ui.button("Detect", icon="search", color=None,
                           on_click=lambda: self.detect_comfy(folder)) \
                     .props("flat no-caps").tooltip("Find ComfyUI through the RulZ ComfyUI Launcher")
                 with ui.row().classes("gap-2"):
                     ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
-                    ui.button("Save", on_click=lambda: self.save_comfy_settings(dlg, folder, subs)) \
+                    ui.button("Save", on_click=lambda: self.save_comfy_settings(dlg, folder, subs, card)) \
                         .props("flat no-caps")
         dlg.open()
 
@@ -7590,7 +7644,7 @@ class JobFiles:
         else:
             ui.notify("No ComfyUI found through the RulZ ComfyUI Launcher; type the folder.", type="warning")
 
-    def save_comfy_settings(self, dlg, folder_input, subs_switch):
+    def save_comfy_settings(self, dlg, folder_input, subs_switch, card_switch=None):
         from rulztrainer import comfycopy
 
         folder = (folder_input.value or "").strip()
@@ -7599,7 +7653,8 @@ class JobFiles:
             return
         try:
             comfycopy.save_settings(self.comfy_settings_path(),
-                                    {"comfy_loras": folder, "comfy_subfolders": bool(subs_switch.value)})
+                                    {"comfy_loras": folder, "comfy_subfolders": bool(subs_switch.value),
+                                     **({} if card_switch is None else {"comfy_card": bool(card_switch.value)})})
         except OSError as e:
             ui.notify(f"Could not save the settings: {e}", type="negative")
             return
@@ -8971,7 +9026,8 @@ def make_thumbs(images: list[Path], root: Path) -> list[Path]:
 DATASETS_ROOT = ROOT / "datasets"  # where Create dataset puts new datasets (git-ignored)
 DATASETS_REGISTRY = ".rulz_datasets.json"  # in DATASETS_ROOT: dataset folders elsewhere that were added to the list
 CAPTION_EXTS = {".txt", ".json"}
-DATASET_FILE_EXTS = IMAGE_EXTS | CAPTION_EXTS | set(VIDEO_EXTS) | set(AUDIO_EXTS)  # what an upload or a folder copy takes
+# what an upload or a folder copy takes (.mask: a picture's ignored areas, ignoremask.py)
+DATASET_FILE_EXTS = IMAGE_EXTS | CAPTION_EXTS | set(VIDEO_EXTS) | set(AUDIO_EXTS) | {ignoremask.EXT}
 _RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
@@ -9671,12 +9727,20 @@ def merge_loras_block(cfg, verb: str = "Not started", issues=None) -> str | None
 def upload_target(dest, name: str) -> Path | None:
     """Where an uploaded file goes in a dataset folder: its own file name (a same-named file is replaced), for images,
     video clips (PAN 2 and MiniMax H3 train them), sound recordings (MiniMax H3 trains a voice from them) and
-    .txt / .json captions only; None for any other kind of file.
+    .txt / .json captions only; None for any other kind of file. A picture's ignored areas (<picture name>.mask) go
+    into the dataset's ignore_masks folder, where the trainer looks for them: a browser sends the names alone.
     The folder is created."""
     fname = Path(str(name).replace("\\", "/")).name  # the name only: never a folder from the browser
     if not fname or fname.startswith(".") or Path(fname).suffix.lower() not in DATASET_FILE_EXTS:
         return None
     dest = Path(dest)
+    if Path(fname).suffix.lower() == ignoremask.EXT:
+        picture = fname[:-len(ignoremask.EXT)]
+        target = ignoremask.mask_path(dest, picture)
+        if Path(picture).suffix.lower() not in IMAGE_EXTS or not target.parent.resolve().is_relative_to(dest.resolve()):
+            return None  # (no picture's, or ignore_masks is a link out of the dataset)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target
     dest.mkdir(parents=True, exist_ok=True)
     return dest / fname
 
@@ -9837,6 +9901,8 @@ def write_upload_piece(dest, name: str, offset: int, total: int, data: bytes, ta
     if target is None:
         shown = Path(str(name).replace("\\", "/")).name or str(name)
         raise ValueError(f"{shown}: not an image, a video clip or a .txt / .json caption")
+    if target.suffix.lower() == ignoremask.EXT and int(total) > ignoremask.MAX_BYTES:
+        raise ValueError(f"{target.name}: too large to be the ignored areas of a picture")
     if os.name == "nt" and _WINDOWS_BAD_NAME.search(target.name):
         raise ValueError(f"{target.name}: Windows cannot store a file with that name; rename it and upload it again")
     if not re.fullmatch(r"[A-Za-z0-9]{6,40}", str(tag)):
@@ -9875,7 +9941,7 @@ def clean_upload_parts(folder, max_age: float = UPLOAD_PART_MAX_AGE, now: float 
     now = time.time() if now is None else now
     gone = 0
     try:
-        for p in Path(folder).glob(".*.part"):
+        for p in (*Path(folder).glob(".*.part"), *(Path(folder) / ignoremask.FOLDER).glob(".*.part")):
             try:
                 if p.is_file() and now - p.stat().st_mtime > max_age:
                     p.unlink()
@@ -9936,9 +10002,10 @@ def copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=No
 
 
 def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=None) -> dict:
-    """Copy the images, video clips and captions (.txt, .json) of a folder on this machine into a dataset, sub-folders included
-    and kept; files the dataset already has stay as they are. Returns {"copied", "kept", "ignored"} counts (files inside
-    the control folder are copied along without being counted as images). The new UI's copy job passes
+    """Copy the images, video clips, captions (.txt, .json) and ignored areas (ignore_masks) of a folder on this machine
+    into a dataset, sub-folders included and kept; files the dataset already has stay as they are.
+    Returns {"copied", "kept", "ignored"} counts (files inside the control folder are copied along without being
+    counted as images). The new UI's copy job passes
     progress(done, total) (called after each file looked at) and cancel() -> True to stop before the next file (the
     answer then has "cancelled": True; the files copied so far stay)."""
     src, dest = Path(src), Path(dest)
@@ -9963,7 +10030,15 @@ def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=N
             if not in_control:
                 out["ignored"] += 1
             continue
-        target = dest / p.relative_to(src)
+        rel = p.relative_to(src)
+        if p.suffix.lower() == ignoremask.EXT:
+            if ignoremask.FOLDER not in rel.parts[:-1]:  # (some other program's .mask file)
+                out["ignored"] += not in_control
+                continue
+            # a folder that holds several datasets: their masks belong in this one's own ignore_masks folder
+            at = rel.parts.index(ignoremask.FOLDER)
+            rel = Path(ignoremask.FOLDER, *rel.parts[:at], *rel.parts[at + 1:])
+        target = dest / rel
         if target.exists():
             if not in_control:
                 out["kept"] += 1
@@ -12259,7 +12334,7 @@ RACE_LABELS = {
     "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
     "weight_noise_bound_norm": "Weight noise norm bound", "timestep_sampling": "Timestep sampling", "resolution_shift": "Resolution shift",
     "loss_weighting": "Loss weighting",
-    "loss_type": "Loss type",
+    "loss_type": "Loss type", "signal_correction_noise": "Signal correction noise",
     "region_weights": "Region-weighted loss", "face_loss_weight": "Face loss weight",
     "body_loss_weight": "Body loss weight", "background_loss_weight": "Background loss weight",
     "background_kept": "Reduce the background sent through the model",
@@ -12296,7 +12371,7 @@ RACE_LABELS = {
     "oft_constraint": "OFT constraint", "boft_stages": "BOFT stages", "oftlora_oft_lr_ratio": "Combined adapter rotation lr ratio", "combined_lokr_lr_ratio": "Combined adapter LoKr lr ratio",
     "delora_lambda": "DeLoRA lambda", "dora": "DoRA",
     "lora_init": "LoRA start", "eva_batches": "EVA batches", "eva_tau": "EVA settle tau", "eva_whiten": "EVA whiten",
-    "caption_dropout": "Caption dropout",
+    "caption_dropout": "Caption dropout", "cep_gamma": "Caption embedding noise (CEP gamma)",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
     "selftrain_images": "Self-training pictures", "selftrain_min_likeness": "Self-training likeness floor",
@@ -16615,6 +16690,20 @@ def lt_pick_label(spec: dict, cid: str, strength: float, set_label=None, run_ids
     return False, "The run's record in Previous Runs could not be changed."
 
 
+def lt_remember_pick(test_dir: Path, cid: str, strength: float, instance=None,
+                     base: Path | None = None) -> tuple[bool, str]:
+    """Pick, for Copy to ComfyUI: (done, sentence). The strength is remembered under the tested file's SHA-256
+    (comfycard.py), so only that very file's info card gives it."""
+    from rulztrainer import comfycard
+
+    try:
+        kept = comfycard.remember_pick(test_dir, cid, strength, tests_root=lt_root(), base=base or ROOT,
+                                       where=str(instance or "pc"))
+    except comfycard.PickError as e:
+        return False, str(e)
+    return True, f"Strength {kept:.2f} is remembered for this file's ComfyUI info card."
+
+
 def lt_score_text(cell) -> str:
     """"face 61.2 · body 55.0 · gold 58.4" for a cell's tooltip ("-" where a score is missing)."""
     def one(v):
@@ -18789,6 +18878,9 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             run_ids = (lt_read_json(d / LT_REMOTE_MARK) or {}).get("run_ids") or {}
         ok, msg = lt_pick_label(spec, cid, strength, run_ids=run_ids)
         ui.notify(msg, type="positive" if ok else "warning")
+        if d is not None:  # the strength for the file's ComfyUI info card, labelled or not
+            ok, msg = lt_remember_pick(d, cid, strength, st["view_inst"])
+            ui.notify(msg, type="positive" if ok else "warning")
 
     def refresh_view() -> None:
         d = view_dir()
@@ -20348,7 +20440,7 @@ def fleet_notify() -> None:
     if _FLEET_READER is None:
         _FLEET_READER = rulz_notify.FleetEventReader(fleet().home)
     for event in _FLEET_READER.poll():
-        notify_post(event)
+        notify_post(event, **fleet_media(event))
 
 
 def fleet_job_notes() -> None:
@@ -20368,6 +20460,13 @@ NOTIFY_URL_HINTS = {"ntfy": "https://ntfy.sh/your-topic (or the address of your 
                     "webhook": "https://... (it gets a JSON message: title, text and event)"}
 
 
+NOTIFY_PICTURES_HINT = ("Adds a small copy of one picture from the run to the finished, failed and stopped messages. "
+                        "The picture leaves this PC: anyone who knows a public ntfy topic can see it, ntfy.sh keeps it "
+                        "for a few hours and Discord keeps it.")
+NOTIFY_LINK_HINT = ("Adds a link that opens the run over Tailscale (start the WebUI with --tailscale). The address "
+                    "holds the names of this PC and of your tailnet.")
+
+
 async def open_notify_dialog(local: bool = False) -> None:
     """Notifications: one card per channel (service, URL, on or off, which events), a test button, Save. Only for a
     page opened on this PC: the URLs are secrets, and a test send reaches any address this PC can reach."""
@@ -20382,8 +20481,8 @@ async def open_notify_dialog(local: bool = False) -> None:
     with ui.dialog() as dlg, ui.card().classes("w-[46rem] max-w-full gap-3"):
         ui.label("Notifications").classes("rz-setting-title")
         hint("Get a message when a run finishes, fails or is stopped, when a vast.ai run needs you, or when the queue "
-             "is empty. Job names, steps and instance numbers are sent to the service you choose. Nothing is sent "
-             "until you add a channel.")
+             "is empty. Job names, steps and instance numbers are sent to the service you choose; pictures and a link "
+             "only when you tick them on a channel. Nothing is sent until you add a channel.")
         holder = ui.column().classes("w-full gap-2")
 
         def draw():
@@ -20409,6 +20508,12 @@ async def open_notify_dialog(local: bool = False) -> None:
                     .classes("w-full")
                 hint(f"Saved: {rulz_notify.mask(ch['_saved'])}. The URL is a secret: keep it to yourself."
                      if ch.get("_saved") else "The URL is a secret: keep it to yourself.")
+                ui.checkbox("Send pictures", value=ch["send_pictures"],
+                            on_change=lambda e, c=ch: c.update(send_pictures=bool(e.value)))
+                hint(NOTIFY_PICTURES_HINT)
+                ui.checkbox("Link to the run", value=ch["link"],
+                            on_change=lambda e, c=ch: c.update(link=bool(e.value)))
+                hint(NOTIFY_LINK_HINT)
                 for title, labels in (("On this PC", rulz_notify.LOCAL_KINDS), ("On vast.ai", rulz_notify.FLEET_KINDS),
                                       ("Spend on vast.ai", rulz_notify.SPEND_KINDS)):
                     ui.label(title).classes("text-sm font-medium")
@@ -24171,6 +24276,13 @@ def build_page(local: bool = True):
                                     .tooltip("A dropped caption becomes the trigger word alone instead of the empty "
                                              "prompt, so the trigger by itself summons the subject, the way the LoRA "
                                              "is prompted. Off: the empty prompt (FIBO: its null caption).")
+                                w["cep_gamma"] = ui.number("Caption embedding noise, CEP gamma (0 = off)",
+                                                           value=d.cep_gamma, min=0, max=15, step=0.5) \
+                                    .classes("w-72") \
+                                    .tooltip("Conditional Embedding Perturbation: adds a little random noise to the "
+                                             "encoded captions at every training step, so the model memorises the "
+                                             "pictures less. The value is a percentage of each token's size: "
+                                             "OneTrainer suggests 2. Samples and probes never get it.")
                                 w["caption_lines"] = ui.switch("One caption per line", value=d.caption_lines)                                     .tooltip("Every non-empty line of a .txt caption file is its own caption (the "
                                              "trigger word added to each); each time the picture trains, one line "
                                              "is picked at random. Off: the whole file is one caption. A .json "
@@ -25078,6 +25190,13 @@ def build_page(local: bool = True):
                                              "nobody could see. Near no noise it is the same as mse. Its loss value "
                                              "runs lower than mse (most at high noise): compare runs by samples and "
                                              "probes, not by the loss. A race can try both.")
+                                w["signal_correction_noise"] = ui.number("Signal correction noise (0 = off)",
+                                                                         value=d.signal_correction_noise, min=0, max=1,
+                                                                         step=0.05).classes("w-56") \
+                                    .tooltip("Experimental, from AI-Toolkit: mixes a little of the inverted picture "
+                                             "into the training noise, fading to none at pure noise, so the model "
+                                             "learns to push harder toward the picture. Try 0.1. Too high can "
+                                             "oversaturate or make training unstable.")
                             with fields():
                                 w["timestep_sampling"] = ui.select(["logit_normal", "sigmoid", "uniform", "identity",
                                                                     "content", "style", "logsnr", "reference"],
@@ -28968,8 +29087,10 @@ keep `adamw8bit`.
    *Queue* section reorders, removes, pauses and resumes the waiting runs. Kill pauses the queue when runs are waiting.
    Stop saves after the current step and goes on to the next run. Keep the WebUI open to start the next run.
    The Queue section's **Notifications** button sends a message (ntfy, Discord or a webhook) when a run finishes, fails
-   or is stopped, when a vast.ai run needs you, or when the queue is empty: only job names, steps and instance numbers
-   leave this PC, and nothing is sent until you add a channel. **When the queue is empty** can sleep, hibernate or
+   or is stopped, when a vast.ai run needs you, or when the queue is empty: job names, steps and instance numbers leave
+   this PC, and nothing is sent until you add a channel. A channel can also tick **Send pictures** (a small copy of one
+   picture from the run with its finished, failed and stopped messages) and **Link to the run** (opens it over
+   Tailscale); both are off until you tick them. **When the queue is empty** can sleep, hibernate or
    shut down the PC, or run a command, once, after a 60 s countdown you can cancel (not while anything still runs; a
    vast.ai download is waited for). On Windows, *Keep this PC awake while it works* (same section, on by default) stops
    the PC going to sleep by itself during runs, tests and vast.ai work; the screen can still turn off.
@@ -30323,11 +30444,13 @@ if __name__ in {"__main__", "__mp_main__"}:
             raise SystemExit(f"[tailscale] {e}") from e
         print(f"Tailscale: open {url} on any of your Tailscale devices (tailnet only)")
         TAILSCALE_URLS[:] = [url]
+        tailnet_url(url)
         parked = threading.Event()
 
         def park():
             if not parked.is_set():  # once, whichever way the WebUI ends
                 parked.set()
+                tailnet_url("")  # first: a closing console window allows only seconds
                 tailscale_park(port)
 
         app.on_shutdown(park)

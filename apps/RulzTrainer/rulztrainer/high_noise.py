@@ -71,7 +71,8 @@ def refusal(cfg, arch, items=None) -> str | None:
 
 def eligible(it) -> bool:
     """A picture that gets a small latent: a plain still. Not a video clip, a sound recording, an edit pair (reference
-    picture), a LoRA Isolation pair or a picture with a DOP caption (they need the native grid)."""
+    picture), a LoRA Isolation pair or a picture with a DOP caption (they need the native grid). A photo with ignored
+    areas (ignore_mask) is one: its mask is averaged onto the small grid like the region weights."""
     return (it.frames <= 1 and not getattr(it, "audio_only", False) and it.ref is None
             and not getattr(it, "pair_side", "") and getattr(it, "loss_mask", None) is None
             and getattr(it, "dop_text_path", None) is None)
@@ -156,7 +157,8 @@ def trains_small(cfg, step: int, total_steps: int, sigma: torch.Tensor, small_la
 
 def resize_regions(regions, size: tuple[int, int]):
     """The batch's region maps on the small latent grid: the weight map by area averaging (kept at mean 1 per
-    picture, as the full-size map is), the prior mask by nearest. A new RegionBatch; the original is untouched."""
+    picture, as the full-size map is), the prior mask by nearest, the ignored areas by area averaging. A new RegionBatch;
+    the original is untouched."""
     import dataclasses
 
     if tuple(regions.weight.shape[-2:]) == tuple(size):
@@ -164,7 +166,10 @@ def resize_regions(regions, size: tuple[int, int]):
     weight = F.interpolate(regions.weight.float(), size=size, mode="area")
     weight = weight / weight.mean(dim=(1, 2, 3), keepdim=True).clamp_min(1e-6)
     prior = F.interpolate(regions.prior.float(), size=size, mode="nearest") > 0.5
-    return dataclasses.replace(regions, weight=weight, prior=prior)
+    trains = getattr(regions, "trains", None)
+    if trains is not None:
+        trains = F.adaptive_avg_pool2d(trains, size)  # (as losses.apply_loss_mask does)
+    return dataclasses.replace(regions, weight=weight, prior=prior, trains=trains)
 
 
 class Stats:

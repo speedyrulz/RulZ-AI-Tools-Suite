@@ -2,3 +2,5 @@
 *.sh text eol=lf
 *.bat text eol=crlf
 *.conf text eol=lf
+# A run written by 0.9.6 (tests/test_resume_096.py): its files are compared by sha256, so no line ending may change.
+tests/fixtures/run_0_9_6/** -text

@@ -1,0 +1,4 @@
+# Optional: the Remove brush (big-LaMa). The app offers to install this on first use. It runs on the processor, so
+# this is the plain package, not onnxruntime-gpu. 1.23.2 is the last version for Python 3.10; for Python 3.14 pip takes
+# 1.24.1 or newer by itself.
+onnxruntime>=1.23.2

@@ -89,6 +89,10 @@ export interface Picture {
   flags?: string[]
   /** A set aside picture: its name is its name inside excluded_by_look, and nothing writes to it. */
   moved?: boolean
+  /** The share (0..1) painted over to be ignored in training, null for none; absent from an older server. */
+  ignored?: number | null
+  /** There are painted areas that a run would not use, and why. */
+  ignored_problem?: string
 }
 
 /** The Show filter of the pictures: everything, no caption, in a Check finding, or set aside. */
