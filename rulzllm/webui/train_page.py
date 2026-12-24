@@ -699,6 +699,17 @@ def build() -> None:
                     number("Held-out loss every (steps)", "eval_every", minimum=0, integer=True)
                 with ui.column().classes("w-48"):
                     number("Save every (steps)", "save_every", minimum=0, integer=True)
+            with ui.row().classes("w-full gap-3 items-start"):
+                with ui.column().classes("w-96 gap-0"):
+                    switch("Keep the best checkpoint", "keep_best").mark("keep-best")
+                    ui.label("The lowest held-out loss stays, besides the newest ones.") \
+                        .classes("rz-hint")
+                with ui.column().classes("w-[28rem]"):
+                    number("Stop early after", "early_stop", minimum=0, integer=True,
+                           hint="0 = off. Held-out measurements without improvement; 4 is a good start.") \
+                        .mark("early-stop")
+            early_note = ui.label("With Keep the best checkpoint off, the best one can already be deleted when the run "
+                                  "stops early.").classes("text-sm rz-warn").mark("early-stop-note")
             with ui.expansion("More", icon="more_horiz").classes("w-full"):
                 with ui.row().classes("w-full gap-3 items-start"):
                     with ui.column().classes("w-48"):
@@ -872,6 +883,9 @@ def build() -> None:
             switch("Also write the GGUF adapter (for LLM Suite and llama.cpp)", "export_gguf")
             switch("Check the GGUF adapter against llama.cpp (needs about 5 GB of free RAM for an 8B model)",
                    "logits_check")
+            switch("Also export the best checkpoint", "export_best").mark("export-best")
+            ui.label("The one with the lowest held-out loss, when it is not the last one. It is kept for that and "
+                     "written into exports/ with the same settings.").classes("rz-hint")
 
         with card("Does it fit?", "straighten", "An estimate first (instant, nothing loaded), then a real check on the "
                                                  "GPU (loads the model, runs one step on the longest sample, saves "
@@ -900,6 +914,8 @@ def build() -> None:
         def preview() -> None:
             name = safe_job_name(str(form.get("name") or ""))
             where.set_text(f"Run folder: {st.output_root() / name}")
+            early_note.set_visibility(bool(form.get("early_stop"))
+                                      and not (form.get("keep_best") or form.get("export_best")))
             fill_hint()
 
         def fill_hint() -> None:
