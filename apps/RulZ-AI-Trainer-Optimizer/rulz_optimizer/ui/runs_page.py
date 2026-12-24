@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
 from nicegui import background_tasks, context, ui
 
-from .. import advisor, bridge, flawspot, marks, race, runs, settings, yourruns
+from .. import advisor, bridge, diagnose, flawspot, heldout, marks, race, runs, settings, yourruns
 from . import common, theme
 from .common import AppState, Output
 
@@ -41,8 +42,6 @@ def need_folder(path: Path) -> None:
 
 def read_live(path: Path) -> tuple[Any, list[Any], float | None]:
     """Re-read a run folder: (the run, its live findings, the time of its newest data). Blocking: run it off the UI thread."""
-    from .. import diagnose
-
     need_folder(path)
     run = runs.load_run(path)
     return run, diagnose.live_findings(run), runs.data_time(run)
@@ -680,7 +679,7 @@ def named_datasets(cfg: dict, root: Path | None = None) -> list[Path]:
 
 
 def build(state: AppState) -> None:
-    from .. import diagnose, export
+    from .. import export
 
     knowledge, kerr = common.get_knowledge()
     cur: dict[str, Any] = {"proposals": [], "checks": [], "visual": set()}
@@ -1026,6 +1025,8 @@ def build(state: AppState) -> None:
                                 .classes("text-xs rulz-muted")
                         probe_images(run, images[:8])
 
+        usable_section(run)
+
         sample_groups = runs.sample_steps(run)
         if sample_groups:
             best_pt = runs.recorded_best_point(run)
@@ -1100,13 +1101,79 @@ def build(state: AppState) -> None:
                                         run.config)
             if opened["n"] != mine:  # another run was opened meanwhile
                 return
-            cur["proposals"], cur["checks"] = proposals, [pr.alternative_of is None for pr in proposals]
+            steps_round = knowledge.models[mid].steps.get('round_to')
+            if shorter := diagnose.shorter_run(run, proposals, steps_round):
+                proposals.append(shorter)
+            cur["proposals"] = proposals
+            cur["checks"] = [pr.alternative_of is None and not pr.unticked for pr in proposals]
             common.promote(propose_btn, not proposals)  # with proposals the red button is Save YAML below
             state.proposals = proposals
             render_proposals(proposals_box, run, mid)
             state.changed()
 
         propose_btn.on_click(propose)
+
+    def usable_section(run: Any) -> None:
+        """The best usable step and the held-out photos. Nothing for a run whose trainer recorded neither."""
+        found = diagnose.usable_step(run)
+        rows = runs.sweep_rows(run)
+        checked = any(diagnose.checks_made(p) for p in found.probes)
+        if not (checked or rows or heldout.holds_out(run.config)):
+            return
+        with common.section("Best usable step", "verified",
+                            "The highest combined score with no copied photo, no lost body and a passed prompt check.",
+                            view="overview"):
+            if found.probes:
+                usable_lines(run, found)
+            if text := heldout_line(run, rows):
+                ui.label(text).classes("text-sm rulz-muted")
+
+    def usable_lines(run: Any, found: Any) -> None:
+        best, point = found.best, found.point
+        if point is None:
+            status_line("No usable step: every probe copied a training photo, lost a body or failed the prompt check.",
+                        "warning", "rz-warn")
+        else:
+            made = diagnose.checks_made(point)
+            missing = [CHECK_NAMES[c] for c in CHECK_NAMES if c not in made]
+            score = f"Step {point.step}, combined score {common.fmt_num(point.combined)}."
+            if not made:
+                status_line(f"Not checked: {score} Copying, bodies and prompts were not checked at this step.",
+                            "help_outline", "rulz-muted")
+            else:
+                status_line(f"Usable: {score}", "check_circle", "rz-ok")
+                if missing:
+                    status_line(f"Not checked at this step: {', '.join(missing)}.", "help_outline", "rulz-muted")
+        if point is not None and best.step == point.step:
+            ui.label("It is also the best scoring step.").classes("text-sm")
+        else:
+            why = "; ".join(diagnose.step_problems(run, best).values())
+            ui.label(f"Best scoring step: {best.step}, combined score {common.fmt_num(best.combined)}. "
+                     f"Not used because {why}.").classes("text-sm")
+        if point is None:
+            return
+        later = [p for p in found.probes if p.step > point.step]
+        if found.after:
+            parts = [f"{AFTER_WORDS[c]} from step {found.after[c]}" for c in AFTER_WORDS if c in found.after]
+            status_line(f"Went wrong after step {point.step}: {'; '.join(parts)}.", "warning", "rz-warn")
+        elif later and any(diagnose.checks_made(p) for p in later):
+            ui.label(f"After step {point.step}, no probe failed a check that was made.").classes("text-sm rulz-muted")
+        for note in usable_notes(found, point):
+            ui.label(note).classes("text-xs rulz-muted")
+        cks = usable_checkpoints(run, found)
+        if not cks:
+            status_line(f"No checkpoint was saved near step {point.step}.", "info", "rulz-muted")
+            return
+        with ui.row().classes("items-center gap-3"):
+            step = cks[0].step
+            near = "" if step in (None, point.step) else f" (step {step}, the nearest saved)"
+            ui.label(f"Checkpoint {' and '.join(c.path.name for c in cks)}{near}").classes("text-sm")
+            for ck in cks:
+                btn = common.secondary_button("Copy usable step to ComfyUI" + (f" ({ck.expert} noise)" if ck.expert else ""),
+                                              "content_copy", small=True)
+                kind = "usable" + (f"_{ck.expert}_noise" if ck.expert else "")
+                btn.on_click(lambda run=run, ck=ck, kind=kind, btn=btn, n=point.step if ck.step is None else ck.step:
+                             copy_to_comfy(run, ck, n, kind, btn))
 
     def render_proposals(box: Any, run: Any, mid: str) -> None:
         box.clear()
@@ -1130,6 +1197,16 @@ def build(state: AppState) -> None:
                 for i in range(len(proposals)):
                     groups.setdefault(root(i), []).append(i)
                 boxes: dict[int, Any] = {}
+                offered: dict[int, Any] = {}  # the shorter run's row: hidden while a ticked fix changes LR or schedule
+
+                def offer() -> None:
+                    blocked = any(on and not proposals[i].unticked and diagnose.changes_schedule(proposals[i].fix)
+                                  for i, on in enumerate(cur["checks"]))
+                    for i, row in offered.items():
+                        row.set_visibility(not blocked)
+                        if blocked and cur["checks"][i]:
+                            cur["checks"][i] = False
+                            boxes[i].set_value(False)
 
                 def toggled(i: int, on: bool) -> None:
                     cur["checks"][i] = on
@@ -1138,12 +1215,15 @@ def build(state: AppState) -> None:
                             if j != i and cur["checks"][j]:
                                 cur["checks"][j] = False
                                 boxes[j].set_value(False)
+                    offer()
 
                 for first, members in sorted(groups.items()):
                     for i in [first] + [m for m in members if m != first]:
                         pr, fix = proposals[i], proposals[i].fix
                         alt = i != first
-                        with ui.row().classes("items-start gap-2 no-wrap w-full" + (" pl-10" if alt else "")):
+                        with ui.row().classes("items-start gap-2 no-wrap w-full" + (" pl-10" if alt else "")) as line:
+                            if pr.unticked:
+                                offered[i] = line
                             boxes[i] = ui.checkbox(value=cur["checks"][i],
                                                    on_change=lambda e, i=i: toggled(i, e.value))
                             with ui.column().classes("gap-0 min-w-0"):
@@ -1152,9 +1232,12 @@ def build(state: AppState) -> None:
                                     common.conf_chip(fix.confidence)
                                     if alt:
                                         ui.label("Alternative, the same setting as the fix above").classes("rz-tagline")
+                                    if pr.unticked:
+                                        ui.label("Optional, not ticked for you").classes("rz-tagline")
                                 ui.label(fix_text(pr)).classes("text-sm rulz-mono")
                                 if fix.why:
                                     ui.label(fix.why).classes("text-xs rulz-muted")
+                offer()
             if proposals:
                 export_panel(run, mid)
 
@@ -1296,6 +1379,55 @@ def _checkpoints_near(run: Any, point: Any) -> list[Any]:
         if c.step == near:
             files.setdefault(c.expert, c)
     return [files[e] for e in sorted(files, key=str)]
+
+
+CHECK_NAMES = {"copy": "copying", "body": "bodies", "prompt": "the prompt check"}
+AFTER_WORDS = {"copy": "a training photo was copied", "body": "body renders showed no body",
+               "prompt": "the prompt check failed"}
+
+
+def heldout_line(run: Any, rows: list) -> str:
+    """One line on the held-out photos: where they peaked, or why that cannot be said."""
+    if found := heldout.peak(rows):
+        step, value = found
+        return f"Held-out photos: learning of the face, hair and skin peaked at step {step} ({100 * value:.0f}%)."
+    if not any(r.held for r in rows) and not heldout.holds_out(run.config):
+        return "No held-out photos, so memorizing by region cannot be judged."
+    if any(r.late for r in rows):
+        return ("Held-out photos: the results start from an already trained model (after a resume), so they are not "
+                "judged.")
+    return "Held-out photos: no results to judge yet."
+
+
+def usable_notes(found: Any, point: Any) -> list[str]:
+    """Overfit scores and sharpness at the usable step: notes only, they never rule a step out."""
+    notes = []
+    for name, value in (("face", point.face_over), ("body", point.body_over)):
+        if value is not None and value > 1.0:
+            notes.append(f"Note: the {name} overfit score at this step is {value:.2f}, above 1.00.")
+    for name in ("face", "body"):
+        value = getattr(point, f"{name}_clarity")
+        sharpest = max((p for p in found.probes if getattr(p, f"{name}_clarity") is not None),
+                       key=lambda p: getattr(p, f"{name}_clarity"), default=None)
+        if value is not None and sharpest is not None:
+            top = getattr(sharpest, f"{name}_clarity")
+            notes.append(f"Note: {name} sharpness at this step is {value:.3g}; the highest in this run is {top:.3g}, "
+                         f"at step {sharpest.step}.")
+    return notes
+
+
+def usable_checkpoints(run: Any, found: Any) -> list[Any]:
+    """The saved file(s) for the usable step: the final save when the usable step is the one the run ended at (it is
+    exactly that step), else the nearest step checkpoint before anything went wrong."""
+    point = found.point
+    if not point.racer and run.finished and not runs.run_error(run) and run.status.get("step") == point.step:
+        if final := [c for c in run.checkpoints if c.kind == "final"]:
+            return final
+    limit = min(found.after.values(), default=None)
+    bad = {p.step for p in found.probes if diagnose.step_problems(run, p)}
+    fit = [c for c in run.checkpoints
+           if c.step is None or (c.step not in bad and (limit is None or c.step < limit))]
+    return _checkpoints_near(replace(run, checkpoints=fit), point)
 
 
 def probe_images(run: Any, images: list[Path]) -> None:

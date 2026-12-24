@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import yaml
+from . import heldout
 from .knowledge import load_yaml
 
 
@@ -29,6 +30,9 @@ class ProbePoint:
     scale: str = 'raw'
     racer: str = ''
     copy_baseline: float | None = None  # how closely the training photos match each other
+    body_probes: int | None = None  # body renders of this probe
+    face_clarity: float | None = None  # sharpness of the probe pictures, logged by the trainer as a note
+    body_clarity: float | None = None
 
 
 @dataclass
@@ -61,6 +65,8 @@ class Run:
     # loss_series and lr_series of each racer ('': logged without a racer's name)
     loss_by_racer: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
     lr_by_racer: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
+    # held-out photo results (heldout.SweepRow) by race configuration, '' for a plain run
+    sweeps: dict[str, list] = field(default_factory=dict)
 
 
 # A CUDA or system out-of-memory line in train.log (a traceback line carries no WARNING or ERROR word).
@@ -135,7 +141,9 @@ def _point(row):
                       int(missing) if missing is not None else None, _number(check.get('drift_share')),
                       _number(check.get('kept_share')), _number(row.get('copy')),
                       _number(row.get('face_over')), _number(row.get('body_over')), scale, racer,
-                      _number(row.get('copy_baseline')))
+                      _number(row.get('copy_baseline')),
+                      None if (bodies := _number(row.get('body_probes'))) is None else int(bodies),
+                      _number(row.get('face_clarity')), _number(row.get('body_clarity')))
 
 
 def vast_home() -> Path:
@@ -332,6 +340,8 @@ def load_run(path: Path) -> Run:
     pattern = re.compile(r'(?:\[([^\]]+)\] )?step (\d+)/\d+ loss (\S+) avg \S+ lr (\S+)')
     seen_errors = set()
     resumed: list[int] = []
+    swept: set[int] = set()  # the steps of the region sweeps the log names
+    thrown: set[int] = set()  # those of them a later resume went back over, not swept again since
     def back_to(step: int) -> None:
         """The run goes on from here: what it warned about in the steps after it is not part of it any more."""
         for line in [e for e in errors if (m := re.search(r'\bStep (\d+)\b', e)) and int(m.group(1)) > step]:
@@ -346,9 +356,14 @@ def load_run(path: Path) -> Run:
                          if match is None and 'Resumed training state from ' in line else None)
                 if again:
                     resumed.append(int(again.group(1)))
+                    thrown.update(s for s in swept if s > resumed[-1])
                     if not racers:
                         logged = [row for row in logged if row[1] <= resumed[-1]]
                         back_to(resumed[-1])
+                elif match is None and 'Region sweep at step ' in line:
+                    if sweep := re.search(r'Region sweep at step (\d+)', line):
+                        swept.add(int(sweep.group(1)))
+                        thrown.discard(int(sweep.group(1)))
                 if match:
                     if not racers and logged and int(match.group(2)) < logged[-1][1]:
                         back_to(int(match.group(2)))
@@ -368,6 +383,12 @@ def load_run(path: Path) -> Run:
     margin = margin if isinstance(margin, int) and margin > 0 else 10
     probes = _drop_abandoned(probes, resumed, logged[-1][1] if logged else None, margin)
     probes = _drop_replaced(probes, lambda p: (p.racer, p.step), True)
+    sweeps = {}
+    for name, rows in heldout.read(path, cfg, bool(race or racers)).items():
+        rows = _drop_abandoned(rows, resumed, logged[-1][1] if logged else None, margin)
+        # a resumed sweep goes on after the last step swept before, so the thrown away rows are only known from the log
+        rows = [row for row in rows if row.racer or row.step not in thrown]
+        sweeps[name] = _drop_replaced(rows, lambda r: (r.racer, r.step), True)
     loss, lr = [], []
     loss_by_racer: dict[str, list] = {}
     lr_by_racer: dict[str, list] = {}
@@ -381,7 +402,7 @@ def load_run(path: Path) -> Run:
             lr.append(point := (step, lr_value))
             lr_by_racer.setdefault(racer, []).append(point)
     return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, samples, lr, loss,
-               errors, bool(status.get('done')), race or None, images_by_racer, loss_by_racer, lr_by_racer)
+               errors, bool(status.get('done')), race or None, images_by_racer, loss_by_racer, lr_by_racer, sweeps)
 
 
 # The files a running trainer keeps writing.
@@ -437,6 +458,13 @@ def main_probes(run: Run) -> list[ProbePoint]:
     candidates = _owner_probes(run)[1]
     norm = [p for p in candidates if p.scale == 'norm']
     return norm or candidates
+
+
+def sweep_rows(run: Run) -> list:
+    """The held-out results of whoever owns the run's result (in a race the winner, as main_probes)."""
+    race = run.race or {}
+    owner = _owner_probes(run)[0] or race.get('winner') or race.get('last')
+    return run.sweeps.get(owner if isinstance(owner, str) else '', [])
 
 
 def probe_images_of(run: Run, racer: str = '') -> dict[int, list[Path]]:
