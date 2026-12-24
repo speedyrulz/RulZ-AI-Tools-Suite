@@ -198,6 +198,7 @@ QMainWindow, #Page { background: %(bg)s; }
 #PageTitle { font-family: "%(display)s"; font-size: 18px; font-weight: 600; }
 #H2 { font-family: "%(display)s"; font-size: 14px; font-weight: 600; }
 #Muted { color: %(muted)s; }
+#FieldLabel { color: %(muted)s; font-size: 12px; }
 #Value { font-size: 14px; font-weight: 700; color: %(accent_text)s; min-width: 34px; }
 QSpinBox#Value { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 4px; min-height: 0px; }
 QSpinBox#Value:hover { border-color: %(border)s; background: %(input)s; }
@@ -221,6 +222,9 @@ QPushButton[primary="true"]:disabled { background: %(placeholder)s; border-color
 QPushButton[flat="true"] { background: transparent; border: none; border-radius: 6px; color: %(muted)s; }
 QPushButton[flat="true"]:hover { background: %(hover)s; color: %(text)s; }
 QPushButton[flat="true"]:focus { border: 2px solid %(accent)s; padding: 5px 12px; }
+
+#TopBar[compact="true"] QPushButton { padding-left: 8px; padding-right: 8px; }
+#TopBar[compact="true"] QPushButton:focus { padding-left: 7px; padding-right: 7px; }
 
 #Segment { background: %(input)s; border: 1px solid %(border)s; border-radius: 10px; }
 #Segment QPushButton { border: 2px solid transparent; border-radius: 8px; padding: 5px 13px; background: transparent; font-weight: 600; }
