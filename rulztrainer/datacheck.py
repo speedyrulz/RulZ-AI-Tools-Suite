@@ -217,12 +217,16 @@ def settle_duplicates(names: list[str], mat) -> tuple[float, float | None, list[
     while len(left) >= 2:  # each round that finds pairs sets at least one photo aside: this ends
         baseline = reference_ceiling(mat[left])
         limit = copy_limit(COPY_MAX, baseline)
-        ii, jj = np.triu_indices(len(left), k=1)
-        scores = sims[np.ix_(left, left)][ii, jj]
-        hit = np.flatnonzero(scores > limit)
-        if not len(hit):
+        # row by row over the upper triangle: a copy of sims for these photos plus the pairs' index arrays would take
+        # several times what sims itself does
+        idx = np.asarray(left)
+        found = []
+        for a in range(len(left) - 1):
+            row = sims[idx[a], idx[a + 1:]]
+            for h in np.flatnonzero(row > limit):
+                found.append((names[left[a]], names[left[a + 1 + int(h)]], float(row[h])))
+        if not found:
             break
-        found = [(names[left[ii[h]]], names[left[jj[h]]], float(scores[h])) for h in hit]
         pairs += found
         aside = {n for g in group_pairs(found) for n in g["files"][1:]}
         left = [k for k in left if names[k] not in aside]
@@ -468,6 +472,7 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
     finally:
         if todo and checker is not None:
             save_descriptors(folder, descs)
+    checker = None  # the copy detector is done with: its weights would sit in RAM beside the face and pose models
     use = [nm for nm in names if nm in descs]
     groups: list = []
     limit, baseline = COPY_MAX, None

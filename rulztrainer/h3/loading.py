@@ -428,7 +428,8 @@ def decode_video(vae, latents: torch.Tensor) -> torch.Tensor:
     z = (z * std.unsqueeze(2) + mean.unsqueeze(2)).to(next(vae.post_quant_conv.parameters()).dtype)
     x = vae.decode(z, return_dict=False)[0][0].transpose(0, 1).float()  # [F, 3, H, W], ImageNet space
     pm, ps = _pixel_norm(x)
-    return ((x * ps + pm) * 2.0 - 1.0).clamp(-1, 1)
+    # in place: x is this call's own tensor, and a clip's frames in fp32 are GBs
+    return x.mul_(ps).add_(pm).mul_(2.0).sub_(1.0).clamp_(-1, 1)
 
 
 def grad_vae(vae):

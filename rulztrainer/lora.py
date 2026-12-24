@@ -2225,14 +2225,24 @@ def fit_ranks_to_file(injected: dict[str, LoRALinear], path) -> int:
 
 
 def parse_comfy_lora(state: dict[str, torch.Tensor], default_alpha: float | None = None,
-                     alpha_pattern: dict | None = None, loha_as_lora: bool = False) -> dict[str, tuple]:
+                     alpha_pattern: dict | None = None, loha_as_lora: bool = False,
+                     keep_half: bool = False) -> dict[str, tuple]:
     """Return {module_name: (kind, first, second, scale)} from a ComfyUI/PEFT-style LoRA file or a LyCORIS LoKr
     file: ("lora", down, up, scale) or ("lokr", w1, w2, scale). Fused qkv is split. default_alpha / alpha_pattern:
     the alpha for LoRA entries without an .alpha tensor (PEFT files keep it in their metadata: lora_alpha, and per
     module where it differs). LoKr factors are rebuilt from their low-rank parts (w_a @ w_b x alpha / rank) when a
     file stores them that way; Tucker (lokr_t2) is not read. LoHa: a rank-r^2 "lora" entry, or its built change as a
-    "lokr" one when that is cheaper (loha_as_lora: always the "lora" entry); GLoRA is refused."""
+    "lokr" one when that is cheaper (loha_as_lora: always the "lora" entry); GLoRA is refused. The factors are fp32;
+    keep_half: one the file stores in bf16 or fp16 stays in that type, half the memory, for a caller that keeps the
+    entries and casts each factor before it computes (built factors are fp32 all the same)."""
     out: dict[str, tuple] = {}
+
+    def stored(t: torch.Tensor) -> torch.Tensor:
+        """A factor as the file has it, in the type the caller asked for."""
+        if keep_half and t.dtype in (torch.bfloat16, torch.float16):
+            return t.clone()  # a copy: load_file's tensors are the mapped file, which would stay open
+        return t.float()
+
     stems = set()
     for k in state:
         for suf in (".lora_down.weight", ".lora_up.weight", ".lora_A.weight", ".lora_B.weight"):
@@ -2251,7 +2261,7 @@ def parse_comfy_lora(state: dict[str, torch.Tensor], default_alpha: float | None
         def factor_of(part):
             w = state.get(f"{stem}.{part}")
             if w is not None:
-                return w.float()
+                return stored(w)
             wa, wb = state.get(f"{stem}.{part}_a"), state.get(f"{stem}.{part}_b")
             if wa is None or wb is None:
                 return None
@@ -2297,7 +2307,7 @@ def parse_comfy_lora(state: dict[str, torch.Tensor], default_alpha: float | None
         alpha = state.get(f"{stem}.alpha")
         alpha = float(alpha) if alpha is not None else (alpha_pattern or {}).get(name, default_alpha)
         scale = (float(alpha) / rank) if alpha is not None else 1.0
-        down, up = down.float(), up.float()
+        down, up = stored(down), stored(up)
         if name.endswith(".proj.qkv"):
             for n, part in zip("qkv", up.chunk(3, 0)):
                 out[name[: -len("qkv")] + n] = ("lora", down, part.contiguous(), scale)
@@ -2442,7 +2452,7 @@ def _add_conv_extra(model: nn.Module, conv: nn.Conv2d, entry: tuple, strength: f
             or down.shape[1] != conv.in_channels or tuple(down.shape[2:]) != tuple(conv.kernel_size)
             or up.shape[0] != conv.out_channels or up.shape[1] != down.shape[0] or tuple(up.shape[2:]) != (1, 1)):
         return False
-    model.__dict__.setdefault("_rz_conv_extras", []).append((conv, down.float(), up.float(), scale * strength))
+    model.__dict__.setdefault("_rz_conv_extras", []).append((conv, down, up, scale * strength))
     return True
 
 
@@ -2485,8 +2495,9 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
     if convert is not None:
         state = convert(state)
     peft_meta = read_peft_metadata(path)
+    # keep_half: the extras stay in RAM for the whole run, and every forward casts them to its own dtype
     entries = parse_comfy_lora(state, default_alpha=peft_meta.get("lora_alpha"),
-                               alpha_pattern=peft_meta.get("alpha_pattern"))
+                               alpha_pattern=peft_meta.get("alpha_pattern"), keep_half=True)
     biases = parse_bias_diffs(state)
     res = LayerResolver(model, rename, kohya=any(k.startswith("lora_unet_") for k in state))
 

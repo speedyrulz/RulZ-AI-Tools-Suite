@@ -34,7 +34,7 @@ import torch
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
-from ..familycommon import auto_quant
+from ..familycommon import auto_quant, select_hidden_states
 from ..fibo.loading import place_text_encoder
 from ..flux3.loading import _gpu_gb, gated_error, is_gated_error, pad_embeds  # noqa: F401 (pad_embeds: the same batch)
 from ..moss import loading as moss_loading
@@ -182,10 +182,9 @@ def encode_prompts(text_encoder, tokenizer, prompts: list[str], max_length: int 
     """Text features for each prompt: [512, 12288] bf16 on the CPU, in one forward."""
     parts = [tokenize(tokenizer, p, max_length) for p in prompts]
     device = _input_device(text_encoder)
-    out = text_encoder(input_ids=torch.cat([i for i, _ in parts]).to(device),
-                       attention_mask=torch.cat([m for _, m in parts]).to(device), output_hidden_states=True,
-                       use_cache=False)
-    hidden = torch.stack([out.hidden_states[i].to(torch.bfloat16).cpu() for i in SELECT_LAYERS], dim=2)  # [B, 512, 3, D]
+    states = select_hidden_states(text_encoder, SELECT_LAYERS, input_ids=torch.cat([i for i, _ in parts]).to(device),
+                                  attention_mask=torch.cat([m for _, m in parts]).to(device), use_cache=False)
+    hidden = torch.stack([states[i].to(torch.bfloat16).cpu() for i in SELECT_LAYERS], dim=2)  # [B, 512, 3, D]
     return [row.reshape(row.shape[0], -1).clone() for row in hidden]
 
 
