@@ -287,6 +287,12 @@ namespace RulZ.ImageTournament
         {
             int pad = SidePad, h = NM.Px(58), y = (_pickBar.Height - h) / 2;
             int bw = Math.Max(NM.Px(200), Math.Min(NM.Px(340), (_pickBar.Width - 2 * pad) * 3 / 10));
+            if (_both.Visible)
+            {
+                // The icons between them always fit: the Keep buttons give way.
+                int icons = _both.SizeFor(true).Width + NM.Px(8) + _later.SizeFor(true).Width + (_cull.Visible ? NM.Px(8) + _cull.SizeFor(true).Width : 0);
+                bw = Math.Max(NM.Px(80), Math.Min(bw, (_pickBar.Width - 2 * pad - 2 * NM.Px(16) - icons) / 2));
+            }
             _left.Bounds = new Rectangle(pad, y, bw, h);
             _right.Bounds = new Rectangle(_pickBar.Width - pad - bw, y, bw, h);
             int middleX = _left.Visible ? _left.Right + NM.Px(16) : pad;
