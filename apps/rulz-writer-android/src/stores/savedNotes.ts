@@ -1,7 +1,7 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import { loadPref, savePref } from '../lib/native'
-import { sanitizeSaved, type SavedStore } from '../lib/savedNotes'
+import { addToNote, retryPrefix, sanitizeSaved, type SavedStore } from '../lib/savedNotes'
 
 // The saved instructions and the drafts, kept on the phone (as resultPicks.ts does it: read first, one write at a time,
 // tried again). While the stored value can't be read nothing is written: that would replace a list never seen.
@@ -25,6 +25,8 @@ interface SavedNotesStore extends SavedStore {
   remove: (id: string) => void
   /** Undefined forgets the draft. */
   setDraft: (key: string, text: string | undefined) => void
+  /** The job is accepted, rejected or closed: the note typed for its Retry goes. */
+  dropRetry: (computerId: string, jobId: string) => void
 }
 
 let known = false
@@ -35,10 +37,18 @@ let told = false
 let writing: Promise<void> = Promise.resolve()
 /** Drafts forgotten while the stored value could not be read: those must not come back. */
 const goneDrafts = new Set<string>()
+const goneRetries = new Set<string>()
+const ofJob = (key: string, prefix: string): boolean => key === prefix || key.startsWith(`${prefix}\n`)
+/** The instruction being typed under the list. */
+export const NEW_DRAFT = 'new'
 
 async function read(): Promise<void> {
   let failed = false
-  const stored = await loadPref<SavedStore | null>(PREF, null, (why) => void (failed ||= why === 'failed'), sanitizeSaved)
+  const onTrouble = (why: string): void => {
+    if (why === 'failed') failed = true
+    else toast.error('Some of your saved instructions are damaged and could not be read. They were put aside on the phone, not deleted.')
+  }
+  const stored = await loadPref<SavedStore | null>(PREF, null, onTrouble, sanitizeSaved)
   if (failed) {
     useSavedNotes.setState({ unread: true })
     timer ??= setTimeout(() => void useSavedNotes.getState().flush(), RETRY_MS)
@@ -49,10 +59,15 @@ async function read(): Promise<void> {
     if (!stored) return { unread: false }
     // What was added before the read goes after the stored list.
     const notes = [...stored.notes, ...now.notes.filter((n) => !stored.notes.some((s) => s.text === n.text))]
-    const old = Object.fromEntries(Object.entries(stored.drafts).filter(([k]) => !goneDrafts.has(k)))
-    return { unread: false, notes, drafts: { ...old, ...now.drafts } }
+    const old = Object.fromEntries(Object.entries(stored.drafts).filter(([k]) => k === NEW_DRAFT || (!goneDrafts.has(k) && ![...goneRetries].some((p) => ofJob(k, p)))))
+    const drafts = { ...old, ...now.drafts }
+    // The one typed before was never on screen, so nothing typed since stands for it.
+    const [before, since] = [old[NEW_DRAFT], now.drafts[NEW_DRAFT]]
+    if (before?.trim() && since?.trim() && before !== since) drafts[NEW_DRAFT] = addToNote(before, since)
+    return { unread: false, notes, drafts }
   })
   goneDrafts.clear()
+  goneRetries.clear()
 }
 
 function note(pause = WRITE_PAUSE_MS): void {
@@ -109,6 +124,12 @@ export const useSavedNotes = create<SavedNotesStore>((set, get) => ({
   remove: (id) => {
     set((s) => ({ notes: s.notes.filter((n) => n.id !== id) }))
     note(0)
+  },
+
+  dropRetry: (computerId, jobId) => {
+    const prefix = retryPrefix(computerId, jobId)
+    if (!known) goneRetries.add(prefix)
+    for (const key of Object.keys(get().drafts)) if (ofJob(key, prefix)) get().setDraft(key, undefined)
   },
 
   setDraft: (key, text) => {

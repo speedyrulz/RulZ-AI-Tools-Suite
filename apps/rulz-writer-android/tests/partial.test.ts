@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { NovelAction } from '../src/shared/novel'
 import type { WritingJob } from '../src/shared/phone'
-import { choose, partsOf, partWith, regionOf, splitParagraphs, splitRegion, splitSentences, type Parts } from '../src/lib/partial'
+import { breakChange, choose, partsOf, partWith, regionOf, splitParagraphs, splitRegion, splitSentences, type Parts } from '../src/lib/partial'
 import { wordDiff, type DiffPart } from '../src/lib/wordDiff'
 
 // Keeping parts of an AI result: the five rules of docs/PLAN-ten-features.md (F4), with random texts, places and ticks.
@@ -288,5 +288,19 @@ describe('the word diff', () => {
   it('partWith without ticks given takes everything', () => {
     const region = regionOf({ action: 'continue', cursor: 0, selection: null }, { text: 'A.\n\nB.', generated: 'A.\n\nB.' }, '')!
     expect(partWith(region, splitRegion(region)!, [])).toBe('A.\n\nB.')
+  })
+})
+
+describe('single quotation marks', () => {
+  it('no sentence ends inside speech, and an apostrophe is no quotation mark', () => {
+    expect(splitSentences('‘Stop. Wait. Run.’ He did. She stayed.')).toEqual(['‘Stop. Wait. Run.’ ', 'He did. ', 'She stayed.'])
+    expect(splitSentences("'Stop. Don't. Run.' He did. She stayed.")).toEqual(["'Stop. Don't. Run.' ", 'He did. ', 'She stayed.'])
+    expect(splitSentences('It’s late. The dogs’ bowl was empty. He’d gone.')).toEqual(['It’s late. ', 'The dogs’ bowl was empty. ', 'He’d gone.'])
+  })
+  it('a change that only moves a line break says so', () => {
+    expect(breakChange('A one.\n\n', 'A one. ')).toBe('No line break after this')
+    expect(breakChange('A one. ', 'A two.\n\n')).toBe('Line break after this')
+    expect(breakChange('A one. ', 'A two. ')).toBe('')
+    expect(breakChange('A one.\n\n', '')).toBe('')
   })
 })

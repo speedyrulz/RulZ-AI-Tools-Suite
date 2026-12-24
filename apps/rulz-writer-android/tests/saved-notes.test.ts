@@ -104,6 +104,18 @@ describe('the list', () => {
     await a.flush()
     expect(stored().drafts).toEqual({})
   })
+  it('a half-typed instruction that could not be read is not lost to what is typed since', async () => {
+    h.prefs.savedNotes = { notes: [], drafts: { new: 'Half typed' } }
+    h.failRead = true
+    const a = await start()
+    a.s().setDraft('new', 'x')
+    a.s().add('x')
+    a.s().setDraft('new', undefined)
+    h.failRead = false
+    await a.flush()
+    expect(stored().notes.map((n) => n.text)).toEqual(['x'])
+    expect(stored().drafts).toEqual({ new: 'Half typed' })
+  })
   it('a failed write is said once and tried again', async () => {
     const a = await start()
     h.failWrite = true

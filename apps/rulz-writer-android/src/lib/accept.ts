@@ -83,8 +83,8 @@ export interface AcceptEnv {
   scenePath: (job: WritingJob) => string | null
   applyText: (text: string) => Promise<boolean>
   keepSticky: (job: WritingJob, ids: string[]) => Promise<void>
-  /** The scene has the text: the choice is used up, and text typed in the other alternatives is kept. */
-  accepted: (id: string, alt: number) => void
+  /** The scene has the text (`typed`: by hand): the choice is used up, and text typed in the other alternatives is kept. */
+  accepted: (id: string, alt: number, typed?: string) => void
   dismiss: (id: string) => Promise<void>
 }
 
@@ -131,7 +131,7 @@ export async function acceptResult(env: AcceptEnv, id: string, altIndex: number)
   accepting.add(id)
   try {
     if (!(await env.applyText(choice.text))) return { ok: false, reason: NOT_SAVED_MESSAGE }
-    env.accepted(id, altIndex)
+    env.accepted(id, altIndex, pick?.edit)
     const sticky = job.result?.kind === 'prose' ? job.result.newSticky : []
     if (sticky.length) await env.keepSticky(job, sticky)
     // (Gone from the phone at once. The computer hears it when it can.)

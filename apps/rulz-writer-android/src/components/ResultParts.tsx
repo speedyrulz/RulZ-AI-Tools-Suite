@@ -8,7 +8,7 @@ import { stampOf } from '../lib/capture'
 import { copyText } from '../lib/clipboard'
 import { cn } from '../lib/format'
 import { scenePath, stickyOps } from '../lib/outlineOps'
-import type { Split } from '../lib/partial'
+import { breakChange, type Split } from '../lib/partial'
 import { trimContext, wordDiff } from '../lib/wordDiff'
 import { useScene } from '../stores/editor'
 import { useJobs } from '../stores/jobs'
@@ -47,7 +47,7 @@ export const acceptEnv: AcceptEnv = {
     const ops = stickyOps(project.outline, job.request.sceneId, ids)
     if (ops) await useProject.getState().patchOutline(ops)
   },
-  accepted: (id, alt) => useResultPicks.getState().accepted(id, alt),
+  accepted: (id, alt, typed) => useResultPicks.getState().accepted(id, alt, typed),
   dismiss: (id) => useJobs.getState().dismiss(id)
 }
 
@@ -72,7 +72,13 @@ function Tick({ checked, disabled, onChange, children }: { checked: boolean; dis
 /** A change in a passage, with what it takes out and puts in. */
 function Change({ before, after }: { before: string; after: string }) {
   const parts = useMemo(() => wordDiff(before.trim(), after.trim()), [before, after])
-  return <DiffText parts={parts} />
+  const breaks = breakChange(before, after)
+  return (
+    <>
+      <DiffText parts={parts} />
+      {breaks && <span className="mt-1 block text-[12px] text-muted">{breaks}</span>}
+    </>
+  )
 }
 
 /** The parts of a result, each with a tick. */
@@ -141,10 +147,12 @@ export function useKeptTexts(): KeptText[] {
 
 function KeptCard({ kept }: { kept: KeptText }) {
   const [asking, setAsking] = useState(false)
+  const outline = useProject((s) => s.state?.outline)
+  const title = kept.sceneTitle || (outline && kept.sceneId && findScene(outline, kept.sceneId)?.scene.title) || 'A scene'
   return (
     <li className="space-y-2 rounded-2xl border border-border bg-panel p-3.5">
       <div>
-        <p className="text-[14px] font-medium break-words">{kept.sceneTitle || 'A scene'}</p>
+        <p className="text-[14px] font-medium break-words">{title}</p>
         <p className="text-[12px] text-faint">
           {kept.label} · written {stampOf(kept.at)}
         </p>
@@ -173,7 +181,7 @@ export function KeptTexts({ list }: { list: KeptText[] }) {
     <section aria-label="Your kept text" className="space-y-2">
       <div>
         <h3 className="text-[14px] font-medium">Your kept text</h3>
-        <p className="text-[12.5px] text-faint">You changed these AI results by hand and did not accept them. Copy what you still need.</p>
+        <p className="text-[12.5px] text-faint">What you typed for AI results that are gone. Copy what you still need.</p>
       </div>
       <ul className="space-y-2">
         {list.map((k) => (

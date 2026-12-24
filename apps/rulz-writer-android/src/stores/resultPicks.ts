@@ -3,8 +3,10 @@ import { create } from 'zustand'
 import type { NovelAction } from '@shared/novel'
 import type { WritingJob } from '@shared/phone'
 import type { PickState } from '../lib/partial'
+import { retryNotes } from '../lib/savedNotes'
 import { loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
+import { useSavedNotes } from './savedNotes'
 
 // What the owner chose from AI results: the parts left out, and text typed over them, per job and alternative. Kept on
 // the phone until the result is accepted or rejected. When the computer forgets the job first (it keeps jobs only while
@@ -65,8 +67,8 @@ interface ResultPicksStore extends Stored {
   setEdit: (job: WritingJob, alt: number, original: string, edit: string | undefined, place: PickPlace) => void
   /** The result was accepted or rejected (or its card closed): its choices go. */
   drop: (jobId: string) => void
-  /** One alternative was accepted: text typed in the others is kept, the rest goes. */
-  accepted: (jobId: string, alt: number) => void
+  /** One alternative was accepted, with this text typed over it: text typed in the others is kept, the rest goes. */
+  accepted: (jobId: string, alt: number, typed?: string) => void
   /** The computer answered which jobs it has in a folder. `has`: the job is listed, or reached the phone since it was asked. */
   listed: (computerId: string, folder: string, has: (jobId: string) => boolean) => Promise<void>
   deleteKept: (id: string) => void
@@ -106,7 +108,11 @@ function keepText(kept: Record<string, KeptText>, p: ResultPick): void {
 
 async function read(): Promise<void> {
   let failed = false
-  const stored = await loadPref<Stored | null>(PREF, null, (why) => void (failed ||= why === 'failed'), (v) => sanitizePicks(v))
+  const onTrouble = (why: string): void => {
+    if (why === 'failed') failed = true
+    else toast.error('Some of the text you typed for AI results is damaged and could not be read. It was put aside on the phone, not deleted.')
+  }
+  const stored = await loadPref<Stored | null>(PREF, null, onTrouble, (v) => sanitizePicks(v))
   if (failed) {
     timer ??= setTimeout(() => void useResultPicks.getState().flush(), RETRY_MS)
     return
@@ -237,12 +243,12 @@ export const useResultPicks = create<ResultPicksStore>((set, get) => {
       settle((p) => p.computerId === computerId && p.jobId === jobId, () => false)
     },
 
-    accepted: (jobId, alt) => {
+    accepted: (jobId, alt, typed) => {
       const computerId = pickComputer()
       if (!known) goneJobs.set(jobKey(computerId, jobId), true)
       settle((p) => p.computerId === computerId && p.jobId === jobId, (p) => p.alt !== alt)
-      // The computer forgot the job while its text was being saved: that text is in the scene now.
-      for (const k of Object.values(get().kept)) if (k.computerId === computerId && k.jobId === jobId && k.alt === alt) get().deleteKept(k.id)
+      // The computer forgot the job while its text was being saved: that text is in the scene now. (Any other is not.)
+      for (const k of Object.values(get().kept)) if (k.computerId === computerId && k.jobId === jobId && k.alt === alt && k.text === typed) get().deleteKept(k.id)
     },
 
     listed: async (computerId, folder, has) => {
@@ -251,6 +257,20 @@ export const useResultPicks = create<ResultPicksStore>((set, get) => {
       const here = new Set(Object.values(get().picks).filter((p) => has(p.jobId)).map((p) => p.jobId))
       await get().ready()
       settle((p) => p.computerId === computerId && p.folder === folder && p.at <= at && !here.has(p.jobId) && !has(p.jobId), () => true)
+      // The notes typed for Retry too: their card is gone.
+      await useSavedNotes.getState().ready()
+      const notes = retryNotes(useSavedNotes.getState().drafts).filter((n) => n.computerId === computerId && n.folder === folder && !has(n.jobId))
+      if (!notes.length) return
+      const kept = { ...get().kept }
+      for (const { key, computerId, folder, jobId, sceneId, label, text } of notes) {
+        // (Kept before, when the app was closed in between.)
+        if (text.trim() && kept[key]?.text !== text) kept[key] = { id: key, computerId, folder, jobId, alt: -1, label: `Note for Retry, ${label}`, sceneId, text, at: Date.now() }
+      }
+      set({ kept })
+      note(0)
+      await get().flush()
+      // Let go only once it is safe under the kept texts; else the next listing tries again.
+      if (known && !changed) for (const n of notes) useSavedNotes.getState().setDraft(n.key, undefined)
     },
 
     deleteKept: (id) => {

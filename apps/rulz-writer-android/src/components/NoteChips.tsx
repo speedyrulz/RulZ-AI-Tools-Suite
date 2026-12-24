@@ -1,7 +1,7 @@
 import { BookmarkPlus, Check, Pencil, Plus, Settings2, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { addToNote, type SavedNote } from '../lib/savedNotes'
-import { useSavedNotes } from '../stores/savedNotes'
+import { NEW_DRAFT as NEW, useSavedNotes } from '../stores/savedNotes'
 import { AskFirst } from './ResultParts'
 import { Button, Sheet, Textarea } from './ui'
 
@@ -43,8 +43,6 @@ export function NoteChips({ note, onChange }: { note: string; onChange: (note: s
     </div>
   )
 }
-
-const NEW = 'new'
 
 function ManageNotes({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const notes = useSavedNotes((s) => s.notes)

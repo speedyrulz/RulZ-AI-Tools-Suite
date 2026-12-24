@@ -75,6 +75,21 @@ export const useJobs = create<JobsStore>((set, get) => {
     await writing
   }
 
+  /**
+   * A job of another project that still counts as running, though the computer was restarted: it answers null for a job
+   * it does not know, and refuses one of a project that is not open (that one may still run).
+   */
+  const checkElsewhere = async (folder: string): Promise<void> => {
+    const { computerId } = link
+    for (const { id } of Object.values(get().jobs).filter((j) => j.folder !== folder && isRunning(j))) {
+      const asked = Date.now()
+      const job = await link.invoke('writing:job', id).catch(() => undefined)
+      if (link.computerId !== computerId) return
+      if (job === null && (get().receivedAt[id] ?? 0) <= asked) set((s) => ({ jobs: reduceJobs(s.jobs, { type: 'remove', id }) }))
+      else if (job) set((s) => (s.jobs[id] ? { jobs: reduceJobs(s.jobs, { type: 'update', job }) } : s))
+    }
+  }
+
   return {
     jobs: {},
     memos: {},
@@ -153,6 +168,7 @@ export const useJobs = create<JobsStore>((set, get) => {
         // Choices made from a job this computer has forgotten. (A job that reached the phone after the listing was asked
         // for is in `jobs` still.)
         if (link.computerId === computerId) void useResultPicks.getState().listed(computerId ?? '', folder, (id) => listed.has(id) || !!get().jobs[id])
+        if (link.computerId === computerId) void checkElsewhere(folder)
         return true
       } catch {
         // The next reconnect asks again.

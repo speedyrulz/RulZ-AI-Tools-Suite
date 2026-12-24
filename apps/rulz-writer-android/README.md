@@ -95,6 +95,15 @@ choose a path or type an action, and use the map to return to earlier passages. 
   alternatives and what each changes; **Accept** puts it in the scene and saves it, **Reject** forgets it. If you
   changed the scene after starting, Accept says "The text changed since this was written." instead of overwriting.
   Results are kept on the computer until you accept or reject them, so they are there again after the phone slept.
+  - **Keep only the good parts** (0.22.0): tick the paragraphs or changes you want, or **Edit** the new text first, then
+    accept it as one Undo step. What you typed is kept on the phone until you accept or reject the result; if the
+    computer forgets the result first (LLM Suite was restarted), it stays under **Your kept text** in the Writing sheet.
+    A rewrite that changes every sentence can't be split: edit it, or take it whole.
+  - **Stop** keeps the alternatives that were already written (0.22.0).
+  - **Retry** (0.22.0) runs a finished, stopped or failed job again with a changed note. The old result stays until you
+    accept or reject it. If the scene changed since, you choose the passage again. Summaries take no note.
+  - **Saved instructions** (0.22.0): keep notes you use often, one list for all projects on this phone; a tap adds one to
+    your note and never replaces what you typed.
 - **Summaries and outline proposals**: summarize a scene or chapter, plan chapters, plan the scenes of a chapter;
   accept them into the outline. Names the AI used that aren't in the story bible are listed.
 - **Bible**: entries by kind; open one to edit its file (the front matter is part of the text and is saved as it is),

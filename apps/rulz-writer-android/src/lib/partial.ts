@@ -138,6 +138,14 @@ export function partWith(r: Region, split: Split, ticks: readonly boolean[]): st
   return split.head + split.stretches.map((s) => (s.part === null || on(s.part) ? s.new : s.old)).join('') + split.tail
 }
 
+/** What a change does to the line breaks after it, which the marked words don't show. */
+export function breakChange(before: string, after: string): string {
+  if (!before.trim() || !after.trim()) return ''
+  const breaks = (s: string): number => (s.slice(s.trimEnd().length).match(/\r\n?|\n/g) ?? []).length
+  const [was, is] = [breaks(before), breaks(after)]
+  return was > is ? (is ? 'Fewer line breaks after this' : 'No line break after this') : was < is ? (was ? 'More line breaks after this' : 'Line break after this') : ''
+}
+
 // ---- sentences -----------------------------------------------------------------------------------------------------
 
 const ENDS = '.!?…‽؟۔।॥'
@@ -145,7 +153,16 @@ const CJK_ENDS = '。！？｡'
 const CLOSERS = '"\'”’»›)]}*_」』）》】〉'
 const OPENERS = '"\'“‘„«‹([{*_「『（《【〈¿¡'
 /** What opens speech, and what ends it. No sentence ends inside speech, so a quotation mark never loses its pair. */
-const SPEECH: Record<string, string> = { '"': '"', '“': '”', '„': '“”', '«': '»', '»': '«', '「': '」', '『': '』' }
+const SPEECH: Record<string, string> = { '"': '"', "'": "'", '‘': '’', '‚': '‘’', '“': '”', '„': '“”', '«': '»', '»': '«', '「': '」', '『': '』' }
+/** Single quotation marks are apostrophes too: these open speech only before a word, and end it only after one. */
+const SINGLE = '\'‘’'
+const opensSpeech = (text: string, i: number): boolean => {
+  if (!SPEECH[text[i]]) return false
+  if (text[i] !== "'" && text[i] !== '‘') return true
+  const [before, next] = [text[i - 1] ?? ' ', text[i + 1] ?? ' ']
+  return (/\s/.test(before) || OPENERS.includes(before) || before === '—' || before === '–') && !/\s/.test(next)
+}
+const endsSpeech = (text: string, i: number, marks: string): boolean => marks.includes(text[i]) && !(SINGLE.includes(text[i]) && /[\p{L}\p{N}]/u.test(text[i + 1] ?? ''))
 const ABBREVIATIONS = new Set(
   'mr mrs ms mx dr prof st sr jr rev hon capt cpt lt col gen sgt cmdr maj pvt gov sen rep pres supt insp messrs mme mlle mt ft vs etc al approx dept est inc ltd co corp vol ch pg pp fig ca cf eg ie bzw usw nr hr fr abb bd ggf evtl sog sra srta ud uds dña av bld blvd ave jan feb mar apr jun jul aug sep sept oct nov dec'.split(' ')
 )
@@ -184,12 +201,12 @@ export function splitSentences(text: string): string[] {
       continue
     }
     if (speechEnd) {
-      if (speechEnd.includes(c)) {
+      if (endsSpeech(text, i, speechEnd)) {
         speechEnd = ''
         // 「…。」「…」: one speech right after another.
         if (CJK_ENDS.includes(text[i - 1]) && '「『“'.includes(text[i + 1] ?? ' ')) cut(i + 1)
       }
-    } else if (SPEECH[c]) speechEnd = SPEECH[c]
+    } else if (opensSpeech(text, i)) speechEnd = SPEECH[c]
     else if (CJK_ENDS.includes(c)) {
       // These end a sentence without a space after them.
       const next = text[i + 1] ?? ''

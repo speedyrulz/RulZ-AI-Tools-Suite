@@ -18,6 +18,36 @@ export function addToNote(note: string, saved: string): string {
   return /\s$/.test(note) ? note + saved : `${note}\n${saved}`
 }
 
+/** Where a note typed for Retry is kept. It says what it was for: the computer can forget the job before the phone is on. */
+export const retryPrefix = (computerId: string, jobId: string): string => `retry:${computerId}\n${jobId}`
+export function retryKey(computerId: string, job: { id: string; folder: string; label: string; request: { sceneId: string | null } }): string {
+  return `${retryPrefix(computerId, job.id)}\n${JSON.stringify([job.folder, job.request.sceneId, job.label])}`
+}
+
+export interface RetryNote {
+  key: string
+  computerId: string
+  jobId: string
+  folder: string
+  sceneId: string | null
+  label: string
+  text: string
+}
+
+/** The notes typed for Retry among the drafts. */
+export function retryNotes(drafts: Record<string, string>): RetryNote[] {
+  return Object.entries(drafts).flatMap(([key, text]) => {
+    const m = /^retry:([^\n]*)\n([^\n]*)\n(.+)$/s.exec(key)
+    if (!m) return []
+    try {
+      const [folder, sceneId, label] = JSON.parse(m[3]) as [string, string | null, string]
+      return [{ key, computerId: m[1], jobId: m[2], folder, sceneId, label, text }]
+    } catch {
+      return []
+    }
+  })
+}
+
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /** The usable part of a stored value, and whether all of it was. */

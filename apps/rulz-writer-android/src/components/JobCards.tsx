@@ -17,6 +17,7 @@ import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
 import { link } from '../lib/remote'
 import { useSavedNotes } from '../stores/savedNotes'
+import { retryKey } from '../lib/savedNotes'
 import { pickComputer, pickKey, typedText, useResultPicks } from '../stores/resultPicks'
 import { useUi } from '../stores/ui'
 import { NoteChips } from './NoteChips'
@@ -107,13 +108,10 @@ export const retryEnv: RetryEnv = {
   run: (req) => useJobs.getState().run(req)
 }
 
-/** Where a retry note being typed is kept (stores/savedNotes.ts). */
-const retryKey = (jobId: string): string => `retry:${pickComputer()}\n${jobId}`
-
 /** The note goes with the job: accepted, rejected or closed. */
 useJobs.subscribe((now, before) => {
   if (now.removedAt === before.removedAt) return
-  for (const id of Object.keys(now.removedAt)) if (now.removedAt[id] !== before.removedAt[id]) useSavedNotes.getState().setDraft(retryKey(id), undefined)
+  for (const id of Object.keys(now.removedAt)) if (now.removedAt[id] !== before.removedAt[id]) useSavedNotes.getState().dropRetry(pickComputer(), id)
 })
 
 /** Follows everything `retryBlock` and `retryNeed` look at. */
@@ -160,7 +158,7 @@ function ChoosePassage({ text, selection, passage, onChoose }: { text: string; s
 
 function RetrySheet({ job, onClose }: { job: WritingJob; onClose: () => void }) {
   useRetryState(job)
-  const key = retryKey(job.id)
+  const key = retryKey(pickComputer(), job)
   const draft = useSavedNotes((s) => s.drafts[key])
   const note = draft ?? job.request.note
   const text = useScene((s) => s.buffer?.text ?? '')
