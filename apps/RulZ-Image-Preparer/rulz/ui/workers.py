@@ -20,8 +20,7 @@ from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask  # noqa: F401 - the
 
 # A file of these types takes its name: captions go by name alone, so a picture saved as photo.png beside
 # another picture or a video "photo" would take over its caption.
-_TAKES_NAME = imageio.IMAGE_EXTS | {".gif", ".heic", ".heif", ".avif", ".jxl",
-                                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+_TAKES_NAME = imageio.IMAGE_EXTS | {".gif", ".jxl", ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 
 
 def _total_memory() -> int | None:
@@ -60,6 +59,7 @@ class ImageItem:
     preview: object = None  # QPixmap of the processed thumbnail
     preview_key: tuple | None = None
     error: str | None = None
+    why: str = ""  # said on the card when it can't be read and there is something to do about it
     removed: bool = False  # taken out of the list (its thumbnail isn't loaded any more)
     key: str = ""  # path_key(path) as worked out when it was added
     stamp: tuple[int, int] | None = None  # the file's size and time changed when it was added or last looked at
@@ -68,6 +68,8 @@ class ImageItem:
     size: tuple[int, int] | None = None  # (width, height) of the full picture, upright (set by ThumbLoad)
     fingerprint: checks.Print | None = None  # to find pictures that look like it (set by ThumbLoad)
     alike: tuple[int, int, int] | None = None  # (group, its place in there, how many): showing.py
+    # Whether it is saved as PNG for its transparency (batch.becomes_png), and the stamp of the file that was looked at
+    as_png: tuple[tuple[int, int], bool] | None = None
     hidden: bool = False  # the Show filter hides its card: showing.py
 
     @property
@@ -121,8 +123,8 @@ def _fingerprint(img: np.ndarray, thumb: np.ndarray, side: int, width: int, heig
 
 
 class ThumbLoad(QRunnable):
-    """A picture's thumbnail for the grid. Its full size and fingerprint are noted on the item on the way, before the
-    thumbnail is sent, so no file is read for them again."""
+    """A picture's thumbnail for the grid. Its full size and fingerprint, and whether it is a HEIC or AVIF with
+    transparency, are noted on the item on the way, before the thumbnail is sent, so no file is read for them again."""
 
     def __init__(self, item: ImageItem, emitter: _Emitter, side: int = config.THUMB_MAX_SIDE):
         super().__init__()
@@ -133,16 +135,18 @@ class ThumbLoad(QRunnable):
         self.item = self.emitter = None  # as in RenderThumb: PySide6 may never free this job
         if item.removed:
             return
+        stamp = file_stamp(item.path)
         if item.stamp is None:  # one that is known stays: it is what the painted areas were made for
-            item.read_stamp = file_stamp(item.path)
+            item.read_stamp = stamp
         try:
             img, (height, width) = imageio.load_sized(item.path, self.side)
             result = imageio.to_8bit(imageio.shrink(img, self.side))
             item.size = width, height
             item.fingerprint = _fingerprint(img, result, self.side, width, height)
+            item.as_png = (stamp, batch.becomes_png(item.path, item.path.name, img)) if stamp else None
             del img  # not held while the signal is sent
         except Exception as e:  # noqa: BLE001 - reported on the card
-            item.size = item.fingerprint = None  # what an earlier file had
+            item.size = item.fingerprint = item.as_png = None  # what an earlier file had
             result = without_traceback(e)
         emitter.done.emit(item, result)
 
@@ -240,8 +244,10 @@ def _media_in(folder: Path) -> dict[str, set[str]]:
     return found
 
 
-def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: str = batch.KEEP) -> list[Path]:
-    """Same file names in out_dir, with the extension `file_types` asks for; never overwrite any picture in the
+def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: str = batch.KEEP,
+                 as_png=()) -> list[Path]:
+    """Same file names in out_dir, with the extension `file_types` asks for, or .png for those of `as_png` (the HEIC and
+    AVIF pictures with transparency, also ones named .jpg: see naming.py); never overwrite any picture in the
     batch or in `others` (the rest of the list: paths, or ImageItems).
 
     An ImageItem in `others` whose file isn't there now may come back, so its name is kept free as if it were. Its disk
@@ -267,7 +273,7 @@ def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: s
     used: set[str] = set()
     paths = []
     for it in items:
-        stem, ext = it.path.stem, batch.output_ext(it.path.suffix, file_types)
+        stem, ext = it.path.stem, ".png" if it in as_png else batch.output_ext(it.path.suffix, file_types)
         new, n = stem, 1
         while new.lower() in used or there.get(new.lower(), set()) - {f"{new}{ext}".lower()} \
                 or (key := path_key(dest := out_dir / f"{new}{ext}", folders)) in sources \
@@ -322,6 +328,9 @@ class SaveAll(QThread):
         self.jobs = jobs  # (source, destination, settings, shadow areas)
         self.mode = mode
         self.captions = captions or batch.Captions()
+        # The destinations chosen for a picture that becomes a PNG for its transparency: one for which that isn't so any
+        # more isn't written. None: not checked.
+        self.as_png: set[Path] | None = None
         self._cancel = False
 
     def cancel(self):
@@ -350,7 +359,7 @@ class SaveAll(QThread):
                 # Read once for the decoding, the checks and the copy; passed straight in, so save_one can let the
                 # bytes go when it is done with them.
                 batch.save_one(imageio.read(src), src.name, dst, settings, shadow, self.mode, lambda: self._cancel,
-                               _plan_save)
+                               _plan_save, None if self.as_png is None else dst in self.as_png)
                 ok = True
             except Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
                 return

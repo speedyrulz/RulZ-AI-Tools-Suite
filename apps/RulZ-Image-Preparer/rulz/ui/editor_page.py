@@ -379,6 +379,7 @@ class EditorPage(QWidget):
         self.mode_switch.set_mode(mode)
         self._leave()
         self._shown_key = None
+        self.message.setWordWrap(False)
         self.message.setText("")
         self.title.setText(item.path.name)
         self.title.setToolTip(str(item.path))
@@ -550,6 +551,7 @@ class EditorPage(QWidget):
             return  # a picture left since
         if isinstance(result, Exception):
             self.view.set_busy(False)
+            self.message.setWordWrap(True)  # on one line, a long reason made the whole window wider
             self.message.setText(f"Couldn't open: {problem_text(result)}")
             return
         self._full, image = result

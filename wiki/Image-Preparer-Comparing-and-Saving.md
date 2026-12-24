@@ -119,6 +119,8 @@ files it copied or kept and how many pictures were left out, lists the first 10 
   *All 40 pictures are saved, also the 12 the filter hides.*
 - **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked. The type can change: see
   [File formats](#file-formats).
+- Before saving, the app may show **Looking at the pictures…** for a moment: it checks which HEIC and AVIF
+  pictures need to become PNG. **Cancel** there saves nothing.
 - **No picture in the list is ever written over.** If you pick the folder the pictures came from, the copy gets
   `_prepared` added (`beach_prepared.jpg`). Two pictures with the same name from different folders become
   `beach.jpg` and `beach_prepared.jpg` (then `_prepared_2` and so on), and if one of them lives in the folder you
@@ -132,7 +134,7 @@ files it copied or kept and how many pictures were left out, lists the first 10 
 - **Every picture that is found is saved**, including ones with no changes (*No changes* on the card), so the output folder holds
   the whole set. Those are copied exactly as they are, so they don't lose any quality to being saved again. (A
   photo marked as turned sideways is saved again the right way up, as is a CMYK JPG. A TIFF that's saved as PNG
-  is written anew too.)
+  is written anew too, and so are [HEIC and AVIF](#heic-and-avif) pictures.)
 - On a PC with 16 GB of memory or more, two pictures are saved at the same time, which finishes a batch sooner.
   With **Best quality (AI)**, they're done one at a time when any picture uses JPEG artifact removal.
 - If **Best quality (AI)** is on and any picture uses JPEG artifact removal, the app makes sure the AI is set up
@@ -165,17 +167,18 @@ A caption file that lies beside a picture is copied with the saved picture.
 
 ## File formats
 
-It reads JPG, PNG, WebP, BMP and TIFF. **File types** decides which type each picture is saved as.
+It reads JPG, PNG, WebP, BMP, TIFF, HEIC and AVIF. **File types** decides which type each picture is saved as;
+[HEIC and AVIF](#heic-and-avif) pictures become JPG or PNG.
 
 **Before you publish a dataset:** cleaned and cropped JPG, PNG and WebP pictures keep the camera details, artist and
 copyright, but not the GPS location. Pictures with *No changes* are copied as they are and **keep everything, GPS
-location included**.
+location included** (HEIC and AVIF pictures are never copied: they are written anew, without it).
 
 <details>
 <summary>More details</summary>
 
 **It reads:** JPG (`.jpg`, `.jpeg`, `.jpe`, `.jfif`), PNG, WebP, BMP and TIFF, in 8-bit or 16-bit, color or
-black-and-white. Photos the camera marked as turned sideways are shown and saved the right way up.
+black-and-white, and HEIC, HEIF and AVIF. Photos the camera marked as turned sideways are shown and saved the right way up.
 
 **File types** (beside **Save all…**, and on the Auto crop screen; one setting, remembered) has two choices:
 
@@ -186,6 +189,8 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
   and so is the hidden color under fully transparent areas.
 - **Keep each picture's type:** every picture keeps its own type.
 
+With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency.
+
 **How each type is saved:**
 
 | Format | How it's saved |
@@ -195,6 +200,7 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
 | WebP | Lossless, 8-bit; transparency kept |
 | TIFF | Saved as PNG with **Training-ready**, else as TIFF. 16-bit stays 16-bit; transparency and the color profile are kept (see the limits below) |
 | BMP | 8-bit |
+| HEIC, HEIF, AVIF | Saved as JPG (quality 97), or as PNG when the picture has transparency |
 
 Transparent areas are left exactly as they were; only the visible picture is cleaned.
 
@@ -205,7 +211,7 @@ Transparent areas are left exactly as they were; only the visible picture is cle
 - These TIFFs can't be read: 32-bit whole-number or signed pixels, 16-bit color saved "per channel" (planar), and
   floating-point ones whose values aren't about 0 to 1 (for example 0 to 255).
 - Of a file with several pictures in it (a TIFF with pages, an animated WebP or PNG), only the first is cleaned and
-  saved, or turned into a PNG.
+  saved, or turned into a PNG. Of a HEIC or AVIF file (a burst, a live photo), only the main picture is used.
 - A JPG with a side over 65,500 pixels can't be read. A WebP can't hold more than 16,383 pixels a side.
 
 **Color profiles are kept.** A photo's color profile (for example Display P3 from a phone or Adobe RGB from a
@@ -222,5 +228,30 @@ original. Before 0.5.0 (TIFF: before 0.9.0) it was dropped, and such photos look
 
 A TIFF saved as PNG keeps the same details (a BigTIFF's camera details and color profile are not read). BMP pictures
 and pictures saved as TIFF get none.
+
+</details>
+
+## HEIC and AVIF
+
+Phone photos (`.heic`, `.heif`) and `.avif` pictures open like any other picture. They are saved as JPG at quality
+97, or as PNG when they have transparency. Your originals are never changed. Added in version **0.16.0**.
+
+<details>
+<summary>More details</summary>
+
+- **Always written anew.** Also a picture with *No changes* is saved as a new JPG or PNG, never copied. It keeps the
+  camera details, without the GPS location.
+- **Transparency** decides between JPG and PNG. A picture that can hold transparency but has no see-through parts
+  becomes a JPG.
+- **The content counts, not the name.** A HEIC file named `.jpg`, as some phones and chat apps make them, is saved
+  as a real JPG, or as `.png` when it has transparency. One without
+  transparency that is named like another type, such as `.webp`, is saved as that type.
+- **The new name** is the old one with the new ending. In the picture's own folder, `photo.heic` is saved as
+  `photo_prepared.jpg`, so the original keeps its name and caption.
+- **One picture per file:** of a burst or a live photo, only the main picture is used.
+- **Colors:** HDR photos become normal (sRGB) colors. An HDR gain map is ignored, and so is a crop stored in an
+  AVIF file. 10- and 12-bit pictures are saved as 8-bit. A color profile such as Display P3 is kept.
+- **Packages:** these pictures need `pillow` and `pillow-heif`. If a card says one is missing, see
+  [Troubleshooting](Image-Preparer-Troubleshooting#a-card-says-heic-or-avif-pictures-need-a-package).
 
 </details>

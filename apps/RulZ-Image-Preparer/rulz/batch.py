@@ -15,7 +15,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import ai_jpeg, ai_mask, imageio
+from . import ai_jpeg, ai_mask, heif, imageio
 from .crop import CropSettings, crop_box
 from .filters import ADJUSTMENTS, is_gray, process, process_crop
 from .shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
@@ -27,11 +27,15 @@ TRAINING, KEEP = "training", "keep"
 # What the Trainer skips -> what it takes. TIFF goes to PNG, which loses nothing; .jpe and .jfif are JPEG already.
 TRAINING_EXTS = {".tif": ".png", ".tiff": ".png", ".jpe": ".jpg", ".jfif": ".jpg"}
 # Extensions that name one and the same kind of file
-_FAMILIES = {".jpeg": ".jpg", ".jpe": ".jpg", ".jfif": ".jpg", ".tiff": ".tif"}
+_FAMILIES = {".jpeg": ".jpg", ".jpe": ".jpg", ".jfif": ".jpg", ".tiff": ".tif", ".heif": ".heic"}
 
 
-def output_ext(ext: str, file_types: str = TRAINING) -> str:
-    """The extension a picture with extension `ext` is saved with. Unchanged ones keep their letter case."""
+def output_ext(ext: str, file_types: str = TRAINING, alpha: bool = False) -> str:
+    """The extension a picture with extension `ext` is saved with. Unchanged ones keep their letter case. HEIC and AVIF
+    become JPEG with either choice, as they can't be written here and a PNG of a photo is several times bigger for no
+    gain; `alpha` says that such a picture has transparency (heif.has_alpha()), which JPEG can't hold: then PNG."""
+    if ext.lower() in heif.EXTS:
+        return ".png" if alpha else ".jpg"
     return TRAINING_EXTS.get(ext.lower(), ext) if file_types == TRAINING else ext
 
 
@@ -50,7 +54,7 @@ def _content_family(data: np.ndarray) -> str | None:
         return ".tif"
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return ".webp"
-    return ".bmp" if head[:2] == b"BM" else None
+    return ".bmp" if head[:2] == b"BM" else heif.kind(data)
 
 
 def _fits(data: np.ndarray, name: str, dst: Path) -> bool:
@@ -58,6 +62,40 @@ def _fits(data: np.ndarray, name: str, dst: Path) -> bool:
     content already is what dst's extension says (a PNG named .tif saved as .png)."""
     out = _family(dst.suffix)
     return out == _family(Path(name).suffix) or out == _content_family(data)
+
+
+OTHER_NOW = "This file changed, or could not be read, when its new name was chosen, so it was not saved. Save it again."
+
+
+def becomes_png(src: Path | np.ndarray, name: str, img: np.ndarray | None = None) -> bool:
+    """Whether the picture (its path or bytes) is a HEIC or AVIF with see-through parts, which is saved as PNG whatever
+    its name says: the `alpha` of output_ext(). By content (phones and chat apps also name a HEIC .jpg) or by name (a
+    PNG can be named .heic). `img` is the picture when it was decoded already. As little as possible is read and decoded
+    otherwise: of most pictures the first bytes. One that can't be read raises what imageio.decode() does."""
+    if img is not None and (img.ndim != 3 or img.shape[2] != 4):
+        return False
+    if isinstance(src, np.ndarray):
+        head = src[:512]
+    else:
+        with open(src, "rb") as f:
+            head = f.read(512)
+    kind = heif.kind(head)
+    if not kind and Path(name).suffix.lower() not in heif.EXTS:
+        return False
+    if img is None:
+        if kind and not heif.has_alpha(src):
+            return False
+        img = imageio.decode(imageio._bytes(src), name, COPY_CHECK_SIDE)
+        if img.ndim != 3 or img.shape[2] != 4:
+            return False
+    return bool(img[:, :, 3].min() < (1.0 if img.dtype.kind == "f" else np.iinfo(img.dtype).max))
+
+
+def _check_name(data: np.ndarray, name: str, img: np.ndarray, as_png: bool | None) -> None:
+    """The name was chosen from what becomes_png() said then (`as_png`). A file that is another one by now is not
+    written under it: a JPEG would lose the transparency, and any other name could be taken."""
+    if as_png is not None and as_png != becomes_png(data, name, img):
+        raise ValueError(OTHER_NOW)
 
 
 def _without_mask(img: np.ndarray, data: np.ndarray, dst: Path) -> np.ndarray:
@@ -150,17 +188,19 @@ def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | 
 
 
 def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: ShadowEdit | None, mode: str,
-             cancel=None, plan=plan_save) -> bool:
+             cancel=None, plan=plan_save, as_png: bool | None = None) -> bool:
     """Clean one picture up and write it to `dst` (what Save all does for each). `data` is the source file's
     bytes (imageio.read) and `name` its file name, for messages. True when the file was copied as it is.
     A picture that can't be read raises ValueError; `cancel` (returns True to stop) ends a Best quality
-    picture mid-way with ai_jpeg.Cancelled, and nothing is written.
+    picture mid-way with ai_jpeg.Cancelled, and nothing is written. `as_png` is what becomes_png() said when `dst`
+    was chosen: a picture for which that isn't so any more raises ValueError too.
 
     To save memory, `data` and the decoded picture are let go as soon as possible: that frees them only when the
     caller keeps no reference (pass imageio.read() straight in)."""
     # Decoded also when it's copied, so a file that can't be read is reported, not copied; for that check a
     # big JPEG is decoded at 1/8 size, several times faster.
     copy, img, shadow = plan(data, name, settings, shadow, dst=dst)
+    _check_name(data, name, img, as_png)
     if copy:
         imageio.write_atomic(dst, data)  # nothing to change: re-encoding would only add loss and size
     else:  # with the color profile and the camera details (no GPS location, thumbnails...)
@@ -175,13 +215,15 @@ def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: Sha
 
 def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: CropSettings, mode: str,
              cleanup: dict | None = None, shadow: ShadowEdit | None = None, found: Found | None = None,
-             cancel=None, keep=None) -> bool:
+             cancel=None, keep=None, as_png: bool | None = None) -> bool:
     """Crop one picture to what `find` finds in it (or to `found`, when that was done already) and write it to
     `dst`, cleaned up first when `cleanup` is given (what Crop all does for each). False when nothing was found:
-    nothing is written then. Errors and ai_jpeg.Cancelled are raised as in save_one; here `cancel` also counts after
-    the search and before writing, as a cancelled crop can outlive its screen: its picture must not come later and
-    replace one saved there since. `keep` is called with the Found of a search made here, to pass back as `found`."""
+    nothing is written then. Errors (also those of `as_png`) and ai_jpeg.Cancelled are raised as in save_one; here
+    `cancel` also counts after the search and before writing, as a cancelled crop can outlive its screen: its picture
+    must not come later and replace one saved there since. `keep` is called with the Found of a search made here, to
+    pass back as `found`."""
     img = imageio.decode(data, name)
+    _check_name(data, name, img, as_png)
     if found is not None:
         mask = found.mask
     else:

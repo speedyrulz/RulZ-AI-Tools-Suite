@@ -69,14 +69,24 @@ The app doesn't keep retrying the same settings after an error; move a slider or
 ## A card says "Can't read this file", or *Couldn't open: …*
 
 The file is damaged or empty (the message then says *the file is empty*, often from a download or copy that
-didn't finish), or isn't really the picture type its name says (for example a HEIC photo renamed to `.jpg`).
+didn't finish), or isn't really the picture type its name says (for example a video renamed to `.jpg`).
 
 A few unusual kinds of TIFF can't be read either (see the file formats below): save them again as an ordinary
 16-bit TIFF or a PNG. The same goes for a JPG with a side over 65,500 pixels: convert it to PNG.
 
-Files in formats the app doesn't read (for example HEIC, AVIF, GIF or RAW camera files) aren't added to the list
+Files in formats the app doesn't read (for example GIF, JPEG XL or RAW camera files) aren't added to the list
 at all. Convert them to JPG, PNG or TIFF first. See
 [File formats](Image-Preparer-Comparing-and-Saving#file-formats).
+
+## A card says HEIC or AVIF pictures need a package
+
+The message is *HEIC pictures need the package pillow-heif, which is missing or too old: close the app, then start
+it with "Launch RulZ Image Preparer.bat" or press Repair in the RulZ launcher. Both install it.* For AVIF it names the
+package **Pillow**. Other pictures work as before.
+
+- **Installed with the launcher:** close the app, then click **Update** if the card shows it, or use **⋯ ▸ Repair**.
+- **Run from source:** close the app and start it with `Launch RulZ Image Preparer.bat`. You need an internet
+  connection. If the install fails, the app starts without the package.
 
 ## A card says **Not found** or **Changed**
 
@@ -117,6 +127,8 @@ Everything you dropped is already in the list, or it held no supported pictures.
 - **A `.tif` came out as `.png`, or a `.jfif` as `.jpg`.** **File types** is set to **Training-ready** (the
   default), because RulZ Trainer skips those types. Choose **Keep each picture's type** beside **Save all…** to
   keep them. Only the first page of a multi-page TIFF is kept when it's saved as PNG.
+- **A `.heic` or `.avif` came out as `.jpg` or `.png`.** That's how they are saved, with either **File types**
+  choice. See [HEIC and AVIF](Image-Preparer-Comparing-and-Saving#heic-and-avif).
 - **A name ends in `_prepared`.** Another picture in the list, or a picture or video already in the output folder,
   has that name, maybe with another type. See [Saving](Image-Preparer-Comparing-and-Saving#saving).
 
@@ -139,6 +151,7 @@ Fix the cause and save again; the app asks before replacing the ones that did sa
 | *The file can't be written: …* | Close the program that has the file open, or save to another folder. |
 | *Can't encode …: this file type holds at most … pixels a side* | The file is really another type than its name says (for example a very long PNG renamed to `.jpg`). Give it its right name, or convert it to PNG. |
 | *This picture is too big for the memory of this PC.* | Close other programs and save again. |
+| *This file changed, or could not be read, when its new name was chosen, so it was not saved. Save it again.* | Save it again. |
 
 *The picture was saved, but its caption could not be copied* means only the `.txt` file failed. Check the reason
 in the message, then copy that file by hand or save again.

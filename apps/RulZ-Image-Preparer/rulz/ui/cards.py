@@ -53,7 +53,8 @@ class CardDelegate(QStyledItemDelegate):
             p.setClipping(False)
         elif it.state != MISSING:
             p.setPen(QColor(theme.C["muted"]))
-            p.drawText(img_r, Qt.AlignCenter, it.error and "Can't read this file" or "Loading…")
+            p.drawText(img_r, Qt.AlignCenter | Qt.TextWordWrap,
+                       it.error and (it.why or "Can't read this file") or "Loading…")
 
         f = QFont(opt.font)
         f.setPixelSize(12)
@@ -151,8 +152,8 @@ class CardDelegate(QStyledItemDelegate):
         it = index.data(ITEM_ROLE)
         if e.type() != QEvent.ToolTip or it is None:
             return super().helpEvent(e, view, option, index)
-        QToolTip.showText(e.globalPos(), "\n\n".join([index.data(Qt.ToolTipRole) or "", *self.win.showing.tips(it)]),
-                          view, option.rect)  # gone when the mouse leaves this card
+        parts = [index.data(Qt.ToolTipRole) or "", *([it.why] if it.why else []), *self.win.showing.tips(it)]
+        QToolTip.showText(e.globalPos(), "\n\n".join(parts), view, option.rect)  # gone when the mouse leaves this card
         return True
 
 

@@ -37,7 +37,8 @@ class FileTypesBox(QComboBox):
         for value, label in _CHOICES:
             self.addItem(label, value)
         self.setToolTip("Training-ready: TIFF is saved as PNG, and .jpe and .jfif become .jpg, because RulZ Trainer "
-                        "skips those types.\nKeep each picture's type: every picture keeps its own type.")
+                        "skips those types.\nKeep each picture's type: every picture keeps its own type.\nWith either "
+                        "choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency.")
         self.refresh()
         self.currentIndexChanged.connect(lambda _: config.settings().setValue(FILE_TYPES_KEY, self.value()))
 

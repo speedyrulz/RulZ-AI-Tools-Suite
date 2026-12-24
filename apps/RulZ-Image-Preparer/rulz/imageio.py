@@ -15,7 +15,9 @@ import cv2
 import numpy as np
 from PySide6.QtGui import QImage
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+from . import heif
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".webp", ".tif", ".tiff"} | heif.EXTS
 
 
 def is_image(path: str | Path) -> bool:
@@ -29,17 +31,18 @@ _REDUCED = {
 
 
 def load(path: str | Path, max_side: int | None = None) -> np.ndarray:
-    """Load as BGR or BGRA, keeping 16-bit depth, with camera rotation (EXIF) applied.
+    """Load as BGR or BGRA, keeping 16-bit depth, with camera rotation (EXIF) applied. HEIC and AVIF come as 8-bit.
 
     The file is decoded once. max_side marks a thumbnail: a big JPEG is then decoded at 1/2, 1/4 or 1/8
-    size (still at least max_side), which is several times faster; shrink() takes it the rest of the way.
+    size (still at least max_side), which is several times faster, and a HEIC may give the small copy in it;
+    shrink() takes it the rest of the way.
     """
     return load_sized(path, max_side)[0]
 
 
 def load_sized(path: str | Path, max_side: int | None = None) -> tuple[np.ndarray, tuple[int, int]]:
-    """load(), plus the picture's full (height, width) with its rotation applied, which a JPEG decoded at a
-    reduced size (max_side) isn't."""
+    """load(), plus the picture's full (height, width) with its rotation applied, which a JPEG or HEIC decoded at
+    a reduced size (max_side) isn't."""
     data = read(path)
     img = decode(data, Path(path).name, max_side)
     if max_side is None:
@@ -65,6 +68,15 @@ FLOAT_MAX = 16.0  # the brightest value of a floating-point picture that is take
 
 def decode(data: np.ndarray, name: str, max_side: int | None = None) -> np.ndarray:
     """load() of bytes from read(); `name` is the file's name for the error message."""
+    if heif.kind(data):  # by content: phones and chat apps also name such files .jpg
+        try:
+            return heif.decode(data, max_side)
+        except heif.Missing as e:
+            raise heif.Missing(e.kind, name) from None
+        except MemoryError:
+            raise MemoryError(TOO_BIG) from None
+        except ValueError as e:
+            raise ValueError(f"Can't read {name}" + (f": {e}" if str(e) else "")) from None
     try:
         img = _decode(data, max_side)
     except cv2.error as e:  # OpenCV's own message is a wall of C++ details
@@ -89,6 +101,11 @@ def _bytes(src) -> np.ndarray:
 def _full_size(data: np.ndarray, img: np.ndarray) -> tuple[int, int] | None:
     """The (height, width) of the picture `img` was decoded from, maybe at 1/2, 1/4 or 1/8 size; None when
     that can't be told."""
+    if heif.kind(data):
+        try:
+            return heif.size(data)
+        except Exception:  # noqa: BLE001 - whatever the library says about a damaged file
+            return None
     info = _jpeg_info(data) if data[:2].tobytes() == b"\xff\xd8" else None
     if info is None:
         return img.shape[:2]
@@ -211,9 +228,12 @@ def has_plain_extra(data: np.ndarray) -> bool:
 
 def can_copy_unchanged(src) -> bool:
     """True when load() gives this file's picture as stored, with nothing to bake in: no EXIF rotation and
-    no CMYK colors. Such a file can be copied as is when nothing about it changes, instead of re-encoded.
-    src is the file's path or its bytes (read())."""
+    no CMYK colors. Such a file can be copied as is when nothing about it changes, instead of re-encoded. Never for
+    HEIC and AVIF, which most programs that train on pictures don't read. src is the file's path or its bytes
+    (read())."""
     data = _bytes(src)
+    if heif.kind(data):
+        return False
     if data[:2].tobytes() == b"\xff\xd8":
         info = _jpeg_info(data)
         return info is not None and info[2] in (1, 3) and _jpeg_orientation(data) == 1
@@ -368,8 +388,14 @@ ICC_MAX = 16 << 20  # bytes; real profiles are a few MB at most
 
 
 def icc_profile(src) -> bytes | None:
-    """The ICC color profile a JPEG, PNG, WebP or TIFF file carries, or None. src is its path or bytes (read())."""
+    """The ICC color profile a JPEG, PNG, WebP or TIFF file carries, or None. src is its path or bytes (read()).
+    For HEIC and AVIF also one made from the color numbers they can hold instead (heif.icc_profile())."""
     data = _bytes(src)
+    if heif.kind(data):
+        try:
+            return heif.icc_profile(data)
+        except (struct.error, ValueError, IndexError):
+            return None
     head = data[:12].tobytes()
     try:
         if head[:2] == b"\xff\xd8":  # APP2 segments numbered 1 to n, each saying n
@@ -552,8 +578,8 @@ _KEEP_EXIF = {
 
 
 def _exif_tiff(data: np.ndarray) -> bytes | memoryview | None:
-    """The EXIF block (TIFF structure) of a JPEG, PNG or WebP file, or None. A TIFF file is such a structure
-    itself: a view of it, as a copy of a big one would take hundreds of MB."""
+    """The EXIF block (TIFF structure) of a JPEG, PNG, WebP, HEIC or AVIF file, or None. A TIFF file is such a
+    structure itself: a view of it, as a copy of a big one would take hundreds of MB."""
     head = data[:12].tobytes()
     if head[:2] == b"\xff\xd8":
         for marker, start, end in _jpeg_segments(data):
@@ -570,6 +596,8 @@ def _exif_tiff(data: np.ndarray) -> bytes | memoryview | None:
                 return block[6:] if block[:6] == b"Exif\0\0" else block
     elif head[:4] in (b"II*\0", b"MM\0*"):  # not BigTIFF
         return memoryview(data)
+    elif heif.kind(data):
+        return heif.exif(data)
     return None
 
 
@@ -610,9 +638,9 @@ def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int
 
 
 def camera_exif(src) -> tuple[dict, dict] | None:
-    """The camera details of a JPEG, PNG, WebP or classic TIFF file that a re-saved picture keeps (see _KEEP_IFD0 and
-    _KEEP_EXIF), for save(); None when there are none, or when its EXIF can't be read (then none is kept).
-    src is the file's path or its bytes (read())."""
+    """The camera details of a JPEG, PNG, WebP, HEIC, AVIF or classic TIFF file that a re-saved picture keeps (see
+    _KEEP_IFD0 and _KEEP_EXIF), for save(); None when there are none, or when its EXIF can't be read (then none is
+    kept). src is the file's path or its bytes (read())."""
     try:
         block = _exif_tiff(_bytes(src))
         if not block:
