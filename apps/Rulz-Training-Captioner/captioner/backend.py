@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
@@ -451,9 +452,8 @@ def retry_delay(attempt, retry_after=None):
     return float(min(30, 2 ** (attempt - 1)))
 
 
-def clean_caption(text, s):
-    """The model's reply as a caption, with the prefix and suffix added. Raises when the reply holds
-    no caption, so a prefix alone or unfinished thinking is never saved as one."""
+def clean_reply(text, s):
+    """The model's reply as a caption, without the prefix and suffix. Raises when the reply holds no caption."""
     text = _THINK.sub("", text)
     text = _THINK_CLOSE.split(text)[-1]  # the chat template opened <think> in the prompt
     if _THINK_OPEN.search(text):  # thinking that never finished: the token limit hit first
@@ -463,7 +463,63 @@ def clean_caption(text, s):
         text = " ".join(text.split())
     if not text:
         raise RuntimeError("Model returned an empty caption")
-    return f"{s['prefix']}{text}{s['suffix']}"
+    return text
+
+
+def clean_caption(text, s):
+    """The model's reply as a caption, with the prefix and suffix added. Raises when the reply holds
+    no caption, so a prefix alone or unfinished thinking is never saved as one."""
+    return f"{s['prefix']}{clean_reply(text, s)}{s['suffix']}"
+
+
+# Two prompts in one run (2.13.0): the job's settings carry "second" = {"system", "user", "mode", "order"}. Every image
+# is then asked about twice and gets one caption. The window hands it over for one job; it is never a saved setting.
+SECOND_MODES = ("refine", "join")    # the second reply is the caption, or both replies on one line
+SECOND_ORDERS = ("first", "second")  # join: whose reply comes first
+
+
+def check_second(second):
+    """A copy of a job's "second" with everything filled in. Raises ValueError when it isn't one: guessing would
+    write captions nobody asked for."""
+    if not isinstance(second, dict):
+        raise ValueError(f"not a second prompt: {second!r}")
+    out = {"system": second.get("system") or "", "user": second.get("user") or "", "mode": second.get("mode"),
+           "order": second.get("order") or "first"}
+    if out["mode"] not in SECOND_MODES or out["order"] not in SECOND_ORDERS:
+        raise ValueError(f"unknown mode or order of the second prompt: {out['mode']!r}, {out['order']!r}")
+    if not isinstance(out["system"], str) or not isinstance(out["user"], str):
+        raise ValueError("the second prompt is not text")
+    return out
+
+
+def second_refusal(path, s):
+    """Why the image at `path` can't be captioned with two prompts ("" when it can). The window stops these
+    before a run; quietly using one prompt instead would save a caption the user didn't ask for."""
+    if video.is_video(path):
+        return "A second prompt can't be used for clips. Set Second prompt to Off to caption this clip."
+    if (s.get("revise_from") or {}).get(path):
+        return "A second prompt can't be used together with Revise existing captions. Turn one of them off."
+    return ""
+
+
+def join_replies(first, second):
+    """Two cleaned replies as one line: ". " between them when the second starts with a capital, else ", " (tags),
+    or just a space when the first already ends its sentence."""
+    first, second = " ".join(first.split()).rstrip(" ,"), " ".join(second.split())
+    if first.endswith((".", "!", "?")):
+        return f"{first} {second}"
+    return f"{first}{'. ' if second[:1].isupper() else ', '}{second}"
+
+
+@contextmanager
+def _named(which):
+    """An error of one of the two requests says which prompt it was. A stop and a dead server stay what they are."""
+    try:
+        yield
+    except (Stopped, EndpointDown):
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"{which} prompt: {e}") from e
 
 
 # Revise existing captions (2.6.0, after Fizgig 2026-12-18): the image's caption goes to the model with the image, to be
@@ -502,11 +558,12 @@ def caption_to_revise(text, prefix="", suffix="", trigger=""):
     return t
 
 
-def fill_for_image(path, system, user, s, folder_prompts=True):
+def fill_for_image(path, system, user, s, folder_prompts=True, previous=None):
     """(system, user, settings) for one image: the placeholders in the prompt and in the prefix and suffix
     replaced for that image (see placeholders.py). `s` is only copied when its prefix or suffix has one.
     `folder_prompts=False`: a folder's own prompts (1.13.0) do not replace `system` and `user` (Compare
-    passes the prompts it compares); its prefix, suffix and trigger word still apply."""
+    passes the prompts it compares); its prefix, suffix and trigger word still apply.
+    `previous`: for the second of two prompts, the first one's cleaned reply, which {previous} stands for."""
     if video.is_video(path):
         # a clip (2.0.0) has its own system prompt and user message: they replace the main prompt and any
         # folder's own pair; the folder's prefix, suffix and trigger word still apply
@@ -519,7 +576,7 @@ def fill_for_image(path, system, user, s, folder_prompts=True):
     prefix, suffix = s.get("prefix", ""), s.get("suffix", "")
     if placeholders.has_placeholder(prefix) or placeholders.has_placeholder(suffix):
         s = dict(s, prefix=placeholders.fill(prefix, path, trigger), suffix=placeholders.fill(suffix, path, trigger))
-    system, user = placeholders.fill(system, path, trigger), placeholders.fill(user, path, trigger)
+    system, user = placeholders.fill(system, path, trigger, previous), placeholders.fill(user, path, trigger, previous)
     old = (s.get("revise_from") or {}).get(path)
     if old:  # Revise existing captions: the job's snapshot of the caption, as the grid showed it
         # only a trigger word the prefix or suffix writes back is taken off; any other stays in the caption
@@ -640,11 +697,14 @@ class CaptionEngine(QObject):
         self.stop_reason = ""  # set when the engine stopped the job itself (no server responding)
 
     def start(self, paths, endpoints, system, user, s):
+        """Caption `paths`. `s` may carry "second" for a run with two prompts (see check_second)."""
         if self.active:
             return
         self.stop_reason = ""
         if not endpoints:
             return
+        if s.get("second") is not None:
+            s = dict(s, second=check_second(s["second"]))
         self._cancel.clear()
         self._q = queue.Queue()
         for p in paths:
@@ -706,11 +766,18 @@ class CaptionEngine(QObject):
                 else:
                     self._held += 1
             if not dropped:
+                why = second_refusal(path, s) if s is not None and s.get("second") else ""
+                if why:  # nothing is encoded or sent for it
+                    return path, pool.submit(self._refuse, why)
                 if s is not None and video.is_video(path):
                     return path, pool.submit(encode_clip, path, s, self._cancel)
                 return path, pool.submit(encode_image, path, max_side)
             self.progress.emit(done, self._total)
         return None
+
+    @staticmethod
+    def _refuse(why):
+        raise RuntimeError(why)
 
     def _worker(self, ep, system, user, s):
         session = local_session(ep["url"])
@@ -739,6 +806,43 @@ class CaptionEngine(QObject):
                 self.active = False
                 self.finished.emit()
 
+    def _ask(self, ep, b64, path, system, user, s, session, **fill):
+        """One request about `path`, counted as in flight until it is answered: (reply, finish_reason, the image's
+        settings). `fill` goes to fill_for_image."""
+        with self._lock:
+            self._in_flight += 1
+        try:
+            sys_p, user_p, s_p = fill_for_image(path, system, user, s, **fill)
+            raw, finish = request_with_retry(ep, b64, sys_p, user_p, s_p, session, wait=self._cancel.wait)
+            with self._lock:
+                self._down.discard(ep["name"])  # it answers again (another of its workers had given up)
+            return raw, finish, s_p
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+
+    def _ask_twice(self, ep, b64, path, system, user, s, session):
+        """The caption of `path` from two prompts, and whether a reply was cut off. All or nothing: any error, a
+        stop between the two or a dead server leaves the image without a caption, never with the first reply alone."""
+        second, join = s["second"], s["second"]["mode"] == "join"
+
+        def reply(system, user, **fill):
+            raw, finish, s_p = self._ask(ep, b64, path, system, user, s, session, **fill)
+            text = clean_reply(raw, s_p)
+            if join and not text.strip(" ,"):  # nothing left of it once joined
+                raise RuntimeError("Model returned an empty caption")
+            return text, finish == "length", s_p
+
+        with _named("First"):
+            one, cut_one, s_p = reply(system, user)
+        if self._cancel.is_set():
+            raise Stopped("stopped between the two prompts")
+        with _named("Second"):  # a folder's own prompt stands in for the first one only
+            two, cut_two, _ = reply(second["system"], second["user"], folder_prompts=False, previous=one)
+        if join:
+            two = join_replies(two, one) if second["order"] == "second" else join_replies(one, two)
+        return f"{s_p['prefix']}{two}{s_p['suffix']}", cut_one or cut_two
+
     def _run(self, pool, ep, system, user, s, session, max_side):
         """Caption queued images until the queue is empty or the job stops. Returns True when this
         worker retired because its endpoint is down and its images went back in the queue."""
@@ -751,21 +855,16 @@ class CaptionEngine(QObject):
                 if isinstance(b64, list) and self._cancel.is_set():
                     raise video.Cancelled()  # Stop came while the last frame was being cut: nothing is sent
                 self.started.emit(path)
-                with self._lock:
-                    self._in_flight += 1
-                try:
-                    sys_p, user_p, s_p = fill_for_image(path, system, user, s)
-                    raw, finish = request_with_retry(ep, b64, sys_p, user_p, s_p, session, wait=self._cancel.wait)
-                    with self._lock:
-                        self._down.discard(ep["name"])  # it answers again (another of its workers had given up)
-                finally:
-                    with self._lock:
-                        self._in_flight -= 1
-                self.captioned.emit(path, clean_caption(raw, s_p))
-                if finish == "length":
+                if s.get("second"):
+                    text, cut = self._ask_twice(ep, b64, path, system, user, s, session)
+                else:
+                    raw, finish, s_p = self._ask(ep, b64, path, system, user, s, session)
+                    text, cut = clean_caption(raw, s_p), finish == "length"
+                self.captioned.emit(path, text)
+                if cut:
                     self.warning.emit(path, CUT_OFF)
             except (Stopped, video.Cancelled):
-                pass  # stopped while waiting to retry: the image goes back to idle, it didn't fail
+                pass  # stopped while waiting to retry (or between two prompts): back to idle, it didn't fail
             except EndpointDown as e:
                 if self._endpoint_down(ep, e, path, nxt):
                     return True
