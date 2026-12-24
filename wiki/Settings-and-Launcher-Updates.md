@@ -195,7 +195,8 @@ apps in one file, and puts them back on this PC or another one.
 - A folder that is not on this PC is left out, and the list says so. Network folders (`\\server\share`) are left out too.
 - A setting you changed after the restore stays as you have it when you press **Undo**.
 - The Image Tournament's **Delete permanently** and the Model Library's holding time are never restored.
-- The Image Tournament's choice of old or new UI and the page size of its new UI are not in the backup either.
+- For Image Tournament, Image Grid and Pose and Body Match, the choice of old or new UI and the page size of the new UI are
+  not in the backup either.
 - Enter your keys again on a new PC: **Settings**, then **Keys**, and in the apps that have their own.
 
 ## Launcher updates
@@ -222,6 +223,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.59.4 | Only corrects the notes in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Grid](Image-Grid) and [RulZ Pose and Body Match](Pose-Match): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |
 | 1.59.2 | **Settings backup**: for RulZ Pose and Body Match, the folder that **Save copy** uses is now called *Folder for saved copies*. It was called *Folder for saved results*, but saved results are the app's saved poses and thumbnails. What is saved and restored stays the same |
 | 1.59.0 | **[Workflows (preview)](Workflows)**: the page of a failed run has a new part, **Why it stopped**, with the error and the end of the step's log. **Copy report** copies it for a bug report; your user folder, logins and what looks like a key are hidden. |
 | 1.58.0 | **Settings backup**: the file now also lists your installed apps with their version, optional parts, shortcuts and whether they are held, but not where they are installed. **Back up settings** says how many were noted, and works too when no app has settings yet. The launcher does not install from the list yet. Older backups still work. |
