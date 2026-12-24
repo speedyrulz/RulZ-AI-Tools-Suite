@@ -665,18 +665,22 @@ def main(argv):
     if argv[1] in ("comfy-target", "comfy-copy"):
         return _emit({"ok": False, "message": "Missing arguments."})
     command, root, cfg_path = argv[1], Path(argv[2]), argv[3]
+
+    def refuse(message):  # to a queue call as JSON: the app then knows that nothing was queued
+        if command == "queue":
+            return _emit({"ok": False, "message": message})
+        print(message)
+        return 1
     sys.path.insert(0, str(root))
     try:
         from rulztrainer.config import TrainConfig
     except Exception as e:  # noqa: BLE001
-        print(f"Could not import the trainer from {root}: {type(e).__name__}: {e}")
-        return 1
+        return refuse(f"Could not import the trainer from {root}: {type(e).__name__}: {e}")
     try:
         cfg = TrainConfig.load(cfg_path)
         cfg.validate()
     except Exception as e:  # noqa: BLE001
-        print(f"{type(e).__name__}: {e}")
-        return 1
+        return refuse(f"{type(e).__name__}: {e}")
     if command == "validate":
         print(f"Valid: {cfg.job_name or '(no job name)'} on {getattr(cfg, 'model_arch', '?')}")
         return 0
