@@ -1,6 +1,7 @@
 // LoRA + LoRA merge math (milestone 5). Pure: parsing LoRA layers from a header, checking a merge, computing the merged
 // tensors and verifying a saved result. File I/O lives in models/tensors.ts; the worker and service call this.
 import type {
+  LoraMergeBlock,
   LoraMergeCheck,
   LoraMergeDtype,
   LoraMergeInputInfo,
@@ -9,10 +10,18 @@ import type {
   LoraMergeRecord,
   LoraRankTable
 } from '@shared/loraMerge'
-import { MAX_LORA_MERGE_INPUTS, MAX_SHRINK_STACKED_RANK, ONE_LORA_EXACT_PROBLEM } from '@shared/loraMerge'
+import {
+  MAX_LORA_MERGE_INPUTS,
+  MAX_SHRINK_STACKED_RANK,
+  ONE_LORA_EXACT_PROBLEM,
+  STACKED_RANK_PROBLEM_START,
+  loraBlocksField,
+  loraBlocksProblem
+} from '@shared/loraMerge'
 import { combinedParts, describeLoraFile, isTextEncoderLoraKey } from '../merge/inspect'
 import { allFinite, dtypeBytes, encodeValues, tensorValues, type TensorSlice } from '../models/tensors'
 import type { SafetensorsHeader } from '../models/safetensors'
+import { blockLabel, blockOf, blockStrength, compareBlocks } from './blocks'
 import { layerEnergyAtRanks, shrinkLayer } from './linalg'
 
 /** Above this total input size the check warns about memory use. */
@@ -275,16 +284,66 @@ function sameShape(a: number[], b: number[]): boolean {
   return a.length === b.length && a.every((d, i) => d === b[i])
 }
 
+/** The blocks of the usable inputs, with the layers of the result and the inputs in each. */
+function listBlocks(usable: Array<{ index: number; layers: Map<string, LoraLayer> }>): LoraMergeBlock[] {
+  const found = new Map<string, { layers: Set<string>; inputs: Set<number> }>()
+  for (const u of usable) {
+    for (const [match, layer] of u.layers) {
+      const key = blockOf(layer)
+      let b = found.get(key)
+      if (!b) found.set(key, (b = { layers: new Set(), inputs: new Set() }))
+      b.layers.add(match)
+      b.inputs.add(u.index)
+    }
+  }
+  return [...found]
+    .sort(([a], [b]) => compareBlocks(a, b))
+    .map(([key, b]) => ({ key, label: blockLabel(key), layers: b.layers.size, inputs: [...b.inputs] }))
+}
+
+/** What is odd about the block strengths of one LoRA (both would otherwise go unnoticed). */
+function blockWarnings(name: string, index: number, strengths: Record<string, number>, blocks: LoraMergeBlock[]): string[] {
+  const own = new Set(blocks.filter((b) => b.inputs.includes(index)).map((b) => b.key))
+  const out: string[] = []
+  const unknown = Object.keys(strengths).filter((k) => !own.has(k))
+  if (unknown.length > 0) {
+    const shown = unknown.slice(0, 3).join(', ')
+    out.push(
+      unknown.length === 1
+        ? `${name} has a strength for a block it does not change (${shown}); it has no effect.`
+        : `${name} has strengths for ${unknown.length} blocks it does not change (${shown}${unknown.length > 3 ? ', and more' : ''}); they have no effect.`
+    )
+  }
+  if (own.size > 0 && [...own].every((k) => Object.hasOwn(strengths, k) && strengths[k] === 0)) {
+    out.push(`${name} has every block at strength 0, so it adds nothing to the result.`)
+  }
+  return out
+}
+
 export function checkLoraMerge(
   infos: LoraMergeInputInfo[],
   headers: Array<SafetensorsHeader | null>,
-  req: { mode: LoraMergeMode; rank: number; dtype: LoraMergeDtype; weights?: number[] }
+  req: {
+    mode: LoraMergeMode
+    rank: number
+    dtype: LoraMergeDtype
+    weights?: number[]
+    blocks?: Array<Record<string, number> | null | undefined>
+    /** For the block table, which never stacks the ranks: no limit on them. */
+    noRankLimit?: boolean
+  }
 ): LoraMergeCheck {
   const problems: string[] = []
   const warnings: string[] = []
+  // Block strengths can come from a saved file: a bad one is a problem of that LoRA, and is not looked at any further.
+  const strengths = infos.map((info, i) => {
+    const problem = loraBlocksProblem(req.blocks?.[i])
+    if (problem !== null) problems.push(`${info.name}: ${problem}`)
+    return problem === null ? loraBlocksField(req.blocks?.[i]).blocks : undefined
+  })
   // One LoRA is enough to shrink (the result is that LoRA at the chosen rank); kept at every rank it would be a copy.
   if (infos.length === 0) problems.push(req.mode === 'shrink' ? 'Choose at least one LoRA.' : 'Choose at least two LoRAs to merge.')
-  else if (infos.length === 1 && req.mode !== 'shrink') problems.push(ONE_LORA_EXACT_PROBLEM)
+  else if (infos.length === 1 && req.mode !== 'shrink' && !strengths[0]) problems.push(ONE_LORA_EXACT_PROBLEM)
   if (infos.length > MAX_LORA_MERGE_INPUTS) problems.push(`A merge combines at most ${MAX_LORA_MERGE_INPUTS} LoRAs.`)
 
   const usable: Array<{ index: number; info: LoraMergeInputInfo; layers: Map<string, LoraLayer>; header: SafetensorsHeader }> = []
@@ -301,6 +360,14 @@ export function checkLoraMerge(
     }
     usable.push({ index, info, layers: parseLoraLayers(header).layers, header })
   })
+  const blocks = listBlocks(usable)
+  /** A block strength of this input really changes one of its layers. */
+  const reweighted = (u: { index: number; layers: Map<string, LoraLayer> }): boolean => {
+    const own = strengths[u.index]
+    return own !== undefined && [...u.layers.values()].some((l) => blockStrength(own, l) !== 1)
+  }
+  // Strengths for blocks it does not have leave the file as it is.
+  if (infos.length === 1 && req.mode !== 'shrink' && strengths[0] && usable.length === 1 && !reweighted(usable[0])) problems.push(ONE_LORA_EXACT_PROBLEM)
 
   let styleProblem = false
   if (usable.length > 1) {
@@ -364,13 +431,13 @@ export function checkLoraMerge(
       `${badCount} shared layer${badCount === 1 ? ' has' : 's have'} a different shape between the LoRAs (for example ${badShape.join(', ')}); they are for different models.`
     )
   }
-  if (req.mode === 'shrink') {
+  if (req.mode === 'shrink' && !req.noRankLimit) {
     // The shrink decomposes the stacked layer (rank = the inputs' ranks added up) with rank x rank matrices.
     let stacked = 0
     for (const list of byMatch.values()) stacked = Math.max(stacked, list.reduce((n, x) => n + x.layer.rank, 0))
     if (stacked > MAX_SHRINK_STACKED_RANK) {
       problems.push(
-        `These LoRAs add up to rank ${stacked} in one layer; the app can shrink at most rank ${MAX_SHRINK_STACKED_RANK} at once. Merge fewer LoRAs, or shrink them one by one first.`
+        `${STACKED_RANK_PROBLEM_START}${stacked} in one layer; the app can shrink at most rank ${MAX_SHRINK_STACKED_RANK} at once. Merge fewer LoRAs, or shrink them one by one first.`
       )
     }
   }
@@ -392,7 +459,9 @@ export function checkLoraMerge(
     if (rankMax > 0 && req.rank >= rankMax) {
       // Weight 0 has its own warning (the result adds nothing); weight 1 gives the same LoRA, any other a scaled copy.
       const w = req.weights?.[0]
-      if (w === undefined || w === 1) warnings.push(`Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file only changes precision.`)
+      if (reweighted(usable[0])) {
+        if (w !== 0) warnings.push(`Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file keeps every rank and only its strengths change.`)
+      } else if (w === undefined || w === 1) warnings.push(`Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file only changes precision.`)
       else if (w !== 0) warnings.push(`Rank ${req.rank} is not below the LoRA's rank ${rankMax}: the file is a copy scaled by its weight, at the same rank.`)
     }
   }
@@ -408,6 +477,10 @@ export function checkLoraMerge(
     infos.forEach((info, i) => {
       if (req.weights![i] === 0) warnings.push(`${info.name} has weight 0, so it adds nothing to the result.`)
     })
+  }
+  for (const u of usable) {
+    const own = strengths[u.index]
+    if (own) warnings.push(...blockWarnings(u.info.name, u.index, own, blocks))
   }
 
   let outputRank: { min: number; max: number } | null = null
@@ -438,7 +511,8 @@ export function checkLoraMerge(
     totalModules: byMatch.size,
     sharedModules: shared,
     outputRank,
-    estimatedBytes
+    estimatedBytes,
+    blocks
   }
 }
 
@@ -447,6 +521,8 @@ export interface MergeInput {
   header: SafetensorsHeader
   data: Buffer
   weight: number
+  /** Strength per block, on top of the weight (see LoraMergeInput.blocks). */
+  blocks?: Record<string, number>
 }
 
 export interface MergeOptions {
@@ -472,6 +548,8 @@ export interface MergedLayer {
   rank: number
   /** Share of the layer's energy that was kept (1 when nothing was dropped). */
   energyKept: number
+  /** Every input has strength 0 here: nothing to keep, so the layer does not count in the kept share of the file. */
+  empty?: boolean
 }
 
 export interface MergeResult {
@@ -489,9 +567,11 @@ function abortError(): Error {
 }
 
 function layerScale(input: MergeInput, layer: LoraLayer): number {
-  if (layer.alpha === null) return input.weight
+  // verifyMergedLora works this out by itself: a change here belongs there too.
+  const weight = input.weight * blockStrength(input.blocks, layer)
+  if (layer.alpha === null) return weight
   const alpha = tensorValues(input.header, input.data, layer.alpha)[0]
-  return (input.weight * alpha) / layer.rank
+  return (weight * alpha) / layer.rank
 }
 
 function outputDtype(recipeDtype: LoraMergeDtype, firstUpDtype: string | null): 'BF16' | 'F16' | 'F32' {
@@ -503,13 +583,13 @@ function outputDtype(recipeDtype: LoraMergeDtype, firstUpDtype: string | null): 
   return 'F32'
 }
 
-interface LayerSource {
+export interface LayerSource {
   input: number
   layer: LoraLayer
 }
 
 /** The layers of all inputs by match key, in the order they first appear. */
-function collectSources(parsed: Array<{ layers: Map<string, LoraLayer> }>): { order: string[]; sources: Map<string, LayerSource[]> } {
+export function collectSources(parsed: Array<{ layers: Map<string, LoraLayer> }>): { order: string[]; sources: Map<string, LayerSource[]> } {
   const order: string[] = []
   const sources = new Map<string, LayerSource[]>()
   parsed.forEach((p, input) => {
@@ -543,17 +623,19 @@ function assembleLayer(
   evenSmall = false,
   /** Leave `down` empty: the caller copies the bytes (see copiedDown). */
   skipDown = false
-): { up: Float64Array; down: Float64Array; out: number; inFlat: number; R: number } {
+): { up: Float64Array; down: Float64Array; out: number; inFlat: number; R: number; empty: boolean } {
   const { out, inFlat } = list[0].layer
   let R = 0
   for (const x of list) R += x.layer.rank
   const up = new Float64Array(out * R)
   const down = new Float64Array(skipDown ? 0 : R * inFlat)
   let col = 0
+  let empty = true
   for (const x of list) {
     const inp = inputs[x.input]
     const l = x.layer
     const scale = layerScale(inp, l)
+    if (scale !== 0) empty = false
     const u = tensorValues(inp.header, inp.data, l.up)
     const d = skipDown ? NO_VALUES : tensorValues(inp.header, inp.data, l.down)
     let cu = scale
@@ -592,7 +674,7 @@ function assembleLayer(
     else for (let i = 0; i < d.length; i++) down[col * inFlat + i] = cd * d[i]
     col += l.rank
   }
-  return { up, down, out, inFlat, R }
+  return { up, down, out, inFlat, R, empty }
 }
 
 const NO_VALUES = new Float64Array(0)
@@ -635,7 +717,7 @@ export function layerMerger(inputs: MergeInput[], recipe: LoraMergeRecipe): (ind
       rank = s.k
       energyKept = s.energyKept
     }
-    return { down: copied ?? encodeValues(down, dtype), up: encodeValues(up, dtype), rank, energyKept }
+    return { down: copied ?? encodeValues(down, dtype), up: encodeValues(up, dtype), rank, energyKept, ...(asm.empty ? { empty: true } : {}) }
   }
 }
 
@@ -654,7 +736,7 @@ export function layerNeeds(inputs: MergeInput[]): { layers: number; bytes: numbe
  * Gives the results of `count` layers one by one, in order. On other threads every layer is asked for at once; the
  * results are taken in order, so the file is always the same. Layers that a lost helper leaves behind are worked out here.
  */
-function inLayerOrder<T>(count: number, makeLocal: () => (index: number) => T, away?: (index: number) => Promise<T>): (index: number) => Promise<T> {
+export function inLayerOrder<T>(count: number, makeLocal: () => (index: number) => T, away?: (index: number) => Promise<T>): (index: number) => Promise<T> {
   let local: ((index: number) => T) | null = null
   const here = (index: number): T => (local ??= makeLocal())(index)
   if (!away) return async (index) => here(index)
@@ -675,7 +757,7 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
   const check = checkLoraMerge(
     infos,
     inputs.map((i) => i.header),
-    { mode: recipe.mode, rank: recipe.rank, dtype: recipe.dtype, weights: inputs.map((i) => i.weight) }
+    { mode: recipe.mode, rank: recipe.rank, dtype: recipe.dtype, weights: inputs.map((i) => i.weight), blocks: inputs.map((i) => i.blocks) }
   )
   if (check.problems.length > 0) throw new Error(check.problems.join(' '))
   if (inputs.some((i) => !Number.isFinite(i.weight))) throw new Error('Every weight must be a number.')
@@ -694,6 +776,8 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
   let rankMax = 0
   let energySum = 0
   let energyMin = 1
+  /** Layers that have something to keep. */
+  let energyLayers = 0
   const shrink = recipe.mode === 'shrink'
   const total = order.length
   let done = 0
@@ -704,7 +788,8 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
     const { out, inFlat } = ref
     const layer = await layerAt(index)
     const outRank = layer.rank
-    if (shrink) {
+    if (shrink && !layer.empty) {
+      energyLayers++
       energySum += layer.energyKept
       energyMin = Math.min(energyMin, layer.energyKept)
     }
@@ -746,7 +831,7 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
     metadata,
     modules: total,
     rank: { min: rankMin, max: rankMax },
-    energyKept: shrink ? { mean: total > 0 ? energySum / total : 1, min: energyMin } : null
+    energyKept: shrink ? { mean: energyLayers > 0 ? energySum / energyLayers : 1, min: energyMin } : null
   }
 }
 
@@ -760,12 +845,14 @@ export function rankTableRanks(maxRank: number, chosen: number): number[] {
   return [...set].sort((a, b) => a - b)
 }
 
-/** What a thread needs for the energy shares of any layer, by its index in the merge's layer order. */
+/** What a thread needs for the energy shares of any layer, by its index in the merge's layer order. No shares ([]) for a
+ *  layer where every input has strength 0. */
 export function layerEnergies(inputs: MergeInput[]): (index: number, ranks: number[]) => number[] {
   const { order, sources } = collectSources(inputs.map((i) => parseLoraLayers(i.header)))
   return (index, ranks) => {
     // Assembled for every layer: it stops at a value that is not finite, as the shrink does.
     const asm = assembleLayer(inputs, sources.get(order[index])!, true)
+    if (asm.empty) return []
     return asm.R <= ranks[0] ? ranks.map(() => 1) : layerEnergyAtRanks(asm.up, asm.down, asm.out, asm.inFlat, asm.R, ranks)
   }
 }
@@ -785,7 +872,7 @@ export async function computeRankTable(
   const check = checkLoraMerge(
     infos,
     inputs.map((i) => i.header),
-    { mode: 'shrink', rank: chosenRank, dtype: 'source', weights: inputs.map((i) => i.weight) }
+    { mode: 'shrink', rank: chosenRank, dtype: 'source', weights: inputs.map((i) => i.weight), blocks: inputs.map((i) => i.blocks) }
   )
   if (check.problems.length > 0) throw new Error(check.problems.join(' '))
   if (inputs.some((i) => !Number.isFinite(i.weight))) throw new Error('Every weight must be a number.')
@@ -799,6 +886,7 @@ export async function computeRankTable(
   const ranks = rankTableRanks(maxRank, chosenRank)
   const sum = ranks.map(() => 0)
   const min = ranks.map(() => 1)
+  let counted = 0
   const total = order.length
   let done = 0
   const energyAt = inLayerOrder(
@@ -812,9 +900,12 @@ export async function computeRankTable(
   for (let index = 0; index < order.length; index++) {
     if (opts.signal?.aborted) throw abortError()
     const energy = await energyAt(index)
-    for (let i = 0; i < ranks.length; i++) {
-      sum[i] += energy[i]
-      min[i] = Math.min(min[i], energy[i])
+    if (energy.length > 0) {
+      counted++
+      for (let i = 0; i < ranks.length; i++) {
+        sum[i] += energy[i]
+        min[i] = Math.min(min[i], energy[i])
+      }
     }
     done++
     opts.onProgress?.(done, total)
@@ -822,7 +913,7 @@ export async function computeRankTable(
     if (opts.signal?.aborted) throw abortError()
   }
   return {
-    rows: ranks.map((rank, i) => ({ rank, mean: total > 0 ? sum[i] / total : 1, min: min[i] })),
+    rows: ranks.map((rank, i) => ({ rank, mean: counted > 0 ? sum[i] / counted : 1, min: min[i] })),
     layers: total,
     maxRank
   }
@@ -858,10 +949,77 @@ function applyLayer(up: Float64Array, down: Float64Array, out: number, r: number
   return y
 }
 
+function norm(a: Float64Array): number {
+  let sum = 0
+  for (const x of a) sum += x * x
+  return Math.sqrt(sum)
+}
+
+/** One input's factors of a layer, for the check after saving. */
+interface Part {
+  layer: LoraLayer
+  up: Float64Array
+  down: Float64Array
+  scale: number
+  /** Its block has a strength other than 1. */
+  ownStrength: boolean
+}
+
+/** What the check after saving needs of an input: what the merge read, and the strengths the recipe asks for. */
+type VerifyInput = { header: SafetensorsHeader; data: Buffer; weight: number; blocks?: Record<string, number> }
+
+/**
+ * One layer of every block that has a strength other than 1, for each input that has one: a wrong strength there must not
+ * slip between the evenly spaced layers. Layers that are looked at anyway go first; one without weights (never trained)
+ * would not show a wrong strength, so it is only taken when the block has no other.
+ */
+function changedBlockLayers(inputs: VerifyInput[], parsed: Array<{ layers: Map<string, LoraLayer> }>, looked: ReadonlySet<string>): Set<string> {
+  const picked = new Set<string>()
+  inputs.forEach((inp, i) => {
+    if (!inp.blocks) return
+    const byBlock = new Map<string, LoraLayer[]>()
+    for (const layer of parsed[i].layers.values()) {
+      if (blockStrength(inp.blocks, layer) === 1) continue
+      const key = blockOf(layer)
+      const list = byBlock.get(key)
+      if (list) list.push(layer)
+      else byBlock.set(key, [layer])
+    }
+    const trained = (l: LoraLayer): boolean => [l.up, l.down].every((k) => tensorValues(inp.header, inp.data, k).some((x) => x !== 0))
+    for (const list of byBlock.values()) picked.add((list.find((l) => looked.has(l.match) && trained(l)) ?? list.find(trained) ?? list[0]).match)
+  })
+  return picked
+}
+
+/** Most difference that the rounding of the saved type explains, as a share of the layer's change. */
+const ROUNDING = 0.02
+/** A layer that changes a vector by less than this share of its length does nothing, and a small type may store it as 0. */
+const NO_CHANGE = 1e-9
+
+/** The smallest of up to three measurements. A layer of a very low rank can by chance do almost nothing to one vector, and the
+ *  rounding then looks large beside it; a real fault shows with every vector. */
+function surely(measure: () => number): number {
+  let best = measure()
+  for (let n = 0; n < 2 && best > ROUNDING; n++) best = Math.min(best, measure())
+  return best
+}
+
+/** Strength of the weakest direction a shrunk layer keeps: its up columns and down rows are the directions (see shrinkLayer). */
+function weakestKept(up: Float64Array, down: Float64Array, rank: number): number {
+  let least = Infinity
+  for (let r = 0; r < rank; r++) {
+    const row = down.subarray((r * down.length) / rank, ((r + 1) * down.length) / rank)
+    let column = 0
+    for (let o = r; o < up.length; o += rank) column += up[o] * up[o]
+    least = Math.min(least, Math.sqrt(column) * norm(row))
+  }
+  return least
+}
+
 export function verifyMergedLora(
   // With `read` the saved file is fetched a tensor at a time; what it gives is used up before the next call.
   merged: { header: SafetensorsHeader } & ({ data: Buffer } | { read: (key: string) => TensorSlice }),
-  inputs: Array<{ header: SafetensorsHeader; data: Buffer; weight: number }>,
+  inputs: VerifyInput[],
   recipe: LoraMergeRecipe
 ): { ok: boolean; message: string; checkedModules: number; maxRelError: number } {
   const slice = (key: string): TensorSlice => ('read' in merged ? merged.read(key) : merged)
@@ -915,54 +1073,102 @@ export function verifyMergedLora(
       if (!allFinite(s.header, s.data, key)) return fail(`The saved file has a value that is not a finite number (${key}).`)
     }
   }
-  const picks = Math.min(16, matches.length)
-  const rand = mulberry32(0x5eed1234)
-  let maxRel = 0
-  for (let p = 0; p < picks; p++) {
-    const match = matches[picks === 1 ? 0 : Math.round((p * (matches.length - 1)) / (picks - 1))]
-    const layer = out.layers.get(match)!
-    const src = expected.get(match)!
-    const v = new Float64Array(layer.inFlat)
-    for (let i = 0; i < v.length; i++) v[i] = rand() * 2 - 1
-    const got = applyLayer(
-      savedValues(layer.up),
-      savedValues(layer.down),
-      layer.out,
-      layer.rank,
-      layer.inFlat,
-      v,
-      1
-    )
-    const want = new Float64Array(layer.out)
-    for (const x of src) {
+  /** The inputs' factors of one layer with the scale of each, worked out here and not with the merge's own layerScale, so a
+   *  mistake there is found. */
+  const partsOf = (src: LayerSource[]): Part[] =>
+    src.map((x) => {
       const inp = inputs[x.input]
       const alphaVal = x.layer.alpha === null ? null : tensorValues(inp.header, inp.data, x.layer.alpha)[0]
-      const scale = alphaVal === null ? inp.weight : (inp.weight * alphaVal) / x.layer.rank
-      const y = applyLayer(
-        tensorValues(inp.header, inp.data, x.layer.up),
-        tensorValues(inp.header, inp.data, x.layer.down),
-        x.layer.out,
-        x.layer.rank,
-        x.layer.inFlat,
-        v,
-        scale
-      )
+      const strength = blockStrength(inp.blocks, x.layer)
+      return {
+        layer: x.layer,
+        up: tensorValues(inp.header, inp.data, x.layer.up),
+        down: tensorValues(inp.header, inp.data, x.layer.down),
+        scale: alphaVal === null ? inp.weight * strength : (inp.weight * strength * alphaVal) / x.layer.rank,
+        ownStrength: strength !== 1
+      }
+    })
+  /**
+   * How far the saved layer is from the weighted sum of the inputs, both applied to v, as a share of the sum. `chosen`:
+   * v was made for this layer, so an input may by chance do almost nothing to it; the rounding of that input is then
+   * compared with what it does to any vector. `dropped`: how much a lower rank may change a vector of length 1.
+   */
+  const difference = (layer: LoraLayer, up: Float64Array, down: Float64Array, inputParts: Part[], v: Float64Array, chosen?: { dropped: number }): number => {
+    const got = applyLayer(up, down, layer.out, layer.rank, layer.inFlat, v, 1)
+    const want = new Float64Array(layer.out)
+    let parts = 0
+    let floor = chosen ? NO_CHANGE * norm(v) : 0
+    let live = false
+    for (const p of inputParts) {
+      if (p.scale !== 0) live = true
+      const y = applyLayer(p.up, p.down, p.layer.out, p.layer.rank, p.layer.inFlat, v, p.scale)
+      parts += norm(y)
+      if (chosen) floor += (0.25 * Math.abs(p.scale) * norm(p.up) * norm(p.down) * norm(v)) / Math.sqrt(p.layer.rank * p.layer.inFlat)
       for (let o = 0; o < want.length; o++) want[o] += y[o]
     }
-    let diff = 0
-    let norm = 0
-    for (let o = 0; o < want.length; o++) {
-      diff += (got[o] - want[o]) ** 2
-      norm += want[o] ** 2
-    }
-    const rel = norm > 0 ? Math.sqrt(diff / norm) : Math.sqrt(diff)
-    maxRel = Math.max(maxRel, rel)
+    // Every input has strength 0 here: there is no size to compare with, and nothing may be left of the layer.
+    if (!live) return got.some((g) => g !== 0) ? 1 : 0
+    const diff = Math.max(0, norm(got.map((g, o) => g - want[o])) - (chosen ? chosen.dropped * norm(v) : 0))
+    // Inputs that nearly cancel each other leave a sum smaller than the rounding of its parts: then the parts count.
+    const size = Math.max(norm(want), 0.1 * parts, floor)
+    return size > 0 ? diff / size : diff
   }
-  if (!Number.isFinite(maxRel)) return fail('The saved file could not be compared with the weighted sum: a value is not a finite number.', picks)
+
+  const spaced = Math.min(16, matches.length)
+  const looked = new Set(Array.from({ length: spaced }, (_, p) => matches[spaced === 1 ? 0 : Math.round((p * (matches.length - 1)) / (spaced - 1))]))
+  const changed = changedBlockLayers(inputs, parsed, looked)
+  for (const match of changed) looked.add(match)
+  const picks = looked.size
+  const rand = mulberry32(0x5eed1234)
+  let maxRel = 0
+  /** Shrink with block strengths: the largest difference that the lower rank does not explain. */
+  let maxKept = 0
+  for (const match of looked) {
+    const layer = out.layers.get(match)!
+    const src = expected.get(match)!
+    const up = savedValues(layer.up)
+    const down = savedValues(layer.down)
+    const parts = partsOf(src)
+    const anyVector = (): Float64Array => Float64Array.from({ length: layer.inFlat }, () => rand() * 2 - 1)
+    const rel = difference(layer, up, down, parts, anyVector())
+    if (!changed.has(match)) {
+      maxRel = Math.max(maxRel, rel)
+      continue
+    }
+    // A layer of a block with its own strength is looked at more closely.
+    const faults: number[] = []
+    const test = (vector: () => Float64Array, dropped = 0): void => {
+      faults.push(surely(() => difference(layer, up, down, parts, vector(), { dropped })))
+    }
+    /** The rows of down weights added up, each with a random sign. A layer saved as zeros has none: any vector will do. */
+    const alongRows = (rows: Float64Array) => (): Float64Array => {
+      const v = new Float64Array(layer.inFlat)
+      for (let at = 0; at < rows.length; at += v.length) {
+        const sign = rand() < 0.5 ? -1 : 1
+        for (let i = 0; i < v.length; i++) v[i] += sign * rows[at + i]
+      }
+      return norm(v) > 0 ? v : anyVector()
+    }
+    const cut = layer.rank < src.reduce((n, x) => n + x.layer.rank, 0)
+    // A lower rank drops whole directions and leaves the others as they were. So for a vector along the rows of the saved
+    // down weights the layer equals the full sum, however much was dropped.
+    test(cut ? alongRows(down) : anyVector)
+    // And it drops the weakest directions: no vector may lose more than the weakest one that was kept gives. Tried along
+    // the rows of each input with its own strength, where that input shows most.
+    const dropped = cut ? 1.05 * weakestKept(up, down, layer.rank) : 0
+    for (const p of parts) if (p.ownStrength) test(alongRows(p.down), dropped)
+    const fault = Math.max(...faults)
+    if (recipe.mode === 'concat') maxRel = Math.max(maxRel, fault)
+    else {
+      maxRel = Math.max(maxRel, rel)
+      maxKept = Math.max(maxKept, fault)
+    }
+  }
+  if (!Number.isFinite(maxRel) || !Number.isFinite(maxKept)) return fail('The saved file could not be compared with the weighted sum: a value is not a finite number.', picks)
   const pct = `${(maxRel * 100).toFixed(1)}%`
   const layersWord = `${picks} layer${picks === 1 ? '' : 's'}`
   if (recipe.mode === 'concat') {
-    if (maxRel > 0.02) {
+    if (maxRel > ROUNDING) {
       return {
         ok: false,
         message: `Checked ${layersWord}: the merged LoRA differs from the weighted sum by up to ${pct}, more than rounding explains.`,
@@ -975,6 +1181,14 @@ export function verifyMergedLora(
       message: `Checked ${layersWord}: the merged LoRA equals the weighted sum (largest difference ${pct}).`,
       checkedModules: picks,
       maxRelError: maxRel
+    }
+  }
+  if (maxKept > ROUNDING) {
+    return {
+      ok: false,
+      message: `Checked ${layersWord}: the shrunk LoRA differs from the weighted sum by ${(maxKept * 100).toFixed(1)}% more than the lower rank explains.`,
+      checkedModules: picks,
+      maxRelError: maxKept
     }
   }
   return {

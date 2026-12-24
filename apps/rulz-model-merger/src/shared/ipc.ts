@@ -10,6 +10,9 @@ import type {
 } from './types'
 import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe, MergeSourceKind } from './merge'
 import type {
+  LoraBlockTable,
+  LoraBlockTableProgress,
+  LoraBlockTableRequest,
   LoraMergeCheck,
   LoraMergeInspectRequest,
   LoraMergeJob,
@@ -91,6 +94,11 @@ export interface IpcInvoke {
   'loraMerge:rankTable': (req: LoraRankTableRequest) => LoraRankTable
   /** Stops the rank table being computed; true when there was one. */
   'loraMerge:rankTableCancel': () => boolean
+  /** The size of each LoRA's change per block and how the LoRAs overlap there. Computed in the worker thread, in the
+   *  same single slot as the rank table; progress comes on 'loraMerge:blockTableProgress'. Rejects when stopped. */
+  'loraMerge:blockTable': (req: LoraBlockTableRequest) => LoraBlockTable
+  /** Stops the block table being computed; true when there was one. */
+  'loraMerge:blockTableCancel': () => boolean
   /** LoRA merges of this session, newest first. */
   'loraMerge:jobs': () => LoraMergeJob[]
   /** LoRA names in <models>/loras (relative, forward slashes), read from disk; works without a running server. */
@@ -305,6 +313,7 @@ export interface IpcEvents {
   'merge:job': MergeJob
   'loraMerge:job': LoraMergeJob
   'loraMerge:tableProgress': LoraRankTableProgress
+  'loraMerge:blockTableProgress': LoraBlockTableProgress
   'extract:job': ExtractJob
   'combine:job': CombineJob
   'diff:job': DiffJob

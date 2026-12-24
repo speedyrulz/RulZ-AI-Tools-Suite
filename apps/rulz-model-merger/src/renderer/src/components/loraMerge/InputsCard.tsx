@@ -1,10 +1,11 @@
 import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
-import { LORA_WEIGHT_LIMIT, addRow, moveRow, removeRow, setRow, type LoraRow } from '../../lib/loraMerge'
+import { LORA_WEIGHT_LIMIT, addRow, moveRow, namedRows, removeRow, setRow, type LoraRow } from '../../lib/loraMerge'
 import { rowKey } from '../../lib/rowKeys'
 import { useLoraMerge } from '../../stores/loraMerge'
 import { Button, Card, IconButton, NumberInput } from '../ui'
 import { ModelSelect } from '../merge/controls'
+import { BlockStrengths } from './BlockStrengths'
 
 function Weight({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
   return (
@@ -31,7 +32,7 @@ function Weight({ label, value, onChange }: { label: string; value: number; onCh
   )
 }
 
-function Row({ row, index, count, list }: { row: LoraRow; index: number; count: number; list: string[] }) {
+function Row({ row, index, input, count, list }: { row: LoraRow; index: number; input: number; count: number; list: string[] }) {
   const patchRows = useLoraMerge((s) => s.patchRows)
   const n = index + 1
   return (
@@ -61,6 +62,7 @@ function Row({ row, index, count, list }: { row: LoraRow; index: number; count: 
         <div className="mb-1 text-xs text-muted">Weight</div>
         <Weight label={`Weight of LoRA ${n}`} value={row.weight} onChange={(weight) => patchRows((r) => setRow(r, index, { weight }))} />
       </div>
+      {row.name && <BlockStrengths row={row} index={index} input={input} />}
     </li>
   )
 }
@@ -76,7 +78,7 @@ export function InputsCard() {
   return (
     <Card
       title="LoRAs to merge"
-      description="Each LoRA's change is multiplied by its weight and the results are added up. To shrink a single LoRA, choose Shrink to a smaller rank below and pick just that one."
+      description="Each LoRA's change is multiplied by its weight and the results are added up. To shrink a single LoRA, choose Shrink to a smaller rank below and pick just that one. One LoRA can also be saved again with other block strengths."
       actions={
         <div className="flex items-center gap-2">
           <IconButton label="Reload the LoRA list" disabled={listLoading} onClick={() => void loadList()}>
@@ -93,7 +95,7 @@ export function InputsCard() {
       {!listError && !listLoading && list.length === 0 && <p className="mb-3 text-[13px] text-muted">No LoRA files were found.</p>}
       <ul className="space-y-3">
         {rows.map((r, i) => (
-          <Row key={rowKey(r)} row={r} index={i} count={rows.length} list={list} />
+          <Row key={rowKey(r)} row={r} index={i} input={namedRows(rows.slice(0, i)).length} count={rows.length} list={list} />
         ))}
       </ul>
       {full && <p className="mt-2 text-xs text-faint">At most {MAX_LORA_MERGE_INPUTS} LoRAs.</p>}

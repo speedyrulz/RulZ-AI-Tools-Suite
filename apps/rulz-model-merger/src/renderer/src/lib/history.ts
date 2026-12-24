@@ -1,5 +1,5 @@
 // Pure helpers for the History page (no React, no IPC): labels, summaries, filtering, and what Re-run checks.
-import { MAX_LORA_MERGE_INPUTS, type LoraMergeRecipe } from '@shared/loraMerge'
+import { MAX_LORA_MERGE_INPUTS, loraBlocksField, type LoraMergeRecipe } from '@shared/loraMerge'
 import { QUANT_JOB_STATUS, quantFormatLabel, quantJobIsActive, quantRecipeSummary, validQuantName } from './quant'
 import { MEASURE_JOB_STATUS, measureJobIsActive, runsText } from './quantMeasure'
 import { rentalEndNotice } from './quantVast'
@@ -10,7 +10,7 @@ import type { MergeRecipe } from '@shared/merge'
 import { combineJobIsActive, combineRecipeSummary, combineStatusView, validCombineName } from './combine'
 import { extractJobIsActive, extractRecipeSummary, extractStatusView, validExtractName } from './extract'
 import { GRID_STATUS, formatDate, round4 } from './grid'
-import { LORA_JOB_STATUS, loraJobIsActive, recipeSummary as loraRecipeSummary, validLoraOutputName, type LoraRow } from './loraMerge'
+import { LORA_JOB_STATUS, isReweight, loraJobIsActive, recipeSummary as loraRecipeSummary, validLoraOutputName, type LoraRow } from './loraMerge'
 import { JOB_STATUS, jobIsActive, splitName, validOutputName } from './merge'
 import { blockKeysLabel, gridRowKind, type GridAxis, type GridJob, type GridRequest } from '@shared/grid'
 import { twoGpuSummary } from './twoGpu'
@@ -82,7 +82,7 @@ const MERGE_KIND_LABEL: Record<MergeRecipe['mode'], string> = {
   bake: 'Bake'
 }
 
-/** Merge / Bake / Add difference / Per block / LoRA merge (LoRA shrink for one LoRA) / Grid. */
+/** Merge / Bake / Add difference / Per block / LoRA merge (LoRA shrink or LoRA re-weight for one LoRA) / Grid. */
 export function entryKindLabel(e: HistoryEntry): string {
   return safe(() => {
     if (e.kind === 'merge') return MERGE_KIND_LABEL[e.job.recipe.mode] ?? 'Merge'
@@ -91,7 +91,7 @@ export function entryKindLabel(e: HistoryEntry): string {
     if (e.kind === 'extract') return 'Extract'
     if (e.kind === 'combine') return 'Combine'
     // One LoRA shrunk to a smaller rank is not a merge: the entry says so.
-    if (e.kind === 'loraMerge' && e.job.recipe.inputs.length === 1) return 'LoRA shrink'
+    if (e.kind === 'loraMerge' && e.job.recipe.inputs.length === 1) return e.job.recipe.mode === 'concat' ? 'LoRA re-weight' : 'LoRA shrink'
     return e.kind === 'loraMerge' ? 'LoRA merge' : e.kind === 'quantize' ? 'Quantize' : e.kind === 'grid' ? 'Grid' : 'Entry'
   }, 'Entry')
 }
@@ -319,11 +319,12 @@ export function mergePageWillChange(current: MergeRecipe, incoming: MergeRecipe)
   return snapshotOf({ ...current, outputName: '' }) !== snapshotOf({ ...incoming, outputName: '' })
 }
 
-/** The form rows of a saved LoRA merge recipe: one row per input. A one-LoRA shrink gets just its row (an empty row
+/** The form rows of a saved LoRA merge recipe: one row per input, with its block strengths as they were saved (the check
+ *  refuses ones that are not valid). One LoRA that is shrunk or has block strengths gets just its row (an empty row
  *  next to it would block the start); a recipe with no inputs gets two empty rows, the form's usual shape. */
 export function loraRowsFromRecipe(recipe: LoraMergeRecipe): LoraRow[] {
-  const rows = recipe.inputs.slice(0, MAX_LORA_MERGE_INPUTS).map((i) => ({ name: i.name, weight: i.weight }))
-  const wanted = rows.length === 1 && recipe.mode === 'shrink' ? 1 : 2
+  const rows = recipe.inputs.slice(0, MAX_LORA_MERGE_INPUTS).map((i): LoraRow => ({ name: i.name, weight: i.weight, ...loraBlocksField(i.blocks) }))
+  const wanted = rows.length === 1 && (recipe.mode === 'shrink' || isReweight(rows)) ? 1 : 2
   while (rows.length < wanted) rows.push({ name: '', weight: 1 })
   return rows
 }
