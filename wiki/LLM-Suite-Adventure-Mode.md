@@ -8,8 +8,24 @@ You can also play from your phone with [RulZ Writer for Android](Writer-Android-
 
 Press **New adventure** on the Adventure page and pick how to start:
 
-- **My own idea** (the default): a title, a genre, the premise, your character, the tone, the passage length (short, medium or long), how many choices each passage offers (2 to 4), the model and the temperature. **Starter ideas** fill the form with one of eight ready-made openings you can then change.
-- **From a Writing project**: pick a project from your [Writing](LLM-Suite-Writing-Mode) folder. Its title, chapter summaries and story-bible entries (characters first, then places, then the rest) are copied into the adventure as its world, up to about 12,000 characters. The copy is made once; later changes to the project don't reach the adventure, and the adventure never changes the project.
+- **Your own idea** (the default): fill in the form yourself, or let one of eight **Starter ideas** fill it with a ready-made opening you can then change.
+- **From a Writing project**: use the world of a project from your [Writing](LLM-Suite-Writing-Mode) folder.
+
+<details>
+<summary>What the form asks, and what a project brings along</summary>
+
+**The form**
+
+- A title, a genre, the premise, your character and the tone.
+- The passage length (short, medium or long) and how many choices each passage offers (2 to 4).
+- The model and the temperature.
+
+**A Writing project**
+
+- Its title, chapter summaries and story-bible entries (characters first, then places, then the rest) are copied into the adventure as its world, up to about 12,000 characters.
+- The copy is made once; later changes to the project don't reach the adventure, and the adventure never changes the project.
+
+</details>
 
 The model writes the opening as soon as the adventure is created.
 
@@ -19,15 +35,17 @@ The model writes the opening as soon as the adventure is created.
 - **Do something else**: type what you do in the box under the choices and press **Enter**.
 - **Go back**: **Go back here** on any earlier passage makes it the current one, and its choices become available again.
 - **Paths you already took**: a choice you took before shows as visited, and pressing it goes to that path instead of writing a new one. **Shift+click** (or Shift and the number key) writes it again as a new path.
-- **Other paths**: where a passage has more than one continuation, **Other paths** switches between them. The **Map** in the side panel shows the whole tree.
+- **Other paths**: where a step has more than one passage, **Previous path** and **Next path** switch between them. The **Map** tab in the side panel shows the whole tree.
 - **Endings**: the model can end the story. You can still play on from an ending by typing what you do.
 
 ### Changing passages
 
+Point at a passage to see its buttons. **Try again** and **New choices** are on the passage you are at.
+
 - **Try again** writes the latest passage again from the same choice, as another path; the old one stays. (Not on the opening: an adventure has one.)
 - **New choices** keeps the passage and asks for a new set of choices.
 - **Edit** changes a passage's text, its choices or its state by hand.
-- **Delete branch** removes a passage and everything after it (desktop only).
+- **Delete branch** removes a passage and everything after it **for good** (desktop only).
 - **Stop** stops the model. A passage that was already written is kept.
 
 ## Tracked state

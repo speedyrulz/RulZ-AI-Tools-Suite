@@ -23,7 +23,7 @@ Press **Coding Agent for Android** on the launcher's home page and scan the QR c
 
 The code always points at the newest release. **Copy link** copies the same download link, and **Release notes** opens the release. The APKs are also on the suite's [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) page as `RulZ-Agent-<version>.apk`, in releases tagged `coding-agent-android-v<version>` (versions before 0.5.0 are in the archived [old repository](https://github.com/speedyrulz/rulz-coding-agent-android/releases)).
 
-The app doesn't update itself. To update, download and install the newest APK the same way. If the phone's app and the computer's app are too far apart to work together, the phone says which one needs updating.
+The app doesn't update itself. Since 0.25.0 it tells you when a newer version is out: at most once a day, when you open it, it asks GitHub, and a card on the Projects and Computers pages offers **Open download page** (your browser) or **Not now**, which hides it for that version. **Settings → This phone** keeps showing it and turns it off with **Tell me about new versions**. It sends nothing about your computers or projects. To update, download and install the newest APK the same way. If the phone's app and the computer's app are too far apart to work together, the phone says which one needs updating.
 
 </details>
 
@@ -55,6 +55,7 @@ The app remembers the computers you paired. The start screen lists them under **
 - After a wrong pairing code it does **not** try again by itself, because every try counts: after 10 wrong codes the computer stops listening to that phone for 10 minutes. Check the code and tap **Try again**.
 - **Make a new code** on the computer disconnects every phone using the old one. Scan the new QR code to connect again.
 - The computer's address and pairing code are kept in the app's private storage and left out of Android backups.
+- Unsent drafts (since 0.25.0) are kept there too, and go when you forget their computer.
 
 If it can't connect at all, see [Troubleshooting](Coding-Agent-Troubleshooting#the-phone-cant-connect).
 
@@ -90,6 +91,12 @@ The project's name is at the top, with the model in use underneath it. Tap the m
 | **Files** | Every file the task created, changed or deleted, as a diff. Long diffs show the first 2,000 lines. |
 | **Browse** | (0.21.0, needs RulZ Coding Agent 0.30.0; the tab only shows then) The project's folders and files, read-only. The list is read again when you open the tab and when a task starts or ends (since 0.24.1). Tap a folder to open it, a file to read it with colours (the first 5000 lines); back closes the file or goes up a folder. Only projects opened or created on the computer at least once; never a whole drive, your user folder or its Desktop, Documents, Downloads and similar folders. Sensitive files (`.env`, keys, `.ssh`, `.git`, names with secret, credential, token or password) show a lock and don't open, installed folders such as `node_modules` are dimmed, and files over 1 MB or that aren't text say so. See [Browse from the phone](Coding-Agent-Phone-Access#browse-from-the-phone). |
 | **App** | **Run my app** on the computer and watch what it prints. **Fix this** hands an error to the agent. For a web app, **Open on this phone** opens it in the phone's browser through the computer's Tailscale address; the app's server must accept visits from other devices (for Vite, start it with `--host`). If the agent doesn't know how to start the app yet, **Ask the AI to work it out** or type the command yourself. |
+
+**Drafts are kept** (0.25.0): text typed in the message box and not sent is still there after the app is closed, Android stops it or the phone restarts, separately for each computer and project. It goes once it is sent, queued, added as a note or cleared, and a half-typed answer is only kept for its own question. Attached PDFs are not kept.
+
+**Review the changes** (0.25.0): after a task that changed files, the end of the chat shows "N files changed" with **Review**, also for a stopped or failed task (not once it is undone or its messages are deleted). A file's diff has **Previous**, "2 of 5" and **Next** to step through the task's files, and a button that wraps long lines.
+
+**Ask about this file** (0.25.0): the question-mark button on a diff, and on a file in **Browse**, adds the file's path to your message and goes to the chat. Nothing is sent. While the agent is asking a question it becomes part of your answer.
 
 **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs of 50 MB each to the next task. They are sent to the computer in pieces; each shows its progress and can be cancelled or tried again. See [PDFs](Coding-Agent-Projects-and-Tasks#pdfs).
 
@@ -203,7 +210,7 @@ Tap the model under the project name to pick another one (not while a task runs)
 
 - **On *your computer***: these change RulZ Coding Agent on the computer too. **AI model**, with **Model settings** underneath: [How it writes and How it loads](Coding-Agent-Model-Settings), the same as on the computer except **Expert offload (MoE)**, which is only on the computer. Also **Keep thinking open after the answer**, **When should I ask you first?**, **Instructions for every project**, **Extra tools**, and under **Show details** the folder new projects go in, **Most steps per task** and **Time limit for one command**.
 - **Notifications**: see above.
-- **This phone**: the **Look** (Dark, Light or Same as phone), **This phone's name** (shown on the computer while it is connected), **Switch computer** and **Forget this computer**.
+- **This phone**: the **Look** (Dark, Light or Same as phone), **This phone's name** (shown on the computer while it is connected), **Switch computer**, **Forget this computer** and **Tell me about new versions** (since 0.25.0).
 
 </details>
 

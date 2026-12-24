@@ -15,7 +15,14 @@ Each face box has a label: the person's name, **Unnamed** for a group that has n
 Drag the photo out of the window into Explorer, a chat or an editor to copy it there (start next to the faces: a click on a face asks who it is). The photo itself stays in its folder.
 
 ## The info panel
-It shows the date taken, the size in pixels and megapixels, the file size, file name and folder, and the place the photo was taken if it has a GPS position (click it to open that place, see [[Places|Image-Organizer-Places]]). If [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]] is on, or the photo already has AI results, an **AI** section follows with the photo's tags (click one to search for it), the Look for answers (a tick for found, a cross for not found) and the buttons **Tag with AI** (it reads **Tag again** once the photo is tagged) and **Look for...**. Then comes **People**: one row for every face found. Under the name, each row says **Confirmed by you**, **Grouped automatically** or **Click to say who this is**, and then lists what RulZ worked out:
+From top to bottom it shows:
+
+- **The photo:** the date taken, the size in pixels and megapixels, the file size, file name and folder.
+- **The place**, if the photo has a GPS position. Click it to open that place, see [[Places|Image-Organizer-Places]].
+- **AI**, if [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]] is on or the photo already has AI results: its tags (click one to search for it), the Look for answers (a tick for found, a cross for not found), and the buttons **Tag with AI** (**Tag again** once the photo is tagged) and **Look for...**.
+- **People:** one row for every face found.
+
+Under the name, each row in **People** says **Confirmed by you**, **Grouped automatically** or **Click to say who this is**, and then lists what RulZ worked out:
 
 ![Expression, direction and pose tags](images/image-organizer/viewer-pose.jpg)
 

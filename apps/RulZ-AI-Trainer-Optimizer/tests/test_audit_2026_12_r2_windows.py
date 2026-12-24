@@ -225,14 +225,13 @@ def test_a_port_that_is_no_number_is_said_in_the_console(copy, port):
 
 
 def test_a_venv_left_without_pip_gets_one(copy):
-    """A first start closed while the environment was being made."""
-    copy.add_venv()
-    copy.old_nicegui()
-    shutil.move(copy.venv / 'Lib' / 'site-packages' / 'pip.py', copy.app / 'pip-stand-in.py')
-    (copy.venv / 'Lib' / 'site-packages' / 'ensurepip.py').write_text(
-        'raise SystemExit("not used: the standard library comes first")\n', encoding='utf-8')
-    text = copy.run('--version')
-    assert (copy.venv / 'Lib' / 'site-packages' / 'pip' / '__init__.py').is_file(), text
+    """A first start closed while the environment was being made. No libraries are borrowed: pip would come with them."""
+    site = make_venv(copy.venv)
+    assert not (site / 'pip').exists()
+    text = copy.run('--console --version')
+    assert (site / 'pip' / '__init__.py').is_file(), text
+    # there is no package index here, so the install itself fails, and says so
+    assert 'Dependency install failed' in text and 'No module named pip' not in text, text
 
 
 def test_the_trainer_opened_from_here_outlives_this_app(tmp_path):
