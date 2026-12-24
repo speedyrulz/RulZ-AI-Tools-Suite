@@ -213,6 +213,23 @@ measure that did not run has `ok: false` and says why in `note`.
   suggest, `contestant` and `strength` are `null` and `why` says so ("No save made the pictures more alike than the
   model without a LoRA."; a stopped test says so instead, naming only the finished columns).
 
+### Picks: `output/_tests/picks.json` (this PC)
+
+The strength a column was picked at, for the ComfyUI info card (`rulztrainer/comfycard.py`). Written when the tested
+file is downloaded or copied to ComfyUI after a Pick (the new UI's `POST /tests/{where}/{id}/pick/{cid}`, the classic
+tab's Pick button). One object keyed by the tested file's SHA-256 from `results.json`:
+
+```json
+{"<sha256>": {"strength": 0.8, "companions": [{"name": "...", "strength": 0.5}], "folder": "<the test's folder>",
+              "contestant": "c1", "preview": "images/c1/...png", "test_id": "...", "at": 1760000000.0,
+              "sampling": {"steps": 20, "cfg": 3.5, "turbo_lora": "..."}}}
+```
+
+`preview` is the column's highest `combined` picture. `sampling` is there for a test of this PC only: what the test
+rendered with. An instance's test (or one whose first config cannot be read) has `"render": {"steps", "cfg"}` instead,
+which replace the picked run's own steps and CFG in the card. Strength 0 is never stored. Written atomically; the newest 5000 are kept. An instance's test is picked
+into this PC's file.
+
 ## 5. Exports (`rulztrainer/loratest_export.py`, into `<test_dir>/export/`)
 
 Read only `spec.json`, `results.json` and the pictures; need no GPU and no model.

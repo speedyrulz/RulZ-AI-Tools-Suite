@@ -89,6 +89,29 @@ def _wan14_downloads(cfg: TrainConfig, fam: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def auto_turbo(cfg: TrainConfig, fam: str | None = None) -> tuple[str, str] | None:
+    """(repo, file) turbo_lora "auto" stands for: the family's turbo LoRA, None for a family without one or when
+    samples render a model that is already distilled."""
+    from .archs import guess_arch_name
+
+    fam = fam or guess_arch_name(cfg)
+    if fam not in ARCH_TURBO or cfg.samples_on_distilled_model():
+        return None
+    return ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file"]
+
+
+def auto_turbo_2(cfg: TrainConfig, fam: str | None = None) -> tuple[str, str] | None:
+    """(repo, file) turbo_lora_2 "auto" stands for. Wan 2.2 A14B's Lightning LoRA is a pair: turbo_lora the
+    high-noise expert's, turbo_lora_2 the low-noise one's (the family's own pair comes together: turbo_lora set to a
+    file of yours leaves turbo_lora_2 to you)."""
+    from .archs import guess_arch_name
+
+    fam = fam or guess_arch_name(cfg)
+    if cfg.turbo_lora != "auto" or fam not in WAN22_14B_FAMILIES or cfg.samples_on_distilled_model():
+        return None
+    return ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file_2"]
+
+
 def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     """(config field, repo, file) for every file the config leaves to a download."""
     from .archs import guess_arch_name
@@ -158,8 +181,8 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
                         te_file[te_quant] if isinstance(te_file, dict) else te_file.format(quant=te_quant)))
         if not cfg.vae_file:
             out.append(("vae_file", COMFY_VAE_REPOS.get(fam, repo), COMFY_VAE_FILES[fam]))
-    if cfg.turbo_lora == "auto" and fam in ARCH_TURBO and not cfg.samples_on_distilled_model():
-        out.append(("turbo_lora", ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file"]))
+    if cfg.turbo_lora == "auto" and (turbo := auto_turbo(cfg, fam)):
+        out.append(("turbo_lora", *turbo))
     if fam == "anima" and cfg.sample_model_path and not Path(cfg.sample_model_path).expanduser().exists():
         # the sampling model by a release name (circlestone-labs/Anima-Turbo): downloaded and replaced by its local file
         # before the run, so the text cache of its LLM adapter is tagged by the file's own fingerprint from the start
@@ -174,11 +197,8 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         # the family's default sampling model: fetched with the other files, so a gated repo stops the start of the run
         # and not its first sample
         out.append(("sample_model_path", default["path"], default["file"]))
-    if (cfg.turbo_lora == "auto" and cfg.turbo_lora_2 == "auto" and fam in WAN22_14B_FAMILIES
-            and not cfg.samples_on_distilled_model()):
-        # Wan 2.2 A14B's Lightning LoRA is a pair: turbo_lora the high-noise expert's, turbo_lora_2 the low-noise one's
-        # (the family's own pair comes together: turbo_lora set to a file of yours leaves turbo_lora_2 to you)
-        out.append(("turbo_lora_2", ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file_2"]))
+    if cfg.turbo_lora_2 == "auto" and (turbo := auto_turbo_2(cfg, fam)):
+        out.append(("turbo_lora_2", *turbo))
     if cfg.sample_lora == "auto" and fam in ARCH_SAMPLE_LORA and cfg.samples_on_base_model():
         out.append(("sample_lora", ARCH_SAMPLE_LORA[fam]["repo"], ARCH_SAMPLE_LORA[fam]["file"]))
     if (cfg.training_adapter == "auto" and fam in ARCH_TRAINING_ADAPTER
