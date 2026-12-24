@@ -108,14 +108,21 @@ it('returns what Undo removed; a double click does it once and the button shows 
     const g = globalThis as unknown as { seen: string[]; document: { body: object; querySelectorAll: (s: string) => Iterable<{ textContent: string; disabled: boolean }> }; MutationObserver: new (fn: () => void) => { observe: (n: object, o: object) => void } }
     g.seen = []
     new g.MutationObserver(() => {
-      for (const b of g.document.querySelectorAll('button[aria-busy="true"]')) if (b.disabled) g.seen.push(b.textContent.trim())
+      for (const b of g.document.querySelectorAll('button[aria-busy="true"]')) {
+        if (b.disabled) g.seen.push(b.textContent.trim())
+        for (const u of g.document.querySelectorAll('button[aria-label="Undo last task"]')) g.seen.push(u.disabled ? 'Undo waits' : 'Undo is open')
+      }
     }).observe(g.document.body, { subtree: true, childList: true, attributes: true })
   })
   await back().dblclick()
   await expect.poll(async () => await undone(), { timeout: 15_000 }).toEqual([false, false])
   expect(has()).toEqual([true, true])
   await page.getByText('Brought back: "add the prices".').waitFor()
-  expect(await page.evaluate(() => (globalThis as unknown as { seen: string[] }).seen)).toContain('Bringing it back…')
+  const seen = await page.evaluate(() => (globalThis as unknown as { seen: string[] }).seen)
+  expect(seen).toContain('Bringing it back…')
+  // Pressed in the middle, Undo would be about an older task.
+  expect(seen).toContain('Undo waits')
+  expect(seen).not.toContain('Undo is open')
   await expect.poll(() => back().count()).toBe(0)
   expect((await state())!.timeline.filter((i) => i.kind === 'notice' && i.text.startsWith('Brought back'))).toHaveLength(1)
   await shot('back')
