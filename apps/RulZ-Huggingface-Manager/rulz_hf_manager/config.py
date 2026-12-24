@@ -25,6 +25,8 @@ class Settings:
     show_hidden: bool = True
     repo_dates: bool = True  # fill in each repo file's "Updated" date after the list shows (one more listing)
     page_size: int = 100
+    alerts: bool = True  # a Windows notification when a transfer finishes or fails (shown by the tray icon)
+    keep_awake: bool = True  # no automatic sleep while the app itself transfers something (Windows)
     host: str = '127.0.0.1'
     port: int = 8765
     favorites: list[dict] = field(default_factory=list)  # [{"kind": "model", "id": "user/name"}]
@@ -44,21 +46,51 @@ class Settings:
         return any(f.get('kind') == kind and f.get('id') == repo_id for f in self.favorites)
 
     def toggle_favorite(self, kind: str, repo_id: str) -> bool:
-        if self.is_favorite(kind, repo_id):
-            self.favorites = [f for f in self.favorites if not (f.get('kind') == kind and f.get('id') == repo_id)]
+        with _lock:  # rename_ref and drop_ref change the same lists from a worker thread
+            if self.is_favorite(kind, repo_id):
+                self.favorites = [f for f in self.favorites if not (f.get('kind') == kind and f.get('id') == repo_id)]
+                save()
+                return False
+            self.favorites = [*self.favorites, {'kind': kind, 'id': repo_id}]
             save()
-            return False
-        self.favorites.append({'kind': kind, 'id': repo_id})
-        save()
-        return True
+            return True
 
     def add_recent(self, kind: str, repo_id: str) -> None:
         entry = {'kind': kind, 'id': repo_id}
-        recent = ([entry] + [r for r in self.recent if r != entry])[:12]
-        if recent == self.recent:  # already first: the browse page opens often, and each save rewrites the file
-            return
-        self.recent = recent
-        save()
+        with _lock:
+            recent = ([entry] + [r for r in self.recent if r != entry])[:12]
+            if recent == self.recent:  # already first: the browse page opens often, and each save rewrites the file
+                return
+            self.recent = recent
+            save()
+
+    def rename_ref(self, kind: str, old_id: str, new_id: str) -> None:
+        """A repo got a new id: its favorite and recent entries follow it, in place."""
+        self._replace_ref(kind, old_id, {'kind': kind, 'id': new_id})
+
+    def drop_ref(self, kind: str, repo_id: str) -> None:
+        """A repo was deleted: it leaves the favorites and the recent list."""
+        self._replace_ref(kind, repo_id, None)
+
+    def _replace_ref(self, kind: str, repo_id: str, entry: dict | None) -> None:
+        def changed(items: list[dict]) -> list[dict]:
+            out: list[dict] = []
+            for item in items:
+                if item.get('kind') == kind and item.get('id') == repo_id:
+                    if entry is None or entry in out:
+                        continue
+                    item = dict(entry)
+                elif item == entry and item in out:  # the new id was listed too: once is enough
+                    continue
+                out.append(item)
+            return out
+
+        with _lock:
+            favorites, recent = changed(self.favorites), changed(self.recent)
+            if favorites == self.favorites and recent == self.recent:
+                return
+            self.favorites, self.recent = favorites, recent
+            save()
 
 
 # Reentrant: a caller may hold it around a check, a change and save() as one step (vast.save_attached_if). It guards
