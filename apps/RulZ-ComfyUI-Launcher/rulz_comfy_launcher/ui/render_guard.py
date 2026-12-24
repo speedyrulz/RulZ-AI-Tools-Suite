@@ -235,6 +235,7 @@ class RenderGuard(QObject):
         window = self._window
         self.after.pop(server_id)
         window.manager.set_stop_when_done(server_id, False)
+        window._flush_queue_done(server_id)   # "Queue finished" must not be lost with the server
         if item.kind == STOP:
             self._log(server_id, "The queue is done: stopping the server.")
             window.manager.stop(server_id)

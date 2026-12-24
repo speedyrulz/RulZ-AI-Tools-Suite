@@ -36,9 +36,13 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   and the like) and adds them, because a server started from the launcher does not read
   `~/.bashrc`. The bash commands and the import are for ComfyUI in WSL only.
 - **Log per instance,** shown the way a terminal shows it (progress bars update in place).
-  Error lines are drawn in red. Search the log with **Ctrl+F** (Enter and Shift+Enter move to
+  Error lines, and the lines about a custom node that failed to load, are drawn in red. Search the log with **Ctrl+F** (Enter and Shift+Enter move to
   the next and previous match), **Save log...** writes what it shows to a text file, and a
   configuration can also write each run to a log file on its own (see below).
+- **Custom node start-up report.** After a start, the launcher reads ComfyUI's list of custom nodes. When some
+  failed, "2 custom nodes failed to load" stands under the server's name; click it. See "Start-up report" below.
+- **Open folder.** The button beside the tabs opens the Output, Input, Models or Custom nodes folder of the
+  selected configuration in Explorer. See "Open folder" below.
 - **Restart if it crashes.** A configuration can start its server again by itself when the
   server ends with an error, up to a number of times within a time window you set. It never
   restarts after a Stop you pressed, after a clean exit, or when a start check failed (folder,
@@ -71,6 +75,18 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   Preferences; they need the notification area. The "not answering" and "not running any more"
   (a server that keeps running) messages come with the crash setting, and the warning a minute
   before an idle stop with the stopped setting.
+- **Queue finished and job failed.** While a server runs, the launcher reads the jobs ComfyUI has finished
+  (`/api/jobs`, or `/history` on an older ComfyUI). A job that ends with an error gives a message at once, with the
+  node and a short reason, at most one a minute for each server; those that fail within that minute are told together
+  when it is over ("2 more jobs failed."). When a queue is done (empty for at least 15 seconds, as for **Stop when
+  the queue is done**), a message gives the number of jobs, how many failed and how long it took, for example "Queue
+  finished: 6 jobs, 1 failed, 2 h 10 min". A queue that ran for less than a minute gives no message unless a job in
+  it failed, and one failed job does not give two. Cancelled jobs count neither as jobs nor as failures. A server
+  that crashes, is stopped or restarts gives no message for the queue it drops. Each finished job also gets a line in
+  the log. Jobs from RulZ Render count too, so both apps may show a message. Jobs that ended before the launcher
+  first looked are not reported, and the times are only as exact as the launcher's readings (5 seconds, 15 in the
+  tray). After very many jobs between two readings (about 10 on an old ComfyUI without `/api/jobs`), or when
+  ComfyUI's history is cleared, some are not counted.
 - **WSL RAM.** The status bar shows how much RAM WSL has available while a server in WSL is active
   (while only servers on Windows run, it shows Windows RAM, labelled "RAM"), and turns red with the
   word "low" under the limit set in Preferences. Before a start, the launcher also warns when that
@@ -159,7 +175,8 @@ The **Command** box always shows what will run.
 
 | Setting | Meaning |
 | --- | --- |
-| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning a minute before an idle stop. |
+| Notify when a queue has finished, when a job fails | The two job messages (see **Queue finished and job failed**). A queue under a minute gives no message unless a job failed. Both on by default. |
+| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages about the servers to show. Of these, only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning a minute before an idle stop. |
 | Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Keep the PC awake while a queue is running | Windows does not go to sleep by itself while a server renders or has jobs waiting. The screen can still turn off, and it works only while the launcher runs. After 2 hours without an answer from a server that was rendering, that server no longer keeps the PC awake. Applies at once. On by default. |
@@ -248,6 +265,33 @@ port when the port is taken; Preferences, the status bar and a tray message say 
 ```
 curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8799/status
 ```
+
+## Start-up report
+
+ComfyUI ends loading its custom nodes with a table of import times. The launcher reads it from the server's output
+and keeps the report until the configuration's next start, also after the server has stopped.
+
+- When nodes failed, a line under the server's name says how many. **Start-up report**, beside the tabs, is there
+  also when nothing failed.
+- The report lists the failed nodes with the first line of ComfyUI's reason, the 10 slowest, what is new since the
+  last start, and the number of nodes with their total import time. **Copy** puts it on the clipboard.
+- "New since the last start" compares names with the last table that was read to its end. There is no such list the
+  first time.
+- There is no report when ComfyUI prints no table (custom nodes switched off, or none), and none for a server that
+  kept running and is found again when the launcher starts.
+- When ComfyUI restarts itself inside a run (ComfyUI-Manager's Restart), the report stays the one of the start.
+
+## Open folder
+
+**Open folder** follows ComfyUI's own rules. `--output-directory`, `--input-directory` and `--models-directory` name
+their folder; without them it is inside `--base-directory`, and without that inside the ComfyUI folder. Custom nodes
+follow `--base-directory` only. Ticked options and **Extra arguments** both count, and the last one wins. A relative
+path starts at the ComfyUI folder. A running server's folders are those of the settings it was started with.
+
+For a configuration in WSL, WSL finds the folder and translates it for Windows (`wslpath -w`), so `~`, mounted
+drives and links work. Only a drive path or a share (`\\wsl.localhost\`, or a network share mounted in WSL) is
+opened. Nothing is created: a folder that does not exist is named in the status bar. Extra model folders from
+`extra_model_paths.yaml` are not opened.
 
 ## How GPU selection works
 
@@ -404,6 +448,7 @@ differently:
 | Path | Content |
 | --- | --- |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences, including the theme. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.startreports.json` | The custom node names of each configuration's last start (named after the config file). |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs. |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. Also what a quiet start (`--minimized`, `--autostart`) could not show in a box. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
@@ -425,11 +470,13 @@ differently:
 | `rulz_comfy_launcher/textstream.py` | Terminal-style handling of process output. |
 | `rulz_comfy_launcher/notify.py`, `wslmem.py`, `logfile.py` | Tray messages, the WSL RAM reader, log files. |
 | `rulz_comfy_launcher/comfyapi.py`, `idle.py` | Reads a running server's queue and GPU memory over its HTTP API and notices a server that stops answering; the idle-time logic. |
+| `rulz_comfy_launcher/jobs.py` | The finished jobs: reading ComfyUI's two answer formats, what is new, when a queue has finished, how often a failure is told. |
 | `rulz_comfy_launcher/afterqueue.py`, `awake.py` | Which servers are rendering, what waits for their queue and when the queue counts as done; keeping the PC awake. |
+| `rulz_comfy_launcher/startreport.py`, `folders.py` | Reads the custom node table and keeps the names of the last one; where ComfyUI's folders are. |
 | `rulz_comfy_launcher/control.py`, `ipc.py`, `pipename.py`, `rcl.py` | The one command handler behind `rcl` and the control service, the local pipe between the launcher and `rcl`, the pipe name rule, and the `rcl` program (`rcl_main.py` starts it). |
 | `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |
 | `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
-| `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`), `ui/render_guard.py` protects running renders, `ui/stop_dialogs.py` has its questions. |
+| `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`), `ui/render_guard.py` protects running renders, `ui/stop_dialogs.py` has its questions, `ui/report_ui.py` shows the start-up report, `ui/folder_menu.py` is the **Open folder** menu. |
 | `rulz_comfy_launcher/assets/` | The RulZ logo and app icon (see [LOGO-NOTICE.md](LOGO-NOTICE.md)). |
 | `rulz_comfy_launcher/scripts/introspect_args.py` | Runs inside WSL and lists ComfyUI's options. |
 | `tests/` | Unit tests: `python -m pytest -q tests`. |

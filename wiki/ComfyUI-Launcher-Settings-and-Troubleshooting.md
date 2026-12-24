@@ -13,6 +13,10 @@
 - **Notifications:** when a server is ready, crashes or is restarted (on by default), stops, or when WSL RAM runs low.
   The crash setting also covers "is not answering" and "is not running any more" (a server that keeps running); the
   stopped setting also covers the warning a minute before an idle stop. They need a notification area.
+- **Notify when a queue has finished** and **Notify when a job fails** (both on by default): "Queue finished: 6 jobs,
+  1 failed, 2 h 10 min" when a queue is empty for at least 15 seconds, and a message with the node and the reason when
+  a job fails (at most one a minute for each server). A queue under a minute gives no message unless a job failed.
+  Cancelled jobs do not count. Jobs from RulZ Render count too, so both apps may show a message.
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
   start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
 - **Start the launcher when I sign in to Windows** and **Then start the checked configurations**: a shortcut
@@ -29,6 +33,7 @@
 | Path | Content |
 | --- | --- |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.startreports.json` | The custom node names of each configuration's last start, for "new since the last start" |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The control service's token, readable only by your Windows user (made when you switch the service on) |
@@ -76,6 +81,9 @@
 | The normal page opens instead of RulZFlow | Read the status bar. "Not installed" means the extension is missing or ComfyUI was not restarted after installing it; "missing page files" means the extension's built page is not there. |
 | RulZFlow opens but the page does not load | The server did not answer within 3 seconds. Check the **Log** tab, then use **Open in browser** again. |
 | No GPUs are listed | Install the NVIDIA driver on Windows, so that `nvidia-smi` works. |
+| Custom nodes failed to load | Click the line under the server's name, or **Start-up report** beside the tabs: it shows ComfyUI's reason for each. The full error is in the **Log** tab, in red. |
+| There is no **Start-up report** button | ComfyUI printed no table of custom nodes (they are switched off, or there are none), the server has not reached that point yet, or it kept running while the launcher was closed. |
+| **Open folder** says the folder does not exist | It is not created for you. ComfyUI makes the output folder when it saves its first file. Check the path in the message and your folder options. |
 | A server fails at start | The **Log** tab has ComfyUI's own message. Check the folder and the Python path. |
 | The log says ComfyUI does not know an option | It may have been removed by an update. Untick it under **ComfyUI options** (or remove it from **Extra arguments**) and start again. The launcher reads the option list again by itself, and does not crash-restart this failure. |
 | A Windows configuration says Python was not found | Look at the **Found:** line under **Python**. With the field empty, the launcher looks for `venv\Scripts\python.exe` and `.venv\Scripts\python.exe` in the ComfyUI folder, then `..\python_embeded\python.exe`. Check that **ComfyUI folder** is the one that holds `main.py` (for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`), or type the path of the Python. |
@@ -85,6 +93,7 @@
 | The config file could not be read | The launcher tries to keep the damaged file next to the new one, named `config.unreadable-<number>.json` (the message says whether it could), and starts with a fresh configuration. If it could not keep the file, nothing is saved over it: changes are not saved until the file can be set aside (for example once another program lets go of it). |
 | A server shows **Not responding** | Check its **Log** tab. A large model load can take a while; if it stays like that, **Stop** it. |
 | A server does not stop although its queue is done | The queue must be empty for at least 15 seconds, and every new job or missed answer starts that again. While the window is in the tray the launcher looks every 15 seconds, so it takes a little longer. To stop it now, press **Stop**. |
+| There is no **Queue finished** message | The queue ran for less than a minute without a failed job, its only job failed and that message was already shown, every job was cancelled, or the server ended first. Jobs that had finished before the launcher first looked are not counted. |
 | The PC still goes to sleep during a render | Check **Keep the PC awake while a queue is running** in **Preferences**. It does not stop you, a closed laptop lid or a low battery from putting the PC to sleep. |
 | Nothing started at sign-in | Read the tray message and the configuration's **Log** tab. "WSL did not answer" means a distro did not answer within 2 minutes; otherwise the log says which check refused it. |
 | `rcl` exits with 5 | The launcher could not be reached, is closing, or has a question open in its window. Answer it, or check that `rcl.exe` is from the same version. |
