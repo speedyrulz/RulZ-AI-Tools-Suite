@@ -82,7 +82,12 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
-| 5.3.0 | Security and stability fixes from an audit. |
+| 5.13.0 | Security and stability fixes from an audit. |
+| 5.7.0 | Test your LoRA together with others. |
+| 5.6.0 | You are warned when a GPU is already in use. |
+| 5.5.0 | Test LoRAs now suggests a file and strength. |
+| 5.4.0 | Clean up a dataset without leaving the page. |
+| 5.3.0 | Your PC stays awake while the Trainer works. |
 | 5.2.3 | A rented instance no longer stops in the middle of a LoRA test. |
 | 5.2.2 | Less graphics memory and RAM at the peaks, with the same results. |
 | 5.2.1 | Google Colab: a tampered run package can no longer delete other folders. |
@@ -99,7 +104,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
-- **5.3.0: Security and stability fixes from an audit.**
+- **5.13.0: Security and stability fixes from an audit.**
   - *Security:* the classic UI now checks the address it is opened under, as the new UI does, so a web page you visit cannot reach it by pointing its own name at your PC. **If you open it through a name of your own (a reverse proxy, `mypc.fritz.box`, a full Tailscale name while the trainer runs without `--tailscale`), add that name to `RULZ_ALLOWED_HOSTS`;** the refusal says so. `localhost`, IP addresses, this PC's short name and a page published with `--tailscale` work as before. The render helper no longer opens files on this PC, or on a network share, that a rented instance names, and a score spreadsheet holds no formulas.
   - *Files that are busy for a moment:* the queue, webhook and ComfyUI settings, helper presets, look marks, uploaded datasets and their passwords, and the lists of hidden runs are no longer emptied when another program (a virus scan, a backup) holds the file while the app reads it. A damaged file is kept aside, and a move of the storage folder that was interrupted can be resumed.
   - *Runs and Fleet:* one damaged record, or one instance that sends numbers or text that make no sense, no longer stops the Runs list, the Fleet or the import of the other runs.
@@ -109,6 +114,11 @@ The newest versions in short. The boxes under the table hold the details and eve
   - *Render helper:* **update the app on this PC and on the instance together**, as both must agree on what a render job holds.
   - The web build tools are newer (Vite 7.3.8, Tailwind CSS 4.1.18), which closes two security notices. The README, the docs and this wiki were checked against the code.
   - Tested on Linux and Windows with small stand-in models, not in a training run on a real model or on a real instance.
+- **5.7.0: Test your LoRA together with others.** Test LoRAs has a new *Also load* list: up to four other LoRAs, each at its own strength, on in every picture, including the column without your LoRA. Results and exports show each file and how many of its layers matched. A partial match warns, and a file that matches nothing stops the test. It works on this PC with one GPU only. Also fixed: with a separate sampling model, the turbo and sample LoRAs are now switched on in tests, second-GPU probes and remote rendering. Not yet tried on a real graphics card, so compare one result with ComfyUI.
+- **5.6.0: You are warned when a GPU is already in use.** If ComfyUI, a game or another program holds 2.5 GB or more of a GPU your run will use, you are told which GPU and how much before the start, and in the run's log, also for queued runs. The run still starts. Change the number, or set 0 to turn the warning off, under *Settings > This PC*. Sends to vast.ai are not checked, and right after the app's own work ends a GPU is not checked for half a minute. Not yet tried on a real GPU.
+- **5.5.0: Test LoRAs now suggests a file and strength.** Each column also says how many pictures kept the framing the prompt asked for, whether they turned soft and whether one copies a training photo. A *Suggested* line under the winner advises which to take and what was not checked; the winner is still the highest likeness. New tests also render once without the LoRA, and the test says when no save beats it. Older tests open as before. The copy check downloads about 99 MB the first time. Tried with stand-in models only, not yet on real pictures or a GPU.
+- **5.4.0: Clean up a dataset without leaving the page.** In the new UI you can filter all pictures by caption text, or show those without a caption, flagged by Check, or set aside. *Set aside* moves one picture and its caption out of training; *Undo* or *Restore* brings it back, and nothing is deleted or overwritten. Check dataset also lists repeated captions, captions that are probably too long for the model, and words found in nearly every caption. When a picture shares its caption file with a video or sound, moving it out now leaves a copy of the caption behind. Not yet tried on Windows with locked files or network drives.
+- **5.3.0: Your PC stays awake while the Trainer works.** On Windows it no longer goes to sleep by itself during training, a running queue, LoRA tests, vast.ai runs, sends and downloads, or while Render on this PC is switched on. Waiting runs in a paused queue do not count. The screen can still turn off, and the sleep button and lid work as before. It is on by default, with a switch in *Settings > This PC* and in the classic Monitor's *Queue* section. A vast.ai download on its own now postpones your *When the queue is empty* action, with a new countdown when it ends. Not yet tried on a real Windows PC.
 - **5.2.3: A rented instance no longer stops in the middle of a LoRA test.** With *Stop this vast.ai instance when the runs are done* on, the instance looked only at training runs, so a LoRA test or a *Score sample folders* run longer than three minutes could be cut off. Both now hold the stop off, and the three minutes start when they end. The Fleet also no longer sends the next queued run to an instance whose GPU a LoRA test is using. Not yet tried on a real instance.
 - **5.2.2: Less graphics memory and RAM at the peaks, with the same results.**
   - *Before training:* reading captions keeps only the layers a model uses (FLUX.2 Klein, FLUX.3, Z-Image, Krea 2, FIBO, P-H3), and a still picture through the Wan and Qwen-Image 2.1 VAEs keeps no video cache.

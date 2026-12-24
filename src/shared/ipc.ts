@@ -4,6 +4,7 @@ import type { OpenAppRequest } from './launchRequest'
 import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } from './maintenance'
 import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
 import type { BackupAnswer, PreviewAnswer, RestoreChoice, RestorePreview, RestoreResult, UndoResult, UndoView } from './settingsBackup'
+import type { SpaceWarning } from './space'
 import type {
   AppView,
   InstallOptions,
@@ -118,6 +119,8 @@ export interface IpcInvoke {
   'apps:defaultDir': (appId: string) => string
   'apps:install': (appId: string, opts: InstallOptions) => void
   'apps:update': (appId: string) => void
+  /** Drives short of space: with `dir` for an install into that folder, without for an update. Never throws. */
+  'apps:space': (items: { appId: string; dir?: string }[]) => SpaceWarning[]
   'apps:repair': (appId: string) => void
   /** The app's "Other versions": up to 10 releases, newest first. Asks GitHub when called (the page's list is opened). Throws a plain error text. */
   'apps:versions': (appId: string) => VersionList
@@ -127,6 +130,8 @@ export interface IpcInvoke {
   'apps:setHold': (appId: string, held: boolean) => void
   'apps:cancel': (appId: string) => void
   'apps:launch': (appId: string) => void
+  /** Takes away the notice that the app closed right after starting. */
+  'apps:dismissClosed': (appId: string) => void
   /** Removes the app; files go to the Recycle Bin. For installs the launcher didn't make, only forgets them. */
   'apps:uninstall': (appId: string) => void
   /** Asks for the app's program file and registers it as installed. Returns false if cancelled. */
@@ -168,6 +173,8 @@ export interface IpcInvoke {
 
   /** Maintenance page: checks every installed app (each row also comes as 'maintenance:row' when it is ready). Asking again while it runs shares that run. */
   'maintenance:check': () => CheckRow[]
+  /** The same checks for one installed app, with no 'maintenance:row'. Throws a plain error text for any other app. */
+  'maintenance:checkOne': (appId: string) => CheckRow
   /** The plain-text report of those rows for the clipboard, with the home folder written as %USERPROFILE%. */
   'maintenance:report': (rows: CheckRow[]) => string
   /** The sizes measured last time, or null when they never were. */
@@ -234,6 +241,8 @@ export interface IpcEvents {
   'self:progress': number
   'apps:changed': AppView[]
   'job:update': JobState
+  /** A drive is short of space for an update that has just started. */
+  'apps:spaceWarning': SpaceWarning[]
   /** Lines in order, sent in batches. */
   'job:log': LogLine[]
   /** A start from the taskbar's jump list was refused: open that app's page and show why. */

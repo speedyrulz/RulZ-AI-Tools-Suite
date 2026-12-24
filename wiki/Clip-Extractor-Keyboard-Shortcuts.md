@@ -39,6 +39,7 @@ See [Scene Cuts](Clip-Extractor-Scene-Cuts).
 | Previous / next scene cut | Page Up / Page Down |
 | Mark the scene at the playhead | Shift+X |
 | Add every scene to the clip list | Ctrl+Shift+X |
+| [Fill with clips](Clip-Extractor-Clip-List#fill-with-clips) of the fixed length | Ctrl+Shift+F |
 
 With Fixed length on, Page Up / Page Down and Shift+X move the clip box instead.
 
@@ -62,6 +63,7 @@ Turn the mode on with **L**. Then:
 | Action | Key |
 | --- | --- |
 | Toggle fixed length | L |
+| [Fill with clips](Clip-Extractor-Clip-List#fill-with-clips) (also turns the mode on) | Ctrl+Shift+F |
 | Next clip (start right after this one) | N |
 | Start the clip at the playhead | I |
 | End the clip just before the playhead | O |

@@ -8738,28 +8738,14 @@ class Trainer(RaceParallelMixin):
         return jobs
 
     def _probe_frame(self, path, expect: str, scorers: tuple | None = None) -> dict | None:
-        """One probe render's frame for the prompt check (promptcheck.frame_of), from the scorers that are there: the
-        face scorer's boxes (the ones its score was just taken from, when it scored this render) and the body
-        scorer's pose landmarks. A headshot needs the face alone. None when nothing can be told; never raises (a
-        probe must not fail on the check). scorers: (face, body) to read with instead of the run's (a person's)."""
+        """One probe render's frame for the prompt check (promptcheck.read_frame). None when nothing can be told; never
+        raises (a probe must not fail on the check). scorers: (face, body) to read with instead of the run's (a
+        person's)."""
         from . import promptcheck
-        from .facesim import image_size
 
         face_scorer, body_scorer = scorers if scorers is not None else (self.face_scorer, self.body_scorer)
         try:
-            size = image_size(path)
-            faces = pose = None
-            if face_scorer is not None and hasattr(face_scorer, "boxes"):
-                faces = face_scorer.boxes(path)
-            source = getattr(body_scorer, "pose", body_scorer)  # the anchored scorers keep the pose model
-            if (expect != "headshot" or faces is None) and hasattr(source, "landmarks"):
-                found = source.landmarks(path)
-                if found is not None:
-                    scale = max(size) / 1536.0 if max(size) > 1536 else 1.0  # landmarks are found on a 1536 thumbnail
-                    pose = (found[0] * scale, found[1])
-            if faces is None and pose is None:
-                return None
-            return promptcheck.frame_of(size, faces, pose)
+            return promptcheck.read_frame(path, expect, face_scorer, body_scorer)
         except Exception as e:  # noqa: BLE001
             if not getattr(self, "_frame_warned", False):
                 self._frame_warned = True

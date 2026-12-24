@@ -180,6 +180,9 @@ interface CreateState {
   /** Puts a look's setup on the page (the prompt, seed, count, card and wildcards switch stay). true when it was applied. */
   applyLook: (look: Look) => Promise<boolean>
   undoLook: () => void
+  /** A test column's settings on this page: the prompt, seed, seed mode, count, card, wildcards and the text before and
+   *  after stay. false when the recipe is gone or is not a text to image one. */
+  applySettings: (settings: JobSettings) => boolean
   /** Saves the page's setup as a look; the page then follows it. The look, or null when it was not saved. */
   saveLookAs: (name: string, before: string, after: string) => Promise<Look | null>
   /** Overwrites the current look with the page's setup, keeping its name and id. */
@@ -678,6 +681,37 @@ export const useCreate = create<CreateState>()((set, get) => {
         },
         { check: true }
       )
+    },
+
+    applySettings: (settings) => {
+      const recipe = currentRecipe(settings.recipeId)
+      if (!recipe || recipe.task !== 'text-to-image') {
+        notifyError(new Error('The Create page cannot take these settings. Nothing was changed.'))
+        return false
+      }
+      if (!recipe.variants.some((v) => v.id === settings.variantId)) {
+        notifyError(new Error(`The model variant ${settings.variantId} is not in the recipe ${recipe.label} any more. Nothing was changed.`))
+        return false
+      }
+      const infos = infoByFile()
+      const { seed: _seed, prompt: _prompt, ...rest } = settings.values
+      void _seed
+      void _prompt
+      const prompt = get().values.prompt
+      loadFolders(recipe)
+      lookTicket++
+      update(
+        {
+          ...place(recipe, settings.variantId, { models: settings.models, values: { ...rest, ...(prompt !== undefined ? { prompt } : {}) } }),
+          loras: settings.loras.map((p) => entryFromPick(p, infos.get(p.file))),
+          note: null,
+          lookUndo: null,
+          lookNotes: []
+        },
+        { check: true }
+      )
+      useApp.getState().setPage('create')
+      return true
     },
 
     saveLookAs: async (name, before, after) => {

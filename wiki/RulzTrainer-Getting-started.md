@@ -211,6 +211,28 @@ Both are only offered on a page opened on the PC the WebUI runs on, not over Tai
 - **When the queue is empty** can put the PC to sleep, hibernate it, shut it down or run a command of yours, once, after a
   60 s countdown you can cancel. When the countdown ends it looks again and does nothing while a run, a queued run, a LoRA
   test or a vast.ai run is still going.
+  - A download from vast.ai is waited for instead: a new countdown starts when it has finished.
+
+</details>
+
+<details><summary>Keep this PC awake, and a warning when a GPU is in use (since 5.3.0 and 5.6.0)</summary>
+
+Both are in the *Queue* section, or under *Settings* > *This PC* in the new UI, and on by default.
+
+- **Keep this PC awake while it works** (Windows only) stops Windows from going to sleep by itself during a training
+  run, a queue that is not paused (this PC's or the Fleet's), a LoRA test or scoring, vast.ai runs, sends and downloads,
+  the countdown above, and while **Render on this PC** is switched on for an instance (also between its rounds).
+  - The screen can still turn off, and the sleep button and the lid work as before.
+  - A training run also keeps the PC awake by itself, so it is covered when the WebUI is closed, even if you switch the
+    setting off while it runs.
+  - Not yet tried on a real Windows PC.
+- **Warn when a GPU is already in use** (from 2.5 GB) warns when other programs, such as ComfyUI or a game, already hold
+  that much memory of a GPU the run uses. The run still starts. 0 turns it off.
+  - It names the GPU and how much is taken: in the new UI's summary, on the wizard's last step, in the classic *Before
+    you start* dialog, and in the start message and `train.log`, also for queued runs. The program is not named.
+  - A send to vast.ai never shows it. GPUs the app is using itself are left out, also for half a minute after that work
+    ends, so a queued run that starts right after another is not checked on the same GPU.
+  - Not yet tried on a real GPU.
 
 </details>
 

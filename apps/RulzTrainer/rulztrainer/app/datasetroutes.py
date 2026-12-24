@@ -167,20 +167,24 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         return reply({"job": svc().copy_from(dataset_id, body)})
 
     @api.get("/datasets/{dataset_id}/pictures")
-    def ds_pictures(dataset_id: str, offset: str = "0", limit: str = "24") -> Response:
+    def ds_pictures(dataset_id: str, offset: str = "0", limit: str = "24", q: str = "",
+                    show: str = "all") -> Response:
         o = page_int(offset, "offset", 0, None, 0)
         n = page_int(limit, "limit", 1, PAGE_MAX, 24)
-        return reply(svc().pictures(dataset_id, o, n))
+        show = show or "all"
+        if show not in ("all", "no_caption", "flagged", "moved"):
+            raise ApiError(400, "bad_request", "show is all, no_caption, flagged or moved.")
+        return reply(svc().pictures(dataset_id, o, n, q.strip(), show))
 
     @api.get("/datasets/{dataset_id}/thumb/{name:path}")
-    def ds_thumb(dataset_id: str, name: str, request: Request) -> Response:
-        t = svc().thumb(dataset_id, name)
+    def ds_thumb(dataset_id: str, name: str, request: Request, moved: str = "") -> Response:
+        t = svc().thumb(dataset_id, name, allow_excluded=moved == "1")
         media = IMAGE_TYPES.get(t.suffix.lower(), "application/octet-stream")
         return send_file(t, request, media, FILE_HEADERS)
 
     @api.get("/datasets/{dataset_id}/image/{name:path}")
-    def ds_image(dataset_id: str, name: str, request: Request) -> Response:
-        _, p = svc().picture(dataset_id, name)
+    def ds_image(dataset_id: str, name: str, request: Request, moved: str = "") -> Response:
+        _, p = svc().picture(dataset_id, name, allow_excluded=moved == "1")
         return send_file(p, request, IMAGE_TYPES.get(p.suffix.lower(), "application/octet-stream"), FILE_HEADERS)
 
     @api.put("/datasets/{dataset_id}/caption/{name:path}")
@@ -276,6 +280,18 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
     @api.post("/datasets/{dataset_id}/look/move-back")
     def ds_look_back(dataset_id: str, body=Depends(opt_body)) -> Response:
         return reply(with_list(scans().look_move_back(dataset_id, body)))
+
+    # ---- set aside: single pictures out of the dataset and back
+    @api.post("/datasets/{dataset_id}/pictures/move-out")
+    def ds_set_aside(dataset_id: str, body=Depends(json_body)) -> Response:
+        out = scans().pictures_move_out(dataset_id, body)
+        if "moved" in out:
+            with_list(out)
+        return reply(out)
+
+    @api.post("/datasets/{dataset_id}/pictures/move-back")
+    def ds_restore(dataset_id: str, body=Depends(json_body)) -> Response:
+        return reply(with_list(scans().pictures_move_back(dataset_id, body)))
 
     async def piece_body(request: Request) -> bytes:
         """The upload's raw body, read up to the classic piece cap (16 MiB; more: 413)."""

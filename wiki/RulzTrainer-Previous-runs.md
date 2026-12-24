@@ -391,6 +391,43 @@ every picture the way the probes are scored.
 
 </details>
 
+**A suggested file and strength (since 5.5.0).** Under the winner, **Suggested** names the file and strength the test
+would take. It is advice only: its limits are not yet checked against many real tests, and the winner is still the
+highest likeness.
+
+<details><summary>Framing, softness, copies and how it suggests</summary>
+
+The likeness score does not see everything, so a test also checks each column for:
+
+- **Framing:** how many pictures kept the framing their prompt asks for (headshot, waist-up, full body). Prompts that
+  name no framing are not counted.
+- **Soft:** its pictures are much less crisp than in the other columns.
+- **Copy:** a picture is very close to one of the run's training photos (the copy check, SSCD; a 99 MB download the
+  first time; not run when the run's copy check is off or its dataset folders are not on this machine).
+
+- **Also render without the LoRA** (ticked for a new test) adds one column of the base model alone, one more picture per
+  prompt and seed, to compare against.
+- **The suggestion** is the highest likeness among those that kept the framing, are not soft and copy nothing, at the
+  lower strength when two are within 2 points. It shows what it counted and what it did not check, and says so when no
+  save beats the model without a LoRA.
+- Older tests open and export as before.
+
+</details>
+
+**Also load (since 5.7.0)** adds up to four other LoRAs, each at a fixed strength (0 to 2), to every picture of a test: a
+detail or style LoRA you will use together with yours. This PC and one GPU only for now. Not yet run on a real GPU:
+compare with ComfyUI at the same strengths.
+
+<details><summary>How Also load works</summary>
+
+- The column without the LoRA has them too, so it shows what your LoRA adds on top of them.
+- Results and exports name each file, its strength and how many of its layers matched the model. A partial match warns,
+  and a file that matches nothing stops the test.
+- OFT, DoRA, combined and GLoRA files cannot be added, nor can a test on a vast.ai instance or on two GPUs use them.
+- The scores include these files' effect, so they do not compare with the run's probes.
+
+</details>
+
 <details><summary>Limits</summary>
 
 - Runs that render video clips (`probe_frames` above 1) cannot be tested.

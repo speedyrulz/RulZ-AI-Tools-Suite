@@ -213,8 +213,11 @@ class SpaceTab:
                 if entries:
                     ui.label(f"{entries:,} held entr{'y' if entries == 1 else 'ies'}: Empty all would free "
                              f"{fmt_size(holding.get('bytes') or 0)}").classes('text-sm')
-                else:
+                elif not holding.get('unread'):
                     ui.label('Nothing in the holding folder would be freed.').classes('text-sm rulz-muted')
+                for text in holding.get('unread') or []:
+                    ui.label(f'Some holding folders could not be read, so they are not counted. {text}.') \
+                        .classes('text-sm rz-warn')
                 unchecked = int(holding.get('not_checked') or 0)
                 if unchecked:  # 0.9.0 round 4: left out of Empty all, never emptied automatically
                     ui.label(f"{unchecked:,} not checked ({fmt_size(holding.get('not_checked_bytes') or 0)}): their "

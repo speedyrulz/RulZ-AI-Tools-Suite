@@ -96,6 +96,25 @@ def notify_error(e: BaseException | str, prefix: str = '') -> None:
     ui.notify(f'{prefix}{msg}', type='negative', multi_line=True, close_button=True, timeout=10000)
 
 
+def save_settings(undo: bool = True, **values: Any) -> bool:
+    """Change settings and write the file. When it cannot be written (read-only, disk full, held by another program):
+    say so and return False. With ``undo`` the old values come back, so the app does not go on with a token that is
+    gone after a restart, or without one that is still in the file; without it the change holds until then."""
+    settings = config.get()
+    before = {k: getattr(settings, k) for k in values}
+    for k, v in values.items():
+        setattr(settings, k, v)
+    try:
+        config.save()
+    except OSError as e:
+        if undo:
+            for k, v in before.items():
+                setattr(settings, k, v)
+        notify_error(e, prefix='Could not save the settings: ')
+        return False
+    return True
+
+
 def notify_ok(msg: str) -> None:
     ui.notify(msg, type='positive')
 
