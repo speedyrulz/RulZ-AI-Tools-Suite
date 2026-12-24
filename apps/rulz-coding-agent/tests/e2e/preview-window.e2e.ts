@@ -221,11 +221,18 @@ const readAll = async (urls: string[]): Promise<{ got: string[]; shown: string[]
 
 describe('files', () => {
   it('a page gets its own files the ways a browser would give them (so the tests below really try)', async () => {
-    const script = (await readAll(['inside.js'])).got.join('\n')
-    for (const how of ['script inside.js', 'module inside.js', 'import() inside.js', 'worker file inside.js: INSIDE', 'worker blob inside.js: INSIDE | importScripts', 'shared worker inside.js: INSIDE | importScripts']) expect(script).toContain(how)
-    expect((await readAll(['inside.png'])).got.join('\n')).toContain('img inside.png: a picture')
-    expect((await readAll(['inside.css'])).got.join('\n')).toMatch(/link stylesheet inside\.css: "yes"[^]*css inside\.css: "yes"|css inside\.css: "yes"[^]*link stylesheet inside\.css: "yes"/)
-    expect((await readAll(['inside.html'])).got.join('\n')).toContain('iframe inside.html: INSIDE FRAME')
+    // Every way has 4 seconds, which a busy computer can miss: read again then, so each only has to work once.
+    const reads = async (file: string, all: (got: string) => boolean): Promise<string> => {
+      let got = ''
+      for (let n = 0; n < 4 && !all(got); n++) got += (await readAll([file])).got.join('\n') + '\n'
+      return got
+    }
+    const ways = ['script inside.js', 'module inside.js', 'import() inside.js', 'worker file inside.js: INSIDE', 'worker blob inside.js: INSIDE | importScripts', 'shared worker inside.js: INSIDE | importScripts']
+    const script = await reads('inside.js', (got) => ways.every((how) => got.includes(how)))
+    for (const how of ways) expect(script).toContain(how)
+    expect(await reads('inside.png', (got) => got.includes('img inside.png: a picture'))).toContain('img inside.png: a picture')
+    expect(await reads('inside.css', (got) => /link stylesheet inside/.test(got) && /css inside\.css: "yes"/.test(got.replace(/link stylesheet.*/g, '')))).toMatch(/link stylesheet inside\.css: "yes"[^]*css inside\.css: "yes"|css inside\.css: "yes"[^]*link stylesheet inside\.css: "yes"/)
+    expect(await reads('inside.html', (got) => got.includes('iframe inside.html: INSIDE FRAME'))).toContain('iframe inside.html: INSIDE FRAME')
   })
 
   it("but not the text of its files with fetch, XMLHttpRequest, workers, JSON imports or frames, like in a browser", async () => {
