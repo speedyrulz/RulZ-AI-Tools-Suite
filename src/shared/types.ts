@@ -193,6 +193,9 @@ export type JobPhase =
   | 'setup'
   | 'shortcuts'
   | 'removing'
+  /** Only in an update that opens the app again (JobState.reopen). */
+  | 'closing'
+  | 'opening'
   | 'done'
   | 'error'
   | 'cancelled'
@@ -213,6 +216,8 @@ export interface JobState {
   hasLog?: boolean
   /** Required prerequisites that are still missing (the install stopped; they need installing by hand). */
   missing?: RequirementId[]
+  /** An update that closes the running app and opens it again: how it ended comes as one message ('apps:reopened'). */
+  reopen?: boolean
 }
 
 export interface AppView {

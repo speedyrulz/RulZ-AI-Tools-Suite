@@ -270,6 +270,28 @@ another app is installed inside that folder: uninstall or move that one first.
 
 </details>
 
+### When the app is open
+
+**Update** on an app that is running asks first, then closes it, updates it and opens it again.
+
+<details>
+<summary>More details</summary>
+
+- **It is only asked to close, never forced.** A browser app (RulZ AI Trainer, Music Trainer and others) is asked to quit
+  through its tray icon. An app with its own window is asked as if you closed that window, and you tick **I saved my work**
+  first. Anything such an app is doing, an export for example, is stopped.
+- **The launcher leaves the app open and says why** when a job runs in it or it can't say, when it is open twice, when
+  another program runs from its folder, or when the update can't work: files you changed, no answer from GitHub, or a
+  missing requirement. Close the app yourself then, and click **Update**.
+- The app stays closed while the update is downloaded and installed. Closing RulZ AI Trainer or Music Trainer also pauses
+  their Fleet: rented machines keep billing.
+- **If the update fails or you cancel it**, the app is opened again, unless its files were already being changed. A message
+  says how it ended, and stays until you close it if something went wrong.
+- If the launcher itself ends in between, it says so at its next start.
+- **Update all** does not do this: an app that is open is not updated, and you see "Close it first".
+
+</details>
+
 ### Update all
 
 When at least one installed app has an update, the top bar shows **Update all (N)**. One click updates them all, one

@@ -11,6 +11,28 @@ import { receivesKind } from '@shared/sendTo'
 import { cleanMore, cleanNotes, cleanNotesFor, firstNoteLine, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
 import { driveOf } from '@shared/maintenance'
 import { spaceWarnings, type SpaceNeed, type SpaceWarning } from '@shared/space'
+import {
+  askAgainText,
+  byHand,
+  countRoots,
+  FREE_WAIT_MS,
+  isSetupCommand,
+  missedOutcome,
+  needsTick,
+  notClosedText,
+  OPEN_WAIT_MS,
+  outsideTray,
+  REOPEN_POLL_MS,
+  reopenOutcome,
+  TICK_FIRST,
+  trayPortOf,
+  whyNotClose,
+  type CloseFacts,
+  type FilesState,
+  type ReopenEnd,
+  type ReopenInfo,
+  type ReopenOutcome
+} from '@shared/updateReopen'
 import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, VERSIONS_LISTED } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
 import type {
@@ -47,7 +69,7 @@ import {
 } from './archive'
 import { CatalogCache } from './catalogCache'
 import { download, publishedSha256 } from './download'
-import { gitRollback, gitUpdate, type GitTools } from './gitVersions'
+import { gitApply, gitPrepare, gitRollback, gitUntouched, gitUpdate, refuseDetachedHead, refuseLocalChanges, type GitPlan, type GitTools } from './gitVersions'
 import {
   appReleases,
   branchSha,
@@ -116,6 +138,7 @@ import {
   capture,
   keepListing,
   launchDetached,
+  listEveryProcess,
   listProcessesIn,
   pidAlive,
   powershell,
@@ -124,10 +147,11 @@ import {
   psString,
   runCommand,
   signalTray,
-  statusPage
+  statusPage,
+  type NamedProc
 } from './process'
 import { Reach, type Look } from './reach'
-import { ensureRequirements, requirementLabel, venvVersion } from './requirements'
+import { ensureRequirements, missingRequirements, requirementLabel, venvVersion } from './requirements'
 import { createShortcut, foreignShortcutPaths, removeShortcut, shortcutPaths } from './shortcuts'
 import type { Store } from './store'
 
@@ -230,7 +254,42 @@ interface JobContext {
   files: string[]
   /** True once the job is over: what answers late says nothing any more. */
   ended: boolean
+  /** The files are all in place, or the job has failed: a Cancel changes nothing any more. */
+  final?: boolean
 }
+
+/** What an update that opens the app again looked up while the app was still open, and uses once it is closed. */
+type ReopenPlan =
+  | { kind: 'release'; release: Release; asset: Release['assets'][number]; sha256: string | null }
+  | { kind: 'git'; git: GitPlan }
+  | { kind: 'archive'; commit: string }
+
+/** One "Update it and open it again" job. */
+interface ReopenRun {
+  /** The question it runs on. */
+  confirmId: string
+  plan: ReopenPlan | null
+  /** How it stands, and in the end how it ended. */
+  end: ReopenEnd
+  /** The launcher's start of the app after the update. */
+  start: OwnStart | null
+}
+
+/** What became of one start of an app (see AppManager.startApp). */
+interface OwnStart {
+  /** False: nothing was started, the app's last start was only moments ago. */
+  started: boolean
+  /** How the started program ended; null while it runs. */
+  exit: { code: number | null } | null
+  /** For a start by a reopen job: it ended early with an error while the job was still looking, and this tells it. */
+  early: (() => void) | null
+  /** The job is over: an early end from now on is told at once. */
+  over: boolean
+}
+
+/** What is kept on disk while an app is closed for its update: how far its files were, by app. */
+type ReopenMarks = Record<string, FilesState>
+const MARKS_FILE = 'reopen.json'
 
 interface LatestEntry {
   info: LatestInfo | null
@@ -327,6 +386,11 @@ export interface ProcessTools {
    * Left out, a clean Stop waits its full second before it looks.
    */
   alive?(pid: number): boolean
+  /**
+   * Every process of the PC with its file name; null when they can't be listed. Left out, nothing is known of them, and an
+   * update that would have to know refuses to close the app.
+   */
+  all?(): Promise<NamedProc[] | null>
   /** Whether listings will come often (the window can be seen): the tools may keep a program open for them. */
   keep?(on: boolean): void
 }
@@ -345,6 +409,7 @@ const realTools: Omit<ProcessTools, 'realpath'> = {
   },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   alive: pidAlive,
+  all: listEveryProcess,
   keep: keepListing
 }
 
@@ -421,6 +486,8 @@ export interface AppManagerOptions {
   workflowBlocks?: (appId: string) => Promise<string | null>
   /** An app closed right after starting and nothing of it runs. `background`: the start was a coding agent's Send to. */
   onClosedEarly?: (appId: string, info: ClosedEarly, background: boolean) => void
+  /** How an update that opens the app again ended: one message, after the job. */
+  emitReopened?: (outcome: ReopenOutcome) => void
   /** How programs are looked at, closed and asked (tests only). */
   procs?: ProcessTools
   /** How the disk is asked about an installed app's files (tests give one with fake file calls). */
@@ -473,10 +540,11 @@ async function dropFile(file: string): Promise<void> {
   await rm(file, { force: true }).catch(() => undefined)
 }
 
-/** Runs an NSIS setup or uninstaller silently, retrying the occasional startup crash. */
-async function runSetupProgram(run: string[], ctx: JobContext): Promise<number> {
+/** Runs an NSIS setup or uninstaller silently, retrying the occasional startup crash. `before` runs before each try and may refuse it. */
+async function runSetupProgram(run: string[], ctx: JobContext, before?: () => Promise<void>): Promise<number> {
   let code = 0
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (before) await before()
     code = await runCommand(run, { cwd: SETUP_CWD, signal: ctx.signal, gui: true })
     if ((code | 0) !== (ACCESS_VIOLATION | 0)) break
     ctx.log(`The setup program crashed while starting (attempt ${attempt} of 3).`)
@@ -646,6 +714,14 @@ export class AppManager {
   private lastForcedAt = 0
   /** Set once quitting has begun: no new jobs. */
   private closing = false
+  /** Aborted at the same moment, for what waits. */
+  private readonly quit = new AbortController()
+  /** Apps closed (or asked to close) for an update that has not started them again yet. */
+  private reopening = new Set<string>()
+  /** The same on disk, for a launcher that ends meanwhile; `missed` are the ones the last run left (see missedReopens). */
+  private marks: ReopenMarks = {}
+  private missed: ReopenMarks = {}
+  private marksWrite: Promise<void> = Promise.resolve()
   /** Apps between the first check of an action and its job's start (the checks wait for PowerShell, say). */
   private preparing = new Set<string>()
   /** The folders that running installs fill, by app. */
@@ -693,6 +769,8 @@ export class AppManager {
     const cache = await this.o.store.loadCache<LatestCache | null>('latest-cache.json', null)
     for (const [id, entry] of readLatestCache(cache)) this.latest.set(id, entry)
     loadEtags(await this.o.store.loadCache<Record<string, EtagEntry> | null>('github-etags.json', null))
+    const missed = await this.o.store.loadCache<ReopenMarks | null>(MARKS_FILE, null)
+    this.missed = missed && typeof missed === 'object' && !Array.isArray(missed) ? missed : {}
     void this.cleanDownloads()
     this.cleanTimer ??= setInterval(() => void this.cleanDownloads(), CLEAN_DOWNLOADS_EVERY_MS)
     this.cleanTimer.unref?.()
@@ -1271,14 +1349,14 @@ export class AppManager {
     this.logTimer ??= setTimeout(() => this.flushLogs(), LOG_FLUSH_MS)
   }
 
-  private startJob(appId: string, action: JobState['action'], work: (ctx: JobContext) => Promise<void>): void {
+  private startJob(appId: string, action: JobState['action'], work: (ctx: JobContext) => Promise<void>, extra: Pick<JobState, 'reopen'> = {}): void {
     if (this.closing) throw new Error('The launcher is closing.')
     if (this.locked) throw new Error(LOCKED_MESSAGES[this.locked])
     if (this.jobs.has(appId)) throw new Error('This app is already being installed or updated.')
     const abort = new AbortController()
     let finished!: () => void
     const done = new Promise<void>((resolve) => (finished = resolve))
-    const job = { state: { appId, action, phase: 'resolving', label: 'Starting…', progress: null } as JobState, abort, done }
+    const job = { state: { appId, action, phase: 'resolving', label: 'Starting…', progress: null, ...extra } as JobState, abort, done }
     const log: string[] = []
     this.jobs.set(appId, job)
     this.logs.set(appId, log)
@@ -1313,7 +1391,7 @@ export class AppManager {
         },
         (e) => {
           ctx.ended = true
-          const cancelled = abort.signal.aborted
+          const cancelled = abort.signal.aborted && !ctx.final
           ctx.log(cancelled ? 'Cancelled.' : `Error: ${errorText(e)}`)
           ctx.set({
             phase: cancelled ? 'cancelled' : 'error',
@@ -1424,6 +1502,7 @@ export class AppManager {
   async cancelAll(): Promise<void> {
     // The window stays usable while this waits; an install started now would be cut off by the quit.
     this.closing = true
+    this.quit.abort()
     if (this.cleanTimer) clearInterval(this.cleanTimer)
     this.stopFollowing()
     this.setWatching(false)
@@ -1439,6 +1518,11 @@ export class AppManager {
   /** Names of the apps with a running job, or one about to start, for the quit question and the self-update. */
   activeJobNames(): string[] {
     return [...new Set([...this.jobs.keys(), ...this.preparing])].map((id) => findApp(id)?.name ?? id)
+  }
+
+  /** Of those, the ones that are closed for their update and will not be opened again when the launcher quits now. */
+  closedJobNames(): string[] {
+    return [...this.reopening].map((id) => findApp(id)?.name ?? id)
   }
 
   private async fetchFile(
@@ -1662,6 +1746,586 @@ export class AppManager {
     })
   }
 
+  // ---------- Update and open again ----------
+
+  /**
+   * What the question "Update it and open it again?" needs, or the plain reason why it can't be done from here. Closes and
+   * changes nothing. Everything that can be told without the network is checked first; the question itself comes last, so
+   * the user has its full two minutes.
+   */
+  async reopenInfo(appId: string): Promise<ReopenInfo> {
+    const app = this.app(appId)
+    const base: ReopenInfo = { refusal: null, notRunning: false, stop: null, tick: needsTick(app), downloadSize: null, port: null, space: [] }
+    try {
+      if (this.locked) throw new Error(LOCKED_MESSAGES[this.locked])
+      if (this.busy(appId)) throw new Error('This app is already being installed or updated.')
+      this.assertNoStop(app)
+      const { info, looks } = await this.checkUpdate(app, true)
+      this.assertStillUpdatable(app, info, looks)
+      if (info.needsSetup) throw new Error(`${app.name}'s setup didn't finish. Click Finish setup first.`)
+      const latest = this.latest.get(appId)?.info ?? null
+      if (!this.updateAvailable(app, info, latest)) throw new Error(this.nothingNewer(app))
+      await this.assertPrerequisites(app, info, true)
+      await this.assertGitReady(app, info)
+      const space = (await this.space([{ appId }])).filter((w) => w.level !== 'unknown').map((w) => w.text)
+      const now = await this.lookBeforeClose(app)
+      if (now.facts.runs === false) return { ...base, notRunning: true }
+      const refusal = whyNotClose(app.name, now.facts)
+      if (refusal) return { ...base, refusal }
+      return { ...base, stop: now.ask(), downloadSize: latest?.downloadSize ?? null, port: now.portChange, space }
+    } catch (e) {
+      return { ...base, refusal: errorText(e) }
+    }
+  }
+
+  /**
+   * Closes the running app, updates it and starts it again, as one job, on the strength of the question `confirmId` of
+   * reopenInfo (good for two minutes and for one job). `saved`: the user ticked "I saved my work". The app is only ever
+   * asked to close, never forced.
+   */
+  async updateReopen(appId: string, confirmId: string | null, saved: boolean): Promise<void> {
+    const app = this.app(appId)
+    const release = this.reserve(appId)
+    try {
+      const rec = this.recordOf(appId, confirmId)
+      // A question of the Stop dialog said nothing of an update: it is not good for one.
+      if (!confirmId || !rec?.reopen || performance.now() - rec.at > CONFIRM_TTL_MS) throw new Error(askAgainText(app.name))
+      if (needsTick(app) && !saved) throw new Error(TICK_FIRST)
+      this.assertNoStop(app)
+      const { info, looks } = await this.checkUpdate(app, true)
+      this.assertStillUpdatable(app, info, looks)
+      if (info.needsSetup) throw new Error(`${app.name}'s setup didn't finish. Click Finish setup first.`)
+      const run: ReopenRun = {
+        confirmId,
+        plan: null,
+        end: { update: 'failed', reason: null, files: 'untouched', needsSetup: false, asked: false, app: 'open', openError: null },
+        start: null
+      }
+      this.startJob(appId, 'update', (ctx) => this.runReopen(ctx, app, info, run), { reopen: true })
+      void this.jobs.get(appId)!.done.then(() => this.reopenEnded(app, run))
+    } finally {
+      release()
+    }
+  }
+
+  /** The job of updateReopen. Whatever happens after the close, the app is started again unless its files are in doubt. */
+  private async runReopen(ctx: JobContext, app: CatalogApp, info: InstalledInfo, run: ReopenRun): Promise<void> {
+    const { end } = run
+    try {
+      ctx.set({ phase: 'resolving', label: 'Checking the update…', progress: null })
+      run.plan = await this.planUpdate(ctx, app, info)
+      await this.closeForUpdate(ctx, app, info, run)
+      const now = await this.stillSame(app, info)
+      throwIfCancelled(ctx.signal)
+      // The prerequisites were there while the app was open; nothing is installed now that it waits.
+      await this.runInstall(ctx, app, { ...this.updateOptions(now), installPrerequisites: false }, now, null, run)
+      end.update = 'done'
+      await this.openAgain(ctx, app, run)
+    } catch (e) {
+      end.update = ctx.signal.aborted && !ctx.final ? 'cancelled' : 'failed'
+      end.reason = errorText(e)
+      end.needsSetup = !!this.o.store.getInstalled(app.id)?.needsSetup
+      // Cancel is too late from here on: it must not turn the failure into "cancelled" while the app is opened again.
+      if (end.update === 'failed') ctx.final = true
+      await this.openAgain(ctx, app, run)
+      throw e
+    } finally {
+      await this.settleMark(app, end)
+    }
+  }
+
+  /**
+   * The app runs again, or the message of this job tells what became of it: nothing is kept on disk. Only a quit that leaves
+   * it closed keeps the mark, for the next start of the launcher to tell (see missedReopens).
+   */
+  private settleMark(app: CatalogApp, end: ReopenEnd): Promise<void> {
+    const leftClosed = end.app === 'closed' || end.app === 'unknown'
+    return this.mark(app.id, this.closing && leftClosed ? end.files : null)
+  }
+
+  /** After the job, however it ended: nothing of it stays behind, and its one message goes out. */
+  private reopenEnded(app: CatalogApp, run: ReopenRun): void {
+    const { end, start } = run
+    // Also after a close that failed: windowOutcome renews the record for a Force stop, which this job never makes.
+    this.forget(app.id, run.confirmId)
+    this.reopening.delete(app.id)
+    if (start) {
+      // From here on its early end is told as for any start; one that came after the job had seen it running is told now.
+      start.over = true
+      if (end.app !== 'not-opened') start.early?.()
+    }
+    if (this.closing) return
+    // The programs of a setup may have been seen in the folder: the Running dot must not outlive them.
+    if (this.watching) void this.pollFresh().catch(() => undefined)
+    this.o.emitReopened?.(reopenOutcome(app, end))
+  }
+
+  /** Apps that the launcher closed for an update and never started again, because it ended itself meanwhile. Each is told once. */
+  async missedReopens(): Promise<ReopenOutcome[]> {
+    const missed = this.missed
+    this.missed = {}
+    const out: ReopenOutcome[] = []
+    for (const [id, files] of Object.entries(missed)) {
+      const app = findApp(id)
+      const info = app && this.o.store.getInstalled(id)
+      // Running by now, or at work here: there is nothing left to tell.
+      if (!app || !info || this.busy(id) || (await this.runsNow(id).catch(() => null)) === true) continue
+      out.push(missedOutcome(app, { files, needsSetup: info.needsSetup }))
+    }
+    if (Object.keys(missed).length) await this.saveMarks()
+    return out
+  }
+
+  /** Keeps on disk that the app is closed for its update (null: not any more). Never fails or holds up a job for long. */
+  private mark(appId: string, files: FilesState | null): Promise<void> {
+    // What the last run left of this app is out of date with a new update of it.
+    if (appId in this.missed) {
+      const { [appId]: _old, ...others } = this.missed
+      this.missed = others
+    } else if (files === null && !(appId in this.marks)) return this.marksWrite
+    const { [appId]: _was, ...rest } = this.marks
+    this.marks = files === null ? rest : { ...rest, [appId]: files }
+    return this.saveMarks()
+  }
+
+  private saveMarks(): Promise<void> {
+    const write = this.marksWrite.then(() => this.o.store.saveCache(MARKS_FILE, { ...this.missed, ...this.marks })).catch(() => undefined)
+    this.marksWrite = write
+    return write
+  }
+
+  // ----- before the close -----
+
+  private nothingNewer(app: CatalogApp): string {
+    return `There is no newer version of ${app.name} than the one you have.`
+  }
+
+  private assertNoStop(app: CatalogApp): void {
+    if (this.stopRuns.has(app.id)) throw new Error(`${app.name} is being stopped. Try again when that is over.`)
+  }
+
+  /** Only checked: installing Python, say, could replace the one the open app runs on. */
+  private async assertPrerequisites(app: CatalogApp, info: InstalledInfo, fresh: boolean): Promise<void> {
+    const refs = refsForInstalled(app.requirements, (folder) => venvVersion(join(info.dir, folder)))
+    const missing = await missingRequirements(refs, fresh)
+    if (!missing.length) return
+    const labels = missing.map((id) => {
+      const ref = app.requirements.find((r) => r.id === id)
+      return ref ? requirementRefLabel(ref) : requirementLabel(id)
+    })
+    throw new Error(`${labels.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} needed first. ${byHand(app.name)}`)
+  }
+
+  /** A git install's folder is one an update can move; only looked at, without the network. */
+  private async assertGitReady(app: CatalogApp, info: InstalledInfo): Promise<void> {
+    if (app.install.kind !== 'source' || !(await this.followsGit(info))) return
+    await this.assertGitAnswers(app)
+    const t = this.gitTools({ appId: app.id, log: () => undefined, signal: this.quit.signal }, info.dir)
+    await this.orByHand(app, async () => {
+      await refuseDetachedHead(t, info.dir, app.branch)
+      await refuseLocalChanges(t, info.dir)
+    })
+  }
+
+  /** Without git the plain update would go on with the source archive: that is a change to decide with the app closed. */
+  private async assertGitAnswers(app: CatalogApp): Promise<void> {
+    if (!(await capture('git', ['--version']))) throw new Error(`Git didn't answer, and ${app.name} was installed with it. ${byHand(app.name)}`)
+  }
+
+  /** git's own update may accept what is refused here, so the refusal names the way by hand. */
+  private async orByHand<T>(app: CatalogApp, look: () => Promise<T>): Promise<T> {
+    try {
+      return await look()
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'Cancelled') throw new Error(`${e.message} Or close ${app.name} yourself, then click Update.`)
+      throw e
+    }
+  }
+
+  /** Looks everything up that the update needs and that could fail, while the app is still open. */
+  private async planUpdate(ctx: JobContext, app: CatalogApp, info: InstalledInfo): Promise<ReopenPlan> {
+    await this.assertPrerequisites(app, info, false)
+    const spec = app.install
+    this.forgetRelease(app.id)
+    if (spec.kind !== 'source') {
+      const { release, asset } = await this.requireRelease(app, spec.asset)
+      if (!isNewer(releaseVersion(release.tag, app.tagPrefix), info.version)) throw new Error(this.nothingNewer(app))
+      return { kind: 'release', release, asset, sha256: await this.releaseSha256(ctx, release, asset) }
+    }
+    if (!app.repo) throw new Error("This app isn't published on GitHub yet.")
+    // For the label of the new version, asked now so that the app does not stay closed for it. Never throws.
+    this.latest.set(app.id, mergeLatest(this.latest.get(app.id), await this.fetchLatest(app, this.latest.get(app.id))))
+    if (info.method !== 'archive' && (await this.reach.look(join(info.dir, '.git'), true)) === 'silent') throw new Error(this.silentText(app, info.dir))
+    if (await this.followsGit(info)) {
+      await this.assertGitAnswers(app)
+      const url = `https://github.com/${app.repo}.git`
+      const git = await this.orByHand(app, () => gitPrepare(this.gitTools(ctx, info.dir), info.dir, url, app.branch, sourceTagPrefix(app.tagPrefix) ?? `${app.id}-src-v`))
+      if (git.commit === git.head) throw new Error(`The files of ${app.name} are at the newest version already. ${byHand(app.name)}`)
+      return { kind: 'git', git }
+    }
+    const { sha } = await headCommit(app.repo, app.branch)
+    if (sha === info.version) throw new Error(this.nothingNewer(app))
+    return { kind: 'archive', commit: sha }
+  }
+
+  /**
+   * Everything that runs from the app's folder, whoever it belongs to: also a program of an app nested inside it and one
+   * the launcher itself runs there (runsNow leaves those out). Null when it can't be told, which never counts as nothing.
+   */
+  private async programsInside(app: CatalogApp): Promise<ProcInfo[] | null> {
+    const real = await this.realPaths(this.installPaths())
+    const target = this.targetOf(app.id, real)
+    if (!target || !targetUsable(target) || foldersAround(target, this.installs(real)).shared) return null
+    const procs = await this.tools.list(targetDirs(target)).catch(() => null)
+    return procs && this.insideOf(target, procs)
+  }
+
+  private insideOf(target: RunTarget, procs: ProcInfo[]): ProcInfo[] {
+    return procs.filter((p) => targetDirs(target).some((d) => insideDir(p.path, d)))
+  }
+
+  /**
+   * Whether the app's folder is in use: false only when both the running part's listing and the one of assertNotRunning find
+   * nothing there. The first can say that it failed, which the second takes for "nothing runs"; that is null here.
+   * `followed` is not asked: it only repeats an older listing.
+   */
+  private async folderInUse(app: CatalogApp): Promise<boolean | null> {
+    const inside = await this.programsInside(app)
+    // (a .bat's starter is cmd.exe, which is not in the folder)
+    if (this.running.has(app.id)) return true
+    if (!inside) return null
+    if (inside.length) return true
+    const dir = this.o.store.getInstalled(app.id)?.dir
+    return dir ? (await programsRunningFrom(dir)).length > 0 : null
+  }
+
+  /** Whether another program with the app's file name runs: the setup program ends every one of them, in any folder. */
+  private async sameNameRuns(app: CatalogApp, own: ProcInfo[]): Promise<boolean | null> {
+    if (app.install.kind !== 'installer') return false
+    const rows = (await this.tools.all?.().catch(() => null)) ?? null
+    const name = (app.launch.target.split(/[\\/]/).pop() ?? '').toLowerCase()
+    return rows && rows.some((r) => r.name.toLowerCase() === name && !own.some((p) => p.pid === r.pid))
+  }
+
+  /** What stands for or against closing the app now, and the question to ask when nothing is against it. */
+  private async lookBeforeClose(app: CatalogApp): Promise<{
+    facts: CloseFacts
+    /** What checkConfirm compares the question with. */
+    now: Parameters<typeof checkConfirm>[2]
+    portChange: ReopenInfo['port']
+    ask: () => StopInfo
+  }> {
+    const none: CloseFacts = { kind: stopKind(app), runs: null, left: [], tray: 'none', busy: null, statusUnknown: false, copies: 0, canClose: false, sameName: false }
+    if (stopKind(app) === 'window') {
+      const d = await this.describeWindow(app)
+      const { targets, canClose } = d.plan
+      const inside = this.insideOf(d.target, d.raw)
+      const facts: CloseFacts = {
+        ...none,
+        runs: this.running.has(app.id) || inside.length > 0,
+        left: programNames(inside.filter((p) => !targets.some((t) => t.pid === p.pid))),
+        copies: countRoots(targets),
+        canClose,
+        sameName: targets.length ? await this.sameNameRuns(app, targets) : false
+      }
+      // The launcher never forces an app closed for an update: the question does not even offer it.
+      const info: StopInfo = { ...d.info, canForce: false }
+      return { facts, now: { kind: 'window', targets, port: null, force: false, canClose }, portChange: null, ask: () => this.askWindow(app.id, { info, plan: d.plan }, true) }
+    }
+    const inside = await this.programsInside(app)
+    const facts: CloseFacts = { ...none, runs: inside && (this.running.has(app.id) || inside.length > 0) }
+    const ports = await this.trayPorts(app, inside ?? [], this.knownTrayPorts(app.id))
+    const states = await this.tools.trays(ports.map((p) => trayNames(app.webui!.trayName, p)))
+    const up = ports.filter((_, i) => trayPresent(states?.[i]))
+    const port = up.length === 1 ? up[0] : null
+    if (!states || states.includes('error')) facts.tray = 'unknown'
+    else if (up.length > 1) facts.tray = 'many'
+    else if (port !== null) {
+      // The tray is known by name and port only: a copy in another folder has the same. Ours runs from this folder.
+      const rows = (await this.tools.all?.().catch(() => null)) ?? null
+      const outside = inside && rows && outsideTray(inside, port, rows)
+      if (!inside || !rows) facts.tray = 'unknown'
+      else if (!outside) facts.tray = 'foreign'
+      else {
+        facts.tray = states[ports.indexOf(port)] === 'old' ? 'old' : 'ready'
+        facts.left = programNames(outside)
+      }
+    }
+    if (facts.tray === 'ready' && port !== null) {
+      const said = busyFromStatus(await this.tools.status(port))
+      facts.busy = said.busy
+      facts.statusUnknown = said.unknown
+    }
+    const [next] = await this.trayPorts(app, [])
+    const info: StopInfo = {
+      kind: 'browser',
+      programs: programNames(inside ?? []),
+      others: [],
+      busy: facts.busy,
+      statusUnknown: facts.statusUnknown,
+      canClose: false,
+      canForce: false,
+      tray: facts.tray === 'ready' ? 'ready' : 'none',
+      confirmId: null
+    }
+    return {
+      facts,
+      now: { kind: 'browser', targets: [], port, force: false, canClose: false },
+      portChange: port !== null && next !== port ? { now: port, next } : null,
+      ask: () => this.askBrowser(app.id, { info, port }, true)
+    }
+  }
+
+  // ----- the close -----
+
+  /** Waits between two looks. */
+  private pause(): Promise<void> {
+    return this.tools.sleep(REOPEN_POLL_MS)
+  }
+
+  /** The result of `p`, or null as soon as the launcher quits. */
+  private untilQuit<T>(p: Promise<T>): Promise<T | null> {
+    return new Promise((resolve, reject) => {
+      if (this.quit.signal.aborted) return resolve(null)
+      this.quit.signal.addEventListener('abort', () => resolve(null), { once: true })
+      p.then(resolve, reject)
+    })
+  }
+
+  /**
+   * Looks at the folder until nothing runs from it, for FREE_WAIT_MS at most: programs end a moment after the tray or the
+   * window has gone. With `firstAnswer` the first look that says anything is enough. The last look counts.
+   */
+  private async waitForFolder(app: CatalogApp, firstAnswer = false): Promise<boolean | null> {
+    const deadline = performance.now() + FREE_WAIT_MS
+    for (;;) {
+      const used = await this.folderInUse(app)
+      if (used === false || (firstAnswer && used !== null) || this.closing || performance.now() >= deadline) return used
+      await this.pause()
+    }
+  }
+
+  /**
+   * Asks the app to close, on the user's question, and returns once nothing runs from its folder. Throws in every other
+   * case, with `run.end.app` saying what is known of the app. What stop() answers is not trusted alone: a fresh look
+   * decides, also after stop() threw.
+   */
+  private async closeForUpdate(ctx: JobContext, app: CatalogApp, info: InstalledInfo, run: ReopenRun): Promise<void> {
+    const { id, name } = app
+    const { end } = run
+    throwIfCancelled(ctx.signal)
+    await this.stillSame(app, info)
+    this.assertNoStop(app)
+    // Asked again now, last: a job may have started in the app since the question.
+    const { facts, now } = await this.lookBeforeClose(app)
+    const refusal = facts.runs === false ? askAgainText(name) : whyNotClose(name, facts)
+    if (refusal) throw new Error(refusal)
+    await this.mark(id, 'untouched')
+    throwIfCancelled(ctx.signal)
+    const rec = this.recordOf(id, run.confirmId)
+    if (!rec?.reopen || checkConfirm(rec, performance.now(), now) !== 'ok') throw new Error(askAgainText(name))
+
+    ctx.set({ phase: 'closing', label: `Closing ${name}…`, progress: null })
+    ctx.log(`Asking ${name} to close.`)
+    this.reopening.add(id)
+    end.asked = true
+    // A stop can't be taken back: Cancel waits for its end, and then the app is started again if it closed.
+    const onCancel = (): void => ctx.set({ label: `Cancelling, waiting for ${name}…` })
+    ctx.signal.addEventListener('abort', onCancel, { once: true })
+    let result: StopResult | null = null
+    let stopError: string | null = null
+    try {
+      const stopped = await this.untilQuit(
+        this.stop(id, false, run.confirmId).then(
+          (r) => ({ r }),
+          (e: unknown) => {
+            stopError = errorText(e)
+            ctx.log(stopError)
+            return { r: null }
+          }
+        )
+      )
+      if (!stopped) {
+        // Quitting does not wait up to a minute for the app. Whether it closes is not known.
+        end.app = 'unknown'
+        throw new Error('Cancelled')
+      }
+      result = stopped.r
+    } finally {
+      ctx.signal.removeEventListener('abort', onCancel)
+    }
+    if (result?.needsConfirm) {
+      // Nothing was asked of the app. That new question was never shown to the user, so it is not good for anything.
+      this.forget(id, result.needsConfirm.confirmId)
+      end.asked = false
+      throw new Error(askAgainText(name))
+    }
+
+    const said = result?.stopped === true
+    const used = await this.waitForFolder(app, !said)
+    if (used === false) {
+      end.app = 'closed'
+      ctx.log(`${name} has closed.`)
+      this.afterStop(id, 0)
+      throwIfCancelled(ctx.signal)
+      return
+    }
+    if (used === null) {
+      end.app = said ? 'closed' : 'unknown'
+      throw new Error(`Couldn't check whether anything still runs from ${name}'s folder`)
+    }
+    if (said && (await this.appIsUp(app)) !== true) {
+      // The app itself has closed; something else holds its folder.
+      end.app = 'closed'
+      const names = programNames((await this.programsInside(app)) ?? [])
+      throw new Error(`A program still runs from ${name}'s folder${names.length ? ` (${names.join(', ')})` : ''}`)
+    }
+    throw new Error(stopError ? `${stopError} ${name} is still running.` : notClosedText(app, result))
+  }
+
+  /**
+   * The app's current record, if the update still fits it. A new label is no change (relabelInstalled may write one during
+   * the job); another folder, program file or version is. The apps nested inside the folder are looked at again.
+   */
+  private async stillSame(app: CatalogApp, info: InstalledInfo): Promise<InstalledInfo> {
+    const looks = app.install.kind !== 'source' ? await this.looksInside(app, info.dir) : new Map<InstalledInfo, Look>()
+    const now = this.o.store.getInstalled(app.id)
+    if (!now?.managed || now.held || now.needsSetup || now.dir !== info.dir || now.launchPath !== info.launchPath || now.version !== info.version) {
+      throw new Error(`${app.name} changed meanwhile. Try again.`)
+    }
+    this.assertStillUpdatable(app, now, looks)
+    return now
+  }
+
+  // ----- the files -----
+
+  /**
+   * The last thing before the app's files are changed: it must still be closed (the download took minutes, and a shortcut
+   * starts it any time). `staged`: the unpacked new version, removed when the update stops here.
+   */
+  private async beforeChange(ctx: JobContext, app: CatalogApp, run: ReopenRun, staged?: string): Promise<void> {
+    try {
+      await this.mark(app.id, 'changing')
+      const used = await this.folderInUse(app)
+      if (used) throw new Error(`${app.name} was started again while it was being updated`)
+      if (used === null) throw new Error(`Couldn't check whether anything runs from ${app.name}'s folder`)
+      const twin = await this.sameNameRuns(app, [])
+      if (twin) throw new Error(`Another copy of ${app.name} was started, and the setup program would end it`)
+      if (twin === null) throw new Error(`Couldn't check whether another copy of ${app.name} is open`)
+      throwIfCancelled(ctx.signal)
+    } catch (e) {
+      if (staged) await rm(staged, { recursive: true, force: true }).catch(() => undefined)
+      throw e
+    }
+    run.end.files = 'changing'
+  }
+
+  /** The new version is there as a whole: from now on Cancel is too late, and the app is opened. */
+  private filesComplete(ctx: JobContext, run: ReopenRun): void {
+    run.end.files = 'complete'
+    ctx.final = true
+  }
+
+  // ----- the start -----
+
+  /**
+   * The app itself runs, not only something from its folder: for a browser app its tray (a first start installs parts
+   * before there is one), for an .exe that program file, for another .bat a program that is not an installer of parts.
+   */
+  private async appIsUp(app: CatalogApp): Promise<boolean | null> {
+    const inside = await this.programsInside(app)
+    if (!inside) return null
+    if (stopKind(app) === 'browser') {
+      const ports = [...new Set(inside.map((p) => trayPortOf(p.cmd)).filter((p): p is number => p !== null))]
+      if (!ports.length) return false
+      const states = await this.tools.trays(ports.map((p) => trayNames(app.webui!.trayName, p)))
+      if (states?.some(trayPresent)) return true
+      return !states || states.includes('error') ? null : false
+    }
+    const launch = this.o.store.getInstalled(app.id)?.launchPath ?? ''
+    if (!/\.exe$/i.test(launch)) return inside.some((p) => !isSetupCommand(p.cmd))
+    const real = await this.realFor(inside)
+    const realLaunch = real(launch)
+    return inside.some((p) => {
+      const rp = real(p.path)
+      return sameFile(p.path, launch) || (!!rp && !!realLaunch && sameFile(rp, realLaunch))
+    })
+  }
+
+  /**
+   * Starts the app again after the job closed it, and watches whether it comes up. Not when it never closed, when its
+   * files may be half changed, or when the launcher quits. Never throws: what happened is in `run.end`.
+   */
+  private async openAgain(ctx: JobContext, app: CatalogApp, run: ReopenRun): Promise<void> {
+    const { end } = run
+    if (end.app !== 'closed' || end.files === 'changing' || end.needsSetup || this.closing) return
+    ctx.set({ phase: 'opening', label: `Opening ${app.name}…`, progress: null })
+    try {
+      // A copy started while the old one's server still answers would only show that one's page, and end.
+      if ((await this.waitForFolder(app)) === true && (await this.appIsUp(app)) === true) {
+        end.app = 'again'
+        return
+      }
+      // A start within moments of the last one is dropped without a word: that time is waited out first.
+      for (let n = 0; n < 2 && !run.start?.started; n++) {
+        const left = this.ownStart(app.id).repeatLeft
+        if (left > 0) await this.tools.sleep(left)
+        // (from here to the start nothing gives a quit that has begun a chance to be missed: startApp waits only for the disk)
+        if (this.closing) return
+        run.start = await this.startApp(app.id, true, false, true)
+      }
+      if (!run.start?.started) {
+        const up = await this.appIsUp(app)
+        end.app = up ? 'again' : 'not-opened'
+        end.openError = 'it was started only a moment before'
+        return
+      }
+      this.reopening.delete(app.id)
+      void this.mark(app.id, null)
+      ctx.log(`Started ${app.name}.`)
+      await this.watchStart(app, run, run.start)
+    } catch (e) {
+      end.app = 'not-opened'
+      end.openError = errorText(e)
+    } finally {
+      if (end.app === 'not-opened') ctx.log(`Couldn't open ${app.name}: ${end.openError}`)
+    }
+  }
+
+  /** Looks for the app after its start: up, ended with an error, or neither within OPEN_WAIT_MS (still starting). */
+  private async watchStart(app: CatalogApp, run: ReopenRun, start: OwnStart): Promise<void> {
+    const { end } = run
+    end.app = 'starting'
+    const isExe = /\.exe$/i.test(this.o.store.getInstalled(app.id)?.launchPath ?? '')
+    const deadline = performance.now() + OPEN_WAIT_MS
+    while (!this.closing) {
+      await this.pause()
+      // The program that was started is the app itself, and it runs: no need to look for it.
+      if (isExe && !start.exit) {
+        end.app = 'opened'
+        return
+      }
+      const up = await this.appIsUp(app)
+      if (up) {
+        end.app = 'opened'
+        return
+      }
+      const late = performance.now() >= deadline
+      if (start.exit && up === false) {
+        const { code } = start.exit
+        // A starter that ended well may have handed over to a program that is not up yet: that one gets its time.
+        if ((code !== 0 && code !== null) || late) {
+          if ((await this.folderInUse(app)) === false) {
+            end.app = 'not-opened'
+            end.openError = code ? `it ended with an error right after starting (exit code ${code})` : 'it closed again right after starting'
+            return
+          }
+        }
+      }
+      if (late) return
+    }
+  }
+
   // ---------- Other versions, Hold ----------
 
   /** The releases and source tags behind an app's "Other versions" list, kept for a few minutes. */
@@ -1866,14 +2530,20 @@ export class AppManager {
     }
   }
 
-  /** `picked`: install that release (Other versions) instead of the latest one. */
+  /**
+   * `picked`: install that release (Other versions) instead of the latest one. `run`: an update that opens the app again
+   * uses what it looked up before the close, looks at the PC once more directly before it changes files, and keeps track
+   * of how far they are (ReopenEnd.files).
+   */
   private async runInstall(
     ctx: JobContext,
     app: CatalogApp,
     opts: InstallOptions,
     prev: InstalledInfo | null,
-    picked: PickedVersion | null = null
+    picked: PickedVersion | null = null,
+    run: ReopenRun | null = null
   ): Promise<void> {
+    const known = run?.plan?.kind === 'release' ? run.plan : null
     const dir = opts.dir
     if (opts.installPrerequisites) await this.ensurePrerequisites(ctx, app, prev)
     const spec = app.install
@@ -1883,9 +2553,9 @@ export class AppManager {
 
     if (spec.kind === 'zip') {
       ctx.set({ phase: 'resolving', label: picked ? `Installing ${picked.version}…` : 'Finding the latest release…' })
-      const { release, asset } = picked ? this.assetOf(picked.release, spec.asset) : await this.requireRelease(app, spec.asset)
+      const { release, asset } = picked ? this.assetOf(picked.release, spec.asset) : (known ?? (await this.requireRelease(app, spec.asset)))
       version = releaseVersion(release.tag, app.tagPrefix)
-      const sha256 = await this.releaseSha256(ctx, release, asset)
+      const sha256 = known ? known.sha256 : await this.releaseSha256(ctx, release, asset)
       const zip = await this.fetchFile(ctx, asset.url, asset.name, asset.size, `Downloading ${version}`, sha256)
       const staged = stagingDir(dir)
       await rm(staged, { recursive: true, force: true })
@@ -1897,27 +2567,36 @@ export class AppManager {
       await dropStagedIfCancelled(ctx.signal, staged)
       ctx.set({ phase: 'installing', label: 'Installing…', progress: null })
       await mkdir(dirname(dir), { recursive: true })
-      await swapInto(staged, dir)
+      if (run) await this.beforeChange(ctx, app, run, staged)
+      try {
+        await swapInto(staged, dir)
+      } catch (e) {
+        // The swap undoes itself where it can: with the program file there, the folder is the old version, whole.
+        if (run && prev && (await this.reach.look(prev.launchPath, true)) === 'there') run.end.files = 'untouched'
+        throw e
+      }
+      if (run) this.filesComplete(ctx, run)
       await dropFile(zip)
       launchPath = join(dir, rel)
       method = 'zip'
     } else if (spec.kind === 'installer') {
       ctx.set({ phase: 'resolving', label: picked ? `Installing ${picked.version}…` : 'Finding the latest release…' })
-      const { release, asset } = picked ? this.assetOf(picked.release, spec.asset) : await this.requireRelease(app, spec.asset)
+      const { release, asset } = picked ? this.assetOf(picked.release, spec.asset) : (known ?? (await this.requireRelease(app, spec.asset)))
       version = releaseVersion(release.tag, app.tagPrefix)
-      const sha256 = await this.releaseSha256(ctx, release, asset)
+      const sha256 = known ? known.sha256 : await this.releaseSha256(ctx, release, asset)
       const setup = await this.fetchFile(ctx, asset.url, asset.name, asset.size, `Downloading ${version}`, sha256)
       ctx.set({ phase: 'installing', label: 'Running the setup program…', progress: null })
       ctx.log(`> ${basename(setup)} /S /currentuser /D="${dir}"`)
       // The same setup run as for an update. Running an older release's setup over a newer install (a rollback) has not
       // been tried: electron-builder's NSIS setup may or may not accept a downgrade, and the exit code says if not.
-      const code = await runSetupProgram([setup, '/S', '/currentuser', `/D="${dir}"`], ctx)
+      const code = await runSetupProgram([setup, '/S', '/currentuser', `/D="${dir}"`], ctx, run ? () => this.beforeChange(ctx, app, run) : undefined)
       if (code !== 0) throw new Error(`The setup program exited with code ${code}.`)
       launchPath = join(dir, app.launch.target)
       await waitUntil(async () => (await this.reach.look(launchPath, true)) === 'there', 30_000, ctx.signal)
       const created = await this.reach.look(launchPath, true)
       if (created === 'silent') throw new Error(this.silentText(app, launchPath))
       if (created === 'gone') throw new Error(`Setup finished, but ${launchPath} wasn't created.`)
+      if (run) this.filesComplete(ctx, run)
       // The setup program makes its own shortcuts; the launcher's options decide which ones exist.
       for (const name of setupShortcutNames(spec)) {
         for (const lnk of foreignShortcutPaths(name)) {
@@ -1928,7 +2607,7 @@ export class AppManager {
       await dropFile(setup)
       method = 'installer'
     } else {
-      const fetched = picked ? await this.fetchSourceVersion(ctx, app, dir, prev, picked) : await this.fetchSource(ctx, app, dir, prev)
+      const fetched = picked ? await this.fetchSourceVersion(ctx, app, dir, prev, picked) : await this.fetchSource(ctx, app, dir, prev, run)
       version = fetched.version
       method = fetched.method
       // Saved before setup, so a failed setup can be repaired instead of leaving an unknown folder behind.
@@ -1952,7 +2631,7 @@ export class AppManager {
       await this.runSetupSteps(ctx, app, partial)
       launchPath = await this.resolveLaunch(app, dir)
     }
-    await this.finishInstall(ctx, app, opts, prev, launchPath, version, method, picked ? { versionLabel: picked.version, hold: picked.hold } : undefined)
+    await this.finishInstall(ctx, app, opts, prev, launchPath, version, method, picked ? { versionLabel: picked.version, hold: picked.hold } : undefined, run)
   }
 
   /** What follows once the files are in place: optional parts, shortcuts, the install record, then launching it. */
@@ -1965,7 +2644,8 @@ export class AppManager {
     version: string | null,
     method: InstalledInfo['method'],
     /** `versionLabel`: how to show a commit's version (a rollback is "v4.110.0"). `hold`: the install is held; unset keeps what `prev` had. */
-    extra?: { versionLabel?: string; hold?: boolean }
+    extra?: { versionLabel?: string; hold?: boolean },
+    run: ReopenRun | null = null
   ): Promise<void> {
     const dir = opts.dir
     const components = [...(prev?.components ?? [])]
@@ -1998,11 +2678,13 @@ export class AppManager {
       (e) => ctx.log(`Warning: ${errorText(e)}`)
     )
     await this.o.store.setInstalled(app.id, info)
+    if (run) this.filesComplete(ctx, run)
     ctx.log(`Installed ${app.name} ${version ?? ''} in ${dir}`)
     // A commit's label ("v1.2.0 + 3 commits") comes with the newest version's details. A release's label is its tag,
     // and the release was just looked up, so asking GitHub again would only use up requests.
     if (app.install.kind === 'source') {
-      const latest = mergeLatest(this.latest.get(app.id), await this.fetchLatest(app, this.latest.get(app.id)))
+      // (Asked before the close when the app is opened again: it does not stay closed for a label.)
+      const latest = (run && this.latest.get(app.id)) || mergeLatest(this.latest.get(app.id), await this.fetchLatest(app, this.latest.get(app.id)))
       this.latest.set(app.id, latest)
       if (latest.info && latest.info.version === version && latest.info.label !== version) {
         await this.o.store.setInstalled(app.id, { ...info, versionLabel: latest.info.label })
@@ -2025,10 +2707,28 @@ export class AppManager {
     ctx: JobContext,
     app: CatalogApp,
     dir: string,
-    prev: InstalledInfo | null
+    prev: InstalledInfo | null,
+    run: ReopenRun | null = null
   ): Promise<{ version: string; method: 'git' | 'archive' }> {
     if (!app.repo) throw new Error("This app isn't published on GitHub yet.")
-    const hasGit = !!(await capture('git', ['--version']))
+    if (run?.plan?.kind === 'git') {
+      const { git } = run.plan
+      const t = this.gitTools(ctx, dir)
+      ctx.set({ phase: 'installing', label: 'Updating the files…', progress: null })
+      // Once more: the app may have written one of them while it closed. Nothing is changed yet, so it is opened again.
+      await refuseLocalChanges(t, dir)
+      await this.beforeChange(ctx, app, run)
+      try {
+        await gitApply(t, dir, app.branch, git)
+      } catch (e) {
+        if (await gitUntouched(t, git)) run.end.files = 'untouched'
+        throw e
+      }
+      return { version: git.commit, method: 'git' }
+    }
+    // The way was chosen while the app was open: a git that answers slowly now must not change it.
+    const planned = run?.plan?.kind === 'archive' ? run.plan.commit : null
+    const hasGit = !planned && !!(await capture('git', ['--version']))
     if (hasGit && (prev ? await this.followsGit(prev) : true)) {
       const url = `https://github.com/${app.repo}.git`
       if (prev) {
@@ -2051,7 +2751,7 @@ export class AppManager {
     }
 
     ctx.set({ phase: 'resolving', label: 'Finding the latest version…' })
-    const commit = await headCommit(app.repo, app.branch)
+    const commit = planned ? { sha: planned } : await headCommit(app.repo, app.branch)
     const zip = await this.fetchFile(
       ctx,
       sourceArchiveUrl(app.repo, commit.sha),
@@ -2059,12 +2759,15 @@ export class AppManager {
       null,
       `Downloading ${app.branch} @ ${commit.sha.slice(0, 7)}`
     )
-    await this.unpackSource(ctx, dir, zip, prev)
+    await this.unpackSource(ctx, dir, zip, prev, undefined, run ? () => this.beforeChange(ctx, app, run, stagingDir(dir)) : undefined)
     return { version: commit.sha, method: 'archive' }
   }
 
-  /** Puts a downloaded source archive in the install folder: over the old files for an update, as the folder for a new install. */
-  private async unpackSource(ctx: JobContext, dir: string, zip: string, prev: InstalledInfo | null, installedZip?: string): Promise<void> {
+  /**
+   * Puts a downloaded source archive in the install folder: over the old files for an update, as the folder for a new
+   * install. `before` runs directly before the installed files are changed and may refuse it.
+   */
+  private async unpackSource(ctx: JobContext, dir: string, zip: string, prev: InstalledInfo | null, installedZip?: string, before?: () => Promise<void>): Promise<void> {
     const staged = stagingDir(dir)
     await rm(staged, { recursive: true, force: true })
     ctx.set({ phase: 'extracting', label: 'Extracting…', progress: 0 })
@@ -2093,6 +2796,7 @@ export class AppManager {
       if (prev) {
         // Keep what the app made in its folder (venv, models, outputs); replace the source files. Local edits to the app's
         // own files are overwritten, as in any update.
+        if (before) await before()
         await overlay(staged, dir)
         await rm(staged, { recursive: true, force: true })
         if (stale.length) {
@@ -2111,7 +2815,7 @@ export class AppManager {
   }
 
   /** The commands of a git install, run in its folder with their output in the job's log. */
-  private gitTools(ctx: JobContext, dir: string): GitTools {
+  private gitTools(ctx: Pick<JobContext, 'appId' | 'log' | 'signal'>, dir: string): GitTools {
     return {
       run: async (step) => {
         ctx.log(`> ${step.join(' ')}`)
@@ -2281,6 +2985,15 @@ export class AppManager {
    * Send to from an app a coding agent is testing, so the app gets RULZ_BACKGROUND and opens minimized, without focus.
    */
   async launch(appId: string, fromJob = false, background = false): Promise<void> {
+    await this.startApp(appId, fromJob, background)
+  }
+
+  /**
+   * launch(), with what became of the start. `reopen`: the start of a job that updated the app and watches it itself, so an
+   * early end with an error is that job's to tell while it runs.
+   */
+  private async startApp(appId: string, fromJob: boolean, background: boolean, reopen = false): Promise<OwnStart> {
+    const start: OwnStart = { started: false, exit: null, early: null, over: !reopen }
     const app = this.app(appId)
     const first = this.o.store.getInstalled(appId)
     if (!first) throw new Error(`${app.name} isn't installed.`)
@@ -2302,7 +3015,8 @@ export class AppManager {
     // A clock that never goes back: a corrected system time must not hold an app back.
     const now = performance.now()
     const last = this.startedAt.get(appId)
-    if (last !== undefined && now - last < LAUNCH_REPEAT_MS) return
+    if (last !== undefined && now - last < LAUNCH_REPEAT_MS) return start
+    start.started = true
     const child = launchDetached(
       info.launchPath,
       info.launchArgs,
@@ -2323,6 +3037,7 @@ export class AppManager {
       if (this.running.get(appId) === child) this.running.delete(appId)
     }
     child.once('exit', (code) => {
+      start.exit = { code }
       // A starter that hands the app over (a tray program) ends with 0 within moments: the app counts as running
       // until nothing runs from its folder. Marked before the old entry goes, so the badge doesn't flicker.
       const handedOver = code === 0 && performance.now() - now < HANDOFF_WITHIN_MS && !this.closing
@@ -2333,7 +3048,9 @@ export class AppManager {
       if (code !== null && isEarlyFailure({ code, ms })) {
         const info = { code, seconds: Math.max(1, Math.round(ms / 1000)) }
         // Not waited for, and never a failure of anything: at worst there is no notice.
-        void this.noteClosedEarly(appId, info, gen, stops, background).catch(() => undefined)
+        const tell = (): void => void this.noteClosedEarly(appId, info, gen, stops, background).catch(() => undefined)
+        if (start.over) tell()
+        else start.early = tell
       }
     })
     try {
@@ -2361,6 +3078,7 @@ export class AppManager {
       },
       () => undefined
     )
+    return start
   }
 
   // ---------- Send to (see sendTo.ts) ----------
@@ -2980,15 +3698,15 @@ export class AppManager {
   }
 
   /** The question of a browser app as it is asked: a tray that can be asked to quit gets a record of its own. */
-  private askBrowser(appId: string, d: { info: StopInfo; port: number | null }): StopInfo {
+  private askBrowser(appId: string, d: { info: StopInfo; port: number | null }, reopen = false): StopInfo {
     if (d.info.tray !== 'ready' || d.port === null) return d.info
-    return { ...d.info, confirmId: this.remember(appId, { kind: 'browser', ids: [], port: d.port, closeTried: false }) }
+    return { ...d.info, confirmId: this.remember(appId, { kind: 'browser', ids: [], port: d.port, closeTried: false, reopen }) }
   }
 
   /** The Stop question of a window app, with its plan. */
-  private async describeWindow(app: CatalogApp): Promise<{ info: StopInfo; plan: WindowPlan; target: RunTarget; own: ProcInfo[] }> {
+  private async describeWindow(app: CatalogApp): Promise<{ info: StopInfo; plan: WindowPlan; target: RunTarget; own: ProcInfo[]; raw: ProcInfo[] }> {
     const target = await this.stopTarget(app)
-    const { own } = await this.programsOf(app, target)
+    const { own, raw } = await this.programsOf(app, target)
     // The programs' real paths are asked after the listing, for these programs.
     const mode = this.windowMode(app, await this.realFor(own))
     const plan = windowPlan(own, mode.match)
@@ -3002,13 +3720,13 @@ export class AppManager {
       canForce: mode.force,
       confirmId: null
     }
-    return { info, plan, target, own }
+    return { info, plan, target, own, raw }
   }
 
   /** The question of a window app as it is asked: with programs to stop, it gets a record of its own. */
-  private askWindow(appId: string, d: { info: StopInfo; plan: WindowPlan }): StopInfo {
+  private askWindow(appId: string, d: { info: StopInfo; plan: WindowPlan }, reopen = false): StopInfo {
     if (!d.plan.targets.length) return d.info
-    return { ...d.info, confirmId: this.remember(appId, { kind: 'window', ids: d.plan.targets, port: null, closeTried: false }) }
+    return { ...d.info, confirmId: this.remember(appId, { kind: 'window', ids: d.plan.targets, port: null, closeTried: false, reopen }) }
   }
 
   /** Keeps the record of a question just asked (the app's expired ones are dropped) and returns its id. */

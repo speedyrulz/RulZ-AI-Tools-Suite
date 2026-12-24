@@ -10,6 +10,7 @@ import { canInstall, jobDetail, useJob } from './AppActions'
 import { EnterHint, StatusBadge, type ItemProps } from './AppCard'
 import { RemoveDialog } from './RemoveDialog'
 import { StopDialog } from './StopDialog'
+import { UpdateReopenDialog } from './UpdateReopenDialog'
 import { Badge, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, ProgressBar } from './ui'
 
 /**
@@ -45,6 +46,7 @@ export function AppTile({ view, onOpen, onInstall, enterHint }: ItemProps) {
   const live = isActive(job) ? job : null
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [confirmStop, setConfirmStop] = useState(false)
+  const [confirmReopen, setConfirmReopen] = useState(false)
   const action = enterAction(view, job)
 
   const badge = live ? null : enterHint ? null : tileBadge(view)
@@ -75,8 +77,13 @@ export function AppTile({ view, onOpen, onInstall, enterHint }: ItemProps) {
         )
       case 'update':
         return (
-          <MenuItem key={kind} icon={<ArrowUpCircle />} onSelect={() => void act(() => invoke('apps:update', id))}>
-            Update
+          <MenuItem
+            key={kind}
+            icon={<ArrowUpCircle />}
+            // An app that runs is closed first, updated and opened again: that is asked.
+            onSelect={() => (view.running ? setConfirmReopen(true) : void act(() => invoke('apps:update', id)))}
+          >
+            {view.running ? 'Update…' : 'Update'}
           </MenuItem>
         )
       case 'finish':
@@ -180,6 +187,7 @@ export function AppTile({ view, onOpen, onInstall, enterHint }: ItemProps) {
       </Menu>
       {confirmRemove && <RemoveDialog view={view} onClose={() => setConfirmRemove(false)} />}
       {confirmStop && <StopDialog view={view} onClose={() => setConfirmStop(false)} />}
+      {confirmReopen && <UpdateReopenDialog view={view} onClose={() => setConfirmReopen(false)} />}
     </div>
   )
 }
