@@ -38,21 +38,27 @@ class ViewFilters:
     arms_in_frame: bool = False
     legs_in_frame: bool = False
     min_limbs: int = 0
+    # The file keys of the pictures the user hid (marks.py): never shown. Not a search option.
+    hidden: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "facings", frozenset(self.facings))
+        object.__setattr__(self, "hidden", frozenset(self.hidden))
         unknown = sorted(self.facings - set(FACING_GROUPS))
         if unknown:
             raise ValueError(f"unknown facing group {', '.join(map(repr, unknown))}")
 
     @property
     def narrows(self) -> bool:
-        """True when anything other than the minimum score is set."""
+        """True when a search option other than the minimum score is set; hidden pictures are none."""
         return bool(self.facings) or self.arms_in_frame or self.legs_in_frame or self.min_limbs > 0
 
 
 def _passing(entries: Sequence[RankedEntry], filters: ViewFilters) -> list[RankedEntry]:
     """The entries that pass every filter except the facing one, in their order."""
+    hidden = filters.hidden
+    if hidden:
+        entries = [e for e in entries if e.key not in hidden]
     low, arms, legs, limbs = (
         filters.min_score, filters.arms_in_frame, filters.legs_in_frame, filters.min_limbs
     )
@@ -85,7 +91,9 @@ def facing_counts(entries: Sequence[RankedEntry], filters: ViewFilters) -> dict[
     passing = _passing(entries, filters)
     groups = [facing_group(e.reference_yaw_deg) for e in passing]
     if any(map(attrgetter("person"), passing)):  # else every file is there once
-        counted = Counter(group for group, _ in set(zip(groups, (e.path for e in passing))))
-    else:
-        counted = Counter(groups)
+        files: dict[str | None, set[str]] = {group: set() for group in (*FACING_GROUPS, None)}
+        for group, e in zip(groups, passing):
+            files[group].add(e.path)
+        return {group: len(files[group]) for group in FACING_GROUPS}
+    counted = Counter(groups)
     return {group: counted[group] for group in FACING_GROUPS}
