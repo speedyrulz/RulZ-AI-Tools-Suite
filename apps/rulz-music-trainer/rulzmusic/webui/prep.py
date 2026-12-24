@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..prep.store import fields_to_prepare, song_in_dataset, wanted_fields
+from ..runsettings import scan_dataset, song_edits
 
 FIELDS = ("caption", "lyrics", "bpm", "keyscale")  # the fields the page shows and edits
 FIELD_LABELS = {"caption": "caption", "lyrics": "lyrics", "bpm": "BPM", "keyscale": "key"}
@@ -260,6 +261,41 @@ def missing_count(rows: list[dict], form: dict[str, Any] | None = None, dataset:
         if not current:  # songs added, removed or changed since the report, or some could not be compared
             return 1
     return count
+
+
+def run_form(form: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """The Prepare card's choices for a queued run: what this run trains on is added (stems, lyric timings), what it
+    has no use for is left out (lyrics for Stable Audio 3, the duplicate report)."""
+    model = cfg.get("model") or {}
+    out = {**default_form(), **form, "duplicates": False}
+    if cfg.get("family") == "stableaudio3":
+        out.update(lyrics=False, timing=False)
+    elif model.get("section_crops"):
+        out["timing"] = True
+    if model.get("audio_source") == "instrumental":
+        out["stems"] = True
+    return out
+
+
+def unprepared(dataset: str | Path, form: dict[str, Any], exclude: list[str] | None = None) -> list[str]:
+    """The songs a finished preparation with these choices did not get done, each with what is missing: "a.mp3
+    (caption)". The job itself ends as done when single songs failed. Songs the run leaves out do not count
+    (`exclude`: its config's list; None: the dataset file's)."""
+    wanted = wanted_fields(bool(form.get("lyrics")), bool(form.get("captions")), bool(form.get("analysis")))
+    excluded, _ = song_edits(dataset, exclude, {})
+    out = []
+    for audio in scan_dataset(dataset):
+        if audio.relative_to(dataset).as_posix() in excluded:
+            continue
+        need = fields_to_prepare(safe_load(dataset, audio), audio, wanted)
+        missing = [FIELD_LABELS.get(f, f) for f in sorted(need)]
+        if form.get("stems") and not stem_files(dataset, audio):
+            missing.append("stems")
+        if form.get("timing") and _needs_timing(dataset, audio):
+            missing.append("lyric timings")
+        if missing:
+            out.append(f"{audio.name} ({', '.join(missing)})")
+    return out
 
 
 def stem_stamp(dataset: str | Path, audio: str | Path) -> tuple | None:

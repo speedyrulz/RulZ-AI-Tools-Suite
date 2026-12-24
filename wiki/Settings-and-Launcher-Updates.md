@@ -222,6 +222,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.59.2 | **Settings backup**: for RulZ Pose and Body Match, the folder that **Save copy** uses is now called *Folder for saved copies*. It was called *Folder for saved results*, but saved results are the app's saved poses and thumbnails. What is saved and restored stays the same |
 | 1.59.0 | **[Workflows (preview)](Workflows)**: the page of a failed run has a new part, **Why it stopped**, with the error and the end of the step's log. **Copy report** copies it for a bug report; your user folder, logins and what looks like a key are hidden. |
 | 1.58.0 | **Settings backup**: the file now also lists your installed apps with their version, optional parts, shortcuts and whether they are held, but not where they are installed. **Back up settings** says how many were noted, and works too when no app has settings yet. The launcher does not install from the list yet. Older backups still work. |
 | 1.57.0 | **Free space.** The install dialog says when the drive you picked, or the one downloads go to first, is short of space, for example "D: has 3.1 GB free. Installing RulZ AI Trainer will probably run out of space." An update and **Update all** say it with a message and in the log. It is only a warning: **Install** still works, and an update is never held back. |

@@ -20,7 +20,7 @@ interface SettingsData {
   notify: { configured: boolean; channels: number }
   after: AfterInfo | null
   autostop: QueueInfo['autostop']
-  pc?: { keep_awake: boolean; windows: boolean }
+  pc?: { keep_awake: boolean; gpu_busy_warn_gb: number; windows: boolean }
   native_dialog?: boolean
 }
 
@@ -222,6 +222,7 @@ export function SettingsPage() {
   // what was typed or picked and not saved yet comes back with the page; null: the server's own value
   const [actionPick, setAction] = useKept<string | null>('settings:action', null)
   const [commandTyped, setCommand] = useKept<string | null>('settings:command', null)
+  const [warn, setWarn] = useState<string | null>(null)
   const [folder, setFolder] = useKept('settings:folder', '')
   const action = actionPick ?? data?.after?.action ?? 'nothing'
   const command = commandTyped ?? data?.after?.command ?? ''
@@ -317,6 +318,12 @@ export function SettingsPage() {
     toast(on ? 'Saved: this PC stays awake while it works.' : 'Saved: this PC can go to sleep while it works.')
     load()
   })
+  const saveWarn = (gb: number) => guard(async () => {
+    await sendJson('PUT', '/api/v1/settings/pc', { gpu_busy_warn_gb: gb })
+    toast(gb ? `Saved: you are warned when other programs hold ${gb} GB of a GPU.` : 'Saved: the warning about a GPU in use is off.')
+    setWarn(null)
+    load()
+  })
   const autostop = (armed: boolean) => guard(async () => {
     await sendJson('PUT', '/api/v1/settings/autostop', { armed })
     toast(armed ? 'The instance stops itself when the runs are done.' : 'Autostop is off.')
@@ -329,6 +336,9 @@ export function SettingsPage() {
   const a = data.after
   const stop = data.autostop
   const pc = data.pc
+  const warnText = warn ?? String(pc?.gpu_busy_warn_gb ?? '')
+  // (an empty box reads as 0 in Number(), which would switch the warning off unasked)
+  const warnOk = warnText.trim() !== '' && Number(warnText) >= 0 && Number(warnText) <= 64
   return (
     <div className="rz-page st">
       <h1 className="rz-h1">Settings</h1>
@@ -371,10 +381,19 @@ export function SettingsPage() {
             <button type="button" className="rz-btn rz-btn--danger" disabled={busy || stop.can_stop === false} onClick={stopNow}><I.Power className="rz-icon" aria-hidden />Stop the instance now</button>
           </Card>
         )}
-        {pc?.windows && (
+        {pc && (
           <Card title="This PC" icon="Pc" off={!local}>
-            <div className="rz-check"><CheckBox checked={pc.keep_awake} onChange={() => { if (local && !busy) keepAwake(!pc.keep_awake) }} label="Keep this PC awake while it works" /><span className="rz-check__label">Keep this PC awake while it works</span></div>
-            <p className="cv-hint">Windows does not go to sleep by itself during a training run, a queue that is not paused, a LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can still turn off.</p>
+            {pc.windows && (
+              <>
+                <div className="rz-check"><CheckBox checked={pc.keep_awake} onChange={() => { if (local && !busy) keepAwake(!pc.keep_awake) }} label="Keep this PC awake while it works" /><span className="rz-check__label">Keep this PC awake while it works</span></div>
+                <p className="cv-hint">Windows does not go to sleep by itself during a training run, a queue that is not paused, a LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can still turn off.</p>
+              </>
+            )}
+            <label className="mv-f"><span className="rz-faint">Warn when a GPU is already in use (GB)</span>
+              <input className="rz-input" type="number" min={0} max={64} step={0.5} disabled={!local} value={warnText} onChange={(e) => setWarn(e.target.value)} />
+            </label>
+            <p className="cv-hint">Before a run starts, warns when a GPU it uses already has this much memory taken by other programs, such as ComfyUI or a game. The run still starts. 0 turns the warning off.</p>
+            <button type="button" className="rz-btn rz-btn--secondary" disabled={!local || busy || warn === null || !warnOk} onClick={() => saveWarn(Number(warnText))}>Save the warning</button>
           </Card>
         )}
         {comfy?.available && (
