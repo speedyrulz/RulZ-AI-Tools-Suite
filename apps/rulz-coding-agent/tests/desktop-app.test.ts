@@ -1,16 +1,17 @@
 // Trying out desktop apps: what can be tried out, where an app saves, what it gets from this program, and above all
 // that a hostile app can't get anything past the report and that nothing of it is left running. The app here is a
 // stand-in (helpers/desktopFake.cjs), so this runs on Windows too; the real Electron is in e2e/desktop-driver.e2e.ts.
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ChildPids } from '../src/main/agent/childPids'
 import { formatPageReport, pageCheckFailed, type PageAction } from '../src/main/agent/pageCheck'
 import { consoleText, desktopEnv, findDesktopApp, hookScript, mainLine, MessageReader, plainText, readHookNote, savedPlaces, startsApp, usesElectron, type DesktopTarget, type Incoming } from '../src/main/project/desktopApp'
 import { checkDesktopApp, desktopCheckRunning, guardScript, removeCheckFolder, startGuard, sweepCheckFolders, type CheckDesktopOptions, type DesktopReport } from '../src/main/project/desktopDriver'
+import { alive, notedPids, stillRunning } from './helpers/running'
 
 const FAKE = resolve(__dirname, 'helpers/desktopFake.cjs')
 const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'rulz-desktop-test-')))
@@ -35,32 +36,16 @@ const put = (files: Record<string, string>): void => {
     writeFileSync(join(root, name), text)
   }
 }
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0)
-    // A process nobody has waited for yet still has its id on Linux; it doesn't run any more.
-    return process.platform !== 'linux' || !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))
-  } catch {
-    return false
-  }
-}
-const pids = (): number[] => (existsSync(pidFile) ? readFileSync(pidFile, 'utf8').trim().split('\n').map(Number) : [])
+const pids = (): number[] => notedPids(pidFile)
 const leftFolders = (): string[] => readdirSync(realpathSync.native(tmpdir())).filter((f) => /^rulz-app-check-[0-9a-f]{32}$/.test(f))
 const target = (more: Partial<DesktopTarget> = {}): DesktopTarget => ({ root, program: process.execPath, entry: root, onlyOneCopy: false, movesData: false, ...more })
 const SAVE: PageAction = { do: 'click', target: 'Save' }
 const run = (mode: string, actions: PageAction[] = [], opts: CheckDesktopOptions = {}, signal?: AbortSignal, more: Partial<DesktopTarget> = {}): Promise<DesktopReport> =>
   checkDesktopApp(target(more), 0, signal, actions, { ...opts, forTests: { args: [FAKE, mode, pidFile], anyProgram: true } })
-/** Windows soon gives the number of a program that ended to another one, so there the command line decides: all of the app's have the file they note their number in. */
-const stillOurs = (pid: number): boolean => {
-  if (process.platform !== 'win32') return true
-  const command = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop | ForEach-Object { 'found:' + $_.CommandLine })`], { encoding: 'utf8', windowsHide: true }).trim()
-  // Gone since, or another program's. One whose command line can't be read counts as the app's.
-  return command !== '' && (command === 'found:' || command.includes(basename(pidFile)))
-}
 /** Nothing of the app is left: no process it wrote down, and no temporary folder. */
 const expectAllGone = (atLeast: number): void => {
   expect(pids().length).toBeGreaterThanOrEqual(atLeast)
-  expect(pids().filter((pid) => alive(pid) && stillOurs(pid))).toEqual([])
+  expect(stillRunning(pidFile)).toEqual([])
   expect(leftFolders()).toEqual([])
 }
 
@@ -119,7 +104,7 @@ describe('nothing of the app is left afterwards', () => {
       // On Windows, starting PowerShell to look for leftovers takes most of this.
       expect(Date.now() - from).toBeLessThan(process.platform === 'win32' ? 40_000 : 6000)
       expect(r.crashed).toBeUndefined()
-      expect(pids().filter((pid) => alive(pid) && stillOurs(pid))).toEqual([])
+      expect(stillRunning(pidFile)).toEqual([])
       expect(leftFolders()).toEqual([])
     }
     const before = pids().length
@@ -192,7 +177,7 @@ describe('nothing of the app is left afterwards', () => {
     expect(pids().filter(alive).length).toBe(1)
     await guard!.end()
     await new Promise((r) => setTimeout(r, 1000))
-    expect(pids().filter((pid) => alive(pid) && stillOurs(pid))).toEqual([])
+    expect(stillRunning(pidFile)).toEqual([])
     expect(app.exitCode).not.toBeNull()
   }, 90_000)
 
