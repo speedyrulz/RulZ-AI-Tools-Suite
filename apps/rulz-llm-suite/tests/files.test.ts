@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { expandPath, findFiles, formatSize, grepFiles, listDirectory, nameMatcher } from '../src/main/files/fileTools'
+import { expandPath, findFiles, formatSize, grepFiles, listDirectory, nameMatcher, readFile } from '../src/main/files/fileTools'
 import { McpManager } from '../src/main/mcp/manager'
 import { runGrepInWorker } from '../src/main/files/grepRunner'
 
@@ -52,6 +52,44 @@ describe('list_directory', () => {
   it('explains missing folders', async () => {
     const r = await listDirectory({ path: join(root, 'nope') })
     expect(r).toEqual({ text: expect.stringMatching(/does not exist/), isError: true })
+  })
+})
+
+describe('links in the listing tools', () => {
+  /** Makes a symbolic link; false where Windows does not allow it. */
+  const link = (target: string, path: string, type: 'file' | 'dir'): boolean => {
+    try {
+      symlinkSync(target, path, type)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  it('shows a link as one, without opening what it leads to', async (ctx) => {
+    const dir = join(root, 'links')
+    mkdirSync(dir)
+    if (!link(join(root, 'App', 'Some App.exe'), join(dir, 'to-app.exe'), 'file')) return ctx.skip()
+    expect((await listDirectory({ path: dir })).text).toContain('to-app.exe  (link)')
+    expect((await findFiles({ root: dir, pattern: '*.exe' })).text).toContain('to-app.exe  (link)')
+  })
+
+  it('refuses a folder that a link takes to a network share, before contacting it', async (ctx) => {
+    const dir = join(root, 'share-links')
+    mkdirSync(dir)
+    const share = process.platform === 'win32' ? '\\\\rulz-test.invalid\\share' : '//rulz-test.invalid/share'
+    if (!link(share, join(dir, 'share'), 'dir')) return ctx.skip()
+    const path = join(dir, 'share', 'sub')
+    const refused = { isError: true, text: expect.stringContaining('leads to a network or device path') }
+    expect(await listDirectory({ path })).toEqual(refused)
+    expect(await findFiles({ root: path, pattern: '*' })).toEqual(refused)
+    expect(await grepFiles({ path, pattern: 'x' })).toEqual(refused)
+    expect(await readFile({ path: join(path, 'a.txt') }, { writeRoot: dir, target: '' })).toEqual(refused)
+  })
+
+  it('still lists through a link to a folder on this computer', async () => {
+    symlinkSync(join(root, 'App'), join(root, 'App-link'), 'junction')
+    expect((await listDirectory({ path: join(root, 'App-link') })).text).toContain('engine.dll')
   })
 })
 

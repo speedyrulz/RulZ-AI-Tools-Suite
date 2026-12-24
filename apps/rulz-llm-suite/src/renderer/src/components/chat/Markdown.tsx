@@ -7,10 +7,20 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { cn } from '../../lib/format'
 import { liveBlocks, liveCodeHead } from '../../lib/mdBlocks'
+import { PageBoundary } from '../PageBoundary'
+
+/**
+ * A line that opens 100 or more quotes or lists inside each other. Only a model stuck repeating '>' or '1. ' writes one; each
+ * level costs time and stack, and a few thousand crash the renderer.
+ */
+const TOO_DEEP = /^([ \t]*)(>|[-+*](?=[ \t])|\d{1,9}(?=[.)][ \t]))(?=[.)]?[ \t]*(?:(?:>|(?:[-+*]|\d{1,9}[.)])[ \t])[ \t]*){99})/gm
+
+/** Escapes the first mark of such a line, so it shows as the plain text it is. */
+const flattenDeep = (src: string): string => src.replace(TOO_DEEP, (_m, indent: string, mark: string) => (/\d/.test(mark) ? `${indent}${mark}\\` : `${indent}\\${mark}`))
 
 /**
  * Models often write LaTeX as \( … \) and \[ … \]; remark-math only knows $ and $$.
- * Fenced and inline code are left untouched.
+ * Fenced and inline code are left untouched. Lines nested far too deep are made plain text (flattenDeep).
  */
 export function normalizeMath(src: string): string {
   return src
@@ -18,7 +28,7 @@ export function normalizeMath(src: string): string {
     .map((part, i) =>
       i % 2 === 1
         ? part
-        : part
+        : flattenDeep(part)
             .replace(/\\\[([\s\S]+?)\\\]/g, (_m, body: string) => `\n$$\n${body.trim()}\n$$\n`)
             .replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`)
     )
@@ -120,12 +130,23 @@ const liveComponents: Components = { ...components, pre: makePre(true) }
 const remarkPlugins: Options['remarkPlugins'] = [remarkGfm, [remarkMath, { singleDollarTextMath: true }]]
 const rehypePlugins: Options['rehypePlugins'] = [rehypeKatex]
 
+/** Text whose Markdown cannot be drawn (nested too deep, say) shows as it was written, not as an empty window. */
+function RawOnError({ text, children }: { text: string; children: ReactNode }) {
+  return (
+    <PageBoundary name="Markdown" resetKey={text} fallback={<div className="break-words whitespace-pre-wrap">{text}</div>}>
+      {children}
+    </PageBoundary>
+  )
+}
+
 /** One block of a streaming reply; unchanged blocks skip re-parsing. */
 const LiveBlock = memo(function LiveBlock({ text }: { text: string }) {
   return (
-    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={liveComponents}>
-      {text}
-    </ReactMarkdown>
+    <RawOnError text={text}>
+      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={liveComponents}>
+        {text}
+      </ReactMarkdown>
+    </RawOnError>
   )
 })
 
@@ -140,9 +161,11 @@ export const Markdown = memo(function Markdown({ text, className, live = false }
       {blocks ? (
         blocks.map((b, i) => <LiveBlock key={i} text={b} />)
       ) : (
-        <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
-          {source}
-        </ReactMarkdown>
+        <RawOnError text={source}>
+          <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
+            {source}
+          </ReactMarkdown>
+        </RawOnError>
       )}
     </div>
   )

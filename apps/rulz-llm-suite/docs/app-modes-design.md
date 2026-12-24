@@ -1,6 +1,7 @@
 # Modes, rentals, practice and PDFs in the other apps
 
-LLM Suite 0.35.0, RulZ Coding Agent 0.23.0, Coding Agent for Android 0.10.0, Writer for Android 0.3.0.
+Status: built in LLM Suite 0.35.0, RulZ Coding Agent 0.23.0, Coding Agent for Android 0.10.0 and Writer for Android 0.3.0.
+OpenRouter models came one version later: see [cloud-design.md](cloud-design.md).
 
 What the three apps get of LLM Suite 0.29 to 0.34: settings per mode (with a new **Coding** mode), models on vast.ai
 rentals, practice results per model, and PDF reading. Everything here is additive: an older app keeps working with a
@@ -100,6 +101,9 @@ export interface PhoneModeInfo {
 'writing:reloadMode': (mode: PhoneMode, modelId: string) => PhoneModeInfo  // new; refused for a rental, refused while busy
 ```
 
+`PhoneModel` and `PhoneModeInfo` later gained `cloud?: { free: boolean }` for OpenRouter models
+([cloud-design.md](cloud-design.md), section 8).
+
 No new event: the phone asks again when a screen opens, when a job ends, after a reconnect and every 15 s while a
 writing screen is visible. A computer that does not know the channels refuses them; the phone then shows nothing.
 
@@ -137,6 +141,7 @@ writing screen is visible. A computer that does not know the channels refuses th
   are listed in the system prompt with their page count (the 20 newest). A message's PDFs are removed with it.
 
 ```ts
+// Later versions added optional fields for attached pictures (kind, width, height, mime).
 interface PdfAttachment { id: string; name: string; pages: number; bytes: number }
 'pdf:attachPath': (projectPath: string, path: string) => PdfAttachment          // this computer only (COMPUTER_ONLY); every projectPath must be the open project
 'pdf:uploadBegin': (projectPath: string, name: string, bytes: number) => { uploadId: string; chunkBytes: number }

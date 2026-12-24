@@ -16,6 +16,7 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 - **1.58.0**: a settings backup also lists your installed apps with their versions.
 - **1.57.0**: warns you before an install, and when an update starts, that a drive may be too full.
 - **1.56.0**: says when an app closed right after starting, and offers a check and a repair.
+- **1.55.5**: only repairs a script that makes screenshots; the launcher works as before.
 - **1.55.2**: only corrects a note in the source code on what a settings backup leaves out; the launcher works as before.
 - **1.55.0**: the **Updates** list also shows what each release brings for apps installed from source, such as RulZ AI
   Trainer.
