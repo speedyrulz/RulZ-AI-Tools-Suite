@@ -221,6 +221,7 @@ class ExportDialog(QDialog):
         """Qt's first size is at most two thirds of the screen's height, which can be less than the wrapped texts need:
         they would be drawn over the table."""
         super().showEvent(e)
+        self._fit_rows()  # the boxes have their style only now
         need = min(self.layout().totalHeightForWidth(self.width()), self.screen().availableGeometry().height() - 40)
         if need > self.height():
             self.resize(self.width(), need)
@@ -353,14 +354,20 @@ class ExportDialog(QDialog):
                 spin.setToolTip("Repeat count: above 1 the folder is exported as N_name.")
                 spin.valueChanged.connect(lambda v, key=key: self._repeat_changed(key, v))
                 self.table.setCellWidget(r, 2, spin)
-                spin.ensurePolished()  # the new look's box is taller than a plain row
-                self.table.setRowHeight(r, max(self.table.rowHeight(r), spin.sizeHint().height()))
                 self.table.setItem(r, 3, QTableWidgetItem(name))
                 self.rows.append((key, spin))
+            self._fit_rows()
         else:
             for r, (key, shown, count, name) in enumerate(plan.folders):
                 self.table.item(r, 1).setText(f"{count:,}")
                 self.table.item(r, 3).setText(name)
+
+    def _fit_rows(self):
+        """The new look's repeat box is taller than a plain row."""
+        for r, (_key, spin) in enumerate(self.rows):
+            need = 1 + max(spin.sizeHint().height(), spin.minimumHeight())  # 1: the grid line
+            if self.table.rowHeight(r) < need:
+                self.table.setRowHeight(r, need)
 
     def _repeat_changed(self, key, value):
         if value > 1:
