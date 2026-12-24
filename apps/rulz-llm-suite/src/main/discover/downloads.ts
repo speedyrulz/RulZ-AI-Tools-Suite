@@ -7,7 +7,8 @@ import { dirname, isAbsolute, resolve } from 'node:path'
 import type { DiscoverDownload, DiscoverDownloadState } from '@shared/discover'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { isInside, realNearest } from '../util/realPath'
-import { hubGet, refusedMessage, resolveUrl, statusMessage, type FetchFn } from './hub'
+import { BAD_HF_TOKEN } from '../remote/secrets'
+import { HubError, hubGet, refusedMessage, resolveUrl, statusMessage, type FetchFn } from './hub'
 
 const MiB = 1024 * 1024
 const GB = 1000 * 1000 * 1000
@@ -227,6 +228,8 @@ export class DownloadManager {
   private current: { id: string; promise: Promise<void> } | null = null
   private lastEmit = 0
   private lastSave = 0
+  /** The saved queue could not be read at the start (locked): it is read again before anything is written over it. */
+  private unread = false
   private disposed = false
   private saving: Promise<void> = Promise.resolve()
   private enqueuing: Promise<void> = Promise.resolve()
@@ -248,13 +251,38 @@ export class DownloadManager {
 
   /** Reads the saved queue. Anything that was running or waiting comes back paused: the user resumes it. */
   async init(): Promise<void> {
-    const file = await readJson<Partial<StateFile>>(this.deps.statePath, {}).catch(() => ({}) as Partial<StateFile>)
+    let kept: Item[] = []
+    try {
+      kept = await this.readSaved()
+    } catch (err) {
+      this.unread = true
+      console.warn(`The download list could not be read; it is tried again before it is saved: ${(err as Error).message}`)
+    }
+    this.items = kept
+    // Older versions could save an error that quotes the Hugging Face token.
+    const leaked = kept.filter((i) => i.error && /\bBearer /.test(i.error))
+    for (const i of leaked) i.error = BAD_HF_TOKEN
+    if (leaked.length) this.save(true)
+  }
+
+  private async readSaved(): Promise<Item[]> {
+    const file = await readJson<Partial<StateFile> | null>(this.deps.statePath, {})
     const kept: Item[] = []
-    for (const raw of Array.isArray(file.items) ? file.items : []) {
+    for (const raw of Array.isArray(file?.items) ? file.items : []) {
       const item = cleanItem(raw)
       if (item && !kept.some((k) => k.id === item.id)) kept.push(item)
     }
-    this.items = kept
+    return kept
+  }
+
+  /** The queue that was locked at the start, put behind what was added since. Throws while it is still locked. */
+  private async readLate(): Promise<Item[]> {
+    const late = (await this.readSaved()).filter((s) => !this.items.some((i) => i.id === s.id || i.target.toLowerCase() === s.target.toLowerCase()))
+    this.unread = false
+    for (const i of late) if (i.error && /\bBearer /.test(i.error)) i.error = BAD_HF_TOKEN
+    this.items.push(...late)
+    if (late.length) this.touch(true)
+    return late
   }
 
   list(): DiscoverDownload[] {
@@ -313,6 +341,7 @@ export class DownloadManager {
             if (!this.finalSynced.has(fh)) throw new Error(`the partial file could not be flushed (${(err as Error).message}); progress not saved`)
           }
         }
+        if (this.unread) items.push(...(await this.readLate()).map((i) => structuredClone(i)))
         await writeJsonAtomic(this.deps.statePath, { version: 1, items } satisfies StateFile)
       })
       .catch((err) => console.warn(`Could not save the download list: ${(err as Error).message}`))
@@ -747,7 +776,7 @@ export class DownloadManager {
           return
         }
         if (chunk.done > before) failures = 0
-        if (err instanceof Fatal || failures >= this.delays.length) {
+        if (err instanceof Fatal || (err instanceof HubError && err.refused) || failures >= this.delays.length) {
           rt.fail ??= err instanceof Error ? err : new Error(String(err))
           rt.ctl.abort()
           return

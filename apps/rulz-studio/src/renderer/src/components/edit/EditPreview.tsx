@@ -1,4 +1,6 @@
-import { ImageIcon } from 'lucide-react'
+import type { LibraryItem } from '@shared/types'
+import { Columns2, ImageIcon } from 'lucide-react'
+import { useState } from 'react'
 import { FreeMemoryButton } from '../FreeMemoryButton'
 import { api } from '../../lib/api'
 import { STATE_LABELS, jobFraction, stateTone } from '../../lib/jobs'
@@ -8,7 +10,36 @@ import { openPicture } from '../../stores/events'
 import { useBatchPreview } from '../create/PreviewPane'
 import { useServers } from '../../stores/servers'
 import { TAB_ACTIONS } from '../../lib/edit'
-import { Badge, EmptyState, ProgressBar } from '../ui'
+import { Compare } from '../gallery/Compare'
+import { NO_ORIGINAL, useOriginal } from '../gallery/original'
+import { Badge, Button, Dialog, EmptyState, ProgressBar, Tooltip } from '../ui'
+
+/** Compare under a result: the same wipe as in the Gallery, in its own window. */
+function CompareResult({ item }: { item: LibraryItem }) {
+  const original = useOriginal(item)
+  const [open, setOpen] = useState(false)
+  if (!original) return null
+  const button = (
+    <Button size="sm" className="w-full" disabled={!original.before} onClick={() => setOpen(true)}>
+      <Columns2 size={14} />
+      Compare
+    </Button>
+  )
+  if (!original.before)
+    return (
+      <Tooltip content={NO_ORIGINAL}>
+        <span tabIndex={0}>{button}</span>
+      </Tooltip>
+    )
+  return (
+    <>
+      {button}
+      <Dialog open={open} onOpenChange={setOpen} title="Before and after" size="xl">
+        <Compare before={original.before} after={api().library.mediaUrl(item.id)} width={item.width} height={item.height} />
+      </Dialog>
+    </>
+  )
+}
 
 /** The live preview and the pictures of the edit batch (the Create page's preview, for the edit's own batch). */
 export function EditPreview() {
@@ -68,7 +99,7 @@ export function EditPreview() {
         ) : (
           <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
             {results.map((item) => (
-              <li key={item.id}>
+              <li key={item.id} className="space-y-2">
                 <button
                   onClick={() => openPicture(item.id)}
                   aria-label={`Open picture ${item.id} in the Gallery`}
@@ -76,6 +107,7 @@ export function EditPreview() {
                 >
                   <img src={api().library.mediaUrl(item.id, true)} alt="" loading="lazy" className="size-full object-contain" />
                 </button>
+                <CompareResult item={item} />
               </li>
             ))}
           </ul>

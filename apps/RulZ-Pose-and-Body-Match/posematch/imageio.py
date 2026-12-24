@@ -11,10 +11,18 @@ SUPPORTED_EXTENSIONS: tuple[str, ...] = (
     ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic", ".heif",
 )
 _HEIF_EXTENSIONS = (".heic", ".heif")
+# What Image.open may find in a file, whatever its name says. Without this list Pillow hands
+# PostScript data under a .jpg name to Ghostscript. "JPEG" also opens MPO files.
+_FORMATS = ("JPEG", "PNG", "WEBP", "BMP", "GIF", "TIFF", "AVIF")
 
 
 class ImageReadError(Exception):
-    """A file could not be read as an image."""
+    """A file could not be read as an image. `temporary` is True when the cause is not the file's
+    content (it is locked, the network failed, memory ran out), so a later try may work."""
+
+    def __init__(self, *args: object, temporary: bool = False) -> None:
+        super().__init__(*args)
+        self.temporary = temporary
 
 
 def _is_supported(path: Path) -> bool:
@@ -61,8 +69,9 @@ def _rgb_strip(img: Image.Image, transparent: bool) -> np.ndarray:
 def _open(path: Path) -> Image.Image:
     """Image.open; a file Pillow does not know is tried again with the HEIF opener, because
     phone photos are often HEIC data under a .jpg name."""
+    Image.init()  # registers every format; one this Pillow build lacks would raise KeyError
     try:
-        return Image.open(path)
+        return Image.open(path, formats=[f for f in _FORMATS if f in Image.OPEN])
     except UnidentifiedImageError:
         try:
             import pillow_heif  # type: ignore[import-not-found]
@@ -72,7 +81,7 @@ def _open(path: Path) -> Image.Image:
             pillow_heif = None
         if pillow_heif is None:
             raise
-        return Image.open(path)
+        return Image.open(path, formats=["HEIF"])
 
 
 def pixel_count(path: str | Path) -> int:
@@ -99,7 +108,8 @@ def load_image(path: str | Path) -> np.ndarray:
                 import pillow_heif  # type: ignore[import-not-found]
             except ImportError as exc:
                 raise ImageReadError(
-                    f"{p.name}: HEIC/HEIF needs the pillow-heif package, which is not installed"
+                    f"{p.name}: HEIC/HEIF needs the pillow-heif package, which is not installed",
+                    temporary=True,
                 ) from exc
             pillow_heif.register_heif_opener()
         with _open(p) as img:
@@ -126,7 +136,11 @@ def load_image(path: str | Path) -> np.ndarray:
     except ImageReadError:
         raise
     except Exception as exc:  # Pillow raises many different types
-        raise ImageReadError(f"{p.name}: cannot read image ({type(exc).__name__}: {exc})") from exc
+        # Pillow's own errors about damaged or unknown content are OSErrors without an errno.
+        temporary = isinstance(exc, MemoryError) or (isinstance(exc, OSError) and exc.errno is not None)
+        raise ImageReadError(
+            f"{p.name}: cannot read image ({type(exc).__name__}: {exc})", temporary=temporary
+        ) from exc
 
 
 def scan_images(folder: str | Path, recursive: bool = True) -> list[Path]:
