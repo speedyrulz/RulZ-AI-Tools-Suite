@@ -39,6 +39,7 @@ namespace RulZ.ImageTournament
         sealed class PendingPick
         {
             public string Left, Right, Loser;
+            public ShortSettings LeftMade, RightMade;
             public bool KeepLeft;
             public Task<LoserFiles> Files;
             public bool Done;
@@ -1782,7 +1783,7 @@ namespace RulZ.ImageTournament
         {
             // Everything the pick needs is read here, on the UI thread, before the file work starts: the worker
             // touches no controls, and the pick is recorded afterwards only on the match it was made on.
-            var pick = _pick = new PendingPick { Left = _t.Left, Right = _t.Right, KeepLeft = keepLeft };
+            var pick = _pick = new PendingPick { Left = _t.Left, Right = _t.Right, LeftMade = MadeWith(_t.Left), RightMade = MadeWith(_t.Right), KeepLeft = keepLeft };
             string loser = pick.Loser = keepLeft ? pick.Right : pick.Left;
             string winner = keepLeft ? pick.Left : pick.Right;
             var action = (LoserAction)_loserAction;
@@ -1851,7 +1852,20 @@ namespace RulZ.ImageTournament
 
         internal void DecideLater() { ChangePair(t => t.DecideLater(), "The match was not put off"); }
 
-        internal void KeepBoth() { ChangePair(t => t.KeepBoth(), "Keeping both was not recorded"); }
+        internal void KeepBoth()
+        {
+            ShortSettings left = MadeWith(_t.Left), right = MadeWith(_t.Right);
+            ChangePair(t => t.KeepBoth(left, right), "Keeping both was not recorded");
+        }
+
+        // The settings of an image that is decoded for the screen; null, not known, rather than waiting for one that isn't.
+        ShortSettings MadeWith(string path)
+        {
+            CacheEntry entry;
+            if (path == null || !_cache.TryGetValue(path, out entry) || entry.Task.Status != TaskStatus.RanToCompletion) return null;
+            LoadedImage image = entry.Task.Result;
+            return image == null || image.Bitmap == null ? null : ShortSettings.Of(image.Generation);
+        }
 
         // Goes on without deciding the match. No file is touched, whatever happens to losing images.
         async void ChangePair(Func<Tournament, bool> change, string failed)
@@ -1890,7 +1904,7 @@ namespace RulZ.ImageTournament
             }
             else ClearHistory(); // recycled or deleted: neither this pick nor any before it can be undone
             _t.Choose(pick.KeepLeft, files.Missing ? LoserFate.Missing : files.MovedTo != null ? LoserFate.Moved
-                : files.Action == LoserAction.RecycleBin ? LoserFate.Recycled : files.Action == LoserAction.Delete ? LoserFate.Deleted : LoserFate.Kept, files.MovedTo);
+                : files.Action == LoserAction.RecycleBin ? LoserFate.Recycled : files.Action == LoserAction.Delete ? LoserFate.Deleted : LoserFate.Kept, files.MovedTo, pick.LeftMade, pick.RightMade);
             if (_collecting)
             {
                 if (files.MovedTo != null) _lostInScan.Remove(files.MovedTo); // back there after an undo

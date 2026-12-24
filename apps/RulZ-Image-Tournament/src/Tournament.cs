@@ -105,13 +105,14 @@ namespace RulZ.ImageTournament
         // Records the current match and returns the losing image's path.
         public string Choose(bool keepLeft) { return Choose(keepLeft, LoserFate.Unknown, null); }
 
-        // fate, movedTo: what became of the loser's file, for the standings.
-        public string Choose(bool keepLeft, LoserFate fate, string movedTo)
+        // fate, movedTo: what became of the loser's file, for the standings. leftMade, rightMade: the settings of the two images,
+        // for the tally; null when they aren't known.
+        public string Choose(bool keepLeft, LoserFate fate, string movedTo, ShortSettings leftMade = null, ShortSettings rightMade = null)
         {
             if (!HasMatch) throw new InvalidOperationException("No match in progress.");
             string winner = keepLeft ? Left : Right;
             string loser = keepLeft ? Right : Left;
-            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = keepLeft ? MatchOutcome.Left : MatchOutcome.Right, Fate = fate, MovedTo = movedTo });
+            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = keepLeft ? MatchOutcome.Left : MatchOutcome.Right, Fate = fate, MovedTo = movedTo, LeftMade = leftMade, RightMade = rightMade });
             _winners.Add(winner);
             _pos += 2;
             MatchesPlayed++;
@@ -144,11 +145,11 @@ namespace RulZ.ImageTournament
         // Sends both images of the current match to the next round. Nobody is knocked out, so it isn't counted as a decided
         // match. One goes before and one after the winners so far, so they don't meet again right away. In the round's first match
         // nobody is in between: _kept marks the pair, and Advance parts it if it would be a match.
-        public bool KeepBoth()
+        public bool KeepBoth(ShortSettings leftMade = null, ShortSettings rightMade = null)
         {
             if (!CanKeepBoth) return false;
             var winners = new List<string>(_winners.Count + 2);
-            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = MatchOutcome.Both });
+            _results.Add(new MatchResult { Round = Round, Left = Left, Right = Right, Outcome = MatchOutcome.Both, LeftMade = leftMade, RightMade = rightMade });
             winners.Add(Right);
             winners.AddRange(_winners);
             winners.Add(Left);

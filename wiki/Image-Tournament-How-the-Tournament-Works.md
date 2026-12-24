@@ -68,6 +68,29 @@ Images you took out with Quick cull have no place, because they lost no match. T
 
 The matches are saved with your tournament, so the standings are complete after you resume. If part of it was played with a version before 1.11.0, the window says that earlier matches weren't recorded. The standings go when you close the app with a champion or start a new tournament, so copy or save them first.
 
+## Wins by group
+
+The second tab of the standings, **Wins by group**, helps you see what tends to win. Choose **Folder**, **LoRA**, **Model** or **Sampler**. Each line shows a name, a bar, the wins and matches (*Won 7 of 12*) and the win rate (*58%*).
+
+**It is a hint, not a test.** In a knockout, strong images play more matches than weak ones, so one very good image can lift its whole group. Groups with fewer than 10 matches are marked *Too few to tell* and come last.
+
+What counts:
+
+- Only matches you decided. *Decide later* and *Keep both* don't count, and neither does a pick you undid.
+- A match between two images of the same group says nothing about the group, so it isn't counted.
+- **Folder** is where the image was before the tournament moved it. An image you add again from the Losers folder counts for its first folder. Two folders with the same name are shown with the folder above them; hover over one for its whole path.
+- **LoRA:** an image counts for each LoRA that the other image doesn't have. The strength makes no difference. **No LoRA** stands for images whose settings name no LoRA, when they meet an image that has some.
+- **Sampler** is the sampler only, without the scheduler.
+
+Models, LoRAs and samplers come from the [generation settings](Image-Tournament-Comparing-Images#generation-settings) in PNG files. They are noted when you pick, so recycled and deleted losers still count. The window tells how many matches aren't counted, and why:
+
+- an image's file has no settings, or they don't name the model or sampler
+- the settings weren't recorded: the match was played with a version before 1.14.0, or the app found the pick again after a crash
+
+Such matches still count for the folders.
+
+**Save as CSV** on this tab saves the list that is shown.
+
 ## Undo
 
 **Undo** (`Ctrl+Z` or `Backspace`) steps back one match at a time, up to 500 picks. With *Move to Losers folder* or *Leave in place*, it also puts the image back where it was. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it, because the app can't bring that file back. If you deleted the image from the Losers folder yourself, the app asks whether to undo the pick without that image; earlier picks can then be undone as usual. See [Options and Settings](Image-Tournament-Options-and-Settings).

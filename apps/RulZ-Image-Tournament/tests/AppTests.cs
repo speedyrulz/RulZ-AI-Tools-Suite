@@ -56,7 +56,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, SettingsAreRead, SettingsKey, SettingsBoxes, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, CullOffered, CullInTheWindow, CullNotSaved, CullWhileAdding, CullThenBlind, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, SettingsAreRead, SettingsKey, SettingsBoxes, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, WinsTallied, CullOffered, CullInTheWindow, CullNotSaved, CullWhileAdding, CullThenBlind, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
@@ -730,6 +730,53 @@ static class AppTests
         form.Undo();
         Check(Settled(form) && !button.Visible && T(form).Results.Count == 2, "undo of the final takes the standings away");
         Close(form);
+    }
+
+    // Four PNGs, three of them with settings: they are read from the pair on the screen, and are there after a restart.
+    static void WinsTallied()
+    {
+        string a = Folder("wins", "a"), b = Folder("wins", "b");
+        Func<string, string, string> made = (model, prompt) => A1111(1, prompt).Replace("orchard_v2", model);
+        var files = new[]
+        {
+            PngWithText(a, "1.png", "parameters", made("orchard", "an apple <lora:rust:0.8>")), PngWithText(b, "2.png", "parameters", made("meadow", "an apple")),
+            PngWithText(a, "3.png", "parameters", made("orchard", "an apple <lora:dew:1>")), PngWithText(b, "4.png", null, null),
+        };
+        Func<Tournament, TallyBy, string> wins = (t, by) => { Tally w = Tally.Of(t.Results, by); return string.Join(" | ", w.Groups.Select(g => g.Name + " " + g.Wins + "/" + g.Matches)) + " " + w.Counted + "+" + w.Same + "+" + w.NotInFile + "+" + w.NotRecorded; };
+        foreach (bool blind in new[] { false, true })
+        {
+            var form = Open("loserAction=0", "blind=" + blind);
+            foreach (string f in files) Add(form, f); // one by one, so hidden names don't shuffle them
+            Settled(form); PastTheGuard(form);
+            form.KeepBoth();
+            Settled(form); PastTheGuard(form);
+            form.Undo();
+            Settled(form);
+            var button = (Control)Get(form.CurrentLayout, "_standings");
+            Pick(form, true); // 1 beats 2, which goes to Losers
+            form.Undo();
+            Settled(form);
+            Pick(form, true);
+            Pick(form, true); // 3 beats 4
+            Check(!button.Visible, "no wins to see before there is a champion");
+            Tournament playing = T(form);
+            Check(wins(playing, TallyBy.Model) == "orchard 1/1 | meadow 0/1 1+0+1+0", "models of the pairs on the screen: " + wins(playing, TallyBy.Model));
+            Idle(form);
+            Tournament saved;
+            string keptAs;
+            RulZ.ImageTournament.SavedState.Read(DataFile("tournament.txt"), DateTime.Now, out saved, out keptAs);
+            Check(saved != null && saved.Results.Count == 2 && saved.Results[0].LeftMade != null && saved.Results[0].LeftMade == playing.Results[0].LeftMade && saved.Results[1].RightMade == ShortSettings.None, "and they are saved");
+            Pick(form, false); // 3 beats 1
+            Check(button.Visible && wins(T(form), TallyBy.Lora) == "dew 1/1 | rust 1/2 | No LoRA 0/1 2+0+1+0", "LoRAs: " + wins(T(form), TallyBy.Lora));
+            Check(wins(T(form), TallyBy.Folder) == "a 2/2 | b 0/2 2+1+0+0", "folders: " + wins(T(form), TallyBy.Folder));
+            Add(form, T(form).Results[0].MovedTo); // 2 comes back from the Losers folder, and wins
+            Settled(form); PastTheGuard(form);
+            Pick(form, false);
+            Check(wins(T(form), TallyBy.Folder) == "a 2/3 | b 1/3 3+1+0+0", "its own folder counts, not Losers: " + wins(T(form), TallyBy.Folder));
+            Close(form);
+            foreach (string f in Directory.GetFiles(Path.Combine(b, "Losers"))) if (!File.Exists(Path.Combine(b, Path.GetFileName(f)))) File.Move(f, Path.Combine(b, Path.GetFileName(f)));
+            foreach (string f in Directory.GetFiles(Path.Combine(a, "Losers"))) if (!File.Exists(Path.Combine(a, Path.GetFileName(f)))) File.Move(f, Path.Combine(a, Path.GetFileName(f)));
+        }
     }
 
     static bool Idle(MainForm form) { return WaitFor(() => !(bool)Get(form, "_busy") && !(bool)Get(form, "_collecting") && !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null); }

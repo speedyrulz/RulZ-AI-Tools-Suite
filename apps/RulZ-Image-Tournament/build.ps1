@@ -13,8 +13,8 @@ if ($Test) {
     # System.Web.Extensions reads the suite's shared test cases (tests\fixtures\send-to.json in the repository root).
     & $csc /nologo /unsafe /out:bin\TournamentTests.exe /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
         /r:System.Web.Extensions.dll "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll `
-        src\Tournament.cs src\Results.cs src\KeyRouting.cs src\Support.cs src\LoadedImage.cs src\SingleInstance.cs src\SendTo.cs `
-        src\GenerationInfo.cs tests\ResultsTests.cs tests\SendToTests.cs tests\GenerationInfoTests.cs tests\TournamentTests.cs
+        src\Tournament.cs src\Results.cs src\Tally.cs src\KeyRouting.cs src\Support.cs src\LoadedImage.cs src\SingleInstance.cs src\SendTo.cs `
+        src\GenerationInfo.cs tests\ResultsTests.cs tests\TallyTests.cs tests\SendToTests.cs tests\GenerationInfoTests.cs tests\TournamentTests.cs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     # The Send to tests must never look at the real send folder: RULZ_SEND_DIR set to a blank means "none". (A truly empty
     # value deletes a variable in .NET, so it is one space.)
