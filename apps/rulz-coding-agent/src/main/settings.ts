@@ -45,6 +45,7 @@ const schema = z.object({
   remoteToken: z.string().catch(D.remoteToken),
   remoteStayAwake: z.boolean().catch(D.remoteStayAwake),
   keepThinkingOpen: z.boolean().catch(D.keepThinkingOpen),
+  notifyWhenNeeded: z.boolean().catch(D.notifyWhenNeeded),
   reRecording: z.boolean().catch(D.reRecording),
   modelRental: z.boolean().catch(D.modelRental),
   modelCloud: z.boolean().catch(D.modelCloud)

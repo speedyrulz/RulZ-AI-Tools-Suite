@@ -304,6 +304,22 @@ menu names the step and how many captions it holds.
 - Undo and redo are off while captioning runs.
 - Undo forgets everything when the app closes or the list is cleared. Restore points (below) don't.
 
+## Check against image (2.14.0)
+
+The caption check above only reads text. **Captions ▸ Check against image…** (new look: **Edit** menu, or right-click)
+shows each image and its caption to your vision model and asks which details don't match.
+
+- Choose the selected images, the ones shown, or those you haven't marked as checked. Captions already checked are skipped.
+- **It never changes a caption.** It makes no undo step and no restore point.
+- A caption with a doubtful detail goes to **Needs review** as "doesn't match". The preview (`Space`) underlines the
+  details and says what the model sees instead. What the caption leaves out is listed too, but doesn't flag it.
+- **The model can be wrong.** Look before you change anything. **Mark as checked** takes a caption off the list; only
+  different details bring it back.
+- An answer that can't be read counts as "not checked", never as fine.
+- Changing a caption drops its result. Results are kept when you close the app.
+- **Re-caption flagged** leaves these images out unless you tick their own box.
+- It uses your local or external server, about one request per image. It doesn't run on vast.ai.
+
 ## Restore points and run review (2.9.0)
 
 Before a captioning run or a bulk change writes a caption file, its old text is saved to disk. This covers local and

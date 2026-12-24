@@ -9,12 +9,16 @@
 // - A note is read only as a regular file, within the size limit, and at most 200 files are looked at in one look.
 // - Keys seen (app and key, or the file name) are remembered for 7 days, also after Clear.
 // - A muted app (or the whole setting off) gets its notes deleted unseen; the key is remembered.
+// - A fresh job on vast.ai also leaves a pending check for a rental that is still billed (also for a muted app: that
+//   warning follows the money setting). It is saved in the same save as the job's item, so a crash loses neither.
 // - Notes that cannot be read, and ".tmp" leftovers, are deleted when their file time is a day old. Other files in the
 //   folder are never touched.
 // - Nothing here throws to the caller, and no text of a note but what the parser keeps (a title, counts) is shown.
 import { lstat, mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  CHECK_FRESH_MS,
+  CHECK_KEEP_MS,
   FRESH_MS,
   isJobApp,
   jobAppOn,
@@ -36,6 +40,7 @@ import {
   type JobNoticeSettings,
   type Notice
 } from '@shared/jobNews'
+import { checkedAfterJob } from '@shared/rentals'
 import { renameRetrying } from './archive'
 import type { Timers } from './vastApi'
 
@@ -55,6 +60,17 @@ export interface JobNewsDeps {
   remove?(path: string): Promise<void>
 }
 
+/** A job on vast.ai after which the rentals are still to be looked at (stillBilled.ts). One per app. */
+export interface BilledCheck {
+  app: string
+  /** When the job ended (epoch ms). */
+  endedAt: number
+  /** When the first look was made; null = not yet. */
+  firstAt: number | null
+  /** The instances that were quiet at that look. */
+  quiet: number[]
+}
+
 interface Pending {
   name: string
   path: string
@@ -63,6 +79,7 @@ interface Pending {
 
 const KEY = /^[0-9a-f]{32}$/
 const ID_MAX = 200
+const QUIET_MAX = 200
 
 const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v < 1e9 ? Math.floor(v) : null)
 
@@ -72,7 +89,11 @@ function cleanItem(raw: unknown): JobNewsItem | null {
   const o = raw as Record<string, unknown>
   if (typeof o.id !== 'string' || !o.id || o.id.length > ID_MAX || !isJobApp(o.app)) return null
   if (typeof o.at !== 'number' || !Number.isFinite(o.at) || o.at <= 0) return null
+  // An entry of a kind this launcher does not know must not be shown as a finished job.
+  if (o.kind !== undefined && o.kind !== 'billed') return null
+  const price = typeof o.dollarsPerHour === 'number' && Number.isFinite(o.dollarsPerHour) && o.dollarsPerHour >= 0 ? o.dollarsPerHour : null
   return {
+    ...(o.kind === 'billed' ? { kind: 'billed' as const, dollarsPerHour: price } : {}),
     id: o.id,
     app: o.app,
     key: typeof o.key === 'string' && KEY.test(o.key) ? o.key : null,
@@ -87,7 +108,21 @@ function cleanItem(raw: unknown): JobNewsItem | null {
   }
 }
 
+/** One saved check, checked field by field; null when it is not one or has expired. */
+function cleanCheck(raw: unknown, now: number): BilledCheck | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.app !== 'string' || !checkedAfterJob(o.app)) return null
+  if (typeof o.endedAt !== 'number' || !Number.isFinite(o.endedAt) || o.endedAt <= 0) return null
+  // (a time far ahead of the clock would never expire)
+  if (Math.abs(now - o.endedAt) > CHECK_KEEP_MS) return null
+  const firstAt = typeof o.firstAt === 'number' && Number.isFinite(o.firstAt) && o.firstAt > 0 ? o.firstAt : null
+  const quiet = Array.isArray(o.quiet) ? o.quiet.filter((id): id is number => Number.isSafeInteger(id) && (id as number) > 0) : []
+  return { app: o.app, endedAt: o.endedAt, firstAt, quiet: firstAt === null ? [] : quiet.slice(0, QUIET_MAX) }
+}
+
 export class JobNews {
+  private pending: BilledCheck[] = []
   private items: JobNewsItem[] = []
   /** Id -> when it was first seen. */
   private seen = new Map<string, number>()
@@ -123,6 +158,57 @@ export class JobNews {
 
   state(): JobNewsState {
     return { seq: this.seq, items: this.items, unread: this.items.filter((i) => !i.read).length, active: !!this.deps.folder }
+  }
+
+  /** The checks still to be done, without the expired ones. */
+  checks(): BilledCheck[] {
+    return this.unexpired(this.pending).map((c) => ({ ...c, quiet: [...c.quiet] }))
+  }
+
+  /** Saves what the first look found. False when a newer job replaced the check, or it could not be saved. */
+  updateCheck(app: string, endedAt: number, seen: { firstAt: number; quiet: number[] }): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (this.disposed || !this.has(app, endedAt)) return false
+      const pending = this.pending.map((c) => (c.app === app ? { ...c, firstAt: seen.firstAt, quiet: [...seen.quiet] } : c))
+      if (!(await this.trySave(this.items, this.seen, pending))) return false
+      this.pending = pending
+      return true
+    })
+  }
+
+  /**
+   * Ends a check, with the item for the list when there is one, in one save. False, and nothing changes, when a newer
+   * job replaced the check or the save failed: the caller then tells nothing, so nothing can be told twice.
+   */
+  finishCheck(app: string, endedAt: number, item: JobNewsItem | null): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (this.disposed || !this.has(app, endedAt)) return false
+      const pending = this.pending.filter((c) => c.app !== app)
+      const seen = new Map(this.seen)
+      let items = this.items
+      if (item) {
+        seen.set(item.id, this.deps.now())
+        items = this.prune([...items.filter((i) => i.id !== item.id), item], seen, this.deps.now()).items
+      }
+      if (!(await this.trySave(items, seen, pending))) return false
+      this.pending = pending
+      this.seen = seen
+      if (item) {
+        this.items = items
+        this.seq++
+        this.emitState()
+      }
+      return true
+    })
+  }
+
+  /** Another vast.ai key: what was found on the old account is not shown any more. */
+  dropBilled(): Promise<JobNewsState> {
+    return this.change(() => {
+      if (!this.items.some((i) => i.kind === 'billed')) return false
+      this.items = this.items.filter((i) => i.kind !== 'billed')
+      return true
+    })
   }
 
   /** The window opened the list. */
@@ -214,7 +300,7 @@ export class JobNews {
       this.seq++
       this.emitState()
       // The list in memory is what the window shows; a save that fails is tried again with the next change.
-      await this.save(this.items, this.seen).catch((e: unknown) => this.warn(`The news file was not saved: ${codeOf(e)}`))
+      await this.save(this.items, this.seen, this.pending).catch((e: unknown) => this.warn(`The news file was not saved: ${codeOf(e)}`))
       return this.state()
     })
   }
@@ -226,6 +312,7 @@ export class JobNews {
     const settings = this.deps.settings()
     const items = [...this.items]
     const seen = new Map(this.seen)
+    let pending = this.unexpired(this.pending)
     // Keys older than 7 days are forgotten first: a note that comes now with such a key is a new job.
     const forgot = this.forget(seen, now)
     const added: JobNewsItem[] = []
@@ -236,9 +323,14 @@ export class JobNews {
       if (seen.has(id)) continue
       seen.set(id, now)
       dirty = true
-      if (!jobAppOn(settings, note.app)) continue
       // A time in the future counts as now.
       const at = Math.min(note.at, now)
+      // (before the mute: a rental that is still billed is told about for a muted app too)
+      const newer = !pending.some((c) => c.app === note.app && c.endedAt >= at)
+      if (note.where === 'vast' && now - at <= CHECK_FRESH_MS && checkedAfterJob(note.app) && newer) {
+        pending = [...pending.filter((c) => c.app !== note.app), { app: note.app, endedAt: at, firstAt: null, quiet: [] }]
+      }
+      if (!jobAppOn(settings, note.app)) continue
       if (now - at > KEEP_MS) continue
       const item: JobNewsItem = { ...note, at, id, read: false }
       items.push(item)
@@ -249,7 +341,7 @@ export class JobNews {
     if (pruned.changed) dirty = true
     if (dirty) {
       try {
-        await this.save(pruned.items, seen)
+        await this.save(pruned.items, seen, pending)
       } catch (e) {
         // Not saved: the notes stay in the folder, and nothing is shown or announced.
         this.warn(`The news file was not saved: ${codeOf(e)}`)
@@ -257,6 +349,7 @@ export class JobNews {
       }
       this.items = pruned.items
       this.seen = seen
+      this.pending = pending
       this.seq++
       this.emitState()
     }
@@ -270,6 +363,25 @@ export class JobNews {
       } catch {
         // A notification that cannot be shown is not a failure of the list.
       }
+    }
+  }
+
+  private unexpired(checks: BilledCheck[]): BilledCheck[] {
+    const now = this.deps.now()
+    return checks.filter((c) => now - c.endedAt <= CHECK_KEEP_MS)
+  }
+
+  private has(app: string, endedAt: number): boolean {
+    return this.pending.some((c) => c.app === app && c.endedAt === endedAt)
+  }
+
+  private async trySave(items: JobNewsItem[], seen: Map<string, number>, checks: BilledCheck[]): Promise<boolean> {
+    try {
+      await this.save(items, seen, checks)
+      return true
+    } catch (e) {
+      this.warn(`The news file was not saved: ${codeOf(e)}`)
+      return false
     }
   }
 
@@ -330,16 +442,27 @@ export class JobNews {
     }
     // What is listed was seen too.
     for (const item of items) if (!seen.has(item.id)) seen.set(item.id, item.at)
+    const pending: BilledCheck[] = []
+    for (const raw of Array.isArray(o.checks) ? o.checks : []) {
+      const check = cleanCheck(raw, now)
+      if (check && !pending.some((c) => c.app === check.app)) pending.push(check)
+    }
+    this.pending = pending
     this.items = this.prune(items, seen, now).items
     this.seen = seen
     this.seq++
     this.emitState()
   }
 
-  private async save(items: JobNewsItem[], seen: Map<string, number>): Promise<void> {
+  private async save(items: JobNewsItem[], seen: Map<string, number>, checks: BilledCheck[]): Promise<void> {
     const file = this.deps.newsFile
     const tmp = `${file}.tmp`
-    const text = JSON.stringify({ version: 1, items, seen: [...seen].map(([id, at]) => ({ id, at })) })
+    const text = JSON.stringify({
+      version: 1,
+      items,
+      seen: [...seen].map(([id, at]) => ({ id, at })),
+      checks: this.unexpired(checks)
+    })
     try {
       await writeFile(tmp, text, 'utf8')
       await renameRetrying(tmp, file)

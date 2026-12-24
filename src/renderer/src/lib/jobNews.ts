@@ -55,6 +55,14 @@ export function resultInfo(result: JobResult): ResultInfo {
   return { word: resultWord(result), icon: 'ended', tone: 'muted' }
 }
 
+/** The word and icon of a rental that was still billed after a job: it is not a result of the job. */
+export const BILLED_INFO = { word: 'Still billed', icon: 'billed', tone: 'warn' } as const
+
+/** The word, icon and tone of one entry. */
+export function entryInfo(i: Pick<JobNewsItem, 'kind' | 'result'>): ResultInfo | typeof BILLED_INFO {
+  return i.kind === 'billed' ? BILLED_INFO : resultInfo(i.result)
+}
+
 /** The facts under an item's title, in order: "on vast.ai", "12 done, 1 failed", "ran 1 h 30 min", "3 h ago". */
 export function detailParts(i: JobNewsItem, now: number): string[] {
   const ran = ranText(i.seconds)

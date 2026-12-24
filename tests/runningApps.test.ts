@@ -191,7 +191,8 @@ function tools(): Tools {
 
 async function manager(
   ids: string[] = [WEB, LIB, WIN, CAP],
-  install: (id: string, dir: string) => Partial<InstalledInfo> = () => ({})
+  install: (id: string, dir: string) => Partial<InstalledInfo> = () => ({}),
+  onStatus?: (id: string, port: number, answer: StatusAnswer | null) => void
 ): Promise<InstanceType<typeof AppManager>> {
   const store = new Store(join(root, 'data'))
   await store.init()
@@ -227,7 +228,8 @@ async function manager(
       emitApps: (list) => sent.push(list),
       emitJob: () => undefined,
       emitLog: () => undefined,
-      procs: tools()
+      procs: tools(),
+      onStatus
     })
   )
 }
@@ -1477,5 +1479,59 @@ describe('two apps in one folder (runsNow)', () => {
     expect([...(await m.runsNowAll([CAP, WIN])).values()]).toEqual([false, false])
     pcs = [proc(7, 99, CAP, '.venv\\Scripts\\pythonw.exe')]
     expect([...(await m.runsNowAll([CAP, WIN])).values()]).toEqual([null, null])
+  })
+})
+
+describe('the work of browser apps (busyWatch)', () => {
+  it('asks the found port as confirmed, other candidates not, each port once, without listing programs', async () => {
+    const m = await manager()
+    savedSettings = '{"port": 7870}'
+    pcs = [trayProc(1, WEB, 7999)]
+    fakeTrays = [tray('RulZ AI Trainer', 7999)]
+    statusAnswers.set(7999, json('{"busy":false}'))
+    await m.pollRunning()
+    listCalls = 0
+    const targets = await m.workTargets()
+    expect(listCalls).toBe(0)
+    expect(targets.filter((t) => t.confirmed)).toEqual([{ id: WEB, port: 7999, confirmed: true }])
+    expect(targets.map((t) => t.port).sort()).toEqual([...new Set(targets.map((t) => t.port))].sort())
+    expect(targets).toContainEqual({ id: WEB, port: 7870, confirmed: false })
+    expect(targets.every((t) => t.id === WEB || t.id === LIB)).toBe(true)
+  })
+
+  it('confirms the ports of an app the launcher counts as running with no tray found', async () => {
+    const m = await manager([WEB, LIB])
+    ;(m as unknown as { running: Map<string, unknown> }).running.set(WEB, {})
+    expect(await m.workTargets()).toEqual([
+      { id: WEB, port: 7870, confirmed: true },
+      { id: LIB, port: 8785, confirmed: false }
+    ])
+  })
+
+  it('shows work only while the app runs, and sends the views only when it differs', async () => {
+    const m = await manager()
+    m.setWork(WEB, { state: 'busy', what: 'x' })
+    expect(view(m, WEB).work).toBeNull()
+    pcs = [trayProc(1, WEB, 7870)]
+    await m.pollRunning()
+    expect(view(m, WEB).work).toEqual({ state: 'busy', what: 'x' })
+    sent = []
+    m.setWork(WEB, { state: 'busy', what: 'x' })
+    m.setWork(LIB, null)
+    expect(sent).toHaveLength(0)
+    m.setWork(WEB, { state: 'busy', what: 'y' })
+    m.setWork(WEB, { state: 'none' })
+    m.setWork(WEB, null)
+    expect(sent).toHaveLength(3)
+  })
+
+  it('tells onStatus what the look at the running apps read', async () => {
+    const told: [string, number, StatusAnswer | null][] = []
+    const m = await manager([WEB], undefined, (...a) => told.push(a))
+    pcs = [trayProc(1, WEB, 7870)]
+    fakeTrays = [tray('RulZ AI Trainer', 7870)]
+    statusAnswers.set(7870, json('{"busy":true,"what":"Training run"}'))
+    await m.pollRunning()
+    expect(told).toEqual([[WEB, 7870, statusAnswers.get(7870)]])
   })
 })

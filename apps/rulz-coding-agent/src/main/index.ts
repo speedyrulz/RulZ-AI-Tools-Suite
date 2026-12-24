@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { app, BrowserWindow, dialog, nativeTheme, powerSaveBlocker, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, Notification, powerSaveBlocker, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
 import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
@@ -9,7 +9,7 @@ import { ToolServers } from './mcp/toolServers'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
 import { childPids } from './agent/childPids'
-import { ProjectSession } from './agent/session'
+import { ProjectSession, readOnlyArgument } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
 import { codingKitDir } from './agent/codingKit'
 import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, codingHoldsConnection, codingRefusesSettings, practiceKeys, readCodingIdentity } from './agent/codingRuns'
@@ -17,6 +17,7 @@ import { QueueRunner, queueRefusesSettings, type SleepBlocker } from './agent/qu
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
+import { Attention } from './attention'
 import { nativeDecoder } from './project/nativeImages'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
@@ -673,14 +674,24 @@ async function main(): Promise<void> {
     projectChanged()
   })
 
-  handle('task:start', async (path, text, ids) => {
+  handle('task:start', async (path, text, ids, mode) => {
     assertIdle()
+    const readOnly = readOnlyArgument(mode)
     const s = requireSession(path)
     // Checked before anything starts: a message with a PDF that is not known here does not start at all.
     const args = await startArguments(s, text, ids)
     assertIdle()
     if (s !== session) throw new Error('That project is not open.')
-    s.start(args.text, { attachments: args.attachments })
+    s.start(args.text, { attachments: args.attachments, readOnly })
+  })
+  handle('task:buildPlan', async (path, taskId, plan) => {
+    assertIdle()
+    const s = requireSession(path)
+    // The session waits for the model's answer about pictures: other work may have started, or the project changed, meanwhile.
+    await s.buildPlan(taskId, plan, () => {
+      assertIdle()
+      if (s !== session) throw new Error('That project is not open.')
+    })
   })
   const pdf = pdfHandlers({ store: attachments, session: requireSession, caller: currentCaller })
   handle('pdf:attachPath', (path, file) => pdf.attachPath(path, file))
@@ -925,7 +936,26 @@ async function main(): Promise<void> {
   }))
     .then((gone) => codingStore.markFoldersGone(gone))
     .catch((e) => console.error('[coding] clean-up:', e))
+  // ---- "Tell me when you need me" (a notification and a flashing taskbar button) ----
+  const attention = new Attention({
+    window: () => mainWindow,
+    supported: () => Notification.isSupported(),
+    create: (options) => new Notification(options),
+    enabled: () => settings.get().notifyWhenNeeded,
+    background: () => isBackgroundMode(),
+    closing: () => shuttingDown
+  })
+  onBroadcast((channel, payload) => {
+    // broadcast() calls its listeners one after another: a throw here must not reach the others or the agent.
+    try {
+      attention.onBroadcast(channel, payload)
+    } catch (err) {
+      console.error('[attention]', err)
+    }
+  })
+
   mainWindow = createWindow(settings.get().theme, () => shuttingDown)
+  mainWindow.on('focus', () => attention.dismiss())
   // Back from RulZ LLM Suite, where the owner may just have started the server or loaded a model: shown at once.
   mainWindow.on('focus', () => modelPoll.now())
   // Quitting can take a few seconds after the window is gone (see before-quit): nothing may use it then.

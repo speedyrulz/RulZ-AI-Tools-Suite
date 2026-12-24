@@ -213,7 +213,7 @@ describe('B7: a PDF saved on the computer after its chip was removed is removed 
     }
     const store = createPdfStore(deps)
     store.getState().setScope({ computer: 'c1', project: 'C:\\p' })
-    const src: PdfSource = { name: 'a.pdf', size: 5, type: 'application/pdf', slice: async () => new Uint8Array(5) }
+    const src: PdfSource = { name: 'a.pdf', size: 5, type: 'application/pdf', slice: async () => new TextEncoder().encode('%PDF-') }
     store.getState().add([src])
     await flush()
     const key = store.getState().chips[0].key
