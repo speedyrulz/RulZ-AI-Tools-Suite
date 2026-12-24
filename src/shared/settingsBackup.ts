@@ -131,8 +131,8 @@ export interface BackupApp {
 }
 
 /**
- * An installed app, as noted in a backup. Nothing is installed from this list yet. It says nothing about where the app is:
- * no folder, program, arguments, date or shortcut file.
+ * An installed app, as noted in a backup, which the apps missing on a PC are installed from. It says nothing about where
+ * the app is: no folder, program, arguments, date or shortcut file.
  */
 export interface BackupInstall {
   id: string
@@ -190,7 +190,7 @@ export type RestoreState =
   | 'cantTell'
   | 'notInstalled'
   | 'unknownApp'
-  /** See `reason`: never started, its file is damaged or a link, ... */
+  /** See `reason`: never started (also in `neverStarted`), its file is damaged or a link, ... */
   | 'blocked'
   /** Everything in the backup is already set like that. */
   | 'same'
@@ -200,6 +200,8 @@ export interface RestoreAppView {
   name: string
   state: RestoreState
   reason: string | null
+  /** 'blocked' only because it has not made its settings yet: starting it once, then closing it, helps. */
+  neverStarted: boolean
   backupVersion: string | null
   installedVersion: string | null
   /** The backup comes from a newer version than the installed one: needs an extra yes. */
@@ -215,12 +217,16 @@ export interface RestoreAppView {
 
 export interface RestorePreview {
   confirmId: string
+  /** Names the file that was read, for a new preview of it. It allows no restore. */
+  backupId: string
   fileName: string
   createdAt: string | null
   launcher: string | null
   apps: RestoreAppView[]
-  /** The file's list of installed apps, cleaned. Not used for anything yet but to say that it is there. */
+  /** The file's list of installed apps, cleaned: only apps of this launcher. */
   installs: BackupInstall[]
+  /** Ids in that list that this launcher does not know. They are named, never installed. */
+  unknownInstalls: string[]
 }
 
 export type PreviewAnswer = { ok: true; preview: RestorePreview } | { ok: false; cancelled: boolean; message: string }
@@ -248,6 +254,8 @@ export interface RestoreResult {
   apps: RestoredApp[]
   /** Nothing was started at all (jobs running, the confirm id is old): why. */
   error: string | null
+  /** The confirm id was old or had run out: a new preview of the file is needed. */
+  ranOut?: true
 }
 
 /** The last restore that can still be undone. */

@@ -1,17 +1,31 @@
-import { ChevronDown, ExternalLink, Play, Sparkles, Square, Wrench } from 'lucide-react'
+import { ChevronDown, ExternalLink, Eye, Play, Sparkles, Square, Wrench } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { outputLooksLikeError } from '@shared/runOutput'
+import { hasPageToSee } from '../lib/appShotLogic'
 import { urlOnComputer } from '../lib/computers'
 import { cn } from '../lib/format'
 import { openLink } from '../lib/openLink'
 import { nearBottom } from '../lib/uiLogic'
+import { useAppShot } from '../stores/appShot'
+import { useAppShotSupported } from '../stores/computerVersion'
 import { currentComputer } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
+import { AppShotSheet } from './AppShotSheet'
 import { TextBlocks } from './TextBlocks'
 import { Button, Input } from './ui'
 
-/** "Run my app" on the computer: start and stop it, watch its output, and ask for a fix. */
+/** "Run my app" on the computer: start and stop it, watch its output, ask for a fix, and see its page. */
 export function RunView() {
+  // Beside the panel, not inside it: the picture stays open while what the panel shows changes.
+  return (
+    <>
+      <RunPanel />
+      <AppShotSheet />
+    </>
+  )
+}
+
+function RunPanel() {
   const run = useWorkspace((s) => s.run)
   const running = useWorkspace((s) => s.running)
   const startRun = useWorkspace((s) => s.startRun)
@@ -19,6 +33,8 @@ export function RunView() {
   const askHowToRun = useWorkspace((s) => s.askHowToRun)
   const fixRun = useWorkspace((s) => s.fixRun)
   const setRunCommand = useWorkspace((s) => s.setRunCommand)
+  const showAppShot = useAppShot((s) => s.show)
+  const appShotSupported = useAppShotSupported()
   const [details, setDetails] = useState(false)
   const [typing, setTyping] = useState(false)
   const [command, setCommand] = useState('')
@@ -126,6 +142,11 @@ export function RunView() {
         {run.url && host && (
           <Button onClick={() => openLink(urlOnComputer(run.url!, host))}>
             <ExternalLink size={15} /> Open on this phone
+          </Button>
+        )}
+        {appShotSupported && hasPageToSee(run) && (
+          <Button onClick={showAppShot}>
+            <Eye size={15} /> See my app
           </Button>
         )}
       </div>

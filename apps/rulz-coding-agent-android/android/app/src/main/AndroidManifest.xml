@@ -34,17 +34,21 @@
                 <data android:scheme="rulzagent" android:host="pair" />
             </intent-filter>
 
-            <!-- Share into the agent: text and links, and PDFs (one or several). -->
+            <!-- Share into the agent: text and links, a PDF, or a picture. Every kind of picture, so that one that can't be
+                 sent (HEIC) gets a sentence saying what to do, instead of the app missing from the list. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- Several files: a mix of pictures and PDFs is labelled */*, and only a filter for everything matches that.
+                 So the app also shows for several files of other kinds; those are refused by name (SharePlugin, pdfUpload.ts). -->
             <intent-filter>
-                <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="application/pdf" />
+                <data android:mimeType="*/*" />
             </intent-filter>
 
         </activity>

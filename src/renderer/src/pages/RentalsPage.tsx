@@ -1,7 +1,15 @@
 import { AlertTriangle, ArrowLeft, Ban, CloudCog, ExternalLink, KeyRound, Loader2, RefreshCw, Settings, Star, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { VAST_INSTANCES_URL, type DestroyOutcome, type RentalsState, type RentalView } from '@shared/rentals'
+import {
+  creditLeft,
+  LOW_CREDIT_ADVICE,
+  lowCreditLine,
+  VAST_INSTANCES_URL,
+  type DestroyOutcome,
+  type RentalsState,
+  type RentalView
+} from '@shared/rentals'
 import { DestroyRentalDialog, ToneStatus } from '../components/DestroyRentalDialog'
 import { Badge, Button } from '../components/ui'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -13,6 +21,7 @@ import {
   costText,
   COST_TOOLTIP,
   countText,
+  creditText,
   destroyNotice,
   duration,
   gpuLabel,
@@ -270,6 +279,7 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
   const head = useMemo(() => headerText(state?.rentals ? totals(state.rentals) : null), [state?.rentals])
   const outcome = destroyNotice(state, dismissed, dialogSent ? destroyId : null)
   const busy = refreshing || !!state?.loading
+  const left = state?.rentals && state.credit !== null ? creditLeft(state.credit, state.rentals) : null
 
   return (
     <>
@@ -296,6 +306,7 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
           <div className="min-w-[260px] flex-1">
             <div className="font-[family-name:var(--font-display)] text-lg font-semibold tabular-nums">{head.running}</div>
             {head.disks && <div className="text-[13px] text-muted tabular-nums">{head.disks}</div>}
+            {state?.rentals && <div className="text-[13px] text-muted tabular-nums">{creditText(state.credit, state.rentals)}</div>}
             <div className="mt-0.5 text-[12px] text-faint tabular-nums">
               {state?.rentals ? `${countText(state.rentals.length)} · Read ${listTimeText(state.at, now, clock)}` : 'Not read yet'}
             </div>
@@ -310,6 +321,13 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
             </Button>
           </div>
         </section>
+
+        {left?.low && !mode.stale && (
+          <Notice icon={<AlertTriangle />}>
+            <p className="font-medium text-warn-text">{lowCreditLine(left)}</p>
+            <p className="mt-0.5">{LOW_CREDIT_ADVICE}</p>
+          </Notice>
+        )}
 
         {outcome && (
           <OutcomeNotice

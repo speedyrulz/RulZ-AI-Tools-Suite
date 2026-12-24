@@ -21,18 +21,19 @@ import { HistorySheet, NotesSheet } from '../components/ProjectSheets'
 import { ReSheet, useReOverview, type ReTab } from '../components/ReSheet'
 import { RunView } from '../components/RunView'
 import { CostReadout, DraftReadout, FileCount, FileList, PlanList, ReviewCard, StepList, TaskPicker } from '../components/TaskViews'
-import { Badge, Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
+import { Badge, Button, IconButton, Sheet, Spinner, Textarea, TopBar } from '../components/ui'
 import { cn, formatTokens } from '../lib/format'
 import { composerMode, visibleNotes } from '../lib/composerLogic'
 import { firstShown, olderStart, PAGE } from '../lib/chatWindow'
 import { helperAnswer, helperChoices, helperMarker, helperWarning } from '../lib/stuckHelp'
 import { withQuickPrompt } from '../lib/quickPrompts'
-import { useNotesSupported, useQueueSupported } from '../stores/computerVersion'
+import { useNotesSupported, usePicturesSupported, useQueueSupported } from '../stores/computerVersion'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { draftOf, selectDraft, useComposer } from '../stores/composer'
 import { useUi, type Tab } from '../stores/ui'
 import { undoableTask, useWorkspace } from '../stores/workspace'
 import { useQueue } from '../stores/queue'
+import { useSending } from '../stores/sending'
 
 const EXAMPLES = ['Make a simple to-do list desktop app', 'Make a calculator website with big buttons', 'Make a video upscaler with a drag-and-drop window']
 
@@ -694,8 +695,19 @@ function PromptCard() {
   )
 }
 
-/** A send in progress. Outside the component, so a tab switch (which remounts the composer) keeps it. */
-let sending = false
+/** Says what the wait is for, once it is one: most tasks start at once. */
+function StartingNote() {
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 1500)
+    return () => clearTimeout(timer)
+  }, [])
+  return (
+    <p role="status" className={shown ? '-mt-1 pb-2 text-[12px] leading-snug text-faint' : 'sr-only'}>
+      {shown && 'Waiting for your computer to start. If it has to load the model first, this can take a few minutes.'}
+    </p>
+  )
+}
 
 function Composer() {
   const running = useWorkspace((s) => s.running)
@@ -725,8 +737,12 @@ function Composer() {
   const pdfOlder = usePdf((s) => s.older)
   const pdfBlocked = pdfChips.some((c) => c.state !== 'ready')
   const pdfIds = pdfChips.flatMap((c) => (c.state === 'ready' && c.attachment ? [c.attachment.id] : []))
-  // No attaching while a task runs or a question is open: PDFs only go with the message that starts a task.
+  // No attaching while a task runs or a question is open: files only go with the message that starts a task.
+  const pictures = usePicturesSupported()
   const canAttach = !pdfOlder && !running && !prompt
+  const sending = useSending((s) => s.project !== null)
+  // Files are on their way with a message of this project: the computer may be loading the model to look at them.
+  const starting = useSending((s) => s.files.length > 0 && s.project === projectPath)
   const canSend = noting ? !!text.trim() : llmReady && (answering ? !!text.trim() : (!!text.trim() || pdfIds.length > 0) && !pdfBlocked) && (!running || answering) && (answering || !rentalGone)
   // The task queue (RulZ Coding Agent 0.29.0): a request can be added at any time, without attachments.
   const queueSupported = useQueueSupported()
@@ -734,13 +750,12 @@ function Composer() {
   const [queueOpen, setQueueOpen] = useState(false)
   const canQueue = queueSupported && !answering && !!text.trim() && pdfChips.length === 0
   const queueIt = async (): Promise<void> => {
-    if (!canQueue || sending) return
+    if (!canQueue || !useSending.getState().begin(projectPath)) return
     const sent = text
-    sending = true
     try {
       if ((await useQueue.getState().add(sent)) && draftOf(projectPath) === sent) setText('')
     } finally {
-      sending = false
+      useSending.getState().end()
     }
   }
 
@@ -767,20 +782,20 @@ function Composer() {
   /** `now` cuts the model's current reply short so the note applies at once. */
   const submit = async (now = false): Promise<void> => {
     // A double tap must not start the task twice.
-    if (!canSend || sending) return
+    if (!canSend || useSending.getState().project !== null) return
     const sent = text
     if (noting) {
-      sending = true
+      useSending.getState().begin(projectPath)
       try {
         if (await addNote(sent, now) && draftOf(projectPath) === sent) setText('')
       } finally {
-        sending = false
+        useSending.getState().end()
       }
       return
     }
     const ids = answering ? [] : usePdf.getState().ids()
     if (!answering && usePdf.getState().blocked()) return
-    sending = true
+    useSending.getState().begin(projectPath, ids)
     try {
       if (await send(sent, answering ? prompt.id : undefined, ids)) {
         if (draftOf(projectPath) === sent) setText('')
@@ -788,7 +803,7 @@ function Composer() {
         if (ids.length) usePdf.getState().clearSent(ids)
       }
     } finally {
-      sending = false
+      useSending.getState().end()
     }
   }
 
@@ -809,6 +824,7 @@ function Composer() {
         </>
       )}
       <PdfChips />
+      {starting && <StartingNote />}
       {waiting.length > 0 && (
         <div className="mb-2.5 flex flex-col gap-1.5" aria-label="Notes waiting for my next step">
           {waiting.map((n) => (
@@ -841,7 +857,7 @@ function Composer() {
             <input
               ref={fileRef}
               type="file"
-              accept="application/pdf"
+              accept={pictures ? 'application/pdf,image/png,image/jpeg,image/webp' : 'application/pdf'}
               multiple
               hidden
               onChange={(e) => {
@@ -849,7 +865,7 @@ function Composer() {
                 e.target.value = ''
               }}
             />
-            <IconButton label="Attach PDF" disabled={!canAttach} onClick={() => fileRef.current?.click()}>
+            <IconButton label={pictures ? 'Attach PDF or picture' : 'Attach PDF'} disabled={!canAttach} onClick={() => fileRef.current?.click()}>
               <Paperclip size={20} />
             </IconButton>
           </>
@@ -867,7 +883,7 @@ function Composer() {
           aria-label={noting ? 'Note for the agent' : 'What should I build or change?'}
         />
         {canQueue && !noting && (
-          <IconButton label="Add to queue" onClick={() => void queueIt()}>
+          <IconButton label="Add to queue" disabled={sending} onClick={() => void queueIt()}>
             <ListPlus size={21} />
           </IconButton>
         )}
@@ -876,8 +892,8 @@ function Composer() {
             <Square size={16} fill="currentColor" />
           </Button>
         ) : (
-          <Button variant="primary" className="size-11 shrink-0 rounded-full px-0" aria-label={answering ? 'Answer' : 'Send'} disabled={!canSend} onClick={() => void submit()}>
-            <ArrowUp size={20} />
+          <Button variant="primary" className="size-11 shrink-0 rounded-full px-0" aria-label={answering ? 'Answer' : 'Send'} disabled={!canSend || sending} onClick={() => void submit()}>
+            {starting ? <Spinner /> : <ArrowUp size={20} />}
           </Button>
         )}
       </div>
@@ -886,14 +902,14 @@ function Composer() {
           <p className="pb-1.5 text-[12px] leading-snug text-faint">Send now cuts my current reply short so the note applies at once.</p>
           <div className="flex items-center justify-end gap-2">
             {queueSupported && (
-              <IconButton className="size-9" label="Add to queue" disabled={!canQueue} onClick={() => void queueIt()}>
+              <IconButton className="size-9" label="Add to queue" disabled={!canQueue || sending} onClick={() => void queueIt()}>
                 <ListPlus size={18} />
               </IconButton>
             )}
-            <Button size="sm" aria-label="Send now: cut my current reply short so the note applies at once" disabled={!canSend} onClick={() => void submit(true)}>
+            <Button size="sm" aria-label="Send now: cut my current reply short so the note applies at once" disabled={!canSend || sending} onClick={() => void submit(true)}>
               <CornerDownRight size={15} /> Send now
             </Button>
-            <Button size="sm" variant="primary" disabled={!canSend} onClick={() => void submit()}>
+            <Button size="sm" variant="primary" disabled={!canSend || sending} onClick={() => void submit()}>
               <MessageSquarePlus size={15} /> Add note
             </Button>
             <Button variant="danger" size="sm" className="size-9 shrink-0 rounded-full px-0" aria-label="Stop" onClick={stop}>
