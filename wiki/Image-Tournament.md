@@ -31,6 +31,7 @@
 
 | Version | What changed |
 | --- | --- |
+| 1.8.8 | The license notices of the Lucide icons in the new look are complete and have the right years, in the README and the source code. The app itself is unchanged. |
 | 1.8.6 | Uses less memory; every picture looks exactly the same. Opening a 24-megapixel PNG takes 155 MB at its highest instead of 395 MB, and JPG, BMP, JPEG XR, WebP and AVIF pictures need less too. In a tournament of six pictures of that size, the app peaks at about 560 MB instead of over 1 GB with PNGs, and at about 850 MB instead of 1.6 GB with WebPs. With pictures of about 105 megapixels or more, only one picture of the next pair may be loaded ahead, so memory stays closer to its limit; the other is loaded when its match comes up. |
 | 1.8.5 | Speed-ups; settled pictures and saved data are exactly the same. Zooming, panning, resizing and dragging the divider are several times smoother, most of all on a 4K screen. The next pair is drawn while you look at this one, so it appears almost at once after a pick. Saving no longer holds up the window in large tournaments. **Resume** shows its pair sooner and checks for missing images faster, large photos open a bit faster, and after its first start the app shows the first pair a little sooner (it keeps a small `startup.profile` file with its settings for this). |
 | 1.8.4 | For people who build the app: `tools\make_logo.py` makes only the logos and no longer replaces the app icon with an older design. The app itself is unchanged. |
