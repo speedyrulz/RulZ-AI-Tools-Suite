@@ -365,12 +365,15 @@ class Captions:
 # ---- one crop per match --------------------------------------------------------------------------------------
 
 def crop_each(data: np.ndarray, name: str, targets: list, mode: str, cleanup: dict | None = None,
-              shadow: ShadowEdit | None = None, cancel=None, written=None) -> int:
+              shadow: ShadowEdit | None = None, cancel=None, written=None, as_png: bool | None = None,
+              size: tuple[int, int] | None = None) -> int:
     """Cut several boxes out of one picture and write each to its own file, the same as crop_one() writes for that
     box. `targets` is [(dst, box)]; the files of one picture are all of one type. The number of files written.
 
     `written(dst)` is called after each one: when a later one fails or `cancel` stops the work, the error is raised
-    and those before it stay. `cancel` counts before each file, and otherwise as in crop_one()."""
+    and those before it stay. `cancel` counts before each file, and otherwise as in crop_one(). `as_png` is as in
+    crop_one(). `size` is the picture's (height, width) the boxes were made on: when it has another one, BoxMisfit is
+    raised and nothing is written."""
     if not targets:
         return 0
 
@@ -379,6 +382,9 @@ def crop_each(data: np.ndarray, name: str, targets: list, mode: str, cleanup: di
             raise ai_jpeg.Cancelled()
 
     img = imageio.decode(data, name)
+    _check_name(data, name, img, as_png)
+    if size is not None and img.shape[:2] != tuple(size):
+        raise BoxMisfit(f"{name} now has another size than when its matches were found. Crop it again.")
     check()
     icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
     img = _without_mask(img, data, targets[0][0])

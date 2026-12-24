@@ -117,25 +117,35 @@ def boxes(kept, mask_size: tuple[int, int], picture_size: tuple[int, int], crop:
     return out
 
 
-def number_names(wanted, taken) -> list[list[str]]:
+def number_names(wanted, taken, there=None) -> list[list[str]]:
     """The file names for each (stem, ext, count) of `wanted`: photo_1.jpg, photo_2.jpg... (photo_1.jpg also when it
     is the only one, none for a count of 0).
 
     No name without extension is used twice, nor one in `taken` (lower case): a_1.txt is the caption of a_1.jpg and of
     a_1.png alike. When any name of a picture is in use, all of its files get the next base (photo_prepared_1..., then
-    photo_prepared_2_1...), so one picture's files stay together."""
-    used = set(taken)
-    first: dict[str, int] = {}  # stem -> the first base worth a try, so that a thousand photo.jpg don't start over
+    photo_prepared_2_1...), so one picture's files stay together.
+
+    `there` is {name without extension: file names} of the pictures in the folder, all lower case. Such a name may be
+    used only by a file of the very same name, which then replaces the one there."""
+    used, there = set(taken), there or {}
+
+    def in_use(name: str, ext: str) -> bool:
+        name = name.lower()
+        return name in used or bool(there.get(name, set()) - {name + ext.lower()})
+
+    # (stem, ext) -> the first base worth a try, so that a thousand photo.jpg don't start over
+    first: dict[tuple[str, str], int] = {}
     out = []
     for stem, ext, count in wanted:
         if count < 1:
             out.append([])
             continue
-        n = first.get(stem.lower(), 0)
-        while f"{_base(stem, n)}_1".lower() in used:  # in use for every picture still to come, whatever its count
+        same = stem.lower(), ext.lower()
+        n = first.get(same, 0)
+        while in_use(f"{_base(stem, n)}_1", ext):  # so it is for every such picture still to come, whatever its count
             n += 1
-        first[stem.lower()] = n
-        while any(f"{_base(stem, n)}_{i}".lower() in used for i in range(1, count + 1)):
+        first[same] = n
+        while any(in_use(f"{_base(stem, n)}_{i}", ext) for i in range(1, count + 1)):
             n += 1
         names = [f"{_base(stem, n)}_{i}" for i in range(1, count + 1)]
         used.update(name.lower() for name in names)
