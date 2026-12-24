@@ -27,13 +27,11 @@ import torch
 
 from .core.config import LoopConfig
 from .core.loop import _micro_batch_fn
+from .probes import LOSS_SHARE as MAX_SHARE, LOSS_SONGS as MAX_SONGS, loss_check_steps
 
 log = logging.getLogger("rulzmusic")
 
-MAX_SONGS = 4
 FLOW_DRAWS = 8  # crops, noises and timesteps per song; a next-token loss has no timesteps, so one is enough there
-MIN_INTERVAL = 25  # steps between two checks at least, besides those at a save or a sample set
-MAX_SHARE = 0.10  # of the run's time: above it every second check still to come is left out
 VERSION = 1  # of how it is measured: raise it when a change moves the numbers
 NOT_COMPARED = ("hf_cache_dir", "device", "license_accepted")  # model settings that cannot change the loss
 
@@ -106,10 +104,8 @@ class HeldOutLoss:
         self.note = ""
         if continued:
             self._keep(earlier)
-        self.every = sorted({n for n in (max(MIN_INTERVAL, cfg.steps // 20), *every, sets_every, cfg.steps)
-                             if n > 0})
-        steps = {0, *(s for n in self.every for s in range(n, cfg.steps + 1, n))}
-        self.due = sorted(steps - {p["step"] for p in self.points})  # the steps still to be measured at
+        self.every, steps = loss_check_steps(cfg.steps, (*every, sets_every))
+        self.due = sorted(set(steps) - {p["step"] for p in self.points})  # the steps still to be measured at
         self.planned = list(self.due)  # all of them, also those _limit leaves out
         self.sets = {*(range(sets_every, cfg.steps, sets_every) if sets_every > 0 else ()), cfg.steps}
         self.set_seconds = 0.0  # what the latest sample set took (0: none yet)

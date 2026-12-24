@@ -416,6 +416,32 @@ Checked so far with tests on the CPU only, not yet on a GPU or on Windows.
 
 </details>
 
+## Time and cost estimate (0.33.0)
+
+The Train page says by **Start training** about how long the run will take on this PC's GPU, and in the **Race** group how long the
+whole race will take. The dialog that sends a run to vast.ai shows the time on the GPU you choose and the estimated cost.
+
+It only uses times that your own earlier runs measured on the same GPU with the same settings. Without such a run it says that
+the time is unknown and why. It never guesses from another GPU and never stops a run or a send.
+
+<details>
+<summary>More details</summary>
+
+- **Based on** the newest five matching runs in the output folder, downloaded vast.ai runs included. Runs from before 0.25.0 did not
+  measure these times, and runs from before 0.33.0 give no encoding time.
+- **Matching** means the same GPU (laptop cards and cards with another amount of memory count as different ones) and the
+  same model, crop length, precision, adapter kind and other settings that change the speed. The LoRA's rank may differ.
+- **Partly known:** parts nobody measured yet are named, and there is no total. The cost then says "more than".
+- **Encoding** is "up to": songs that are already in the cache take no time.
+- **Not included:** downloading and loading the models, saving and exporting, and on a rented GPU also the setup, the installs and
+  the upload. The instance bills for those too.
+- **Several GPUs:** the run uses one of them, but the price is for the whole instance.
+- The Fleet tab's **Add a run** and the Monitor's **Continue** show no estimate.
+
+Tested on the CPU only. It has not been compared with a real run's time yet.
+
+</details>
+
 ## Probes and scores
 
 While it trains, the app renders a fixed set of test songs and scores them, so you can see whether the LoRA is learning your style.
@@ -1174,6 +1200,11 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.0:** **Time and cost estimate.** The Train page says about how long a run or a race will take, and the dialog that sends
+  a run to vast.ai also what it will cost. Both come from your own earlier runs on the same GPU; without one the time is
+  unknown. See [Time and cost estimate](#time-and-cost-estimate-0330).
+  - The "Estimated run cost" row of the send dialog, which never appeared before, now does.
+  - Tested on the CPU only, not yet compared with a real run's time.
 - **0.32.0:** **Held-out loss.** A new chart on the Monitor shows the loss on up to four held-out songs, measured the same way
   each time, as a rough aid to see when a LoRA starts to memorize its songs. It marks no best step and does not change the
   training. See [Held-out loss](#held-out-loss-0320).
