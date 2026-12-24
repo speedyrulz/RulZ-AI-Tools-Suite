@@ -637,8 +637,8 @@ or downloaded. Use **Revision (optional)** to start a new run on a set branch, t
 </details>
 
 **The logits check** compares llama.cpp with the trained model on a few prompts, to prove that the conversion to GGUF kept
-the adapter's behaviour. It needs a lot of RAM (**about 38 GiB free for an 8B model**) and refuses to start without it. The
-switch on the Train and Export pages turns it off.
+the adapter's behaviour. It needs **about 5 GB of free RAM for an 8B model** and refuses to start without it; more free RAM
+makes it faster. The switch on the Train and Export pages turns it off.
 
 <details>
 <summary>What the logits check does and does not prove</summary>
@@ -649,6 +649,9 @@ alone, and the adapter's own effect is far above that noise.
 
 It does not prove that the adapter makes the model better at your task: the held-out loss falling is a sign of learning
 the data, not of better answers, so try the adapter on real tasks.
+
+It reads the base from disk one layer at a time. Most MoE models still load whole in full precision (4 GB per billion
+parameters, plus a quarter).
 
 </details>
 

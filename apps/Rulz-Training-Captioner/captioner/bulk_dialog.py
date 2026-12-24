@@ -10,8 +10,9 @@ COUNT_DELAY_MS = 200  # the count of what would change follows the typing after 
 
 class BulkEditDialog(QDialog):
     """`captions(scope)` gives [(row, caption)] for "selected" or "shown"; `apply(changes, label)` saves
-    [(row, new caption)] and returns (captions changed, error messages, files skipped). The dialog stays open, so
-    several edits can be made one after another; each is one undo step."""
+    [(row, new caption)] and returns (captions changed, error messages, files skipped), or None when the user
+    cancelled it and nothing was changed. The dialog stays open, so several edits can be made one after another; each
+    is one undo step."""
 
     def __init__(self, captions, apply, selected, shown, action=edits.REPLACE, parent=None):
         super().__init__(parent)
@@ -128,7 +129,11 @@ class BulkEditDialog(QDialog):
         if isinstance(plan, str) or not plan[0]:
             return self.count()
         label = dict(edits.ACTIONS)[self.action.currentData()].lower()
-        changed, errors, skipped = self.apply_changes(plan[0], label)
+        result = self.apply_changes(plan[0], label)
+        if result is None:
+            self.last = "Cancelled: nothing was changed."
+            return self.count()
+        changed, errors, skipped = result
         self.last = f"Changed {changed:,} caption(s). Ctrl+Z in the main window takes it back."
         if errors:
             self.last += f" {len(errors):,} couldn't be saved (see View ▸ Log)."
