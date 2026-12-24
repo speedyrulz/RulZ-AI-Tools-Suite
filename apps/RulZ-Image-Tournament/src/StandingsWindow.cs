@@ -42,7 +42,7 @@ namespace RulZ.ImageTournament
         }
 
         internal StandingsWindow(IWin32Window owner, bool newLook, Standings standings, SemaphoreSlim decoding, Func<Notice, IWin32Window, DialogResult> ask)
-            : base(owner, newLook, "Standings", Tied + (standings.Incomplete ? "\n" + SomeMissing : ""))
+            : base(owner, newLook, "Standings", About(standings))
         {
             _standings = standings;
             Ask = ask;
@@ -75,6 +75,11 @@ namespace RulZ.ImageTournament
             ShowState();
             Ready();
             ActiveControl = Grid;
+        }
+
+        static string About(Standings s)
+        {
+            return Tied + (s.Culled > 0 ? "\n" + s.Culled.ToString(CultureInfo.CurrentCulture) + " removed in the cull." : "") + (s.Incomplete ? "\n" + SomeMissing : "");
         }
 
         ThumbGroup Tiles(StandingGroup group)

@@ -37,6 +37,18 @@ The status line at the bottom of the window shows the round, which match you're 
 - Images you add **after** a champion is decided challenge the champion.
 - Images that are already in the tournament are skipped.
 
+## Quick cull
+
+**Quick cull** (under **More** in the old look) shows all your images at once, so you can take out the ones that are clearly not good enough before you compare pairs.
+
+- Click an image to mark it, or move with the arrow keys and press Space. Shift+click marks everything from the last one you clicked. Do it again to take a mark away.
+- In a wide window, the image under the mouse is also shown large.
+- **Remove images** takes the marked ones out of the tournament. At least two must stay.
+
+**The images only leave the tournament. Their files stay where they are**, whatever the **Loser** setting says. **Undo** brings them all back in one step. The change is saved before it takes effect; if it can't be saved, the app says so and nothing changes.
+
+It needs at least three images, and is there only before the first pick, and before you put off or keep a pair. It is off while a folder is still being searched. You can use it more than once; each time is one Undo step. Images you hand to the app while the window is open are added when it closes, without the ones you just removed. If you add a removed image again after that, it joins the tournament like any other.
+
 ## When you can't choose
 
 - **Decide later** (`↓` or `L`) puts the pair at the end of the round. An image with a bye keeps it. It is off for the round's last match.
@@ -51,6 +63,8 @@ Once there is a champion, **Standings** (under **More** in the old look) shows h
 - **Copy to a folder** copies everything down to the group you choose, named `01 champion - sunset.png`, `02 runner-up - …`, `03 last 4 - …`. A file that is already there is never overwritten.
 - **Save as CSV** saves the list with each image's place and where it is now.
 - Recycled and deleted images are listed but can't be copied. If the app was closed in the middle of a pick, that image's place on disk may not be known; the app says so instead of guessing.
+
+Images you took out with Quick cull have no place, because they lost no match. The window tells how many there were; the CSV doesn't list them.
 
 The matches are saved with your tournament, so the standings are complete after you resume. If part of it was played with a version before 1.11.0, the window says that earlier matches weren't recorded. The standings go when you close the app with a champion or start a new tournament, so copy or save them first.
 

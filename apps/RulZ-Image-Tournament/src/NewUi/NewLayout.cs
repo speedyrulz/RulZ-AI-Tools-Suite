@@ -28,7 +28,7 @@ namespace RulZ.ImageTournament
         NSegmented _viewSwitch;
         NButton _left, _right, _send;
         NText _pickHint;
-        NButton _both, _later, _standings;
+        NButton _both, _later, _cull, _standings;
         SidePanel _settingsPanel, _helpPanel, _openPanel;
         Control _panelOpener;
         bool _syncing;
@@ -274,10 +274,12 @@ namespace RulZ.ImageTournament
             _both.Click += delegate { Form.KeepBoth(); };
             _later = HeaderButton("Decide later", "clock", "Put this pair at the end of the round (Down or L). Not for the round's last match.");
             _later.Click += delegate { Form.DecideLater(); };
+            _cull = HeaderButton("Quick cull", "list-x", "See all images at once and take out the ones that are clearly not good enough. Before the first pick only. No file is touched.");
+            _cull.Click += delegate { Form.QuickCull(); };
             _standings = HeaderButton("Standings", "list-ordered", "How far every image got; copy the best ones to a folder or save the list");
             _standings.Click += delegate { Form.ShowStandings(); };
-            _both.Visible = _later.Visible = _standings.Visible = false;
-            _pickBar.Controls.AddRange(new Control[] { _left, _both, _later, _standings, _right, _send, _pickHint });
+            _both.Visible = _later.Visible = _cull.Visible = _standings.Visible = false;
+            _pickBar.Controls.AddRange(new Control[] { _left, _both, _later, _cull, _standings, _right, _send, _pickHint });
             _pickBar.Layout += delegate { LayoutPickBar(); };
         }
 
@@ -292,13 +294,18 @@ namespace RulZ.ImageTournament
             if (_both.Visible)
             {
                 int gap = NM.Px(8);
-                Size b = _both.SizeFor(false), l = _later.SizeFor(false);
-                bool iconOnly = b.Width + gap + l.Width > middleW;
+                Size b = _both.SizeFor(false), l = _later.SizeFor(false), c = _cull.Visible ? _cull.SizeFor(false) : Size.Empty;
+                int more = _cull.Visible ? gap : 0;
+                // Quick cull is the first to lose its words.
+                _cull.IconOnly = _cull.Visible && b.Width + gap + l.Width + more + c.Width > middleW;
+                if (_cull.IconOnly) c = _cull.SizeFor(true);
+                bool iconOnly = b.Width + gap + l.Width + more + c.Width > middleW;
                 if (iconOnly) { b = _both.SizeFor(true); l = _later.SizeFor(true); }
                 _both.IconOnly = _later.IconOnly = iconOnly;
-                int x = middleX + (middleW - b.Width - gap - l.Width) / 2;
+                int x = middleX + (middleW - b.Width - gap - l.Width - more - c.Width) / 2;
                 _both.Bounds = new Rectangle(x, (_pickBar.Height - b.Height) / 2, b.Width, b.Height);
                 _later.Bounds = new Rectangle(x + b.Width + gap, (_pickBar.Height - l.Height) / 2, l.Width, l.Height);
+                if (_cull.Visible) _cull.Bounds = new Rectangle(_later.Right + gap, (_pickBar.Height - c.Height) / 2, c.Width, c.Height);
             }
             // On the champion's screen: Standings, and Send to beside it.
             Size a = _standings.Visible ? _standings.SizeFor(false) : Size.Empty, s = _send.Visible ? _send.SizeFor(false) : Size.Empty;
@@ -445,6 +452,7 @@ namespace RulZ.ImageTournament
                 "Images are paired in order: 1 v 2, 3 v 4, 5 v 6. When every match of a round is decided, the winners meet in the same order in the next round, until one champion is left.",
                 "With an odd number of images, the last one goes through without a match (a bye). In the next round it goes first, so the same image doesn't get a free pass every round.",
                 "Decide later puts the pair at the end of the round. Keep both sends the two images to the next round; it isn't offered in the final. Neither touches a file or counts as a decided match, and Undo takes both back.",
+                "Quick cull shows all images at once before the first pick. The ones you mark leave the tournament. Their files stay where they are, and Undo brings them all back.",
                 "Images you add during a tournament join the end of the current round. Images you add after the champion is decided challenge the champion.",
                 "Undo works after Move to a Losers folder and Leave in place: the image comes back into its match. After recycling or deleting it isn't available.",
                 "Your progress is saved a moment after every pick. If you close the app during a tournament, it offers to resume it next time.",
@@ -667,6 +675,14 @@ namespace RulZ.ImageTournament
         {
             if (_send.Visible == visible) return;
             _send.Visible = visible;
+            _pickBar.PerformLayout();
+        }
+
+        public override void ShowCullButton(bool offered, bool enabled)
+        {
+            _cull.Enabled = enabled;
+            if (_cull.Visible == offered) return;
+            _cull.Visible = offered;
             _pickBar.PerformLayout();
         }
 

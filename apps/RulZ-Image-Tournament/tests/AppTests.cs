@@ -56,7 +56,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, SettingsAreRead, SettingsKey, SettingsBoxes, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, SettingsAreRead, SettingsKey, SettingsBoxes, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, ResultsSaved, StandingsShown, CullOffered, CullInTheWindow, CullNotSaved, CullWhileAdding, CullThenBlind, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
@@ -729,6 +729,191 @@ static class AppTests
         Check(shown, "the window opens and closes");
         form.Undo();
         Check(Settled(form) && !button.Visible && T(form).Results.Count == 2, "undo of the final takes the standings away");
+        Close(form);
+    }
+
+    static bool Idle(MainForm form) { return WaitFor(() => !(bool)Get(form, "_busy") && !(bool)Get(form, "_collecting") && !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null); }
+
+    // Opens the quick cull and marks these images (by their place); act then deals with the open window.
+    static void Cull(MainForm form, int[] places, Action<CullWindow> act)
+    {
+        bool seen = false;
+        Exception error = null;
+        using (var timer = new Timer { Interval = 50 })
+        {
+            timer.Tick += delegate
+            {
+                var w = Application.OpenForms.OfType<CullWindow>().FirstOrDefault(f => f.Visible);
+                if (w == null || seen) return;
+                seen = true;
+                try { foreach (int i in places) Call(w, "Toggle", i, false); act(w); }
+                catch (Exception ex) { error = ex; }
+                if (w.DialogResult == DialogResult.None) w.Close();
+            };
+            timer.Start();
+            form.QuickCull();
+        }
+        if (error != null) throw new InvalidOperationException("in the cull: " + error, error);
+        Check(seen, "the quick cull opened");
+    }
+
+    static void CullOffered()
+    {
+        string p = Folder("culloffered");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        var layout = form.CurrentLayout;
+        var button = (Control)Get(layout, "_cull");
+        Check(!button.Visible, "no quick cull without images");
+        Add(form, files.Take(2).ToArray());
+        Check(!button.Visible, "nor with two");
+        Add(form, files.Skip(2).ToArray());
+        Check(Idle(form) && button.Visible && button.Enabled, "offered before the first pick");
+        foreach (int width in new[] { 850, 1100, 1600 })
+        {
+            form.Width = width;
+            Control later = (Control)Get(layout, "_later"), right = (Control)Get(layout, "_right"), both = (Control)Get(layout, "_both"), left = (Control)Get(layout, "_left");
+            Check(both.Left >= left.Right && later.Left >= both.Right && button.Left >= later.Right && button.Right <= right.Left, "it has its own place at " + form.Width);
+        }
+        foreach (string field in new[] { "_collecting", "_busy", "_reordering" })
+        {
+            Set(form, field, true);
+            Call(form, "UpdateSendButton");
+            Check(button.Visible && !button.Enabled, "off while " + field);
+            form.QuickCull(); // would wait for the window here
+            Set(form, field, false);
+            Call(form, "UpdateSendButton");
+            Check(button.Enabled, "and on again");
+        }
+        Settled(form); PastTheGuard(form);
+        form.DecideLater();
+        Check(Settled(form) && WaitFor(() => !button.Visible), "not after a pair was put off");
+        form.Undo();
+        Check(Settled(form) && WaitFor(() => button.Visible), "undo offers it again");
+        Pick(form, true);
+        Check(!button.Visible, "not after a pick");
+        form.Undo();
+        Check(Settled(form) && WaitFor(() => button.Visible && button.Enabled), "back when it is undone");
+        form.SwitchUi(false);
+        Settled(form);
+        Func<bool> item = () =>
+        {
+            Call(form.CurrentLayout, "ShowMore");
+            var menu = (ContextMenuStrip)Get(form.CurrentLayout, "_moreMenu");
+            bool on = menu.Items.OfType<ToolStripMenuItem>().Single(m => m.Text.StartsWith("Quick cull")).Enabled;
+            menu.Close();
+            return on;
+        };
+        Check(item(), "in the old look's More menu too");
+        Pick(form, true);
+        Check(!item(), "until the first pick");
+        Close(form);
+    }
+
+    static void CullInTheWindow()
+    {
+        string p = Folder("cull");
+        var files = Enumerable.Range(1, 7).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=2"); // Delete permanently: a cull still touches no file
+        Add(form, files);
+        Idle(form);
+        Cull(form, new[] { 0, 3 }, w => w.CancelCull.PerformClick());
+        Check(T(form).Remaining == 7 && ((System.Collections.ICollection)Get(form, "_history")).Count == 0, "cancel changes nothing");
+        Cull(form, new[] { 0, 3 }, w => w.RemoveButton.PerformClick());
+        Check(Settled(form) && T(form).AliveImages().SequenceEqual(new[] { files[1], files[2], files[4], files[5], files[6] }), "the marked images leave the tournament");
+        Check(files.All(File.Exists) && !Directory.Exists(Path.Combine(p, "Losers")), "their files stay where they are");
+        Tournament saved;
+        using (var r = new StreamReader(DataFile("tournament.txt"))) saved = Tournament.Load(r);
+        Check(saved.Culled == 2 && saved.AliveImages().SequenceEqual(T(form).AliveImages()), "the cull is on disk before it is used");
+        Check(((System.Collections.ICollection)Get(form, "_history")).Count == 1, "it is one undo step");
+        form.Undo();
+        Check(Settled(form) && T(form).AliveImages().SequenceEqual(files) && T(form).Culled == 0, "one undo brings them all back");
+        Idle(form);
+        using (var r = new StreamReader(DataFile("tournament.txt"))) saved = Tournament.Load(r);
+        Check(saved.Culled == 0 && saved.Remaining == 7, "also on disk");
+        Cull(form, new[] { 0 }, w => w.RemoveButton.PerformClick());
+        Settled(form);
+        Cull(form, new[] { 0, 1 }, w => w.RemoveButton.PerformClick());
+        Check(Settled(form) && T(form).Culled == 3 && T(form).AliveImages().SequenceEqual(files.Skip(3)), "a second cull after the first");
+        form.SetBlind(true);
+        Settled(form);
+        form.Undo();
+        Check(Settled(form) && T(form).Culled == 1 && T(form).Remaining == 6 && !T(form).Contains(files[0]), "undo takes them back one by one, also after a shuffle");
+        form.Undo();
+        Check(Settled(form) && T(form).Culled == 0 && T(form).Remaining == 7, "and the first one");
+        Close(form);
+        form = Open("loserAction=2");
+        Add(form, files);
+        Idle(form);
+        Cull(form, new[] { 0 }, w => w.RemoveButton.PerformClick());
+        Settled(form);
+        Add(form, p);
+        Check(T(form).Remaining == 7 && T(form).AliveImages().Last() == files[0], "adding the folder again adds a removed image again");
+        Close(form);
+    }
+
+    static void CullNotSaved()
+    {
+        string p = Folder("cullheld");
+        var files = Enumerable.Range(1, 5).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        Add(form, files);
+        Idle(form);
+        bool told = false;
+        // A folder in the place of the file: it can't be written.
+        File.Delete(DataFile("tournament.txt"));
+        Directory.CreateDirectory(DataFile("tournament.txt"));
+        try
+        {
+            WithDialog(() => Cull(form, new[] { 1, 2 }, w => w.RemoveButton.PerformClick()), d => { told = d.Text.Contains("not removed"); d.DialogResult = DialogResult.OK; });
+            WaitFor(() => !(bool)Get(form, "_busy"));
+            Check(told, "the user is told that a cull couldn't be saved");
+            Check(T(form).AliveImages().SequenceEqual(files) && T(form).Culled == 0 && ((System.Collections.ICollection)Get(form, "_history")).Count == 0, "and nothing has changed");
+        }
+        finally { Directory.Delete(DataFile("tournament.txt")); }
+        Pick(form, true);
+        Check(T(form).MatchesPlayed == 1, "picking goes on");
+        Close(form);
+    }
+
+    static void CullWhileAdding()
+    {
+        string p = Folder("culladd");
+        var files = Enumerable.Range(1, 5).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        Add(form, files);
+        Idle(form);
+        string fresh = Picture(p, "6.png"), later = Path.Combine(p, "7.png");
+        Cull(form, new[] { 0, 1 }, w =>
+        {
+            form.AddFromAnotherLaunch(new[] { p }, true);
+            Pump(200);
+            Check(!(bool)Get(form, "_collecting") && T(form).Remaining == 5, "what is handed in waits for the window");
+            w.RemoveButton.PerformClick();
+        });
+        Check(WaitFor(() => T(form).Contains(fresh)) && Idle(form), "and is added after it");
+        Check(T(form).AliveImages().SequenceEqual(new[] { files[2], files[3], files[4], fresh }) && T(form).Culled == 2, "without what was just removed");
+        form.Undo();
+        Check(Settled(form) && T(form).AliveImages().SequenceEqual(files.Concat(new[] { fresh })), "undo keeps the new image");
+        Cull(form, new[] { 0 }, w => { form.AddFromAnotherLaunch(new[] { Picture(p, "7.png") }, true); w.CancelCull.PerformClick(); });
+        Check(WaitFor(() => T(form).Contains(later)) && T(form).Remaining == 7, "also after Cancel");
+        Close(form);
+    }
+
+    // Hiding the names shuffles after a cull too, and its undo doesn't bring the order of the names back.
+    static void CullThenBlind()
+    {
+        string p = Folder("cullblind");
+        var files = Enumerable.Range(10, 40).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        Add(form, files);
+        Idle(form);
+        Cull(form, new[] { 0 }, w => w.RemoveButton.PerformClick());
+        Settled(form);
+        form.SetBlind(true);
+        Check(Settled(form) && !T(form).AliveImages().SequenceEqual(files.Skip(1)) && T(form).Remaining == 39, "hidden names shuffle after a cull");
+        form.Undo();
+        Check(Settled(form) && T(form).Remaining == 40 && T(form).Culled == 0 && !T(form).AliveImages().SequenceEqual(files) && T(form).Contains(files[0]), "undo brings the image back, not the names' order");
         Close(form);
     }
 
