@@ -7,6 +7,7 @@ import type { SpaceWarning } from '@shared/space'
 import { updatable as updatableView } from '@shared/versions'
 import type { AppView, JobState, SelfUpdate, RequirementRef, RequirementStatus, Settings, ThemeName } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
+import { runQueue, type QueueResult } from '../lib/queue'
 import { applyThemeClass, initialTheme } from '../lib/theme'
 
 const LOG_LIMIT = 3000
@@ -160,37 +161,30 @@ export const useApps = create<AppsState>((set, get) => ({
   updateAll: async () => {
     if (get().updatingAll) return
     set({ updatingAll: true })
-    // Each app is tried once, even if it fails and still shows an update.
-    const tried = new Set<string>()
-    let updated = 0
-    let failed = 0
+    let results: QueueResult[]
     try {
       spaceWarned = new Set()
       await warnBeforeUpdates(get().apps.filter((v) => updatable(v) && !isActive(get().jobs[v.app.id] ?? v.job)))
-      // One at a time: several setup programs running at once tend to get in each other's way.
-      for (;;) {
-        const next = get().apps.find((v) => updatable(v) && !tried.has(v.app.id) && !isActive(get().jobs[v.app.id] ?? v.job))
-        if (!next) break
-        const id = next.app.id
-        tried.add(id)
-        get().dismissJob(id)
-        try {
-          await invoke('apps:update', id)
-        } catch (e) {
-          toast.error(`${next.app.name}: ${errorMessage(e)}`)
-          failed++
-          continue
+      results = await runQueue({
+        next: (tried) => {
+          const view = get().apps.find((v) => updatable(v) && !tried.has(v.app.id) && !isActive(get().jobs[v.app.id] ?? v.job))
+          return view ? { id: view.app.id, name: view.app.name } : null
+        },
+        start: (id) => {
+          get().dismissJob(id)
+          return invoke('apps:update', id)
+        },
+        wait: waitForJob,
+        onResult: (r) => {
+          if (r.end === 'refused') toast.error(`${r.name}: ${errorMessage(r.error)}`)
         }
-        const phase = await waitForJob(id)
-        if (phase === 'done') updated++
-        else failed++
-        // Cancelling one update stops the rest too.
-        if (phase === 'cancelled') break
-      }
+      })
     } finally {
       spaceWarned = null
       set({ updatingAll: false })
     }
+    const updated = results.filter((r) => r.end === 'done').length
+    const failed = results.length - updated
     if (failed) toast.warning(`Updated ${updated} of ${updated + failed} apps`)
     else if (updated > 1) toast.success(`Updated ${updated} apps`)
   },
