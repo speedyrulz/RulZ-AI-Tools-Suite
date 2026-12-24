@@ -170,6 +170,20 @@ describe('the Test LoRAs panel', () => {
     expect(location.search).toBe('?runs=history%3Aa:1,history%3Ab:2')
   })
 
+  it('adds an Also load file with its strength to the draft, and takes it out again', async () => {
+    const s = new Server()
+    await mount(s)
+    const add = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Add an extra LoRA')!
+    await click(add())
+    await typeIn(q<HTMLInputElement>('input[aria-label="File of extra LoRA 1"]'), 'loras/detail.safetensors')
+    await typeIn(q<HTMLInputElement>('input[aria-label="Strength of extra LoRA 1"]'), '0.6')
+    await until(() => (s.posts('/api/v1/tests/check').at(-1)?.body.draft as Record<string, unknown> | undefined)?.companions != null, 'the check with it')
+    expect((s.posts('/api/v1/tests/check').at(-1)!.body.draft as Record<string, unknown>).companions).toEqual([{ path: 'loras/detail.safetensors', strength: 0.6 }])
+    expect(document.querySelector('button[aria-label="Browse for extra LoRA 1"]')).not.toBeNull()
+    await click(q('button[aria-label="Remove extra LoRA 1"]'))
+    expect(document.querySelector('input[aria-label="File of extra LoRA 1"]')).toBeNull()
+  })
+
   it('has "Also render without the LoRA" ticked, and sends the draft without it once it is unticked', async () => {
     const s = new Server()
     await mount(s)
