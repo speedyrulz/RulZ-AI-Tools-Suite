@@ -103,6 +103,14 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   Click it to open or close it again, now or later, to see why the agent did what it did. Turn on **Keep thinking
   open after the answer** in Settings to leave it open instead (you can still fold it by hand). Thinking written inline
   as `<think>…</think>` goes in the same box. It's shown only; it is never sent back to the model.
+- **Just ask** and **Plan first**: the picker beside the paperclip says what a message is for. **Just ask** reads your
+  project and answers, and changes and runs nothing. **Plan first** reads your project, asks you up to three questions and
+  writes a plan; **Review plan** opens it in a box you can edit, and **Build this** builds it. Both can only read files, so
+  they need no restore point and **Undo last task** passes over them. **Build** works as always.
+- **Second look**: under a finished task that changed files, one press makes the model read what it changed again, in a
+  fresh request without the conversation. The report says what was done, what is missing and likely bugs, and names the
+  files it left out (`.env` and other private files are never sent). It only reads and can be wrong; **Fix these** starts a
+  normal task that checks each point first.
 - **Tell me when you need me** (in Settings, on by default): when the agent needs your OK, has a question, is stuck or is
   done while you are in another window, Windows shows a notification and the taskbar button flashes. A queue, batch run or
   practice run tells you once, at its end or when a problem stops it, not after every task; what you stopped yourself says

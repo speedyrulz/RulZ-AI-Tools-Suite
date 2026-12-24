@@ -315,3 +315,51 @@ export function fixRunTask(run: { command: string | null; exitCode?: number | nu
 export function parseRunLine(text: string): string | null {
   return labelledLine('RUN', text)
 }
+
+/** What a "Just ask" or "Plan first" request without words (only attached files) asks. */
+const NO_WORDS = 'The owner sent these files without a message.'
+
+const READ_ONLY_RULES =
+  "For this request you can only READ the project: list_files, find_files, search_text, read_file (and read_pdf when it is offered), plus ask_user. " +
+  'You cannot change files, run commands or open pages, and must not say that you did. '
+
+/** The task "Just ask" starts: `words` is what the owner typed. */
+export function askTask(words: string): string {
+  return (
+    `[The owner is only asking a question. ${READ_ONLY_RULES}` +
+    'Look things up in the project files instead of guessing, then answer in plain words (the owner is not a programmer). ' +
+    'What you say comes from reading the code, not from running the app: say so where that matters. These limits are for this request only.]\n\n' +
+    (words.trim() || NO_WORDS)
+  )
+}
+
+/** The most questions "Plan first" may ask the owner. */
+export const MAX_PLAN_QUESTIONS = 3
+
+/** The task "Plan first" starts: `words` is what the owner typed. */
+export function planTask(words: string): string {
+  return (
+    `[The owner wants a plan to approve before anything is built. ${READ_ONLY_RULES}` +
+    `Read what you need in the project first. If something that changes the plan is unclear, ask with ask_user, at most ${MAX_PLAN_QUESTIONS} questions in all. ` +
+    'Then end with your plan and nothing after it, in exactly this form: a line with only "PLAN:", then a numbered list of steps in plain words ' +
+    '(the owner is not a programmer): what each step does and what the owner will see. No code. These limits are for this request only.]\n\n' +
+    (words.trim() || NO_WORDS)
+  )
+}
+
+/** The plan in the agent's last reply: what follows its last "PLAN:" line, or the whole reply when the model ignored the form. */
+export function parsePlanReply(text: string): string {
+  const heads = [...text.matchAll(/^[ \t>#*_`]*PLAN[ \t*_`]*:[ \t*_`]*$/gim)]
+  const last = heads.at(-1)
+  const after = last ? text.slice(last.index + last[0].length).trim() : ''
+  return after || text.trim()
+}
+
+/** The task "Build this" starts: the owner's request with the plan they approved (and may have changed). */
+export function buildPlanTask(words: string, plan: string): string {
+  return (
+    `${words.trim() || NO_WORDS}\n\n` +
+    '[You made a plan for this and the owner approved it, perhaps after changing it. This is the version that counts. Build it now, all of it, and nothing that it does not ask for. ' +
+    `The read-only limits of the planning are over.]\nAPPROVED PLAN:\n${plan.trim()}`
+  )
+}

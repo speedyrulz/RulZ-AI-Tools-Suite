@@ -6,7 +6,7 @@ import type { ReKind, ReOutcome, ReOverview, ReStartRequest } from '@shared/type
 import { errorMessage, invoke, on } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
-import { useWorkspace } from '../stores/workspace'
+import { useBusy, useWorkspace } from '../stores/workspace'
 import { PracticePanel, SkillsSwitch } from './PracticeBatch'
 import { ReloadBar } from './ReloadBar'
 import { Badge, Button, Dialog, Field, Input, Select, Switch, Textarea } from './ui'
@@ -57,7 +57,7 @@ type Tab = 'start' | 'practice' | 'sessions'
 /** Reverse engineering: start the tasks RulZ LLM Suite's RE page offers, and see what was done. */
 export function ReDialog({ open, onOpenChange, initialTab = 'start' }: { open: boolean; onOpenChange: (open: boolean) => void; initialTab?: Tab }) {
   const project = useWorkspace((s) => s.project)
-  const running = useWorkspace((s) => s.running)
+  const running = useBusy()
   const modelId = useApp((s) => activeModelId(s.settings, s.connection))
   const { data, error, loading, reload, refresh } = useReOverview(open, modelId)
   const [tab, setTab] = useState<Tab>(initialTab)
@@ -140,7 +140,7 @@ export function ReDialog({ open, onOpenChange, initialTab = 'start' }: { open: b
       <div className="flex items-center gap-2 border-t border-border px-5 py-3 text-[12px] text-muted">
         <Switch label="Record for training" checked={record} onCheckedChange={setRecord} />
         Record for training in RulZ LLM Suite (graded on its Reverse Engineering page)
-        {running && <span className="ml-auto text-warn">A task is running; wait for it to finish.</span>}
+        {running && <span className="ml-auto text-warn">A task or a second look is running; wait for it to finish.</span>}
       </div>
     </Dialog>
   )

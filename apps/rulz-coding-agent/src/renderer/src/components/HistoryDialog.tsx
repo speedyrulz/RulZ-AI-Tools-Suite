@@ -1,14 +1,15 @@
 import { Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { isReadOnlyTask } from '@shared/history'
 import type { TaskRecord } from '@shared/types'
 import { cn, formatWhen } from '../lib/format'
-import { tasksUndoneBy, useWorkspace } from '../stores/workspace'
+import { tasksUndoneBy, useBusy, useWorkspace } from '../stores/workspace'
 import { Badge, Button, Dialog } from './ui'
 
 /** Every task in the project, newest first, with "Go back to before this" on each. */
 export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const tasks = useWorkspace((s) => s.tasks)
-  const running = useWorkspace((s) => s.running)
+  const running = useBusy()
   const undo = useWorkspace((s) => s.undo)
   const select = useWorkspace((s) => s.selectTask)
   const [confirm, setConfirm] = useState<TaskRecord | null>(null)
@@ -86,6 +87,7 @@ export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenCha
                 <span className={cn('block truncate text-[14px]', t.undone && 'text-muted line-through')}>{t.title}</span>
                 <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-faint">
                   {formatWhen(t.startedAt)}
+                  {t.request?.readOnly && <span>· {t.request.readOnly === 'ask' ? 'Just asking' : 'Plan first'}</span>}
                   {t.files.length > 0 && <span>· {t.files.length === 1 ? '1 file changed' : `${t.files.length} files changed`}</span>}
                   {t.undone && <Badge>Undone</Badge>}
                   {!t.undone && t.outcome === 'running' && <Badge tone="accent">Working now</Badge>}
@@ -93,16 +95,20 @@ export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenCha
                   {!t.undone && t.outcome === 'error' && <Badge tone="danger">Didn’t finish</Badge>}
                 </span>
               </button>
-              {!t.undone && (
-                <Button
-                  size="sm"
-                  disabled={!canGoBack}
-                  title={t.snapshot ? undefined : 'No restore point was saved for this task'}
-                  onClick={() => setConfirm(t)}
-                >
-                  <Undo2 size={13} /> Go back to before this
-                </Button>
-              )}
+              {!t.undone &&
+                (isReadOnlyTask(t) ? (
+                  // No button: it never had a restore point because it had nothing to save.
+                  <span className="shrink-0 text-[12px] text-faint">Changed nothing</span>
+                ) : (
+                  <Button
+                    size="sm"
+                    disabled={!canGoBack}
+                    title={t.snapshot ? undefined : 'No restore point was saved for this task'}
+                    onClick={() => setConfirm(t)}
+                  >
+                    <Undo2 size={13} /> Go back to before this
+                  </Button>
+                ))}
             </div>
           )
         })}
