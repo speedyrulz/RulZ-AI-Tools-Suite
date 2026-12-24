@@ -11,9 +11,11 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 - **Drag and drop:** drop pictures or whole folders onto the window. Drop them onto the grid to put them at the
   spot marked in red.
 - **Rearrange:** drag a picture to a new place in the grid, or sort them all by file name.
+- **Undo and redo:** Ctrl+Z and Ctrl+Y take back and repeat changes to the grid, up to 50 steps.
 - **File names and labels:** show each picture's file name under it, and add your own row and column labels.
+  Double-click the text under a picture to write something else there.
 - **Layout:** choose the number of columns, the spacing, the text sizes, the background (including transparent)
-  and the text color.
+  and the text color. These options come back at the next start.
 - **Export:** save the grid as a PNG or JPG at any size from 1% to 200% of full resolution, with the exact size in
   pixels shown before you save, and a preview.
 - **Dark or light:** black and red, or white and red, like the other RulZ apps.
@@ -45,6 +47,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.7.0** | You can change the text under a picture: double-click it, or right-click > **Edit text** (**Use the file name again** puts it back; the file keeps its name). **Lines of text** (1 to 6) lets long text wrap. **Undo** and **redo** (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z, and a **Grid** menu in both looks), up to 50 steps. The layout options are remembered between starts; padding and text sizes only if you set them by hand, and **Auto-size text & padding** forgets them. Labels aren't remembered. |
 | **1.6.5** | Uses less memory; the app looks and works as before, and saved pictures are the same. Saving a grid of same-size pictures at 100% or 50%, for example, now makes the image a few rows at a time: 24 photos of 12 megapixels in 4 columns at 100% used about 2.2 GB and now about 0.6 GB, in the same time. Other grids (pictures of different sizes that are enlarged to fill their tiles, scales above 100% or that give a fraction of a pixel) use somewhat less too. Photos your camera marked as turned (most upright phone photos) take half the memory while they're in the grid. After **Clear All** the memory is given back within seconds instead of sometimes staying in use. The memory shown in the Export window matches what a save really needs; it was too low before. |
 | **1.6.4** | Faster; the app looks and works as before, and saved pictures are the same. Saving uses more of the processor's cores to read your pictures: a grid of 24 photos saved as a JPG at 25% took a little over half the time in our measurements (large PNGs save about a tenth faster, as most of their time goes into the PNG file itself). Grids with hundreds of rows respond about six times faster when you type a row label or change a setting. When you zoom in on a big grid, the pictures you are looking at turn sharp before the ones just outside the view. |
 | **1.6.3** | Nothing changes in the app: an automatic test now checks the look and colours it starts in. |

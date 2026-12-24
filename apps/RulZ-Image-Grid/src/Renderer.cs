@@ -163,7 +163,7 @@ namespace RulZImageGrid
                 {
                     dc.PushTransform(Zoom(top));
                     dc.DrawImage(bmp, Layout.ImageRect(i, it.PixelW, it.PixelH));
-                    if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Name, s.CaptionFont, textBrush);
+                    if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Caption, s.CaptionFont, textBrush);
                 }
                 rtb.Render(tile);
                 return bytes;
@@ -231,9 +231,9 @@ namespace RulZImageGrid
                     var r = Layout.ImageRect(i, items[i].PixelW, items[i].PixelH);
                     top = Math.Min(top, r.Top);
                     bottom = Math.Max(bottom, r.Bottom);
-                    if (!s.ShowCaptions) continue;
+                    if (!s.ShowCaptions || string.IsNullOrEmpty(items[i].Caption)) continue;
                     var cr = Layout.CaptionRect(i); // the same text as TextMetrics.DrawCaption draws
-                    var ink = Ink(TextMetrics.Line(items[i].Name, s.CaptionFont, false, textBrush, cr.Width, TextAlignment.Center), cr.Y);
+                    var ink = Ink(TextMetrics.Caption(items[i].Caption, s.CaptionFont, textBrush, cr.Width, Layout.CaptionLines), cr.Y);
                     top = Math.Min(top, ink.top);
                     bottom = Math.Max(bottom, ink.bottom);
                 }

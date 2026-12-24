@@ -49,6 +49,9 @@ namespace RulZImageGrid
             { "plus", new[] { "P:M5 12h14", "P:M12 5v14" } },
             { "info", new[] { "C:12 12 10", "P:M12 16v-4", "P:M12 8h.01" } },
             { "triangle-alert", new[] { "P:m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3", "P:M12 9v4", "P:M12 17h.01" } },
+            // Lucide draws the outer square as a rect (3 3 18 18, radius 2); this path is that rect.
+            { "grid-3x3", new[] { "P:M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "P:M3 9h18", "P:M3 15h18",
+                "P:M9 3v18", "P:M15 3v18" } },
             { "circle-x", new[] { "C:12 12 10", "P:m15 9-6 6", "P:m9 9 6 6" } },
         };
 

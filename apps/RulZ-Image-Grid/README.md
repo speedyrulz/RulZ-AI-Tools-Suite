@@ -11,11 +11,13 @@ Install it from the RulZ AI Tools Suite launcher, or download `RulZ-Image-Grid-v
 ## Features
 
 - **Add images**: click *Add Images…* (Ctrl+O), or drag files/folders onto the window. A folder's images are added in name order (img2 before img10). Dropping onto the grid inserts them at the slot marked in red. Big batches load several images at once, with progress in the status bar.
-- **Rearrange**: drag a tile to a new slot. Right-click a tile to remove it or show it in Explorer; Delete removes the selected tile. *Sort A–Z* sorts by file name (img2 comes before img10).
+- **Rearrange**: drag a tile to a new slot. Right-click a tile to edit its text, remove it or show it in Explorer; Delete removes the selected tile. *Sort A–Z* sorts by file name (img2 comes before img10).
+- **Undo and redo**: Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z (also in the **Grid** menu, in both looks), for adding, moving, removing, sorting, clearing, text, labels and layout options. Up to 50 steps. While you type in a box, Ctrl+Z stays with that box.
 - **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*. Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
-- **File names**: shown under each image without the extension. Turn them off with *Show file name under each image*.
+- **File names**: shown under each image without the extension. Turn them off with *Show file name under each image*. To write something else under an image, double-click the text (or right-click the tile > *Edit text*); the file keeps its name, and *Use the file name again* puts it back. *Lines of text* (1–6) lets longer text wrap before it ends in "…".
 - **Row/column labels**: type them in the side panel (one per line), or double-click a header on the grid. Each set can be turned off. A set of labels you leave completely empty takes no space in the saved image (one empty label in a set that has others still keeps its space); the faint *Column 1* / *Row 1* placeholders only show in the editor.
 - **Layout**: columns, padding, text sizes, background (white/gray/black/transparent), text color, and whether smaller images are enlarged to fill their tile.
+- **Remembered options**: the layout options come back at the next start. Padding and text sizes come back only if you set them by hand; *Auto-size text & padding* forgets them again. Row and column labels and the text you typed under images aren't remembered.
 - **Dark or light look**: black and red (the default) or white and red, matching the other RulZ apps. You choose on first launch; switch any time with the *Light mode* checkbox at the right end of the toolbar. The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`.
 - **Export** (Ctrl+E): set a scale from 1–200% of full resolution and see the exact output size in pixels before saving. Save as PNG or JPG (with a quality setting); the file name you type decides which, so `grid.png` is always a real PNG. There's a live preview. Images are drawn in one at a time, so they are never all in memory at once. When they all go in at the exact size they are loaded in (images of one size at 100% or 50%, for example), the picture is drawn a few rows at a time while it is saved, so it is never in memory as a whole either; otherwise saving needs memory for the finished picture plus a few source images. The memory shown takes this into account. If an image was moved or deleted after you added it, the export lists it instead of failing partway. A long save can be stopped with *Stop* (or Esc); nothing is written and any existing file is left as it was. A folder you can't write to is reported before the image is drawn, and the grid won't save over one of its own source images.
 
@@ -53,7 +55,7 @@ Sizes (padding, text) are in output pixels at 100%, so what you see on screen is
 .\build.ps1
 ```
 
-Needs Visual Studio 2022 or Build Tools for Visual Studio (for the Roslyn `csc.exe` compiler). No NuGet packages or .NET SDK needed. The .exe lands in `bin\`. `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews, background threads, and the main window shown off screen); the release workflow does this.
+Needs Visual Studio 2022 or Build Tools for Visual Studio (for the Roslyn `csc.exe` compiler). No NuGet packages or .NET SDK needed. The .exe lands in `bin\`. `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews, background threads, undo, and the main window shown off screen); the release workflow does this.
 
 ## Source
 
@@ -65,12 +67,16 @@ Needs Visual Studio 2022 or Build Tools for Visual Studio (for the Roslyn `csc.e
 | `src/NewUi/` | The new look (preview): colours (`NewPalettes.cs`), control styles (`NewTheme.xaml`), Lucide icons (`Icons.cs`), dialog (`NewDialog.cs`), and the side bar, header, Layout panel and side panels (`NewLayout.cs`) |
 | `src/ExportWindow.cs` | Export dialog: scale, resolution preview, format |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
+| `src/Cells.cs` | The grid's cells, a whole grid as one undo step, and the layout options kept between starts |
+| `src/History.cs` | Undo and redo |
 | `src/Renderer.cs` | Draws the full-resolution output and encodes PNG/JPG |
 | `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
 | `src/Theme.xaml` | The old look's control styles (buttons, inputs, sliders, scroll bars, menus), dark and light |
 | `src/ChooseLook.cs` | First-run "Choose your look" dialog |
 | `src/Ui.cs` | Small UI helpers (number box, input dialog, section headings) |
 | `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
+| `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
+| `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |
 
 `build.ps1` embeds the logos, the R mark, the icon and both style sheets in the .exe, so it runs as a single file.

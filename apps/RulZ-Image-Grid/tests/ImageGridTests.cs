@@ -54,6 +54,8 @@ static class ImageGridTests
             BandedReading(dir);
             BandedFailures(dir, files);
             RotatedImages(dir);
+            UndoSteps();
+            WrappedText(dir);
             WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
         }
         finally
@@ -946,6 +948,137 @@ static class ImageGridTests
         }
         Check(seen.Count == 7, $"every orientation gives another picture ({seen.Count})");
         File.Delete(path);
+    }
+
+    static Cell NewCell(string name) => Cell.New(new ImageRecord(@"C:\none\" + name + ".png", name, 10, 10, 1));
+
+    // The undo list by itself: what makes a step, what joins the last one, and how many are kept.
+    static void UndoSteps()
+    {
+        var s = new GridSettings();
+        var cells = new List<Cell> { NewCell("a"), NewCell("b") };
+        GridState Columns(int n) { var c = s.Clone(); c.Columns = n; return new GridState(cells, c); }
+        var start = Columns(1);
+        var h = new History(start);
+        h.Record(Columns(1), "nothing");
+        Check(h.UndoName == null, "a change that makes no difference is no step");
+        s.ColLabels = new List<string> { "" };
+        Check(Columns(1).SameAs(start), "an emptied label box is the same as one never used");
+        Check(!new GridState(cells.AsEnumerable().Reverse(), start.CopySettings()).SameAs(start), "another order is another grid");
+        var edited = cells[0].WithText("x");
+        Check(edited.Id == cells[0].Id && edited.Caption == "x" && edited.Image == cells[0].Image && cells[0].Caption == "a" && cells[1].Id != cells[0].Id,
+            "an edit keeps the cell's identity and leaves the old cell alone");
+        Check(!new GridState(new[] { edited, cells[1] }, start.CopySettings()).SameAs(start), "another text is another grid");
+        foreach (var f in typeof(GridSettings).GetFields())
+        {
+            var c = start.CopySettings();
+            object v = f.GetValue(c);
+            f.SetValue(c, v is bool b ? !b : v is int i ? i + 1 : v is double d ? d + 1 : v is Color ? Colors.Red : (object)new List<string> { "q" });
+            Check(!c.SameAs(start.CopySettings()), $"a change of {f.Name} is noticed");
+        }
+
+        for (int n = 2; n <= 61; n++) h.Record(Columns(n), "to " + n);
+        int undone = 0;
+        while (h.Undo() != null) undone++;
+        Check(undone == History.MaxSteps && h.Current.CopySettings().Columns == 11, $"the last {History.MaxSteps} steps are kept ({undone})");
+        while (h.Redo() != null) undone--;
+        Check(undone == 0 && h.Current.CopySettings().Columns == 61, "and all of them can be redone");
+
+        int usual = History.BurstMs;
+        try
+        {
+            History.BurstMs = 60000;
+            h = new History(start);
+            h.Record(Columns(2), "columns", "k");
+            h.Record(Columns(3), "columns", "k");
+            h.Record(Columns(4), "other", "other");
+            Check(h.Undo() == "other" && h.Current.CopySettings().Columns == 3 && h.Undo() == "columns" && h.Current.SameAs(start), "one kind of change is one step, another kind is another");
+            h.Redo();
+            h.Record(Columns(5), "columns", "k");
+            Check(h.RedoName == null && h.Undo() != null && h.Current.CopySettings().Columns == 3, "an undo or redo ends the step");
+            h.Record(Columns(6), "columns", "k");
+            h.EndBurst();
+            h.Record(Columns(7), "columns", "k");
+            h.Undo();
+            Check(h.Current.CopySettings().Columns == 6, "and so does leaving the box");
+            History.BurstMs = -1; // always a pause
+            h.Record(Columns(8), "columns", "k");
+            h.Record(Columns(9), "columns", "k", true);
+            h.Undo();
+            Check(h.Current.CopySettings().Columns == 6, "typing on in the same box after a pause is still one step");
+        }
+        finally { History.BurstMs = usual; }
+    }
+
+    // Lines of text: longer texts wrap, every row gets the room the longest text needs, and bands draw it the same.
+    static void WrappedText(string dir)
+    {
+        string folder = Path.Combine(dir, "wrap");
+        Directory.CreateDirectory(folder);
+        var items = Noise(folder, 6);
+        var s = new GridSettings { Columns = 2, CaptionFont = 14 }.ForExport(items.Count);
+        foreach (var it in items) it.Text = "ab";
+        double gap = Math.Round(14 * 0.3), one = GridLayout.Compute(s, items).CaptionH;
+        items[1].Text = "a text with a number of words that needs a few lines under its image";
+        items[4].Text = "ComfyUI_portrait_of_a_woman_00012_with_no_spaces_at_all_in_its_name_so_it_must_break_inside_the_word"
+            + string.Concat(Enumerable.Repeat("_and_on", 10));
+        items[5].Text = "";
+        Check(GridLayout.Compute(s, items).CaptionH == one, "at one line the room does not depend on the texts");
+        double last = one;
+        for (int lines = 2; lines <= 6; lines++)
+        {
+            s.CaptionLines = lines;
+            var L = GridLayout.Compute(s, items);
+            double most = items.Max(i => TextMetrics.Caption(i.Caption, 14, null, L.CellW, lines).Height);
+            Check(L.CaptionH == gap + Math.Ceiling(most) && L.CaptionH > last, $"{lines} lines get the room they need ({L.CaptionH})");
+            Check(L.CaptionH <= gap + Math.Ceiling(lines * TextMetrics.LineHeight(14, false)) + 1, $"and no more than {lines} lines ({L.CaptionH})");
+            Check(L.RowY(1) - L.RowY(0) == L.CellH + L.CaptionH + L.P && L.RowY(2) - L.RowY(1) == L.RowStride, "the same for every row");
+            Check(Renderer.CanDrawInBands(L, items, 1) && Renderer.EstimateExportBytes(L, items, 1) > 0, "wrapped texts can be drawn in bands");
+            var r = L.CaptionRect(3);
+            Check(L.CaptionAt(new Point(r.X + 5, r.Y + 1)) == 3 && L.CaptionAt(new Point(r.X + 5, r.Bottom - 1)) == 3 && L.CaptionAt(new Point(r.X + 5, r.Y - gap - 5)) == -1
+                && L.CaptionAt(new Point(1, 1)) == -1, "a point on a text is told from one on its image");
+            last = L.CaptionH;
+        }
+        var few = items.Where(i => i.Text == "ab").ToList();
+        Check(GridLayout.Compute(s, few).CaptionH == one, "short texts take one line, whatever the limit");
+        var name = items[4].Text;
+        Check(TextMetrics.Caption(name, 14, null, 160, 2).Height > TextMetrics.LineHeight(14, false) * 1.5, "a long name without spaces goes on on the next line");
+        Check(TextMetrics.Caption(name, 14, null, 160, 6).Width <= 160.5, "and stays inside its tile");
+        string family = "\U0001F468\u200D\U0001F469\u200D\U0001F467", arabic = new string('\u0628', 80);
+        Check(TextMetrics.Caption(family + new string('a', 80), 14, null, 160, 3).Text.StartsWith(family, StringComparison.Ordinal), "a joined emoji is not taken apart");
+        Check(TextMetrics.Caption(arabic, 14, null, 160, 3).Text == arabic, "nor are letters that join");
+
+        long usual = Renderer.BandBytes;
+        try
+        {
+            Renderer.BandBytes = 0;
+            s.CaptionLines = 4;
+            foreach (double scale in new[] { 1, 0.35 })
+                using (var p = new Renderer.BandedPicture(s, items, scale, false, false, null))
+                {
+                    Check(p.BandHeight < p.PixelHeight, "the picture is drawn in bands");
+                    var whole = Bytes(Renderer.Render(s, items, scale, false, null), PixelFormats.Bgr24, out int stride);
+                    var banded = new byte[stride * p.PixelHeight];
+                    p.CopyPixels(new Int32Rect(0, 0, p.PixelWidth, p.PixelHeight), banded, stride, 0);
+                    string wrong = Differs(whole, banded, stride);
+                    Check(wrong == null, $"wrapped texts are the same drawn in bands at {scale}: {wrong}");
+                }
+        }
+        finally { Renderer.BandBytes = usual; }
+
+        // A grid of several hundred images: laid out again without measuring every text again.
+        var many = Enumerable.Range(0, 600).Select(k => new Size(160, 120)).ToList();
+        string Text(int i) => "image number " + i + " with a text of several lines under it";
+        s.CaptionLines = 1;
+        int asked = 0;
+        GridLayout.Compute(s, many, i => { asked++; return Text(i); });
+        Check(asked == 0, "at one line no text is looked at");
+        s.CaptionLines = 3;
+        GridLayout.Compute(s, many, Text);
+        var watch = Stopwatch.StartNew();
+        for (int i = 0; i < 10; i++) GridLayout.Compute(s, many, Text);
+        Check(watch.ElapsedMilliseconds < 500, $"laying out 600 wrapped texts again is quick ({watch.ElapsedMilliseconds / 10.0} ms)");
+        Directory.Delete(folder, true);
     }
 
     // settings.ini is replaced as a whole file, never written in place.
