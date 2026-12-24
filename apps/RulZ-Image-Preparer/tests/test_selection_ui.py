@@ -265,12 +265,14 @@ class MarkTests(_Base):
                          fingerprint=checks.Print(_hash(0), 640, 480))
         self.win.showing.choose(ALIKE)
         delegate = self.win.grid.itemDelegate()
-        for shape in ((600, 800), (800, 600), (4, 800), (800, 4), (300, 800)):
+        shapes = (600, 800), (800, 600), (4, 800), (800, 4), (300, 800)
+        for shape, wide in [(shape, wide) for shape in shapes for wide in (False, True)]:  # also in a very wide font
             it_thumb = np.full((shape[1] // 4 or 1, shape[0] // 4 or 1, 3), 90, np.uint8)
             for it in (a, b):
                 it.preview = main_window.QPixmap.fromImage(workers.imageio.to_qimage(it_thumb))
             drawn = []
-            with mock.patch.object(delegate, "_paint_mark", lambda p, text, mark, warning: drawn.append((text, mark))):
+            with mock.patch.object(delegate, "_paint_mark", lambda p, text, mark, warning: drawn.append((text, mark))), \
+                    mock.patch.object(delegate, "_mark_width", (lambda *_: 250) if wide else delegate._mark_width):
                 self.win.grid.viewport().grab()
             card = drawn[:3]
             self.assertEqual([t for t, _ in card], ["Changed", "Small", "Alike 1 · 1 of 2"], shape)
