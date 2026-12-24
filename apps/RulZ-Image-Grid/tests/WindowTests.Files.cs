@@ -37,8 +37,12 @@ static partial class WindowTests
             FailedSaves(dir);
             SessionEnd(dir);
             OpeningAsks(dir);
+            ChangedMeanwhile(dir);
+            FailedWhileClosing(dir);
+            HugeMissing(dir);
             DamagedFile(dir);
             NetworkImages(dir);
+            ManyShares(dir);
             FindMissing(dir);
             FileOptions(dir);
             DroppedGrids(dir);
@@ -344,6 +348,147 @@ static partial class WindowTests
             Check(asked == 3 && Now(w).Columns == 1 && w.Title == "one.rulzgrid - " + App, "Save, and opening that same file, shows what was saved: " + Now(w).Columns);
         }
         finally { MainWindow.AskSave = (o, title, text) => MessageBoxResult.No; w.Close(); }
+    }
+
+    // The window can be used while a grid is opened or made from folders: what is changed then is asked about too.
+    static void ChangedMeanwhile(string dir)
+    {
+        string one = Path.Combine(dir, "mean one.rulzgrid"), two = Path.Combine(dir, "mean two.rulzgrid"), folder = Path.Combine(dir, "meanwhile", "x");
+        var pictures = Pictures(folder);
+        Pictures(Path.Combine(dir, "meanwhile", "y"));
+        var w = WithImages(pictures.Take(2));
+        SaveAt(w, two);
+        w.ClearAllNow();
+        w.AddFiles(pictures);
+        Loaded(w);
+        SaveAt(w, one);
+        var answer = MessageBoxResult.Cancel;
+        int asked = 0;
+        MainWindow.AskSave = (o, title, text) => { asked++; return answer; };
+        var exists = Disk.Exists;
+        var go = new ManualResetEventSlim();
+        Disk.Exists = p => { go.Wait(20000); return exists(p); };
+        void OpenWhile(string path, string label)
+        {
+            go.Reset();
+            w.OpenGrid(path);
+            Check(PumpUntil(() => Status(w).StartsWith("Looking for the images"), 10000) && asked == 0, "the images are looked for: " + Status(w));
+            w.colLabelsBox.Text = label;
+            go.Set();
+            Loaded(w);
+        }
+        try
+        {
+            OpenWhile(two, "late");
+            Check(asked == 1 && Cells(w).Count == 4 && Now(w).ColLabels[0] == "late" && w.Title.StartsWith("mean one.rulzgrid*"), $"a change while a grid is opened is asked about ({asked}): {w.Title}");
+            w.Undo();
+
+            asked = 0;
+            answer = MessageBoxResult.Yes;
+            OpenWhile(one, "saved late");
+            Check(asked == 1 && Now(w).ColLabels.SequenceEqual(new[] { "saved late" }) && w.Title == "mean one.rulzgrid - " + App, $"saved to the very file that is opened, it is in the grid ({asked}): {w.Title}");
+
+            asked = 0;
+            answer = MessageBoxResult.No;
+            OpenWhile(two, "lost");
+            Check(asked == 1 && Cells(w).Count == 2 && w.Title == "mean two.rulzgrid - " + App, $"Don't save opens the other, after one question ({asked}): {w.Title}");
+
+            asked = 0;
+            answer = MessageBoxResult.Cancel;
+            MainWindow.AfterFilesRead = () => w.colLabelsBox.Text = "during";
+            Drop(w, new[] { folder, Path.Combine(dir, "meanwhile", "y") }, Ok);
+            MainWindow.AfterFilesRead = null;
+            Check(asked == 1 && Cells(w).Count == 2 && Now(w).ColLabels[0] == "during" && Status(w) == "Nothing was added.", $"so is one while folders are read ({asked}): {Status(w)}");
+            w.Undo();
+
+            // A change while the answer "Save" is carried out.
+            asked = 0;
+            answer = MessageBoxResult.Yes;
+            w.colLabelsBox.Text = "first";
+            bool changed = false;
+            MainWindow.WriteGrid = (grid, to) =>
+            {
+                if (!changed) w.Dispatcher.Invoke(() => { changed = true; w.colLabelsBox.Text = "second"; });
+                GridFile.Write(grid, to);
+            };
+            w.ClearAll();
+            PumpUntil(() => Cells(w).Count == 0, 20000);
+            Check(asked == 2 && Cells(w).Count == 0 && GridFile.Read(two).Settings.ColLabels[0] == "second", $"a change during the save is asked about and saved ({asked})");
+        }
+        finally
+        {
+            go.Set();
+            Disk.Exists = exists;
+            MainWindow.AfterFilesRead = null;
+            MainWindow.WriteGrid = GridFile.Write;
+            MainWindow.AskSave = (o, title, text) => MessageBoxResult.No;
+            w.Close();
+        }
+    }
+
+    // Closed during a save that then fails: the window stays, with the message and without another question.
+    static void FailedWhileClosing(string dir)
+    {
+        var w = WithImages(Pictures(Path.Combine(dir, "failed closing")));
+        SaveAt(w, Path.Combine(dir, "failed closing.rulzgrid"));
+        var go = new ManualResetEventSlim();
+        int asked = 0;
+        MainWindow.AskSave = (o, title, text) => { asked++; return MessageBoxResult.No; };
+        MainWindow.WriteGrid = (grid, to) => { go.Wait(20000); throw new IOException("the drive is gone"); };
+        try
+        {
+            string said = null;
+            WithDialog(d => said = string.Join("\n", Descendants(d).OfType<TextBlock>().Select(t => t.Text)), () =>
+            {
+                w.SaveGrid();
+                w.Close();
+                Pump(100);
+                go.Set();
+                PumpUntil(() => said != null, 10000);
+                PumpUntil(() => Get<int>(w, "saves") == 0, 10000);
+                Pump(300);
+            });
+            Check(said != null && said.Contains("the drive is gone") && w.IsVisible && asked == 0, $"a save that fails while closing keeps the window ({asked}): {said}");
+        }
+        finally
+        {
+            go.Set();
+            MainWindow.WriteGrid = GridFile.Write;
+            MainWindow.AskSave = (o, title, text) => MessageBoxResult.No;
+            w.Close();
+        }
+    }
+
+    // The biggest size a file can give for an image that isn't there.
+    static void HugeMissing(string dir)
+    {
+        string path = Path.Combine(dir, "huge.rulzgrid");
+        GridFile.Write(new GridState(new[] { Cell.New(new ImageRecord(Path.Combine(dir, "no such.png"), "x", GridFile.MaxSide, GridFile.MaxSide, 1)) }, new GridSettings()), path);
+        var w = ShowWindow();
+        string said = null;
+        WithDialog(d => said = string.Join("\n", Descendants(d).OfType<TextBlock>().Select(t => t.Text)), () => Open(w, path));
+        Check(said == null && Cells(w).Count == 1 && Status(w).Contains("1 is missing"), "a missing image of the biggest size is shown: " + (said ?? Status(w)));
+        w.Close();
+    }
+
+    // More shares than a message can list: none is looked at. And their names can't look like something else.
+    static void ManyShares(string dir)
+    {
+        string path = Path.Combine(dir, "many.rulzgrid");
+        GridFile.Write(new GridState(Enumerable.Range(1, 16).Select(i => Cell.New(new ImageRecord($@"\\server{i}\s\a.png", "a", 40, 30, 1))), new GridSettings()), path);
+        var exists = Disk.Exists;
+        int touched = 0;
+        Disk.Exists = p => { if (!p.StartsWith(@"\\")) return exists(p); Interlocked.Increment(ref touched); return false; };
+        var w = ShowWindow();
+        try
+        {
+            string said = null;
+            WithDialog(d => said = string.Join("\n", Descendants(d).OfType<TextBlock>().Select(t => t.Text)), () => Open(w, path));
+            Check(said != null && said.Contains("16 different network shares") && Cells(w).Count == 16 && Cells(w).All(c => c.Image.Refused) && touched == 0, $"too many shares are all left alone ({touched}): {said}");
+        }
+        finally { Disk.Exists = exists; w.Close(); }
+        Check(MainWindow.PlainShare("\\\\a\\my share") == "\\\\a\\my share", "a usual share is shown as it is");
+        Check(MainWindow.PlainShare("\\\\a\\b\u2028c\u202Ed   e\u00A0f") == "\\\\a\\b?c?d ??e?f", "odd signs in a share's name are shown as question marks: " + MainWindow.PlainShare("\\\\a\\b\u2028c\u202Ed   e\u00A0f"));
     }
 
     static void DamagedFile(string dir)

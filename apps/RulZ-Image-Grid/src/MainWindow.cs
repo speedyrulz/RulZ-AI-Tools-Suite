@@ -945,7 +945,7 @@ namespace RulZImageGrid
                 dc.DrawRectangle(Ui.Frozen(Theme.Current.Control), null, new Rect(0, 0, w, h));
                 if (text != null)
                 {
-                    double size = Math.Max(1, Math.Min(w / 10, h / 3)); // in step with the tile, so it can be read at any zoom that shows it
+                    double size = Math.Max(1, Math.Min(10000, Math.Min(w / 10, h / 3))); // in step with the tile, so it can be read at any zoom that shows it; WPF has no text over 35,000
                     var ft = TextMetrics.Line(text, size, false, Ui.Frozen(Theme.Current.Dim), w, TextAlignment.Center);
                     dc.DrawText(ft, new Point(0, (h - ft.Height) / 2));
                 }
@@ -1490,6 +1490,7 @@ namespace RulZImageGrid
                 if (generation != loadGeneration) return; // cleared meanwhile: don't read the files either
                 var failed = found.Failed;
                 MatrixGrid<string> grid = null;
+                GridState settled = null;
                 if (found.Folders.Count > 0)
                 {
                     if (closed) return;
@@ -1508,6 +1509,7 @@ namespace RulZImageGrid
                             return;
                         }
                         if (generation != loadGeneration || closed) return;
+                        settled = history.Current;
                         generation = ++loadGeneration; // loads from before would fill the new grid's empty slots
                     }
                 }
@@ -1526,7 +1528,16 @@ namespace RulZImageGrid
                 AfterFilesRead?.Invoke();
                 if (generation != loadGeneration) return; // the grid was cleared meanwhile: add nothing, say nothing
 
-                if (grid != null && ok.Count > 0) BuildFromFolders(grid, ok);
+                if (grid != null && ok.Count > 0)
+                {
+                    if (!await SettleSince(settled))
+                    {
+                        if (generation == loadGeneration && !closed) statusText.Text = "Nothing was added.";
+                        return;
+                    }
+                    if (generation != loadGeneration || closed) return;
+                    BuildFromFolders(grid, ok);
+                }
                 else if (ok.Count > 0)
                 {
                     int at = before != 0 ? IndexOf(before) : cells.Count;

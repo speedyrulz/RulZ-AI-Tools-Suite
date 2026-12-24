@@ -29,7 +29,8 @@ namespace RulZImageGrid
 
         /// <summary>Not for the UI thread; it needs an STA one, as it reads the images' sizes.</summary>
         /// <param name="stop">Asked before each folder and file: true ends the search.</param>
-        public static MissingImages Search(string folder, IEnumerable<ImageRecord> missing, Func<bool> stop)
+        /// <param name="inUse">The files of the grid's other images (whatever the case): a missing step2\a.png is not the step1\a.png that is there.</param>
+        public static MissingImages Search(string folder, IEnumerable<ImageRecord> missing, Func<bool> stop, HashSet<string> inUse = null)
         {
             var result = new MissingImages();
             var images = missing.Distinct().ToList();
@@ -53,6 +54,7 @@ namespace RulZImageGrid
                 foreach (var path in byName[NameOf(image)])
                 {
                     if (stop()) return result;
+                    if (inUse != null && inUse.Contains(path) && !string.Equals(path, image.Path, StringComparison.OrdinalIgnoreCase)) continue;
                     if (!(Header(path) is (int w, int h, int orientation))) continue;
                     if (ImageLoader.SameShape(w, h, image.PixelW, image.PixelH))
                         matches.Add(new Match { Path = path, Width = w, Height = h, Orientation = orientation, Alike = Alike(path, image) });

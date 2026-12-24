@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -19,7 +21,7 @@ namespace RulZImageGrid
 
         GridDocument document; // the grid on screen: its file, and what is in that
         int saves;             // the ones running or waiting for the one before them
-        Task lastSave = Task.CompletedTask;
+        Task<bool> lastSave = Task.FromResult(true); // false: it failed
         bool asking;           // the question about unsaved changes is open
 
         // What a test answers by itself: Windows' file dialogs, and the question whether to save.
@@ -85,26 +87,32 @@ namespace RulZImageGrid
             var done = new TaskCompletionSource<bool>();
             lastSave = done.Task;
             saves++;
-            string error = null;
+            bool ok = false;
             try
             {
-                await before;
-                if (!closed) statusText.Text = "Saving the grid…";
-                await Task.Run(() => WriteGrid(grid, path));
-                saved.Path = path;
-                saved.Saved = grid;
+                string error = null;
+                try
+                {
+                    await before;
+                    if (!closed) statusText.Text = "Saving the grid…";
+                    await Task.Run(() => WriteGrid(grid, path));
+                    saved.Path = path;
+                    saved.Saved = grid;
+                    ok = true;
+                }
+                catch (Exception ex) when (!(ex is OutOfMemoryException)) { error = ex.Message; }
+                if (closed) return ok;
+                UpdateTitle();
+                statusText.Text = ok ? $"Saved the grid to {path}" : "The grid was not saved.";
+                if (!ok) Dialogs.Show(this, "Couldn't save the grid", "Couldn't save the grid:\n\n" + error, MessageBoxButton.OK, MessageBoxImage.Error);
+                return ok;
             }
-            catch (Exception ex) when (!(ex is OutOfMemoryException)) { error = ex.Message; }
             finally
             {
+                // After the message: what waits for this save, such as closing the window, must not take that away.
                 saves--;
-                done.SetResult(true);
+                done.SetResult(ok);
             }
-            if (closed) return error == null;
-            UpdateTitle();
-            statusText.Text = error == null ? $"Saved the grid to {path}" : "The grid was not saved.";
-            if (error != null) Dialogs.Show(this, "Couldn't save the grid", "Couldn't save the grid:\n\n" + error, MessageBoxButton.OK, MessageBoxImage.Error);
-            return error == null;
         }
 
         static string AskSaveFile(MainWindow owner, string current)
@@ -146,11 +154,31 @@ namespace RulZImageGrid
         /// <summary>Asks before the grid is replaced, when that loses something; false to leave it.</summary>
         async Task<bool> SettleChanges(string first = null)
         {
-            while (saves > 0) await lastSave;
-            if (closed) return false;
-            if (!Unsaved) return true;
-            var answer = AskToSave(false, first);
-            return answer == MessageBoxResult.No || (answer == MessageBoxResult.Yes && await SaveCurrent());
+            while (true)
+            {
+                while (saves > 0) await lastSave;
+                if (closed) return false;
+                if (!Unsaved) return true;
+                var answer = AskToSave(false, first);
+                if (answer == MessageBoxResult.No) return true;
+                if (answer != MessageBoxResult.Yes || !await SaveCurrent()) return false;
+                // Once more: the grid can have been changed while it was being saved.
+            }
+        }
+
+        /// <summary>
+        /// Asks again just before the grid is replaced if it was changed after <see cref="SettleChanges"/>: the window can be
+        /// used while images are looked for and read. Also waits for a save, and leaves the grid while the question is open.
+        /// </summary>
+        /// <param name="settled">The grid as it was when that ended.</param>
+        async Task<bool> SettleSince(GridState settled)
+        {
+            while (asking || saves > 0 || history.Current != settled)
+            {
+                settled = history.Current;
+                if (!await SettleChanges()) return false;
+            }
+            return true;
         }
 
         void Window_Closing(object sender, CancelEventArgs e)
@@ -175,9 +203,8 @@ namespace RulZImageGrid
             Dispatcher.BeginInvoke(new Action(async () =>
             {
                 if (save && !await SaveCurrent()) return;
-                var running = lastSave;
-                await running;
-                // Closing asks again if the grid was changed meanwhile, or if the save that was running failed.
+                if (!await lastSave) return; // it failed, and said so: the window stays
+                // Closing asks again if the grid was changed meanwhile.
                 if (!closed) _ = Dispatcher.BeginInvoke(new Action(() => { if (!closed) Close(); }));
             }));
         }
@@ -253,6 +280,7 @@ namespace RulZImageGrid
                     return;
                 }
                 if (Stopped()) return;
+                var settled = history.Current;
                 if (again) file = await Task.Run(() => GridFile.Read(path));
                 if (Stopped()) return;
                 var images = new SavedImages(file, path);
@@ -264,12 +292,31 @@ namespace RulZImageGrid
                 var shares = images.Shares;
                 if (shares.Count > 0)
                 {
-                    if (AskNetwork(shares)) await Task.Run(() => images.LookOnShares(Stopped));
+                    if (shares.Count > MostShares)
+                    {
+                        images.RefuseShares();
+                        Dialogs.Show(this, "Network images aren't opened",
+                            $"This grid's images are said to be on {shares.Count:N0} different network shares. That is more than the app asks about, so none of them is looked at. Those images are shown as missing.",
+                            MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
+                    else if (AskNetwork(shares)) await Task.Run(() => images.LookOnShares(Stopped));
                     else images.RefuseShares();
                     if (Stopped()) return;
                 }
                 await images.ReadSizes(Stopped);
                 if (Stopped()) return;
+                var now = history.Current;
+                if (!await SettleSince(settled))
+                {
+                    if (!Stopped()) statusText.Text = "The grid wasn't opened.";
+                    return;
+                }
+                if (Stopped()) return;
+                if (now != settled && !Unsaved && string.Equals(document.Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    OpenGrid(path); // the changes were saved to this very file, after it was read
+                    return;
+                }
                 ShowOpened(file.Settings, images, path);
             }
             catch (Exception ex) when (ex is GridFileException || ex is ArgumentException || ex is NotSupportedException || ex is IOException || ex is System.Security.SecurityException)
@@ -281,16 +328,35 @@ namespace RulZImageGrid
             finally { LoadingEnded(); }
         }
 
+        const int MostShares = 15; // every one has to be seen before a yes, so no more than fit in a message
+
+        /// <summary>
+        /// A share's name as it can be shown: marks that turn the writing direction around, line breaks and rows of spaces
+        /// could make it look like another, or push the rest out of sight.
+        /// </summary>
+        internal static string PlainShare(string share)
+        {
+            var plain = new StringBuilder();
+            char last = '\0';
+            foreach (char c in share)
+            {
+                var kind = char.GetUnicodeCategory(c);
+                bool odd = kind == UnicodeCategory.Format || kind == UnicodeCategory.Control || kind == UnicodeCategory.LineSeparator || kind == UnicodeCategory.ParagraphSeparator
+                    || (kind == UnicodeCategory.SpaceSeparator && (c != ' ' || last == ' '));
+                plain.Append(odd ? '?' : c);
+                last = c;
+            }
+            return plain.Length > 340 ? plain.ToString(0, 340) + "…" : plain.ToString(); // longer than a real server and share can be
+        }
+
         /// <summary>
         /// Lists the network shares that a grid file's images are on. Windows can send the user's sign-in details to a server
         /// just by looking for a file there, so with a file from someone else that is the user's choice.
         /// </summary>
         bool AskNetwork(List<string> shares)
         {
-            // Marks that turn the writing direction around could make one name look like another.
-            string Plain(string s) => new string(s.Select(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ? '?' : c).ToArray());
             return Dialogs.Show(this, "Look for images on the network?",
-                "Some of this grid's images are on the network, in:\n\n" + Listed(shares.Select(Plain).ToList()) +
+                "Some of this grid's images are on the network, in:\n\n" + string.Join("\n", shares.Select(PlainShare)) +
                 "\n\nLooking there can send your Windows sign-in details to that computer. Say yes only if you know it. Otherwise those images are shown as missing." +
                 "\n\nLook for them there?",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, "Look there", danger: true, noText: "Don't look", noFirst: true) == MessageBoxResult.Yes;
@@ -338,6 +404,7 @@ namespace RulZImageGrid
             }
             if (folder == null || closed) return;
             var missing = cells.Where(IsMissing).ToList();
+            var inUse = new HashSet<string>(cells.Where(c => !c.IsEmpty && !IsMissing(c)).Select(c => c.Image.Path), StringComparer.OrdinalIgnoreCase);
             int generation = loadGeneration;
             bool Stopped() => closed || generation != Volatile.Read(ref loadGeneration);
             LoadingStarted();
@@ -345,7 +412,7 @@ namespace RulZImageGrid
             {
                 statusText.Text = $"Looking for {FolderWindow.Count(missing.Count, "missing image")} in {folder}…";
                 MissingImages result;
-                try { result = await Renderer.RunSta(() => MissingImages.Search(folder, missing.Select(c => c.Image), Stopped)); }
+                try { result = await Renderer.RunSta(() => MissingImages.Search(folder, missing.Select(c => c.Image), Stopped, inUse)); }
                 catch (Exception ex) when (ex is IOException || ex is ArgumentException || ex is NotSupportedException || ex is System.Security.SecurityException)
                 {
                     if (!Stopped()) statusText.Text = "That folder can't be searched: " + ex.Message;

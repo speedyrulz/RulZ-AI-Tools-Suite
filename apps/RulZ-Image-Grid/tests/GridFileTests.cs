@@ -249,7 +249,7 @@ static class GridFileTests
 
         Check(Refused(Refusal(() => Parse(Good(string.Join(",", Enumerable.Repeat("null", GridFile.MaxCells + 1)))))), "too many slots are refused");
         Check(Refusal(() => Parse(Good(string.Join(",", Enumerable.Repeat("null", GridFile.MaxCells))))) == null, "the most there can be are not");
-        Check(Refused(Refusal(() => Parse(Good(GoodCell.Replace("a.png\", \"width", "\\/Date(1)\\/\", \"width"))))), "text the reader makes a date of is refused");
+        Check(Refused(Refusal(() => Parse(Good(GoodCell.Replace("\"orientation\": 1", "\"later\": \"\\/Date(1)\\/\", \"orientation\": 1"))))), "text the reader makes a date of is refused");
     }
 
     // A newer file is refused by its number alone, whatever else is in it.
@@ -462,6 +462,14 @@ static class GridFileTests
         var twice = At(@"C:\gone\one.png");
         r = MissingImages.Search(root, new[] { twice.Image, At(@"C:\gone\one.png").Image }, () => false);
         Check(r.Found.Count == 2, "the same image twice on the grid is");
+
+        // Nor one that another image on the grid has already.
+        Cell gone = At(Path.Combine(root, "x", "step3", "a.png"));
+        var others = new HashSet<string>(new[] { Path.Combine(root, "x", "STEP1", "a.png") }, StringComparer.OrdinalIgnoreCase);
+        r = MissingImages.Search(Path.Combine(root, "x", "step1"), new[] { gone.Image }, () => false, others);
+        Check(r.Found.Count == 0, "a file that is on the grid already is not a missing image");
+        r = MissingImages.Search(Path.Combine(root, "x", "step2"), new[] { gone.Image }, () => false, others);
+        Check(r.Found.Count == 1, "another one is");
 
         int usual = MissingImages.MostFolders;
         try
