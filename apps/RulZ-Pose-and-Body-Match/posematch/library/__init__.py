@@ -4,6 +4,7 @@ See docs/library.md. Every public function takes the data folder as an argument;
 folder is `posematch.library.datadir.default_data_dir()`, called only by the command line.
 """
 
+from .check import CheckResult, check_library
 from .index import IndexSummary, ProgressStatus, index_library
 from .lock import DataLock, LockHeldError
 from .maintenance import (
@@ -43,6 +44,7 @@ from .store import (
 )
 
 __all__ = [
+    "CheckResult", "check_library",
     "ClearResult", "clear_analyses",
     "DataLock", "GroupEntry", "IndexSummary", "InputAnalysis", "LibraryError", "LibraryNotFound",
     "LibraryVersionError", "LockHeldError", "NoLibraryData", "ProgressStatus", "PruneResult", "RankResult",
