@@ -16,6 +16,24 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.7.0**: pin, hide and save several results.
+
+- **Pin** and **Hide**: right-click a result, or press P or H. The **Pinned** and **Hidden** chips show the marked pictures,
+  and hidden ones leave the matches.
+- A check marks a picture you have copied, saved or dragged out.
+- Select several results with Ctrl+click, Shift+click or Ctrl+A to pin, hide or save copies of all of them. Mirrored
+  matches are saved flipped, which can be switched off.
+- Marks belong to the picture, in every library, and stay when you clear the saved results or remove a library.
+
+**0.6.0**: **Check everyone in a photo**, a switch in **Search options**. It is off at the start, and the results are then
+the same as before.
+
+- On, a picture is ranked by the best matching person in it. Before, only the main person was compared.
+- A result matched by someone else says *Person 2 of 3* and outlines that person.
+- The compare view opens on the matched person and follows when a slider makes another one win. A person you click there
+  stays.
+- The pose skeleton is of the matched person.
+
 **0.5.0**: a notice for new images, and pose skeletons for ControlNet.
 
 - **New images**: the Library panel says how many images are new or changed since the last **Analyse**, for example *12
@@ -32,6 +50,9 @@ the same as before.
 - **Compare** leaves the arms, the legs or the head out of the score.
 - **Show only** keeps the results that face a chosen way, have the arms or legs in frame, or had enough limbs to compare.
 - The compare view follows the same choices.
+
+**0.3.9**: after a graphics driver reset or another CUDA failure, the next image or **Analyse** starts the engine
+again. Before, every image failed until you pressed **Unload** or restarted the app.
 
 **0.3.8**: fixes from an audit.
 
@@ -215,11 +236,26 @@ To search for something else than the input shows, click **Search options** by t
   three-quarter or back. Left and right are the image's. **Same as input** is the default.
 - **Compare**: turn **Arms**, **Legs** or **Head** off to leave them out of the score. A part stays on when too little of
   the input would be left to compare, and the app says so.
+- **Check everyone in a photo**: rank each picture by the best matching person in it, not only the main one. People much
+  smaller than the main person are skipped. ComfyUI still gets the whole picture.
 - **Show only**: hide results by the way they face, when their legs or arms are not in frame, or when fewer limbs were
   compared than you ask for. The counts show how many results face each way. *In frame* means inside the picture; with
   the NLF engine a limb hidden behind something still counts.
 - Your choices are remembered. While the options are closed, a line under the sliders shows what is on, and **Reset
   options** puts everything back. In a small window the opened options take the place of the sliders.
+
+</details>
+
+<details>
+<summary>Pin, hide and save several</summary>
+
+- Right-click a result to **Pin** or **Hide** it, or press P or H. **Hidden** pictures leave the matches; the **Hidden**
+  chip shows them, and **Show again** brings one back.
+- Ctrl+click, Shift+click and Ctrl+A select several. A right-click on one of them is then for all: **Save N copies**, pin or
+  hide.
+- **Clear used mark** and **Clear all used marks** take away the check on pictures you have copied, saved or dragged out.
+- **Stop saving** ends a long save after the file it is writing.
+- A picture that was moved or renamed has no marks.
 
 </details>
 
@@ -272,7 +308,7 @@ Reference images are only read: the app never changes, moves or deletes them.
 
 | What | Where |
 | --- | --- |
-| Settings, the library database and thumbnails | `%LOCALAPPDATA%\RulZ Pose and Body Match\` |
+| Settings, marks, the library database and thumbnails | `%LOCALAPPDATA%\RulZ Pose and Body Match\` |
 | Error log | `logs\errors.log` in that folder |
 | Model files | `models\` in the app folder |
 

@@ -160,7 +160,7 @@ Click **Search options** by the sliders to search for something else than the in
 in it is off at the start, and your choices are remembered. **Reset options** puts it all back.
 
 ![Search options](docs/images/search-options.png)
-*Search options opened, taken with the built-in test engine and drawn stick figures.*
+*Search options opened and **Check everyone in a photo** on, taken with the built-in test engine and drawn stick figures.*
 
 <details>
 <summary>What the search options do</summary>
@@ -169,10 +169,38 @@ in it is off at the start, and your choices are remembered. **Reset options** pu
   three-quarter, profile, back three-quarter or back. Left and right are the image's.
 - **Compare** leaves the arms, the legs or the head out of the score. A part stays on when too little
   of the input would be left to compare.
+- **Check everyone in a photo** ranks each picture by the best matching person in it, not only the main
+  one. A result matched by someone else says *Person 2 of 3* and outlines them. People much smaller
+  than the main person (under a quarter of their size) are skipped. ComfyUI still gets the whole
+  picture.
 - **Show only** hides results by the way they face, when the arms or legs are not in frame, or when
   fewer limbs were compared than you ask for. *In frame* means inside the picture; with the NLF engine
   a limb hidden behind something still counts.
 - In a small window the opened options take the place of the sliders until you close them.
+
+</details>
+
+### Pin, hide and save several
+
+Right-click a result to **Pin** or **Hide** it, or press P or H. Select several with Ctrl+click or
+Shift+click to pin, hide or save copies of all of them at once.
+
+![Pinned and used results](docs/images/shortlist.png)
+*Pinned and used results, two of them selected, taken with the built-in test engine and drawn stick figures.*
+
+<details>
+<summary>What the marks do</summary>
+
+- **Pinned** results have a pin and also show under the **Pinned** chip.
+- **Hidden** pictures leave the matches. The **Hidden** chip shows them, and **Show again** brings one
+  back.
+- A check marks a picture you have copied, saved or dragged out. **Clear used mark** and **Clear all
+  used marks** take it away.
+- **Save N copies** saves mirrored matches flipped, unless you switch off **Save mirrored ones
+  flipped** in that menu. **Stop saving** ends a long save after the file it is writing.
+- Marks belong to the picture, in every library, and stay when you clear the saved results or remove a
+  library. A picture that was moved or renamed has none. They are kept in `marks.json` in the data
+  folder; the pictures themselves are never changed.
 
 </details>
 
@@ -190,8 +218,9 @@ pose model.*
 <summary>What the compare view shows</summary>
 
 - The scores, each limb's agreement, and which way each body faces.
-- In a reference with several people, a click on another person scores that person instead. This is
-  for the compare view only; the list keeps using the most prominent person.
+- It opens on the person the list matched, and follows when a slider makes another person win. In a
+  reference with several people, a click on another person scores that person instead and keeps them
+  until you open another result. This is for the compare view only; the list does not change.
 - A mirrored match is shown flipped (the **Show flipped** switch).
 
 </details>
@@ -296,6 +325,8 @@ Everything else is in the data folder, `%LOCALAPPDATA%\RulZ Pose and Body Match\
 | `library.sqlite` | The library database |
 | `thumbs\` | Thumbnails |
 | `settings.json` | Settings |
+| `marks.json` | Pinned, hidden and used marks |
+| `marks.json.corrupt-<time>` | A copy of a marks file that was damaged |
 | `settings.json.corrupt-<time>` | A copy of a settings file that was damaged, kept when the defaults were used |
 | `logs\errors.log` | Unexpected errors. Above 1 MB the old log moves to `errors.log.1` |
 | `inputs\` | Pasted input images, deleted when the app closes |
