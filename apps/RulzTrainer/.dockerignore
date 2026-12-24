@@ -7,5 +7,8 @@ __pycache__/
 *.safetensors
 .cache/
 .git/
+# this PC's settings and drafts: the settings hold secret webhook addresses
+.rulz_settings*
+.webui_*
 defaulttest1/
 presettest1/

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import sys
 import threading
@@ -20,10 +21,61 @@ import time
 import uuid
 from pathlib import Path
 
+log = logging.getLogger(__name__)
+
 ROOT = Path(__file__).resolve().parents[1]
 QUEUE_FILE = ROOT / "output" / "_queue.json"
 DONE_KEPT = 10  # started / failed runs kept for the queue's "recently" list
 REPLACE_TRIES = 6  # on Windows a reader (a virus scan, the search indexer) can briefly hold the queue file open
+
+
+def read_object(path: Path) -> dict:
+    """The JSON object in a file; {} when there is no file. A PermissionError (another program holds the file) is tried
+    again a few times, then raised like any other OSError. ValueError when the text is not a JSON object."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))  # (some editors save a BOM)
+            break
+        except FileNotFoundError:
+            return {}
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} does not hold a JSON object")
+    return data
+
+
+def read_for_write(path: Path) -> tuple[dict, Path | None]:
+    """(read_object, None) for a caller that writes the file back. A file whose text cannot be used is renamed to
+    <name>.unreadable-<time>.json first, so it is never written over: ({}, its new path). Raises OSError when the file
+    cannot be read or renamed: write nothing then. Callers hold the file's lock."""
+    try:
+        return read_object(path), None
+    except ValueError as e:
+        why = e
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target, n = path.with_name(f"{path.stem}.unreadable-{stamp}{path.suffix}"), 1
+    while target.exists():
+        n += 1
+        target = path.with_name(f"{path.stem}.unreadable-{stamp}-{n}{path.suffix}")
+    replace_file(path, target)
+    log.warning("%s could not be read (%s). It is kept as %s and a new one is started.", path.name,
+                type(why).__name__, target.name)
+    return {}, target
+
+
+def replace_file(src: Path, dst: Path) -> None:
+    """os.replace, tried again a few times: on Windows a reader holding the file briefly makes it fail."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 class DuplicateJob(ValueError):
@@ -98,42 +150,48 @@ class TrainQueue:
     def __init__(self, path: Path = QUEUE_FILE):
         self.path = Path(path)
         self.lock = QueueLock(self.path.with_suffix(".lock"))
+        self.moved_aside: Path | None = None  # where the last unreadable queue file went (this process)
 
     # ---- storage
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        data.setdefault("waiting", [])
+        """The queue for a method that writes it back: a file that cannot be read now raises OSError, one that cannot
+        be used is moved aside (read_for_write), so the waiting runs are never written over."""
+        data, moved = read_for_write(self.path)
+        self.moved_aside = moved or self.moved_aside
+        return self._shaped(data)
+
+    @staticmethod
+    def _shaped(data: dict) -> dict:
+        for key in ("waiting", "recent"):
+            rows = data.get(key)
+            data[key] = [e for e in rows if isinstance(e, dict)] if isinstance(rows, list) else []
         data.setdefault("paused", False)
-        data.setdefault("recent", [])
         return data
 
     def _write(self, data: dict) -> None:
-        """The queue written whole (callers hold the lock, so one temporary name is enough). On Windows a reader
-        holding the file briefly makes the replace fail: it is tried again, as atomic._replace does (atomic loads
-        PyTorch, and rulz_fleet.py imports this module for QueueLock without it)."""
+        """The queue written whole (callers hold the lock, so one temporary name is enough). replace_file stands in for
+        atomic._replace: atomic loads PyTorch, and rulz_fleet.py imports this module for QueueLock without it."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         try:
             tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-            for attempt in range(REPLACE_TRIES):
-                try:
-                    os.replace(tmp, self.path)
-                    break
-                except PermissionError:
-                    if attempt == REPLACE_TRIES - 1:
-                        raise
-                    time.sleep(0.05 * (attempt + 1))
+            replace_file(tmp, self.path)
         finally:
             with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
 
-    def snapshot(self) -> dict:
-        """{"waiting": [entry], "paused": bool, "recent": [entry with "started" or "error"]}."""
+    def snapshot(self, strict: bool = False) -> dict:
+        """{"waiting": [entry], "paused": bool, "recent": [entry with "started" or "error"]}. Never changes the file. A
+        file that cannot be read shows as an empty queue; strict=True raises (OSError, ValueError) instead, for a
+        caller that acts on an empty queue."""
         with self.lock:
-            return self._read()
+            try:
+                data = read_object(self.path)
+            except (OSError, ValueError):
+                if strict:
+                    raise
+                data = {}
+            return self._shaped(data)
 
     # ---- editing
     def add(self, config: dict, label: str = "", refuse_duplicate: bool = False) -> dict:

@@ -56,6 +56,7 @@ Rotation, flip, crop, scale, colour matching and distortion repair are all appli
 ## Opening and closing
 
 - **Ctrl+O** or drag-and-drop opens a video.
+- A new video starts without your crop and Fixed length, unless **Settings > Keep crop and length for the next video** is on. See [Crop, Rotate and Flip](Clip-Extractor-Crop-Rotate-and-Flip#keep-the-crop-for-the-next-video).
 - **File > Close video** (Ctrl+W) unloads it and clears marks, crop, selection, rotation, flip, colour match and distortion repair.
 - **File > Open last export** (Ctrl+Shift+O) closes the current video and opens the most recent file you exported. It is remembered between runs. The menu item and the **Open last export** button are greyed out when there is no export yet or the file has been moved or deleted.
 

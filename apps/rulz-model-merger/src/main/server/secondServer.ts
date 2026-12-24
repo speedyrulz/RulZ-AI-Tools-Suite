@@ -25,6 +25,8 @@ export const SECOND_STOPPING = 'The second server of the last sweep is still bei
 export interface SecondServerFiles {
   models: Array<{ kind: ModelKind; name: string }>
   loras: string[]
+  /** A sweep over LoRA files: these are loaded one at a time, in place of each other. */
+  oneLoraOf?: string[]
 }
 
 export interface SecondServerDeps {
@@ -178,8 +180,10 @@ export class SecondServer extends EventEmitter {
           }
         }
         const models = (await Promise.all(files.models.map((m) => sizeOf(m.kind, m.name)))).filter((n): n is number => n !== null)
-        const loras = (await Promise.all(files.loras.map((n) => sizeOf('lora', n)))).filter((n): n is number => n !== null)
-        if (models.length) needBytes = Math.max(...models) + loras.reduce((a, b) => a + b, 0)
+        const loraSizes = async (names: string[]): Promise<number[]> => (await Promise.all(names.map((n) => sizeOf('lora', n)))).filter((n): n is number => n !== null)
+        const loras = await loraSizes(files.loras)
+        const largest = Math.max(0, ...(await loraSizes(files.oneLoraOf ?? [])))
+        if (models.length) needBytes = Math.max(...models) + loras.reduce((a, b) => a + b, 0) + largest
       } catch {
         needBytes = null
       }
