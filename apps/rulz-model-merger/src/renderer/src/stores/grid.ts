@@ -957,6 +957,8 @@ useMerge.subscribe((now, was) => {
     // A place that moved must not turn the strength of another LoRA into that of the files.
     axisYKey: isLoraFileKey(s.axisKey) ? followStrengthKey(before, after, s.axisYKey) : followRow(before, after, s.axisYKey)
   }
+  // The swept LoRA is gone and the other one took its row: one LoRA cannot be both settings.
+  if (next.axisYKey === next.axisKey) next.axisYKey = NO_AXIS_KEY
   if (next.axisKey !== s.axisKey || next.loraFileKey !== s.loraFileKey || next.axisYKey !== s.axisYKey) useGrid.setState(next)
 })
 
