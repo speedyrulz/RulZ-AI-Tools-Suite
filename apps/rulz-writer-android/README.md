@@ -77,7 +77,9 @@ computer or to OpenRouter.
   from the phone's copy. Before anything is shared it lists what you should know: scenes changed on both sides (the
   phone's text is used), from an older copy, not written yet, or missing.
 - **Chapters and scenes**: status, rename, move up and down, add, delete (deleted scenes and chapters go to the
-  project's trash on the computer; **Trash** restores them), edit a scene's beats.
+  project's trash on the computer; **Trash** restores them), edit a scene's beats. Since 0.23.0 it opens at the scene you
+  are writing, finds scenes by text or status (also offline), and **Move to chapter** puts a scene at the end of
+  another chapter; in a Guided story it warns you first.
 
 </details>
 
@@ -147,6 +149,9 @@ computer or to OpenRouter.
   in the desktop app or a kept draft on the phone are skipped with the reason. The computer keeps the old text in each
   scene's history, and **Undo** puts back every scene that hasn't changed since (one undo per project, until the next
   replace). If the app is closed in the middle, it does not carry on by itself; Undo is offered.
+  Since 0.23.0 search looks through the story bible too, and works without the computer in the texts on this phone; it
+  names what it could not search. Replace changes scenes only. Replace and Undo need the computer, and stay off until it
+  has opened the project (also just after a reconnect).
 - **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows
   today's words and how many days in a row you met it. Words you type in scenes count once the computer has saved
   them. It counts the words a save adds: the save of an accepted AI result or a restored version doesn't count, but
@@ -170,11 +175,19 @@ computer or to OpenRouter.
   loaded on the computer only.
 - **OpenRouter models** (0.4.0; needs RulZ LLM Suite 0.36.0) ticked **Allow other apps** on the computer are marked
   **OpenRouter** with **Free** or **Paid**; your text goes to OpenRouter when you choose one.
-- **Settings**: the model of the open project; notifications when a job finishes while the app is in the background,
+- **Settings**: the model of the open project; notifications when a job finishes while the app is in the background
+  (writing jobs, and since 0.23.0 adventure passages started on this phone and Guided chapter plans and scenes),
   **Stay connected in the background** (Android shows a small ongoing notification for it); this phone's look, text
   size and line spacing for writing and reading (0.16.0), the writing goal (0.17.0), and name; switch or forget computers.
 
 </details>
+
+## While a job runs
+
+The phone stays awake while a job runs, so its end is not missed. If the connection drops, it stays awake for at most
+10 minutes after the first drop. Each job is told once. Guided jobs are followed only while their project is open: the
+result of one you left is shown when you open the project again. If the connection drops at the moment you start an
+adventure passage, that passage may not notify. The list of running jobs is not kept when Android ends the app.
 
 ## Working offline
 
@@ -210,7 +223,7 @@ computer doesn't have yet.
 <details><summary>What needs the computer</summary>
 
 New projects, Adventures, new scenes, chapters and entries, deleting, changing the
-outline, Write with AI, Guided, State, Check, Interview, Search, Earlier versions and choosing the model. Each says
+outline, Write with AI, Guided, State, Check, Interview, Replace, Earlier versions and choosing the model. Each says
 "This needs your computer" instead of failing.
 
 </details>

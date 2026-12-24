@@ -2,6 +2,7 @@ import { toast } from 'sonner'
 import { create } from 'zustand'
 import { applyChange, pathTo, type Adventure, type AdventureChange, type AdventureEdit, type AdventureJob, type AdventureMeta, type AdventureSetup, type PlayRequest, type RetryRequest } from '@shared/adventure'
 import { errorMessage } from '../lib/format'
+import { noteAdventureStarted } from '../lib/jobWatch'
 import { link } from '../lib/remote'
 import { useUi } from './ui'
 
@@ -61,6 +62,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
     set({ starting: true })
     try {
       const job = await call()
+      noteAdventureStarted(job)
       startedHere.add(job.id)
       if (get().adventure?.id !== job.adventureId) return job
       set((s) => ({ ownJobs: [...s.ownJobs, job.id] }))

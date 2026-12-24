@@ -10,7 +10,7 @@ vi.mock('react', async (orig) => {
     return [h.cells[i], (v: unknown) => (h.cells[i] = typeof v === 'function' ? (v as (x: unknown) => unknown)(h.cells[i]) : v)]
   }
   const useRef = (v: unknown) => useState(() => ({ current: v }))[0]
-  return { ...real, useState, useRef, useCallback: (f: unknown) => f }
+  return { ...real, useState, useRef, useCallback: (f: unknown) => f, useMemo: (f: () => unknown) => f(), useDeferredValue: (v: unknown) => v, useEffect: () => undefined }
 })
 vi.mock('zustand', async () => {
   const { createStore } = await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
