@@ -130,7 +130,7 @@ type Notice = Extract<TimelineItem, { kind: 'notice' }>
 const state = (h: Harness) => h.session.state('p', 0)
 const notices = (h: Harness): Notice[] => h.session.data.timeline.filter((i): i is Notice => i.kind === 'notice')
 /** The notice that has the button now. */
-const button = (h: Harness): string | undefined => state(h).undos?.filter((u) => !u.noGit).at(-1)?.notice
+const button = (h: Harness): string | undefined => state(h).undos?.filter((u) => !u.noGit && !u.lost).at(-1)?.notice
 const back = (h: Harness, prepare?: () => Promise<void>): Promise<void> => h.session.bringBack(button(h), prepare)
 const request = (h: Harness, taskId: string): string => h.session.data.timeline.find((i) => i.kind === 'user' && i.taskId === taskId)!.id
 const undone = (h: Harness): boolean[] => h.session.data.tasks.map((t) => !!t.undone)
@@ -297,6 +297,27 @@ describe.skipIf(!hasGit)('"Bring it back" is refused', { timeout: 60_000 }, () =
       expect(button(h)).toBeUndefined()
       await h.restart()
       expect(button(h)).toBeUndefined()
+    })
+  })
+
+  it('when what it saved can not be read just now: the button stays, and it works later', async () => {
+    let fail = false
+    const h = await undoneOnce([], {
+      wrapSnap: (s) => {
+        const inside = s as unknown as { git: (args: string[], opts?: object) => Promise<unknown> }
+        const run = inside.git.bind(s)
+        inside.git = (args, opts) => (fail && args[0] === 'diff-tree' ? Promise.reject(new Error('git diff-tree failed: made up')) : run(args, opts))
+        return s
+      }
+    })
+    await using(h, async () => {
+      const notice = button(h)
+      fail = true
+      await refused(h, notice, /could not be looked at now/)
+      expect(button(h)).toBe(notice)
+      fail = false
+      await back(h)
+      expect(h.read('a.txt')).toBe('a.txt')
     })
   })
 
@@ -632,6 +653,36 @@ describe.skipIf(!hasGit)('"Bring it back" after Undo', { timeout: 60_000 }, () =
     })
   })
 
+  it('while what it saved is not there, there is no button, but deleting the request still says what is lost', async () => {
+    const h = await harness([write('a.txt'), done, write('b.txt'), done])
+    await using(h, async () => {
+      const a = await h.run('Write a')
+      const b = await h.run('Write b')
+      await h.session.undo(b.id)
+      await h.session.undo(a.id)
+      const ref = join(h.store.snapshotDir(h.root), 'refs/rulz/after-undo', h.session.data.undos!.at(-1)!.point.id)
+      const saved = readFileSync(ref)
+      rmSync(ref)
+      const pressed = button(h)
+      await expect(h.session.bringBack(pressed)).rejects.toThrow('no longer saved')
+      for (const restart of [false, true]) {
+        if (restart) await h.restart()
+        expect(button(h)).toBeUndefined()
+        expect(state(h).undos).toMatchObject([{ lost: true }, { lost: true }])
+        expect([a, b].map((t) => undosLostWith(state(h).undos, t.id))).toEqual([2, 1])
+        const why = await h.session.deleteItem(request(h, a.id), true).then(() => '', (e: Error) => e.message)
+        expect(why).toMatch(/can't bring its work back right now.*Delete it on your computer/)
+        expect(why).not.toContain('can still be brought back')
+      }
+      // It turns up again: so does the button.
+      writeFileSync(ref, saved)
+      await h.restart()
+      expect(button(h)).toBe(pressed)
+      await back(h)
+      expect(h.read('a.txt')).toBe('a.txt')
+    })
+  })
+
   it('ended after the files were back, but before that was saved: a press finishes it', async () => {
     const h = await harness([write('a.txt'), done, write('a.txt', 'two'), done])
     await using(h, async () => {
@@ -665,6 +716,44 @@ describe.skipIf(!hasGit)('"Bring it back" after Undo', { timeout: 60_000 }, () =
       await bring
       expect(h.session.restoring).toBe(false)
     })
+  })
+
+  it('and while "Run again" puts files back, but not during the task it starts', async () => {
+    const seen: boolean[] = []
+    let note = (): void => undefined
+    const h = await harness([write('a.txt'), done, { content: 'Hm.', delay: 300 }], {
+      wrapSnap: (s) => {
+        const restore = s.restore.bind(s)
+        s.restore = async (...args) => {
+          note()
+          const point = await restore(...args)
+          note()
+          return point
+        }
+        return s
+      }
+    })
+    await using(h, async () => {
+      note = () => void seen.push(h.session.restoring)
+      const task = await h.run('Write a')
+      const ended = h.nextEnd()
+      await h.session.redo(task.id, undefined, async () => note())
+      expect(h.session.isRunning).toBe(true)
+      note()
+      await ended
+      expect(seen).toEqual([false, true, true, false])
+      expect(h.read('a.txt')).toBeNull()
+      // The app that is closing then stops that task too, so it does not go on until the time is up.
+      const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+      expect(main).toMatch(/while \(\(s\.isRunning \|\| s\.restoring\).*\{\n\s+\/\/.*\n\s+s\.stop\(\)/)
+    })
+  })
+
+  // index.ts can't run here: only that it is asked is seen.
+  it('the app and its preview do not start meanwhile, but do during a second look', () => {
+    const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+    for (const channel of ['run:start', 'run:preview']) expect(main.slice(main.indexOf(`handle('${channel}'`)).split('\n  })')[0]).toContain('assertFilesStay(path)')
+    expect(main.slice(main.indexOf('const assertFilesStay')).split('\n  }')[0]).toContain('s.busyWith && s.busyWith !== REVIEW_BUSY')
   })
 
   it(`keeps the last ${MAX_UNDOS} undos`, async () => {

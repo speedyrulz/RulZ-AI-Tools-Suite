@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import type { ChangedFile, TaskRecord } from '@shared/types'
 import { SKIP_DIRS } from '../agent/fileTools'
 import { toRel } from '../agent/pathGuard'
-import { allBack, ASIDE_DIR, dropWaiting, holds, inTheWay, noBringBackText, notAsAfterUndo, notStarted, putBack, stillToDo, tryLinks, type Change, type NoBringBack } from './bringBack'
+import { allBack, ASIDE_DIR, codeOf, dropWaiting, holds, inTheWay, noBringBackText, notAsAfterUndo, notStarted, putBack, stillToDo, tryLinks, type Change, type NoBringBack } from './bringBack'
 
 export type { NoBringBack }
 export type Snapshot = NonNullable<TaskRecord['snapshot']>
@@ -425,8 +425,9 @@ export class GitSnapshots implements Snapshotter {
     return join(this.gitDir, 'rulz-left-out', `${commit}.json`)
   }
 
-  /** What a restore point left out, or null when that isn't known. */
-  private async coverageOf(commit: string): Promise<Coverage | null> {
+  /** What a restore point left out, or null when that isn't known. `sure`: an error when it only can't be read now. */
+  private async coverageOf(commit: string, sure = false): Promise<Coverage | null> {
+    if (sure) await this.notLocked(this.coveragePath(commit))
     try {
       const c = JSON.parse(await fs.readFile(this.coveragePath(commit), 'utf8')) as Coverage
       return Array.isArray(c.leftOut) && Array.isArray(c.kept) ? c : null
@@ -471,7 +472,7 @@ export class GitSnapshots implements Snapshotter {
     }
     for (const path of settled(keptRead)) out.push({ path, change: 'created' })
     // What the restore point left out was there before, so it isn't new (it may have shrunk, or no longer be ignored).
-    const coverage = await this.coverageOf(commit)
+    const coverage = await this.coverageOf(commit, !!look)
     const wasLeftOut = coverage ? leftOutTest(coverage) : () => false
     return out.filter((f) => f.change !== 'created' || !wasLeftOut(f.path)).sort((a, b) => a.path.localeCompare(b.path))
   }
@@ -543,7 +544,7 @@ export class GitSnapshots implements Snapshotter {
     const dir = await this.newTmp().catch(early)
     try {
       const saved = await this.takeOut(found.changes, dir).catch(early)
-      await putBack(this.workTree, found.changes, saved, point.id)
+      await putBack(this.workTree, found.changes, saved, point.id, found.emptied)
       await dropWaiting(this.workTree, found.all, point.id).catch(() => undefined)
     } finally {
       await dropTmp(dir)
@@ -560,24 +561,69 @@ export class GitSnapshots implements Snapshotter {
     for (const commit of [point.before, point.after]) await fs.rm(this.coveragePath(commit), { force: true }).catch(() => undefined)
   }
 
+  /**
+   * Git says of a file of its own that it can't read now (another program holds it) that it isn't there. This is an
+   * error then, and none when the file is really gone, or can be read (so what git minds is that it is damaged).
+   */
+  private async notLocked(abs: string): Promise<void> {
+    await fs.open(abs).then(
+      (f) => f.close(),
+      (e: unknown) => {
+        if (!['ENOENT', 'ENOTDIR'].includes(codeOf(e))) throw e
+      }
+    )
+  }
+
+  /** The sizes of what git has of these ids; one that is gone or damaged is left out. */
+  private async sizesInGit(ids: string[]): Promise<Map<string, number>> {
+    const sizes = new Map<string, number>()
+    if (!ids.length) return sizes
+    // "<id> blob <size>", or "<id> missing".
+    for (const line of splitZ(String(await this.git(['cat-file', '--batch-check'], { input: ids.join('\n') + '\n' })).replaceAll('\n', '\0'))) {
+      const [id, type, size] = line.split(' ')
+      if (type === 'missing') await this.notLocked(join(this.gitDir, 'objects', id.slice(0, 2), id.slice(2)))
+      else sizes.set(id, Number(size))
+    }
+    return sizes
+  }
+
+  /** What differs between two commits, or null when what git has of them is gone or damaged. */
+  private async rawDiff(from: string, to: string): Promise<string[] | null> {
+    try {
+      return splitZ(await this.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', from, to]))
+    } catch (e) {
+      // Git names what it could not read, but only the commit when that one's list of files is gone.
+      const lists = await this.git(['log', '--no-walk', '--format=%T', from, to]).catch(() => '')
+      const ids = new Set(`${(e as Error).message} ${String(lists)}`.match(/\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/g))
+      if ((await this.sizesInGit([...ids])).size === ids.size) throw e
+      return null
+    }
+  }
+
   /** Whether both states of an undo are still kept. Quick: the files are not looked at. */
   async hasUndone(point: UndonePoint): Promise<boolean> {
     if (!isPoint(point)) return false
     await this.ensure()
     const refs = String(await this.git(['for-each-ref', '--format=%(refname) %(objectname)', undoneRef(point.id), afterUndoRef(point.id)])).split('\n')
-    return refs.includes(`${undoneRef(point.id)} ${point.before}`) && refs.includes(`${afterUndoRef(point.id)} ${point.after}`)
+    if (refs.includes(`${undoneRef(point.id)} ${point.before}`) && refs.includes(`${afterUndoRef(point.id)} ${point.after}`)) return true
+    for (const ref of [undoneRef(point.id), afterUndoRef(point.id)]) await this.notLocked(join(this.gitDir, ref))
+    return false
   }
 
-  /** What has to be written to bring an undo back (`all`: with what a try that was cut off did), or why that can't be done. */
-  private async checkUndone(point: UndonePoint): Promise<{ changes: Change[]; all: Change[] } | NoBringBack> {
+  /**
+   * What has to be written to bring an undo back (`all`: with what a try that was cut off did, `emptied`: the folders
+   * that one emptied), or why that can't be done. An error: it could not be looked at now, which says nothing.
+   */
+  private async checkUndone(point: UndonePoint): Promise<{ changes: Change[]; all: Change[]; emptied: string[] } | NoBringBack> {
     const missing = (files: string[] = []): NoBringBack => ({ reason: 'missing', files })
     if (!isPoint(point)) return missing()
     await this.ensure()
     if (!(await this.hasUndone(point))) return missing()
-    const coverage = await this.coverageOf(point.before)
+    const coverage = await this.coverageOf(point.before, true)
     // ":100644 100644 <old id> <new id> M", then the path; an all-zero id is a file that isn't there.
-    const raw = await this.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', point.after, point.before]).then(splitZ, () => null)
-    if (!raw || !coverage) return missing()
+    const raw = await this.rawDiff(point.after, point.before)
+    // Without the record of the state after the undo, what that left out would pass for new files.
+    if (!raw || !coverage || !(await this.coverageOf(point.after, true))) return missing()
     const diff: Change[] = []
     for (let i = 0; i + 1 < raw.length; i += 2) {
       const [fromMode, toMode, from, to] = raw[i].slice(1).split(' ')
@@ -592,15 +638,7 @@ export class GitSnapshots implements Snapshotter {
     const all = diff.filter((c) => !notSaved.has(c.path) || written.has(pathKey(c.path)))
 
     // Also asks for the contents themselves: a damaged git folder must show before anything is written.
-    const ids = [...new Set(all.flatMap((c) => (c.to ? [c.to.id] : [])))]
-    const sizes = new Map<string, number>()
-    if (ids.length) {
-      // "<id> blob <size>", or "<id> missing".
-      for (const line of String(await this.git(['cat-file', '--batch-check'], { input: ids.join('\n') + '\n' })).split('\n')) {
-        const [id, type, size] = line.split(' ')
-        if (type === 'blob') sizes.set(id, Number(size))
-      }
-    }
+    const sizes = await this.sizesInGit([...new Set(all.flatMap((c) => (c.to ? [c.to.id] : [])))])
     const lost = all.filter(
       (c) =>
         // A repository that is only a link in ours: its files were never saved.
@@ -608,16 +646,17 @@ export class GitSnapshots implements Snapshotter {
     )
     if (lost.length) return missing(lost.map((c) => c.path))
 
-    const { changes, begun } = (await allBack(this.workTree, all))
-      ? { changes: [], begun: new Set(all.map((c) => c.path)) }
+    const { changes, begun, emptied, strays } = (await allBack(this.workTree, all))
+      ? { changes: [], begun: new Set(all.map((c) => c.path)), emptied: [], strays: [] }
       : await stillToDo(this.workTree, all, point.id)
-    const way = await inTheWay(this.workTree, changes, sizes)
-    if (way.files.length) return { reason: 'in-the-way', files: way.files }
+    const way = await inTheWay(this.workTree, changes, sizes, emptied)
+    const taken = new Set([...way.files, ...strays])
+    if (taken.size) return { reason: 'in-the-way', files: [...taken].sort() }
     // Git goes by size and date where it can; what would be replaced or deleted is read in full.
     const changed = new Set(await notAsAfterUndo(this.workTree, changes))
     for (const f of await this.changedSinceUndo(point.after)) if (!begun.has(f.path)) changed.add(f.path)
     if (changed.size) return { reason: 'changed', files: [...changed].sort() }
-    return { changes: changes.filter((c) => !way.there.has(c.path)), all }
+    return { changes: changes.filter((c) => !way.there.has(c.path)), all, emptied }
   }
 
   private async changedSinceUndo(commit: string): Promise<ChangedFile[]> {

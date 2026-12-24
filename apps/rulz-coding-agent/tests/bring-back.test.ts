@@ -761,7 +761,7 @@ describe.runIf(await gitInstalled())('Bring it back', { timeout: 120_000 }, () =
           { path: 'README.md', from: null, to: held },
           { path: 'readme.md', from: held, to: null }
         ]
-        await expect(putBack(root, changes, new Map([['README.md', 'unused']]), '1')).rejects.toThrow(/^Nothing was brought back: the disk is full/)
+        await expect(putBack(root, changes, new Map([['README.md', 'unused']]), '1', [])).rejects.toThrow(/^Nothing was brought back: the disk is full/)
       } finally {
         Object.defineProperty(process, 'platform', system)
         vi.restoreAllMocks()
@@ -818,6 +818,167 @@ describe.runIf(await gitInstalled())('Bring it back', { timeout: 120_000 }, () =
       await again.bringBack(point)
       // A folder that was empty at that moment may stay.
       expect(Object.fromEntries(Object.entries(tree(p.root)).filter(([f]) => f !== 'old/'))).toEqual(made)
+    })
+
+    /** Brings it back, and the app is ended before write number `k` in the project. Whether it came that far. */
+    async function cutOffAt(p: Project, point: UndonePoint, k: number): Promise<boolean> {
+      let writes = 0
+      const cut = new Promise<boolean>((resolve) => {
+        for (const fn of ['rename', 'copyFile', 'mkdir', 'mkdtemp', 'rmdir', 'unlink', 'link'] as const) {
+          const real = promises[fn] as (...args: unknown[]) => Promise<unknown>
+          vi.spyOn(promises, fn).mockImplementation(((...args: unknown[]) => {
+            const path = String(args[fn === 'copyFile' || fn === 'link' ? 1 : 0])
+            if (!path.startsWith(join(p.root, '/')) || writes++ < k) return real(...args)
+            resolve(true)
+            return new Promise(() => undefined)
+          }) as never)
+        }
+      })
+      const came = await Promise.race([cut, p.snaps.bringBack(point).then(() => false)])
+      vi.restoreAllMocks()
+      return came
+    }
+
+    it.each<[string, Record<string, string>, (root: string) => void]>([
+      [
+        'a file that a folder replaces',
+        { x: 'old', 'keep.txt': 'k', 'z.txt': 'z' },
+        (root) => {
+          drop(root, 'x')
+          put(root, 'x/a.txt', 'a')
+          put(root, 'x/b/deep/c.txt', 'c')
+          put(root, 'z.txt', 'Z')
+        }
+      ],
+      [
+        'a folder that a file replaces',
+        { 'x/a.txt': 'a', 'x/b/deep/c.txt': 'c', 'x/d/e.txt': 'e', 'gone/f.txt': 'f', 'keep.txt': 'k' },
+        (root) => {
+          drop(root, 'x')
+          drop(root, 'gone')
+          put(root, 'x', 'new')
+        }
+      ],
+      [
+        'both at once, inside a folder',
+        { 'in/x/a.txt': 'a', 'in/x/b/c.txt': 'c', 'in/y': 'old', 'in/keep.txt': 'k' },
+        (root) => {
+          drop(root, 'in/x')
+          drop(root, 'in/y')
+          put(root, 'in/x', 'new')
+          put(root, 'in/y/b/d.txt', 'd')
+        }
+      ]
+    ])('cut off before any write, %s: refuses while something else is in there, and a second press finishes', async (_what, before, change) => {
+      const spots = Object.keys(before).some((f) => f.startsWith('in/')) ? ['in/x', 'in/y'] : ['x']
+      let k = 0
+      for (let came = true; came; k++) {
+        const p = project(before)
+        const { point, made } = await undone(p, () => change(p.root))
+        came = await cutOffAt(p, point, k)
+        const again = { ...p, snaps: new GitSnapshots(p.gitDir, p.root) }
+        for (const spot of came ? spots : []) {
+          const there = lstatSync(join(p.root, spot), { throwIfNoEntry: false })
+          if (there?.isFile()) continue
+          const allBack = JSON.stringify(Object.entries(tree(p.root)).filter(([f]) => !f.startsWith('.rulz-bring-back'))) === JSON.stringify(Object.entries(made))
+          for (const mine of ['mine.txt', 'node_modules/m.js', 'empty']) {
+            // Next to files that are all back it is only a new file, and left-out ones may be there.
+            if (allBack && mine !== 'mine.txt') continue
+            if (mine === 'empty') mkdirSync(join(p.root, spot, mine), { recursive: true })
+            else put(p.root, `${spot}/${mine}`, 'my own')
+            const now = tree(p.root)
+            const named = `${spot}/${mine.split('/')[0]}`
+            expect(await again.snaps.whyNotBringBack(point), `step ${k}`).toEqual({ reason: allBack ? 'changed' : 'in-the-way', files: [named] })
+            await expect(again.snaps.bringBack(point)).rejects.toThrow(named)
+            expect(tree(p.root)).toEqual(now)
+            drop(p.root, there ? named : spot)
+          }
+        }
+        expect(await again.snaps.whyNotBringBack(point), `step ${k}`).toBeNull()
+        await again.snaps.bringBack(point)
+        expect(tree(p.root), `step ${k}`).toEqual(made)
+      }
+      expect(k).toBeGreaterThan(8)
+    })
+
+    it('a second press that fails leaves the folders an earlier try emptied as they were', async () => {
+      const p = project({ 'x/a.txt': 'a', 'x/b/c.txt': 'c' })
+      const { point, made } = await undone(p, () => {
+        drop(p.root, 'x')
+        put(p.root, 'x', 'new')
+      })
+      // Two folders of its own and two files moved aside.
+      expect(await cutOffAt(p, point, 4)).toBe(true)
+      const now = tree(p.root)
+      expect(now).toMatchObject({ 'x/b/': 'empty folder' })
+      vi.spyOn(promises, 'copyFile').mockRejectedValue(fail('ENOSPC'))
+      await expect(p.snaps.bringBack(point)).rejects.toThrow(/^Nothing was brought back: the disk is full\. Your files are as they were/)
+      vi.restoreAllMocks()
+      expect(tree(p.root)).toEqual(now)
+      await p.snaps.bringBack(point)
+      expect(tree(p.root)).toEqual(made)
+    })
+
+    it('a file where the folder with the files should come back, that was not moved aside by us, still counts as changed', async () => {
+      const p = project({ x: 'old' })
+      const { point } = await undone(p, () => {
+        drop(p.root, 'x')
+        put(p.root, 'x/a.txt', 'a')
+      })
+      mkdirSync(join(p.root, '.rulz-bring-back', `${point.id}-abc`), { recursive: true })
+      drop(p.root, 'x')
+      mkdirSync(join(p.root, 'x'))
+      await refuses(p, point, 'changed', ['x'], /changed after the undo: x/)
+    })
+
+    it('a second press never deletes the only copy when two names differ only in capital letters (one file, made up here)', async () => {
+      const root = join(base, `case${++n}`)
+      put(root, 'readme.md', 'a')
+      put(root, '.rulz-bring-back/1-abc/0', 'of an earlier try')
+      const outside = join(base, `case${n}-saved`)
+      writeFileSync(outside, 'a')
+      const system = Object.getOwnPropertyDescriptor(process, 'platform')!
+      Object.defineProperty(process, 'platform', { ...system, value: 'darwin' })
+      /** The name on the disk, whatever capitals are asked for. */
+      const real = (path: unknown): string => {
+        const dir = dirname(String(path))
+        const name = existsSync(dir) ? readdirSync(dir).find((f) => f.toLowerCase() === String(path).slice(dir.length + 1).toLowerCase()) : undefined
+        return name ? join(dir, name) : String(path)
+      }
+      vi.doMock('node:fs', async (original) => {
+        const fs = await original<typeof import('node:fs')>()
+        const { lstat, rename, unlink, copyFile } = fs.promises
+        return {
+          ...fs,
+          createReadStream: (path: string) => fs.createReadStream(real(path)),
+          promises: {
+            ...fs.promises,
+            lstat: (path: string) => lstat(real(path)),
+            unlink: (path: string) => unlink(real(path)),
+            rename: (from: string, to: string) => rename(real(from), real(to)),
+            copyFile: (from: string, to: string, mode: number) => copyFile(from, real(to), mode)
+          }
+        }
+      })
+      try {
+        vi.resetModules()
+        const { putBack, stillToDo } = await import('../src/main/project/bringBack')
+        const held = { mode: '100644', id: '2e65efe2a145dda7ee51d1741299f848e5bf752e' }
+        const all = [
+          { path: 'README.md', from: null, to: held },
+          { path: 'readme.md', from: held, to: null }
+        ]
+        const left = await stillToDo(root, all, '1')
+        await putBack(root, left.changes, new Map([['README.md', outside]]), '1', left.emptied)
+        expect(tree(root)).toEqual({ 'README.md': 'a', '.rulz-bring-back/1-abc/0': 'of an earlier try' })
+        // Now it is back, and the other name is not still to go.
+        put(root, '.rulz-bring-back/1-abc/1', 'a')
+        expect(await stillToDo(root, all, '1')).toMatchObject({ changes: [], strays: [] })
+      } finally {
+        vi.doUnmock('node:fs')
+        vi.resetModules()
+        Object.defineProperty(process, 'platform', system)
+      }
     })
 
     // The app is ended after the last file, but before the project was saved: only that is left to do.
@@ -953,6 +1114,52 @@ describe.runIf(await gitInstalled())('Bring it back', { timeout: 120_000 }, () =
       for (const bad of [{ ...point, id: '1' }, { ...point, before: point.after }, { ...point, after: '--output=x' }, { ...point, id: '../../heads/x' }, {} as UndonePoint]) {
         expect(await p.snaps.whyNotBringBack(bad)).toEqual({ reason: 'missing', files: [] })
       }
+    })
+
+    it('a saved record that can not be read now is not called gone; one that is gone or damaged is', async () => {
+      const p = project({ 'a.txt': 'a', 'in/b.txt': 'b' })
+      const { point, after } = await undone(p, () => {
+        put(p.root, 'lost.txt', 'only here')
+        put(p.root, 'in/b.txt', 'B')
+      })
+      const object = (name: string): string => {
+        const id = git(p, 'rev-parse', name)
+        return join(p.gitDir, 'objects', id.slice(0, 2), id.slice(2))
+      }
+      const locked = (path: string): void => {
+        for (const fn of ['open', 'readFile'] as const) {
+          const real = promises[fn] as (...args: unknown[]) => Promise<never>
+          vi.spyOn(promises, fn).mockImplementation(((...args: unknown[]) => (String(args[0]) === path ? Promise.reject(Object.assign(new Error('EBUSY: made up'), { code: 'EBUSY' })) : real(...args))) as never)
+        }
+      }
+      const notNow = async (): Promise<void> => {
+        await expect(p.snaps.whyNotBringBack(point)).rejects.toThrow()
+        await expect(p.snaps.bringBack(point)).rejects.toThrow(/^Nothing was brought back: .*could not be looked at now \(.*\)\. Your files are as they were/)
+        expect(tree(p.root)).toEqual(after)
+        vi.restoreAllMocks()
+      }
+      const records = [point.before, point.after].map((c) => join(p.gitDir, 'rulz-left-out', `${c}.json`))
+      const refs = ['undone', 'after-undo'].map((r) => join(p.gitDir, 'refs/rulz', r, point.id))
+      const objects = [`${point.before}:lost.txt`, `${point.before}:in`, `${point.before}^{tree}`, `${point.after}^{tree}`].map(object)
+      for (const path of [...records, ...refs, ...objects]) {
+        const saved = readFileSync(path)
+        chmodSync(path, 0o666)
+        // Git, which no test can lock out, is shown a file that is not there or damaged instead.
+        for (const spoil of [() => rmSync(path), () => writeFileSync(path, 'junk')]) {
+          spoil()
+          locked(path)
+          await notNow()
+          const why = await p.snaps.whyNotBringBack(point)
+          expect(why, path).toEqual({ reason: 'missing', files: path === objects[0] ? ['lost.txt'] : [] })
+          writeFileSync(path, saved)
+        }
+      }
+      // Git itself fails for a moment, and nothing is wrong with what it saved.
+      const inside = p.snaps as unknown as { git: (args: string[], opts?: object) => Promise<unknown> }
+      const run = inside.git.bind(p.snaps)
+      vi.spyOn(inside, 'git').mockImplementation((args, opts) => (args[0] === 'diff-tree' ? Promise.reject(new Error('git diff-tree failed: made up')) : run(args, opts)))
+      await notNow()
+      expect(await p.snaps.whyNotBringBack(point)).toBeNull()
     })
 
     it('copied restore points (no git) have none', async () => {
