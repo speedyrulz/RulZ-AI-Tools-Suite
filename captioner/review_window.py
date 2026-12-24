@@ -50,13 +50,14 @@ def changed_words(before, now):
     return removed, added
 
 
-def _cut_middle(text, n):
-    return text if len(text) <= n else f"{text[:(n - 1) // 2]}…{text[-(n // 2):]}"
+def _cut_middle(text, n, mark="…"):
+    return text if len(text) <= n else f"{text[:(n - 1) // 2]}{mark}{text[-(n // 2):]}"
 
 
-def _short(text, chars=ERROR_CHARS):
+def _short(text, chars=ERROR_CHARS, word_chars=WORD_CHARS):
     """A reason that fits in a few lines, whatever file names and captions are in it."""
-    return _cut_middle(" ".join(_cut_middle(word, WORD_CHARS) for word in text.split()), chars)
+    return _cut_middle(" ".join(_cut_middle(word, word_chars) for word in text.split()), chars,
+                       " … ")  # with spaces: the two ends are not one long word that can't wrap
 
 
 def _qt_pos(text, i):
@@ -524,8 +525,13 @@ class ReviewWindow(QDialog):
         if self.error.isHidden():
             return
         why, then = self._reason
+        self.error.ensurePolished()
+        self.error.parentWidget().layout().activate()  # the message has just taken the hints' place
+        width, word = self.error.fontMetrics().horizontalAdvance, WORD_CHARS  # one word can't wrap
+        while word > 8 and max(map(width, _short(why, word_chars=word).split()), default=0) > self.error.width():
+            word -= 2
         for chars in range(ERROR_CHARS, 0, -20):
-            self.error.setText(_short(why, chars) + (f"\n{then}" if then else ""))
+            self.error.setText(_short(why, chars, word) + (f"\n{then}" if then else ""))
             self.error.parentWidget().layout().activate()
             if not self.isVisible() or self.error.heightForWidth(self.error.width()) <= self.error.height():
                 break
