@@ -224,11 +224,18 @@ gets **Race these**. It writes one RulZ AI Trainer race config: the recommendati
 row per side you tick, and a `twin` row identical to `current`. The twin is the noise ruler: two equal runs drift apart
 by a few points, so only a gap larger than that, and at least 4 points of mean combined likeness over the second half
 of the run, counts. Every row trains all the steps (nothing is dropped early), so the dialog shows rows x steps and the
-time and cost for that. One race is one seed, which is weak evidence: tick **Also save a second-seed copy** to get the
-same race on seed 1234 (or 42), and trust a row only when it is ahead on both. The race needs likeness probes (face
+time and cost for that. One race is one seed, which is weak evidence, so tick **Also run the second seed**: both seeds
+(42 and 1234) are saved or queued, and steps, time and cost cover both. If only the first could be queued, **Queue seed 2
+only** adds the other one later; it is still there after a restart, for 14 days. The race needs likeness probes (face
 and/or body references). Save, Validate and Queue work as on the page, and RulZ AI Trainer checks the race before it is
 queued. On the Runs tab a race run gets a **Race verdict** card: each row's mean, its gap to `current`, the ruler, and
 ahead / behind / too close to call; it never names a winner when the gap is too small.
+
+When both seeds are found, a **Both seeds** card gives one answer per row: ahead or behind only when both seeds agree, else
+too close to call or *seeds disagree*. It is preliminary until both runs trained to the end. The two runs must use the same
+person's folders and the same settings. The result is kept in `races.json` beside `settings.json` (it stays on this PC), and
+the raced setting on the Recommend tab shows it: *Your race on this person (2 seeds): ...*. With a winner for the same person,
+**Use this side** sets only the settings that side changes, after RulZ AI Trainer checked the config, and **Undo** takes it back.
 
 Some sides cannot race in one run, and the dialog says why: a side that would change settings a race shares (race
 those as two runs), automagic or Keel while LoRA Isolation is on (the trainer trains them as AdamW then; turn Isolation

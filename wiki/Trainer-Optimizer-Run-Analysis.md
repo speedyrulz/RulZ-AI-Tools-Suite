@@ -108,6 +108,10 @@ to call**. It always says it is one seed and names the seed to race next, and ne
 small. A row the trainer stopped early is shown as having left the race. Rows are compared only up to the last step they
 all reached, and when the row they are measured against left the race there is no verdict.
 
+Since 0.42.0 a **Both seeds** card follows when the other seed's run is found. A row is **ahead** or **behind** only when
+both seeds say so; else it is too close to call, or the seeds disagree. It is preliminary until both runs trained to the
+end. The final result is shown on the Recommend tab.
+
 ### Samples
 
 The **Samples** section shows the run's sample images step by step, with the step of the best checkpoint marked, so you can see how the pictures changed around it. Pick a **Step** in the list (the newest is shown first, and the best checkpoint's step is tagged); up to twelve images of that step are shown. If no samples were rendered at the best checkpoint's step, the app says which step is nearest.
