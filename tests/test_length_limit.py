@@ -160,8 +160,8 @@ def test_recaption_dialog_asks_about_the_only_too_long_ones():
     assert _head_and_ok(d) == ("Re-caption 1 flagged image", True)
     d.long_box.setChecked(True)
     assert d.include_too_long and _head_and_ok(d) == ("Re-caption 3 flagged images", True)
-    d = RecaptionDialog(0, [], 400, too_long=1)
-    assert d.include_too_long and d.long_box.text() == "Also re-caption 1 that is only too long"
-    assert _head_and_ok(d) == ("Re-caption 1 flagged image", True)
-    d.long_box.setChecked(False)
+    d = RecaptionDialog(0, [], 400, too_long=1)  # nothing is replaced that was not asked for
+    assert not d.include_too_long and d.long_box.text() == "Also re-caption 1 that is only too long"
     assert _head_and_ok(d) == ("Re-caption 0 flagged images", False)
+    d.long_box.setChecked(True)
+    assert _head_and_ok(d) == ("Re-caption 1 flagged image", True)

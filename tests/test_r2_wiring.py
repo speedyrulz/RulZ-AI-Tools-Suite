@@ -2,6 +2,8 @@
 Send folder warns about trigger words, the token limit reaches the model and the preview, Re-caption flagged counts
 the too-long ones apart, and a run says how long it still takes."""
 import os
+import time
+from types import SimpleNamespace
 import sys
 
 import pytest
@@ -293,7 +295,35 @@ def test_the_engine_tells_what_it_skipped():
         e._q.put(p)
     assert e.skips() == (0, 0)
     e.drop(["b", "c", "not queued"])
+    e.drop(["c", "b"])  # removed again after being added again
     assert e.skips() == (0, 2)
+    while not e._q.empty():
+        path, _ = e._take(SimpleNamespace(submit=lambda *a: None), 64) or (None, None)
+    assert e.skips() == (2, 0) and e._held == 2
+
+
+def test_removing_20000_waiting_images_is_quick():
+    from captioner.backend import CaptionEngine
+    e = CaptionEngine()
+    paths = [f"p{i}" for i in range(20_000)]
+    for p in paths:
+        e._q.put(p)
+    e._total = len(paths)
+    e.progress.connect(lambda *_: e.skips())  # as the window does for its time left
+    start = time.perf_counter()
+    e.drop(paths)
+    assert e._take(None, 64) is None and e.skips() == (20_000, 0)
+    assert time.perf_counter() - start < 3  # 14 s when each one looked through the queue
+
+
+def test_vast_is_stopping_once_the_user_ended_the_run():
+    from captioner.vast_engine import VastEngine
+    e = VastEngine()
+    assert not e.stopping
+    e.active = True
+    assert not e.stopping
+    e.cancel("destroy")
+    assert e.stopping
 
 
 def test_stopping_shows_no_time(w, tmp_path, clock):

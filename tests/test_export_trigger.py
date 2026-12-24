@@ -147,3 +147,17 @@ def test_the_repeats_box_fits_its_row(tmp_path):
         d.close()
     finally:
         app.setStyleSheet(before)
+
+
+def test_a_trigger_changed_behind_the_window_is_shown_before_exporting(tmp_path):
+    items = [(_img(tmp_path / "a", "x.png"), "ohwx, a cat", False)]
+    now = ["ohwx"]
+    d = _dialog(tmp_path, items, lambda p: now[0], {"leave_out_trigger": True})
+    d.fresh = lambda: items
+    assert d.trigger_box.isChecked()
+    now[0] = "sks"
+    d.start()
+    assert d.worker is None and "trigger word changed" in d.error.text()
+    d.start()
+    _wait(d)
+    assert d.finished_path
