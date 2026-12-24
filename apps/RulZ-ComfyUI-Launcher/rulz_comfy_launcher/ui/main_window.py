@@ -54,6 +54,7 @@ from .render_guard import RenderGuard
 from .report_ui import StartReports
 from .stop_dialogs import PendingLine
 from . import server_menu
+from .queue_rescue import QueueRescue
 from .switch import CANCEL_TIP, SwitchControl
 from . import drive_check
 from .drive_check import DriveReading
@@ -622,6 +623,7 @@ class MainWindow(QMainWindow):
         self.idle = IdleTracker()
         self.guard = RenderGuard(self)   # asks before a render is stopped, waits for queues, keeps the PC awake
         self.switch = SwitchControl(self)   # "Switch to this server"
+        self.rescue = QueueRescue(self)   # saves the queue on a restart; before the window's own connects below
         self._jobs: dict[str, JobTracker] = {}         # profile id -> the finished jobs of its run
         self._job_failures = FailureLimiter()
         self.phone = PhoneAlerts(store.path, self)     # alerts to the phone, apart from the tray messages
@@ -939,6 +941,7 @@ class MainWindow(QMainWindow):
         self.pending_line = PendingLine()
         self.pending_line.cancel_clicked.connect(self._cancel_pending_current)
         column.addWidget(self.pending_line)
+        column.addWidget(self.rescue.panel)
 
         self.tabs = QTabWidget()
         column.addWidget(self.tabs, 1)
@@ -1356,10 +1359,8 @@ class MainWindow(QMainWindow):
         else:
             action = "Stop"
         waits = self.guard.pending(profile.id)
-        switching = self.switch.line_for(profile.id)
-        row.pending.set_cancel_tip(CANCEL_TIP if switching else "")
-        if row.update_row(profile.name, sub, tone, profile.checked, action,
-                          waits.short_text() if waits else switching, waits.text() if waits else switching):
+        short, line = self._pending_text(profile.id, waits, row.pending)
+        if row.update_row(profile.name, sub, tone, profile.checked, action, short, line):
             self._fit_row(self._items[profile.id], row)
         row.button.setToolTip({"Start": "Start this configuration", "Stop": "Stop this instance",
                                "Force": "It is still stopping. End it now."}[action])
@@ -1459,7 +1460,8 @@ class MainWindow(QMainWindow):
                              f"Delete the configuration '{profile.name}'?\n\n"
                              "This only removes it from the launcher. "
                              + ("Nothing in its ComfyUI folder is touched." if profile.is_windows
-                                else "Nothing inside WSL is touched."),
+                                else "Nothing inside WSL is touched.")
+                             + (" Its saved jobs are kept." if self.rescue.saved_for(profile.id) else ""),
                              "Delete", danger=True):
             return
         if self.manager.is_busy(profile.id) or self.store.find(profile.id) is not profile:
@@ -1549,9 +1551,7 @@ class MainWindow(QMainWindow):
         waits = self.guard.pending(profile.id)
         self.stop_menu_button.setVisible(state == State.RUNNING)
         self.stop_menu_button.setEnabled(state == State.RUNNING and (waits is None or waits.kind != STOP_LATER))
-        switching = self.switch.line_for(profile.id)
-        self.pending_line.set_cancel_tip(CANCEL_TIP if switching else "")
-        self.pending_line.set_pending(waits.text() if waits else switching)
+        self.pending_line.set_pending(self._pending_text(profile.id, waits, self.pending_line)[1])
         self.restart_button.setEnabled(state in (State.STARTING, State.RUNNING))
         self.open_button.setEnabled(state == State.RUNNING or external)
         self.open_logs_button.setEnabled(bool(profile.log_to_file))
@@ -1576,6 +1576,17 @@ class MainWindow(QMainWindow):
         url = inst.url if inst is not None and inst.active else instance_url(profile)
         self.url_label.setText(page_url(url, profile.open_rulzflow))
         self.reports.show_for(profile.id)
+        self.rescue.show()
+
+    def _pending_text(self, profile_id: str, waits, line: PendingLine) -> tuple[str, str]:
+        """(short, long) text of what is going on or waits for this server, with the matching tip on Cancel."""
+        moving, tip, can_cancel = self.rescue.line_for(profile_id)
+        switching = self.switch.line_for(profile_id)
+        if moving:
+            line.set_cancel_tip(tip, can_cancel)
+            return moving, moving
+        line.set_cancel_tip(CANCEL_TIP if switching else "")
+        return (waits.short_text(), waits.text()) if waits else (switching, switching)
 
     def _on_report_changed(self, profile_id: str):
         if self._current is not None and self._current.id == profile_id:
@@ -1653,7 +1664,9 @@ class MainWindow(QMainWindow):
 
     def _cancel_waiting(self, profile_id: str) -> None:
         """Cancel on a row or in the header: the switch to it, or what waits for its queue."""
-        if self.switch.line_for(profile_id):
+        if self.rescue.line_for(profile_id)[0]:
+            self.rescue.cancel_by_user(profile_id)
+        elif self.switch.line_for(profile_id):
             self.switch.cancel_by_user()
         else:
             self.guard.cancel_by_user(profile_id)
@@ -2418,7 +2431,8 @@ class MainWindow(QMainWindow):
         tracker = self._jobs.get(profile_id)
         if tracker is None:
             return
-        read = tracker.reading(status.running, status.pending)
+        # While jobs are taken off or queued again the queue may look empty: that is not "Queue finished".
+        read = tracker.reading(max(status.running, int(self.rescue.holds(profile_id))), status.pending)
         self._tell_queue_done(profile_id, tracker.finished())
         held = self._job_failures.due(profile_id)
         if held and self.notifier is not None:

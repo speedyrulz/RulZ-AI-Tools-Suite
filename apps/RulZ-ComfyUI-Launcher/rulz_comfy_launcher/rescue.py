@@ -487,18 +487,19 @@ class Look:
             count[reason] += 1
         lines = []
         if count[SKIP_RENDER]:
-            lines.append(f"{_jobs(count[SKIP_RENDER])} from RulZ Render. Render shows them as lost, and you can "
-                         "send them again there.")
+            them = "it" if count[SKIP_RENDER] == 1 else "them"
+            lines.append(f"{_jobs(count[SKIP_RENDER])} from RulZ Render. Render shows {them} as lost, and you can "
+                         f"send {them} again there.")
         if count[SKIP_MERGE]:
             one = count[SKIP_MERGE] == 1
             lines.append(f"{count[SKIP_MERGE]} merge{'' if one else 's'} from RulZ Model Merger. Start "
                          f"{'it' if one else 'them'} again there.")
         if count[SKIP_SIGNIN]:
-            lines.append(f"{_jobs(count[SKIP_SIGNIN])} with paid ComfyUI API nodes. ComfyUI does not give their "
+            lines.append(f"{_jobs(count[SKIP_SIGNIN])} with paid ComfyUI API nodes. ComfyUI does not give the "
                          "sign-in back.")
         if count[SKIP_UNKNOWN]:
             lines.append(f"{_jobs(count[SKIP_UNKNOWN])} with a node that the server gives no details about, so it "
-                         "is not known whether they need a sign-in.")
+                         "is not known whether a sign-in is needed.")
         if count[SKIP_VALUE]:
             lines.append(f"{_jobs(count[SKIP_VALUE])} with a value that the server does not give back clearly, so it "
                          "could become a different job.")
@@ -1447,11 +1448,12 @@ class TakeOff(_Flow):
 
 class PutBack(_Flow):
     """The server was not stopped after ``stop_now``: give it its jobs again. This works once, and from its start on
-    nothing is sent by itself any more, also when it is dropped."""
+    nothing is sent by itself any more, also when it is dropped. ``why``: for the outcome's text."""
 
-    def __init__(self, book: Book, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, book: Book, clock: Callable[[], float] = time.monotonic, why: str = "it was cancelled."):
         super().__init__(clock)
         self.book = book
+        self._why = why
 
     def run(self) -> Flow:
         if self.book.busy:
@@ -1460,7 +1462,7 @@ class PutBack(_Flow):
             return self._nothing(self.book, "There is nothing to put back now.")
         self.book.busy = True
         try:
-            return (yield from self._put_back(self.book, "it was cancelled."))
+            return (yield from self._put_back(self.book, self._why))
         finally:
             self.book.busy = False
 

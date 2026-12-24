@@ -25,7 +25,7 @@ from ..afterqueue import RESTART, STOP, AfterQueue, BusyTracker, Deferred
 from ..awake import SILENT_LIMIT_SECONDS, KeepAwake
 from ..instance import State
 from . import drive_check, stop_dialogs
-from .stop_dialogs import CANCEL, LATER, NOW
+from .stop_dialogs import CANCEL, LATER, NOW, RESCUE
 
 FRESH_READ_MS = 1000
 AWAKE_CHECK_MS = 60_000
@@ -88,9 +88,11 @@ class RenderGuard(QObject):
             self._asked_about.remove(server_id)
 
     def holds(self, server_id: str) -> bool:
-        """The user is being asked about it, or is about to be: nothing happens to it by itself."""
+        """The user is being asked about it, or is about to be, or its jobs are on their way (queue_rescue.py):
+        nothing happens to it by itself."""
         return (server_id in self._asked_about or None in self._asked_about
-                or server_id in self._reads or self._all_reads is not None)
+                or server_id in self._reads or self._all_reads is not None
+                or self._window.rescue.holds(server_id))
 
     def on_reading(self, server_id: str, busy: bool) -> None:
         if not self._running(server_id):
@@ -147,7 +149,7 @@ class RenderGuard(QObject):
     def sync_awake(self) -> None:
         window = self._window
         enabled = window.store.settings.keep_awake and window.control_available()
-        for server_id in self.awake.update(enabled, self.tracker):
+        for server_id in self.awake.update(enabled, self.tracker, window.rescue.needs_pc()):
             self._log(server_id, f"No answer for {SILENT_LIMIT_SECONDS / 3600:.0f} hours. The PC is not kept "
                                  "awake for this server any more.")
         if self.awake.on != self._awake_timer.isActive():
@@ -160,10 +162,11 @@ class RenderGuard(QObject):
         self._window.statusBar().showMessage(message, 10000)
 
     # -- waiting for the queue ----------------------------------------------
-    def cancel_deferred(self, server_id: str | None = None, reason: str = "") -> None:
+    def cancel_deferred(self, server_id: str | None = None, reason: str = "", keeps_running: bool = False) -> None:
         """Drop what waits for the queue of one server, or of every server (None), the quick looks before a
         question, and a switch that involves it. ``reason`` is written in the log of each server that had
-        something waiting."""
+        something waiting. Unless it ``keeps_running``, the server is stopped now, or the launcher closes: that
+        ends the work on its saved jobs too."""
         switch = self._window.switch
         if server_id is None or switch.concerns(server_id):
             switch.cancel(reason)
@@ -171,6 +174,8 @@ class RenderGuard(QObject):
             for reading in self._all_reads or ():
                 reading.cancel()
             self._all_reads = None
+        if not keeps_running:
+            self._window.rescue.interrupt(server_id)
         for one in (list(set(self._reads) | set(self.after.ids())) if server_id is None else [server_id]):
             self._drop(one, reason)
 
@@ -194,7 +199,7 @@ class RenderGuard(QObject):
         if item is not None:
             what = "restart" if item.kind == RESTART else "stop"
             self.cancel_deferred(server_id, f"The {what} that was waiting for the queue was cancelled. The "
-                                            "server keeps running.")
+                                            "server keeps running.", keeps_running=True)
 
     def _arm(self, server_id: str, kind: str, payload=None) -> None:
         again = self.after.get(server_id)
@@ -209,6 +214,8 @@ class RenderGuard(QObject):
 
     def stop_when_done(self, server_id: str) -> None:
         """The command of its own: no question, only for a running server."""
+        if self._window.rescue.refuses(server_id):
+            return
         if self._open() and self._running(server_id):
             self._arm(server_id, STOP)
 
@@ -310,7 +317,7 @@ class RenderGuard(QObject):
         if result is not None and self._checking(server_id):
             self.tracker.reading(server_id, sum(result) > 0)   # no regular readings yet: this is the latest
             self.sync_awake()
-        if self.tracker.busy(server_id):
+        if self.tracker.busy(server_id) or self._window.rescue.sending(server_id):
             return True
         if result is None:
             return self.tracker.seen_busy(server_id)
@@ -322,7 +329,8 @@ class RenderGuard(QObject):
 
     def _known_busy(self, server_id: str) -> bool:
         """Known without a look. A server being checked is always looked at: no readings keep it up to date."""
-        return self.tracker.busy(server_id) and not self._checking(server_id)
+        return ((self.tracker.busy(server_id) or self._window.rescue.sending(server_id))
+                and not self._checking(server_id))
 
     def _when_known(self, server_id: str, kind: str, go: Callable[[bool, bool], None]) -> None:
         """Call ``go(may be rendering, no answer now)``: at once for a server known to be busy, else after
@@ -348,7 +356,7 @@ class RenderGuard(QObject):
 
     # -- the question -------------------------------------------------------
     def _ask(self, server_id: str | None, title: str, text: str, details: str, now_text: str,
-             later: bool = True) -> str:
+             later: bool = True, **options) -> str:
         window = self._window
         if window._in_tray or window.isMinimized():
             window.show_and_raise()   # from the tray menu: a question nobody sees would block the window
@@ -356,12 +364,12 @@ class RenderGuard(QObject):
         self._boxes_open += 1
         try:
             with self._question(server_id):
-                return stop_dialogs.ask_when(window, title, text, details, now_text, later)
+                return stop_dialogs.ask_when(window, title, text, details, now_text, later, **options)
         finally:
             self._boxes_open -= 1
             window._start_questions -= 1
 
-    def _ask_one(self, server_id: str, silent: bool, kind: str) -> str:
+    def _ask_one(self, server_id: str, silent: bool, kind: str, offer=None) -> str:
         """Waiting for the queue needs readings, which a server being checked does not have yet: only now or
         not at all then."""
         name = self._window._profile_name(server_id)
@@ -387,7 +395,8 @@ class RenderGuard(QObject):
         if item is not None:
             details += f"\n\nWaiting already: {item.text()[0].lower()}{item.text()[1:]}."
         title, now_text = ("Restart", "Restart now") if kind == RESTART else ("Stop", "Stop now")
-        return self._ask(server_id, f"{title} '{name}'?", text, details, now_text, later)
+        options = {} if offer is None else {"offer": offer}
+        return self._ask(server_id, f"{title} '{name}'?", text, details, now_text, later, **options)
 
     # -- the buttons --------------------------------------------------------
     def stop(self, server_id: str) -> None:
@@ -396,6 +405,10 @@ class RenderGuard(QObject):
         if not self._open() or not self._live(server_id):
             self._stop_now(server_id)   # starting or queued: nothing renders
             return
+        if self._window.rescue.may_stop(server_id):
+            self._stop_now(server_id)   # its jobs are in a file, and the user has given up the running one
+            return
+        self._window.rescue.before_stop(server_id)
 
         def go(busy: bool, silent: bool) -> None:
             if busy:
@@ -430,10 +443,10 @@ class RenderGuard(QObject):
 
     def restart(self, profile) -> None:
         """Everything uses the settings of this moment: the user may type on while the queue is looked at."""
-        if self._boxes_open:
-            return
         window = self._window
         server_id = profile.id
+        if self._boxes_open or window.rescue.refuses(server_id):
+            return
         wanted, catalog = profile.snapshot(), window.catalog_for(profile)
         accepted: set[str] = set()
         first_run = self._run_of(server_id)
@@ -458,11 +471,14 @@ class RenderGuard(QObject):
             window._restart_now(settled[0][0], catalog, settled[1])
 
         def go(busy: bool, silent: bool) -> None:
-            confirmed = False
+            confirmed, saving = False, None
             while True:
                 if busy and not confirmed:
                     run = self._run_of(server_id)
-                    answer = self._ask_one(server_id, silent, RESTART)
+                    offer = window.rescue.offer(server_id)
+                    answer = self._ask_one(server_id, silent, RESTART, offer)
+                    if offer is not None:
+                        offer.close()
                     if answer == CANCEL:
                         return
                     if not self._same_run(server_id, run):
@@ -472,6 +488,7 @@ class RenderGuard(QObject):
                         self._arm(server_id, RESTART, (wanted, catalog, frozenset(accepted)))
                         return
                     confirmed = True
+                    saving = offer if answer == RESCUE else None
                 # Again: something may have started since the first check. Asks only about what is new.
                 run = self._run_of(server_id)
                 settled = settle()
@@ -482,6 +499,10 @@ class RenderGuard(QObject):
                     return
                 busy = self.tracker.busy(server_id)   # a job may have come during that question
                 silent = False
+                if saving is not None:
+                    self.cancel_deferred(server_id, "Restart was pressed, so nothing waits for the queue any more.")
+                    window.rescue.begin(wanted, catalog, frozenset(accepted), saving)
+                    return
                 if confirmed or not busy:
                     restart_now(settled)
                     return
@@ -587,7 +608,9 @@ class RenderGuard(QObject):
             return
         if self._all_reads is not None:
             return
-        live = self._live_ids()
+        # One whose jobs are being saved is stopped without a question once they are in the file (``may_stop``).
+        self._window.rescue.before_stop()
+        live = [i for i in self._live_ids() if not self._window.rescue.may_stop(i)]
         known = {i: self._run_of(i) for i in live if self._known_busy(i)}
         self._look_at_all([i for i in live if i not in known], lambda results: self._stop_all_known(results, known))
 
@@ -596,8 +619,9 @@ class RenderGuard(QObject):
         if a regular reading said idle while the others were looked at: that is one reading, not a done queue."""
         window, manager = self._window, self._window.manager
         busy = [i for i in self._live_ids()
-                if known.get(i) == self._run_of(i)
-                or (self._doubt(i, results[i]) if i in results else self.tracker.busy(i))]
+                if not window.rescue.may_stop(i)
+                and (known.get(i) == self._run_of(i)
+                     or (self._doubt(i, results[i]) if i in results else self.tracker.busy(i)))]
         if not busy:
             self._stop_all_now()
             return
@@ -638,6 +662,10 @@ class RenderGuard(QObject):
         too: its readings begin when the check says that it runs, and until then nothing can stop it."""
         manager = self._window.manager
         self._window.switch.cancel("Stop all was pressed.")
+        for server_id in self._window.rescue.ids():
+            if self._window.rescue.may_stop(server_id):
+                self.cancel_deferred(server_id, "Stop all was pressed, so nothing waits for the queue any more.")
+                manager.stop(server_id)
         running = set(self._live_ids())
         for server_id in running:
             if server_id in asked or self.tracker.busy(server_id):
@@ -665,9 +693,10 @@ class RenderGuard(QObject):
         kept_ids = set(window.manager.detached_ids())
         busy = [i for i in self._live_ids() if self.tracker.busy(i)]
         name = window._profile_name
-        return stop_dialogs.closing_details(
+        details = stop_dialogs.closing_details(
             [name(i) for i in busy if i not in kept_ids], [name(i) for i in busy if i in kept_ids],
             [(name(i), self.after.get(i).kind) for i in self.after.ids() if i in kept_ids])
+        return "\n\n".join(text for text in (details, window.rescue.closing_text()) if text)
 
     def release(self) -> None:
         """The launcher exits: nothing waits any more and the PC may sleep."""

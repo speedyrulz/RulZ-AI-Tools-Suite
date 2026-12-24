@@ -21,7 +21,8 @@ do not: they end with 0 when nothing runs, and with 5 when the closed launcher l
 be up ([Servers that keep running](ComfyUI-Launcher-Keep-Running)); start the launcher, then stop it again. `--stop` and `POST /stop` also reach a running server whose
 configuration was deleted ("(configuration deleted)" in the status), by its name or id; `--start` does not.
 A stop from `rcl` or the control service is carried out at once: it never asks, also when the server is rendering, and it
-drops a stop or restart that waits for the queue. Exit codes:
+drops a stop or restart that waits for the queue. It never saves the waiting jobs; jobs that a restart in the window has
+saved already are kept and offered there. Exit codes:
 
 | Code | Meaning |
 | --- | --- |

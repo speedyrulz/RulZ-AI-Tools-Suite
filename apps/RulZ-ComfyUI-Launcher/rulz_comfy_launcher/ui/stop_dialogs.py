@@ -1,8 +1,9 @@
 """The questions before a server that is rendering is stopped, and the line that shows a waiting stop."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy, QWidget
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy,
+                               QWidget)
 
 from . import theme
 from .widgets import ElidedLabel
@@ -10,14 +11,36 @@ from .widgets import ElidedLabel
 NOW = "now"
 LATER = "later"
 CANCEL = "cancel"
+RESCUE = "rescue"
 
 LATER_TEXT = "When the queue is done"
+RESCUE_TEXT = "Now, and queue the jobs again"
+RUNNING_TEXT = "Also queue the running job again. It starts from the beginning."
 
 
-def ask_when(parent, title: str, text: str, details: str, now_text: str, can_wait: bool = True) -> str:
+class _WideBox(QMessageBox):
+    """Qt limits the width of a message box, on a screen of about 1100 points (1920 pixels at 175 %) to less than
+    four buttons need: they overlapped. It does so when it is shown and at each change of its content."""
+
+    def event(self, event) -> bool:
+        result = super().event(event)
+        if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.ShowToParent, QEvent.Type.Show):
+            self.keep_width()
+        return result
+
+    def keep_width(self) -> None:
+        layout = self.layout()
+        need = min(layout.totalMinimumSize().width(), self.screen().availableGeometry().width())
+        if self.isVisible() and self.width() < need:
+            self.setFixedSize(need, layout.totalHeightForWidth(need) if layout.hasHeightForWidth() else self.height())
+
+
+def ask_when(parent, title: str, text: str, details: str, now_text: str, can_wait: bool = True,
+             offer=None) -> str:
     """Now, when the queue is done, or not at all. The safe answer is the default and the one red button.
-    ``can_wait`` False: only now or not at all."""
-    box = QMessageBox(QMessageBox.Icon.Question, title, text, QMessageBox.StandardButton.NoButton, parent)
+    ``can_wait`` False: only now or not at all. ``offer`` (queue_rescue.Offer), before a restart: now, with the
+    jobs queued again. The box opens at once; that button can be used when the offer has looked at the queue."""
+    box = _WideBox(QMessageBox.Icon.Question, title, text, QMessageBox.StandardButton.NoButton, parent)
     box.setTextFormat(Qt.TextFormat.PlainText)   # a configuration's name is never read as HTML
     box.setInformativeText(details)
     now = box.addButton(now_text, QMessageBox.ButtonRole.DestructiveRole)
@@ -26,12 +49,34 @@ def ask_when(parent, title: str, text: str, details: str, now_text: str, can_wai
     if can_wait:
         later = box.addButton(LATER_TEXT, QMessageBox.ButtonRole.AcceptRole)
         theme.set_role(later, primary=True)
+    rescue = running = None
+    if offer is not None:
+        rescue = box.addButton(RESCUE_TEXT, QMessageBox.ButtonRole.ActionRole)
+
+        def show() -> None:
+            # Nothing is added or taken away in the row of buttons, so none moves under the mouse.
+            nonlocal running
+            box.setInformativeText(f"{details}\n\n{offer.text()}")
+            rescue.setEnabled(offer.can_offer)
+            if offer.can_save_running and running is None:
+                running = QCheckBox(RUNNING_TEXT)
+                box.setCheckBox(running)
+            box.keep_width()
+
+        show()
+        offer.changed.connect(show)
+        offer.begin()
     cancel = box.addButton(QMessageBox.StandardButton.Cancel)
     box.setDefaultButton(later if later is not None else cancel)
     box.setEscapeButton(cancel)
     box.exec()
     clicked = box.clickedButton()
+    if offer is not None:
+        offer.changed.disconnect(show)
+        offer.with_running = running is not None and running.isChecked()
     box.deleteLater()   # a child of the window: it would stay until the launcher closes
+    if rescue is not None and clicked is rescue:
+        return RESCUE
     return NOW if clicked is now else LATER if later is not None and clicked is later else CANCEL
 
 
@@ -114,8 +159,9 @@ class PendingLine(QWidget):
     def text(self) -> str:
         return self._label.text()
 
-    def set_cancel_tip(self, tip: str = "") -> None:
+    def set_cancel_tip(self, tip: str = "", enabled: bool = True) -> None:
         self.cancel.setToolTip(tip or "Do not wait for the queue any more. The server keeps running.")
+        self.cancel.setEnabled(enabled)
 
     def set_pending(self, text: str, tip: str = "") -> bool:
         """Show ``text`` ("" hides the line). True when the line appeared or went."""

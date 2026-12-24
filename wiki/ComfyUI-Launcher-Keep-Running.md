@@ -37,6 +37,8 @@ differently:
 - Such a server may be rendering while it is "Checking", so Stop, Restart and Stop all look at its queue first and
   ask when it is busy. Stop and Restart can only wait for the queue once the check is done; with Stop all it can wait
   at once.
+- **Now, and queue the jobs again** (when **Restart** asks) is offered once the check is done. Jobs that an earlier launcher
+  saved and did not queue again are shown in the header.
 - A server whose configuration was deleted while the launcher was closed has no line in the list,
   but it is shown in `rcl --status`, `GET /status` and the tray tip as "<name> (configuration
   deleted)", a tray message says so, and **Stop all** stops it, as does `rcl --stop` (or `POST /stop`)

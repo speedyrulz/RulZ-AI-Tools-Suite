@@ -58,6 +58,9 @@ class SwitchControl(QObject):
         status = self.status()
         if status is not None:
             return f"A switch to '{status.target_name}' is under way. Cancel it first."
+        saving = self._window.rescue.moving()
+        if saving:
+            return f"The waiting jobs of '{saving}' are being moved. Wait until that is done."
         if not self._window.guard.may_ask():
             return "A question is open or Stop all is under way. Finish that first."
         return logic.refusal(profile, self.servers())

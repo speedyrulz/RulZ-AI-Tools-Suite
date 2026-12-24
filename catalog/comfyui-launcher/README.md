@@ -109,6 +109,8 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 - **Asks before a render is stopped.** Stop, Restart and Stop all ask first when a server is rendering: now, when
   the queue is done, or not at all. **Stop when the queue is done** is also in the small menu next to Stop. What
   waits is shown in the list and in the header, with **Cancel**. See "Stopping when the queue is done" below.
+- **Restarts without losing the queue.** Restart can also save the waiting jobs, restart the server and queue them
+  again. See "Restarting with the queue" below.
 - **Switch to this server.** Right click a configuration (or use its menu in the tray) to stop the servers that share
   a GPU or the port with it and then start it. See "Switching to another server" below.
 - **Keeps the PC awake.** While a server renders or has jobs waiting, Windows does not go to sleep by itself. On by
@@ -420,6 +422,37 @@ name through the Windows `nvidia-smi`; the numbers still go to `--cuda-device`.
 - Waiting needs the launcher. The question on closing it names the servers that would lose their job, and the waiting
   stops and restarts that would be dropped.
 
+### Restarting with the queue
+
+- **The choice.** When Restart asks, **Now, and queue the jobs again** saves the waiting jobs in a file, takes them off
+  the server, restarts it and queues them again in the same order. The box says how many jobs that is and which ones a
+  restart always loses. A tick box adds the running job, which then starts from the beginning; it is off by default.
+- **Progress** is shown on the configuration's row and in the header. **Cancel** gives the server its jobs back, and
+  it keeps running. If anything is not certain (the server answers too slowly, a new job cannot be saved, a check of
+  the restart fails), the server is not restarted, its jobs are put back, and the log and the status bar say why.
+- **After the restart** the jobs are queued by themselves once, when the new server has printed that it is ready. After
+  a failed start, a crash, a Stop, or when the launcher was closed, they are not: the header then says "3 saved jobs",
+  with **Queue again**, **Discard** and **Details**. Jobs of a deleted configuration are offered for the selected one.
+- **Never twice by itself.** A job that may have been rendered or queued already is only queued again after a question
+  that says so.
+- **Not saved:** jobs from RulZ Render and merges from RulZ Model Merger (start them again there), jobs with paid
+  ComfyUI API nodes (their sign-in cannot be saved), and jobs with a node or value the server does not describe
+  clearly. At most 1000 jobs or 64 MB in one restart, and 20 restarts with jobs left.
+- **What can still be lost or need you:**
+  - A job that arrives while the server is stopping cannot be saved. The log says that one may have arrived. Now and
+    then it says so although none did.
+  - When ComfyUI hides its log (`--verbose WARNING` or higher), such a job is not noticed, the running job is
+    always left to you, and you press **Queue again** yourself.
+  - The running job is also left to you when the last lines of the server's output did not arrive.
+  - A value that looks exactly like a link between two nodes cannot be told apart from one.
+  - An output that the new server refuses is left out; the message says so.
+  - If a program sends a job again under the same id while the jobs are taken off, the restart is refused. If that
+    copy also finishes in that moment, the job is rendered twice.
+- **Only from the window.** `rcl`, the control service, a crash restart and a restart that waits for the queue never save
+  jobs. A stop from there keeps what is saved already.
+- **The file** holds the full workflows. It lies next to `config.json`, only your Windows user can read it, and it is
+  deleted when its last job is dealt with. A damaged one is kept under another name.
+
 ### Switching to another server
 
 - **The menu.** Right click a configuration in the list (or press the menu key or Shift+F10), or open its submenu in
@@ -541,6 +574,7 @@ differently:
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
 | Startup folder (`shell:startup`), `RulZ ComfyUI Launcher.lnk` | The sign-in shortcut from Preferences. A launcher with `--config` uses a name with a short code after it. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.detached.json` | The servers that keep running when the launcher closes (named after the config file). Readable only by your Windows user. An unreadable file is renamed to `config.detached.unreadable-<time>.json` and reported. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.rescue-*.jobs` | Jobs saved by **Now, and queue the jobs again** that are not dealt with yet. Readable only by your Windows user. |
 | `%APPDATA%\RulZ ComfyUI Launcher\logs\` | Log files of the configurations that have **Save the log of each run to a file** on, one folder for each. It sits next to the config file, so a launcher started with `--config` has its own. |
 
 ## Code layout
@@ -565,6 +599,7 @@ differently:
 | `rulz_comfy_launcher/alerts.py`, `ui/alerts_ui.py` | Phone alerts: the channels, the private file and the sending; what the window's events send and the dialog. |
 | `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |
 | `rulz_comfy_launcher/switcher.py`, `ui/switch.py`, `ui/server_menu.py` | **Switch to this server**: what is in the way and the order of the steps; its place in the window; the menus of a configuration. |
+| `rulz_comfy_launcher/rescue.py`, `rescuehttp.py`, `ui/queue_rescue.py` | **Now, and queue the jobs again**: the file of saved jobs and the order of the steps; the requests to the server; its place in the window. |
 | `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
 | `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`), `ui/render_guard.py` protects running renders, `ui/stop_dialogs.py` has its questions, `ui/report_ui.py` shows the start-up report, `ui/folder_menu.py` is the **Open folder** menu. |
 | `rulz_comfy_launcher/assets/` | The RulZ logo and app icon (see [LOGO-NOTICE.md](LOGO-NOTICE.md)). |

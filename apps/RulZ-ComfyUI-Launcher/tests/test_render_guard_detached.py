@@ -20,7 +20,7 @@ def test_stop_during_the_check_looks_and_asks(qapp, tmp_path, monkeypatch, rig, 
         def cancel(self):
             pass
     window.status_poller.read_queue = lambda url, done, ms: (looks.append((url, done)), Look())[1]
-    monkeypatch.setattr(stop_dialogs, "ask_when", lambda *a: asked.append(a[1:]) or answer)
+    monkeypatch.setattr(stop_dialogs, "ask_when", lambda *a, **k: asked.append(a[1:]) or answer)
     try:
         inst = window.manager.instance(p.id)
         window._stop_current()
