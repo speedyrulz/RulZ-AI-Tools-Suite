@@ -1,6 +1,6 @@
-import { FlaskConical, Search, X } from 'lucide-react'
+import { FlaskConical, Layers, Search, X } from 'lucide-react'
 import { useMemo } from 'react'
-import { scopeOptions, type Sort } from '../../lib/gallery'
+import { pictures, scopeOptions, type Sort } from '../../lib/gallery'
 import { hasActiveFilters } from '../../lib/gallery'
 import { useCatalog } from '../../stores/catalog'
 import { useGallery } from '../../stores/gallery'
@@ -22,7 +22,7 @@ export function kindPatch(which: 'gridsOnly' | 'videosOnly', on: boolean): { gri
 export function countLabel(total: number, f: { gridsOnly: boolean; videosOnly: boolean }): string {
   if (f.gridsOnly) return `${total} ${total === 1 ? 'grid' : 'grids'}`
   if (f.videosOnly) return `${total} ${total === 1 ? 'video' : 'videos'}`
-  return `${total} pictures`
+  return pictures(total)
 }
 
 export function Toolbar() {
@@ -75,6 +75,17 @@ export function Toolbar() {
             <FlaskConical size={12} />
             {testName ? `Test: ${testName}` : 'One test'}
             <button type="button" aria-label="Show every picture again" onClick={() => setFilters({ testId: '' })}>
+              <X size={12} />
+            </button>
+          </Badge>
+        </div>
+      )}
+      {filters.batchId && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="accent">
+            <Layers size={12} />
+            Made together
+            <button type="button" aria-label="Show every picture again" onClick={() => setFilters({ batchId: '' })}>
               <X size={12} />
             </button>
           </Badge>

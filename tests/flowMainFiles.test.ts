@@ -32,7 +32,15 @@ describe('run ids', () => {
     const id = runIdOf(run.folder)
     expect(folderOf(id, [join(dir, 'x'), run.folder])).toBe(run.folder)
     expect(folderOf(id, [join(dir, 'x')])).toBeNull()
-    for (const bad of [run.folder, `${id}0`, id.toUpperCase(), '../../x', null, 5, { id }]) expect(folderOf(bad, [run.folder])).toBeNull()
+    for (const bad of [run.folder, `${id}0`, '../../x', null, 5, { id }]) expect(folderOf(bad, [run.folder])).toBeNull()
+  })
+
+  it('do not match when written in capitals', () => {
+    // An id can be all digits (about 1 in 1,800), and then capitals change nothing: take a folder whose id has a letter.
+    const folder = Array.from({ length: 20 }, (_, n) => join(dir, 'runs', `r${n}`)).find((f) => /[a-f]/.test(runIdOf(f)))!
+    const id = runIdOf(folder)
+    expect(folderOf(id, [folder])).toBe(folder)
+    expect(folderOf(id.toUpperCase(), [folder])).toBeNull()
   })
 })
 
