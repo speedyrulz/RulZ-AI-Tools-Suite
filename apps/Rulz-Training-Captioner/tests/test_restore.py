@@ -318,6 +318,22 @@ def test_points_leaves_broken_folders_out():
     assert [i.id for i in restore.points()] == [good]
 
 
+def test_a_point_another_look_has_locked_for_a_moment_is_not_in_use(monkeypatch):
+    p = restore.begin(restore.RUN, "captioning")
+    p.log([("/x/a.png", "old", True, "new", True)])
+    assert restore.points()[0].active
+    p.close()
+    real, held = filelock.take, []
+
+    def take(path, create=True):
+        if not held:
+            held.append(path)
+            raise filelock.Held(path)
+        return real(path, create)
+    monkeypatch.setattr(filelock, "take", take)
+    assert not restore.points()[0].active and held
+
+
 def test_points_are_newest_first():
     a, b, c = _point(), _point(), _point()
     for id, days in ((a, 2), (b, 1), (c, 3)):
@@ -535,6 +551,26 @@ def test_put_back_refuses_and_shows_a_caption_changed_on_disk(tmp_path, has_file
     assert _refused(m, tmp_path, "old", True, "another program", True)
     assert m.items[0]["caption"] == "" and not m.items[0]["has_file"]
     assert m.put_back(0, "old", True, "", False) == "" and _file(tmp_path, 0) == "old"
+
+
+def test_put_back_goes_by_the_file_when_the_list_is_behind(tmp_path):
+    """The user was shown what the file holds (a write that failed half way emptied it), not what the list says."""
+    m = _model(tmp_path, ["old"])
+    (tmp_path / "0.txt").write_text("", encoding="utf-8")
+    assert m.put_back(0, "old", True, "", True) == "" and _file(tmp_path, 0) == "old"
+    assert m.items[0]["caption"] == "old" and m.captioned == 1
+    assert m.undo() == ("edit", 1, 0) and _file(tmp_path, 0) == ""
+
+
+def test_holds(tmp_path):
+    p = _img(tmp_path, "a.png", "old")
+    assert restore.holds(p, "old\n", True) and not restore.holds(p, "older", True) and not restore.holds(p, "", False)
+    (tmp_path / "a.txt").write_text("", encoding="utf-8")
+    assert not restore.holds(p, "old", True) and restore.holds(p, "", True)
+    (tmp_path / "a.txt").unlink()
+    assert not restore.holds(p, "old", True) and restore.holds(p, "", False)
+    (tmp_path / "a.txt").mkdir()  # can't be read: nobody knows
+    assert not restore.holds(p, "old", True) and not restore.holds(p, "", False)
 
 
 def test_put_back_knows_an_empty_file_from_none(tmp_path):

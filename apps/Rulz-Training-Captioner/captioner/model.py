@@ -176,6 +176,10 @@ REPLACE_TRIES = 3        # a program reading the caption file (a trainer) blocks
 REPLACE_WAIT = 0.05      # (on the UI thread, so short)
 
 
+class WriteFailed(RuntimeError):
+    """A caption file could not be written or removed. Unlike a refusal, it may be empty or cut short now."""
+
+
 def _write_in_place(path, data):
     with open(path, "wb") as f:
         f.write(data)
@@ -599,7 +603,7 @@ class ImageModel(QAbstractListModel):
         except OSError as e:
             it["status"] = ERROR
             self._changed(row)
-            raise RuntimeError(f"Could not write {caption_path(it['path'])}: {e}")
+            raise WriteFailed(f"Could not write {caption_path(it['path'])}: {e}")
         before, had_file = it["caption"], it["has_file"]
         self._store(it, text)
         it["stamp"] = _stamp(it["path"])
@@ -693,7 +697,7 @@ class ImageModel(QAbstractListModel):
         except FileNotFoundError:
             pass
         except OSError as e:
-            raise RuntimeError(f"Could not remove {cp}: {e}")
+            raise WriteFailed(f"Could not remove {cp}: {e}")
         self.captioned -= _has_text(it["caption"])
         it["caption"], it["has_file"] = "", False
         for k in ("cut_off", "ok", "stamp", "unsaved"):
@@ -704,8 +708,9 @@ class ImageModel(QAbstractListModel):
         self._stale()
 
     def check_put_back(self, row, expect, expect_file):
-        """Why put_back() would leave the caption of `row` alone, in plain words; "" when it would not. Writes nothing
-        (put_back asks again itself: the caller logs the change to a restore point in between)."""
+        """Why put_back() would leave the caption of `row` alone, in plain words; "" when it would not. Writes nothing.
+        A list that is behind its file (another program changed it, or a write failed half way) is brought up to date;
+        `expect` is what the user was shown, so when the file holds that, putting back goes ahead."""
         it = self.items[row]
         name = os.path.basename(caption_path(it["path"]))
         if it.get("unsaved") is not None:
@@ -719,7 +724,8 @@ class ImageModel(QAbstractListModel):
         exists = os.path.exists(caption_path(it["path"]))
         if disk is not None:
             self.show_caption(row, disk, exists)
-            return f"{name} was left as it is: another program changed it. What it holds now is shown"
+            if tidy(disk) != tidy(expect):
+                return f"{name} was left as it is: another program changed it"
         if exists != it["has_file"]:  # an empty caption, whose file was made or deleted elsewhere
             self.show_caption(row, it["caption"], exists)
         # "no caption file" is also true of an empty one: neither holds anything
@@ -727,11 +733,12 @@ class ImageModel(QAbstractListModel):
             return f"{name} was left as it is: its caption was changed since"
         return ""
 
-    def put_back(self, row, text, has_file, expect, expect_file, group=None):
+    def put_back(self, row, text, has_file, expect, expect_file, group=None, checked=False):
         """Make `text` the caption of `row` again, or with has_file=False take its caption file away, but only while the
         caption is still `expect` (expect_file: it has a file). Returns "" when done, else why not, in plain words. It
-        can be undone, together with the other changes of `group`; with a group, stats_changed is left to the caller."""
-        why = self.check_put_back(row, expect, expect_file)
+        can be undone, together with the other changes of `group`; with a group, stats_changed is left to the caller.
+        checked=True: check_put_back() was asked just now, so "why not" is a write that failed, not a refusal."""
+        why = "" if checked else self.check_put_back(row, expect, expect_file)
         if why:
             return why
         it = self.items[row]
