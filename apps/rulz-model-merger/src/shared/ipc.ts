@@ -25,6 +25,7 @@ import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo, GridTwoGpuChe
 import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
 import type { QueueAddRequest, QueueState } from './queue'
+import type { TestSetContent, TestSetList, TestSetOpened } from './testSets'
 import type {
   QuantJob,
   QuantLogEvent,
@@ -295,6 +296,16 @@ export interface IpcInvoke {
   /** Removes every ended entry. */
   'queue:clearFinished': () => QueueState
   'queue:setStopOnFailure': (value: boolean) => QueueState
+  /** The Sweep page's saved test sets (test-sets.json). */
+  'testSets:list': () => TestSetList
+  /** One set, and whether its workflow file is still the saved one. */
+  'testSets:open': (id: string) => TestSetOpened
+  /** Saves a new set. Rejects for a taken or bad name, at the limit, or a workflow with a problem. */
+  'testSets:save': (name: string, content: TestSetContent) => TestSetList
+  /** Replaces what a set holds (its name stays) and stores the workflow as it is now. */
+  'testSets:update': (id: string, content: TestSetContent) => TestSetList
+  'testSets:rename': (id: string, name: string) => TestSetList
+  'testSets:delete': (id: string) => TestSetList
 }
 
 /** Push channels (main -> renderer). */
