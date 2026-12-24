@@ -1719,3 +1719,12 @@ def test_the_header_fits_the_smallest_window(rig, qapp, mode):   # noqa: F811
         assert button.mapTo(r.w, button.rect().topRight()).x() < r.w.width()
     assert isinstance(r.w.pending_line.cancel, QPushButton)
     assert r.w.stop_menu_button.geometry().left() >= r.w.stop_button.geometry().right()
+
+
+def test_the_waiting_line_shows_a_name_that_looks_like_html_as_it_is(qapp):   # noqa: F811
+    from rulz_comfy_launcher.ui.stop_dialogs import PendingLine
+    line = PendingLine()
+    line.set_pending("Waiting for 'Flux <s>old</s>'")
+    assert "&lt;s&gt;old&lt;/s&gt;" in line._label.toolTip()
+    line.set_pending("Stops when the queue is done")
+    assert line._label.toolTip() == "Stops when the queue is done"
