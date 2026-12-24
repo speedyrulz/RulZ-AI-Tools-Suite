@@ -46,6 +46,7 @@ def song_row(audio: Path, root: Path) -> dict[str, Any]:
         "has_lyrics": bool(str(side.get("lyrics", "")).strip()),
         "bpm": side.get("bpm", ""),
         "keyscale": side.get("keyscale", ""),
+        "tag": side.get("custom_tag", ""),
     }
 
 
@@ -162,22 +163,32 @@ def read_rights(folder: str | Path) -> dict[str, str]:
     return {"source": source if source in RIGHTS_SOURCES else "unknown", "note": str(rights.get("note") or "")}
 
 
+def dataset_file_data(folder: str | Path, again: str) -> dict:
+    """What `.rulz_dataset.json` holds, {} without one. A file that exists but is not a JSON object is refused
+    (ValueError) rather than replaced: it may hold something the owner wants."""
+    path = Path(folder) / RIGHTS_FILE
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(_read_text(path) or "{}")
+    except ValueError as e:
+        raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
+    return loaded
+
+
+def dataset_file_bytes(data: dict) -> bytes:
+    return json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+
+
 def _update_dataset_file(folder: str | Path, mutate: Callable[[dict], None], again: str) -> Path:
-    """Change `.rulz_dataset.json`, keeping any other keys the file has. A file that exists but is not a JSON object
-    is refused (ValueError) rather than replaced: it may hold something the owner wants."""
+    """Change `.rulz_dataset.json`, keeping any other keys the file has (see dataset_file_data)."""
     path = Path(folder) / RIGHTS_FILE
     with dataset_lock(folder):  # the read-modify-write must not interleave with another key's write (lost update)
-        data: dict = {}
-        if path.is_file():
-            try:
-                loaded = json.loads(_read_text(path) or "{}")
-            except ValueError as e:
-                raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
-            if not isinstance(loaded, dict):
-                raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
-            data = loaded
+        data = dataset_file_data(folder, again)
         mutate(data)
-        atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
+        atomic_write(path, dataset_file_bytes(data))
     return path
 
 
@@ -201,6 +212,15 @@ def read_lrclib(folder: str | Path) -> bool:
 def save_lrclib(folder: str | Path, enabled: bool) -> Path:
     """Write `"lrclib": true|false` into `.rulz_dataset.json`, keeping the other keys; a malformed file is refused."""
     return _update_dataset_file(folder, lambda d: d.__setitem__("lrclib", bool(enabled)), "try again")
+
+
+def read_trigger(folder: str | Path) -> str:
+    """The trigger word set for this dataset (`"trigger"`; webui.bulkedit writes it), "" when it has none."""
+    try:
+        word = dataset_file_data(folder, "try again").get("trigger")
+    except (OSError, ValueError):
+        return ""
+    return word if isinstance(word, str) else ""
 
 
 def read_held_out(folder: str | Path, songs: Iterable[str] | None = None) -> tuple[list[str], bool]:

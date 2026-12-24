@@ -144,6 +144,37 @@ Three more Prepare options, all off by default:
 
 </details>
 
+### Bulk edit and trigger word (0.28.0)
+
+Change the captions of many songs at once, or give the whole dataset a trigger word, with a preview and an undo.
+
+<details>
+<summary>More details</summary>
+
+The **Bulk edit** card under the songs on the Dataset page has **Find and replace**, **Add to the start**, **Add to the
+end** and **Remove a phrase**, for all songs or those the filter shows. **Preview** lists every change and writes nothing,
+**Apply** writes them, and **Undo last bulk change** takes the last one back.
+
+- The search text is taken literally, and lyrics are never changed. Added text is joined with a comma; Remove a phrase
+  takes out whole words only, with the comma that is left over.
+- The **trigger word** goes into each song's JSON file as `custom_tag` and **replaces a tag a song already has** (the
+  preview shows it). Every model family puts it in front of the caption. An empty field takes it out again; while a
+  song that was left out still has it, the dataset keeps it set. Songs added later do not have it yet: the card counts them
+  and offers to add it.
+- **Undo** puts the files back byte for byte. A song changed since then is left alone and named. If only something
+  else in its JSON file changed, such as the BPM, the old tag is put back and the rest stays. It also works after a restart
+  or a crash halfway.
+- Songs with unsaved edits, and files that changed after the preview, are left out and named. While a job runs, Apply and
+  Undo are refused.
+- Only the songs whose text changed are encoded again by the next run; a trigger word changes all of them.
+- The neutral probe stays without the trigger word, so it shows whether the style leaks. In prompts you type yourself, type
+  the word too.
+
+Checked so far with tests on the CPU and in a browser on Linux, not yet on Windows, on a real dataset or with a real
+training.
+
+</details>
+
 ### Health check (0.18.0)
 
 The **Health check** card on the Dataset page looks for songs that would train badly, on the CPU, without changing
@@ -154,7 +185,7 @@ second check only reads songs that changed, and the wizard says what the last ch
 Since 0.24.11 it also flags captions and lyrics that are too long for the family chosen on the Train page: ACE-Step 1.5
 reads 256 tokens of the prompt (caption, BPM, key and length) and 512 of the lyrics, Stable Audio 3 reads 256 of the
 caption, and the rest is cut off. The count uses the model's tokenizer when it is already on the computer, else it is an
-estimate and says so. The trainer logs a warning when it cuts a text.
+estimate and says so; the trigger word counts too. The trainer logs a warning when it cuts a text.
 
 ## Settings worth knowing
 
@@ -710,6 +741,11 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.28.0:** **Bulk caption editing and a trigger word.** The **Bulk edit** card on the Dataset page finds and replaces, adds
+  or removes text in many captions at once, and sets one trigger word for all songs (in place of a tag they already have).
+  Every change shows in a preview first and the last one can be undone. Only songs whose text changed are encoded again.
+  See [Bulk edit and trigger word](#bulk-edit-and-trigger-word-0280).
+  - Tested on the CPU only, not yet on Windows, on a real dataset or with a real training.
 - **0.27.0:** **Reuse settings.** The Train page reopens as you left it. **Settings from** loads a past run's settings or a
   saved preset, and **Use these settings** on the Monitor does the same for a run. A note lists whatever could not be
   carried over. See [Reuse settings](#reuse-settings-0270).

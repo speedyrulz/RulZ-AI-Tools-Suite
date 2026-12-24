@@ -13,6 +13,7 @@ from nicegui import background_tasks, run, ui
 
 from ..prep import health
 from . import audio, dataset, prep, state
+from .bulk_card import build_bulk_card
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok
 from .jobs import JobError, encode_command, prep_display_state, prep_job_dir, read_status  # noqa: F401  (encode_command: the default EncodeJob command)
 from .player import audio_player
@@ -63,7 +64,7 @@ def build() -> None:
     for key, value in prep.default_form().items():
         form.setdefault(key, value)
     with frame("dataset"):
-        page_title("Dataset", "The songs a run trains on, with their captions and lyrics. Nothing is written until you press Save.")
+        page_title("Dataset", "The songs a run trains on, with their captions and lyrics. Nothing is written until you press Save or Apply.")
 
         with card("Folder", "folder_open"):
             folder = folder_input("Dataset folder", st.dataset_dir, title="Choose the dataset folder",
@@ -146,6 +147,10 @@ def build() -> None:
                     ui.label(head)
             container = ui.column().classes("w-full gap-0")
 
+        bulk = build_bulk_card(root=lambda: root(), rows=lambda: data["rows"], shown=lambda: matching_rows(),
+                               unsaved=lambda: unsaved_songs(), busy_reason=lambda: busy_reason(),
+                               refresh=lambda: after_bulk())
+
         with card("Encode", "memory", "Turns every song into the training cache (VAE latents and text conditioning). "
                                       "Runs on the GPU; a training run does this by itself when needed."):
             estimate = ui.label("").classes("text-sm")
@@ -202,14 +207,20 @@ def build() -> None:
                 data["held_out_auto"] = False
                 update_summary()
 
+        def matching_rows() -> list[dict]:
+            needle = (search.value or "").strip().lower()
+            return [r for r in data["rows"] if not needle or needle in r["rel"].lower()
+                    or needle in (r["caption"] or "").lower()]
+
+        def unsaved_songs() -> set[str]:
+            return set(data["drafts"]) | {rel for rel, current in data["current_fns"].items() if current()}
+
         def render_rows(first: int | None = None) -> None:
             """Draw the rows. `first` None: all of them again (a new filter or folder); an index: only the matching rows
             from there on are added, the ones on screen stay as they are ("Show more").
             Unsaved edits in an open row are kept: a full redraw stores them in data["drafts"], and the row opens with
             them again as soon as it is drawn again (a row the filter hides keeps them until it shows)."""
-            needle = (search.value or "").strip().lower()
-            matching = [r for r in data["rows"] if not needle or needle in r["rel"].lower()
-                        or needle in (r["caption"] or "").lower()]
+            matching = matching_rows()
             if first is None:
                 for rel, current in list(data["current_fns"].items()):
                     unsaved = current()
@@ -236,7 +247,7 @@ def build() -> None:
                         .classes("mt-2")
             if first == 0:
                 hidden = sum(1 for rel in data["drafts"] if rel not in data["views"])
-                text = f"{len(matching)} of {len(data['rows'])} shown" if needle else ""
+                text = f"{len(matching)} of {len(data['rows'])} shown" if (search.value or "").strip() else ""
                 if hidden:
                     text += (" " if text else "") + f"{hidden} hidden song{'s' if hidden != 1 else ''} with unsaved edits."
                 count.set_text(text)
@@ -629,6 +640,7 @@ def build() -> None:
                 held_out_info.set_text("")
             paint_prep_info()
             request_missing()
+            bulk.sync()
             # one primary button: Encode, unless the dataset has no captions or lyrics at all, then Prepare all
             nothing = bool(rows) and s["with_captions"] == 0 and s["with_lyrics"] == 0
             set_button_kind(prep_all_btn, "primary" if nothing else "secondary")
@@ -714,6 +726,7 @@ def build() -> None:
             prep_all_btn.disable()
             prep_missing_btn.disable()
             prep_info.set_text("")
+            bulk.reset()
             if not path:
                 summary.set_text("Choose a folder to list its songs.")
                 return
@@ -736,6 +749,7 @@ def build() -> None:
             data["held_out_auto"] = held_out_auto
             rights = await run.io_bound(dataset.read_rights, path)
             lrclib = await run.io_bound(dataset.read_lrclib, path)
+            await bulk.load()
             await compute_missing()  # the "need preparing" count is right the first time the rows show
             if gen != data["gen"]:
                 return
@@ -815,6 +829,11 @@ def build() -> None:
             sync_held_out_boxes()
             update_summary()
             await render_duplicates()
+
+        async def after_bulk() -> None:
+            await refresh_rows()
+            if (search.value or "").strip():  # the filter reads the captions: some may have come in or gone out of it
+                render_rows()
 
         async def sync_prep() -> None:
             running = st.prep.is_running()
@@ -942,7 +961,7 @@ def build() -> None:
         encode_btn.disable()
         prep_all_btn.disable()
         prep_missing_btn.disable()
-        search.on_value_change(lambda _: render_rows())
+        search.on_value_change(lambda _: (render_rows(), bulk.filter_changed()))
         folder.on("keydown.enter", maybe_load)
         folder.on("blur", maybe_load)
         ui.timer(1.0, sync_encode)  # its own timer: sync_prep may wait seconds for refresh_rows
