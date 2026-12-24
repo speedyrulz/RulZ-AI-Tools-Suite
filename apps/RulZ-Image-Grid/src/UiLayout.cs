@@ -52,7 +52,7 @@ namespace RulZImageGrid
     /// <summary>The grid's numbers, for the old look's Output section and the new look's page header.</summary>
     sealed class GridInfo
     {
-        public int Count, Cols, Rows;
+        public int Count, Gaps, Cols, Rows; // Count: the images, without the empty slots (Gaps)
         public double CellW, CellH, SavedW, SavedH;
     }
 

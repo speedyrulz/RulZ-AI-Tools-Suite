@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -36,6 +37,7 @@ namespace RulZImageGrid
         readonly List<TextBlock> colHeaders = new List<TextBlock>(), rowHeaders = new List<TextBlock>(); // after them, in this order
         SolidColorBrush textBrush; // the grid's text colour; kept while it stays the same, so kept headers aren't redrawn
         Rectangle selRect, dropMarker, fileDropMarker;
+        GapLayer gapLayer; // the outlines of the empty slots; null when there are none
         Image ghost;
         TranslateTransform ghostAt; // moves the ghost without arranging every tile again
         double zoom = 1; // 1 = an image pixel per screen pixel (at Windows' 100%), whatever the page size
@@ -68,7 +70,7 @@ namespace RulZImageGrid
 
         // settings controls: made again from S for each look, and laid out by it
         internal IntBox columnsBox, paddingBox, captionFontBox, captionLinesBox, labelFontBox;
-        internal CheckBox captionsCheck, colLabelsCheck, rowLabelsCheck, upscaleCheck;
+        internal CheckBox captionsCheck, colLabelsCheck, rowLabelsCheck, upscaleCheck, keepCheck;
         internal TextBox colLabelsBox, rowLabelsBox;
         internal ComboBox bgCombo, textColorCombo;
 
@@ -77,6 +79,8 @@ namespace RulZImageGrid
         bool autoFit = true, suppressZoom, rebuildPending;
         bool restoring; // the controls are being set to what an undo brought back: their events are not changes
         readonly DispatcherTimer rememberTimer; // writes the layout options once they have settled
+        readonly DispatcherTimer columnsTimer; // asks about another number of columns once the typing has stopped
+        internal static int AskColumnsMs = 700; // a test needn't wait
         int dragIndex = -1;
         bool dragging;
         Point dragStart;
@@ -135,6 +139,8 @@ namespace RulZImageGrid
             giveBackTimer.Tick += (s, e) => GiveBack();
             rememberTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
             rememberTimer.Tick += (s, e) => RememberLayout();
+            columnsTimer = new DispatcherTimer(DispatcherPriority.Background);
+            columnsTimer.Tick += (s, e) => AskColumns();
             scroller.ScrollChanged += (s, e) => ScheduleSharpen(); // scrolling, zooming and resizing all land here
             DpiChanged += (s, e) => ScheduleSharpen();
 
@@ -155,6 +161,7 @@ namespace RulZImageGrid
                 closed = true;
                 sharpenTimer.Stop();
                 giveBackTimer.Stop();
+                columnsTimer.Stop();
                 RememberLayout();
                 sharpenCancel?.Cancel();
                 ui.Teardown();
@@ -232,7 +239,7 @@ namespace RulZImageGrid
         void OnThemeChanged()
         {
             ui?.OnThemeChanged();
-            if (cells.Any(c => !thumbs.ContainsKey(c.Id))) RequestRebuild(); // the placeholders are drawn in the theme's colours
+            if (cells.Any(c => !c.IsEmpty && !thumbs.ContainsKey(c.Id))) RequestRebuild(); // the placeholders are drawn in the theme's colours
         }
 
         internal void SetLightMode(bool light)
@@ -253,7 +260,13 @@ namespace RulZImageGrid
         {
             int step = 2;
             columnsBox = new IntBox(S.Columns, 1, Limits.Columns);
-            columnsBox.ValueChanged += v => Change("columns", () => S.Columns = v, true);
+            columnsBox.ValueChanged += v =>
+            {
+                if (S.KeepPlaces && cells.Count > 0) AskColumnsSoon();
+                else Change("columns", () => S.Columns = v, true);
+            };
+            keepCheck = Check("Keep rows and columns", S.KeepPlaces, SetKeepPlaces);
+            keepCheck.ToolTip = "Every image stays in its row and column: removing one leaves a gap, and dragging swaps two";
             paddingBox = new IntBox(S.Padding, 0, Limits.Padding, step);
             paddingBox.ValueChanged += v => Change("padding", () => { S.Padding = v; S.UserSized = true; }, true);
 
@@ -324,6 +337,7 @@ namespace RulZImageGrid
             try
             {
                 columnsBox.SetSilently(S.Columns);
+                keepCheck.IsChecked = S.KeepPlaces;
                 paddingBox.SetSilently(S.Padding);
                 bgCombo.SelectedIndex = BackgroundIndex();
                 textColorCombo.SelectedIndex = Math.Max(0, Math.Min(3, S.TextColorMode));
@@ -340,6 +354,67 @@ namespace RulZImageGrid
                 if (rowLabelsBox.Text != rows) rowLabelsBox.Text = rows;
             }
             finally { restoring = false; }
+        }
+
+        // ───────────────────────── empty slots, and keeping rows and columns ─────────────────────────
+
+        int ImageCount => cells.Count(c => !c.IsEmpty);
+
+        /// <summary>
+        /// Puts the empty slots at the end right, after a change of the cells: none without Keep rows and columns, and
+        /// whole rows with it. A grid without any image left is an empty grid.
+        /// </summary>
+        void Tidy()
+        {
+            if (cells.All(c => c.IsEmpty)) cells.Clear();
+            else if (S.KeepPlaces) while (cells.Count % S.Columns != 0) cells.Add(Cell.Gap());
+            else DropLastGaps();
+        }
+
+        void DropLastGaps()
+        {
+            while (cells.Count > 0 && cells[cells.Count - 1].IsEmpty) cells.RemoveAt(cells.Count - 1);
+        }
+
+        void SetKeepPlaces(bool on)
+        {
+            if (restoring) return;
+            columnsBox.SetSilently(S.Columns); // a question about the columns that is still to come is off
+            S.KeepPlaces = on;
+            Tidy();
+            Record("keeping rows and columns");
+            Rebuild();
+        }
+
+        /// <summary>Another number of columns moves images under other labels, so that is asked first: once, when the number has settled.</summary>
+        void AskColumnsSoon()
+        {
+            columnsTimer.Stop();
+            columnsTimer.Interval = TimeSpan.FromMilliseconds(AskColumnsMs);
+            columnsTimer.Start();
+        }
+
+        void AskColumns()
+        {
+            // Not while the box's button is held down, or another question or window is open: the next tick asks.
+            if (Mouse.LeftButton == MouseButtonState.Pressed || ComponentDispatcher.IsThreadModal) return;
+            columnsTimer.Stop();
+            int v = columnsBox.Value;
+            if (closed || v == S.Columns) return; // put back meanwhile, by hand or by an undo
+            if (Dialogs.Show(this, "Change the columns?",
+                    $"Keep rows and columns is on. With {v} column{(v == 1 ? "" : "s")} the images move to other rows and columns, so they may no longer match their labels. " +
+                    "Keep rows and columns is switched off.\n\nChange the columns?",
+                    MessageBoxButton.OKCancel, MessageBoxImage.Question, "Change columns") != MessageBoxResult.OK)
+            {
+                columnsBox.SetSilently(S.Columns);
+                return;
+            }
+            S.Columns = v;
+            S.KeepPlaces = false;
+            Tidy();
+            Record("columns");
+            ShowSettings();
+            Rebuild();
         }
 
         // ───────────────────────── undo and remembered options ─────────────────────────
@@ -378,6 +453,25 @@ namespace RulZImageGrid
             statusText.Text = $"{done}: {what}.";
         }
 
+        /// <summary>The Arrange menu, the same in both looks.</summary>
+        internal ContextMenu ArrangeMenu()
+        {
+            var menu = new ContextMenu();
+            MenuItem Add(string name, bool enabled, string tip, Action act)
+            {
+                var m = new MenuItem { Header = name, IsEnabled = enabled, ToolTip = tip };
+                ToolTipService.SetShowOnDisabled(m, true);
+                m.Click += (s, e) => act();
+                menu.Items.Add(m);
+                return m;
+            }
+            Add("From folders…", true, "Line up the images of several folders in rows or columns", BrowseForFolders);
+            Add("Swap rows and columns", CanSwap, RowCount > Limits.Columns ? $"This grid has {RowCount:N0} rows, and a grid has at most {Limits.Columns} columns"
+                : "Turn the grid on its side, labels included", SwapRowsAndColumns);
+            Add("Sort A–Z", ImageCount > 1 || cells.Any(c => c.IsEmpty), "Sort by file name (img2 before img10) and close the gaps", SortByName);
+            return menu;
+        }
+
         /// <summary>The Grid menu, the same in both looks.</summary>
         internal ContextMenu GridMenu()
         {
@@ -394,9 +488,12 @@ namespace RulZImageGrid
         }
 
         /// <summary>Opens the Grid menu under its button.</summary>
-        internal ContextMenu ShowGridMenu(UIElement button)
+        internal ContextMenu ShowGridMenu(UIElement button) => ShowMenu(GridMenu(), button);
+
+        internal ContextMenu ShowArrangeMenu(UIElement button) => ShowMenu(ArrangeMenu(), button);
+
+        static ContextMenu ShowMenu(ContextMenu menu, UIElement button)
         {
-            var menu = GridMenu();
             menu.PlacementTarget = button;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen = true;
@@ -452,8 +549,9 @@ namespace RulZImageGrid
         /// <summary>Scales text and padding to suit the image size so they're readable at 100%.</summary>
         void AutoSize()
         {
-            if (cells.Count == 0) return;
-            double cellW = cells.Max(c => c.Image.PixelW), cellH = cells.Max(c => c.Image.PixelH);
+            var images = cells.Where(c => !c.IsEmpty).Select(c => c.Image).ToList();
+            if (images.Count == 0) return;
+            double cellW = images.Max(i => i.PixelW), cellH = images.Max(i => i.PixelH);
             int caption = (int)Math.Max(12, Math.Min(600, Math.Round(cellH * 0.05)));
             S.CaptionFont = caption;
             S.LabelFont = Math.Round(caption * 1.25);
@@ -499,6 +597,7 @@ namespace RulZImageGrid
             Trim(colHeaders, tileImages.Count, any && S.ShowColLabels ? layout.Cols : 0);
             Trim(tileImages, 0, cells.Count);
             selRect = dropMarker = fileDropMarker = null;
+            gapLayer = null;
             ghost = null;
             ghostAt = null;
             ScheduleSharpen();
@@ -554,6 +653,8 @@ namespace RulZImageGrid
             // a rebuild of a few hundred images take several times longer.
             if (S.ShowCaptions)
                 canvas.Children.Add(new CaptionLayer(layout, cells.Select(c => c.Caption).ToArray(), S.CaptionFont, textBrush));
+            if (cells.Any(c => c.IsEmpty))
+                canvas.Children.Add(gapLayer = new GapLayer(layout, Enumerable.Range(0, cells.Count).Where(i => cells[i].IsEmpty).ToArray(), textColor, Zoom));
 
             UpdateSelection();
             if (autoFit) FitZoom(); else UpdateStrokes();
@@ -668,7 +769,8 @@ namespace RulZImageGrid
             var saved = S.ForExport(cells.Count);
             ui.ShowInfo(new GridInfo
             {
-                Count = cells.Count,
+                Count = ImageCount,
+                Gaps = cells.Count(c => c.IsEmpty),
                 Cols = layout.Cols,
                 Rows = layout.Rows,
                 CellW = layout.CellW,
@@ -754,6 +856,7 @@ namespace RulZImageGrid
                 PositionOutline(selRect, selected, t);
             }
             if (dropMarker != null) dropMarker.StrokeThickness = t;
+            if (gapLayer != null) gapLayer.Zoom = Zoom;
         }
 
         // ───────────────────────── sharper tiles when zoomed in ─────────────────────────
@@ -792,11 +895,13 @@ namespace RulZImageGrid
         int IndexOf(int id) => id == 0 ? -1 : cells.FindIndex(c => c.Id == id);
         int SelectedId => selected >= 0 && selected < cells.Count ? cells[selected].Id : 0; // 0: none; ids start at 1
 
-        Rect TileRect(int i) => layout.ImageRect(i, cells[i].Image.PixelW, cells[i].Image.PixelH);
+        /// <summary>Where a tile's image goes; the whole cell for an empty slot.</summary>
+        Rect TileRect(int i) => layout.ImageRect(i, cells[i].Image?.PixelW ?? 0, cells[i].Image?.PixelH ?? 0);
 
-        /// <summary>What a tile shows: its sharp copy, its preview, or a placeholder until that is loaded again.</summary>
+        /// <summary>What a tile shows: its sharp copy, its preview, or a placeholder until that is loaded again. Nothing in an empty slot.</summary>
         ImageSource SourceFor(int i)
         {
+            if (cells[i].IsEmpty) return null;
             int id = cells[i].Id;
             if (sharp.TryGetValue(id, out var b) || thumbs.TryGetValue(id, out b)) return b;
             unreadable.TryGetValue(id, out string why);
@@ -851,7 +956,7 @@ namespace RulZImageGrid
             foreach (var c in cells)
             {
                 if (previewsLoading.Count >= MaxPreviewLoads) return;
-                if (thumbs.ContainsKey(c.Id) || unreadable.ContainsKey(c.Id) || !previewsLoading.Add(c.Id)) continue;
+                if (c.IsEmpty || thumbs.ContainsKey(c.Id) || unreadable.ContainsKey(c.Id) || !previewsLoading.Add(c.Id)) continue;
                 int id = c.Id;
                 var image = c.Image;
                 Renderer.RunSta(() =>
@@ -910,6 +1015,7 @@ namespace RulZImageGrid
                 double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
                 for (int i = 0; i < cells.Count; i++)
                 {
+                    if (cells[i].IsEmpty) continue;
                     var r = TileRect(i);
                     var image = cells[i].Image;
                     if (!r.IntersectsWith(view) || !thumbs.TryGetValue(cells[i].Id, out var thumb) || thumb.PixelWidth >= image.PixelW) continue;
@@ -1020,6 +1126,11 @@ namespace RulZImageGrid
             selRect.StrokeThickness = 3 / Zoom;
             PositionOutline(selRect, selected, selRect.StrokeThickness);
             var image = cells[selected].Image;
+            if (image == null)
+            {
+                statusText.Text = $"Selected: the empty slot in row {selected / layout.Cols + 1}, column {selected % layout.Cols + 1}. Drop an image on it to fill it.";
+                return;
+            }
             statusText.Text = $"Selected: {image.Name}  ({image.PixelW} × {image.PixelH} px)  —  {image.Path}";
         }
 
@@ -1043,7 +1154,7 @@ namespace RulZImageGrid
             var at = e.GetPosition(canvas);
             int idx = layout.HitTest(at);
             Select(idx);
-            if (idx < 0) return;
+            if (idx < 0 || cells[idx].IsEmpty) return; // an empty slot has no text, and nothing to drag
             if (e.ClickCount == 2 && layout.CaptionAt(at) == idx)
             {
                 // Before the press can start a drag: the dialog takes the mouse, so its end would never be seen here.
@@ -1131,15 +1242,29 @@ namespace RulZImageGrid
             if (wasDragging && target != from) MoveTile(from, target);
         }
 
+        /// <summary>
+        /// Moves an image to another slot. The ones between shift along, but not when it goes to an empty slot, which it
+        /// swaps places with, or when the grid keeps its rows and columns: then two images swap too.
+        /// </summary>
         void MoveTile(int from, int target)
         {
-            var cell = cells[from];
-            cells.RemoveAt(from);
-            cells.Insert(target, cell);
+            Cell cell = cells[from], other = cells[target];
+            if (other.IsEmpty || S.KeepPlaces)
+            {
+                cells[target] = cell;
+                cells[from] = other;
+            }
+            else
+            {
+                cells.RemoveAt(from);
+                cells.Insert(target, cell);
+            }
+            Tidy();
             selected = target;
             Record("move");
             Rebuild();
-            statusText.Text = $"Moved \"{cell.Image.Name}\" to position {target + 1}.";
+            statusText.Text = S.KeepPlaces && !other.IsEmpty ? $"Swapped \"{cell.Image.Name}\" and \"{other.Image.Name}\"."
+                : $"Moved \"{cell.Image.Name}\" to position {target + 1}.";
         }
 
         void EndDrag()
@@ -1167,15 +1292,26 @@ namespace RulZImageGrid
         ContextMenu TileMenu(Cell cell)
         {
             var menu = new ContextMenu();
-            void Add(string name, string keys, Action act)
+            MenuItem Add(string name, string keys, Action act)
             {
                 var m = new MenuItem { Header = name, InputGestureText = keys };
                 m.Click += (s, e) => act();
                 menu.Items.Add(m);
+                return m;
+            }
+            if (cell.IsEmpty)
+            {
+                var gap = Add("Remove gap", "Del", () => RemoveGap(cell.Id));
+                gap.IsEnabled = !S.KeepPlaces;
+                gap.ToolTip = S.KeepPlaces ? "Keep rows and columns is on: without the gap, the images after it would move under other labels" : null;
+                ToolTipService.SetShowOnDisabled(gap, true);
+                return menu;
             }
             if (S.ShowCaptions) Add("Edit text", "", () => EditText(cell.Id));
             if (S.ShowCaptions && cell.Text != null) Add("Use the file name again", "", () => SetText(cell.Id, null));
-            Add("Remove from grid", "Del", RemoveSelected);
+            // With Keep rows and columns on, removing always leaves a gap: one item says so.
+            if (!S.KeepPlaces) Add("Remove from grid", "Del", RemoveSelected);
+            Add("Remove and leave a gap", S.KeepPlaces ? "Del" : "", () => LeaveGap(cell.Id));
             Add("Show in File Explorer", "", () => ShowInExplorer(cell.Image.Path));
             return menu;
         }
@@ -1185,7 +1321,7 @@ namespace RulZImageGrid
         void EditText(int id)
         {
             int i = IndexOf(id);
-            if (i < 0) return;
+            if (i < 0 || cells[i].IsEmpty) return;
             var text = InputDialog.Ask(this, "Edit text",
                 "Text under this image. Leave it empty to show no text. The file itself keeps its name.", cells[i].Caption);
             if (text != null) SetText(id, text.Replace("\r", "").Replace("\n", " ").Trim());
@@ -1195,7 +1331,7 @@ namespace RulZImageGrid
         void SetText(int id, string text)
         {
             int i = IndexOf(id); // images may have been added while the dialog was open
-            if (i < 0) return;
+            if (i < 0 || cells[i].IsEmpty) return;
             string name = cells[i].Image.Name;
             if (text != null && text.Trim() == name.Trim()) text = null; // a name can start or end with a space, which the dialog drops
             if (text == cells[i].Text) return;
@@ -1242,12 +1378,28 @@ namespace RulZImageGrid
             if (dlg.ShowDialog(this) == true) AddFiles(dlg.FileNames);
         }
 
+        /// <summary>Asks for folders; a test swaps in its own answer.</summary>
+        internal static Func<Window, string[]> PickFolders = FolderPicker.Ask;
+
+        internal void BrowseForFolders()
+        {
+            string[] folders;
+            try { folders = PickFolders(this); }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException || ex is InvalidCastException)
+            {
+                Dialogs.Show(this, "The folder dialog didn't open", "Windows' folder dialog couldn't be used:\n\n" + ex.Message +
+                    "\n\nDrag the folders from File Explorer onto the window instead.", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (folders != null && folders.Length > 0) AddFiles(folders, -1, true);
+        }
+
         void Window_DragOver(object sender, DragEventArgs e)
         {
             bool files = e.Data.GetDataPresent(DataFormats.FileDrop);
             e.Effects = files ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
-            ShowFileDropMarker(files ? FileDropIndex(e) : -1);
+            ShowFileDropMarker(files ? FirstSlot(FileDropIndex(e)) : -1);
         }
 
         void Window_Drop(object sender, DragEventArgs e)
@@ -1268,6 +1420,15 @@ namespace RulZImageGrid
             return layout.DropIndex(e.GetPosition(canvas), cells.Count);
         }
 
+        /// <summary>The slot the first dropped file goes in: where it is dropped, or the next empty one when the grid keeps its rows and columns.</summary>
+        int FirstSlot(int dropped)
+        {
+            if (dropped < 0 || !S.KeepPlaces) return dropped;
+            int at = cells.FindIndex(Math.Min(dropped, cells.Count), c => c.IsEmpty);
+            if (at < 0) at = cells.FindIndex(c => c.IsEmpty);
+            return at < 0 ? cells.Count : at;
+        }
+
         void ShowFileDropMarker(int idx)
         {
             if (idx < 0)
@@ -1285,7 +1446,9 @@ namespace RulZImageGrid
             PositionOutline(fileDropMarker, idx, fileDropMarker.StrokeThickness);
         }
 
-        public async void AddFiles(IEnumerable<string> paths, int insertAt = -1)
+        /// <summary>Adds the images among some files and folders. Folders that can be lined up in rows or columns are asked about first.</summary>
+        /// <param name="foldersAsked">Folders were picked to be lined up, so just adding their images without asking is not what was meant.</param>
+        public async void AddFiles(IEnumerable<string> paths, int insertAt = -1, bool foldersAsked = false)
         {
             var dropped = paths.ToArray();
             // The tile the new images go in front of (0: the end), so they still land there if the grid changes
@@ -1297,31 +1460,38 @@ namespace RulZImageGrid
             {
                 statusText.Text = "Looking for images…";
                 // Off the UI thread: listing a big or network folder can take a while.
-                var (files, failed) = await Task.Run(() => ImageLoader.FindImages(dropped));
+                var found = await Task.Run(() => ImageLoader.Find(dropped, foldersAsked, () => generation != Volatile.Read(ref loadGeneration)));
                 if (generation != loadGeneration) return; // cleared meanwhile: don't read the files either
-                var ok = new List<ImageItem>();
-                if (files.Count > 0)
+                var failed = found.Failed;
+                MatrixGrid<string> grid = null;
+                if (found.Folders.Count > 0)
                 {
-                    statusText.Text = $"Loading {files.Count} image{(files.Count == 1 ? "" : "s")}…";
-                    int step = Math.Max(1, files.Count / 50); // about 50 progress updates at most
-                    bool readDone = false; // a progress update that arrives after the load has finished is dropped
-                    var result = await ImageLoader.ReadInfoMany(files, done =>
+                    if (closed) return;
+                    statusText.Text = "Choose how to arrange the folders.";
+                    if (!FolderWindow.Ask(this, found, cells.Count > 0, out grid))
                     {
-                        if (done % step == 0 && done < files.Count)
-                            Dispatcher.BeginInvoke(new Action(() =>
-                            {
-                                if (generation == loadGeneration && !readDone) statusText.Text = $"Loading images… {done} of {files.Count}";
-                            }));
-                    }, () => generation != Volatile.Read(ref loadGeneration)); // Clear All stops the reading too
-                    readDone = true;
-                    ok = result.ok;
-                    failed.AddRange(result.failed);
+                        statusText.Text = "Nothing was added.";
+                        return;
+                    }
+                    if (generation != loadGeneration || closed) return;
+                }
+                else if (foldersAsked)
+                {
+                    statusText.Text = "Nothing was added.";
+                    if (closed) return;
+                    Dialogs.Show(this, "No folders to line up",
+                        "Pick two or more folders with images, or one folder that holds such folders." + (failed.Count > 0 ? "\n\n" + Listed(failed) : ""),
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
                 }
 
+                var files = grid == null ? found.Files : grid.Slots.Where(f => f != null).ToList();
+                var ok = await ReadFiles(files, failed, generation);
                 AfterFilesRead?.Invoke();
                 if (generation != loadGeneration) return; // the grid was cleared meanwhile: add nothing, say nothing
 
-                if (ok.Count > 0)
+                if (grid != null && ok.Count > 0) BuildFromFolders(grid, ok);
+                else if (ok.Count > 0)
                 {
                     int at = before != 0 ? IndexOf(before) : cells.Count;
                     if (at < 0) at = Math.Min(insertAt, cells.Count); // that tile was removed meanwhile
@@ -1330,31 +1500,101 @@ namespace RulZImageGrid
 
                 statusText.Text = files.Count == 0 && failed.Count == 0
                     ? "No supported image files found."
-                    : $"Added {ok.Count} image{(ok.Count == 1 ? "" : "s")}." +
+                    : (grid == null || ok.Count == 0 ? $"Added {ok.Count} image{(ok.Count == 1 ? "" : "s")}."
+                        : $"Made a {grid.Columns} × {grid.Rows} grid from {FolderWindow.Count(found.Folders.Count, "folder")}, with {(grid.Slots.Length == ok.Count ? "no" : (grid.Slots.Length - ok.Count).ToString("N0"))} empty slot{(grid.Slots.Length - ok.Count == 1 ? "" : "s")}.") +
                       (failed.Count > 0 ? $" {failed.Count} could not be opened." : "");
                 if (failed.Count > 0)
                     Dialogs.Show(this, failed.Count == 1 ? "An image could not be opened" : "Some images could not be opened",
-                        "These could not be opened:\n\n" + string.Join("\n", failed.Take(15)) +
-                        (failed.Count > 15 ? $"\n…and {failed.Count - 15} more" : ""),
+                        "These could not be opened:\n\n" + Listed(failed) + (grid != null && ok.Count > 0 ? "\n\nTheir slots are left empty." : ""),
                         MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally { LoadingEnded(); }
         }
 
-        /// <summary>Puts images that have been read on the grid, as one undo step.</summary>
+        /// <summary>At most 15 of the messages, one per line.</summary>
+        static string Listed(List<string> failed) =>
+            string.Join("\n", failed.Take(15)) + (failed.Count > 15 ? $"\n…and {failed.Count - 15} more" : "");
+
+        /// <summary>Reads the files in the background and shows how far it is; what can't be read is added to <paramref name="failed"/>.</summary>
+        async Task<List<ImageItem>> ReadFiles(List<string> files, List<string> failed, int generation)
+        {
+            if (files.Count == 0) return new List<ImageItem>();
+            statusText.Text = $"Loading {files.Count} image{(files.Count == 1 ? "" : "s")}…";
+            int step = Math.Max(1, files.Count / 50); // about 50 progress updates at most
+            bool readDone = false; // a progress update that arrives after the load has finished is dropped
+            var result = await ImageLoader.ReadInfoMany(files, done =>
+            {
+                if (done % step == 0 && done < files.Count)
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (generation == loadGeneration && !readDone) statusText.Text = $"Loading images… {done} of {files.Count}";
+                    }));
+            }, () => generation != Volatile.Read(ref loadGeneration)); // Clear All stops the reading too
+            readDone = true;
+            failed.AddRange(result.failed);
+            return result.ok;
+        }
+
+        /// <summary>A cell for an image that has been read; its preview is kept for it.</summary>
+        Cell NewCell(ImageItem it)
+        {
+            var cell = Cell.New(new ImageRecord(it.Path, it.Name, it.PixelW, it.PixelH, it.Orientation), it.Text);
+            if (it.Thumb != null) thumbs[cell.Id] = it.Thumb;
+            if (it.Orientation != 1) LetGo(it.Thumb); // the unturned copy the loading left behind
+            return cell;
+        }
+
+        /// <summary>Replaces the grid by one with a folder per row or column, as one undo step. A file that couldn't be read leaves its slot empty.</summary>
+        void BuildFromFolders(MatrixGrid<string> grid, List<ImageItem> images)
+        {
+            var read = images.ToDictionary(it => it.Path);
+            cells.Clear();
+            cells.AddRange(grid.Slots.Select(f => f != null && read.TryGetValue(f, out var it) ? NewCell(it) : Cell.Gap()));
+            S.Columns = grid.Columns;
+            S.KeepPlaces = true;
+            S.ColLabels = new List<string>(grid.ColLabels);
+            S.RowLabels = new List<string>(grid.RowLabels);
+            if (grid.ColLabels.Count > 0) S.ShowColLabels = true;
+            if (grid.RowLabels.Count > 0) S.ShowRowLabels = true;
+            selected = -1;
+            autoFit = true;
+            if (!S.UserSized) AutoSize();
+            Record("a grid from folders");
+            ShowSettings();
+            Rebuild();
+        }
+
+        /// <summary>
+        /// Puts images that have been read on the grid, as one undo step: in front of the tile at <paramref name="at"/>. A
+        /// single one fills the empty slot it is dropped on. In a grid that keeps its rows and columns they go in the empty
+        /// slots, from that place on and then the ones before it, and what is left starts a new last row.
+        /// </summary>
         void InsertImages(int at, List<ImageItem> images)
         {
             bool wasEmpty = cells.Count == 0;
             int sel = SelectedId;
-            var added = new List<Cell>();
-            foreach (var it in images)
+            var added = images.Select(NewCell).ToList();
+            if (S.KeepPlaces)
             {
-                var cell = Cell.New(new ImageRecord(it.Path, it.Name, it.PixelW, it.PixelH, it.Orientation), it.Text);
-                added.Add(cell);
-                if (it.Thumb != null) thumbs[cell.Id] = it.Thumb;
-                if (it.Orientation != 1) LetGo(it.Thumb); // the unturned copy the loading left behind
+                int slots = cells.Count, used = 0;
+                for (int k = 0; k < slots && used < added.Count; k++)
+                {
+                    int i = (at + k) % slots;
+                    if (cells[i].IsEmpty) cells[i] = added[used++];
+                }
+                cells.AddRange(added.Skip(used));
             }
-            cells.InsertRange(at, added);
+            else if (added.Count == 1 && at < cells.Count && cells[at].IsEmpty) cells[at] = added[0];
+            else
+            {
+                if (at >= cells.Count) // after the last image, not after empty rows that a swap left
+                {
+                    DropLastGaps();
+                    at = cells.Count;
+                }
+                cells.InsertRange(at, added);
+            }
+            Tidy();
             selected = IndexOf(sel); // the same tile stays selected
             if (wasEmpty)
             {
@@ -1384,23 +1624,108 @@ namespace RulZImageGrid
         internal void RemoveSelected()
         {
             if (selected < 0 || selected >= cells.Count) return;
+            if (cells[selected].IsEmpty)
+            {
+                RemoveGap(cells[selected].Id);
+                return;
+            }
+            if (S.KeepPlaces)
+            {
+                LeaveGap(cells[selected].Id);
+                return;
+            }
             var name = cells[selected].Image.Name;
             cells.RemoveAt(selected);
+            Tidy();
             selected = cells.Count == 0 ? -1 : Math.Min(selected, cells.Count - 1);
             Record("remove");
             Rebuild();
             statusText.Text = $"Removed \"{name}\".";
         }
 
+        /// <summary>Takes an image off the grid and leaves its slot empty, so the others stay where they are.</summary>
+        void LeaveGap(int id)
+        {
+            int i = IndexOf(id);
+            if (i < 0 || cells[i].IsEmpty) return;
+            string name = cells[i].Image.Name;
+            cells[i] = Cell.Gap();
+            Tidy();
+            if (cells.Count == 0) ForgetPlaces();
+            selected = i < cells.Count ? i : -1;
+            Record("remove");
+            Rebuild();
+            statusText.Text = i < cells.Count ? $"Removed \"{name}\" and left a gap." : $"Removed \"{name}\"."; // no gap after the last image
+        }
+
+        void RemoveGap(int id)
+        {
+            int i = IndexOf(id);
+            if (i < 0 || !cells[i].IsEmpty) return;
+            if (S.KeepPlaces)
+            {
+                statusText.Text = "This slot is empty already. Switch off Keep rows and columns to close gaps.";
+                return;
+            }
+            cells.RemoveAt(i);
+            Tidy();
+            selected = Math.Min(i, cells.Count - 1);
+            Record("remove gap");
+            Rebuild();
+            statusText.Text = "Removed the gap.";
+        }
+
+        /// <summary>A grid without images has no rows and columns to keep: the next one starts as usual.</summary>
+        void ForgetPlaces()
+        {
+            S.KeepPlaces = false;
+            ShowSettings();
+        }
+
         internal void SortByName()
         {
+            if (S.KeepPlaces && cells.Count > 0 && Dialogs.Show(this, "Sort the images?",
+                    "Keep rows and columns is on. Sorting moves the images to other rows and columns, so they may no longer match their labels. " +
+                    "It closes the gaps and switches Keep rows and columns off.\n\nSort by file name?",
+                    MessageBoxButton.OKCancel, MessageBoxImage.Question, "Sort") != MessageBoxResult.OK) return;
             int sel = SelectedId;
-            var sorted = cells.OrderBy(c => c.Image.Name, new NaturalComparer()).ToList();
+            var sorted = cells.Where(c => !c.IsEmpty).OrderBy(c => c.Image.Name, new NaturalComparer()).ToList();
             cells.Clear();
             cells.AddRange(sorted);
             selected = IndexOf(sel);
+            if (S.KeepPlaces) ForgetPlaces();
             Record("sort");
             Rebuild();
+        }
+
+        int RowCount => (cells.Count + S.Columns - 1) / S.Columns;
+        bool CanSwap => cells.Count > 0 && RowCount <= Limits.Columns;
+
+        /// <summary>Turns the grid on its side: every row becomes a column, and the labels go along.</summary>
+        internal void SwapRowsAndColumns()
+        {
+            if (!CanSwap) return;
+            int sel = SelectedId, rows = S.Columns, columns = RowCount;
+            var turned = new List<Cell>();
+            for (int r = 0; r < rows; r++)
+                for (int c = 0; c < columns; c++)
+                {
+                    int was = c * rows + r;
+                    turned.Add(was < cells.Count ? cells[was] : Cell.Gap());
+                }
+            cells.Clear();
+            cells.AddRange(turned);
+            // Only the last row is shortened: whole rows left empty are the columns that had no images, and swapping again
+            // must give those back.
+            if (!S.KeepPlaces && cells.Skip(cells.Count - columns).Any(c => !c.IsEmpty)) DropLastGaps();
+            S.Columns = columns;
+            (S.ColLabels, S.RowLabels) = (S.RowLabels, S.ColLabels);
+            (S.ShowColLabels, S.ShowRowLabels) = (S.ShowRowLabels, S.ShowColLabels);
+            selected = IndexOf(sel);
+            Record("swapping rows and columns");
+            ShowSettings();
+            Rebuild();
+            statusText.Text = $"Swapped rows and columns: {S.Columns} × {RowCount} now.";
         }
 
         internal void ClearAll()
@@ -1423,6 +1748,7 @@ namespace RulZImageGrid
             loadGeneration++;
             cells.Clear();
             selected = -1;
+            if (S.KeepPlaces) ForgetPlaces();
             Record("clear all");
             Rebuild();
             statusText.Text = "Cleared.";
@@ -1498,6 +1824,50 @@ namespace RulZImageGrid
         // Moving to a monitor with other scaling only re-measures elements, and this one's size never changes, so ask
         // for a redraw to lay the text out for the new monitor.
         protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) => InvalidateVisual();
+    }
+
+    /// <summary>The faint dashed outlines of the empty slots: on screen only, never in a saved image.</summary>
+    sealed class GapLayer : FrameworkElement
+    {
+        readonly GridLayout layout;
+        readonly int[] slots;
+        readonly Brush brush;
+        double zoom;
+
+        public GapLayer(GridLayout layout, int[] slots, Color color, double zoom)
+        {
+            this.layout = layout;
+            this.slots = slots;
+            this.zoom = zoom;
+            brush = Ui.Frozen(Color.FromArgb(0x59, color.R, color.G, color.B)); // the labels' placeholders are about as faint
+            Width = layout.Width;
+            Height = layout.Height;
+            IsHitTestVisible = false;
+        }
+
+        /// <summary>The outlines keep their thickness on screen, whatever the zoom.</summary>
+        public double Zoom
+        {
+            set
+            {
+                if (value == zoom) return;
+                zoom = value;
+                InvalidateVisual();
+            }
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double t = Math.Min(1.5 / zoom, Math.Min(layout.CellW, layout.CellH) / 8);
+            var pen = new Pen(brush, t) { DashStyle = new DashStyle(new double[] { 5, 4 }, 0) };
+            pen.Freeze();
+            foreach (int i in slots)
+            {
+                var r = layout.CellRect(i);
+                r.Inflate(-t / 2, -t / 2);
+                dc.DrawRectangle(null, pen, r);
+            }
+        }
     }
 
     /// <summary>Sorts "img2" before "img10".</summary>
