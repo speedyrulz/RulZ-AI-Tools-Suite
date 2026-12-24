@@ -307,6 +307,8 @@ export interface HarnessOptions {
   rental?: SchedulerExtras['rental']
   readLoras?: SchedulerExtras['readLoras']
   workflows?: SchedulerExtras['workflows']
+  /** Whether a LoRA test is still listed (none: every test counts as listed). */
+  hasTest?: SchedulerExtras['hasTest']
 }
 
 export interface Harness {
@@ -437,7 +439,8 @@ export function createHarness(o: HarnessOptions = {}): Harness {
     onQueueDone: o.onQueueDone,
     rental: o.rental,
     readLoras: o.readLoras,
-    workflows: o.workflows
+    workflows: o.workflows,
+    hasTest: o.hasTest
   })
   return h
 }

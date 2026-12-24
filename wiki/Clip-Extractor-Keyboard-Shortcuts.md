@@ -1,6 +1,6 @@
 # Keyboard Shortcuts
 
-Every action also has an on-screen button or a menu item; hover over a button to see its key.
+Every action also has an on-screen button or a menu item. The key is on the button in [brackets], in its tooltip, or beside the menu item.
 
 ## Playback
 

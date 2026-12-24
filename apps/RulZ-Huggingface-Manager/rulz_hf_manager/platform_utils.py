@@ -11,6 +11,7 @@ import subprocess
 import sys
 import webbrowser
 from pathlib import Path
+from typing import NamedTuple
 
 IS_WINDOWS = sys.platform.startswith('win')
 
@@ -117,6 +118,26 @@ def windows_drive_letters() -> list[str]:
     if not mask:
         return [c for c in string.ascii_uppercase if os.path.exists(f'{c}:\\')]
     return [c for i, c in enumerate(string.ascii_uppercase) if mask >> i & 1]
+
+
+class Room(NamedTuple):
+    """The drive a folder is on."""
+    free: int
+    total: int
+    volume: str  # the same for two folders on one drive
+
+
+def disk_room(path: str | Path) -> Room | None:
+    """The drive of ``path`` (or of its nearest folder that exists); None when it cannot be read."""
+    path = Path(path)
+    for candidate in (path, *path.parents):
+        try:
+            if candidate.is_dir():
+                usage = shutil.disk_usage(candidate)
+                return Room(int(usage.free), int(usage.total), str(candidate.stat().st_dev))
+        except OSError:
+            continue
+    return None
 
 
 def quick_locations() -> list[tuple[str, str, Path]]:

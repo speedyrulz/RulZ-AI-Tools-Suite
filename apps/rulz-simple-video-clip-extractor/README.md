@@ -2,34 +2,73 @@
 
 # RulZ Simple Video Clip Extractor
 
-A small Windows video trimmer: frame-accurate stepping, keyframe navigation,
-In/Out marks, and export either **lossless** (stream copy, when In and Out are
-on keyframes) or **re-encoded with NVIDIA NVENC** to MP4. A
-[clip list](#clip-list) collects several clips of a video and exports them in
-one go, and [scene cuts](#scene-cuts) finds where the shots of a video change,
-so each scene can be marked or listed with one key. A
-[sound waveform](#sound-waveform) under the timeline shows speech, claps and
-silence around the playhead while you place In and Out. The
-[Distortion repair](#distortion-repair) window brings the lens, perspective and
-horizon corrections of RulZ Image Distortion Repair to every clip and frame you
-export. Recordings joined into one .ts, .m2ts, .mpg or .vob file (their clock
-jumps at the join) are found when the video opens, and the app offers a fixed
-copy (stream copy into MKV, next to the original) with one continuous clock.
+A small Windows video trimmer with frame-accurate stepping and In/Out marks.
+Clips are exported either **lossless** (stream copy, when In and Out are on
+keyframes) or **re-encoded with NVIDIA NVENC** to MP4.
+
+- **[Clip list](#clip-list)**: collect several clips of a video and export them
+  in one go.
+- **[Scene cuts](#scene-cuts)**: find where the shots change, then mark or list
+  each scene with one key.
+- **[Sound waveform](#sound-waveform)**: see speech, claps and silence around
+  the playhead while you place In and Out.
+- **[Distortion repair](#distortion-repair)**: the lens, perspective and horizon
+  corrections of RulZ Image Distortion Repair, on every clip and frame you
+  export.
+- **[Joined recordings](#joined-recordings)**: the app finds files made of
+  several recordings and offers a fixed copy.
+
+## Contents
+
+- **Start**: [Download](#download) · [Requirements](#requirements) ·
+  [Run](#run) · [Controls](#controls)
+- **Watch**: [Loop](#loop) ·
+  [Next and previous video](#next-and-previous-video)
+- **Save pictures**: [Saving a frame](#saving-a-frame) ·
+  [Saving every frame of a clip](#saving-every-frame-of-a-clip)
+- **Change the picture**: [Rotation and flip](#rotation-and-flip) ·
+  [Crop](#crop) ·
+  [Match colour to a reference photo](#match-colour-to-a-reference-photo) ·
+  [Distortion repair](#distortion-repair)
+- **Choose and export clips**: [Fixed-length clips](#fixed-length-clips) ·
+  [Clip list](#clip-list) · [Scene cuts](#scene-cuts) ·
+  [Sound waveform](#sound-waveform) · [Marks and export](#marks-and-export) ·
+  [Quick export](#quick-export)
+- **Files and settings**: [Open last export](#open-last-export) ·
+  [Close video](#close-video) · [Joined recordings](#joined-recordings) ·
+  [Settings](#settings)
+- **Project**: [Layout](#layout) · [License](#license)
+
+The [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor) has a quick start and a
+[troubleshooting page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor-Troubleshooting).
 
 | Dark | Light |
 | --- | --- |
 | ![RulZ Simple Video Clip Extractor in the dark theme, with a 16:9 crop box and a 2.5 second fixed-length selection: the frame at the playhead on the left, the clip's last frame on the right](docs/screenshots/main-dark.png) | ![The same view in the light theme](docs/screenshots/main-light.png) |
 
-| Choose your look (first launch) | Export dialog | Match colour to a reference photo |
-| --- | --- | --- |
-| ![First-launch prompt with Dark and Light cards](docs/screenshots/choose-your-look.png) | ![Export dialog offering a lossless cut between two keyframes](docs/screenshots/export-dialog.png) | ![Skin-tone colour match dialog with a drawn sample face](docs/screenshots/colour-match.png) |
+| Choose your look (first launch) | Match colour to a reference photo |
+| --- | --- |
+| ![First-launch prompt with Dark and Light cards](docs/screenshots/choose-your-look.png) | ![Skin-tone colour match dialog with a drawn sample face](docs/screenshots/colour-match.png) |
 
 ## Download
 
-Grab the latest `RulZ-Simple-Video-Clip-Extractor-v*-win64.zip` from the
-[Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases),
-unzip it anywhere and run `RulZ Clip Extractor.exe`. No Python is needed, but
-ffmpeg and ffprobe must be on your PATH (see below).
+**Option 1, the easiest: the launcher.** Open the
+[RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite)
+launcher, click **RulZ Simple Video Clip Extractor** (under **Video**) and
+click **Install**. It installs ffmpeg first if it is not on your PATH yet.
+
+**Option 2: the zip.**
+
+1. Open the
+   [clip extractor releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases?q=clip-extractor-v)
+   and take the newest one, named `clip-extractor-v...`. (The release marked
+   *Latest* is the launcher, not this app.)
+2. Download `RulZ-Simple-Video-Clip-Extractor-v*-win64.zip` and unzip it
+   anywhere.
+3. Run `RulZ Clip Extractor.exe`.
+
+No Python is needed for the zip, but ffmpeg and ffprobe must be on your PATH
+(see below).
 
 To build that zip yourself:
 
@@ -48,10 +87,12 @@ To build that zip yourself:
 ## Run
 
 Double-click `run.bat`. It creates a `.venv` on first run, installs the
-dependencies from `requirements.txt` (PySide6, PyAV, numpy, OpenCV), and starts
-the app. When `requirements.txt` changes (an update added a package), the next
-start installs it.
-You can also pass a video: `run.bat "C:\path\to\video.mp4"`.
+dependencies from `requirements.txt` (PySide6 6.7.1 or newer, PyAV 15.1 or
+newer, numpy, OpenCV), and starts the app. When `requirements.txt` changes (an
+update added a package), the next start installs it.
+
+You can also pass a video, with a full or a relative path:
+`run.bat "C:\path\to\video.mp4"`.
 
 Manual alternative:
 
@@ -63,68 +104,110 @@ python -m venv .venv
 
 ## Controls
 
-| Action              | Button | Key           |
-| ------------------- | ------ | ------------- |
-| Open a video (or drop it on the window) | | Ctrl+O |
-| Next video          |        | Ctrl+Page Down |
-| Previous video      |        | Ctrl+Page Up  |
-| Go to start         | ⏮      | Home          |
-| Previous scene cut  | ◀S     | Page Up       |
-| Previous keyframe   | ◀K     | Shift+Left    |
-| Previous frame      | ◀      | Left          |
-| Play / pause        | ▶      | Space         |
-| Loop on / off       | Loop   | P             |
-| Mute                | 🔊     | M             |
-| Next frame          | ▶      | Right         |
-| Next keyframe       | K▶     | Shift+Right   |
-| Next scene cut      | S▶     | Page Down     |
-| Go to end           | ⏭      | End           |
-| Mark In             |        | I             |
-| Mark Out            |        | O             |
-| Export              |        | Ctrl+E        |
-| Every frame of the selection as PNG | Frames as PNG | Ctrl+P |
-| Preferences         |        | Ctrl+,        |
-| Quick export        |        | Ctrl+Shift+E  |
-| Add selection to the clip list | | A        |
-| Export the clip list |       | Ctrl+Shift+A  |
-| Find scene cuts     | Scene cuts | X         |
-| Mark the scene at the playhead | | Shift+X  |
-| Add every scene to the clip list | | Ctrl+Shift+X |
-| Fill with clips     |        | Ctrl+Shift+F  |
-| Show or hide the sound waveform | | W       |
-| Open last export    |        | Ctrl+Shift+O  |
-| Save frame as PNG   | 💾     | S             |
-| Rotate 90° clockwise |       | R             |
-| Flip horizontally   |        | F             |
-| Close video         |        | Ctrl+W        |
-| Quit                |        | Ctrl+Q        |
-| Toggle crop box     |        | C             |
-| Toggle fixed length |        | L             |
-| Match colour to reference photo | | B        |
-| Distortion repair   |        | D             |
-| Move clip box (fixed length) |  | Ctrl + the playback keys |
-| Next clip (fixed length) |   | N             |
+The key is also shown on the button in [brackets], in its tooltip, or beside
+the menu item.
 
-Playback has sound. The speaker button mutes (M) and the slider next to it
-sets the volume; both are remembered between runs. During playback the audio
-is the master clock and the video frames follow it, so they stay in sync.
-Files without an audio track play against a wall clock. Frame stepping and
-scrubbing are silent.
+**Playback**
 
-Click or drag on the timeline to seek. Light ticks on the timeline are
-keyframes. A red "● keyframe" tag shows next to the time when the current
-frame is a keyframe. The In/Out range is shaded dark red, with a white IN and
-a red OUT marker.
+| Action | Button | Key |
+| --- | --- | --- |
+| Go to start | ⏮ | Home |
+| Previous keyframe | ◀K | Shift+Left |
+| Previous frame | ◀ | Left |
+| Play / pause | ▶ | Space |
+| [Loop](#loop) on / off | Loop | P |
+| Next frame | ▶ | Right |
+| Next keyframe | K▶ | Shift+Right |
+| Go to end | ⏭ | End |
+| Mute | 🔊 | M |
 
-A video shows as soon as it opens; the keyframes are found in the background
-(about a second per 400 MB) and the status bar says "finding keyframes…" until
-then. Keyframe stepping and lossless export become available when the scan is
-done. On video where an exact seek is slow (typically 4K), dragging along the
-timeline or dragging the fixed-length box shows the nearest earlier keyframe
-while the mouse moves and the exact frame as soon as you let go.
+**Marks and export**
 
-The preview converts colours the way players do: with the video's own colour
-matrix, and BT.709 for untagged video from 720 lines up.
+| Action | Button or menu | Key |
+| --- | --- | --- |
+| Mark In | Mark In | I |
+| Mark Out | Mark Out | O |
+| Export | Export… (it reads "Export (lossless)…" or "Export (NVENC)…" once a clip is marked) | Ctrl+E |
+| Quick export | Quick export | Ctrl+Shift+E |
+| Add selection to the clip list | Add to list | A |
+| Export the clip list | Export list | Ctrl+Shift+A |
+| Save frame as PNG | Save frame PNG | S |
+| Every frame of the selection as PNG | Frames as PNG… | Ctrl+P |
+| Open last export | Open last export | Ctrl+Shift+O |
+
+**Scene cuts**
+
+| Action | Button or menu | Key |
+| --- | --- | --- |
+| Find scene cuts | Scene cuts | X |
+| Previous scene cut | ◀S | Page Up |
+| Next scene cut | S▶ | Page Down |
+| Mark the scene at the playhead | Scenes → Select this scene | Shift+X |
+| Add every scene to the clip list | Scenes → Add scenes to clip list | Ctrl+Shift+X |
+| Fill with clips | Scenes → Fill with clips… | Ctrl+Shift+F |
+
+**Picture and view**
+
+| Action | Button or menu | Key |
+| --- | --- | --- |
+| Rotate 90° clockwise | Rotate 90° ⟳ | R |
+| Flip horizontally | Flip ↔ | F |
+| Toggle crop box | Crop | C |
+| Match colour to reference photo | Match colour… | B |
+| Distortion repair ([keys in its window](#distortion-repair)) | Distortion repair… | D |
+| Show or hide the sound waveform | View → Show sound waveform | W |
+
+**Fixed length**
+
+| Action | Button | Key |
+| --- | --- | --- |
+| Toggle fixed length | Fixed length | L |
+| Move clip box | Move clip row: ⏮ ◀K ◀ ▶ K▶ ⏭ | Ctrl + the playback keys |
+| Move clip box to the previous or next scene cut | ◀S / S▶ | Page Up / Page Down |
+| Next clip | Next clip | N |
+
+**Files and settings**
+
+| Action | Menu | Key |
+| --- | --- | --- |
+| Open a video (or drop it on the window) | File → Open… | Ctrl+O |
+| [Next video](#next-and-previous-video) | File → Next video | Ctrl+Page Down |
+| [Previous video](#next-and-previous-video) | File → Previous video | Ctrl+Page Up |
+| Close video | File → Close video | Ctrl+W |
+| Preferences | Settings → Preferences… | Ctrl+, |
+| Quit | File → Quit | Ctrl+Q |
+
+### Playback and timeline
+
+- **Seek**: click or drag on the timeline.
+- **Keyframes**: light ticks on the timeline. A red "● keyframe" tag shows next
+  to the time when the current frame is a keyframe.
+- **In/Out range**: shaded dark red, with a white IN and a red OUT marker.
+- **Sound**: the speaker button mutes (M) and the slider next to it sets the
+  volume; both are remembered between runs. Frame stepping and scrubbing are
+  silent.
+
+A video shows as soon as it opens. Its keyframes are found in the background,
+and the status bar says "finding keyframes…" until then. Keyframe stepping and
+lossless export become available when the scan is done.
+
+<details>
+<summary>Scan time, slow seeks, sync and preview colours</summary>
+
+- The keyframe scan takes about a second per 400 MB.
+- On video where an exact seek is slow (typically 4K), dragging along the
+  timeline or dragging the fixed-length box shows the nearest earlier keyframe
+  while the mouse moves and the exact frame as soon as you let go.
+- During playback the audio is the master clock and the video frames follow
+  it, so they stay in sync. Files without an audio track play against a wall
+  clock.
+- The preview converts colours the way players do: with the video's own colour
+  matrix, and BT.709 for untagged video from 720 lines up.
+
+</details>
+
+A DASH manifest (a small text file that lists where the video is) renamed to a
+video file is refused. Open the video itself.
 
 ## Loop
 
@@ -162,90 +245,124 @@ it plays counts at once. A range of one frame does not loop.
 
 ## Saving a frame
 
-Press **S** (or the "Save frame PNG" button) to write the current frame at
-full source resolution as a PNG. It saves immediately, with no dialog, as
-`<video name>_<timecode>_f<frame>.png` in the output folder (with `_repair`
-added while a distortion repair is on, and `_crop` while the crop is on); an
-existing name gets a `_1`, `_2`, ... suffix instead of being overwritten. The
-PNG is compressed in the background, so the app stays responsive on 4K frames;
-the status bar shows the saved path when it is written.
+Press **S** (or the "Save frame PNG" button) to save the current frame as a PNG
+at full source resolution, at once and with no dialog.
 
-Non-square-pixel video (HDV 1440×1080, DVD) is shown, cropped and saved in
-its stored pixels, so it looks horizontally squeezed; re-encoded exports keep
-the source's pixel aspect flag, except distortion-repair exports, which come
-out with square pixels (squeezed the same way).
+- **Where**: the output folder.
+- **Name**: `<video name>_<timecode>_f<frame>.png`, with `_repair` added while a
+  distortion repair is on, and `_crop` while the crop is on.
+- **Name already taken**: the new file gets `_1`, `_2`, ...; nothing is
+  overwritten.
+- **While it saves**: the PNG is compressed in the background, so the app stays
+  responsive on 4K frames. The status bar shows the saved path when it is
+  written.
+
+<details>
+<summary>Non-square pixels (HDV, DVD)</summary>
+
+Non-square-pixel video (HDV 1440×1080, DVD) is shown, cropped and saved in its
+stored pixels, so it looks horizontally squeezed. Re-encoded exports keep the
+source's pixel aspect flag, except distortion-repair exports, which come out
+with square pixels (squeezed the same way).
+
+</details>
 
 ## Saving every frame of a clip
 
 Select a clip (In/Out marks, a lone mark, or the fixed-length box) and press
-**Ctrl+P** (or the "Frames as PNG" button, or File → "Save every frame as
-PNG…") to write every frame of it as a PNG. In the clip list, right-click clips
-and choose "Export frames as PNG" to do the same for each of them.
+**Ctrl+P** to write every frame of it as a PNG. The "Frames as PNG…" button and
+File → "Save every frame as PNG…" do the same. In the clip list, right-click
+clips and choose "Export frames as PNG" to do it for each of them.
 
-- **What is written**: one PNG per source frame from In (included) to Out (not
-  included), nothing dropped and nothing repeated. There is no frame-rate
-  change, so neither Quick export's 24 fps default nor a
-  [video model](#frames-for-a-video-model) applies here; variable-rate video
-  gives each frame it really has, in order.
-- **Where**: a new folder in the output folder per clip, named
-  `<video name>_<In timecode>_f<In frame>_frames` (with `_repair` and `_crop`
-  added when those are on; an existing folder gets `_1`, `_2`, ... instead of
-  being reused). The files in it are `<video name>_f000030.png`, numbered by
-  each frame's place in the video, so a clip from frame 30 starts at `f000030`.
-  In variable-frame-rate video the files are numbered one after another from
-  that first number, so later names can differ from the S key's (which counts
-  by time), and the frame count asked about is an estimate. The colours are the ones the S key's PNG has.
-- **Picture settings**: the same as a clip export: rotation, flip, crop,
-  "Scale to" size, colour match and distortion repair. From the button or
-  Ctrl+P they are the ones set now; from the clip list, each clip's own.
-- **Before it starts** the app asks, showing the number of frames, a rough
-  disk size (PNG files of long clips or 4K video can take many gigabytes, and a
-  warning appears when the drive does not have the room) and the folder name.
-  Cancel there and nothing happens.
-- **While it runs**, the status bar shows a progress bar and **Cancel**, as for
-  Quick export; one export runs at a time, so Quick export and Export list wait
-  (and the other way round). Cancelling, a failure, or closing the app removes
-  the PNG files that clip had written (only those, and the folder if it is then
-  empty); folders of clips that were already finished are kept. When several
-  clips run and one fails, the rest still run and a message at the end shows
-  the first failure.
-- **Speed**: the video is decoded on the CPU, not the graphics card. A clip
-  with distortion repair is slower, because every frame goes through the
-  repair in Python before it is written.
+**This can take many gigabytes** for long clips or 4K video. The app asks before
+it starts and warns when the drive does not have the room.
+
+| | |
+| --- | --- |
+| **What** | One PNG per source frame from In (included) to Out (not included), nothing dropped and nothing repeated |
+| **Frame rate** | Not changed, so neither Quick export's 24 fps default nor a [video model](#frames-for-a-video-model) applies here |
+| **Where** | A new folder per clip in the output folder: `<video name>_<In timecode>_f<In frame>_frames` |
+| **File names** | `<video name>_f000030.png`, numbered by each frame's place in the video, so a clip from frame 30 starts at `f000030` |
+| **Picture settings** | The same as a clip export: rotation, flip, crop, "Scale to" size, colour match and distortion repair |
+| **Before it starts** | The app shows the number of frames, a rough disk size and the folder name. Cancel there and nothing happens |
+| **While it runs** | The status bar shows a progress bar and **Cancel**, as for Quick export |
+
+One export runs at a time, so Quick export and Export list wait (and the other
+way round).
+
+<details>
+<summary>Folder names, variable frame rate, cancelling and speed</summary>
+
+- **Folder names**: `_repair` and `_crop` are added when those are on. An
+  existing folder gets `_1`, `_2`, ... instead of being reused.
+- **Variable-frame-rate video**: each frame it really has is written, in order.
+  The files are numbered one after another from the first number, so later names
+  can differ from the S key's (which counts by time), and the frame count asked
+  about is an estimate.
+- **Whose settings**: from the button or Ctrl+P the picture settings are the
+  ones set now; from the clip list, each clip's own. The colours are the ones
+  the S key's PNG has.
+- **Cancelling, a failure, or closing the app** removes the PNG files that clip
+  had written (only those, and the folder if it is then empty). Folders of clips
+  that were already finished are kept.
+- **Several clips**: when one fails, the rest still run and a message at the end
+  shows the first failure.
+- **Speed**: the video is decoded on the CPU, not the graphics card. A clip with
+  distortion repair is slower, because every frame goes through the repair in
+  Python before it is written.
+
+</details>
 
 ## Rotation and flip
 
-Press **R** (or the Rotate button) to turn the picture 90° clockwise; each
-press adds another 90° and the fourth press returns to upright. Press **F**
-(or the Flip button) to mirror the picture left-to-right. Both always act on
-what you see on screen, in any order: rotate always turns the current view
-clockwise and flip always mirrors the current view. The label next to the
-buttons shows the added rotation, whether the view is mirrored, and the
-file's own rotation flag if it has one. Both
-reset when a new file is opened. Sources that carry their own rotation flag
-(phone recordings) are shown upright automatically.
+- **R** (or the Rotate button) turns the picture 90° clockwise. The fourth press
+  returns to upright.
+- **F** (or the Flip button) mirrors the picture left-to-right.
+
+Both act on what you see on screen, in any order: rotate always turns the
+current view clockwise and flip always mirrors the current view. Both reset when
+a new file is opened.
+
+The label next to the buttons shows the added rotation, whether the view is
+mirrored, and the file's own rotation flag if it has one. Sources that carry
+their own rotation flag (phone recordings) are shown upright automatically.
 
 Exports keep the rotation and flip:
 
-- **Frame PNG**: pixels are rotated and mirrored.
-- **NVENC re-encode**: rotation and flip are baked into the pixels.
-- **Lossless**: pixels cannot change without re-encoding. Rotation alone is
-  written as a display-rotation flag in the container (MP4, MOV, MKV, WebM),
-  which every mainstream player honors. MPEG-TS (.ts, .m2ts, .mts), AVI and
-  FLV have no such flag, so a rotated lossless cut of those is saved as MKV
-  (the export dialog says so, and refuses a .ts/.avi/.flv name for it). An
-  AVI with B-frames (many DivX/Xvid and H.264 AVIs) stores no timestamps that
-  MKV can take, so rotating one needs NVENC. A flip
-  has no reliably honored flag, so lossless is unavailable while the view is
-  mirrored; use NVENC.
+| Export | Rotation | Flip |
+| --- | --- | --- |
+| **Frame PNG** | In the pixels | In the pixels |
+| **NVENC re-encode** | In the pixels | In the pixels |
+| **Lossless** | As a rotation flag in the file | Not possible: lossless is unavailable while the view is mirrored; use NVENC |
+
+A rotated lossless cut of a `.ts`, `.m2ts`, `.mts`, AVI or FLV file, or of another
+type without a rotation flag such as `.mpg`, is saved as MKV. An AVI with B-frames can't be
+rotated losslessly; use NVENC.
+
+<details>
+<summary>How a lossless cut keeps the rotation</summary>
+
+- Pixels cannot change without re-encoding, so rotation alone is written as a
+  display-rotation flag in the container (MP4, MOV, MKV, WebM), which every
+  mainstream player honours.
+- MPEG-TS (.ts, .m2ts, .mts), AVI and FLV have no such flag, which is why these
+  become MKV. The Export dialog says so, and refuses a .ts/.avi/.flv name for
+  it.
+- An AVI with B-frames (many DivX/Xvid and H.264 AVIs) stores no timestamps that
+  MKV can take.
+- A flip has no reliably honoured flag.
+
+</details>
 
 ## Open last export
 
 **Open last export** (button beside Quick export, or File → Open last export,
-Ctrl+Shift+O) closes the current video and opens the file most recently
-written by Export or Quick export. It is remembered between runs. If that file
-has been moved or deleted, it greys out (checked at start, after each export
-and when you use it).
+Ctrl+Shift+O) closes the current video and opens the clip most recently written
+by Export, Quick export or Export list (not frame PNGs). It is remembered
+between runs.
+
+If that file has been moved or deleted, the button greys out (checked at start,
+after each export and when you use it).
 
 ## Close video
 
@@ -264,17 +381,25 @@ rotation) are shown above the box and in the crop panel.
 
 - **Aspect** locks the box shape: Free, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9,
   2.39:1, 3:2, 2:3, or Custom (type `W:H`, e.g. `5:4`, or a decimal).
-  Picking another aspect grows the box to the largest one of that shape that
-  fits the frame, as close as the frame allows to where the box was (a 9:16
-  box at the left edge becomes the 1:1 box at the left edge). Free keeps the
-  box as it is.
 - **Output**: "Crop size" exports the box at its native pixel size. "Scale to"
-  lets you type an output width and height; the box is then locked to that
-  shape. With an aspect preset chosen, editing one dimension fills in the other.
-- Rotating the video rotates the box with it (and flips the aspect, so 16:9
+  lets you type an output width and height.
+- **Rotating** the video rotates the box with it (and flips the aspect, so 16:9
   becomes 9:16).
-- Crop and scale need re-encoding, so the export dialog only offers NVENC
+- **Crop and scale need re-encoding**, so the Export dialog only offers NVENC
   while the crop is on. Frame PNGs are cropped (and scaled) too.
+- **Known limit**: in a recording that changes picture size half-way, the crop
+  in an exported clip can sit elsewhere after the change. The frame PNG saved
+  with S follows the preview.
+
+<details>
+<summary>How the box resizes, and the order of the steps</summary>
+
+- Picking another aspect grows the box to the largest one of that shape that
+  fits the frame, as close as the frame allows to where the box was (a 9:16 box
+  at the left edge becomes the 1:1 box at the left edge). Free keeps the box as
+  it is.
+- With "Scale to", the box is locked to the shape of the output size. With an
+  aspect preset chosen, editing one dimension fills in the other.
 - The filter order on export is rotate, flip, crop, colour match, scale, then
   frame-rate change. A lower frame rate runs right after the crop instead, so
   the later steps see fewer frames.
@@ -287,31 +412,44 @@ rotation) are shown above the box and in the crop panel.
   or repaired; the status bar says so. No crop or Fixed length setup is kept
   when you quit the app.
 
+</details>
+
 ## Match colour to a reference photo
 
-Stop on a frame that shows the person, press **B** (or "Match colour…" on
-the crop row) and choose a reference photo of the same person (JPEG, PNG,
-HEIC and most other formats). Drag a box over the person's skin in each
-image, face or cheek works best. Inside each box only skin-coloured pixels are
-used (shown with a green tint), so hair, eyes, teeth and background do not
-skew the result; untick the option to use every pixel in the box instead. No
-box means the whole image. The Result panel shows the corrected frame live and
-the line below shows the skin averages before, in the reference, and after.
+1. Stop on a frame that shows the person and press **B** (or "Match colour…" on
+   the crop row).
+2. Choose a reference photo of the same person (JPEG, PNG, HEIC and most other
+   formats).
+3. Drag a box over the person's skin in each image; face or cheek works best. No
+   box means the whole image.
+4. Check the Result panel, which shows the corrected frame live. The line below
+   it shows the skin averages before, in the reference, and after.
+5. Press **Apply**. The preview, frame PNGs and every export now use the
+   correction.
 
-The correction is a per-channel exposure and colour balance plus a contrast
-(gamma) term, fitted in linear light so the video's skin matches the
-reference's average skin colour and its spread of brightness. "Match
-contrast" turns the gamma term off and keeps only the balance, and
-**Strength** blends between the original and the full correction (at 0 % there
-is nothing to apply, and Apply leaves the video uncorrected). A reference
-photo with its own colour profile (Display P3 from an iPhone, Adobe RGB) is
-converted to sRGB first, so its skin is compared as it looks.
+- **Strength** blends between the original and the full correction. At 0 % there
+  is nothing to apply, and Apply leaves the video uncorrected.
+- **Match contrast** (ticked by default): untick it to leave the contrast
+  (gamma) term out and keep only the exposure and colour balance.
+- **Clear** removes the correction, and opening another video starts clean. The
+  last reference photo is remembered.
+- **Lossless export is unavailable** while a colour match is active.
 
-Apply makes the correction part of the view: the preview, frame PNGs and every
-export use it. It is implemented as three lookup tables, which ffmpeg applies
-as a 1D LUT, so the export matches what you see. Lossless export is
-unavailable while it is active. "Clear" removes it, and opening another
-video starts clean. The last reference photo is remembered.
+<details>
+<summary>How the correction works</summary>
+
+- Inside each box only skin-coloured pixels are used (shown with a green tint),
+  so hair, eyes, teeth and background do not skew the result. Untick the option
+  to use every pixel in the box instead.
+- The correction is a per-channel exposure and colour balance plus a contrast
+  (gamma) term. It is fitted in linear light so the video's skin matches the
+  reference's average skin colour and its spread of brightness.
+- A reference photo with its own colour profile (Display P3 from an iPhone,
+  Adobe RGB) is converted to sRGB first, so its skin is compared as it looks.
+- It is implemented as three lookup tables, which ffmpeg applies as a 1D LUT, so
+  the export matches what you see.
+
+</details>
 
 `samples/skin_cast.mp4` is a deliberately blue, under-exposed version of
 `samples/skin_reference.png`; matching the two recovers the original skin tone.
@@ -332,23 +470,36 @@ layout:
 | Perspective | Auto (verticals & horizontals, verticals only, horizontals only), or draw 2 verticals, 2 horizontals, a rectangle or 8 points; intensity, up/down, left/right and H/V ratio |
 | Reshape | Mesh warp on a 4×4 to 32×32 grid: free transform, perspective and anamorphosis modes |
 | Horizon | Auto, or draw a line that should be level (or upright); angle −90° to 90° |
-| Crop | Automatic crop to the largest area without empty corners (on by default), or a manual crop with an aspect ratio |
+| Crop | Automatic crop to the largest area without empty corners (on by default), or a manual crop with an aspect ratio; a custom ratio is one number (`2.39`), `W/H` or `W:H`, between 0.01 and 100 |
 | Miniature effect | Tilt-shift blur with a draggable sharp band, blur intensity and bokeh shape |
 
-The header switch turns a panel on or off and ↺ resets it; **Reset all**
-clears everything. Canvas tools (perspective lines, horizon line, reshape grid,
-crop, miniature band) show their options along the bottom: **Enter** or Apply
-keeps the change, **Esc** drops it, and Reset starts the drawing over. Ctrl+Z /
-Ctrl+Y (or Ctrl+Shift+Z) undo and redo, "Show original" compares, Fit / 1:1
-(Ctrl+0 / Ctrl+1) and Grid help you look closely. Double-click a slider to
-restore its default.
+The header switch turns a panel on or off and ↺ resets it; **Reset all** clears
+everything. Canvas tools (perspective lines, horizon line, reshape grid, crop,
+miniature band) show their options along the bottom.
 
-**Save** closes the window and makes the adjustments part of the view: the
-preview (also while playing), frame PNGs and every export use them, and a red
-"distortion repaired" label appears (its tooltip lists what is on). Open the
-window again to change them, or press **Clear** to remove them. **Cancel** (or
-Esc) closes without saving and asks first if you changed anything. Opening
-another video starts clean.
+| Key or button | What it does |
+| --- | --- |
+| Enter, or Apply | Keep the change made with a canvas tool |
+| Esc | Drop the canvas tool's change |
+| Reset | Start the drawing over |
+| Ctrl+Z | Undo |
+| Ctrl+Y or Ctrl+Shift+Z | Redo |
+| Ctrl+0 / Ctrl+1 | Fit / 1:1 view |
+| Grid | Show a grid, to help you look closely |
+| Show original | Compare with the uncorrected picture |
+| Double-click a slider | Restore its default |
+
+When you are done:
+
+- **Save** closes the window and makes the adjustments part of the view: the
+  preview (also while playing), frame PNGs and every export use them. A red
+  "distortion repaired" label appears (its tooltip lists what is on).
+- **Cancel** (or Esc) closes without saving and asks first if you changed
+  anything.
+- To change the adjustments, open the window again. To remove them, press
+  **Clear**. Opening another video starts clean.
+
+Good to know:
 
 - **Reuse**: "Save to file…" writes the adjustments to a `.json` file and
   "Load from file…" reads one back. "Use last saved" loads whatever you saved
@@ -360,23 +511,35 @@ another video starts clean.
   on. Rotating or flipping afterwards turns the corrected picture as a whole,
   and reopening the window shows the frame the way it was turned when you made
   them.
-- **Exports**: re-encode only (lossless is unavailable while the repair is
-  on). ffmpeg decodes the clip, every frame is corrected in Python, and a
-  second ffmpeg encodes it with NVENC; cuts, audio, crop, scale, colour match
-  and frame rate work as in any NVENC export. It is slower than a plain export:
-  about 28 frames a second for 4K on a fast PC (12 cores), or about 16 with
-  the Miniature effect on or a rotation or flip made after the adjustments.
-  The frames go through Python as YUV 4:2:0, the form most video already has,
-  with the brightness corrected at full size and the colour at half size, so
-  there is no conversion to RGB and back (10-bit, 4:2:2 and 4:4:4 video is
-  turned into 8-bit 4:2:0 first, as the export would anyway, and a colour
-  match still goes through RGB in the encoder); reading, correcting and
-  writing run at the same time. The Miniature effect, which blurs in RGB, a
-  later rotation or flip, and odd frame sizes use the RGB route. The output keeps the
-  source's colour tags. Variable-frame-rate video comes out at a constant rate
-  (the source's average when the frame rate is "Same as source").
-- File names get `_repair`: `<video>_clip_1_00-3_00_repair.mp4`,
+- **Exports**: re-encode only (lossless is unavailable while the repair is on).
+  Slower than a plain export: about 28 frames a second for 4K on a fast PC.
+  Cuts, audio, crop, scale, colour match and frame rate work as in any NVENC
+  export.
+- **File names** get `_repair`: `<video>_clip_1_00-3_00_repair.mp4`,
   `<video>_<time>_f123_repair.png`.
+
+<details>
+<summary>Speed, colour and frame rate</summary>
+
+- **How it runs**: ffmpeg decodes the clip, every frame is corrected in Python,
+  and a second ffmpeg encodes it with NVENC. Reading, correcting and writing run
+  at the same time.
+- **Speed**: the 28 frames a second for 4K are from a PC with 12 cores. With the
+  Miniature effect on, or a rotation or flip made after the adjustments, it is
+  about 16.
+- **Colour**: the frames go through Python as YUV 4:2:0, the form most video
+  already has, with the brightness corrected at full size and the colour at half
+  size, so there is no conversion to RGB and back.
+- **Other formats**: 10-bit, 4:2:2 and 4:4:4 video is turned into 8-bit 4:2:0
+  first, as the export would anyway. A colour match still goes through RGB in
+  the encoder.
+- **RGB route**: the Miniature effect (which blurs in RGB), a later rotation or
+  flip, and odd frame sizes use RGB instead.
+- **Colour tags**: the output keeps the source's.
+- **Variable-frame-rate video** comes out at a constant rate (the source's
+  average when the frame rate is "Same as source").
+
+</details>
 
 Automatic lens-profile correction is not available (video has no lens data);
 use the manual Distortion panel.
@@ -392,15 +555,10 @@ video only: the next one gets your length back).
 
 While fixed length is on:
 
-- The video area shows **two views**. The left one is the normal view: the
-  frame at the playhead, with playback, stepping and the crop box as usual.
-  The right one shows the **last frame of the clip** as it is selected now,
-  with its time and frame number, so you see where the clip ends without
-  moving the playhead. It follows the clip box and the length you type, and
-  shows the same rotation, flip, colour match, distortion repair and crop box
-  (the box can only be changed in the left view). While you drag the clip box
-  on video with slow seeks (4K), it shows the keyframe before that frame until
-  you let go.
+- The video area shows **two views**. The left one is the normal view: the frame
+  at the playhead, with playback, stepping and the crop box as usual. The right
+  one shows the **last frame of the clip**, so you see where it ends without
+  moving the playhead.
 - A red box on the timeline shows the selection. Drag it to move the clip,
   or click anywhere outside it to jump the clip start there. Clicking inside
   the box seeks within the clip. Shift-drag scrubs.
@@ -410,12 +568,9 @@ While fixed length is on:
 - Mark In moves the selection to start at the current frame; Mark Out moves it
   to end just before the current frame (counted in whole frames, so a length
   like 2.01 s never takes the current frame in).
-- A **Move clip** row appears with six buttons that mirror the playback row
-  but move the selection box instead of the playhead: to the start of the
-  video, back one keyframe, back one frame, forward one frame, forward one
-  keyframe, to the end of the video. The shortcuts are the playback ones with
-  Ctrl held: Ctrl+Home, Ctrl+Shift+Left, Ctrl+Left, Ctrl+Right,
-  Ctrl+Shift+Right, Ctrl+End. The playhead follows to the new clip start.
+- A **Move clip** row appears with six buttons that mirror the playback row but
+  move the selection box instead of the playhead. The playhead follows to the
+  new clip start.
 - The same row has **Start at playhead**, which moves the clip so it begins
   at the frame you are looking at (the I key does the same in this mode).
 - **Next clip** (N) moves the selection to begin on the first frame the
@@ -428,6 +583,27 @@ While fixed length is on:
   land on keyframes (and no crop, flip, colour match or distortion repair is
   active); otherwise NVENC. A video model adds a condition (below).
 - Crop works at the same time.
+
+| Move clip | Button | Key |
+| --- | --- | --- |
+| To the start of the video | ⏮ | Ctrl+Home |
+| Back one keyframe | ◀K | Ctrl+Shift+Left |
+| Back one frame | ◀ | Ctrl+Left |
+| Forward one frame | ▶ | Ctrl+Right |
+| Forward one keyframe | K▶ | Ctrl+Shift+Right |
+| To the end of the video | ⏭ | Ctrl+End |
+
+<details>
+<summary>More about the right view</summary>
+
+- It shows its time and frame number, and follows the clip box and the length
+  you type.
+- It shows the same rotation, flip, colour match, distortion repair and crop box
+  (the box can only be changed in the left view).
+- While you drag the clip box on video with slow seeks (4K), it shows the
+  keyframe before that frame until you let go.
+
+</details>
 
 Turning fixed length off restores your In/Out marks.
 
@@ -475,69 +651,21 @@ each export before marking the next.
 
 ![The clip list beside the video: two clips already saved and one cropped clip waiting, with a strip above the timeline showing where each clip is](docs/screenshots/clip-list.png)
 
+### Add clips
+
 - **Add to list** (A) keeps the current selection (the In/Out marks or the
-  fixed-length box) in a list to the right of the video. Each clip is stored
-  with the rotation, flip, crop, "Scale to" size, colour match and distortion
-  repair as they are at that moment, so you can change any of them for the
-  next clip without touching the ones already listed. With Fixed length on,
-  pressing A and then N adds back-to-back clips. A clip added while a
-  [video model](#frames-for-a-video-model) is chosen also keeps its frame rate
-  and count.
+  fixed-length box) in a list to the right of the video.
+- Each clip is stored with the rotation, flip, crop, "Scale to" size, colour
+  match and distortion repair as they are at that moment. You can change any of
+  them for the next clip without touching the ones already listed.
+- With Fixed length on, pressing A and then N adds back-to-back clips. A clip
+  added while a [video model](#frames-for-a-video-model) is chosen also keeps its
+  frame rate and count.
 - The list shows each clip's In, Out and length, what is applied to it
-  ("81f" for a video model's frame count, "turned", "crop", "colour",
-  "repair"; hover a row for the details) and its status. A strip above the timeline bar shows where the clips are: solid red
-  while a clip waits, outlined once it is saved.
-- **Export list** (Ctrl+Shift+A) exports every clip that is not saved yet, one
-  after another, in the background. The encode settings are Quick export's
-  (Preferences → Quick export), read when you press the button, and the files
-  go to the output folder with the usual names. A clip is cut losslessly when
-  Quick export is allowed to do that and the clip qualifies; otherwise it is
-  re-encoded with NVENC. The status bar shows which clip is being written,
-  with a progress bar and **Cancel**. A clip with a video model's frame count
-  keeps its own rate and count, so Quick export's frame rate does not apply to
-  it.
-- You can keep working while the list exports: mark and add more clips (press
-  Export list again to queue them), or open another video. The export goes on
-  with the first video's clips. Quick export and Export wait until the list
-  is done, since one export runs at a time.
-- A clip that fails is marked "failed" and the rest still export; a message
-  at the end shows the first failure, and the next Export list tries the
-  failed clips again. Cancel stops the clip being written, deletes its partial
-  file and leaves the clips not written yet in the list. Closing the app does
-  the same.
-- Double-click a clip to go to it: the In/Out marks (or the fixed-length box)
-  and the playhead move there. This does not bring back the crop, rotation or
-  other settings the clip was added with. With Fixed length on, the status bar
-  tells you when the box gives another length than the clip has.
-- To change a listed clip, select just that one, right-click it and choose
-  **Load this clip's settings**. This replaces the window's rotation, flip,
-  crop, "Scale to" size, colour match, distortion repair and length with the
-  clip's. Change what you need, then right-click it and choose **Replace with
-  current selection**. The clip keeps its place and waits to be exported again;
-  a file saved earlier is kept. A queued clip, or one being written, can't be
-  replaced, and nothing changes if another listed clip is already the same.
-- **Remove** takes the selected clips out of the list and **Clear** empties
-  it; exported files are never deleted. Right-click a clip for "Export again",
-  which puts a saved or failed clip back in line. Adding a selection that is
-  already listed does not list it twice (a saved one is queued again).
-- Right-click one or more clips and choose **Export frames as PNG** to write
-  every frame of each as PNG files (see "Saving every frame of a clip"), one
-  after another, each with its own stored rotation, flip, crop, scale, colour
-  match and repair. This does not change the clips' status: that is about the
-  clip file, and nothing is exported to it.
-- The list belongs to the video and is saved as you go: open the video again,
-  also after restarting the app, and its clips are back with their status.
-  Lists are kept per user in `%LOCALAPPDATA%\SimpleCut\clip-lists` (beside the
-  .ini file when `SIMPLECUT_SETTINGS_INI` is set), not next to your videos. A
-  list is not loaded when the video file has changed since (another size or
-  date), because its times would point at other frames; the status bar says
-  so, and the old list is kept beside the new one as a `.old` file the first
-  time you add a clip. The same happens with stored clips that can't be read.
-  Lists of videos that have been gone for 90 days are removed.
-- Right after opening a large video, Export list asks you to try again in a
-  moment while the keyframes are still being read (the status bar says
-  "finding keyframes…"): it needs them to tell which clips can be cut
-  losslessly.
+  ("81f" for a video model's frame count, "turned", "crop", "colour", "repair";
+  hover a row for the details) and its status.
+- A strip above the timeline bar shows where the clips are: solid red while a
+  clip waits, outlined once it is saved.
 
 ### Fill with clips
 
@@ -555,6 +683,83 @@ set the length (and a [video model](#frames-for-a-video-model)) first.
 - The clips get the picture settings as they are now, as with Add to list.
   Clips already listed aren't added twice.
 
+### Export the list
+
+- **Export list** (Ctrl+Shift+A) exports every clip that is not saved yet, one
+  after another, in the background. The files go to the output folder with the
+  usual names.
+- It uses Quick export's encode settings (Preferences → Quick export), read when
+  you press the button. A clip is cut losslessly when Quick export is allowed to
+  do that and the clip qualifies; otherwise it is re-encoded with NVENC. A clip
+  with a video model's frame count keeps its own rate and count.
+- The status bar shows which clip is being written, with a progress bar and
+  **Cancel**.
+- You can keep working meanwhile: mark and add more clips (press Export list
+  again to queue them), or open another video. The export goes on with the first
+  video's clips.
+
+<details>
+<summary>Failed clips, cancelling and waiting</summary>
+
+- Quick export and Export wait until the list is done, since one export runs at
+  a time.
+- A clip that fails is marked "failed" and the rest still export. A message at
+  the end shows the first failure, and the next Export list tries the failed
+  clips again.
+- Cancel stops the clip being written, deletes its partial file and leaves the
+  clips not written yet in the list. Closing the app does the same.
+- Right after opening a large video, Export list asks you to try again in a
+  moment while the keyframes are still being read (the status bar says "finding
+  keyframes…"): it needs them to tell which clips can be cut losslessly.
+
+</details>
+
+### Work with listed clips
+
+- **Double-click** a clip to go to it: the In/Out marks (or the fixed-length
+  box) and the playhead move there. This does not bring back the crop, rotation
+  or other settings the clip was added with. With Fixed length on, the status
+  bar tells you when the box gives another length than the clip has.
+- **Change a listed clip**: select just that one, right-click it and choose
+  **Load this clip's settings**. Change what you need, then right-click it and
+  choose **Replace with current selection**.
+  - Loading replaces the window's rotation, flip, crop, "Scale to" size, colour
+    match, distortion repair and length with the clip's.
+  - The replaced clip keeps its place and waits to be exported again; a file
+    saved earlier is kept.
+  - A queued clip, or one being written, can't be replaced, and nothing changes
+    if another listed clip is already the same.
+- **Remove** takes the selected clips out of the list and **Clear** empties it.
+  Exported files are never deleted.
+- **Export again** (right-click a clip) puts a saved or failed clip back in
+  line. Adding a selection that is already listed does not list it twice (a
+  saved one is queued again).
+- **Export frames as PNG** (right-click one or more clips) writes every frame of
+  each as PNG files, one after another, each with its own stored rotation, flip,
+  crop, scale, colour match and repair (see
+  [Saving every frame of a clip](#saving-every-frame-of-a-clip)). This does not
+  change the clips' status: that is about the clip file, and nothing is exported
+  to it.
+
+### Where the list is kept
+
+The list belongs to the video and is saved as you go. Open the video again, also
+after restarting the app, and its clips are back with their status.
+
+<details>
+<summary>Storage, changed videos and old lists</summary>
+
+- Lists are kept per user in `%LOCALAPPDATA%\SimpleCut\clip-lists` (beside the
+  .ini file when `SIMPLECUT_SETTINGS_INI` is set), not next to your videos.
+- A list is not loaded when the video file has changed since (another size or
+  date), because its times would point at other frames. The status bar says so,
+  and the old list is kept beside the new one as a `.old` file the first time
+  you add a clip. The same happens with stored clips that can't be read.
+- Lists of videos that have been gone for 90 days are removed, and `.old` files
+  90 days after they were set aside.
+
+</details>
+
 ## Scene cuts
 
 Find where the shots of a video change (the hard cuts between scenes), then
@@ -564,14 +769,9 @@ clip list.
 ![Scene cuts found on a six-scene video: amber lines on the timeline at each cut, every scene in the clip list and the third scene marked](docs/screenshots/scene-cuts.png)
 
 - **Scene cuts** (X, also in the Scenes menu) reads the video once in the
-  background and draws an amber line on the timeline at the first frame of
-  each new scene. The status bar shows the progress, with **Stop**; you can
-  keep working meanwhile. It reads about 600 frames a second on 1080p H.264 on
-  a fast PC, so a 10-minute video at 30 fps takes about half a minute; 4K and
-  HEVC take longer.
-- The result is kept per video (in `%LOCALAPPDATA%\SimpleCut\scene-cuts`,
-  beside the clip lists), so the cuts are back at once when you open the video
-  again. Like a clip list, it is not used when the file has changed since.
+  background and draws an amber line on the timeline at the first frame of each
+  new scene. The status bar shows the progress, with **Stop**; you can keep
+  working meanwhile.
 - **◀S / S▶** (Page Up / Page Down) move the playhead to the previous or next
   cut. With Fixed length on they move the clip box there instead.
 - **Select this scene** (Shift+X) sets In on the first frame of the scene
@@ -579,27 +779,43 @@ clip list.
   the clip ends on the scene's last frame). With Fixed length on, the clip box
   moves to the start of the scene.
 - **Add scenes to clip list** (Ctrl+Shift+X) adds every scene as a clip, with
-  the picture settings as they are now (as Add to list does). With In and/or
-  Out set, only the scenes between them, cut to the marks. With Fixed length
-  on, it adds one clip of that length at the start of every scene that is long
-  enough for it and leaves out the shorter ones. Scenes already in the list
-  aren't added twice, and adding more than 25 at once asks first. For more
-  than one clip per scene, use [Fill with clips](#fill-with-clips).
-- **Sensitivity** (Scenes menu: Low, Normal, High) sets how big a change
-  counts as a cut. Normal suits most video; High also finds cuts between
-  shots that look alike (same place, same colours); Low only the clearest
-  ones. Changing it takes effect at once, without reading the video again.
-- What counts: a cut is a frame that differs clearly from the one before, and
-  still differs a couple of frames later. Steady camera movement (pans,
-  zooms) is not a cut, and neither is a camera flash or a single bad frame.
-  Two cuts less than half a second apart count once (the stronger one), and
-  there is none in the first or last half second (a fade-in, a title or a
-  broken last frame is not a scene).
-- Limits: slow fades and dissolves have no single frame where the picture
-  changes and are usually not found. Very fast motion or a sudden light
-  change can be taken for a cut; move to it with S▶ and check. A cut is
-  usually not on a keyframe unless the encoder put one there (many do), so a
-  scene clip is often re-encoded rather than cut losslessly.
+  the picture settings as they are now (as Add to list does). Scenes already in
+  the list aren't added twice, and adding more than 25 at once asks first.
+  - With In and/or Out set: only the scenes between them, cut to the marks.
+  - With Fixed length on: one clip of that length at the start of every scene
+    that is long enough for it; the shorter ones are left out. For more than one
+    clip per scene, use [Fill with clips](#fill-with-clips).
+- **Sensitivity** (Scenes menu) sets how big a change counts as a cut. Changing
+  it takes effect at once, without reading the video again.
+  - **Low**: only the clearest cuts.
+  - **Normal**: suits most video.
+  - **High**: also finds cuts between shots that look alike (same place, same
+    colours).
+
+Slow fades and dissolves are usually not found, and very fast motion or a sudden
+light change can be taken for a cut; move to it with S▶ and check.
+
+<details>
+<summary>What counts as a cut, speed and storage</summary>
+
+- A cut is a frame that differs clearly from the one before, and still differs a
+  couple of frames later. Steady camera movement (pans, zooms) is not a cut, and
+  neither is a camera flash or a single bad frame.
+- Two cuts less than half a second apart count once (the stronger one), and
+  there is none in the first or last half second (a fade-in, a title or a broken
+  last frame is not a scene).
+- Slow fades and dissolves have no single frame where the picture changes, which
+  is why they are missed.
+- A cut is usually not on a keyframe unless the encoder put one there (many do),
+  so a scene clip is often re-encoded rather than cut losslessly.
+- **Speed**: about 600 frames a second on 1080p H.264 on a fast PC, so a
+  10-minute video at 30 fps takes about half a minute. 4K and HEVC take longer.
+- **Storage**: the result is kept per video in
+  `%LOCALAPPDATA%\SimpleCut\scene-cuts`, beside the clip lists, so the cuts are
+  back at once when you open the video again. Like a clip list, it is not used
+  when the file has changed since.
+
+</details>
 
 ## Sound waveform
 
@@ -607,23 +823,47 @@ A strip under the timeline draws the sound of the few seconds around the
 playhead, so you can see where speech starts and stops, where a clap or a
 bang is, and where it goes quiet, and put In and Out there.
 
-- It shows 8 seconds at first, with the playhead in the middle (at the start
-  and end of the video the window stops and the playhead moves instead).
-  Turn the mouse wheel over the strip to zoom between 1 second and 2
-  minutes; the span is remembered.
-- Click or drag on the strip to seek, as on the timeline. The In/Out range
-  (or the fixed-length clip box), the scene cuts and the playhead are drawn
-  on it, with a ruler of seconds along the bottom.
-- The height is on a decibel scale down to -48 dB, so quiet speech still
-  shows next to a loud clap. The outline is the loudest channel's peak and
-  the brighter core its average level.
-- The sound is read in the background when a video opens: about 10 seconds
-  for a two-hour file on a fast PC, while you keep working ("Reading the
-  sound… 42 %" shows on the strip). The result is kept per video (in
-  `%LOCALAPPDATA%\SimpleCut\waveforms`, beside the clip lists, a few MB for
-  two hours of sound), so it shows at once next time, unless the file has changed.
-- **View > Show sound waveform** (W) hides the strip; then nothing is read.
+- **Zoom**: turn the mouse wheel over the strip, between 1 second and 2 minutes.
+  It shows 8 seconds at first, and the span is remembered.
+- **Seek**: click or drag on the strip, as on the timeline.
+- **Also drawn on it**: the In/Out range (or the fixed-length clip box), the
+  scene cuts, the playhead and a ruler of seconds along the bottom.
+- **Hide it**: View → Show sound waveform (W). Then nothing is read.
 - The first audio track is drawn. A video without sound says so on the strip.
+
+<details>
+<summary>How it is drawn, read and stored</summary>
+
+- The playhead stays in the middle. At the start and end of the video the window
+  stops and the playhead moves instead.
+- The height is on a decibel scale down to -48 dB, so quiet speech still shows
+  next to a loud clap. The outline is the loudest channel's peak and the
+  brighter core its average level.
+- The sound is read in the background when a video opens: about 10 seconds for a
+  two-hour file on a fast PC, while you keep working ("Reading the sound… 42 %"
+  shows on the strip).
+- The result is kept per video in `%LOCALAPPDATA%\SimpleCut\waveforms`, beside
+  the clip lists (a few MB for two hours of sound), so it shows at once next
+  time, unless the file has changed.
+
+</details>
+
+## Joined recordings
+
+When several recordings are joined into one `.ts`, `.m2ts`, `.mpg` or `.vob`
+file, the clock inside the file jumps at each join. When the keyframe scan finds
+such jumps, the app offers a fixed copy with one continuous clock.
+
+- **Make fixed copy** saves an MKV next to the original (stream copy, so no
+  quality is lost) and opens it. It needs about as much disk space as the
+  original.
+- **Keep original** goes on with the file as it is. Clips from it can lose
+  frames.
+- **To be asked again**: File → "Make a fixed copy…".
+
+The original is never changed. The copy keeps the first picture track and the
+sound tracks, nothing else, and leaves long pauses out. For the limits, see
+[the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor-Troubleshooting#the-app-says-a-file-is-several-recordings-joined-together).
 
 ## Settings
 
@@ -656,11 +896,34 @@ OK saves everything and applies it to the current window straight away.
 (H.264, CQ 18, p5, copy audio, 24 fps, Quick export same as Export, Free
 aspect, 2.00 s) and leaves the output folder and the theme alone.
 
-Preferences are stored per user in the registry under
-`HKEY_CURRENT_USER\Software\SimpleCut`. To try the app with a fresh profile
-without touching them (for testing, or to see the first-launch prompt again),
-point the environment variable `SIMPLECUT_SETTINGS_INI` at an .ini file
-path; that file is used instead.
+### Where settings are stored
+
+- **Preferences**: per user in the registry, under
+  `HKEY_CURRENT_USER\Software\SimpleCut`.
+- **Clip lists, scene cuts and waveforms**: in `%LOCALAPPDATA%\SimpleCut`.
+
+To reset the settings (and get the first-launch prompt again), close the app and
+delete that registry key. To also remove the stored clip lists, scene cuts and
+waveforms, delete the folder `%LOCALAPPDATA%\SimpleCut`. Your videos and
+exported clips are not touched.
+
+<details>
+<summary>Try the app with a fresh profile (for testing)</summary>
+
+Point the environment variable `SIMPLECUT_SETTINGS_INI` at an .ini file path;
+that file is used instead of the registry, and your own preferences are left
+alone. The first-launch prompt then shows again. Use a folder of its own,
+because the clip lists, scene cuts and waveforms are kept beside that file too:
+
+```
+mkdir %TEMP%\rulz-test
+set SIMPLECUT_SETTINGS_INI=%TEMP%\rulz-test\settings.ini
+```
+
+`RULZ_BACKGROUND=1` opens the window minimized, without taking the focus and
+without the first-launch question (for automated tests).
+
+</details>
 
 ## Marks and export
 
@@ -670,101 +933,148 @@ path; that file is used instead.
   boundary. Pressing O on the very last frame includes it (Out = end of video).
 - A lone mark works too, as the timeline shades it: In alone exports from In
   to the end of the video, Out alone from the start to Out.
-- If In and Out are both keyframes (or the start/end of the file), the export
-  dialog offers **Lossless**: all streams are stream-copied with no
-  re-encoding, into the same container type as the source. Cuts land exactly
-  on In and Out in MP4, MOV, MKV, WebM, MPEG-TS, FLV and AVI, with one
-  exception. In video with open GOPs (HEVC from x265 by default, MPEG-2, some
-  H.264) the last few frames before a keyframe can't be shown without that
-  keyframe, so when Out is on such a keyframe it has to stay in the file. In
-  MP4 and MOV (also M4V and 3GP) it is hidden, and the clip plays exactly from
-  In to Out. The other types can't hide a frame, so the clip ends with one
-  extra frame, the one at Out; the export dialog and the "Saved" message say
-  so. (An AVI doesn't store when each frame is shown, so for H.264 and HEVC in
-  an AVI the app works that out from the video with ffmpeg. An ffmpeg too old
-  for that, which for HEVC can be a version 6, still loses those frames.)
-  When the output can't hold one of the source's tracks (ASS subtitles saved
-  as .mp4, an iPhone metadata track), the cut is retried with only the video
-  and audio, and the "Saved" message says so.
 - Clip names count In and Out from the first frame, as the app shows them
   (MPEG-TS clocks often start at 1.4 s or later).
-- Otherwise the export re-encodes with **NVENC** (h264, hevc, or av1) to MP4.
-  Cut points are frame-accurate. Audio is copied when MP4-compatible,
-  otherwise converted to AAC. Quality is controlled by the CQ value
-  (lower = better; default 18, 18–24 is typical).
-- The export dialog suggests a file name that is not taken yet, asks before
-  replacing an existing file, and refuses to write over the source video
-  (also when the path differs only in letter case). The clip is written as
-  `<name>.partial<ext>` first and only replaces the existing file once it is
-  complete, so Cancel or a failed export leaves the old file as it was.
-- The NVENC options also include a **Frame rate** box, which defaults to
-  **24**. "Same as source" keeps the original timing; picking or typing a rate
-  (24, 30, 60, 24000/1001, 48, ...) resamples the clip by duplicating or
-  dropping frames. NTSC presets use exact fractions, so 23.976 is really
-  24000/1001. Audio is unaffected. With Fixed length and a
-  [video model](#frames-for-a-video-model), the box is fixed to the model's
-  rate.
+
+### Lossless
+
+Offered when In and Out are both keyframes (or the start/end of the file) and no
+crop, scale, flip, colour match or distortion repair is active. All streams are
+stream-copied with no re-encoding, into the same container type as the source.
+
+Cuts land exactly on In and Out in MP4, MOV, MKV, WebM, MPEG-TS, FLV and AVI,
+with these exceptions:
+
+- **One extra frame**: in some video (open GOPs) the clip has to keep the frame
+  at Out. In MP4 and MOV (also M4V and 3GP) that frame is hidden, and the clip
+  plays exactly from In to Out. The other types can't hide it. The Export dialog
+  and the "Saved" message say so.
+- **From an AVI**: the clip keeps that extra frame also when saved as MP4 or MOV,
+  and the Export dialog keeps its note for those names. Use NVENC if the frame
+  matters.
+- **AVI with B-frames (H.264 or HEVC)**: such a file does not say in which order
+  its frames are shown, so preview and clip can be a few frames off. For exact
+  cuts, remake it as MP4 or MKV from the original.
+- **WMV with B-frames**: can be cut losslessly only from the first frame. Use
+  NVENC otherwise.
+- **H.264 or HEVC in an AVI with an old ffmpeg** (for HEVC this can be a version
+  6): the clip can lose its last few frames. Update ffmpeg or use NVENC.
+
+<details>
+<summary>Open GOPs, AVI and old ffmpeg, dropped tracks, audio at the start</summary>
+
+- **Open GOPs** (HEVC from x265 by default, MPEG-2, some H.264): the last few
+  frames before a keyframe can't be shown without that keyframe, so when Out is
+  on such a keyframe it has to stay in the file.
+- **H.264 and HEVC in an AVI**: an AVI doesn't store when each frame is shown, so
+  the app works that out from the video with ffmpeg. An ffmpeg too old for that,
+  which for HEVC can be a version 6, still loses those last frames.
+- **Dropped tracks**: when the output can't hold one of the source's tracks (ASS
+  subtitles saved as .mp4, an iPhone metadata track), the cut is retried with
+  only the video and audio, and the "Saved" message says so.
+- **Audio at the start**: audio packets do not line up exactly with video
+  keyframes, so a lossless clip may begin with a few milliseconds of audio
+  before the first video frame. A/V sync is preserved.
+
+</details>
+
+### Re-encode with NVENC
+
+Any other selection is re-encoded with **NVENC** (h264, hevc, or av1) to MP4.
+Cut points are frame-accurate.
+
+- **Quality**: the CQ value (lower = better; default 18, 18–24 is typical).
+- **Audio**: copied when MP4-compatible, otherwise converted to AAC.
+- **Frame rate**: defaults to **24**. "Same as source" keeps the original timing.
+  Picking or typing a rate (24, 30, 60, 24000/1001, 48, ...) resamples the clip
+  by duplicating or dropping frames. NTSC presets use exact fractions, so 23.976
+  is really 24000/1001. Audio is unaffected. With Fixed length and a
+  [video model](#frames-for-a-video-model) the rate is fixed to the model's.
+- **Keyframes**: one every second, so the clips step and cut cleanly when opened
+  again.
+
+<details>
+<summary>Fix a clip that shows the wrong length</summary>
+
+NVENC exports seek the source to the keyframe before the cut and trim precisely
+on the output side, so a copied audio track contains only the clip's audio.
+Trimming on the input side alone keeps every audio packet from the keyframe
+onward, hidden by an edit list, and players such as MPC-HC and Windows Explorer
+then report the clip as far longer than it is.
+
+If you have clips exported before this fix, this repairs one without touching
+the video:
+
+```
+ffmpeg -i clip.mp4 -map 0 -c:v copy -c:a aac -b:a 192k -movflags +faststart clip_fixed.mp4
+```
+
+</details>
+
+### File name and safety
+
+- The Export dialog suggests a file name that is not taken yet and asks before
+  replacing an existing file. Switching between Lossless and Re-encode keeps the
+  folder and name you typed; only the extension follows the mode.
+- It refuses a folder that does not exist, and names with `<` `>` `:` `"` `|`
+  `?` or `*`.
+- It refuses to write over the source video (also when the path differs only in
+  letter case).
+- Cancel or a failed export leaves an existing file as it was: the clip is
+  written as `<name>.partial<ext>` first and only replaces that file once it is
+  complete. An export that wrote no picture counts as failed.
+- Export, Quick export and Frames as PNG ask first when the video file has
+  changed on disk since you opened it. Export list marks a clip from such a file
+  as failed.
 
 ### Quick export
 
 **Quick export** (Ctrl+Shift+E) skips the dialog. It exports the current
 selection (In/Out marks or the fixed-length box), or the **whole video** when
-nothing is selected, straight to the output folder using the default NVENC
-settings from Preferences (out of the box: H.264, CQ 18, preset p5, 24 fps,
-audio copied when MP4-compatible). With Fixed length and a
-[video model](#frames-for-a-video-model), the model's rate and frame count are
-used instead of the frame rate setting. The current rotation, flip, crop, scale,
-colour match and distortion repair are applied. It re-encodes unless the Quick
-export tab in Preferences allows lossless cuts and the clip qualifies. Progress
-and a Cancel button appear in the status bar (Cancel deletes the partial file),
-the file is named like a normal export (`_clip_full` for the whole video), and
-an existing name gets a numeric suffix rather than being overwritten.
+nothing is selected, straight to the output folder.
 
-Note on lossless cuts: audio packets do not line up exactly with video
-keyframes, so a lossless clip may begin with a few milliseconds of audio
-before the first video frame. A/V sync is preserved.
-
-NVENC exports write a keyframe every second so the clips step and cut cleanly
-when opened again. They seek the source to the keyframe before the cut and
-trim precisely on the output side, so a copied audio track contains only the
-clip's audio. (Trimming on the input side alone keeps every audio packet from
-the keyframe onward, hidden by an edit list, and players such as MPC-HC and
-Windows Explorer then report the clip as far longer than it is.) If you have
-clips exported before this fix, this repairs one without touching the video:
-
-    ffmpeg -i clip.mp4 -map 0 -c:v copy -c:a aac -b:a 192k -movflags +faststart clip_fixed.mp4
+- **Settings**: the default NVENC settings from Preferences (out of the box:
+  H.264, CQ 18, preset p5, 24 fps, audio copied when MP4-compatible). With Fixed
+  length and a [video model](#frames-for-a-video-model), the model's rate and
+  frame count are used instead of the frame rate setting.
+- **Picture**: the current rotation, flip, crop, scale, colour match and
+  distortion repair are applied.
+- **Lossless**: only when the Quick export tab in Preferences allows it and the
+  clip qualifies; otherwise it re-encodes.
+- **Progress** and a Cancel button appear in the status bar. Cancel deletes the
+  partial file.
+- **Name**: like a normal export (`_clip_full` for the whole video). An existing
+  name gets a numeric suffix rather than being overwritten.
 
 ## Layout
 
-- `simplecut/probe.py` — ffprobe wrapper, keyframe list
-- `simplecut/decoder.py` — PyAV frame-accurate decode/seek/step
-- `simplecut/playlist.py` — the videos that Next video and Previous video step
-  through
-- `simplecut/timeline.py` — timeline widget (marks, fixed-length box)
-- `simplecut/cropview.py` — video preview with interactive crop box
-- `simplecut/export.py` — ffmpeg command builder + async job
-- `simplecut/framegrid.py` — the video models' frame rates and valid frame
-  counts
-- `simplecut/fill.py` — Fill with clips: where the clips start, and its dialog
-- `simplecut/joins.py` — joined recordings: finding the parts of a file and the
-  copy with one continuous clock
-- `simplecut/scenes.py` — scene-cut detection: the scan, picking cuts, storage
-- `simplecut/waveform.py` — the sound waveform: reading the envelope, its
-  storage and the strip under the timeline
-- `simplecut/npzcache.py` — per-video result files shared by scene cuts and
-  the waveform (tied to the file's size and date)
-- `simplecut/cliplist.py` — the clip list: entries, their per-video storage,
-  the background batch export and the list panel
-- `simplecut/app.py` — main window and export dialog
-- `simplecut/defaults.py` — stored preferences and the Preferences window
-- `simplecut/theme.py` — RulZ name, logo assets and the dark and light themes
-- `simplecut/assets/` — logo, icon and theme images
-- `packaging/` — Windows release build script and the notices shipped in the zip
-- `simplecut/colormatch.py` — skin-tone matching maths and dialog
-- `simplecut/repair/` — Distortion repair: `core/` and `ui/` are copies of RulZ
-  Image Distortion Repair's modules (same file names), `window.py` the
-  adjustments window, `pipeline.py` applies saved adjustments to frames,
-  `export.py` the decode → correct → encode export
+| Path | What it holds |
+| --- | --- |
+| `main.py` | Starts the app |
+| `simplecut/app.py` | Main window and Export dialog |
+| `simplecut/probe.py` | ffprobe wrapper, keyframe list |
+| `simplecut/decoder.py` | PyAV frame-accurate decode/seek/step |
+| `simplecut/playlist.py` | The videos that Next video and Previous video step through |
+| `simplecut/timeline.py` | Timeline widget (marks, fixed-length box) |
+| `simplecut/cropview.py` | Video preview with interactive crop box |
+| `simplecut/export.py` | ffmpeg command builder and async job |
+| `simplecut/framegrid.py` | The video models' frame rates and valid frame counts |
+| `simplecut/fill.py` | Fill with clips: where the clips start, and its dialog |
+| `simplecut/mp4edit.py` | Hides the extra last frame of a lossless MP4/MOV cut with the edit list |
+| `simplecut/frames.py` | Every frame of a clip as PNG: names, size estimate and the background run |
+| `simplecut/joins.py` | Joined recordings: finding the parts of a file and the copy with one continuous clock |
+| `simplecut/scenes.py` | Scene-cut detection: the scan, picking cuts, storage |
+| `simplecut/waveform.py` | The sound waveform: reading the envelope, its storage and the strip under the timeline |
+| `simplecut/npzcache.py` | Per-video result files shared by scene cuts and the waveform (tied to the file's size and date) |
+| `simplecut/cliplist.py` | The clip list: entries, their per-video storage, the background batch export and the list panel |
+| `simplecut/colormatch.py` | Skin-tone matching maths and dialog |
+| `simplecut/repair/` | Distortion repair. `core/` and `ui/` are copies of RulZ Image Distortion Repair's modules (same file names), `window.py` is the adjustments window, `pipeline.py` applies saved adjustments to frames, `export.py` is the decode → correct → encode export |
+| `simplecut/defaults.py` | Stored preferences and the Preferences window |
+| `simplecut/theme.py` | RulZ name, logo assets and the dark and light themes |
+| `simplecut/assets/` | Logo, icon and theme images |
+| `packaging/` | Windows release build script and the notices shipped in the zip |
+| `samples/` | Sample files: a test pattern, and the colour match example |
+| `tests/` | Automated tests |
 
 ## License
 

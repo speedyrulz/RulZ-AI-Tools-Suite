@@ -28,6 +28,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 
 $refs = @(
     "$fw\System.dll", "$fw\System.Core.dll", "$fw\System.Xaml.dll",
+    "$fw\System.Web.Extensions.dll", # reads the JSON in grid files
     "$wpf\WindowsBase.dll", "$wpf\PresentationCore.dll", "$wpf\PresentationFramework.dll"
 ) | ForEach-Object { "-r:$_" }
 # src\OldUi and src\NewUi hold the two looks while the new one is a preview.
