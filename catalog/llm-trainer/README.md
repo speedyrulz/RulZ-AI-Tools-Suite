@@ -255,7 +255,8 @@ A setting the trainer cannot use is refused, and the message names its key: an u
 
 ## What it trains on
 
-Each source is one file or folder, with a kind. **auto** reads the first rows and decides.
+Each source is one file or folder, with a kind. **auto** reads the first rows and decides; a new
+run also searches the whole file for task IDs.
 
 | Kind | What it is |
 | --- | --- |
