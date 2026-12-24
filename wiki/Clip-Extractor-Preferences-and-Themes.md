@@ -57,7 +57,7 @@ These are not in the Preferences window. They are kept between runs in the same 
 - The [scene-cut](Clip-Extractor-Scene-Cuts) sensitivity (**Scenes > Sensitivity**).
 - The last reference photo used for [colour matching](Clip-Extractor-Colour-Matching).
 - The last file you exported, for **Open last export**.
-- In the [Distortion Repair](Clip-Extractor-Distortion-Repair) window: the adjustments you saved last (**Use last saved**), the folder you last saved or loaded a file from, and the colours of the drawing tools.
+- In the [Distortion Repair](Clip-Extractor-Distortion-Repair) window: the adjustments you saved last (**Use last saved**), the folder you last saved or loaded a file from, the colours of the drawing tools, whether **Automatic preview** is ticked, and the crop tool's **Show grid** and **Mask opacity**.
 
 ## Themes
 
@@ -77,6 +77,13 @@ Preferences are stored per user in the Windows registry under:
 HKEY_CURRENT_USER\Software\SimpleCut
 ```
 
-(The app was originally called SimpleCut, so the key keeps that name.) Delete that key to reset everything, including the first-launch prompt.
+(The app was originally called SimpleCut, so the key keeps that name.) Clip lists, scene cuts and waveforms are kept in the folder `%LOCALAPPDATA%\SimpleCut`.
 
-To try the app with a fresh profile **without touching your real settings**, set the environment variable `SIMPLECUT_SETTINGS_INI` to the path of an `.ini` file. That file is used instead of the registry.
+To reset, close the app first, then:
+
+- Delete the registry key to reset the settings and get the first-launch prompt again.
+- To also remove the stored clip lists, scene cuts and waveforms, delete that folder.
+
+Your videos and exported clips are not touched.
+
+To try the app with a fresh profile **without touching your real settings**, set the environment variable `SIMPLECUT_SETTINGS_INI` to the path of an `.ini` file. That file is used instead of the registry, and clip lists, scene cuts and waveforms are then kept beside it too.

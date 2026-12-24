@@ -251,7 +251,7 @@ It starts as your trigger word plus the model id.
 | --- | --- |
 | **Save YAML** | Writes `<export folder>/<job>.yaml`. Load it in the RulZ AI Trainer WebUI with **Config file** then **Load**. The file starts with comment lines naming this app, the trainer version, the model and the date. |
 | **Validate** | Saves the file, then loads it with the trainer's own `TrainConfig.load(...).validate()`, run with the trainer's own Python, and shows the result. |
-| **Queue locally** | Saves and validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own queue code. |
+| **Queue locally** | Saves and validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own queue code. If the job name is taken (a run with that name is waiting, running or has files), the run gets the next free name and the message says so. |
 | **Queue on vast.ai** | Saves, then runs the trainer's `scripts/vast/rulz_fleet.py queue add` with your dataset folders, so the dataset is copied to the instance and the config's paths point at the copy. Needs your dataset folders to be filled in. When the config names other local files (a model, reference photos), it lists them and asks before it uploads them. |
 | **Open RulZ AI Trainer** | Starts the trainer's `run_webui.bat` (or `run_webui.sh`), unless its WebUI already answers on port 7870. |
 

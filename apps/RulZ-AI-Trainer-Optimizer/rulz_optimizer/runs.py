@@ -28,6 +28,7 @@ class ProbePoint:
     body_over: float | None
     scale: str = 'raw'
     racer: str = ''
+    copy_baseline: float | None = None  # how closely the training photos match each other
 
 
 @dataclass
@@ -133,7 +134,8 @@ def _point(row):
                       _number(row.get('best')), int(best_step) if best_step is not None else None,
                       int(missing) if missing is not None else None, _number(check.get('drift_share')),
                       _number(check.get('kept_share')), _number(row.get('copy')),
-                      _number(row.get('face_over')), _number(row.get('body_over')), scale, racer)
+                      _number(row.get('face_over')), _number(row.get('body_over')), scale, racer,
+                      _number(row.get('copy_baseline')))
 
 
 def vast_home() -> Path:
