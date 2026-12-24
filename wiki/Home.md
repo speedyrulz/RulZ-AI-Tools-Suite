@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.54.10**, with fixes from a check of the whole launcher.
+**Latest version: 1.54.11**, with new pictures of RulZ Image Grid.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.54.11**: new pictures on RulZ Image Grid's page, which show the app as it looks now.
 - **1.54.10**: fixes from a check of the whole launcher: it also starts when the Documents folder can't be reached, a window
   whose page crashed loads again, and your work on a workflow's review screen is kept when you close the window.
 - **1.54.9**: less memory after a long guide and for workflows.
