@@ -8,7 +8,9 @@ import { isNative, loadPref, onActiveChange, savePref } from '../lib/native'
 import { Notifier, type NotifyContext, type Observation } from '../lib/notifier'
 import type { NotificationPress, WaitingButtons } from '../lib/notificationAnswer'
 import { runningTask } from '../lib/projectState'
+import { Reminders } from '../lib/reminders'
 import { link } from '../lib/remote'
+import { RunWatch, type RunSeen } from '../lib/runWatch'
 import { combinedStatus, routePress, selectedStatus, watchStatus, type ComputerStatus, type PressTarget } from '../lib/watchers'
 import { useLink } from './link'
 import { observeWatchersAgain, setKeepInBackground, setWatchObserver, useWatchers, watcherFor } from './watchers'
@@ -21,6 +23,9 @@ import { resyncPending, useWorkspace } from './workspace'
 // One notifier (lib/notifier.ts) decides for all computers: the computer on screen reports through the
 // workspace store, every other saved computer through its watcher (stores/watchers.ts). Each computer keeps its
 // own notification ids (`Computer.slot`), whichever computer is on screen.
+//
+// The same notifier tells when a queue or a practice batch ended by itself (lib/runWatch.ts), and a waiting
+// notification nobody answers sounds again (lib/reminders.ts).
 //
 // On the phone, notifications are posted by KeepAlivePlugin (android/): the local-notifications
 // plugin treats every notification as an exact alarm and first asks for that permission, which
@@ -35,8 +40,10 @@ interface KeepAlive {
   update(o: KeepAliveStatus): Promise<{ running: boolean }>
   stop(): Promise<void>
   setBusy(o: { busy: boolean }): Promise<void>
-  /** `computerId`: tapping the notification opens that computer. */
-  notify(o: { id: number; channel: string; title: string; body: string; buttons?: WaitingButtons; computerId?: string }): Promise<void>
+  /** `computerId`: tapping the notification opens that computer. `promptId`: the prompt a waiting notification is about (for remind). */
+  notify(o: { id: number; channel: string; title: string; body: string; buttons?: WaitingButtons; computerId?: string; promptId?: string }): Promise<void>
+  /** Sounds a waiting notification again, if it still shows that prompt. `sending`: not now, a button press on it is being sent. Neither: it is gone. */
+  remind(o: { id: number; promptId: string }): Promise<{ sounded: boolean; sending: boolean }>
   /** `force`: removes it even while a button press on it is being sent (a forgotten computer). */
   cancel(o: { id: number; force?: boolean }): Promise<void>
   /** How a notification button press went: native then removes the notification or shows why it failed. */
@@ -83,6 +90,7 @@ let active = true
 let started = false
 
 const wantsAlerts = (p: AlertPrefs): boolean => p.finished || p.waiting
+const remindOn = (p: AlertPrefs): boolean => p.waiting && p.remind
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 /** Every computer's notifications: what each showed last, its finished count and the presses being answered. */
@@ -120,9 +128,12 @@ export const useAlerts = create<AlertsState>((set, get) => {
           else await LocalNotifications.cancel({ notifications: [{ id: a.id }] })
           continue
         }
-        if (isNative) await KeepAlive.notify({ id: a.id, channel: a.channel, title: a.title, body: a.body, ...(a.buttons ? { buttons: a.buttons } : {}), ...(computerId ? { computerId } : {}) })
+        const promptId = computerId ? notifier.promptOf(computerId, a) : null
+        if (isNative) await KeepAlive.notify({ id: a.id, channel: a.channel, title: a.title, body: a.body, ...(a.buttons ? { buttons: a.buttons } : {}), ...(computerId ? { computerId } : {}), ...(promptId ? { promptId } : {}) })
         else await LocalNotifications.schedule({ notifications: [{ id: a.id, title: a.title, body: a.body, isExactNotification: false }] })
         set({ last: { title: a.title, at: Date.now() } })
+        // It is up, and still the one to answer: its reminders count from now.
+        if (isNative && computerId && promptId && notifier.promptOf(computerId, a) && remindOn(get().prefs)) reminders.posted(computerId, promptId, a.id)
       } catch (e) {
         if (a.kind === 'show') {
           set({ last: { title: a.title, at: Date.now(), error: message(e) } })
@@ -133,6 +144,37 @@ export const useAlerts = create<AlertsState>((set, get) => {
       }
     }
   }
+
+  /** "Remind me again" (lib/reminders.ts): the phone's side of it. */
+  const reminders = new Reminders({
+    now: () => Date.now(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+    look: (computerId, promptId) => {
+      if (!computerOf(computerId)) return 'gone'
+      const onScreen = computerId === useLink.getState().currentId
+      const now = onScreen ? { connected: selectedReady(), prompt: useWorkspace.getState().prompt } : watcherFor(computerId)?.pressTarget()
+      // Away from the computer (or its state not read yet) nobody knows; and a press being sent clears the prompt before it is answered.
+      if (!now?.connected || notifier.pressing(computerId, promptId)) return 'hold'
+      if (now.prompt?.id !== promptId) return 'gone'
+      return onScreen && active ? 'hold' : 'waiting'
+    },
+    // After the phone slept, a connection can look fine and be dead, or still have the answer on its way.
+    confirm: (computerId) => (computerId === useLink.getState().currentId ? link : watcherFor(computerId)?.link)?.check() ?? Promise.resolve(),
+    // In turn with the notifications: never over a removal that is still on its way.
+    sound: (r, still) => {
+      const done = queue.then(async () => {
+        if (!still()) return 'held' as const
+        const { sounded, sending } = await KeepAlive.remind({ id: r.id, promptId: r.promptId })
+        return sounded ? ('sounded' as const) : sending ? ('held' as const) : ('gone' as const)
+      })
+      queue = done.then(
+        () => undefined,
+        () => undefined
+      )
+      return done
+    }
+  })
 
   const computerOf = (id: string): Computer | undefined => useLink.getState().computers.find((c) => c.id === id)
 
@@ -209,12 +251,21 @@ export const useAlerts = create<AlertsState>((set, get) => {
     }
     // While the app is open, the conversation and the approval sheet show it already; only old notifications go.
     void show(notifier.observe(c.id, o, notifyContext(c, active)), c.id)
+    reminders.check(c.id)
   }
 
   /** Another saved computer, as its watcher sees it. Its notifications show even while the app is open: the screen shows another computer. */
   const observeWatched = (computer: Computer, o: Observation): void => {
     const c = computerOf(computer.id)
-    if (c) void show(notifier.observe(c.id, o, notifyContext(c, false)), c.id)
+    if (!c) return
+    void show(notifier.observe(c.id, o, notifyContext(c, false)), c.id)
+    reminders.check(c.id)
+  }
+
+  /** What a computer's queue or practice batches did, as its connection tells: the app's own (on screen) or its watcher's. */
+  const runsSeen = (computerId: string | undefined, seen: RunSeen): void => {
+    const c = computerId ? computerOf(computerId) : undefined
+    if (c) void show(notifier.seeRuns(c.id, seen, notifyContext(c, active && c.id === useLink.getState().currentId)), c.id)
   }
 
   /** Every saved computer's status: the one on screen from the workspace, the others from their watchers. */
@@ -341,6 +392,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
       // screen may have been seen already: it is looked at again now.
       notifier.pressEnd(press.computerId, press.token, !unknown)
       if (unknown && press.computerId === useLink.getState().currentId) observeSelected()
+      // It didn't go through: the question is still open, so its reminders go on.
+      reminders.attended(press.computerId)
     }
   }
 
@@ -372,7 +425,19 @@ export const useAlerts = create<AlertsState>((set, get) => {
       started = true
       set({ prefs: { ...DEFAULT_ALERT_PREFS, ...(await loadPref<Partial<AlertPrefs>>('alerts', {})) } })
       syncWatchersBackground()
-      setWatchObserver({ observe: observeWatched, carry: (id, taskIds) => notifier.carry(id, taskIds) })
+      // Before anything is compared: until the batch state is known, a practice task that ended waits for it.
+      let runsOf: string | undefined
+      const runWatch = new RunWatch(link, (seen) => {
+        if (link.connected) runsOf = link.target?.id
+        // Its timer ran out after the connection moved on to another computer: the one before has a watcher that asks again.
+        else if (runsOf !== link.target?.id) return
+        runsSeen(runsOf, seen)
+      })
+      /** The open project's queue is asked for once the workspace holds this computer's state. */
+      const watchProject = (): void => {
+        if (selectedReady()) runWatch.project(useWorkspace.getState().project?.path ?? null)
+      }
+      setWatchObserver({ observe: observeWatched, runs: (c, seen) => runsSeen(c.id, seen), carry: (id, taskIds) => notifier.carry(id, taskIds) })
       // Notifications became allowed, a channel Android had turned off came back (problem gone or changed), or
       // waiting ones were turned on or off: what couldn't be posted is posted now.
       useAlerts.subscribe((s, prev) => {
@@ -395,7 +460,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
           // watched computer once more, so a question whose post failed meanwhile is posted (never twice).
           void get().refreshStatus().then(() => observeWatchersAgain())
         }
-        // Going to the background: a question seen on screen and not answered gets its notification now.
+        // Going to the background: a question seen on screen and not answered gets its notification now, and a
+        // reminder held back while the app was open sounds now, once.
         if (!isActive) observeSelected()
       })
 
@@ -403,6 +469,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
         // Also when the resync after a reconnect completes: the running task counts again once the workspace is ready.
         if (s.running !== prev.running || s.synced !== prev.synced) syncBusy()
         if (s.prompt !== prev.prompt || s.running !== prev.running || s.project !== prev.project || s.synced !== prev.synced) observeSelected()
+        if (s.project !== prev.project || s.synced !== prev.synced) watchProject()
         if (s.running !== prev.running || s.prompt !== prev.prompt || s.status !== prev.status || s.project !== prev.project || s.synced !== prev.synced) refreshOngoing()
       })
       useWatchers.subscribe(() => {
@@ -413,8 +480,14 @@ export const useAlerts = create<AlertsState>((set, get) => {
         if (s.state.kind !== prev.state.kind) syncBusy()
         // A forgotten computer's notifications go with it.
         if (s.computers !== prev.computers) {
-          for (const c of prev.computers) if (!s.computers.some((x) => x.id === c.id)) void show(notifier.forget(c.id, c.slot ?? 0), undefined, true)
+          for (const c of prev.computers) {
+            if (s.computers.some((x) => x.id === c.id)) continue
+            reminders.forget(c.id)
+            void show(notifier.forget(c.id, c.slot ?? 0), undefined, true)
+          }
         }
+        // Another computer was chosen in the app: the question on the one before was just seen.
+        if (s.currentId !== prev.currentId && prev.currentId && active) reminders.attended(prev.currentId)
         if (s.currentId !== prev.currentId || (s.computers.length > 0) !== (prev.computers.length > 0)) void syncBackground()
         else if (s.state !== prev.state || s.computers !== prev.computers) refreshOngoing()
       })
@@ -430,6 +503,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
       })
       // The computers (and the one on screen) may have loaded before these subscriptions were made.
       observeSelected()
+      watchProject()
       if (active) void syncBackground()
       await get().refreshStatus()
     },
@@ -437,6 +511,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
     setPrefs: async (patch) => {
       const prefs = { ...get().prefs, ...patch }
       set({ prefs })
+      // At once, and for good: turned on again later, nothing sounds for what was notified before.
+      if (!remindOn(prefs)) reminders.stopAll()
       await savePref('alerts', prefs)
       syncWatchersBackground()
       if ((patch.finished || patch.waiting) && get().permission !== 'granted') await get().askPermission()

@@ -179,8 +179,9 @@ The phone can tell you when a task is finished or when the agent is waiting for 
 
 Under **Settings → Notifications**:
 
-- **When a task is finished**, with the agent's last words.
+- **When a task is finished**, with the agent's last words. Since 0.27.0 also when a [queue](Coding-Agent-Projects-and-Tasks#the-queue) is finished or pauses because of a problem, and when a practice batch ends: one notification, with the reason or the score. There is none when you paused or stopped it yourself. The tasks of a batch don't notify one by one; queued tasks do.
 - **When I'm waiting for you**: a permission request, a question or a pause. It disappears once it's answered, on the phone or on the computer.
+- **Remind me again** (0.27.0, on by default): a waiting notification you don't react to sounds again after 5 and 15 minutes, then stays quiet. Answering it, tapping it or swiping it away ends the reminders. While that computer is open in the app nothing sounds; leave without answering and a reminder you missed sounds once.
 
 Tap a notification to go to the project. Notifications only come while the app isn't on screen.
 
@@ -188,9 +189,9 @@ To get them while you use other apps, turn on **Stay connected in the background
 
 **Answer from the notification** (0.18.0): while **Stay connected in the background** is on, the waiting notification has buttons, so you can answer without opening the app. Without it, tapping the notification opens the app as before.
 
-- **Permission request**: shows what the agent wants to do and the first line of the command or file (up to 200 characters). **Allow** gives permission for this one action only; allowing the whole task stays in the app. On Android 12 and later, Allow asks you to unlock first when the phone is locked, and a tap within one second of the notification appearing is ignored, so a stray tap can't allow by accident. Allow opens the app on the request instead when the phone runs Android 7 to 11, when the request has a risk warning, or when the command is not one short line of plain characters (English letters, digits, punctuation and single spaces), so Allow only acts on a command you can see in full.
+- **Permission request**: shows what the agent wants to do and the first line of the command or file (up to 200 characters). **Allow** gives permission for this one action only; allowing the whole task stays in the app. On Android 12 and later, Allow asks you to unlock first when the phone is locked, and a tap within one second of the notification appearing (or sounding again) is ignored, so a stray tap can't allow by accident. Allow opens the app on the request instead when the phone runs Android 7 to 11, when the request has a risk warning, or when the command is not one short line of plain characters (English letters, digits, punctuation and single spaces), so Allow only acts on a command you can see in full.
 - **Question**: **Reply** opens a text box in the notification; an empty reply sends nothing.
-- **Pause**: **Keep going** or **Stop**.
+- **Pause**: **Keep going** or **Stop**. Since 0.27.0, a tap on **Keep going** within one second of the notification appearing (or sounding again) is ignored too.
 - **Reply** and **Keep going** also ask you to unlock first (Android 12 and later; on Android 7 to 11 they open the app). **Don't allow** and **Stop** are one tap on every version.
 - On the lock screen, the buttons and the command only show when your lock screen shows notification content. When it hides sensitive content, you see only the title and unlock first.
 - After a press the notification says "Sending your answer…" and goes away once the computer has it. If it can't be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to open the app. When the connection dropped before the computer confirmed it, it says **Answer sent, not confirmed**, and once connected again it goes away or asks you again (since 0.24.6).
@@ -263,6 +264,8 @@ Most of the app works with RulZ Coding Agent 0.6.0 or later; this table says whi
 | **Queue** bar and sheet (phone app 0.19.0) | RulZ Coding Agent 0.29.0 |
 | Picture chips (phone app 0.19.0) | RulZ Coding Agent 0.29.0 |
 | Sending pictures, and **See my app** (phone app 0.26.0) | RulZ Coding Agent 0.37.0 |
+| A notification when a queue ends (phone app 0.27.0) | RulZ Coding Agent 0.29.0 |
+| A notification when a practice batch ends (phone app 0.27.0) | RulZ Coding Agent 0.22.0 |
 | **Browse** tab (phone app 0.21.0) | RulZ Coding Agent 0.30.0 |
 | **Coding practice** sheet, read only (phone app 0.22.0) | RulZ Coding Agent 0.31.0 |
 | No **Allow for this task** on questions that are asked every time (phone app 0.23.2) | RulZ Coding Agent 0.31.2 |
