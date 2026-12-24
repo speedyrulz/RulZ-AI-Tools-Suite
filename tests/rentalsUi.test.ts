@@ -94,7 +94,7 @@ describe('texts and numbers', () => {
     expect(appName('rulz-trainer')).toBe('RulZ AI Trainer')
     expect(labelText({ app: 'rulz-trainer' })).toBe('Labelled by RulZ AI Trainer')
     expect(labelText({ app: null })).toBe('Not labelled by a RulZ app')
-    for (const a of ['rulz-trainer', 'music-trainer', 'training-captioner', 'llm-suite', 'model-merger'] as const) {
+    for (const a of ['rulz-trainer', 'music-trainer', 'training-captioner', 'llm-suite', 'model-merger', 'quantization-optimizer'] as const) {
       expect(appName(a)).not.toBe(a)
     }
   })

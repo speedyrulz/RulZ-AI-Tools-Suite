@@ -14,6 +14,7 @@ import copy
 import dataclasses
 import gc
 import json
+import logging
 import math
 import os
 import random
@@ -26,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,6 +61,7 @@ from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
 # the new UI's server side (rulztrainer/app): the job state both UIs share, the Fleet, the is-this-PC check
 from rulztrainer.app import configfiles, fleet as app_fleet, jobs as job_state, seeds as run_seeds
+from rulztrainer.app.helperroutes import give_memory_back, shed_frames
 from rulztrainer.app.jobs import JOB
 from rulztrainer.procs import process_created
 from rulztrainer.app.runs import tail_lines  # the last n lines of a text file (the Monitor's log; the new UI reads it too)
@@ -2603,6 +2606,17 @@ def body_preview(paths: list[str], backend: str = "mediapipe", sam3_model: str =
     if scorer.ref_self_similarity is not None:
         text += f". Reference self-similarity {scorer.ref_self_similarity * 100:.1f}%."
     return text + note
+
+
+def body_preview_then_free(*args) -> str:
+    """body_preview for the classic button (the new UI's job does this itself): its models' cached VRAM is given back
+    afterwards, or it stays with the WebUI process, out of a training run's reach."""
+    try:
+        return body_preview(*args)
+    except BaseException as err:
+        raise shed_frames(err)  # noqa: B904 - (its frames would keep the body model alive)
+    finally:
+        give_memory_back()
 
 
 def score_caption(sc: dict) -> str:
@@ -6740,9 +6754,10 @@ def sf_claim(device: str) -> tuple[str | None, str | None]:
 
 def sf_classic_score(device: str, work) -> concurrent.futures.Future:
     """The classic page's Score and export off the event loop, in a thread of its own: sf_claim(device), then
-    work() (the scoring and the workbook), then the claim let go by its owner token when work() has really ended,
-    whatever happens to the page's coroutine meanwhile (a closed tab cancels the coroutine, never the thread). The
-    future's result: ("refused", text) or ("done", work's result); work's exception is the future's."""
+    work() (the scoring and the workbook), then, when work() has really ended, the scorers' memory given back and the
+    claim let go by its owner token, whatever happens to the page's coroutine meanwhile (a closed tab cancels the
+    coroutine, never the thread). The future's result: ("refused", text) or ("done", work's result); work's exception
+    is the future's."""
     fut: concurrent.futures.Future = concurrent.futures.Future()
 
     def settle(kind, value=None, error=None):
@@ -6764,15 +6779,22 @@ def sf_classic_score(device: str, work) -> concurrent.futures.Future:
             settle("refused", why)
             return
         try:
-            result = work()
+            try:
+                result = work()
+            except BaseException as err:
+                if not isinstance(err, (OSError, ValueError, RuntimeError)):  # (the page says these; the rest: the log,
+                    # as text: a log record holding the traceback would keep the scorers alive)
+                    logging.getLogger("rulztrainer").error("Score sample folders failed:\n%s",
+                                                           "".join(traceback.format_exception(err)))
+                raise shed_frames(err)  # noqa: B904 - (its frames would keep the scorers alive)
+            finally:
+                try:
+                    give_memory_back()  # a free claim is a free GPU: training cannot use what this process keeps cached
+                finally:
+                    scoreruns.release(token)
         except Exception as e:  # noqa: BLE001 - the page says it
-            scoreruns.release(token)
             settle(None, error=e)
             return
-        except BaseException:
-            scoreruns.release(token)
-            raise
-        scoreruns.release(token)
         settle("done", result)
 
     threading.Thread(target=body, daemon=True, name="rulz-classic-score").start()
@@ -15446,11 +15468,12 @@ def read_maps_dir(d: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     by = {}
+    number = TM.shared_floats()  # these maps stay in the page's MapsCache
     try:
         with open(d / "maps.jsonl", encoding="utf-8") as f:
             for line in f:
                 try:
-                    row = json.loads(line)
+                    row = json.loads(line, parse_float=number)
                 except ValueError:
                     continue  # a line still being written
                 by[int(row.get("step", 0))] = row
@@ -25248,10 +25271,10 @@ def build_page(local: bool = True):
                                 body_info.text = "Working..."
                                 _begin("Preparing body models...")
                                 try:
-                                    body_info.text = await run.io_bound(body_preview, paths, w["body_backend"].value,
-                                                                        w["sam3_model"].value, w["body_device"].value,
-                                                                        w["body_score"].value,
-                                                                        (w["nlf_model"].value or "").strip())
+                                    body_info.text = await run.io_bound(
+                                        body_preview_then_free, paths, w["body_backend"].value, w["sam3_model"].value,
+                                        w["body_device"].value, w["body_score"].value,
+                                        (w["nlf_model"].value or "").strip())
                                 except Exception as e:  # noqa: BLE001
                                     body_info.text = f"Error: {e}"
                                 finally:

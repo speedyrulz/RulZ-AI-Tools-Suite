@@ -18,20 +18,20 @@ import cv2
 import numpy as np
 
 from . import config, imageio
-from .ai_jpeg import free_gpu_memory, package_installed, pick_device, sha256_of
+from .ai_jpeg import free_gpu_memory, has_size, package_installed, pick_device, sha256_of
 
 REPO = "unsloth/sam3.1"
 REVISION = "cd3538905f98152ba184d2791fc5aa5d06e2ae45"
-# (file, size in bytes, sha256 or "" for small files only checked by size)
+# (file, size in bytes, sha256), checked after the download
 FILES = [
-    ("config.json", 6517, ""),
-    ("processor_config.json", 613, ""),
-    ("special_tokens_map.json", 588, ""),
-    ("tokenizer_config.json", 799, ""),
-    ("tokenizer.json", 3642073, ""),
-    ("vocab.json", 862328, ""),
-    ("merges.txt", 524619, ""),
-    ("LICENSE", 7352, ""),
+    ("config.json", 6517, "8c543c43a0767a6f2c79036fb846b24d1356c6d4c950c6b713072b462858b671"),
+    ("processor_config.json", 613, "2dd00f49eee27c1df598273cc184acc897ff11c97d37dee0ac0ad529f6a7ac42"),
+    ("special_tokens_map.json", 588, "2cdb3b8331a60c92fc1e55a13e9fd61fd2293c5a51275fdcccd62b780052530e"),
+    ("tokenizer_config.json", 799, "39670ad98457fe8f14ca59f6bb74591e9fc850974380a63993e5b8ffc865baa2"),
+    ("tokenizer.json", 3642073, "6d9109cc838977f3ca94a379eec36aecc7c807e1785cd729660ca2fc0171fb35"),
+    ("vocab.json", 862328, "5047b556ce86ccaf6aa22b3ffccfc52d391ea4accdab9c2f2407da5b742d4363"),
+    ("merges.txt", 524619, "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"),
+    ("LICENSE", 7352, "bec48f70bd37bf8280a9d1ebf01642d26086f6122ba735baa08fe03c5a6e7448"),
     ("model.safetensors", 1680935372, "28cd71c60e3034fc05ab67aa6b960d5340087fc72e456f2989b50294dd6b4dc9"),
 ]
 # SAM works at 1008 px, so bigger pictures are shrunk to that before masking (a bigger mask would only be
@@ -47,9 +47,7 @@ def file_url(name: str) -> str:
 
 
 def model_dir() -> Path:
-    path = config.models_dir() / "sam3.1"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return config.models_dir() / "sam3.1"
 
 
 def torch_installed() -> bool:
@@ -60,15 +58,10 @@ def libs_installed() -> bool:
     return all(package_installed(module, dist) for module, dist in LIBS.items())
 
 
-def missing_files() -> list[tuple[str, int, str]]:
-    model_dir()  # made here: the download writes into it
-    return files_left()
-
-
 def files_left() -> list[tuple[str, int, str]]:
-    """missing_files() without making the folders: for a check, which writes nothing."""
-    d = config.data_path() / "models" / "sam3.1"
-    return [f for f in FILES if not ((d / f[0]).is_file() and (d / f[0]).stat().st_size == f[1])]
+    """The model files that still have to be downloaded. Writes nothing, also no folder."""
+    d = model_dir()
+    return [f for f in FILES if not has_size(d / f[0], f[1])]
 
 
 def cuda_build() -> bool | None:
@@ -96,15 +89,13 @@ def status() -> str:
         return NO_TORCH
     if not libs_installed():
         return NO_LIBS
-    if missing_files():
+    if files_left():
         return NO_MODEL
     return READY
 
 
 def verify_download(path: Path, size: int, sha256: str) -> bool:
-    if not path.is_file() or path.stat().st_size != size:
-        return False
-    return not sha256 or sha256_of(path) == sha256
+    return has_size(path, size) and (not sha256 or sha256_of(path) == sha256)
 
 
 # ---- model ----------------------------------------------------------------------

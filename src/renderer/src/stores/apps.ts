@@ -192,7 +192,8 @@ export const useApps = create<AppsState>((set, get) => ({
 
   setTheme: async (theme) => {
     applyThemeClass(theme)
-    set({ theme })
+    // Chosen for this session also when it can't be saved: the first-start question would otherwise never close.
+    set((s) => ({ theme, settings: s.settings ? { ...s.settings, theme } : s.settings }))
     await get().updateSettings({ theme })
   }
 }))
@@ -236,4 +237,9 @@ export async function act(fn: () => Promise<unknown>): Promise<void> {
   } catch (e) {
     toast.error(errorMessage(e))
   }
+}
+
+/** Opens a web page in the browser. When Windows can't, the address is shown, so it can still be typed in. */
+export function openLink(url: string): void {
+  void invoke('shell:openExternal', url).catch(() => toast.error(`Couldn't open the link in your browser: ${url}`))
 }

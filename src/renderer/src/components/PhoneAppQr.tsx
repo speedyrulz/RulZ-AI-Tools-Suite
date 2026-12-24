@@ -7,7 +7,7 @@ import type { PhoneApp, PhoneAppId } from '@shared/types'
 import { invoke } from '../lib/api'
 import { cn, formatBytes, formatDate } from '../lib/format'
 import { startPhoneChecks } from '../lib/phoneChecks'
-import { useApps } from '../stores/apps'
+import { openLink, useApps } from '../stores/apps'
 import { Button, Dialog } from './ui'
 
 // QR codes with the direct download links of the newest RulZ Android companion APKs (RulZ Coding Agent for Android,
@@ -198,7 +198,7 @@ export function PhoneAppQr({
             </button>
             <button
               className="inline-flex cursor-pointer items-center gap-1 text-link hover:underline"
-              onClick={() => void invoke('shell:openExternal', phone.releaseUrl)}
+              onClick={() => openLink(phone.releaseUrl)}
             >
               <ExternalLink className="size-3" /> Release notes
             </button>

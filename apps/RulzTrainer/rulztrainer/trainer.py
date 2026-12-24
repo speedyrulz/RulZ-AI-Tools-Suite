@@ -341,6 +341,63 @@ def release_optimizer(opt) -> None:
         opt._pools = []
 
 
+def pinned_rows(*modules) -> list[tuple]:
+    """[(module, name, is_buffer, CPU copy)] of every tensor of these frozen modules, pinned where possible: what
+    blockswap._set points them at while they wait in RAM (they never change, so nothing is copied back)."""
+    rows = []
+    for root in modules:
+        for mod in root.modules():
+            tensors = [(n, False, p) for n, p in mod.named_parameters(recurse=False) if p is not None]
+            tensors += [(n, True, b) for n, b in mod.named_buffers(recurse=False) if b is not None]
+            for name, is_buf, t in tensors:
+                cpu = t.detach().to("cpu", copy=True)
+                try:
+                    cpu = cpu.pin_memory()
+                except RuntimeError:  # no pinned memory left: pageable works, just slower to copy
+                    pass
+                rows.append((mod, name, is_buf, cpu))
+    return rows
+
+
+class ParkedModels:
+    """The body scorer's frozen models, waiting in RAM while the run trains. park() is called before a training step;
+    the next picture scored brings them back by itself (a forward pre-hook), once per scoring round. The modules stay
+    the same objects, so a person's scorer (a shallow copy) shares them. Scoring and training both run in the trainer
+    thread, one after the other, so no forward can be running when they are parked."""
+
+    def __init__(self, models, device):
+        self.models, self.device, self.rows, self.parked = list(models), torch.device(device), None, False
+        for m in self.models:
+            m.register_forward_pre_hook(lambda *_: self.restore())
+
+    def park(self) -> None:
+        if self.parked:
+            return
+        if self.rows is None:
+            self.rows = pinned_rows(*self.models)
+        self._point_at_ram()
+        self.parked = True
+
+    def _point_at_ram(self) -> None:
+        from .blockswap import _set
+
+        for mod, name, is_buf, cpu in self.rows:
+            _set(mod, name, is_buf, cpu)  # the GPU copies are freed (the allocator reuses them for training)
+
+    def restore(self) -> None:
+        from .blockswap import _set
+
+        if not self.parked:
+            return
+        try:
+            for mod, name, is_buf, cpu in self.rows:
+                _set(mod, name, is_buf, cpu.to(self.device, non_blocking=cpu.is_pinned()))
+        except BaseException:  # out of memory half way: all of them wait in RAM again, for the next picture
+            self._point_at_ram()
+            raise
+        self.parked = False
+
+
 def unload_model(model) -> None:
     """Release a model fully, including accelerate dispatch hooks, so its VRAM is returned. Its tensors go to the
     meta device (dropped, not copied to RAM first: a 19 GB text encoder would otherwise pass through system memory);
@@ -1330,7 +1387,9 @@ class Trainer(RaceParallelMixin):
     remote_samples: tuple = ()
     remote_plan: tuple = ()
     probe_rendered_on = "instance"
-    _resume_state_cache = None  # (folder, train_state dict) read once in the preflight, used by load_state
+    _resume_state_cache = None  # (folder, train_state dict without its big entries): _read_resume_state
+    id_vae_own = False  # the identity loss decodes with a VAE copy of its own, not with the sampling VAE (_park_vae)
+    body_parking = None  # ParkedModels: the body scorer's models, in RAM while the run trains (_make_body_scorer)
     # Wan 2.2 A14B (wan22/pair.py): the expert pair being trained, the Lightning pair attached for samples ({"high":
     # path, "low": path}) and the I2V sample start pictures; None / empty for every other family
     pair = None
@@ -1570,11 +1629,12 @@ class Trainer(RaceParallelMixin):
     def _park_vae(self) -> None:
         """The sampling VAE to pinned RAM until the next render needs it (_vae_on brings it back): it is used only
         for samples, probes and other decodes, and on the GPU it would cost the training steps that memory. Not with
-        the identity loss (its decoder may be this VAE, used every step) or a VAE that is not on a GPU."""
+        an identity loss that decodes with this VAE or its copy on another GPU, every step (Arch.grad_vae: some
+        families hand it a bf16 copy of its own, and then this one parks), or a VAE that is not on a GPU."""
         from .blockswap import _set
 
         if getattr(self, "vae", None) is None or getattr(self, "vae_parked", None) is not None \
-                or getattr(self, "id_loss", None) is not None:
+                or (getattr(self, "id_loss", None) is not None and not self.id_vae_own):
             return
         home = norm_device(self.vae.device)
         if not home.startswith("cuda"):
@@ -1583,21 +1643,15 @@ class Trainer(RaceParallelMixin):
         # parked VAE for the next render, and kept they held a whole VAE on each of those GPUs for the rest of training
         self.vaes.clear()
         if getattr(self, "vae_park_rows", None) is None:
-            rows = []
-            for mod in self.vae.modules():
-                tensors = [(n, False, p) for n, p in mod.named_parameters(recurse=False) if p is not None]
-                tensors += [(n, True, b) for n, b in mod.named_buffers(recurse=False) if b is not None]
-                for name, is_buf, t in tensors:
-                    cpu = t.detach().to("cpu")
-                    try:
-                        cpu = cpu.pin_memory()
-                    except RuntimeError:  # no pinned memory left: pageable works, just slower to copy
-                        pass
-                    rows.append((mod, name, is_buf, cpu))
-            self.vae_park_rows = rows
+            self.vae_park_rows = pinned_rows(self.vae)
         for mod, name, is_buf, cpu in self.vae_park_rows:
             _set(mod, name, is_buf, cpu)  # the GPU copies are freed (the allocator reuses them for training)
         self.vae_parked = home
+
+    def _park_body_models(self) -> None:
+        """The body scorer's models to RAM before a training step (the next picture it scores brings them back)."""
+        if self.body_parking is not None:
+            self.body_parking.park()
 
     def _home_vae(self):
         """The sampling VAE itself, on its own GPU (brought back from RAM if it is parked)."""
@@ -2610,7 +2664,8 @@ class Trainer(RaceParallelMixin):
             # cuda); _ensure_face_detector makes it again if self-training analyses new pictures
             self.face_detector = None
             gc.collect()
-        self._park_vae()  # to RAM until the first sample or probe (kept on the GPU with the identity loss)
+        self._park_vae()  # to RAM until the first sample or probe (kept on the GPU if the identity loss uses it)
+        self._park_body_models()
         if torch.cuda.is_available():
             from .multigpu import gpu_memory_summary
 
@@ -3084,6 +3139,7 @@ class Trainer(RaceParallelMixin):
             if (self.ft is not None and step > start_step and step % self.ft_rotate_steps == 0
                     and step != self.ft_rotated_at):  # (an out-of-memory retry of a step must not rotate twice)
                 ft_rotate(step)
+            self._park_body_models()
             if self.pair is not None:  # Wan 2.2 A14B: this step's expert, chosen once for all its micro-batches
                 self._enter_expert(step)
             t_step = time.perf_counter()
@@ -3590,6 +3646,9 @@ class Trainer(RaceParallelMixin):
         log.info("Peak RAM: %.1f GB (this process's private memory, block swap and caches included; the system and "
                  "the page cache need more)", peak_ram.peak_gb())
         if cfg.reward_steps > 0 and not self.stop_file.exists():
+            release_optimizer(optimizer)  # the stage has its own: these moments would sit under all of its steps
+            optimizer = scheduler = lr_reader.optimizer = None
+            free_cuda()
             path = self._reward_stage(model, injected, step) or path
         if self.race is not None:  # a race's last probe may hand over after the loop's last status: the one that
             # trains on is the status's, with its own clock, step and losses together (the Time charts pair them)
@@ -3833,11 +3892,12 @@ class Trainer(RaceParallelMixin):
             name = (f"{cfg.job_name}{label}{suffix}.safetensors" if final else
                     f"{cfg.job_name}{label}_{step:06d}{suffix}.safetensors")
             path = self.job_dir / name
-            stubs = ft.extract(rank, device=self.devices[0])
+            stubs = ft.extract(rank, device=self.devices[0], dtype=lora_mod.SAVE_DTYPES[cfg.lora_save_dtype])
             lora_mod.save_lora(stubs, path, metadata={**meta, "ss_network_dim": str(rank), "ss_network_alpha": str(rank)},
                                dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
             log.info("Saved %s: rank %d LoRA extracted from %d fine-tuned layers (%.1fs)", path, rank, len(stubs),
                      time.time() - t0)
+            del stubs  # (not held while the next rank is extracted or the deltas are saved)
             if str(path) not in self.status.data["saved"]:
                 self.status.data["saved"].append(str(path))
             first = first or path
@@ -4268,10 +4328,20 @@ class Trainer(RaceParallelMixin):
                              f"{lora_merge.describe(saved or [])}; this run: {lora_merge.describe(now)}). Continue it "
                              "with the same merge_loras list (files, strengths, experts, order), or start a new run")
 
+    def _read_resume_state(self, path):
+        """The training state for the checks before the model loads, kept in _resume_state_cache without its big
+        entries (the optimizer's state, the weight average, the alignment projectors): they would sit in RAM through
+        the text caching and the model load, where a run needs the most. load_state reads the file again for them."""
+        st = load_train_state(path)
+        if isinstance(st, dict):
+            st = {k: v for k, v in st.items() if k not in ("optimizer", "ema", "id_aligner", "id_align_opt")}
+        self._resume_state_cache = (state_cache_key(path), st)
+        return st
+
     def _preflight_resume(self, cfg) -> None:
         """Before the model is loaded: read the training state safely and refuse one that is a different model,
         network, rank or target set, unless resume_force is on (those become warnings). A different transformer
-        file or quantization only warns. The loaded dict is kept for load_state so the file is unpickled once."""
+        file or quantization only warns. The settings it holds are kept for the later checks (_read_resume_state)."""
         if getattr(cfg, "finetune", False) and getattr(cfg, "finetune_resume", "") \
                 and Path(cfg.finetune_resume).is_file():  # (its header: the merge its deltas were trained on)
             self._merge_resume_check(cfg, lora_merge.recorded_in(cfg.finetune_resume), "fine-tune delta")
@@ -4280,8 +4350,7 @@ class Trainer(RaceParallelMixin):
             return
         from .runplan import resume_identity
 
-        st = load_train_state(cfg.resume_state)
-        self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
+        st = self._read_resume_state(cfg.resume_state)
         self._merge_resume_check(cfg, st.get("merge_loras") if isinstance(st, dict) else None, "training state")
         saved = st.get("config") if isinstance(st, dict) else None
         refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg,
@@ -4338,13 +4407,8 @@ class Trainer(RaceParallelMixin):
                              "blocks (lora_targets / lora_blocks)?")
         if getattr(self, "dp", None) is not None:
             self.dp.sync_weights()  # Native PSOFT basis must reach replicas before their first forward.
-        cached = getattr(self, "_resume_state_cache", None)
-        key = state_cache_key(state_dir)
-        if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
-            st = cached[1]
-            self._resume_state_cache = None
-        else:
-            st = load_train_state(state_dir)
+        self._resume_state_cache = None  # (the checks before the load had what they need of it)
+        st = load_train_state(state_dir)
         # the optimizer the state holds (an isolation run's AdamW, effective_optimizer; older states: the one named)
         saved_opt = str(st.get("effective_optimizer")
                         or (st.get("config") or {}).get("optimizer", "") or "").lower()
@@ -5250,6 +5314,7 @@ class Trainer(RaceParallelMixin):
         if not torch.cuda.is_available() or not all(str(d).startswith("cuda") for d in self.devices):
             return
         self.status.update(stage="measuring activation memory")
+        self._park_body_models()  # (the step-0 probe may have scored with them; no training step has them on the GPU)
         try:
             # (the regularisation pictures too: the largest bucket may be one of theirs)
             self._calibrate_checkpointing(list(items) + list(getattr(self, "reg_items", None) or []), candidates,
@@ -6232,7 +6297,8 @@ class Trainer(RaceParallelMixin):
                 with expert_pair:
                     yield slots
             finally:
-                slots = None
+                for s in slots:  # (the caller still holds the list: the VAE copies on the other GPUs go now)
+                    s.vae = None
                 for (m, _), mode in zip(pairs, modes):
                     m.train(mode)
                 self._park_vae()  # back to RAM until the next round
@@ -6242,7 +6308,7 @@ class Trainer(RaceParallelMixin):
         for m, _ in train_models:
             m.to("cpu")
         free_cuda()
-        base, copies = None, []
+        base, copies, slots = None, [], []
         try:  # (a sampling model that cannot load still puts the training copies back below)
             base = self._get_sample_model()  # on the CPU, with the current LoRA weights
             for d in devices[1:]:
@@ -6253,7 +6319,8 @@ class Trainer(RaceParallelMixin):
             slots += [SampleSlot(c, d, self._vae_on(d)) for c, d in zip(copies, devices[1:])]
             yield slots
         finally:
-            slots = None
+            for s in slots:  # the caller still holds the list: emptied, or the copies would stay on the other GPUs
+                s.model = s.vae = None  # while the training model moves back
             copies.clear()
             if base is not None:
                 base.to("cpu")
@@ -6633,6 +6700,7 @@ class Trainer(RaceParallelMixin):
                 out.append({"name": g["name"], "span": g["span"], "blocks": g["blocks"], "modules": len(g["modules"]),
                             "credit": blockaudit.credit(normal, got, norm),
                             "frame": blockaudit.frame_credit(base.get("drift_share"), check.get("drift_share"))})
+            wrappers = None  # (they hold the sampling copies' weights, which go as the slots close)
         means = {k: [x for x in vals if x is not None] for k, vals in normal.items()}
         row = {"step": int(step), "seeds": n_seeds, "renders": renders, "seconds": round(time.time() - t0, 1),
                "normal": {k: round(sum(v) / len(v), 3) for k, v in means.items() if v},
@@ -7224,8 +7292,7 @@ class Trainer(RaceParallelMixin):
         if isinstance(cached, tuple) and len(cached) == 2 and isinstance(cached[1], dict):
             st = cached[1]
         else:
-            st = load_train_state(cfg.resume_state)
-            self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
+            st = self._read_resume_state(cfg.resume_state)
         if float(st.get("sound_training") or 0.0) > 0:
             return
         if float(cfg.audio_loss_weight) > 0:  # (a state at 0 stays silent too: a run resumed twice must not start it)
@@ -7255,8 +7322,7 @@ class Trainer(RaceParallelMixin):
         if isinstance(cached, tuple) and len(cached) == 2 and isinstance(cached[1], dict):
             st = cached[1]
         else:
-            st = load_train_state(cfg.resume_state)
-            self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
+            st = self._read_resume_state(cfg.resume_state)
         mode = str(st.get("likeness_mode") or "")
         if mode == "none" or (not mode and not st.get("controller")):
             return None  # saved without likeness probes: nothing decided yet, the run decides now
@@ -8015,6 +8081,7 @@ class Trainer(RaceParallelMixin):
                     rewards.append(self._reward_of(path, prompt, scale))
                 vae = None
                 self._park_vae()
+                self._park_body_models()
                 adv = RW.advantages(rewards)
                 kl_val = None
                 if adv is not None:
@@ -10887,7 +10954,9 @@ class Trainer(RaceParallelMixin):
         from . import idloss
 
         dev = self.devices[0]
-        vae = self.arch.grad_vae(self._vae_on(dev))
+        sampling_vae = self._vae_on(dev)
+        vae = self.arch.grad_vae(sampling_vae)
+        own = vae is not sampling_vae
         self.status.update(stage=f"loading the identity loss ({cfg.id_loss_backend})")
         try:
             other_pack = getattr(self.face_scorer, "model_name", "buffalo_l") != "buffalo_l"  # face_model antelopev2
@@ -10897,6 +10966,7 @@ class Trainer(RaceParallelMixin):
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise the identity loss (%s); disabled", e)
             return None
+        self.id_vae_own = own  # (_park_vae)
         self.id_ref = loss.pick_ref()
         log.info("Identity loss on: backend %s, weight %g (applied %g), sigma <= %g, every %d eligible sample(s), "
                  "faces >= %d cells, margin %d cells, %d reference(s)%s", cfg.id_loss_backend, cfg.id_loss_weight,
@@ -10972,6 +11042,13 @@ class Trainer(RaceParallelMixin):
                         "of the body probe prompt): with %s there is none, so nothing gets a body score this run",
                         "probes off (probe_every 0)" if cfg.probe_every <= 0 else "no body probe prompt")
         self.status.update(body_ref_similarity=scorer.ref_self_similarity, body_refs=scorer.ref_count)
+        # these two keep their models on body_device (SAM 3 and NLF move by themselves): on a GPU that trains they wait
+        # in RAM between scoring rounds. Not in a fine-tune, which plans its windows from the memory that is free
+        if (cfg.body_score in ("appearance", "anchored") and getattr(self, "ft", None) is None
+                and str(scorer.device).startswith("cuda")
+                and norm_device(scorer.device) in {norm_device(d) for d in self.devices}):
+            models = [scorer.model] if cfg.body_score == "appearance" else list(scorer.models.values())
+            self.body_parking = ParkedModels(models, scorer.device)
         return scorer
 
     def _body_strangers_file(self) -> Path:

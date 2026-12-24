@@ -34,6 +34,7 @@ The second half of the file draws a capture over its picture for the WebUI's Tra
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -472,6 +473,13 @@ class TrainingMaps:
 # ---------------------------------------------------------------- reading and drawing (the WebUI)
 
 
+def shared_floats():
+    """json's parse_float for one read of maps.jsonl. A grid holds thousands of numbers of 4 significant figures
+    (grid()), so the same ones come back over and over: each written number becomes one float object that every cell
+    shares, not one per cell. The values are float()'s own."""
+    return functools.lru_cache(maxsize=None)(float)
+
+
 def read(job_dir) -> dict | None:
     """A run's maps: {"probes", "sigmas", "words", "captures": [{"step", "epoch", "maps"}]} (a step written twice,
     by a resumed run, keeps the later), or None when the folder has none."""
@@ -481,11 +489,12 @@ def read(job_dir) -> dict | None:
     except (OSError, ValueError):
         return None
     by = {}
+    number = shared_floats()
     try:
         with open(d / "maps.jsonl", encoding="utf-8") as f:
             for line in f:
                 try:
-                    row = json.loads(line)
+                    row = json.loads(line, parse_float=number)
                 except ValueError:
                     continue  # a line still being written
                 by[int(row.get("step", 0))] = row

@@ -5,7 +5,7 @@ import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
-import { requirementRefLabel } from '@shared/requirements'
+import { refsForInstalled, requirementRefLabel } from '@shared/requirements'
 import { isNewApp } from '@shared/seen'
 import { receivesKind } from '@shared/sendTo'
 import { cleanMore, cleanNotes, cleanNotesFor, firstNoteLine, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
@@ -123,7 +123,7 @@ import {
   statusPage
 } from './process'
 import { Reach, type Look } from './reach'
-import { ensureRequirements, requirementLabel } from './requirements'
+import { ensureRequirements, requirementLabel, venvVersion } from './requirements'
 import { createShortcut, foreignShortcutPaths, removeShortcut, shortcutPaths } from './shortcuts'
 import type { Store } from './store'
 
@@ -1648,7 +1648,7 @@ export class AppManager {
       await this.assertNotRunning(app, info, 'repair')
       this.unchanged(app, info)
       this.startJob(appId, 'repair', async (ctx) => {
-        await this.ensurePrerequisites(ctx, app)
+        await this.ensurePrerequisites(ctx, app, info)
         await this.runSetupSteps(ctx, app, info)
         const launchPath = await this.resolveLaunch(app, info.dir)
         const p = info.pending
@@ -1693,11 +1693,11 @@ export class AppManager {
     if (reason) throw new Error(reason)
   }
 
-  /** Installs missing prerequisites with winget; stops the job if any are still missing. */
-  private async ensurePrerequisites(ctx: JobContext, app: CatalogApp): Promise<void> {
+  /** Installs missing prerequisites with winget; stops the job if any are still missing. `prev`: the install that is updated. */
+  private async ensurePrerequisites(ctx: JobContext, app: CatalogApp, prev: InstalledInfo | null): Promise<void> {
     ctx.set({ phase: 'prerequisites', label: 'Checking prerequisites…', progress: null })
     const missing = await ensureRequirements(
-      app.requirements,
+      prev ? refsForInstalled(app.requirements, (folder) => venvVersion(join(prev.dir, folder))) : app.requirements,
       ctx.log,
       (label) => ctx.set({ label: `Installing ${label}…` }),
       ctx.signal
@@ -1720,7 +1720,7 @@ export class AppManager {
     picked: PickedVersion | null = null
   ): Promise<void> {
     const dir = opts.dir
-    if (opts.installPrerequisites) await this.ensurePrerequisites(ctx, app)
+    if (opts.installPrerequisites) await this.ensurePrerequisites(ctx, app, prev)
     const spec = app.install
     let version: string | null = null
     let method: InstalledInfo['method']
@@ -2091,6 +2091,8 @@ export class AppManager {
         } catch (e) {
           if (!onError) throw e
           onError(e)
+          // The one from before is still there: kept on record, so the next update and Uninstall know of it.
+          result[where] = info.shortcuts[where]
         }
       } else {
         await removeShortcut(info.shortcuts[where])

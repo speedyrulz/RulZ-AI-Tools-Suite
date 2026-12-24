@@ -82,6 +82,8 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.3.0 | Security and stability fixes from an audit. |
+| 5.2.2 | Less graphics memory and RAM at the peaks, with the same results. |
 | 5.2.1 | Google Colab: a tampered run package can no longer delete other folders. |
 | 5.2.0 | FLUX.2 Klein 9B samples as Fizgig does. |
 | 5.1.0 | Train on Google Colab. |
@@ -96,6 +98,20 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.3.0: Security and stability fixes from an audit.**
+  - *Security:* the classic UI now checks the address it is opened under, as the new UI does, so a web page you visit cannot reach it by pointing its own name at your PC. **If you open it through a name of your own (a reverse proxy, say), add that name to `RULZ_ALLOWED_HOSTS`;** the refusal says so. `localhost`, IP addresses, this PC's name and its Tailscale name work as before. The render helper no longer opens files on this PC, or on a network share, that a rented instance names, and a score spreadsheet holds no formulas.
+  - *Files that are busy for a moment:* the queue, webhook and ComfyUI settings, helper presets, look marks, uploaded datasets and their passwords, and the lists of hidden runs are no longer emptied when another program (a virus scan, a backup) holds the file while the app reads it. A damaged file is kept aside, and a move of the storage folder that was interrupted can be resumed.
+  - *Runs and Fleet:* one damaged record, or one instance that sends numbers or text that make no sense, no longer stops the Runs list, the Fleet or the import of the other runs.
+  - *Training:* a changed weight decay or beta takes effect on resume (Prodigy+ keeps its saved betas), and a value that cannot work, such as a negative or infinite one, is refused before the start. A setting where infinite means "off", such as Hull's clip, still takes it.
+  - *Classic UI:* **Upload to Hugging Face** in the model card window works again.
+  - *Render helper:* **update the app on this PC and on the instance together**, as both must agree on what a render job holds.
+  - The web build tools are newer (Vite 7.3.8, Tailwind CSS 4.1.18), which closes two security notices. The README, the docs and this wiki were checked against the code.
+  - Tested on Linux and Windows with small stand-in models, not in a training run on a real model or on a real instance.
+- **5.2.2: Less graphics memory and RAM at the peaks, with the same results.**
+  - *Before training:* reading captions keeps only the layers a model uses (FLUX.2 Klein, FLUX.3, Z-Image, Krea 2, FIBO, P-H3), and a still picture through the Wan and Qwen-Image 2.1 VAEs keeps no video cache.
+  - *Loading:* a Wan 2.2 file is converted one layer at a time instead of whole, which matters most for the two A14B experts.
+  - *Training:* a step that ran out of memory lets go of its tensors before it is tried again, extra copies of the model made for sampling on other GPUs go when sampling ends, the body score's models wait in RAM between scoring rounds, and a resumed run keeps no second copy of its optimizer.
+  - *Elsewhere:* LoRAs loaded for samples stay in half precision, and merging, extracting, the copy check, the test grid and PDF exports and the training maps need less RAM. An export that fails part way now leaves the old file in place.
 - **5.2.1: Google Colab: a tampered run package can no longer delete other folders.** The notebook now checks every dataset name in the package before it deletes or downloads anything, and refuses one that is not a plain folder name (`..`, a path, a drive letter). Packages made by the app work as before. A new Colab session picks up the fix by itself. Not yet run on real Colab.
 - **5.2.0: FLUX.2 Klein 9B samples as Fizgig does.**
   - Picking the model now sets the distilled Klein (`black-forest-labs/FLUX.2-klein-9b-fp8`) as the sampling model, so samples render in **4 steps at CFG 1**. It is a gated download of about 9 GB: accept its license once on Hugging Face, on top of Base's.

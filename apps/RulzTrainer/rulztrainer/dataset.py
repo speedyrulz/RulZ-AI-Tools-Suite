@@ -967,18 +967,25 @@ def clip_audio_window(path: Path, n_frames: int, fps: float, frames: int, cfg: T
     return float(window[0]), float(window[1])
 
 
+def unit_pixels(pixels: torch.Tensor) -> torch.Tensor:
+    """8-bit pixels -> float32 in [-1, 1], in place on the one float copy (a clip's is hundreds of MB)."""
+    return pixels.float().div_(127.5).sub_(1.0)
+
+
 def load_clip_fit(path: Path, frames: int, w: int, h: int, cfg: TrainConfig, fps: float,
-                  sound: bool = False) -> torch.Tensor:
+                  sound: bool = False, raw: bool = False) -> torch.Tensor:
     """A clip's frames resized and centre-cropped to its bucket: [3, F, H, W] in [-1, 1]. sound: the clip trains with
     its sound (has_audio), so its frames must be the real-time ones its audio window was cut for: a video holding
-    fewer frames than its header said raises (clips.read_frames exact) instead of being stretched."""
+    fewer frames than its header said raises (clips.read_frames exact) instead of being stretched. raw: the 8-bit
+    frames as they are, for unit_pixels later (a quarter of the memory while they wait)."""
     from . import clips
 
     # each frame is fitted as it is decoded: holding every picked frame at source size first cost GBs on 4K clips
     arr = np.stack(clips.read_frames(path, frames, fps, cfg.train_video_mode, transform=lambda im: np.asarray(
         ImageOps.fit(to_rgb(im), (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))),
         exact=sound))  # [F, H, W, 3]
-    return torch.from_numpy(arr).permute(3, 0, 1, 2).float() / 127.5 - 1.0
+    clip = torch.from_numpy(arr).permute(3, 0, 1, 2)
+    return clip if raw else unit_pixels(clip)
 
 
 def crop_caption(template: str, caption: str, cfg: TrainConfig) -> str:
@@ -1193,14 +1200,14 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
     def prepare(it):
         if it.audio_only or not video_missing(it, cfg, arch):  # a recording has no picture; a clip may need its sound only
             return None
-        if it.frames > 1:  # a video clip: [3, F, H, W]
+        if it.frames > 1:  # a video clip: [3, F, H, W], 8 bit while it waits in the queue
             return load_clip_fit(it.image, it.frames, it.width, it.height, cfg, arch.video_fps,
-                                 sound=bool(getattr(it, "has_audio", False)))
+                                 sound=bool(getattr(it, "has_audio", False)), raw=True)
         try:
             img = load_image_fit(it.image, it.width, it.height, it.src_box, pictures)
         except OSError as e:  # a truncated file passes the header scan and fails here, inside a worker thread
             raise OSError(f"The picture {it.image} cannot be read ({e}): remove or replace it, then start again") from e
-        return torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
+        return unit_pixels(torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1))
 
     def enc(v, t):
         """[3, H, W] or a clip [3, F, H, W] -> its latents on the CPU."""
@@ -1238,6 +1245,8 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
         v = worker[0]
         it = todo[i]
         t = prefetch.get(i)
+        if t is not None and t.dtype is torch.uint8:
+            t = unit_pixels(t)
         if it.audio_only:  # a sound recording: its audio rows alone (no picture, no flip)
             save_safetensors({"audio": encode_recording_audio(it, v, arch).contiguous()}, it.latent_path)
             return
@@ -1274,7 +1283,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
                         save_safetensors({"latent": enc(v, small).contiguous()}, path)
             if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
                 img = load_image_fit(it.ref, it.width, it.height)
-                ref_tensor = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
+                ref_tensor = unit_pixels(torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1))
                 save_safetensors({"latent": enc(v, ref_tensor).contiguous()}, it.ref_latent_path)
         if it.audio_path is not None and (cfg.recache or not it.audio_path.exists()):
             # MiniMax H3: the clip's sound beside its video latents (written last: the video side is whole when it is there)

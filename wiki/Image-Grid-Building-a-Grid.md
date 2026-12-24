@@ -12,11 +12,13 @@
 - Big batches load several pictures at once, and the bar at the bottom counts them in ("Loading images… 37 of 500").
   Folders are read in the background ("Looking for images…"), so the window keeps working even for a big folder or
   a network drive.
-- Supported: JPG, PNG, BMP, GIF, TIFF, WebP, ICO and JFIF. HEIC/HEIF work when the Windows HEIF extension is
-  installed. Photos taken sideways are turned the right way up automatically.
+- Supported: JPG, PNG, BMP, GIF, TIFF, WebP, ICO and JFIF. HEIC/HEIF need the free *HEIF Image
+  Extensions* from the Microsoft Store; iPhone photos (.heic) also need the *HEVC Video Extensions* (a small charge),
+  unless your PC already has them. Photos taken sideways are turned the right way up automatically.
 
 If some files or folders can't be opened (damaged, not a supported picture, gone, or no permission to open them),
-the app lists them and adds the rest. Files of other types, such as text files, are skipped without a pop-up, also when you drop them on their own (if nothing else was dropped, the status line says *No supported image files found.*).
+the app lists them and adds the rest. Files of other types, such as text files, are skipped without a pop-up. If nothing
+else was dropped, the status line says *No supported image files found.*
 
 ## Arranging them
 
@@ -25,7 +27,8 @@ the app lists them and adds the rest. Files of other types, such as text files, 
 - Click a picture to select it. The bar at the bottom shows its name, size and where it is on your PC. Click an
   empty spot to deselect.
 - **Remove** (or **Delete**) takes the selected picture out of the grid. **Delete** does nothing while you're
-  holding a picture to drag it. **Right-click** a picture for *Remove from grid* and *Show in File Explorer*.
+  holding a picture to drag it. **Right-click** a picture for *Remove from grid* and *Show in File Explorer*
+  (which tells you if the file has gone).
 - Adding pictures in front of the selected one keeps the same picture selected.
 - **Clear All** empties the grid (it asks first). Pictures that were still loading are dropped too.
 
