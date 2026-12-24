@@ -574,3 +574,22 @@ def test_an_install_repairs_an_environment_without_pip(tmp_path, script):
     done = subprocess.run(cmd, cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True, timeout=240,
                           env={**os.environ, "PIP_NO_INDEX": "1"})
     assert has_pip(), done.stdout + done.stderr
+
+
+def test_a_mert_that_computes_its_rotary_frequencies_itself_is_left_alone():
+    """MERT's code since 2026-12-08: inv_freq is a property without a setter, and setting it ended every YuE2 encode."""
+    from rulzmusic.families.yue2.vendor.tokenizer import _rebuild_rotary
+
+    class Own(torch.nn.Module):
+        head_dim, base = 8, 10000.0
+        inv_freq = property(lambda self: torch.ones(4))
+
+    class Buffer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.head_dim, self.base, self._cos = 8, 10000.0, torch.zeros(1)
+            self.register_buffer("inv_freq", torch.zeros(4), persistent=False)
+
+    buffer = Buffer()
+    assert _rebuild_rotary(torch.nn.Sequential(Own(), buffer)) == 1
+    assert buffer.inv_freq[0] == 1.0 and buffer._cos is None

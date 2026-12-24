@@ -951,7 +951,9 @@ A LoRA, LoKr or DoRA run that was cut off can go on from its last checkpoint. Th
     no longer breaks the Dataset page. A seed typed into the **Seeds** count no longer freezes the Train page.
   - Notifications refuse an address with a password in it, and one that has moved is no longer reported as sent.
   - Render on this PC starts again after its helper was cut off, and the installers repair a `venv` that has no pip.
-  - YuE2 uses one reviewed revision of the MERT model's code. If you trained YuE2 before, it may download again.
+  - **YuE2 can prepare songs again:** since 8 December 2026 it stopped with "property 'inv_freq' ... has no setter",
+    because the MERT model's code had changed. It now uses one reviewed revision of that code, so if you trained YuE2
+    before, MERT may download again.
   - The README page in the app shows its pictures, and this guide and the README are shorter to read: details are in boxes.
 - **0.24.10:** **Less VRAM and RAM, from an audit; training, songs and scores come out the same.**
   - VRAM, training: YuE2's lyrics-and-melody loss no longer keeps about 0.75 MB per token (an estimated 4 GB on a 4 minute
