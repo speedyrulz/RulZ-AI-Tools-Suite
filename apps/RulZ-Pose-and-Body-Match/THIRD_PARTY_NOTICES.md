@@ -77,6 +77,15 @@ packages: `licenses\_bundled-distributions.txt` in the built folder lists the pa
 | wheel | 0.46.3 | MIT | `licenses\wheel\` | |
 | zipp | 4.1.0 | MIT | `licenses\zipp\` | |
 
+## Pose skeleton drawing
+
+`posematch\skeleton.py` draws the OpenPose picture that ControlNet reads. The point order, the 17 limb
+pairs, the 18 colours, the shapes and their sizes are taken from the body-pose drawing code of
+[ControlNet](https://github.com/lllyasviel/ControlNet) (`annotator/openpose/util.py`) and
+[controlnet_aux](https://github.com/huggingface/controlnet_aux) (`src/controlnet_aux/open_pose/util.py`),
+both under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). The function itself is
+written for this app and differs from theirs.
+
 ## Icons
 
 The icons are drawn from the path data of [Lucide](https://lucide.dev) (lucide-react 0.544.0), copied

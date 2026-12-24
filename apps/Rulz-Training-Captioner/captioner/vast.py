@@ -6,7 +6,6 @@ its reaper.py (destroy with confirmation), rulz-llm-suite src/main/remote/script
 CONTAINER_* lookup) and rulz-music-trainer's rulz_agent.py (an instance stopping itself with CONTAINER_API_KEY).
 """
 import base64
-import errno
 import gzip
 import hashlib
 import json
@@ -22,7 +21,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import config, vast_ignore, winjob
+from . import config, filelock, vast_ignore, winjob
 from .lazy_requests import requests
 
 BASE = "https://console.vast.ai/api/v0/"
@@ -792,20 +791,14 @@ def _runs_file_lock(wait=3.0):
     """Holds vast_runs.lock, so two windows that save at the same moment don't drop each other's run. After `wait`
     seconds, or where no lock can be made, the save goes on without it: a record is never lost to a lock."""
     fd, end = None, time.monotonic() + wait
-    try:
-        fd = os.open(runs_file().with_name("vast_runs.lock"), os.O_RDWR | os.O_CREAT)
-        while True:
-            try:
-                _lock_fd(fd)
+    while True:
+        try:
+            fd = filelock.take(runs_file().with_name("vast_runs.lock"))
+            break
+        except filelock.Held:
+            if time.monotonic() > end:
                 break
-            except OSError as e:
-                if e.errno not in _HELD or time.monotonic() > end:
-                    os.close(fd)
-                    fd = None
-                    break
-                time.sleep(0.02)
-    except OSError:
-        pass
+            time.sleep(0.02)
     try:
         yield
     finally:
@@ -882,53 +875,23 @@ class RunInUse(Exception):
     """Another open window (or a second start) of this app is working on the run."""
 
 
-_HELD = (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)  # another process holds the lock
-
-
-def _lock_fd(fd):
-    """Lock the open file without waiting. Raises OSError."""
-    if os.name == "nt":
-        import msvcrt
-        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
 def lock_run(run_id):
     """Hold vast_runs/<run>/run.lock while a window works on the run; the system frees it when the app ends or
     crashes. Returns what unlock_run takes; None when no lock can be made here (that must never block a recovery).
     Raises RunInUse only when it is really held."""
-    fd = None
     try:
         path = run_dir(run_id) / "run.lock"
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT)
-    except OSError:  # a denied file is not a held lock
+    except OSError:
         return None
     try:
-        _lock_fd(fd)
-        return fd
-    except OSError as e:
-        os.close(fd)
-        if e.errno in _HELD:
-            raise RunInUse(run_id) from None
-        return None
+        return filelock.take(path)
+    except filelock.Held:
+        raise RunInUse(run_id) from None
 
 
 def unlock_run(fd):
-    if fd is None:
-        return
-    try:
-        if os.name == "nt":  # at once: after a bare close Windows may take a moment
-            import msvcrt
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-    except OSError:
-        pass
-    try:
-        os.close(fd)
-    except OSError:
-        pass
+    filelock.release(fd)
 
 
 def run_in_use(run_id):

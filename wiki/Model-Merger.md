@@ -192,6 +192,11 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
 
 ![The LoRA merge page (made-up files)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/06-lora-merge-dark.png)
 
+**Try this LoRA (0.35.0):** a finished LoRA merge or extract has this button, also in History. It asks for the base model and
+sets up a sweep of the LoRA at strength 0, 0.25, 0.5, 0.75 and 1. This replaces the merge on the Merge page, so the
+message afterwards offers **Undo**. Nothing is rendered until you press **Start sweep**. For a full checkpoint, the
+text-encoder part of a merged LoRA stays on in every column, also at 0.
+
 </details>
 
 ## Extracting a LoRA
@@ -564,6 +569,15 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   **Use this value** sets the Merge page to that column's value, keeping your output name; it is not offered for Model
   file sweeps. With two settings it is **Use this mix**, under each image, and sets both.
 - An app older than 0.22.0 cannot show a sweep of two settings correctly, and stars you set there can be lost.
+- **Test sets (0.35.0):** the bar at the top of the page saves the workflow with its prompts or seeds under a name (up to 50
+  sets). **Load** fills in only those; the setting, its values and the Merge page stay. The set points to the workflow file:
+  if the file is gone you are asked to choose one, and if it changed the page says so. **Update** saves what is on the
+  page over the chosen set.
+- **Finish missing images (0.35.0):** a sweep that was cancelled, failed, or has failed images gets only the missing ones, in the
+  same sweep, with the settings and workflow it was started with. Finished images and stars stay. A model, LoRA or input
+  file that changed or is gone stops it. The app asks first when it cannot check a file, or when the ComfyUI version, the
+  server or an old version of this app differs. It does not check the files your workflow loads by itself (such as
+  the VAE), custom nodes, ComfyUI's start options or the graphics card. Sweeps made on two cards cannot be finished this way.
 - **Input files (0.34.0):** the app's own ComfyUI server has its own input folder. When the workflow loads an image, video
   or audio file that is not there, a sweep takes it from your ComfyUI folder and puts a copy, named `rulz_…`, in the own
   server's input folder; it stays there for the next sweep. A file that is in neither folder stops the start, with its
@@ -584,6 +598,8 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   sweeps, queued sweeps, and a second server that is lost during a sweep.
 - Not tried with a real server or model yet (0.34.0): bringing over input files, the LoRA check of a sweep and its count of
   skipped weights, and staying awake during a sweep.
+- Not tried with a real server or model yet (0.35.0): finishing missing images, Zoom in, Try this LoRA, and Blind pick on a
+  real sweep.
 
 ![The Sweep page with seed rows (made-up files, drawn sample images)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/09-sweep-seeds-dark.png)
 
@@ -646,6 +662,13 @@ image; it uses no merge, so **Save this mix** is not offered for it.
     model again.
   - Without the `lpips` package or its weights you get SSIM only, and the page says what is missing. **Install lpips**
     installs the package into the app's own folder; its weights download the first time it is used.
+- **Zoom in (0.35.0):** pick one cell and start a new sweep with up to five values between its neighbours, in both settings
+  of a two-setting sweep. It uses the workflow, prompts and seeds saved with the old sweep, makes all images anew on one
+  card, and leaves the old sweep, the Merge page and the Sweep page's form alone. Model file sweeps do not have it.
+- **Blind pick (0.35.0)** shows two images of the same prompt or seed without saying which setting made them. Press Left or
+  Right for the better one, Down for can't tell, S to skip, Backspace to undo. **Show ranking** then lists 2 to 8 settings
+  by their share of wins (a tie counts as half), with the number of comparisons; few comparisons say little. Votes are
+  saved with the sweep, so you can stop and go on later. A vote no longer counts when one of its images is made again.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
   labelled PNG of the grid, or of the page shown; **Save image** in the full-size view saves one cell.
 
@@ -714,6 +737,13 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.35.0:** More to do with a sweep.
+  - **Test sets** remember a workflow with its prompts or seeds on the Sweep page.
+  - **Try this LoRA** sets up a strength sweep for a LoRA you just merged or extracted.
+  - **Blind pick** compares images without showing their settings, and ranks the settings.
+  - **Finish missing images** completes a cancelled or failed sweep without making the finished images again.
+  - **Zoom in** starts a new sweep with finer values around a cell you like.
+  - **Fix:** the saved record of a sweep is better protected against a power cut while it is written.
 - **0.34.0:** Safer sweeps, and sweeps that can run overnight.
   - **Input files:** a sweep on the own server brings over the images, videos and audio the workflow loads from your ComfyUI
     folder, so image-edit workflows work. **Model A alone** does the same.
