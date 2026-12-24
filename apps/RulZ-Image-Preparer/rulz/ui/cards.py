@@ -129,8 +129,7 @@ class CardDelegate(QStyledItemDelegate):
             self._paint_mark(p, text, QRectF(left, y, w, MARK_H), warning)
             x += w + MARK_GAP
 
-    @staticmethod
-    def _paint_mark(p: QPainter, text: str, mark: QRectF, warning: bool):
+    def _paint_mark(self, p: QPainter, text: str, mark: QRectF, warning: bool):
         """A pill in the badge's font: a warning with its icon, or a plain one."""
         shape = QPainterPath()
         shape.addRoundedRect(mark, 9, 9)
