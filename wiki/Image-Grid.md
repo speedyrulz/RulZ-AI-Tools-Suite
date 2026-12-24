@@ -18,6 +18,8 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
   file name.
 - **Grids by file name:** **Arrange** > **By numbers in the names…** lines pictures up by what changes in their names,
   such as training samples with the steps across.
+- **Text from generation settings:** **Arrange** > **Text from generation settings…** writes the seed, steps, model and
+  more under the pictures, as RulZ Studio, ComfyUI or Automatic1111/Forge stored them.
 - **Empty slots:** leave a gap where a picture is missing, and keep every picture in its row and column.
 - **Undo and redo:** Ctrl+Z and Ctrl+Y take back and repeat changes to the grid, up to 50 steps.
 - **Save and open grids:** keep a grid in a file (Ctrl+S) and go on with it later.
@@ -25,6 +27,10 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
   Double-click the text under a picture to write something else there.
 - **Layout:** choose the number of columns, the spacing, the text sizes, the background (including transparent)
   and the text color. These options come back at the next start.
+- **Pictures of different shapes:** **Row height** can make each row only as high as its own pictures, and **Crop to
+  shape** shows every picture in the same shape.
+- **Details:** right-click a picture > **Mark a detail…** and draw a box, to show the same area of every picture
+  enlarged, under each picture or instead of it.
 - **Export:** save the grid as a PNG or JPG at any size from 1% to 200% of full resolution, with the exact size in
   pixels shown before you save, and a preview.
 - **Dark or light:** black and red, or white and red, like the other RulZ apps.
@@ -57,6 +63,9 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.14.0** | **Mark a detail…** shows the same area of every picture enlarged. |
+| **1.13.0** | Rows that are only as high as their own pictures, and **Crop to shape**. |
+| **1.12.0** | **Arrange** > **Text from generation settings…** writes the seed, steps, model and more under each picture. |
 | **1.11.0** | **Arrange** > **By numbers in the names…** lines pictures up by what changes in their file names, such as the training step. |
 | **1.10.0** | Paste copied files and pictures (Ctrl+V), and copy the finished grid to paste in another app (Ctrl+C). |
 | **1.9.0** | Save grids to a file, open them again, and find pictures that have moved. |
@@ -68,6 +77,32 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 <details>
 <summary>Every version in detail</summary>
+
+**1.14.0**
+
+- **Mark a detail…** (right-click a picture): draw a box, and the same area of every picture is shown enlarged, under each
+  picture or instead of it. A red outline on the whole picture can show where it is, and is in the saved picture too.
+- **Clear detail** goes back. Marking and clearing can be undone, and the detail is saved in grid files.
+- **A grid saved with 1.14.0 or newer** needs 1.14.0 or newer to open. Older grid files still open.
+
+**1.13.0**
+
+- **Row height:** **Fit each row** makes each row only as high as its own pictures, which removes the empty space above
+  wide ones. **Same for every row** is the default.
+- **Crop to shape** (1:1, 4:5, 3:4, 2:3, 3:2, 4:3, 16:9 or 9:16) shows the middle of each picture, in the editor and the
+  export. Your files aren't changed.
+- **Grids look as before** until you change these. Both can be undone, come back at the next start and are saved in
+  grid files.
+- **A grid saved with 1.13.0 or newer** needs 1.13.0 or newer to open. Older grid files still open.
+
+**1.12.0**
+
+- **Arrange** > **Text from generation settings…** writes the seed, steps, CFG, sampler, scheduler, model and LoRAs
+  under the pictures. You choose which; those that differ are ticked at first.
+- **Where they come from:** RulZ Studio's `.json` beside a picture, or the ComfyUI or Automatic1111/Forge data inside a
+  PNG. A value that isn't certain is left out.
+- **Also use for labels** turns a setting that is the same in a whole row or column into its label. Pictures without
+  settings keep their text, and the image files aren't changed.
 
 **1.11.0**
 
