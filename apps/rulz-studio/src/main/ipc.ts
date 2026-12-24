@@ -171,6 +171,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
 
     'models.list': (folder, sid) => d.models.list(modelFolder(folder), sid === undefined ? undefined : serverId(sid)),
     'models.loras': (sid) => d.models.loras(sid === undefined ? undefined : serverId(sid)),
+    'models.rescan': () => d.models.rescan(),
     'models.setTriggers': async (file, words): Promise<LoraInfo> => {
       const info = await d.loras.setTriggers(modelFile(file, 'The LoRA file'), stringList(words, 'The trigger words', 50, 80))
       d.models.forgetLoras()
@@ -236,6 +237,8 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
 
     'handoff.targets': (): HandoffTargets => d.handoff.targets(),
     'handoff.imageTournament': (ids) => d.handoff.imageTournament(idList(ids, 'The pictures', 500)),
+    'handoff.tournamentFolder': () => d.handoff.tournamentFolder(),
+    'handoff.openTournamentFolder': () => d.handoff.openTournamentFolder(),
     'handoff.imageGrid': (ids) => d.handoff.imageGrid(idList(ids, 'The pictures', 500)),
     'handoff.openInComfy': async (itemId) => {
       const item = needItem(id(itemId, 'The picture id'))

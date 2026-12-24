@@ -6,6 +6,14 @@ unknown llama.cpp build uses the newest build's samples, 'partial' follows the c
 names the prompt length). Runs saved before 0.45.0 count too: they have no model file size, and the model id, from its
 path, still matches.
 
+Later versions added cases; the code is `src/shared/calibration.ts`:
+
+- **Never calibrated:** a load with the automatic GPU cache (`moeCache`), and one that fills one GPU first (split mode
+  `fill`). Their size follows the memory that is free, so the raw estimate is shown.
+- **Correction pool:** measurements made with an older, less exact estimate are left out: from before 0.88.3 for hybrid
+  models and models with tensor placement rules, and from before 0.95.1 for models with a per-layer embedding table.
+- **Per result:** a benchmark that varied the llama.cpp build keeps the build of each result.
+
 ## Goal
 
 The load-settings benchmark measures each combination's peak VRAM (nvidia-smi, minus the use before the load) and keeps
@@ -80,18 +88,20 @@ load, and the run date.
 - `estimate.perGpu`: raw bytes per GPU index.
 - `estimate.kvBytes` and `estimate.contextLength`.
 - `baselineFree`: free MiB per GPU before the load. The VRAM meter already reads the used memory at that point.
-- `offloadedLayers`: "offloaded N/M layers to GPU" parsed from llama-server's log, if the line is there. To be
-  confirmed at build time; nothing in the app reads it today.
+- `offloadedLayers`: "offloaded N/M layers to GPU" parsed from llama-server's log, if the line is there
+  (`src/main/bench/runner.ts`).
 
 **Memory-relevant config**: the load config without `sampling`, `seed`, `threads`, `draftMinTokens`, `draftPMin`,
-`draftSampling`, `chatTemplateFile` and `useMlock`. Any other field that differs means *not the same settings*.
+`draftSampling`, `chatTemplateFile` and `useMlock`, and without the later fields `moeCacheKeep`, `ngramSuffix`,
+`decensor`, `decensorFile`, `decensorStrength`, `thinking`, `reasoningEffort` and `thinkingBudget`. Any other field that
+differs means *not the same settings*.
 This errs toward no match: an unknown field can only stop a match, never make a false one.
 
 **Which samples count**
 
 - Samples taken with a different set of GPUs than now are ignored.
 - Samples from another llama.cpp build are used only when none from the current build exist, and the note says so.
-- Outliers are dropped: a sample more than 25 % away from the median of its pool.
+- Outliers are dropped in a pool of three or more: a sample more than 25 % away from the median of its pool.
 
 **Fit-dependent samples.** A measurement shows what llama.cpp chose to load at that moment, not what the settings
 need, when any of these hold:
@@ -120,7 +130,8 @@ The sample matches when it has the same memory-relevant config, the same model f
 ### 4. No exact match: corrected estimate
 
 - **Pool**: the model's samples with the same *placement*: `gpuLayers`, `cpuMoe`, `overrideTensors`, `splitMode`,
-  `mainGpu`, `tensorSplit`, `useMmproj` / `mmprojOnCpu`, `useDraft` / `draftGpu`, and the same adapters. Context
+  `mainGpu`, `tensorSplit`, `useMmproj` / `mmprojOnCpu`, `useDraft` / `draftGpu` / `draftFile`, `extraArgs`, and the
+  same adapters. Context
   length and KV cache type may differ. Samples with the same `batchSize` and `ubatchSize` are used first, if any exist
   (non-Inkling estimates ignore both, so they may move the error); otherwise the whole pool. Fit-dependent samples are
   left out (section 2).

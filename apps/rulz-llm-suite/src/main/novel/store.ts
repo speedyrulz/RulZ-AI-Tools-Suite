@@ -48,7 +48,7 @@ import { defaultProject, resolveEntryRef } from '@shared/novelPrompts'
 import { applyOutlineOps, checkOutlineExpect, emptyOutline, OutlineConflictError, validSceneFile, findChapter, findScene, newId, removeChapter, removeScene, reinsert, sceneFileName, slugify } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
 import type { SamplingParams } from '@shared/types'
-import { USER_PATH, assertAppPath, assertNoLinks, cleanRelPath, decodeBytes, drainFolder, encodeText, isInside, NEW_FILE_META, readBytes, realInside, serialized, sha256, writeBytesAtomic } from './files'
+import { USER_PATH, assertAppPath, assertNoLinks, cleanRelPath, decodeBytes, drainFolder, encodeText, isInside, NEW_FILE_META, readBytes, realInside, retryTransient, serialized, sha256, writeBytesAtomic } from './files'
 import { listHistory, takeSnapshot } from './history'
 import { deleteJournal, discardJournal, readJournal, writeJournal } from './journal'
 import { finalizeTrashOp, findTrashOp, listTrash, moveToTrash, readManifest, removeTrashFolder, restorableFrom, restoreFiles, returnToTrash, trashRoot, undoTrash, type TrashManifest, type TrashOutline } from './trash'
@@ -1508,15 +1508,36 @@ export class NovelStore {
     const entryKind: BibleKind = (['character', 'place', 'lore', 'other'] as const).includes(kind) ? kind : 'other'
     const entry = await this.exclusive(p, async () => {
       if (p.blocked) throw new Error(p.blocked)
-      const taken = new Set((await fs.readdir(join(p.folder, 'bible')).catch(() => [])).map((n) => lc(n)))
+      const dir = join(p.folder, 'bible')
+      await this.guard(p, dir, join(p.folder, '.rulz'))
+      const names = await retryTransient(() => fs.readdir(dir)).catch((err) => {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw err
+      })
+      const taken = new Set(names.map((n) => lc(n)))
       const base = slugify(clean)
-      let id = base
-      for (let n = 2; taken.has(`${id}.md`); n++) id = `${base}-${n}`
       const text = formatEntry({ name: clean, kind: entryKind, aliases: [], triggers: [], priority: 50, always: false, body: '' })
       const bytes = Buffer.from(text, 'utf8')
-      await writeBytesAtomic(p.folder, join(p.folder, 'bible', `${id}.md`), join(p.folder, '.rulz', 'tmp'), bytes)
-      p.hashes.set(lc(`bible/${id}.md`), sha256(bytes))
-      return parseEntry(id, text)
+      for (let n = 1, tries = 0; tries < 50; n++) {
+        const id = n === 1 ? base : `${base}-${n}`
+        if (taken.has(`${id}.md`)) continue
+        tries++
+        const target = join(dir, `${id}.md`)
+        // Never over a file that is there, even one the list did not show.
+        const wrote = await serialized(target, async () => {
+          await this.guard(p, target)
+          const absent = (): Promise<boolean> =>
+            fs.lstat(target).then(
+              () => false,
+              (err) => (err as NodeJS.ErrnoException).code === 'ENOENT'
+            )
+          return writeBytesAtomic(p.folder, target, join(p.folder, '.rulz', 'tmp'), bytes, absent)
+        })
+        if (!wrote) continue
+        p.hashes.set(lc(`bible/${id}.md`), sha256(bytes))
+        return parseEntry(id, text)
+      }
+      throw new Error('No free file name was found for the new entry.')
     })
     await this.publish(p)
     return entry

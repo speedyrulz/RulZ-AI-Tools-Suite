@@ -20,6 +20,9 @@ import {
   type WorkflowRunRequest,
   type WorkflowValue
 } from '@shared/workflows'
+import type { GalleryQuery } from '@shared/gallery'
+import type { LoraEntry } from '@shared/loraFiles'
+import type { NotificationPage, NotificationSettings } from '@shared/notifications'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -30,7 +33,6 @@ import {
   type JobSettings,
   type LibraryItem,
   type LibraryPage,
-  type LibraryQuery,
   type LoraInfo,
   type ParamKey,
   type PreviewFrame,
@@ -541,7 +543,7 @@ export interface FakeState {
   servers: ServerConfig[]
   statuses: ServerStatus[]
   recipes: RecipeSummary[]
-  loras: LoraInfo[]
+  loras: LoraEntry[]
   files: Record<string, string[]>
   jobs: Job[]
   items: LibraryItem[]
@@ -550,7 +552,7 @@ export interface FakeState {
   /** serverId -> files that server lacks (makes recipes.check fail for it). */
   missing: Record<string, { folder: string; file: string }[]>
   submitted: BatchRequest[]
-  queries: LibraryQuery[]
+  queries: GalleryQuery[]
   trashed: string[]
   calls: string[]
   tests: TestStatus[]
@@ -620,6 +622,8 @@ export interface FakeControls {
   state: FakeState
   /** The rental: its state, what the page sent, and a switch for its phase (also reflected in the server list). */
   rental: FakeRentalControls
+  /** A notification was clicked. */
+  openPage(page: NotificationPage): void
   setOnline(serverId: string, online: boolean): void
   setMissing(serverId: string, files: { folder: string; file: string }[]): void
   emitJobs(): void
@@ -643,7 +647,7 @@ export type FakeStudio = StudioApi & { fake: FakeControls }
 
 type Listener<T> = (value: T) => void
 
-function matches(item: LibraryItem, q: LibraryQuery): boolean {
+function matches(item: LibraryItem, q: GalleryQuery): boolean {
   if (q.text && !String(item.settings.values.prompt ?? '').toLowerCase().includes(q.text.toLowerCase())) return false
   if (q.family && item.family !== q.family) return false
   if (q.recipeId && item.settings.recipeId !== q.recipeId) return false
@@ -652,6 +656,7 @@ function matches(item: LibraryItem, q: LibraryQuery): boolean {
   if (q.tag && !item.tags.includes(q.tag)) return false
   if (q.kind && item.kind !== q.kind) return false
   if (q.testId && item.testId !== q.testId) return false
+  if (q.batchId && item.batchId !== q.batchId) return false
   if (q.minRating !== undefined && item.rating < q.minRating) return false
   if (q.from !== undefined && item.createdAt < q.from) return false
   if (q.to !== undefined && item.createdAt > q.to) return false
@@ -993,6 +998,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     opts.rental ?? 'none'
   )
   const rentalCbs = new Set<Listener<RentalState>>()
+  const openPageCbs = new Set<(page: NotificationPage) => void>()
+  const notifications: NotificationSettings = { rental: true }
   rentalFake.subscribe((s) => rentalCbs.forEach((cb) => cb(s)))
   const jobsCbs = new Set<Listener<Job[]>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
@@ -1220,6 +1227,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       },
       async loras() {
         return structuredClone(state.loras)
+      },
+      async rescan() {
+        call('models.rescan')
       },
       async setTriggers(file, words) {
         const l = state.loras.find((x) => x.file === file)
@@ -1539,6 +1549,12 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       async imageTournament(ids) {
         call(`handoff.imageTournament:${ids.join(',')}`)
       },
+      async tournamentFolder() {
+        return { path: 'D:\\RulZ Studio\\Tournament', files: 12, bytes: 25_600_000 }
+      },
+      async openTournamentFolder() {
+        call('handoff.openTournamentFolder')
+      },
       async imageGrid(ids) {
         call(`handoff.imageGrid:${ids.join(',')}`)
       },
@@ -1820,7 +1836,25 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
         call(`likeness.redrawGrid:${testId}`)
       }
     },
+    notifications: {
+      async get() {
+        return { ...notifications }
+      },
+      async set(settings) {
+        call(`notifications.set:${settings.rental}`)
+        notifications.rental = settings.rental
+        return { ...notifications }
+      },
+      async test() {
+        call('notifications.test')
+        return { error: null }
+      }
+    },
     on: {
+      openPage(cb) {
+        openPageCbs.add(cb)
+        return () => openPageCbs.delete(cb)
+      },
       likeness(cb) {
         likenessCbs.add(cb)
         return () => likenessCbs.delete(cb)
@@ -1863,6 +1897,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
   const fake: FakeControls = {
     state,
     rental: rentalFake.controls,
+    openPage(page) {
+      openPageCbs.forEach((cb) => cb(page))
+    },
     setOnline(serverId, online) {
       const s = state.statuses.find((x) => x.id === serverId)
       if (s) s.online = online

@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import * as nativePath from 'node:path'
 import { join, win32 } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GridJob, GridTemplateInfo } from '@shared/grid'
@@ -7,8 +9,9 @@ import type { MergeRecipe } from '@shared/merge'
 import { referenceTarget, type ScoreJobState } from '@shared/scores'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import type { ComfyEventHandlers, HistoryEntry, HistoryImage } from '../src/main/comfy/client'
+import type { OwnFolders } from '../src/main/grid/inputs'
 import { GridService, type GridClient } from '../src/main/grid/service'
-import { ScoreService, pureARecipe, type ScoreGrids } from '../src/main/grid/scores'
+import { ScoreService, pureARecipe, type ScoreGrids, type ScoreServiceDeps } from '../src/main/grid/scores'
 import type { MergeConnection } from '../src/main/merge/runner'
 import { FakeHostFactory } from './fixtures/fakeHosted'
 import { makeGrid, multAxis, ratioAxis } from './scores-helpers'
@@ -28,6 +31,8 @@ interface Fx {
   pythonThere: boolean
   lpipsThere: boolean
   lpipsDir: string
+  /** Set by the tests of the input files. */
+  ownFolders: OwnFolders | null
 }
 
 const ENGINE = 'C:\\app\\resources\\engine'
@@ -134,6 +139,7 @@ function build(): Fx {
     pythonThere: true,
     lpipsThere: false,
     lpipsDir: 'D:\\data\\python-libs\\lpips',
+    ownFolders: null,
     settings: { ...DEFAULT_SETTINGS.ownServer, comfyDir: 'C:\\Comfy' }
   }
 }
@@ -167,6 +173,7 @@ async function setup(): Promise<void> {
     engineDir: () => ENGINE,
     helpersDir: 'C:\\app\\engine\\win',
     lpipsDir: fx.lpipsDir,
+    ownFolders: () => fx.ownFolders,
     start: fx.host.start,
     pythonExists: () => fx.pythonThere,
     lpipsInstalled: () => fx.lpipsThere,
@@ -822,5 +829,46 @@ describe('on Windows', () => {
     await until(() => fx.svc.state()?.status === 'error', 'error')
     expect(fx.svc.state()?.error).toContain('spawn EACCES')
     expect(await readdir(join(fx.root, 'stage'))).toEqual([])
+  })
+})
+
+describe('Model A alone reads the input files of the sweep', () => {
+  const copy = `rulz_${createHash('sha256').update('picture').digest('hex').slice(0, 16)}_a.png`
+  const images = (): unknown[] => fx.client.queued.map((q) => (q.prompt['3'] as { inputs: { image: string } }).inputs.image)
+
+  beforeEach(async () => {
+    fx.ownFolders = { base: join(fx.root, 'base'), comfy: join(fx.root, 'ComfyUI'), models: join(fx.root, 'models'), path: nativePath }
+    await mkdir(join(fx.root, 'ComfyUI', 'input'), { recursive: true })
+    await makeGrid(fx.gridsDir, 'g1')
+    const d = (fx.svc as unknown as { d: ScoreServiceDeps }).d
+    d.template = { ...(d.template as NonNullable<ScoreServiceDeps['template']>), buildGridPrompt: () => ({ '3': { class_type: 'LoadImage', inputs: { image: 'a.png' } } }) }
+    // The run ends once the images are rendered: the scoring itself is not what is looked at here.
+    d.stagingDir = async () => {
+      throw new Error('rendered')
+    }
+  })
+
+  const run = async (): Promise<ScoreJobState> => {
+    await fx.svc.start('g1', { kind: 'pureA' }, false)
+    await until(() => fx.svc.state()?.status !== 'running', 'end')
+    return fx.svc.state() as ScoreJobState
+  }
+
+  it('copies them over and sends the copy’s name on every page', async () => {
+    await writeFile(join(fx.root, 'ComfyUI', 'input', 'a.png'), 'picture')
+    expect((await run()).error).toBe('rendered')
+    expect(images()).toEqual([copy, copy])
+    expect(await readFile(join(fx.root, 'base', 'input', copy), 'utf8')).toBe('picture')
+  })
+
+  it('renders nothing when one is missing', async () => {
+    expect((await run()).error).toContain('"a.png" (looked in')
+    expect(images()).toEqual([])
+  })
+
+  it('changes nothing on a server by URL', async () => {
+    fx.conn = { ...fx.conn, own: false }
+    expect((await run()).error).toBe('rendered')
+    expect(images()).toEqual(['a.png', 'a.png'])
   })
 })
