@@ -37,7 +37,9 @@ _DIGEST = re.compile(r"_(?=\d*[a-f])[0-9a-f]{8}$")
 GENERIC_WORDS = _NOT_NAMES | frozenset((
     "source selected final women men girls boys male female lady guy child children kid kids adult persons characters "
     "subjects reg regularization regularisation class sample samples copy backup export edit control v px x k mp "
-    "ohwx sks").split())
+    "ohwx sks zwx token trigger subj selfie bodyshot background outfit smile casual pose candid headshot half waist "
+    "up ups front back side profile angle sharp hi hd hires highres lowres male female extra more mix mixed original "
+    "edited upscaled val validation eval heldout holdout shot").split())
 
 LOSS_WORDS = {
     "new": "not judged yet",
