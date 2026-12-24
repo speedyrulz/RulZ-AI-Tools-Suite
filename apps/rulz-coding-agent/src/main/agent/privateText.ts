@@ -25,6 +25,7 @@ const AROUND = new Set(
 function isKeysFile(name: string): boolean {
   const words = name
     .replace(/\.[^.]+$/, '')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .split(/[^a-z]+/)
@@ -65,13 +66,17 @@ export const NOTHING_PRIVATE: PrivateText = { lines: new Set(), values: new Map(
 
 const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\])+)\1(\s*:)?/g
 
+const SECRET_QUERY = /[?&][\w.-]*(key|token|secret|sig|signature|pass|password|auth|code)=[^&\s]{4,}/i
+/** A setting whose name says that its value is a secret, whatever the value looks like. */
+const SECRET_NAME = /pass|pwd|secret|token|key|auth|credential|pin\b/i
+
 /** Whether a value could be a secret: not code, an ordinary word or words, a plain web address or a path. */
 function telling(v: string): boolean {
   if (/^(process\.env|import\.meta|os\.(environ|getenv)|require\b|new\s|function\b|\$\{|[[{(])/.test(v) || /^[\w.]+\(/.test(v)) return false
   if (/^[a-z]+([ _-][a-z]+)?$/i.test(v)) return false
-  if (/^\.{0,2}\/[a-z_./-]*$/i.test(v) || /^(\.{1,2}|node):?\/?[a-z][\w./-]*$/i.test(v)) return false
+  if (/^\.{0,2}\/[a-z_./-]*$/i.test(v) || /^(\.{1,2}\/|node:)[\w./-]*$/i.test(v)) return false
   // An address counts only with a sign-in or something long and random in it.
-  if (/^(https?|wss?):\/\//i.test(v)) return /^\w+:\/\/[^/]*@/.test(v) || /(?=[^/?&=]*\d)[A-Za-z0-9_-]{20,}/.test(v)
+  if (/^(https?|wss?):\/\//i.test(v)) return /^\w+:\/\/[^/]*@/.test(v) || (v.match(/[A-Za-z0-9_-]{20,}/g) ?? []).some((run) => /\d/.test(run)) || SECRET_QUERY.test(v)
   return true
 }
 
@@ -88,12 +93,16 @@ export function privateText(contents: string[]): PrivateText {
   }
   for (const content of contents) {
     for (const raw of content.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/)) {
-      const line = raw.trim()
-      if (!line || /^(#|\/\/)/.test(line)) continue
+      const whole = raw.trim()
+      // A setting that is switched off with a remark sign is still a key. (In .npmrc, "//" opens the address of a server.)
+      const line = whole.replace(/^(?:#+|\/\/|;)\s*(?=\S)/, '')
+      if (!line) continue
       // A quoted name before a colon is no value.
       const found = [...line.matchAll(QUOTED)].filter((m) => !m[3]).map((m) => m[2])
       // KEY=value, key: value and "- value", with or without a remark behind it.
-      const set = /^(?:export\s+|set\s+)?["']?[\w.$-]+["']?\s*[=:]\s*(.+)$/i.exec(line)?.[1] ?? /^-\s+(.+)$/.exec(line)?.[1]
+      const pair = /^((?:export\s+|set\s+|(?:const|let|var)\s+)?["']?[\w.$/-]+(?::[\w.$/-]+)*["']?)\s*[=:]\s*(.+)$/i.exec(line)
+      // A line of only one word is the content of a file with just a key in it.
+      const set = pair?.[2] ?? /^-\s+(.+)$/.exec(line)?.[1] ?? (/^[^\s{}()[\]<>;,]{8,}$/.test(line) ? line : undefined)
       if (set && !/^["'`]/.test(set)) found.push(set.replace(/[,;]$/, ''), set.replace(/\s+(#|\/\/).*$/, '').replace(/[,;]$/, ''))
       found.push(...[...line.matchAll(/\bpassword\s+(\S+)/gi)].map((m) => m[1]))
       // The password inside an address: postgres://user:password@host
@@ -103,20 +112,26 @@ export function privateText(contents: string[]): PrivateText {
         if (v.includes('\\')) add(v.replace(/\\(["'`\\])/g, '$1'))
       }
       // The line itself, also with a short secret, when it is a setting with a value of its own.
-      if (line.length >= MIN_CHARS && found.some((v) => v.trim() && telling(v.trim()))) lines.add(line)
+      const named = !!pair && SECRET_NAME.test(pair[1]) && !/^(process\.env|import\.meta|os\.|require\b|[[{(]|(true|false|null)\b|["']{2})/.test(pair[2])
+      if (whole.length >= MIN_CHARS && (named || found.some((v) => v.trim() && telling(v.trim())))) lines.add(whole).add(line)
     }
   }
   return { lines, values }
 }
 
-/** Whether a private value stands in `line`. One pass, whatever the number of values. */
-function holdsValue(line: string, { values }: PrivateText): boolean {
-  if (!values.size) return false
+/** `line` with every private value in it replaced. One pass, whatever the number of values. */
+function withoutValues(line: string, { values }: PrivateText): string {
+  if (!values.size) return line
+  let out = ''
+  let from = 0
   for (let i = 0; i + MIN_CHARS <= line.length; i++) {
-    const list = values.get(line.slice(i, i + MIN_CHARS))
-    if (list?.some((v) => line.startsWith(v, i))) return true
+    const hits = values.get(line.slice(i, i + MIN_CHARS))?.filter((v) => line.startsWith(v, i))
+    if (!hits?.length) continue
+    out += `${line.slice(from, i)}[hidden]`
+    from = i + Math.max(...hits.map((v) => v.length))
+    i = from - 1
   }
-  return false
+  return from ? out + line.slice(from) : line
 }
 
 const splitLines = (text: string): string[] => text.split(/\r\n|\n|\r/)
@@ -151,7 +166,7 @@ export function hiddenLines(path: string, versions: (string | null)[], secret: P
         at.add(i)
         key = true
       }
-      if (secret.lines.has(line.trim()) || holdsValue(line, secret)) at.add(i)
+      if (secret.lines.has(line.trim()) || withoutValues(line, secret) !== line) at.add(i)
     })
     const filled = lines.filter((l) => l.trim()).length
     const gone = [...at].filter((i) => lines[i].trim())
@@ -161,9 +176,18 @@ export function hiddenLines(path: string, versions: (string | null)[], secret: P
   return hidden
 }
 
-/** A text with its private lines replaced. */
+/** The owner's or the model's words: private values are taken out, and whole lines only for keys it recognises. */
 export function maskText(text: string, secret: PrivateText): string {
-  const hidden = hiddenLines('', [text], secret)
+  const bare = splitLines(text).map((l) => (secret.lines.has(l.trim()) ? HIDDEN_LINE : withoutValues(l, secret))).join('\n')
+  const hidden = hiddenLines('', [bare], NOTHING_PRIVATE)
   if (!hidden) return HIDDEN_LINE
-  return hidden.size ? splitLines(text).map((l) => (hidden.has(l) ? HIDDEN_LINE : l)).join('\n') : text
+  return hidden.size ? bare.split('\n').map((l) => (hidden.has(l) ? HIDDEN_LINE : l)).join('\n') : bare
 }
+
+/**
+ * Files that are only named like a private one: pictures, texts, translations, design tokens, a model's tokenizer.
+ * They are still not sent, but what stands in them is ordinary and hides nothing elsewhere.
+ */
+export const isPrivateByNameOnly = (path: string): boolean =>
+  /\.(svg|md|markdown|csv)$|(^|\/)(locales?|i18n|lang|languages|translations)\/|(^|\/)[\w.-]*tokens\.json$|(^|\/)tokenizer[\w.-]*\.json$/i.test(path.replace(/\\/g, '/')) &&
+  !fixedExcludeOf(path.replace(/\\/g, '/'))

@@ -15,7 +15,7 @@ import {
   reviewReplyTokens,
   type ReviewReport
 } from '../src/main/agent/secondLook'
-import { HIDDEN_LINE, isSensitivePath, maskText, privateText } from '../src/main/agent/privateText'
+import { HIDDEN_LINE, isPrivateByNameOnly, isSensitivePath, maskText, privateText } from '../src/main/agent/privateText'
 import { SECOND_LOOK_CASES, type SecondLookCase } from './helpers/secondLookCases'
 
 type Contents = Record<string, Partial<FileDiff>>
@@ -47,7 +47,7 @@ describe('collectChanges', () => {
       expect(isSensitivePath(p), p).toBe(false)
     for (const p of [
       ...['src/secrets.js', 'app-secrets.ts', 'credentials.py', 'api_keys.js', 'creds.js', 'passwords.txt', 'token.json', 'id_rsa', 'secrets/app.js', '.ssh/tool.js'],
-      ...['config.secret.js', 'secrets.production.js', 'secret_key.py', 'auth_secrets.py', 'client_secret.js', 'db_password.py', 'firebaseCredentials.js', 'serviceAccountKey.json'],
+      ...['config.secret.js', 'secrets.production.js', 'secret_key.py', 'auth_secrets.py', 'client_secret.js', 'db_password.py', 'firebaseCredentials.js', 'AWSCredentials.js', 'serviceAccountKey.json'],
       ...['.env-local', '.env_prod', 'env.local', '.env - Copy', 'server/.env'],
       ...['node_modules/a/.env', 'node_modules/a/prod.env', 'node_modules/a/release.keystore', 'venv/.envrc', 'node_modules/a/data.db']
     ])
@@ -65,6 +65,9 @@ describe('collectChanges', () => {
     ['YAML', `keys:\n  - ${SECRET}`],
     ['netrc', `machine x login bob password ${SECRET}`],
     ['an address', `DB=postgres://bob:${SECRET}@db.example.com/x`],
+    ['a setting that is switched off', `# PW=${SECRET}`],
+    ['a file with only the key', `${SECRET}\n`],
+    ['.npmrc', `//registry.example.com/:_auth=${SECRET}`],
     ['Windows line ends and a BOM', `\uFEFFPW=${SECRET}\r\nB=2\r\n`]
   ])('hides a value from %s in another file, and names that file', async (_name, content) => {
     const out = await collectChanges(created('conf.js'), differ({ 'conf.js': { after: other } }), 10_000, signal, privateText([content]))
@@ -72,13 +75,22 @@ describe('collectChanges', () => {
     expect(out.text).toContain(HIDDEN_LINE)
     expect(out.text).toContain('line three')
     expect(out.leftOut).toEqual([{ path: 'conf.js', why: 'lines hidden' }])
-    expect(maskText(`Use ${SECRET} please`, privateText([content]))).toBe(HIDDEN_LINE)
+    expect(maskText(`Use ${SECRET} please`, privateText([content]))).toBe('Use [hidden] please')
   })
 
   it('leaves out a file that is mostly a copy of a private one, also with short secrets', async () => {
     const env = 'A_PASSWORD=ab12\nB_PIN=9917\nNAME=Shop\n'
     const out = await collectChanges(created('settings.txt'), differ({ 'settings.txt': { after: env } }), 10_000, signal, privateText([env]))
     expect(out).toEqual({ text: '', shown: [], leftOut: [{ path: 'settings.txt', why: 'sensitive' }] })
+  })
+
+  it('hides a copied line whose name says it is a secret, whatever its value looks like', async () => {
+    const lines = ['DB_PASSWORD=Sunshine', 'HOOK=https://hooks.example.com/x?key=abcdefghijklmnop', 'PW=nodeR0cks2024x']
+    const after = `a\nb\nc\nd\ne\n${lines.join('\n')}\n`
+    const out = await collectChanges(created('a.txt'), differ({ 'a.txt': { after } }), 10_000, signal, privateText([lines.join('\n')]))
+    expect(out.text.split(HIDDEN_LINE)).toHaveLength(4)
+    for (const p of ['public/icons/password.svg', 'locales/en/password.json', 'design-tokens.json', 'tokenizer.json']) expect(isPrivateByNameOnly(p), p).toBe(true)
+    for (const p of ['.env', 'token.json', 'credentials.json', 'secrets.js', 'locales/.env']) expect(isPrivateByNameOnly(p), p).toBe(false)
   })
 
   it('does not hide ordinary code because of ordinary lines in a private file', async () => {
@@ -117,6 +129,7 @@ describe('collectChanges', () => {
     const secret = privateText([Array.from({ length: 5000 }, (_, i) => `K${i}=value-${i}-${i * 7919}`).join('\n')])
     const after = Array.from({ length: 6000 }, (_, i) => `const value_${i} = compute(${i}, 'value-x', other)`).join('\n')
     const at = Date.now()
+    privateText([`URL=https://example.com/${'a'.repeat(60_000)}`])
     await collectChanges(created('big.js'), differ({ 'big.js': { after } }), 10_000, signal, secret)
     expect(Date.now() - at).toBeLessThan(1500)
   })

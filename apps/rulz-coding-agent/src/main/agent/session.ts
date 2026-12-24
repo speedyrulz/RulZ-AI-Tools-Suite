@@ -76,7 +76,7 @@ import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOO
 import { readSkills, runLoadSkill } from './reSkills'
 import { changesBudget, collectChanges, FIX_REVIEW_SHOWN, fixReviewTask, nothingToReview, parseReview, reviewMessages, reviewNotice, reviewRequest } from './secondLook'
 import { textEncoding } from '../github/secrets'
-import { isSensitivePath, maskText, PACKAGE_FOLDER, privateText } from './privateText'
+import { isPrivateByNameOnly, isSensitivePath, maskText, PACKAGE_FOLDER, privateText } from './privateText'
 import {
   APP_START_WAIT_MS,
   CHECK_LIMIT_MS,
@@ -1630,7 +1630,7 @@ export class ProjectSession {
    */
   private async privateContents(task: TaskRecord, signal: AbortSignal): Promise<string[]> {
     const MAX_BYTES = 1024 * 1024
-    const touched = task.files.map((f) => f.path).filter(isSensitivePath)
+    const touched = task.files.map((f) => f.path).filter((p) => isSensitivePath(p) && !isPrivateByNameOnly(p))
     const names = new Set(touched)
     const folders = ['']
     for (let seen = 0; folders.length && seen < 50_000; ) {
@@ -1641,7 +1641,7 @@ export class ProjectSession {
         const rel = dir ? `${dir}/${e.name}` : e.name
         if (e.isDirectory()) {
           if (e.name !== '.git' && !PACKAGE_FOLDER.test(e.name)) folders.push(rel)
-        } else if (isSensitivePath(rel)) names.add(rel)
+        } else if (isSensitivePath(rel) && !isPrivateByNameOnly(rel)) names.add(rel)
       }
     }
     const snap = touched.length && task.snapshot ? await this.deps.snapshotter(task.snapshot.kind, this.root) : null
