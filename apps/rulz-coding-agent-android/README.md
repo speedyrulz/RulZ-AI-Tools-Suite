@@ -52,7 +52,7 @@ them [in one table](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Codin
 
 ### Projects, chat and messages
 
-Open or create projects, give tasks, answer questions, add notes, queue tasks and attach PDFs.
+Open or create projects, give tasks, answer questions, add notes, queue tasks and attach PDFs and pictures.
 
 <details><summary>Show the details</summary>
 
@@ -69,7 +69,7 @@ Open or create projects, give tasks, answer questions, add notes, queue tasks an
   computer, and keeping them open needs 0.11.0.
 - **Drafts are kept** (0.25.0): text typed in the message box and not sent is still there after the app is closed, Android
   stops it or the phone restarts, separately for each computer and project. It goes once it is sent, queued, added as a
-  note or cleared; a half-typed answer is only kept for its own question. Attached PDFs are not kept.
+  note or cleared; a half-typed answer is only kept for its own question. Attached files are not kept.
 - **Notes while a task runs** (needs RulZ Coding Agent 0.11.0): the box turns into **Note for the agent**. **Add note**
   gives the agent your note before its next step; **Send now** also cuts its current reply short so the note applies
   at once (commands already running go on). Notes still waiting show above the box, each with **Send now** and an X to
@@ -89,8 +89,13 @@ Open or create projects, give tasks, answer questions, add notes, queue tasks an
   and why it paused. Each request runs as an ordinary task that waits for you on approvals and questions.
 - **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs (50 MB each) from the phone to the next
   task. They are sent to the computer in pieces, with progress, cancel and **Try again**. This needs RulZ Coding Agent
-  0.23.0 on the computer; with an older one the paperclip stays hidden. The paperclip takes PDFs only: a message sent
-  from the computer with pictures shows them here as name chips (no thumbnails), and the phone cannot attach pictures.
+  0.23.0 on the computer; with an older one the paperclip stays hidden.
+- **Pictures** (0.26.0; needs RulZ Coding Agent 0.37.0): the paperclip also takes PNG, JPEG and WebP pictures, up to 4 per
+  message and 30 MB each. The phone makes each one smaller first (at most 1536 pixels on its long side) and writes it
+  as a new file, so a photo's location and camera details never leave the phone. The model must be able to see images;
+  if it can't, the message is not sent and the app says so. HEIC, AVIF and GIF can't be sent: save a copy as JPEG, or
+  send a screenshot. Like PDFs, pictures go only with a message that starts a task, and show as name chips, without
+  thumbnails.
 
 </details>
 
@@ -124,6 +129,11 @@ Answer **Is this OK?**, follow the steps and changed files, read the project's f
   this phone** opens the address with the computer's Tailscale address (the dev server must accept outside visits:
   `--host` for Vite). When the agent doesn't know how to start the app, **Ask the AI to work it out** or **I know the
   command** (type a PowerShell command such as `npm start`; **Save and run** saves it and starts the app).
+- **See my app** (0.26.0; needs RulZ Coding Agent 0.37.0): on the **App** tab, a picture of the first screen of your web page,
+  taken by the computer at **Phone** or **Computer** width, also when the dev server doesn't accept outside visits.
+  Pinch or double-tap to zoom; **Take a new picture** after a change. It is a fresh visit (not signed in) and takes up to
+  30 seconds. The picture is kept only while its screen is open. The button shows when your app has a page: a local
+  address, or the HTML page **Run my app** opened.
 - **⋮ menu**: Run my app (**Stop my app** while it runs), Share my app, **Check my app** (tries your app out and lists
   what is broken without changing anything; **Fix these** then fixes it), Undo last task, Reverse engineering, History (go
   back to before any task), Notes, Settings.
@@ -177,10 +187,10 @@ Notifications).
   - After a press the notification says "Sending your answer…" and goes away once your computer has it. If it can't
     be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to
     open the app.
-- **Share into the agent** (0.20.0): RulZ Agent is in Android's share menu for text, links, text files (0.24.1)
-  and PDFs. Shared text goes on a new line in the open project's message box; it is not sent until you press the arrow. Shared PDFs are
-  attached like ones from the paperclip (up to 10, 50 MB each; PDFs need RulZ Coding Agent 0.23.0) once no task is
-  running. If no computer is connected or no project is open, a strip says what the shared item is waiting for, with
+- **Share into the agent** (0.20.0): RulZ Agent is in Android's share menu for text, links, a text file (0.24.1),
+  PDFs and pictures (0.26.0). Shared text goes on a new line in the open project's message box; it is not sent until you press the arrow. Shared PDFs and
+  pictures are attached like ones from the paperclip, with the same limits, once no task is running. For several files
+  at once, Android also offers the app for other kinds; those are left out, and the app says which. If no computer is connected or no project is open, a strip says what the shared item is waiting for, with
   an X to drop it.
 - **Widget and Quick Settings tile** (0.20.0): a home-screen widget and a tile in the pull-down panel show what the
   agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They
