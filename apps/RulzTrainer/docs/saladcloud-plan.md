@@ -18,7 +18,7 @@ Salad's job queues and Kelpie, more than one replica per group, RulZ Music Train
 | What you rent | One machine, from an offer | A container group: image + GPU class + priority; Salad picks the node | No offers, machine lists or bids. The Rent page needs its own form |
 | Losing the machine | Rare on demand | Normal, without warning, at every priority; a replacement starts by itself | Recovery is part of version 1, not an extra |
 | Disk | Stays through a stop | Up to 250 GB; survives a restart, empty on a replacement node | "Stop keeps the files" is false. Money rule 6 must change |
-| RAM | Depends on the offer | At most 60 GB (API field text) | Check the memory plan for block swap and offload |
+| RAM | Depends on the offer | At most 60 GB (API field text; each GPU class also gives its own `max_ram`) | Check the memory plan for block swap and offload |
 | Start | Stock image + `provision.sh` | Image download is not billed, everything after it is | Use a prebuilt image (limit 35 GB compressed) |
 | ssh | Normal | One-off commands always exit 1, and stderr is mixed into stdout | Breaks nearly all our remote code. See "Connection" |
 | ssh key | Added through the API | One key per user, saved in the Portal; no endpoint in the API spec; Ed25519 or RSA only | The app can only show the key and explain |
@@ -120,6 +120,10 @@ Phase 1 ships alone. Phases 2 to 4 ship as **one** user-facing release: without 
 5. Real `/dev/shm`, RAM and disk; whether pinned memory, torch.compile and block swap behave normally.
 6. Does a stopped group's disk come back? (Assumed: no.)
 
+`scripts/salad_trial.py` asks these (`check` only reads; `run` shows the cost and creates nothing without `--spend`).
+Question 3 needs one run per card generation. It uses a stock PyTorch image, so the start time of our own image and
+block swap stay open until phase 2. The billing after an exit has to be read from the Portal's usage page.
+
 ## Tests
 Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in
 every send step, state cut off mid-download, failed final download before a stop, move limit, spending limit, key never
@@ -132,8 +136,9 @@ review on the PC.
 - **Slow home connections.** Models download on billed time after every move: 40 GB at 300 Mbit/s is about 18 minutes.
   Large models may cost more here than on vast.ai despite the lower hourly price. Show the estimate before the start.
 - **Large states.** If a state takes longer to download than the save interval, a move loses more work.
-- **Private photos** go to consumer PCs. Salad describes encryption and isolation; no option to pick only data centre
-  hosts was found.
+- **Private photos** go to consumer PCs. Salad describes encryption and isolation. The API marks each GPU class
+  `community` or `secure`, but the docs read here do not say what `secure` guarantees: ask Salad, and show the type in the
+  GPU list.
 
 ## Owner decisions
 1. Image registry: public on GHCR (recommended: no registry login in each group) or private?
