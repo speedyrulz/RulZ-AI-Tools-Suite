@@ -1740,6 +1740,34 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         info = pick_info(T, t, cid)
         return reply(state["downloads"].start(t.instance, info["job"], info["file"]))
 
+    @api.post("/tests/{where}/{tid}/pick/{cid}")
+    def api_test_pick_remember(where: str, tid: str, cid: str, body=Depends(json_body)) -> Response:
+        """{strength}: the file the test used was taken (Copy to ComfyUI or Download in Pick this file). Remembered
+        by the file's SHA-256 for its ComfyUI info card (comfycard.py); refused when the file here is another one."""
+        from rulztrainer import comfycard
+
+        T = tester()
+        b = as_dict(body)
+        t = open_test(T, where, tid)
+        info = pick_info(T, t, cid)
+        strength = _num(b.get("strength"))
+        if strength is None or skey(strength) not in {skey(s) for s in t.spec["strengths"]} \
+                or testmeasures.is_base(strength):
+            raise ApiError(400, "bad_request", "strength: one of the test's strengths above 0.")
+        if not info["local"]:
+            raise ApiError(409, "cannot_pick", "The file the test used is not on this PC.")
+        if t.instance is None:
+            lora = next((c.get("lora") or "" for c in t.spec["contestants"] if c["id"] == cid), "")
+            f = Path(lora) if Path(lora).is_absolute() else Path(T.base()) / lora
+        else:
+            f = Path(T.pulls()) / t.instance / info["job"] / info["file"]
+        try:
+            kept = comfycard.remember_pick(t.dir, cid, strength, tests_root=T.tests_root(None), base=T.base(),
+                                           where=t.where, file=f)
+        except comfycard.PickError as e:
+            raise ApiError(409, "cannot_pick", str(e)) from None
+        return reply({"remembered": True, "strength": kept})
+
     # ---- blind compare of two columns (the sessions of blind.py)
 
     @api.post("/tests/{where}/{tid}/blind")

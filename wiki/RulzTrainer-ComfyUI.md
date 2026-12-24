@@ -23,6 +23,15 @@ a different one asks whether to replace it or keep both. The copy is written und
 it is complete, so ComfyUI never reads half a file. For FIBO 2.0 and PAN 2 the copy also shows a note that the file
 needs diffusers (FIBO 2.0) or a ComfyUI build with PAN 2 support.
 
+**The info card.** Beside each copy the trainer also writes `<name>.rulz.json` (trigger word, strength, steps, CFG, any
+turbo or companion LoRA) and `<name>.preview.png` (one picture of what the LoRA was trained to make), so the ComfyUI
+folder itself says how to use the file. The strength is the one you picked in **Test LoRAs**, remembered when you
+download or copy the picked file; without a pick the card says 1.0, not tested. The card holds no folder paths, prompts
+or scores. The preview is a picture of your subject: if the ComfyUI folder is shared or synced, the picture goes with
+it. Only files the trainer wrote are overwritten, and a card that cannot be written never stops the copy. It is on by
+default: untick **Write an info card beside each copy** where you set the ComfyUI folder. Not tried with a real ComfyUI
+or LoRA manager yet.
+
 - **Krea 2**: train on Raw, use on Turbo (8 steps, no guidance) or on Raw. Since 3.18.0 the file carries alpha / rank in its weights (as for Qwen-Image 2.1), so any alpha loads at the trained strength; a file from an earlier version whose alpha differs from its rank loads in ComfyUI at rank / alpha times that strength (set the LoRA strength to alpha / rank to make up for it).
 - **FIBO 2.0**: train on dev, use on Edit Turbo (about 4 steps) in diffusers, not ComfyUI. ComfyUI runs FIBO 2.0 itself, in its own fused layout, but RulZ AI Trainer saves FIBO LoRAs in the diffusers layout with Bria's module names, and ComfyUI's LoRA loader has no map from those names to its layers, so the file is not expected to load there (not tried). The README's [FIBO 2.0 section](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulzTrainer/README.md#fibo-20-bria-training-on-dev-using-the-lora-on-edit-turbo) shows how to load it in diffusers.
 - **Qwen-Image 2.1**: use on the base model (25 steps, CFG 1) or Turbo / the Turbo LoRA (8 steps, CFG 1). The file uses diffusers names; ComfyUI maps the feed-forward's gate and up halves onto its fused layer. The training adapter is not in your file and is not needed to use the LoRA. Alpha / rank is in the weights since 3.18.0, as for Krea 2 above.

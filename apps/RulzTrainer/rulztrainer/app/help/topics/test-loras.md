@@ -38,6 +38,10 @@ The score does not see everything, so each column also shows:
 
 A measure that could not run says why. The copy check downloads about 99 MB the first time.
 
+## Pick
+
+**Pick** on a column gives you that file. When you download it or copy it to ComfyUI, the column's strength is remembered for the file's [info card](topic:using-in-comfyui). This works only for the file the test used.
+
 ## Suggested
 
 Under the winner, **Suggested** names the file and strength the test would take: the highest likeness among those that kept the framing, are not soft and copy nothing. When two are within 2 points it takes the lower strength. It says what it counted and what it did not check.

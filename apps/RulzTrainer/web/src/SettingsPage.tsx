@@ -399,6 +399,7 @@ export function SettingsPage() {
         {comfy?.available && (
           <Card title="ComfyUI" icon="Folder" note="Where Copy to ComfyUI puts a finished LoRA.">
             <p className="cv-sum">{comfy.folder ? `${comfy.folder}${comfy.subfolders ? ' (each model family in its own subfolder)' : ''}` : 'No folder is set yet.'}</p>
+            <p className="cv-hint">{comfy.card === false ? 'No info card is written beside a copy.' : 'Each copy gets an info card: trigger word, strength, steps, CFG and a preview picture.'}</p>
             <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setComfyEdit(true)}><I.Pencil className="rz-icon" aria-hidden />Edit the folder</button>
           </Card>
         )}

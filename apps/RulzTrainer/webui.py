@@ -7347,6 +7347,7 @@ class JobFiles:
                 ui.notify(f"Could not copy {src.name}: {e}", type="negative")
                 return
             self.report_copy(result, target, arch)
+            await self.info_card([src], [target])
             if after is not None:
                 await after(target, folder)
             return
@@ -7370,6 +7371,20 @@ class JobFiles:
                 await self.pair_copy_failed(src, e, created)
                 return
         self.report_copy_many(results, arch)
+        await self.info_card([s for s, _ in pairs], [t for _, t in results])
+
+    async def info_card(self, sources: list[Path], targets: list[Path]) -> None:
+        """The info card beside a finished copy (comfycard.py), as the new UI writes it; it never fails the copy."""
+        from rulztrainer import comfycard, comfycopy
+
+        def write() -> dict:
+            if not comfycopy.card_enabled(self.comfy_settings_path()):
+                return {"written": False, "note": comfycard.stale_note(targets)}
+            return comfycard.write_card(sources, targets, comfycard.picks_path(lt_root()))
+
+        card = await run.io_bound(write)
+        if card and card.get("note"):
+            ui.notify(card["note"], type="info" if card["written"] else "warning", multi_line=True)
 
     async def pair_copy_failed(self, src: Path, error: Exception, created: list[Path],
                                outcome: str | None = None) -> None:
@@ -7452,6 +7467,7 @@ class JobFiles:
                 await self.pair_copy_failed(pairs[0][0], e, [], outcome=UNCHANGED_OUTCOME)
                 return
             self.report_copy_many(results, arch)
+            await self.info_card([s for s, _ in pairs], [t for _, t in results])
             if left:
                 ui.notify(f"Replaced, but could not delete {', '.join(left)} (the old copies): delete them by hand.",
                           type="warning")
@@ -7467,6 +7483,7 @@ class JobFiles:
                 await self.pair_copy_failed(src, e, created)
                 return
         self.report_copy_many(results, arch)
+        await self.info_card([s for s, _ in targets], [t for _, t in results])
 
     async def finish_copy(self, dlg, src: Path, target: Path, arch: str, how: str, after=None, folder: str = ""):
         """Keep both or Replace (awaited by the click handler, so its notices reach this page). `after(target, folder)`:
@@ -7482,6 +7499,7 @@ class JobFiles:
             ui.notify(f"Could not copy {src.name}: {e}", type="negative")
             return
         self.report_copy(result, target, arch)
+        await self.info_card([src], [target])
         if after is not None:
             await after(target, folder)
 
@@ -7540,13 +7558,17 @@ class JobFiles:
                  "\\models\\loras")
             folder = ui.input("Folder", value=settings["comfy_loras"]).classes("w-full")
             subs = ui.switch("Put each model family in its own subfolder", value=settings["comfy_subfolders"])
+            card = ui.switch("Write an info card beside each copy",
+                             value=comfycopy.card_enabled(self.comfy_settings_path()))
+            hint("Adds name.rulz.json (trigger word, strength, steps, CFG) and name.preview.png, a picture of what "
+                 "the LoRA was trained to make.")
             with ui.row().classes("w-full justify-between items-center gap-2"):
                 ui.button("Detect", icon="search", color=None,
                           on_click=lambda: self.detect_comfy(folder)) \
                     .props("flat no-caps").tooltip("Find ComfyUI through the RulZ ComfyUI Launcher")
                 with ui.row().classes("gap-2"):
                     ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
-                    ui.button("Save", on_click=lambda: self.save_comfy_settings(dlg, folder, subs)) \
+                    ui.button("Save", on_click=lambda: self.save_comfy_settings(dlg, folder, subs, card)) \
                         .props("flat no-caps")
         dlg.open()
 
@@ -7559,7 +7581,7 @@ class JobFiles:
         else:
             ui.notify("No ComfyUI found through the RulZ ComfyUI Launcher; type the folder.", type="warning")
 
-    def save_comfy_settings(self, dlg, folder_input, subs_switch):
+    def save_comfy_settings(self, dlg, folder_input, subs_switch, card_switch=None):
         from rulztrainer import comfycopy
 
         folder = (folder_input.value or "").strip()
@@ -7568,7 +7590,8 @@ class JobFiles:
             return
         try:
             comfycopy.save_settings(self.comfy_settings_path(),
-                                    {"comfy_loras": folder, "comfy_subfolders": bool(subs_switch.value)})
+                                    {"comfy_loras": folder, "comfy_subfolders": bool(subs_switch.value),
+                                     **({} if card_switch is None else {"comfy_card": bool(card_switch.value)})})
         except OSError as e:
             ui.notify(f"Could not save the settings: {e}", type="negative")
             return
@@ -16573,6 +16596,20 @@ def lt_pick_label(spec: dict, cid: str, strength: float, set_label=None, run_ids
     return False, "The run's record in Previous Runs could not be changed."
 
 
+def lt_remember_pick(test_dir: Path, cid: str, strength: float, instance=None,
+                     base: Path | None = None) -> tuple[bool, str]:
+    """Pick, for Copy to ComfyUI: (done, sentence). The strength is remembered under the tested file's SHA-256
+    (comfycard.py), so only that very file's info card gives it."""
+    from rulztrainer import comfycard
+
+    try:
+        kept = comfycard.remember_pick(test_dir, cid, strength, tests_root=lt_root(), base=base or ROOT,
+                                       where=str(instance or "pc"))
+    except comfycard.PickError as e:
+        return False, str(e)
+    return True, f"Strength {kept:.2f} is remembered for this file's ComfyUI info card."
+
+
 def lt_score_text(cell) -> str:
     """"face 61.2 · body 55.0 · gold 58.4" for a cell's tooltip ("-" where a score is missing)."""
     def one(v):
@@ -18747,6 +18784,9 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             run_ids = (lt_read_json(d / LT_REMOTE_MARK) or {}).get("run_ids") or {}
         ok, msg = lt_pick_label(spec, cid, strength, run_ids=run_ids)
         ui.notify(msg, type="positive" if ok else "warning")
+        if d is not None:  # the strength for the file's ComfyUI info card, labelled or not
+            ok, msg = lt_remember_pick(d, cid, strength, st["view_inst"])
+            ui.notify(msg, type="positive" if ok else "warning")
 
     def refresh_view() -> None:
         d = view_dir()
