@@ -27,8 +27,9 @@ export interface BuiltWorkflow {
   inputs: InputRef[]
 }
 
-/** Throws one plain sentence when a value has no place in the job. */
-export function buildWorkflow(snapshot: Snapshot, values: NonNullable<JobSettings['workflow']>['values'], jobId: string): BuiltWorkflow {
+/** Throws one plain sentence when a value has no place in the job. `pickId`: the job whose choices in `{a|b}` texts are
+ *  made again (a retry has an id of its own). */
+export function buildWorkflow(snapshot: Snapshot, values: NonNullable<JobSettings['workflow']>['values'], jobId: string, pickId = jobId): BuiltWorkflow {
   const graph = structuredClone(snapshot.graph)
   const inputs: InputRef[] = []
   for (const field of snapshot.fields) {
@@ -48,7 +49,7 @@ export function buildWorkflow(snapshot: Snapshot, values: NonNullable<JobSetting
     const node = graph[d.node]
     const text = node?.inputs[d.input]
     // each text has its own sequence, so changing one prompt never changes the picks in another
-    if (typeof text === 'string') node.inputs[d.input] = resolveDynamicPrompt(text, randomFrom(`${jobId}|${d.node}|${d.input}`))
+    if (typeof text === 'string') node.inputs[d.input] = resolveDynamicPrompt(text, randomFrom(`${pickId}|${d.node}|${d.input}`))
   }
   snapshot.outputs.forEach((o, i) => {
     const node = graph[o.node]

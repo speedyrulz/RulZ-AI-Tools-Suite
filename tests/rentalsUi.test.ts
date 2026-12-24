@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { DestroyAsk, RentalsState, RentalView } from '@shared/rentals'
+import { creditLeft, lowCreditLine, moneyWarningOn, type DestroyAsk, type RentalsState, type RentalView } from '@shared/rentals'
 import {
   acceptState,
   ACCOUNT_LINE,
@@ -8,6 +8,7 @@ import {
   canDestroy,
   costText,
   countText,
+  creditText,
   destroyNotice,
   destroyTexts,
   dollars,
@@ -57,7 +58,7 @@ function rental(over: Partial<RentalView> = {}): RentalView {
 }
 
 function state(over: Partial<RentalsState> = {}): RentalsState {
-  return { seq: 1, rentals: null, at: null, loading: false, problem: null, message: null, listError: null, destroying: [], lastDestroy: null, ...over }
+  return { seq: 1, rentals: null, at: null, loading: false, problem: null, message: null, listError: null, destroying: [], lastDestroy: null, credit: null, creditAt: null, ...over }
 }
 
 describe('texts and numbers', () => {
@@ -316,5 +317,47 @@ describe('the idle switch in Settings', () => {
     expect(idleWarningHint()).toBe(
       'Checks vast.ai every 5 minutes while the launcher runs and warns when a rented GPU was under 5% for 30 minutes. It never destroys anything.'
     )
+  })
+})
+
+describe('the credit', () => {
+  const at = (dollarsPerHour: number | null): RentalView => rental({ dollarsPerHour })
+  const disk = (storagePerHour: number | null): RentalView => rental({ billing: false, dollarsPerHour: 9, storagePerHour })
+
+  it('adds the full price of billing instances and the disks of the others', () => {
+    expect(creditLeft(13, [at(1.25), disk(0.05)])).toEqual({ perHour: 1.3, unknownPrices: 0, hours: 10, low: false })
+    expect(creditLeft(5, [at(null), disk(null), at(1)])).toEqual({ perHour: 1, unknownPrices: 2, hours: 5, low: false })
+  })
+
+  it('has no hours when nothing is billed or no price is known', () => {
+    for (const list of [[], [disk(0)], [at(null)]]) expect(creditLeft(5, list)).toMatchObject({ hours: null, low: false })
+    expect(creditLeft(0, [])).toMatchObject({ hours: null, low: false })
+  })
+
+  it('is low under 2 hours, and 0 hours when used up', () => {
+    expect(creditLeft(2, [at(1)]).low).toBe(false)
+    expect(creditLeft(1.999, [at(1)]).low).toBe(true)
+    expect(creditLeft(0, [at(null)])).toMatchObject({ hours: 0, low: true })
+    expect(creditLeft(-3, [disk(0.01)])).toMatchObject({ hours: 0, low: true })
+  })
+
+  it('says it in words, never rounding the time up', () => {
+    expect(creditText(12.4, [at(1.3)])).toBe('Credit: $12.40 · about 9 h 32 min left at $1.30 per hour')
+    expect(creditText(12.4, [at(1.3), at(null)])).toBe('Credit: $12.40 · at most 9 h 32 min left (1 price not reported)')
+    expect(creditText(12.4, [])).toBe('Credit: $12.40')
+    expect(creditText(null, [at(1)])).toBe('Credit not known')
+    expect(creditText(12.4, [at(null)])).toBe('Credit: $12.40 · time left not known (1 price not reported)')
+    expect(creditText(311, [at(1)])).toBe('Credit: $311.00 · about 12 days left at $1.00 per hour')
+    expect(creditText(-1, [at(1)])).toBe('Credit: -$1.00 · no time left at $1.00 per hour')
+    expect(creditText(1, [disk(0.004)])).toBe('Credit: $1.00 · about 10 days left at $0.004 per hour')
+    expect(lowCreditLine(creditLeft(1.34, [at(1)]))).toBe('Your vast.ai credit lasts about 1 h 20 min')
+    expect(lowCreditLine(creditLeft(0, [at(1)]))).toBe('Your vast.ai credit is used up')
+  })
+
+  it('the money switch follows the idle one until it is set', () => {
+    expect(moneyWarningOn({})).toBe(true)
+    expect(moneyWarningOn({ warnIdleRentals: false })).toBe(false)
+    expect(moneyWarningOn({ warnIdleRentals: false, warnVastMoney: true })).toBe(true)
+    expect(moneyWarningOn({ warnVastMoney: false })).toBe(false)
   })
 })

@@ -347,11 +347,20 @@
       </div>
       <div class="actions">
         <button id="startBtn" class="primary">Crawl &amp; Download</button>
+        <button id="testBtn" type="button" aria-describedby="testHint">Test on 20 pictures</button>
         <button id="queueBtn" type="button">Add to queue</button>
         <span class="hint">Roughly 1–2 seconds per new image for each description; repeats are instant.</span>
       </div>
+      <div id="testHint" class="hint" style="margin-top:6px">
+        A test shows the answer for each of the first 20 pictures found, and saves nothing.</div>
       <div id="startError" class="error hidden"></div>
       <div id="startNote" class="hint" role="status"></div>
+    </div>
+    <!-- outside #rubricBox, so that it can be unticked with no checklist; never disabled by a running search -->
+    <div style="margin-top:12px">
+      <div class="check" style="margin-top:0"><input id="notifyChk" type="checkbox" aria-describedby="notifyHint">
+        <label for="notifyChk" style="margin:0;color:inherit;font-size:inherit">Notify me when a search ends or pauses by itself</label></div>
+      <div id="notifyHint" class="hint"></div>
     </div>
   </section>
 
@@ -407,6 +416,10 @@
       <span id="statusPill" class="pill">starting</span>
       <span id="statusMsg" class="hint"></span>
     </div>
+    <!-- no live region: a screen reader reads the bar and its text when asked, not at every picture -->
+    <progress id="runBar" class="bar hidden" max="1" aria-label="Search progress"
+              aria-describedby="progressText"></progress>
+    <div id="progressText" class="hint hidden" style="margin-bottom:12px"></div>
     <div class="stats" id="stats"></div>
     <div id="currentPage" class="current"></div>
     <div class="actions" style="margin-top:12px">
@@ -420,6 +433,14 @@
       <summary>Problems (<span id="errorCount">0</span>)</summary>
       <ul id="errorList"></ul>
     </details>
+  </section>
+
+  <section class="panel hidden" id="testPanel" aria-labelledby="testTitle">
+    <h2 id="testTitle">Checklist test</h2>
+    <div id="testSummary" class="conf" aria-live="off"></div>
+    <div id="testNote" class="hint" style="margin-bottom:12px"></div>
+    <div id="testStale" class="banner hidden" role="status"></div>
+    <div id="testGrid" class="grid"></div>
   </section>
 
   <section class="panel hidden" id="results">
@@ -707,6 +728,8 @@
   let runNote = "";  // the current search's link patterns, as a sentence
   let problems = [];  // the current search's Problems list, kept live from "problem" events
   const MAX_PROBLEMS = 100;
+  // The "Test on 20 pictures" on screen (1.21.0): {id, tags, cards: sha256 -> its card}; null for a search.
+  let testRun = null;
 
   function sourceMode() {
     return document.querySelector('input[name="source"]:checked').value;
@@ -793,6 +816,7 @@
     $("addRowBtn").disabled = rows.length >= MAX_ROWS;
     show($("modeBox"), rows.length > 1);
     show($("rubricBox"), rows.some(r => !r.block.classList.contains("hidden")));
+    paintSamples();
   }
 
   function addRow() {
@@ -1157,23 +1181,27 @@
     return { body, folderMode };
   }
 
-  $("startBtn").addEventListener("click", async () => {
-    if ($("startBtn").disabled) return;
-    $("startBtn").disabled = true;  // at once: a second click while the sign-in check runs starts nothing
+  // The form as a search, or (`sample`) as a test of 20 pictures.
+  async function startSearch(sample) {
+    if ($("startBtn").disabled || $("testBtn").disabled) return;
+    const busy = (on) => { $("startBtn").disabled = $("testBtn").disabled = on; };
+    busy(true);  // at once: a second click while the sign-in check runs starts nothing
     // the "Use my saved sign-in" box must describe the address being started
     const okStart = await signinChecked();
-    if (!okStart) { $("startBtn").disabled = false; if (okStart === false) signinNote(); return; }
+    if (!okStart) { busy(false); if (okStart === false) signinNote(); return; }
     const req = buildRequest();
-    if (!req) { $("startBtn").disabled = false; return; }
+    if (!req) { busy(false); return; }
     const { body, folderMode } = req;
     try {
-      const r = await api("/api/runs", { method: "POST", body: JSON.stringify(body) });
-      startWatching(r.run_id, body, folderMode ? "folder" : "web");
+      const r = await api(sample ? "/api/test" : "/api/runs", { method: "POST", body: JSON.stringify(body) });
+      startWatching(r.run_id, sample ? { ...body, sample: true } : body, folderMode ? "folder" : "web");
     } catch (e) {
       setError($("startError"), e.message);
-      $("startBtn").disabled = false;
+      busy(false);
     }
-  });
+  }
+  $("startBtn").addEventListener("click", () => startSearch(false));
+  $("testBtn").addEventListener("click", () => startSearch(true));
 
   $("queueBtn").addEventListener("click", async () => {
     if ($("queueBtn").disabled) return;
@@ -1212,7 +1240,8 @@
       const run = await api(`/api/runs/${id}`);
       if (!wanted()) return null;
       if (FINAL.has(run.status)) return false;
-      restoreForm(run.options);  // every description, as the search was started
+      // every description, as the search was started; a test itself never skips saved pictures, the form may ask for it
+      restoreForm(run.options.sample ? { ...run.options, skip_saved: run.form_skip_saved } : run.options);
       // a re-check reads files like a folder scan does
       startWatching(id, run.options, run.options.folder || run.options.recheck_from ? "folder" : "web");
       return true;
@@ -1243,17 +1272,28 @@
     runRemoved = new Set();
     runRemovedProblem = "";
     lastStats = {};  // the previous run's counts are not this one's
-    showLive();
+    lastProgress = null;
+    progressCleared = false;
+    testRun = opts.sample ? { id, tags: runTags, cards: new Map() } : null;
+    $("testGrid").replaceChildren();
+    show($("testPanel"), !!testRun);
+    paintSamples();
+    // A test has its own panel: a past search on screen stays, the current search's (empty) results do not show.
+    if (!testRun) showLive();
+    else if (view.live) { showLive(); show($("results"), false); }
+    else show($("backToRun"), false);
+    renderProgress(null);
     setError($("runError"), "");
     show($("progress"), true);
     show($("newBtn"), false);
     // A checklist still being generated would fill its row (and turn Generate back on) during the
     // search: its answer is ignored from now on.
     rows.forEach(stopWaitingForGeneration);
-    $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = true);
+    $("setup").querySelectorAll("input:not(#notifyChk), textarea, button, select").forEach(e => e.disabled = true);
     renderStats({});
     $("progress").scrollIntoView({ behavior: "smooth", block: "start" });
-    setTimeout(loadHistory, 1500);  // the new run's folder now exists
+    if (!testRun) setTimeout(loadHistory, 1500);  // the new run's folder now exists
+    const what = opts.folder || opts.url || "", sample = !!testRun;  // for a notification
 
     if (es) es.close();
     es = new EventSource(`/api/runs/${id}/events`);
@@ -1266,8 +1306,12 @@
       setFolder(run.folder);
       runNote = patternsText(run.options);
       if (view.live) $("patternsNote").textContent = runNote;
+      syncSamples(run.samples);
+      lastProgress = run.progress || null;  // painted by setStatus
       setStatus(run.status, run.message);
+      hearRun({ id, what, sample, status: run.status, message: run.message, paused_by: run.paused_by });
     });
+    es.addEventListener("sample", (ev) => addSample(JSON.parse(ev.data).item));
     es.addEventListener("problem", (ev) => {
       problems.push(JSON.parse(ev.data).text);
       if (problems.length > MAX_PROBLEMS) problems.shift();  // the server keeps the newest 100 too
@@ -1276,6 +1320,7 @@
     es.addEventListener("stats", (ev) => {
       const d = JSON.parse(ev.data);
       renderStats(d.stats, d.current_page);
+      renderProgress(d.progress);
     });
     es.addEventListener("folder", (ev) => {  // made after this page connected
       const first = liveFolder === null;
@@ -1287,6 +1332,7 @@
     es.addEventListener("status", (ev) => {
       const d = JSON.parse(ev.data);
       setStatus(d.status, d.message);
+      hearRun({ id, what, sample, status: d.status, message: d.message, paused_by: d.paused_by });
     });
     es.onerror = () => {
       // The server closes the stream after a final status; EventSource would reconnect forever.
@@ -1309,13 +1355,16 @@
     show($("pauseBtn"), s === "running" || s === "starting");
     show($("resumeBtn"), s === "paused");
     show($("cancelBtn"), !final);
-    show($("newBtn"), final);
+    show($("newBtn"), final && !testRun);
     if (view.live) renderCounts();
+    renderProgress();
+    paintSamples();
     if (s === "paused" && /model/i.test(message || "")) {
       engineDown(true, "The model stopped.", "Your search is paused. Start the model, then press Resume:");
     }
     if (final) {
       if (es) { es.close(); es = null; }
+      if (testRun) enableSetup();  // nothing was saved: the form is ready for the next try, with no New search
       refreshSnapshot();  // pick up the final error list
     }
   }
@@ -1331,9 +1380,180 @@
       renderErrors(run.errors);
       renderStats(run.stats, null);
       setFolder(run.folder);
+      syncSamples(run.samples);
+      renderProgress(run.progress);
     } catch { /* ignore */ }
-    loadHistory();
+    if (!testRun) loadHistory();
   }
+
+  // ---- how far the search is (1.21.0): the bar, the time left and the tab's title --------------------------------
+  const PAGE_TITLE = document.title;
+  let lastProgress = null;      // the watched run's latest "progress"; null: an answer without one
+  let progressCleared = false;  // New search was pressed: a late answer must not bring the finished one back
+
+  function fmtLeft(s) {
+    if (s < 60) return "less than a minute left";
+    const min = Math.round(s / 60);
+    if (min < 60) return `about ${min} min left`;
+    return `about ${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""} left`;
+  }
+  // While a website is still being read `total` is null: counts and a bar with no length, never a percentage.
+  function renderProgress(next) {
+    if (next !== undefined) lastProgress = next;
+    const p = lastProgress, bar = $("runBar"), line = $("progressText");
+    const on = !progressCleared && !!p && status !== "cancelled" && status !== "failed";
+    const known = on && p.total !== null;
+    const going = status === "running" || status === "starting";
+    let text = "";
+    if (on && !known) {
+      const read = `${p.pages} of up to ${p.max_pages} pages read`;
+      text = p.max_pages ? `${read}, ${p.done} pictures checked, ${p.waiting} waiting`
+                         : status === "starting" ? "Getting ready…" : "Listing the files…";
+    } else if (known) {
+      text = p.total ? `${p.done} of ${p.up_to ? "up to " : ""}${p.total} pictures` : "No pictures to check.";
+      if (p.total && status === "running" && p.eta_s !== null) text += `, ${fmtLeft(p.eta_s)}`;
+    }
+    if (on && status === "paused") text += ", paused";
+    if (line.textContent !== text) line.textContent = text;
+    show(line, on);
+    show(bar, known ? p.total > 0 : on && going);  // a bar with no length moves: not while paused
+    if (known && p.total > 0) { bar.max = p.total; bar.value = Math.min(p.done, p.total); }
+    else bar.removeAttribute("value");
+
+    let lead = "";
+    if (!progressCleared) {
+      if (status === "paused") lead = "Paused";
+      else if (status === "done") lead = "Done";
+      else if (status === "failed") lead = "Failed";
+      else if (going && known && p.total > 0) lead = `${Math.floor(100 * Math.min(p.done, p.total) / p.total)}%`;
+    }
+    const title = lead ? `${lead} · ${PAGE_TITLE}` : PAGE_TITLE;
+    if (document.title !== title) document.title = title;
+  }
+
+  // ---- test on 20 pictures (1.21.0) ------------------------------------------------------------------------------
+  // Every picture of the test with what the model said for each description. The verdicts are worked out here, from the
+  // confidences and any/all as the form has them now, so changing those asks nobody. Cards are made once and only their
+  // words change: the small pictures are not kept by the browser (no-store), so a card made again would ask for them.
+  function syncSamples(list) {
+    for (const item of list || []) addSample(item, true);
+    paintSamples();
+  }
+
+  function addSample(item, later) {
+    if (!testRun) return;
+    let card = testRun.cards.get(item.sha256);
+    const key = JSON.stringify(item);
+    if (card && card.key === key) return;
+    if (!card) {
+      card = { box: el("div", { class: "card", role: "group" }), thumb: el("div", { class: "thumb" }),
+               meta: el("div", { class: "meta" }) };
+      card.box.append(card.thumb, card.meta);
+      testRun.cards.set(item.sha256, card);
+    }
+    card.key = key;
+    card.item = item;
+    fillSample(card);
+    const grid = $("testGrid");
+    if (!card.box.isConnected) {  // in the order found: answers can come out of order
+      card.box.dataset.n = item.n;
+      grid.insertBefore(card.box, [...grid.children].find(c => Number(c.dataset.n) > item.n) || null);
+    }
+    if (!later) paintSamples();
+  }
+
+  function noPreview() { return el("span", { class: "empty" }, "No preview"); }
+
+  // What does not depend on the confidences. A second answer for the same picture replaces the first one's.
+  function fillSample(card) {
+    const item = card.item, name = `Picture ${item.n}`;
+    card.box.setAttribute("aria-label", name);
+    if (!item.thumb) card.thumb.replaceChildren(noPreview());
+    else if (!card.thumb.querySelector("img")) {
+      const base = `/api/runs/${encodeURIComponent(testRun.id)}/samples`;
+      const img = el("img", { src: `${base}/${encodeURIComponent(item.sha256)}`, alt: name });
+      img.addEventListener("error", () => card.thumb.replaceChildren(noPreview()));
+      card.thumb.replaceChildren(img);
+    }
+    card.pill = el("span");
+    card.meta.replaceChildren(card.pill);
+    if (item.error) card.meta.append(el("div", { class: "error" }, item.error));
+    card.answers = [];
+    for (const tag of testRun.tags) {
+      const r = (item.tags || {})[tag.id];
+      if (!r) continue;
+      const row = el("div"), line = el("div", { class: "conf" });
+      row.append(line);
+      if (r.evidence) row.append(el("div", { class: "evidence" }, r.evidence));
+      card.meta.append(row);
+      card.answers.push({ tag, r, line });
+    }
+    if (item.width && item.height) card.meta.append(el("span", { class: "dims" }, `${item.width}×${item.height}`));
+    const web = /^https?:\/\//i;
+    if (item.url && !web.test(item.url)) card.meta.append(el("span", { class: "path" }, `From ${item.url}`));
+    const links = el("div", { class: "links" });
+    for (const [href, text] of [[item.url, "Open picture"], [item.page, "Source page"]]) {
+      if (web.test(href || "")) {
+        const label = `${text}, ${name}`;
+        links.append(el("a", { href, target: "_blank", rel: "noopener noreferrer", "aria-label": label }, text));
+      }
+    }
+    card.meta.append(links);
+  }
+
+  // The row of the form that stands for a description of the test (by tag name), if it is still there.
+  const rowOf = (tag) => rows.find(r => r.tagId.value.trim() === tag.id);
+  function confidenceNow(tag) {
+    const row = rowOf(tag), raw = row ? row.threshold.value.trim() : "", n = Number(raw);
+    return raw !== "" && n >= 0 && n <= 1 ? n : Number(tag.threshold) || 0;  // an empty or wrong box: the test's own
+  }
+
+  function paintSamples() {
+    if (!testRun) return;
+    const all = document.querySelector('input[name="mode"]:checked').value === "all";
+    let kept = 0, failed = 0;
+    for (const card of testRun.cards.values()) {
+      const passed = card.answers.map((a) => {
+        const at = confidenceNow(a.tag), sure = Number(a.r.confidence), ok = !!a.r.match && sure >= at;
+        const tail = ok ? ", passes" : a.r.match ? `, below ${at.toFixed(2)}` : "";
+        a.line.textContent = `${tagLabel(a.tag)}: ${a.r.match ? "Yes" : "No"}, confidence ${sure.toFixed(2)}${tail}`;
+        return ok;
+      });
+      const keep = !card.item.error && passed.length > 0 && (all ? passed.every(Boolean) : passed.some(Boolean));
+      if (card.item.error) failed++;
+      else if (keep) kept++;
+      card.pill.className = `pill ${card.item.error ? "failed" : keep ? "done" : ""}`;
+      card.pill.textContent = card.item.error ? "Not checked" : keep ? "Would be kept" : "Not kept";
+    }
+
+    const n = testRun.cards.size, over = FINAL.has(status);
+    const summary = $("testSummary"), note = $("testNote");
+    // read out when a confidence changes after the end, not at every picture while the test runs
+    summary.setAttribute("aria-live", over ? "polite" : "off");
+    const head = n ? `${kept} of ${n} would be kept`
+               : over ? "No pictures were tested." : "Waiting for the first picture…";
+    if (summary.textContent !== head) summary.textContent = head;
+    let text = "The first 20 pictures found this time. Nothing is saved.";
+    if (status === "done") {
+      const few = `Only ${n} picture${n === 1 ? " was" : "s were"} there to test (a test takes up to 20). Nothing was saved.`;
+      text = !n ? "Nothing was saved." : n < 20 ? few : "The first 20 pictures found this time. Nothing was saved.";
+    } else if (over) text = "The test did not finish. Nothing was saved.";
+    if (failed) text += ` ${failed} could not be checked.`;
+    note.textContent = text;
+
+    const changed = testRun.tags.filter((t) => {
+      const row = rowOf(t);
+      return !row || cut(row.prompt.value.trim(), 300) !== t.prompt || row.rubric.value.trim() !== t.rubric.trim();
+    }).map(tagLabel);
+    const added = rows.some(r => (r.prompt.value.trim() || r.rubric.value.trim()) &&
+                                 !testRun.tags.some(t => t.id === r.tagId.value.trim()));
+    const stale = changed.length ? `Changed since this test: ${changed.join(", ")}.`
+                                 : added ? "A description was added since this test." : "";
+    const warning = stale && `${stale} The answers below are for the old wording. Test again to see the new one.`;
+    if ($("testStale").textContent !== warning) $("testStale").textContent = warning;
+    show($("testStale"), !!warning);
+  }
+  $("setup").addEventListener("input", paintSamples);  // a confidence, any/all, a description or a checklist
 
   let lastStats = {};  // the current search's, to repaint its match count after a Remove
   function renderStats(stats, current) {
@@ -1431,9 +1651,16 @@
   $("pauseBtn").addEventListener("click", () => control("pause"));
   $("resumeBtn").addEventListener("click", () => control("resume"));
   $("cancelBtn").addEventListener("click", () => control("cancel"));
-  $("newBtn").addEventListener("click", () => {
+  // The one way the form comes back (New search, the end of a test): what is off for a reason of its own stays off.
+  function enableSetup() {
     $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = false);
     renumberRows();  // Add another description stays off at 8
+    paintNotify();   // off where this browser cannot notify
+  }
+  $("newBtn").addEventListener("click", () => {
+    enableSetup();
+    progressCleared = true;
+    renderProgress();
     $("setup").scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
@@ -1710,7 +1937,7 @@
     renderChips();
     resetSlider();
     $("folder").textContent = folder ? `Saved to: ${folder}` : "";
-    show($("backToRun"), !v.live && runId !== null);
+    show($("backToRun"), !v.live && runId !== null && !testRun);  // a test has no results to go back to
     show($("results"), true);
     renderMatches();
     updateTabs();
@@ -2282,8 +2509,100 @@
   $("queuePauseBtn").addEventListener("click", () => queueAction(queue.paused ? "resume" : "pause"));
   $("queueSkipBtn").addEventListener("click", () => queueAction("skip"));
   $("queueClearBtn").addEventListener("click", () => queueAction("clear"));
-  setInterval(loadQueue, 3000);
+  // ---- notifications (1.21.0) -----------------------------------------------------------------------------------
+  // "Notify me": a search that ends, fails or is paused by the app, while this tab is not in front. The watched search
+  // is heard of at once through its events; every other one (queued, run again, started elsewhere) through /api/runs
+  // on the queue's 3-second check. Never a test, never the user's own Pause or Cancel, once per event.
+  const NOTICE = { done: "Search finished", failed: "Search failed", paused: "Search paused" };
+  const told = new Map();      // run id -> {status, key}: what was last heard of it
+  const heardAt = new Map();   // run id -> heardSeq when its events last said something
+  const notices = new Map();   // run id -> the notification of its last pause
+  let heardSeq = 0;
+  let runsListed = false;      // /api/runs has answered once: what it listed then was so before this page came
+  let runsAsked = 0, runsRead = 0;
+  let notifyWanted = false, notifyAsk = 0;
+  try { notifyWanted = localStorage.getItem("notify") === "1"; } catch {}
+
+  function noNotifications() {
+    if (!("Notification" in window)) return "This browser cannot show notifications.";
+    if (!window.isSecureContext) {
+      return "Notifications work only with the app opened on its own PC (127.0.0.1 or localhost).";
+    }
+    if (Notification.permission === "denied") {
+      return "Notifications are blocked for this page. Allow them in the browser's site settings.";
+    }
+    return "";
+  }
+  function paintNotify() {
+    const why = noNotifications(), box = $("notifyChk");
+    box.disabled = !!why;
+    box.checked = !why && notifyWanted && Notification.permission === "granted";
+    $("notifyHint").textContent = why ||
+      "Only while this tab is open and not in front. Windows Focus Assist can hide notifications, and a search " +
+      "you are not watching here can be reported up to a minute late.";
+  }
+  function keepNotify(on) {
+    notifyWanted = on;
+    try { localStorage.setItem("notify", on ? "1" : "0"); } catch {}
+  }
+  $("notifyChk").addEventListener("change", async () => {
+    const asked = ++notifyAsk;
+    if (!$("notifyChk").checked) { keepNotify(false); return; }
+    let answer = Notification.permission;
+    if (answer !== "granted") {
+      try { answer = await Notification.requestPermission(); } catch { answer = "default"; }
+    }
+    if (asked !== notifyAsk) return;  // unticked (or ticked again) while the browser was asking
+    keepNotify(answer === "granted");
+    paintNotify();
+  });
+  window.addEventListener("focus", paintNotify);  // the permission may have been changed in the browser meanwhile
+
+  // What is now known of a search: {id, status, message, paused_by, sample, what}.
+  function announce(run) {
+    if (run.sample) return;
+    const before = told.get(run.id);
+    const key = run.status === "paused" ? `paused|${run.paused_by}|${run.message}` : run.status;
+    if (before && (FINAL.has(before.status) || before.key === key)) return;  // heard already; an end stays
+    told.set(run.id, { status: run.status, key });
+    // It goes on or has ended: "Search paused" is no longer so, and a next pause must alert again (one that replaces
+    // a notification still in the list would come without a sound).
+    if (notices.has(run.id)) { notices.get(run.id).close(); notices.delete(run.id); }
+    if (!before && !runsListed) return;  // so already when the page was opened
+    const byApp = run.status === "paused" && run.paused_by === "app";
+    if (!(run.status === "done" || run.status === "failed" || byApp)) return;
+    if (!notifyWanted || noNotifications() || Notification.permission !== "granted") return;
+    if (document.visibilityState === "visible" && document.hasFocus()) return;  // the user is looking at it
+    try {  // some browsers allow no notification made this way: the title still says it
+      // tag: two tabs of the app show one notification, not two
+      const note = new Notification(NOTICE[run.status], {
+        body: [run.what, run.message].filter(Boolean).join("\n"), tag: `${run.id}|${key}`, icon: "icon.png" });
+      note.onclick = () => { window.focus(); note.close(); };
+      if (byApp) notices.set(run.id, note);
+    } catch {}
+  }
+  function hearRun(run) {
+    heardAt.set(run.id, ++heardSeq);
+    announce(run);
+  }
+  async function loadRuns() {
+    const asked = ++runsAsked, heard = heardSeq;
+    let list;
+    try { list = await api("/api/runs"); } catch { return; }
+    if (asked < runsRead) return;  // an older answer that arrives late
+    runsRead = asked;
+    for (const r of list) {
+      if ((heardAt.get(r.id) || 0) > heard) continue;  // its events said something newer while this was on its way
+      announce({ id: r.id, status: r.status, message: r.message || "", paused_by: r.paused_by, sample: r.sample,
+                 what: r.url });
+    }
+    runsListed = true;
+  }
+  paintNotify();
+
+  setInterval(() => { loadQueue(); loadRuns(); }, 3000);
   loadQueue();
+  loadRuns();
 
   // ---- sign-ins (1.13.0) -----------------------------------------------------------------------
   // The saved sign-in of a site: the search form offers it (when there is one for the typed address) and the

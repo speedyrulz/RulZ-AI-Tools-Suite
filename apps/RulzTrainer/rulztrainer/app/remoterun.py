@@ -41,8 +41,9 @@ from typing import Any, Callable
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
+from .answers import JSONResponse
 from .runs import FLEET_STATES, Run, RunFile, is_inside, safe_parts, split_id
 from .security import ApiError
 
@@ -223,15 +224,17 @@ def capability(snap: dict | None) -> str:
 
 
 def _num(v):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-        return None
-    return v
+    try:
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:  # an integer too large for a float
+        ok = False
+    return v if ok else None
 
 
 def _int(v) -> int | None:
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # (OverflowError: Infinity)
         return None
 
 

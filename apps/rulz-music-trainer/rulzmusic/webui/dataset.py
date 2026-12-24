@@ -32,6 +32,13 @@ CACHE_MB_PER_MINUTE = 1.6  # latents (an estimate)
 CACHE_MB_PER_SONG = 3.0  # text conditioning (an estimate)
 
 
+def _text(value: Any) -> str:
+    """A sidecar's caption or key as text: a hand-made JSON may hold a list or a number."""
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(v) for v in value)
+    return "" if value is None else str(value)
+
+
 def song_row(audio: Path, root: Path) -> dict[str, Any]:
     """One row of the song table."""
     side = read_sidecars(audio)
@@ -42,13 +49,13 @@ def song_row(audio: Path, root: Path) -> dict[str, Any]:
         "path": str(audio),
         "rel": audio.relative_to(root).as_posix(),
         "duration": duration_seconds(audio),
-        "caption": side.get("caption", ""),
+        "caption": _text(side.get("caption")),
         "lyrics": side.get("lyrics", ""),
         "has_caption": bool(side.get("caption")),
         "has_lyrics": bool(str(side.get("lyrics", "")).strip()),
         "bpm": side.get("bpm", ""),
-        "keyscale": side.get("keyscale", ""),
-        "tag": side.get("custom_tag", ""),
+        "keyscale": _text(side.get("keyscale")),
+        "tag": _text(side.get("custom_tag")),
     }
 
 

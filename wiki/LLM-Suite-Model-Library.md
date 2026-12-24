@@ -163,6 +163,20 @@ Then pick:
 </details>
 
 <details>
+<summary>Several models in one queue (0.101.0)</summary>
+
+Tick up to eight local models on the benchmark page and press Start once. They are benchmarked one after another with the same prompts and the same varied settings, each starting from its own saved load settings. A setting that a model can't use is left out for that model and listed before you start.
+
+One table then compares the models' best results: speed for each kind of text, prompt speed, time to first token, peak VRAM, context and load time. It says nothing about how good the answers are, and the context can differ between models.
+
+- **While several models run**, chat and other jobs wait until the last one is done.
+- A model that fails is marked and the next one starts. **Stop** ends the whole queue.
+- **Run the models that did not finish** fills the gaps with the settings the queue started with, as long as the app stays open.
+- Each model uses one of the 100 saved runs.
+
+</details>
+
+<details>
 <summary>Text to write and the prompts</summary>
 
 How fast a model writes depends on what it writes. Draft tokens and faster repeated text gain the most on text that is easy to predict, and little on text that is not. So each combination is timed on up to three kinds of text, all ticked to start with (at least one stays ticked):

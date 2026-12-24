@@ -20,6 +20,11 @@ is set, `writing` when the folder is a Writing export (a `pairs.jsonl` beside th
 `meta.action` in the rows), else `chat`. The RE export folder has a `manifest.json` of its own, so a manifest alone
 does not make a folder a Writing export.
 
+`detect` (data.detect) is how far `auto` looks for a task id. "head": the first DETECT_ROWS rows only, the rule of every
+run made before the setting existed. "all": a file those rows make `chat` or `writing` is searched to its end and is `re`
+when any row has a task id, so an RE export merged behind other chats keeps its ids. Its rows are still read as `chat`
+reads them, so nothing but the kind and the task ids changes.
+
 Rows are never trusted: a line that is not JSON, a row without the format's keys or a tool call whose arguments are
 not a JSON object is refused with its reason and counted; nothing here raises for one bad row. A missing source or a
 format that cannot be told raises DataError, because a run on the wrong data must not start.
@@ -36,6 +41,7 @@ from pathlib import Path
 log = logging.getLogger("rulzllm")
 
 KINDS = ("re", "chat", "sharegpt", "alpaca", "writing", "text")
+SEARCHED = ("chat", "writing")  # formats whose rows may hide an RE export further down (data.detect: all)
 TEXT_SUFFIXES = (".txt", ".md")
 JSON_SUFFIXES = (".jsonl", ".json")
 DETECT_ROWS = 50  # rows looked at by `kind: auto`
@@ -98,6 +104,12 @@ class SourceRead:
     docs: list[TextDoc] = field(default_factory=list)
     refused: Counter = field(default_factory=Counter)
     extra: dict = field(default_factory=dict)   # writing: pairs / manifest counts
+    refused_rows: list[tuple[int | str, str]] = field(default_factory=list)  # (Row.index or TextDoc.name, reason)
+    first_task_row: int | None = None  # the row with the first task id, when the first DETECT_ROWS rows had none
+
+    def refuse(self, where: int | str, reason: str) -> None:
+        self.refused[reason] += 1
+        self.refused_rows.append((where, reason))
 
 
 def _loads(text: str):
@@ -112,9 +124,14 @@ def _loads(text: str):
 # ----------------------------------------------------------------------------------------------- detection
 
 
-def resolve(path: str | Path, kind: str = "auto") -> tuple[str, Path]:
+def resolve(path: str | Path, kind: str = "auto", detect: str = "head") -> tuple[str, Path]:
     """(kind, file to read) for a configured source. A folder means its `train.jsonl` (RE kit data folder, Writing
     export), else its text files. Raises DataError when the source is missing or its format cannot be told."""
+    return _resolve(path, kind, detect)[:2]
+
+
+def _resolve(path: str | Path, kind: str, detect: str) -> tuple[str, Path, int | None]:
+    """resolve(), and the row of the first task id when only `detect: all` found it (see _detect)."""
     p = Path(path)
     if kind != "auto" and kind not in KINDS:
         raise DataError(f"{p}: unknown data kind {kind!r} (one of auto, {', '.join(KINDS)})")
@@ -123,26 +140,77 @@ def resolve(path: str | Path, kind: str = "auto") -> tuple[str, Path]:
     if kind == "text":
         if p.is_dir() and not text_files(p):
             raise DataError(f"{p}: no .txt or .md files in this folder")
-        return "text", p
+        return "text", p, None
     if p.is_dir():
         train = p / "train.jsonl"
         if train.is_file():
             file = train
         elif kind == "auto" and text_files(p):
-            return "text", p
+            return "text", p, None
         else:
             raise DataError(f"{p}: this folder has no train.jsonl" + (" and no .txt or .md files" if kind == "auto"
                                                                        else ""))
     else:
         file = p
         if kind == "auto" and p.suffix.lower() in TEXT_SUFFIXES:
-            return "text", p
+            return "text", p, None
     if kind != "auto":
-        return kind, file
+        return kind, file, None
     if file.suffix.lower() not in JSON_SUFFIXES:
         raise DataError(f"{file}: cannot tell the format of a {file.suffix or 'extension-less'} file; "
                         f"set the source's kind")
-    return detect_rows(file), file
+    found, task_row = _detect(file, detect)
+    return found, file, task_row
+
+
+def _detect(file: Path, detect: str) -> tuple[str, int | None]:
+    """(the format of a JSONL / JSON file under a data.detect rule, the row of its first task id when the first rows
+    said SEARCHED and the search of the whole file made it `re`)."""
+    kind = detect_rows(file)
+    row = first_task_row(file) if detect == "all" and kind in SEARCHED else None
+    return ("re", row) if row is not None else (kind, None)
+
+
+def has_task(obj) -> bool:
+    """Whether a row has a task id (a non-empty `meta.task`)."""
+    meta = obj.get("meta") if isinstance(obj, dict) else None
+    return isinstance(meta, dict) and meta.get("task") not in (None, "")
+
+
+def is_chat_export(meta: dict) -> bool:
+    """Whether a row's `meta` is that of LLM Suite's chat export (src/main/chat/export.ts there): `chat` is the chat's
+    id, and there is no task id. The export has one row per rated reply: the chat up to that reply, which is the only
+    one that still has its reasoning. No other export of LLM Suite writes `meta.chat`."""
+    chat = meta.get("chat")
+    return isinstance(chat, str) and bool(chat) and meta.get("task") in (None, "")
+
+
+def first_task_row(file: Path) -> int | None:
+    """The index (as iter_json_rows counts) of the first row with a task id, None when no row has one. Reads up to that
+    row, line by line. A line is parsed only when it can hold the key: spelled out, or with a letter of it written as a
+    JSON escape (\\u0074ask; JSON has no other escape for a letter). Lines that are not JSON are skipped."""
+    first = True
+    try:
+        with open(file, encoding="utf-8-sig") as f:  # (the lines _json_lines numbers)
+            for i, line in enumerate(f, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                if first and line.startswith("["):  # maybe one JSON array: only the whole text can tell
+                    break
+                first = False
+                if "task" not in line and "\\u00" not in line:
+                    continue
+                try:
+                    if has_task(_loads(line)):
+                        return i
+                except ValueError:
+                    continue
+            else:
+                return None
+    except UnicodeDecodeError:
+        raise DataError(f"{file}: {REFUSE_NOT_UTF8}") from None
+    return next((i for i, obj, _ in iter_json_rows(file) if has_task(obj)), None)
 
 
 def detect_rows(file: Path) -> str:
@@ -304,38 +372,44 @@ def hash_problem(obj) -> str | None:
     return None
 
 
-def read_source(path: str | Path, kind: str = "auto") -> SourceRead:
-    """Read one configured source. Rows that cannot be used are counted in `refused` by reason; the rest come back
-    as Rows (chat kinds) or TextDocs (text)."""
-    resolved, file = resolve(path, kind)
+def read_source(path: str | Path, kind: str = "auto", detect: str = "head") -> SourceRead:
+    """Read one configured source. Rows that cannot be used are counted in `refused` by reason and listed in
+    `refused_rows`; the rest come back as Rows (chat kinds) or TextDocs (text)."""
+    resolved, file, task_row = _resolve(path, kind, detect)
     p = Path(path)
     if resolved != "text" and not _utf8(file.name):
         raise DataError(f"{ascii(str(file))}: {REFUSE_NAME}; rename the file")
     if resolved == "text":
         return _read_text(p, file, detected=kind == "auto")
-    src = SourceRead(path=p, file=file, name=file.name, kind=resolved, detected=kind == "auto")
-    convert = {"sharegpt": sharegpt_row, "alpaca": alpaca_row, "chat": any_chat_row}.get(resolved, chat_row)
+    src = SourceRead(path=p, file=file, name=file.name, kind=resolved, detected=kind == "auto",
+                     first_task_row=task_row)
+    # `re` found by the search alone is a mixed file: each row by its own keys, as when it was taken for chat
+    convert = any_chat_row if task_row is not None else {
+        "sharegpt": sharegpt_row, "alpaca": alpaca_row, "chat": any_chat_row}.get(resolved, chat_row)
+    missed = src.detected and resolved in SEARCHED  # under "head" these rows' task ids are lost: the report says so
     for index, obj, err in iter_json_rows(file):
         src.read += 1
         if err:
-            src.refused[err] += 1
+            src.refuse(index, err)
             continue
         if not isinstance(obj, dict):
-            src.refused[REFUSE_NOT_OBJECT] += 1
+            src.refuse(index, REFUSE_NOT_OBJECT)
             continue
+        if missed and src.first_task_row is None and has_task(obj):
+            src.first_task_row = index
         out = convert(obj)
         if isinstance(out, str):
-            src.refused[out] += 1
+            src.refuse(index, out)
             continue
         messages, tools, meta = out
         fixed = REFUSE_EMPTY_ANSWER if empty_answer(messages) else fix_tool_calls(messages)
         if isinstance(fixed, str):
-            src.refused[fixed] += 1
+            src.refuse(index, fixed)
             continue
         try:
             row_hash = content_hash(obj)
         except (UnicodeEncodeError, RecursionError):
-            src.refused[hash_problem(obj)] += 1
+            src.refuse(index, hash_problem(obj))
             continue
         task = meta.get("task") if resolved == "re" else None
         src.rows.append(Row(index=index, messages=fixed, tools=tools, meta=meta,
@@ -360,16 +434,16 @@ def _read_text(path: Path, target: Path, *, detected: bool) -> SourceRead:
         src.read += 1
         name = f"{target.name}/{f.relative_to(target).as_posix()}" if target.is_dir() else f.name
         if not _utf8(name):  # Linux, a folder unpacked from an old archive
-            src.refused[REFUSE_NAME] += 1
+            src.refuse(name.encode("utf-8", "backslashreplace").decode("utf-8"), REFUSE_NAME)
             continue
         try:
             text = f.read_bytes().decode("utf-8-sig")
         except UnicodeDecodeError:
-            src.refused[REFUSE_NOT_UTF8] += 1
+            src.refuse(name, REFUSE_NOT_UTF8)
             continue
         text = text.replace("\r\n", "\n")
         if not text.strip():
-            src.refused[REFUSE_EMPTY] += 1
+            src.refuse(name, REFUSE_EMPTY)
             continue
         src.docs.append(TextDoc(index=i, name=name, path=f, text=text))
     return src

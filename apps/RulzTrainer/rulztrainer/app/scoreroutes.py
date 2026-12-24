@@ -17,11 +17,12 @@ import re
 from pathlib import Path
 
 from fastapi import Depends, Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer import scoreruns
 from rulztrainer.score_folders import BASELINE, TooManyFiles, racer_unprefixed, kind_of, racer_files, step_of
 
+from .answers import JSONResponse
 from .runs import contained
 from .security import ApiError
 from .subruns import is_subrun

@@ -88,6 +88,8 @@ def build() -> None:
     slow = {"dirty": False, "running": False, "last": 0.0, "first": True, "key": None,
             "rights": {"source": "unknown", "note": ""}}
     delta_cache: dict = {"root": None, "items": {}}
+    # the time estimate reads the disk too: worked out in a worker thread, ~300 ms after the last change of `key`
+    guess: dict = {"dirty": False, "running": False, "last": 0.0, "key": None, "busy": False}
     with frame("train") as look:
         vast_ui = getattr(look, "vast_ui", None)
 
@@ -172,6 +174,46 @@ def build() -> None:
                 slow["running"] = False
             if not slow["dirty"] and key == slow_key():  # else the form changed meanwhile: a newer result is on its way
                 apply_slow(res)
+
+        def estimate_texts(cfg: dict, race: dict | None, remote: bool) -> tuple[str, str]:
+            """The lines by Start training and Start race. Runs in a worker thread."""
+            def line(configs: list[dict] | None = None) -> str:
+                found = st.run_estimate(cfg, st.gpu, configs)
+                return found.text() + (f" Not included: {found.not_included()}." if found.parts else "")
+
+            if remote:
+                return "The send dialog shows the time and the cost once you choose a GPU.", ""
+            race_text = ""
+            if race is not None and cfg.get("probes") and not cfg.get("finetune"):
+                from .. import race_plan
+
+                try:
+                    values = race_plan.parse_values(race["setting"], race["values"], cfg["family"])
+                    race_text = line([race_plan.apply_setting(cfg, race["setting"], v) for v in values])
+                except ValueError:  # values still being typed: Start race says what is wrong with them
+                    pass
+            return line(), race_text
+
+        async def estimate_tick() -> None:
+            if not guess["dirty"] or guess["running"] or time.monotonic() - guess["last"] < 0.3:
+                return
+            guess["dirty"], guess["running"] = False, True
+            cfg, race, remote = guess["key"]
+            try:
+                if cfg is None:
+                    texts = ("", "")
+                else:
+                    if not st.gpu_loaded and not remote:
+                        st.gpu = await run.io_bound(state.detect_gpu)
+                        st.gpu_loaded = True
+                    texts = await run.io_bound(estimate_texts, cfg, race, remote)
+            except Exception:  # noqa: BLE001  (only a hint: the page works without it)
+                texts = ("", "")
+            finally:
+                guess["running"] = False
+            if not guess["dirty"]:  # else the form changed meanwhile: a newer one is on its way
+                time_label.set_text(texts[0])
+                race_time_label.set_text(texts[1])
 
         def refresh() -> None:
             if syncing["busy"]:
@@ -288,6 +330,9 @@ def build() -> None:
                 race_note_label.set_text(setting_info.get("note", "") if isinstance(setting_info, dict) else "")
             yaml_view.set_content(to_yaml(cfg) if cfg else "# fix the fields above to see the config")
             st.remember_form()
+            wanted = (None if errors else cfg, race_in_form(), remote)
+            if wanted != guess["key"]:
+                guess.update(key=wanted, dirty=True, last=time.monotonic())
             if slow["first"]:  # the first paint is complete: the rights line and the choices are right from the start
                 slow["first"] = False
                 apply_slow(compute_slow(slow_key()))
@@ -576,8 +621,8 @@ def build() -> None:
                         .props("placeholder=-14 stack-label").mark("loudness-lufs")
                 grad_ckpt_sw = switch("Gradient checkpointing", "gradient_checkpointing")
                 yue2_hint = ui.label("YuE2: one LoRA on both experts (the one that writes the song's codec tokens and "
-                                     "the one that renders them), as ai-toolkit trains it. 60 s crops; about 24 GB "
-                                     "of GPU memory. Non-commercial weights. Not yet run on real weights.") \
+                                     "the one that renders them), as ai-toolkit trains it. 60 s crops; memory use "
+                                     "is not measured yet. Non-commercial weights. Not yet run on real weights.") \
                     .classes("rz-hint rz-faint").mark("yue2-hint")
                 heart_hint = ui.label("HeartMuLa: one LoRA on the backbone and the codebook decoder, trained on "
                                       "HeartCodec tokens from the start of each song (120 s by default). Apache-2.0 "
@@ -604,7 +649,7 @@ def build() -> None:
                     number("Gradient accumulation", "grad_accum", minimum=1, integer=True)
                     number("Caption dropout", "caption_dropout", minimum=0, maximum=1)
                 with ui.row().classes("w-full no-wrap gap-3"):
-                    number("Seed", "seed", integer=True)
+                    number("Seed", "seed", minimum=0, integer=True)
                     number("Save every (steps)", "save_every", minimum=0, integer=True, hint="0 saves only at the end")
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Weight average (EMA decay)", "ema_decay", minimum=0, maximum=0.999, fmt="%g",
@@ -793,6 +838,7 @@ def build() -> None:
                     race_probes_hint = ui.label(
                         "A race compares runs by their probe scores: turn Probes and scores on."
                     ).classes("text-sm rz-warn").mark("race-probes-hint")
+                race_time_label = ui.label("").classes("rz-hint").mark("race-time-estimate")
 
         with ui.expansion("Config (read-only)", icon="code").props("dense").classes("rulz-card w-full rz-box"):
             yaml_view = ui.code("", language="yaml").classes("w-full")
@@ -806,6 +852,7 @@ def build() -> None:
                 fleet_btn = button("Add to the fleet queue", icon="dns", kind="secondary").mark("add-to-fleet")
                 fleet_btn.set_visibility(False)
             running_note = ui.label("").classes("text-sm rz-warn")
+        time_label = ui.label("").classes("rz-hint").mark("time-estimate")
         queue_box = ui.column().classes("w-full gap-1")  # not on a vast.ai instance: the queue is this PC's
         with queue_box:
             with ui.row().classes("w-full items-center gap-3"):
@@ -1011,6 +1058,9 @@ def build() -> None:
                 "A training job is running: stop it on the Monitor page before starting another." if running else
                 "A dataset preparation job is running: wait for it to end or stop it on the Dataset page." if preparing else ""
             )
+            if guess["busy"] and not (running or racing):  # a run that just ended has measured its times
+                guess["dirty"] = True
+            guess["busy"] = running or racing
             if running or preparing or racing:
                 if not is_remote():
                     start.disable()
@@ -1026,3 +1076,4 @@ def build() -> None:
         watch_running()
         ui.timer(2.0, watch_running)
         ui.timer(0.1, slow_tick)  # the debounced slow part of refresh
+        ui.timer(0.1, estimate_tick)

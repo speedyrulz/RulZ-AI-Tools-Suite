@@ -1,7 +1,22 @@
 // Pure logic of the Rentals page: sorting, totals, durations and texts. No window, no clock of its own (`now` is always
 // passed in), nothing here talks to the main process, so tests/rentalsUi.test.ts can run it all.
 import { findApp } from '@shared/catalog'
-import { IDLE_MS, IDLE_UTIL, type DestroyAsk, type DestroyOutcome, type RentalApp, type RentalsState, type RentalView } from '@shared/rentals'
+import {
+  creditLeft,
+  duration,
+  IDLE_MS,
+  IDLE_UTIL,
+  LOW_CREDIT_HOURS,
+  somethingBilled,
+  timeLeft,
+  type DestroyAsk,
+  type DestroyOutcome,
+  type RentalApp,
+  type RentalsState,
+  type RentalView
+} from '@shared/rentals'
+
+export { duration }
 
 /** What the account line says: the list is the account of the vast.ai key in Settings, not necessarily every account. */
 export const ACCOUNT_LINE =
@@ -22,21 +37,6 @@ export function rate(n: number): string {
 export function priceText(r: Pick<RentalView, 'billing' | 'dollarsPerHour' | 'storagePerHour'>): string {
   if (r.billing) return r.dollarsPerHour === null ? 'not reported' : `${rate(r.dollarsPerHour)} per hour`
   return r.storagePerHour === null ? 'disk price not reported' : `${rate(r.storagePerHour)} per hour (disk)`
-}
-
-/** "5 min", "2 h 10 min", "3 d 4 h". Never negative. */
-export function duration(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 60_000))
-  if (total < 1) return 'less than a minute'
-  if (total < 60) return `${total} min`
-  const hours = Math.floor(total / 60)
-  if (hours < 24) {
-    const m = total % 60
-    return m ? `${hours} h ${m} min` : `${hours} h`
-  }
-  const days = Math.floor(hours / 24)
-  const h = hours % 24
-  return h ? `${days} d ${h} h` : `${days} d`
 }
 
 /** How long it has been running: "2 h 10 min", or null when vast.ai did not say when it started. */
@@ -159,6 +159,19 @@ export function headerText(t: Totals | null): { running: string; disks: string |
   return { running: `Running: ${running}`, disks }
 }
 
+/** The credit and how long it lasts at what is billed now. */
+export function creditText(credit: number | null, rentals: readonly RentalView[]): string {
+  if (credit === null) return 'Credit not known'
+  const base = `Credit: ${credit < 0 ? '-' : ''}${dollars(Math.abs(credit))}`
+  if (!somethingBilled(rentals)) return base
+  const { perHour, unknownPrices, hours } = creditLeft(credit, rentals)
+  const unknown = unknownPrices ? ` (${unknownPrices} ${unknownPrices === 1 ? 'price' : 'prices'} not reported)` : ''
+  if (hours === null) return unknown ? `${base} · time left not known${unknown}` : base
+  // (three decimals for a few cents: two could read as free)
+  const at = unknown || ` at ${perHour < 0.1 ? rate(perHour) : dollars(perHour)} per hour`
+  return hours === 0 ? `${base} · no time left${at}` : `${base} · ${timeLeft(hours, unknownPrices)} left${at}`
+}
+
 export function countText(n: number): string {
   return `${n} ${n === 1 ? 'instance' : 'instances'}`
 }
@@ -275,4 +288,8 @@ export function idleWarningOn(setting: boolean | undefined): boolean {
 
 export function idleWarningHint(): string {
   return `Checks vast.ai every 5 minutes while the launcher runs and warns when a rented GPU was under ${IDLE_UTIL}% for ${IDLE_MS / 60_000} minutes. It never destroys anything.`
+}
+
+export function moneyWarningHint(): string {
+  return `A notification when the credit lasts less than ${LOW_CREDIT_HOURS} hours, and when a rental is still billed after its job ended. Only reads your account; nothing is stopped or destroyed.`
 }

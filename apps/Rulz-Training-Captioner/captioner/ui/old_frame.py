@@ -4,8 +4,8 @@ It arranges the window's own actions and controls; switching to the new look tak
 they hold is lost. 3.1.0 deletes this file with the old look.
 """
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDockWidget, QHBoxLayout, QLabel, QMenuBar, QSizePolicy, QStatusBar, QToolBar,
-                               QToolButton, QWidget)
+from PySide6.QtWidgets import (QDockWidget, QHBoxLayout, QLabel, QMenuBar, QPushButton, QSizePolicy, QStatusBar,
+                               QToolBar, QToolButton, QWidget)
 
 from .. import theme
 
@@ -28,10 +28,15 @@ class OldFrame:
         w.grid.show()
         self._menus()
         self._toolbar()
+        self._view_toolbar()
         self._docks()
         sb = QStatusBar()
         w.setStatusBar(sb)
         sb.addWidget(w.stats, 1)
+        self.review_btn = QPushButton()  # after a run, what it wrote (see review_changed)
+        self.review_btn.clicked.connect(lambda _=False: w.a_review.trigger())
+        self.review_btn.hide()
+        sb.addPermanentWidget(self.review_btn)
         sb.addPermanentWidget(w.progress)
         w.stats.show()
 
@@ -46,12 +51,15 @@ class OldFrame:
         f.setToolTipsVisible(True)  # the entry says why it is off
         f.aboutToShow.connect(w._update_send_action)
         ed = m.addMenu("&Edit")
-        for a in (w.a_undo, w.a_redo, None, w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_checked):
+        for a in (w.a_undo, w.a_redo, None, w.a_replace, w.a_add_text, w.a_remove_banned, None, w.a_checked,
+                  w.a_unchecked):
             ed.addSeparator() if a is None else ed.addAction(a)
         ed.aboutToShow.connect(w._update_undo)  # the count in "Undo captioning (12)" grows during a job
         c = m.addMenu("&Captions")
-        for a in (w.a_cap_all, w.a_cap_sel, w.a_recap, w.a_stop, None, w.a_compare, w.a_folders):
+        for a in (w.a_cap_all, w.a_cap_sel, w.a_recap, w.a_stop, None, w.a_vision, w.a_review, w.a_restore, None,
+                  w.a_compare, w.a_folders):
             c.addSeparator() if a is None else c.addAction(a)
+        c.setToolTipsVisible(True)  # the entries say why they are off
         sv = m.addMenu("&Server")
         for a in (w.a_start_srv, w.a_stop_srv, w.a_settings, None, w.a_vast, w.a_vast_runs, w.a_vast_fav,
                   w.a_vast_ignore):
@@ -101,6 +109,27 @@ class OldFrame:
         self.try_new.clicked.connect(lambda: w.switch_look(True))
         tb.addWidget(self.try_new)
 
+    def _view_toolbar(self):
+        """A second row: sort, and the problem to show under Needs review (the first row is full)."""
+        w = self.w
+        w.addToolBarBreak()
+        tb = self.view_bar = QToolBar("Sort and filter")
+        tb.setMovable(False)
+        w.addToolBar(tb)
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(QLabel(" Sort: "))
+        controls = (w.sort_box, w.sort_again_btn, w.reason_box)
+        for c in controls:
+            row.addWidget(c)
+            c.show()
+        row.addStretch(1)
+        holder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(holder)
+        self._holders.append((holder, controls))
+
     def _docks(self):
         w = self.w
         dock = self.prompt_dock = QDockWidget("Captioning Prompt", w)
@@ -139,8 +168,16 @@ class OldFrame:
     def show_log(self):
         self.log_dock.show()
 
+    def show_settings(self, values):
+        pass  # Settings is a dialog here: it can't be open while a prompt is picked
+
     def stats_changed(self):
         pass
+
+    def review_changed(self, count):
+        """The run that just ended wrote `count` captions (0: none, or a run goes on now)."""
+        self.review_btn.setText(self.w.a_review.text())
+        self.review_btn.setVisible(count > 0)
 
     def retheme(self):
         self.brand.setPixmap(theme.logo(26))
@@ -158,8 +195,10 @@ class OldFrame:
                 inner.setParent(None)
             w.removeDockWidget(dock)
             dock.deleteLater()
-        w.removeToolBar(self.toolbar)
-        self.toolbar.deleteLater()
+        w.removeToolBarBreak(self.view_bar)
+        for bar in (self.toolbar, self.view_bar):
+            w.removeToolBar(bar)
+            bar.deleteLater()
         sb = w.statusBar()
         for c in (w.stats, w.progress):
             sb.removeWidget(c)

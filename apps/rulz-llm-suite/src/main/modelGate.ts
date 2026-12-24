@@ -7,6 +7,8 @@
 export interface ModelGateLike {
   /** Returns the release function, or the sentence saying who holds the model. */
   take(holder: string): (() => void) | string
+  /** Whether someone was refused since the gate was last taken: a job of many steps then leaves a pause after its step. */
+  wanted?(): boolean
 }
 
 /** What each holder prefix is doing, as it reads in "LLM Suite is already writing <that> on the computer." */
@@ -22,7 +24,8 @@ const DESCRIPTIONS: readonly (readonly [string, string])[] = [
   ['re:', 'a Reverse Engineering session'],
   ['guided:', 'a guided writing step'],
   ['dataset:', 'the dataset generator'],
-  ['judge:', 'the judge model']
+  ['judge:', 'the judge model'],
+  ['dataset-judge:', 'suggestions for a dataset']
 ]
 
 /** "adventure:<id>" and "writing:<id>" read as what is running, not as an id. */
@@ -33,10 +36,15 @@ function describe(holder: string): string {
 export class ModelGate implements ModelGateLike {
   private holder: string | null = null
   private seq = 0
+  private refused = false
   private listeners = new Set<(heldBy: string | null) => void>()
 
   take(holder: string): (() => void) | string {
-    if (this.holder !== null) return this.sentence()
+    if (this.holder !== null) {
+      this.refused = true
+      return this.sentence()
+    }
+    this.refused = false
     const mine = ++this.seq
     this.holder = holder
     this.changed()
@@ -66,6 +74,10 @@ export class ModelGate implements ModelGateLike {
         // A listener's failure must not change who holds the model.
       }
     }
+  }
+
+  wanted(): boolean {
+    return this.refused
   }
 
   /** Who holds the model, or null. */

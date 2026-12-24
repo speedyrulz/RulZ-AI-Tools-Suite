@@ -6,8 +6,8 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from .. import __version__, config, hub
-from ..platform_utils import open_folder, platform_label, typed_local_path
+from .. import __version__, alerts, config, hub, vast
+from ..platform_utils import IS_WINDOWS, open_folder, platform_label, typed_local_path
 from .common import frame, masked_hint, notify_error, notify_ok, save_settings, switch_look
 from .pickers import LatestOnly, pick_local
 
@@ -160,6 +160,90 @@ async def settings_page() -> None:
                 return
             await store_token(tok, 'Token imported')
 
+        # ------------------------------------------------------------------ upload token for vast.ai
+        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+            with ui.row().classes('items-center gap-3 no-wrap'):
+                ui.icon('vpn_key').classes('rz-sec-icon')
+                ui.label('Upload token for vast.ai (optional)').classes('rz-title')
+            ui.markdown('**Save from the instance** sends a token to the rented machine, and whoever controls that '
+                        'machine could use it. With a token here, that one goes instead of your normal one above. '
+                        'Create a **fine-grained** token at '
+                        '[huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) that can only write '
+                        'to the repo or bucket you save to.').classes('text-sm')
+            with ui.row().classes('w-full items-center gap-2 no-wrap'):
+                # Like the token above: the saved one never goes to the browser.
+                upload_input = ui.input('Upload token', password=True, password_toggle_button=True) \
+                    .props('outlined stack-label').classes('flex-1 rulz-mono')
+                ui.button('Save & test', icon='save', on_click=lambda: save_upload_token())
+            with ui.row().classes('gap-2'):
+                remove_upload_btn = ui.button('Remove upload token', icon='delete',
+                                              on_click=lambda: remove_upload_token()) \
+                    .props('flat no-caps color=negative')
+            upload_result = ui.column().classes('w-full gap-1')
+
+        def render_upload_token() -> None:
+            upload_input.props['placeholder'] = masked_hint(s.vast_upload_token,
+                                                            'empty: your normal token goes to the instance')
+            upload_input.update()
+            remove_upload_btn.set_visibility(bool(s.vast_upload_token))
+
+        testing_upload = LatestOnly()
+
+        async def test_upload_token() -> None:
+            ticket, token = testing_upload.start(), s.vast_upload_token
+            upload_result.clear()
+            with upload_result:
+                ui.spinner()
+            try:
+                name, role = await run.io_bound(vast.token_role, token, True)
+                error = ''
+            except Exception as e:  # noqa: BLE001
+                name, role, error = '', '', f'Saved, but not tested: {hub.friendly_error(e)}'
+            if not testing_upload.is_current(ticket):
+                return
+            warning = {'read': 'This token can only read: nothing can be saved with it.',
+                       'write': 'This token can write to everything of yours. A fine-grained one for a single repo or '
+                                'bucket is safer on a rented machine.'}.get(role, '')
+            upload_result.clear()
+            with upload_result:
+                if error:
+                    ui.label(error).classes('rz-err')
+                    return
+                ui.label(f'Token "{name or "unnamed"}", permission: {role or "?"}').classes('text-sm rz-ok')
+                if warning:
+                    with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
+                        ui.icon('warning')
+                        ui.label(warning)
+
+        async def save_upload_token() -> None:
+            value = (upload_input.value or '').strip()
+            if not value:
+                if s.vast_upload_token:  # an empty box keeps the saved token
+                    await test_upload_token()
+                else:
+                    notify_error('Paste a token first.')
+                return
+            if value == vast.hf_token():
+                notify_error('This is your normal token. Create another one that can only write to the repo or bucket '
+                             'you save to.')
+                return
+            if not value.startswith('hf_'):
+                ui.notify('Hugging Face tokens usually start with "hf_". Saved anyway.', type='warning')
+            if not save_settings(vast_upload_token=value):
+                return
+            upload_input.value = ''
+            render_upload_token()
+            notify_ok('Upload token saved')
+            await test_upload_token()
+
+        def remove_upload_token() -> None:
+            if not save_settings(vast_upload_token=''):
+                return
+            testing_upload.start()  # a test still running is about the token that is gone
+            upload_result.clear()
+            render_upload_token()
+            notify_ok('Upload token removed: your normal token goes to the instance again')
+
         # ------------------------------------------------------------------ downloads
         with ui.card().classes('rulz-card w-full p-5 gap-3'):
             with ui.row().classes('items-center gap-3 no-wrap'):
@@ -229,6 +313,20 @@ async def settings_page() -> None:
                       on_change=lambda e: set_flag('show_hidden', e.value))
             ui.switch('Show when repo files were last updated (filled in after the list; a few seconds for big '
                       'folders)', value=s.repo_dates, on_change=lambda e: set_flag('repo_dates', e.value))
+
+            def windows_switch(text: str, name: str, unavailable: str) -> None:
+                switch = ui.switch(text, value=getattr(s, name), on_change=lambda e: set_flag(name, e.value))
+                if unavailable:  # disabled with the reason, rather than a switch that does nothing
+                    switch.disable()
+                    ui.label(unavailable).classes('text-xs rulz-muted')
+
+            no_tray = '' if alerts.started_by_tray() else (
+                'Needs the tray icon: start the app with start-windows.bat, without --console.' if IS_WINDOWS
+                else 'Windows only, with the tray icon.')
+            windows_switch('Windows notification when a transfer finishes or fails', 'alerts', no_tray)
+            ui.label('Quick successes (under 30 seconds) give none.').classes('text-xs rulz-muted')
+            windows_switch('Keep this PC awake while files transfer (the screen may still turn off)', 'keep_awake',
+                           '' if IS_WINDOWS else 'Windows only.')
             with ui.row().classes('items-center gap-3'):
                 ui.label('Rows per page')
                 ui.select([50, 100, 250, 0], value=s.page_size if s.page_size in (50, 100, 250, 0) else 100,
@@ -268,5 +366,6 @@ async def settings_page() -> None:
                     pass
 
     render_source()
+    render_upload_token()
     if hub.token_source() != 'none':
         ui.timer(0.05, test_token, once=True)

@@ -6,7 +6,7 @@ There are two places to tell the agent things you want it to remember.
 
 **Notes** in the top bar opens **Things to always remember** for the open project, for example "use blue, not purple" or "the app must work offline". Notes go with every request, so they survive long conversations and summaries.
 
-Since 0.37.2 you can also hover one of your own messages and press **Remember this**: Notes opens with that text added at the end, for you to trim and save.
+Since 0.37.3 you can also hover one of your own messages and press **Remember this**: Notes opens with that text added at the end, for you to trim and save.
 
 ## Instructions for every project
 
