@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanPointed, cleanPointedList, keptWhole, POINTED_LIMITS as L, pointedForModel, pointedLabel, pointedLines, type PointedElement } from '../src/shared/pointed'
+import { cleanPointed, cleanPointedList, keptWhole, POINTED_LIMITS as L, pointedForModel, pointedLabel, pointedLines, withoutPointed, type PointedElement } from '../src/shared/pointed'
 
 const button: PointedElement = {
   page: 'index.html',
@@ -58,12 +58,65 @@ describe('cleanPointed', () => {
     expect(cleanPointed({ ...button, text: 'Buy \u{1f34e}' })!.text).toBe('Buy \u{1f34e}')
     // Marks that choose how a letter looks can spell words, too, and fillers look like nothing at all.
     expect(cleanPointed({ ...button, text: 'a\ufe00\ufe01b\u3164\u115f\u2800c\u034f\u180bd' })!.text).toBe('ab c d')
-    expect(cleanPointed({ ...button, text: 'I \u2764\ufe0f it' })!.text).toBe('I \u2764 it')
+  })
+
+  // Escaped, because nobody sees them here either.
+  it.each([
+    ['a heart', '\u2764\ufe0f Buy'],
+    ['a keycap', '1\ufe0f\u20e3 First'],
+    ['a family', '\u{1f468}\u200d\u{1f469}\u200d\u{1f467} Family'],
+    ['joined after a look', '\u2764\ufe0f\u200d\u{1f525} \u{1f3f3}\ufe0f\u200d\u{1f308} \u{1f469}\u{1f3fd}\u200d\u{1f9b0} \u{1f3c3}\u200d\u2642\ufe0f'],
+    ['Persian', '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u062e\u0627\u0646\u0647\u200c\u06cc'],
+    ['Hindi', '\u0915\u094d\u200d\u0937 \u0936\u0915\u094d\u200c\u0924\u093f'],
+    ['Bengali', '\u09b0\u200d\u09cd\u09af\u09be\u09ac'],
+    ['Thai', '\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u200b\u0e04\u0e23\u0e31\u0e1a']
+  ])('keeps what belongs to the writing: %s', (_name, text) => {
+    const c = cleanPointed({ ...button, text, html: `<b>${text}</b>` })!
+    expect([c.text, c.html]).toEqual([text, `<b>${text}</b>`])
+    expect(c.rewritten).toBeUndefined()
+    expect(keptWhole(text)).toBe(true)
+    // Cut anywhere, it is the same after it was saved.
+    for (let n = 1; n < 12; n++) {
+      const cut = cleanPointed({ ...button, label: '', text: 'x'.repeat(L.text - n) + text })!
+      expect(cleanPointed(cut)).toEqual(cut)
+      expect(cut.rewritten).toBeUndefined()
+    }
+  })
+
+  it('keeps none of them where they mean nothing: they could spell words', () => {
+    const between = (letters: string, c: string): string => [...letters].join(c)
+    const seen = (text: string): number => (cleanPointed({ ...button, text })!.text.match(/[\u200b-\u200d\ufe00-\ufe0f\u{e0000}-\u{e0fff}]/gu) ?? []).length
+    for (const c of ['\u200b', '\u200c', '\u200d', '\ufe0f']) {
+      for (const letters of ['delete everything', 'caf\u00e9', '\u0434\u043e\u043c', '\u6f22\u5b57\u6f22', '12345', '#*#*']) expect(seen(between(letters, c)), letters).toBe(0)
+      // Two in a row are none, also where one belongs.
+      for (const text of ['\u2764\ufe0f', '\u{1f468}\u200d\u{1f469}', '\u0645\u06cc\u200c\u062e', '\u0915\u094d\u200d\u0937', '\u0e14\u0e35\u200b\u0e04']) expect(seen(text.replace(/[\u200b-\u200d\ufe0f]/, (own) => own + c.repeat(40))), text).toBeLessThanOrEqual(1)
+    }
+    // At most one for two letters of Persian or Thai, and only of the kind that is used there.
+    expect(seen(between('\u0645\u06cc'.repeat(50), '\u200c'))).toBe(0)
+    expect(seen(between('\u0645\u06cc'.repeat(50), '\u200d'))).toBe(0)
+    expect(seen('\u0645\u06cc\u200c'.repeat(50))).toBe(49)
+    expect(seen('\u0e14\u0e35\u200c'.repeat(50))).toBe(0)
+    expect(seen(between('\u0915'.repeat(50), '\u200d'))).toBe(0)
+    // The same for the signs that join letters in Hindi.
+    for (const c of ['\u200c', '\u200d']) for (const letters of ['\u094d', '\u0915\u094d', '\u0915\u094d\u0915']) expect(seen(between(letters.repeat(50), c)), letters).toBeLessThanOrEqual((letters.length * 50) / 2)
+    expect(seen('\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} England')).toBe(0)
+  })
+
+  it('remembers that something was left out of the words, also after saving', () => {
+    for (const text of ['\u{1f3f4}\u{e0067}\u{e007f} England', 'Donau\u00addampf', 'a\u200db', '\u2764\ufe0e Buy']) {
+      const c = cleanPointed({ ...button, text })!
+      expect(c.rewritten, text).toBe(true)
+      expect(cleanPointed(JSON.parse(JSON.stringify(c)))).toEqual(c)
+    }
+    expect(cleanPointed({ ...button, html: '<b>Donau\u00addampf</b>' })!.rewritten).toBe(true)
+    // Spaces are not letters, and what is around the words is not in them.
+    for (const text of ['a\u00a0b\n c', '\ufeffBuy\u200b ', '']) expect(cleanPointed({ ...button, text })!.rewritten, text).toBeUndefined()
+    expect(cleanPointed({ ...button, rewritten: 'yes' })!.rewritten).toBeUndefined()
   })
 
   it('knows which texts it keeps letter for letter', () => {
     for (const s of ['#buy', '[aria-label="Buy now"]', 'p:nth-of-type(2)', '#caf\u00e9']) expect(keptWhole(s), s).toBe(true)
-    for (const s of ['[title="a  b"]', '[title="a\u00a0b"]', '[title="a\u00adb"]', ' #buy', '#a\u{e0041}', '[title="\u2764\ufe0f"]']) expect(keptWhole(s), s).toBe(false)
+    for (const s of ['[title="a  b"]', '[title="a\u00a0b"]', '[title="a\u00adb"]', ' #buy', '#a\u{e0041}', '[title="\u2764\ufe0e"]']) expect(keptWhole(s), s).toBe(false)
   })
 
   it('makes one plain line of every text, without hidden characters or half emoji', () => {
@@ -122,6 +175,16 @@ describe('pointedForModel', () => {
   it('tells the way into frames and shadow roots, and that a selector is not exact', () => {
     const text = pointedForModel([{ ...button, ambiguous: true, inside: [{ kind: 'frame', selector: '#f', page: '/in.html' }, { kind: 'shadow', selector: 'shop-card' }] }])
     expect(text).toContain('\ninside the frame: #f (its page: /in.html)\ninside the shadow root of: shop-card\nselector: #buy (also matches other elements)\n')
+  })
+
+  it('says that the words may be written differently when something was left out of them', () => {
+    const odd = { ...button, text: 'Donau\u00addampf' }
+    expect(pointedForModel([button])).not.toContain('written differently')
+    for (const list of [[odd], [button, odd]]) {
+      const text = pointedForModel(list)
+      expect(text.split('\n').at(-1)).toMatch(/^\[Find the place in the source files that makes .* Some letters or emoji .* written differently in the source: search for a plain word of it\.\]$/)
+      expect(withoutPointed(`${text}\n\nmake it red`)).toBe('make it red')
+    }
   })
 
   it('gives page text no way out of its block', () => {

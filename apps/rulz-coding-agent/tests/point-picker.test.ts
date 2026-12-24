@@ -27,7 +27,7 @@ class FakeDebugger extends EventEmitter {
     'DOM.resolveNode': () => ({ object: { objectId: 'raw' } }),
     'DOM.getContentQuads': () => ({ quads: [[10, 20, 110, 20, 110, 60, 10, 60]] }),
     'DOM.getFrameOwner': () => ({ backendNodeId: 99 }),
-    'DOM.getBoxModel': () => ({ model: { content: [200, 300, 0, 0, 0, 0, 0, 0] } }),
+    'DOM.getBoxModel': () => ({ model: { content: [200, 300, 0, 0, 0, 0, 0, 0], border: [195, 295, 405, 295, 405, 385, 195, 385], width: 210, height: 90 } }),
     'Page.getLayoutMetrics': () => ({ cssVisualViewport: { clientWidth: 800, clientHeight: 600, zoom: 1, scale: 1 } }),
     'Runtime.callFunctionOn': (p) => {
       if (!p.returnByValue) return { result: { objectId: 'lifted' } }
@@ -83,7 +83,7 @@ describe('a pick', () => {
       ok: true,
       picture: null,
       element: {
-        page: 'the shop', path: '/shop?tab=2&api_key=…#top', tag: 'button', label: 'Button "Buy"', text: 'Buy', selector: '#buy', html: '<button id="buy">Buy</button>',
+        page: 'the shop', path: '/shop?tab=…&api_key=…#top', tag: 'button', label: 'Button "Buy"', text: 'Buy', selector: '#buy', html: '<button id="buy">Buy</button>',
         size: { width: 100, height: 40 }, position: { x: 10, y: 20 }, hints: { id: 'buy' }
       }
     })
@@ -91,6 +91,24 @@ describe('a pick', () => {
     expect(dbg.mode()).toBe('none')
     expect([dbg.count('Overlay.disable'), dbg.count('DOM.disable')]).toEqual([1, 1])
     expect(dbg.sent.filter((s) => s.method === 'Target.setAutoAttach').at(-1)!.params.autoAttach).toBe(false)
+  })
+
+  it.each([
+    ['?email=ann%40example.com&phone=0612&empty=&bare', '?email=…&phone=…&empty=&bare'],
+    ['?a=b=c&=d', '?a=…&=…'],
+    ['#/route', '#/route'],
+    ['#/route?email=ann&x=1#y=2', '#/route?email=…&x=…'],
+    ['#tab=2&token=abc', '#tab=2&token=…'],
+    ['?q=ann#/find?q=ann', '?q=…#/find?q=…']
+  ])('tells the names in the address, not what was typed: %s', async (typed, told) => {
+    dbg.read = { ...described, roots: [{ ...described.roots[0], url: `http://localhost:3000/shop${typed}` }, { ...described.roots[0], url: `http://localhost:3000/shop${typed}` }] }
+    dbg.checked = [0, 0]
+    // A name that is the whole address.
+    make({ pageName: (url) => url })
+    const result = picker.start()
+    await settled()
+    pickNode()
+    expect(await result).toMatchObject({ ok: true, element: { page: 'http://localhost:3000/shop', path: `/shop${told}`, inside: [{ page: `/shop${told}` }] } })
   })
 
   it('says so when no selector finds only this element', async () => {
@@ -144,6 +162,48 @@ describe('a pick', () => {
     expect(taken).toBe(0)
   })
 
+  it('takes no picture in a frame that is scaled: where it is can\'t be told', async () => {
+    for (const model of [{ content: [200, 300], border: [195, 295, 248, 295, 248, 318, 195, 318], width: 210, height: 90 }, { content: [200, 300] }, undefined]) {
+      dbg.answers['DOM.getBoxModel'] = () => ({ model })
+      dbg.read = { ...described, roots: [{ kind: 'frame', url: 'about:srcdoc', chain: [level('button')] }] }
+      let taken = 0
+      make({ capture: async () => (taken++, Promise.reject(new Error('no picture'))) })
+      const result = picker.start()
+      await settled()
+      attach('S1')
+      await vi.waitFor(() => expect(dbg.mode('S1')).toBe('searchForNode'))
+      pickNode('S1')
+      expect(await result).toMatchObject({ ok: true, picture: null })
+      expect(taken).toBe(0)
+      picker.dispose()
+    }
+  })
+
+  it('keeps the picture only when the part is still there and nothing typed came near', async () => {
+    const image: PickImage = { isEmpty: () => false, getSize: () => ({ width: 9, height: 9 }), resize: () => image, toPNG: () => Buffer.from('x'), toJPEG: () => Buffer.from('x') }
+    const there = { quads: [[10, 20, 110, 20, 110, 60, 10, 60]] }
+    const changes: [string, boolean, () => void][] = [
+      ['nothing', true, () => undefined],
+      ['typed', false, () => (dbg.typed = true)],
+      ['scrolled', false, () => (dbg.answers['DOM.getContentQuads'] = () => ({ quads: [[10, 0, 110, 0, 110, 40, 10, 40]] }))],
+      ['gone', false, () => (dbg.answers['DOM.resolveNode'] = () => Promise.reject(new Error('gone')))],
+      ['silent', false, () => (dbg.answers['DOM.resolveNode'] = () => NEVER)]
+    ]
+    const before = { ...dbg.answers, 'DOM.getContentQuads': () => there }
+    for (const [name, kept, change] of changes) {
+      dbg.answers = { ...before }
+      dbg.typed = false
+      make({ capture: async () => (change(), image) })
+      const result = picker.start()
+      await settled()
+      pickNode()
+      const r = await result
+      expect(r, name).toMatchObject({ ok: true, element: { selector: '#buy' } })
+      expect(r.ok && r.picture !== null, name).toBe(kept)
+      picker.dispose()
+    }
+  })
+
   it('gives the window\'s pixels to the capture', async () => {
     const rects: unknown[] = []
     dbg.answers['Page.getLayoutMetrics'] = () => ({ cssVisualViewport: { clientWidth: 100, clientHeight: 300, zoom: 2, scale: 1 } })
@@ -153,6 +213,13 @@ describe('a pick', () => {
     pickNode()
     expect(await result).toMatchObject({ ok: true, picture: null })
     expect(rects).toEqual([{ x: 12, y: 32, width: 188, height: 96 }])
+    // Shown small, the edge around it is small too: it must not show more of the page than was looked at.
+    dbg.answers['Page.getLayoutMetrics'] = () => ({ cssVisualViewport: { clientWidth: 800, clientHeight: 600, zoom: 0.25, scale: 1 } })
+    const small = picker.start()
+    await settled()
+    pickNode()
+    await small
+    expect(rects[1]).toEqual({ x: 0, y: 3, width: 30, height: 14 })
   })
 })
 
@@ -295,6 +362,37 @@ describe('a page that never answers', () => {
     await settled()
     pickNode()
     expect(await result).toMatchObject({ ok: true })
+  })
+})
+
+describe('the end', () => {
+  it('does not wait for the frames, which are let go; the picture does', async () => {
+    dbg.answers['Overlay.setInspectMode'] = (p, session) => (session && p.mode === 'none' ? NEVER : {})
+    make({ answerMs: 2_000 })
+    const result = picker.start()
+    await settled()
+    attach('S1')
+    const at = Date.now()
+    picker.cancel()
+    expect(await result).toEqual({ ok: false, why: 'cancelled' })
+    expect(Date.now() - at).toBeLessThan(500)
+    expect(dbg.mode('S1')).toBe('none')
+    picker.dispose()
+
+    let marked = true
+    const seen: boolean[] = []
+    dbg.answers['Overlay.setInspectMode'] = async (p, session) => {
+      if (session && p.mode === 'none') await new Promise((r) => setTimeout(r, 300))
+      marked = p.mode !== 'none'
+      return {}
+    }
+    make({ capture: async () => (seen.push(marked), Promise.reject(new Error('no picture'))) })
+    const next = picker.start()
+    await settled()
+    attach('S2')
+    pickNode()
+    await next
+    expect(seen).toEqual([false])
   })
 })
 

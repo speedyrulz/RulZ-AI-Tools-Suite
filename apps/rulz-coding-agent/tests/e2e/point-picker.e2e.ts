@@ -47,6 +47,33 @@ for (const t of ['mousedown', 'mouseup', 'click', 'pointerdown', 'mousemove']) a
 document.querySelector('shop-card').attachShadow({ mode: 'closed' }).innerHTML = '<button class="add" style="width:120px;height:40px;background:#f00">Add</button>'
 </script>`
 
+/** A form without a handler: its fields go into the address, and the page's links repeat that. */
+const ASK = `<!doctype html><meta charset="utf-8"><style>${style}</style>
+<form><input name="email"><input name="q"><input name="n"><button id="send">Send</button></form>
+<nav id="nav" class="at" style="left:0;top:100px;width:300px;height:40px"><a id="self">Again</a> <a class="next">Next</a></nav>
+<a class="at" style="left:0;top:200px;width:100px;height:30px;background:#eee">Alone</a><a class="at" href="?page=2" style="left:0;top:300px;width:100px;height:30px">Two</a>
+<form class="at" id="more" style="left:0;top:400px;width:300px;height:40px;background:#eee"></form>
+<div class="at box" style="left:400px;top:0;width:200px;height:200px"><iframe id="in" sandbox="allow-scripts" style="border:0;width:200px;height:100px"></iframe></div>
+<script>
+const links = document.querySelectorAll('a')
+links[0].href = location.href + '&page=2'
+links[1].href = 'other.html?back=' + encodeURIComponent(location.pathname + location.search)
+links[2].href = location.search + '#x'
+document.getElementById('more').action = location.href
+document.getElementById('nav').append(' ' + location.href)
+document.getElementById('in').srcdoc = '<body style="margin:0"><a style="display:block;height:50px" href="other.html' + location.search.replace(/"/g, '') + '">Inside</a>'
+</script>`
+
+const FIELDS = `<!doctype html><meta charset="utf-8"><style>${style}</style>
+<button class="at" id="near" style="z-index:1;left:640px;top:20px;width:100px;height:22px">Near</button>
+<div class="at" id="line" contenteditable style="left:500px;top:20px;width:40px;height:20px;white-space:nowrap">something TYPED that goes far out of its own box</div>
+<button class="at" id="under" style="left:20px;top:100px;width:100px;height:22px">Under</button><input class="at" id="long" style="left:20px;top:20px;width:60px;height:20px">
+<iframe class="at" id="small" src="small.html" style="left:20px;top:200px;width:1000px;height:400px;border:0;transform:scale(.25);transform-origin:0 0"></iframe>
+<iframe class="at" id="apart" sandbox="allow-scripts" src="small.html" style="left:320px;top:200px;width:1000px;height:400px;border:0;transform:scale(.25);transform-origin:0 0"></iframe>
+<button class="at" id="by" style="left:20px;top:400px;width:100px;height:22px">By</button>
+<select class="at" id="one" style="left:130px;top:400px;width:100px"><option disabled>Choose<option>A<option>B</select>
+<div id="tail" style="position:absolute;top:0;height:3000px;width:1px"></div>`
+
 /** Everything our functions would use, replaced by the page. */
 const LIES = `<script>
 const lie = () => { window.asked = (window.asked || 0) + 1; return 'LIE' }
@@ -80,6 +107,9 @@ beforeAll(async () => {
   const put = (name: string, text: string): void => writeFileSync(join(project, name), text)
   put('index.html', PAGE.replace('PORT', String(port)))
   put('lies.html', PAGE.replace('PORT', String(port)) + LIES)
+  put('ask.html', ASK)
+  put('fields.html', FIELDS)
+  put('small.html', `<!doctype html><style>${style}</style><button id="go" class="at" style="left:0;top:0;width:200px;height:60px">Go</button><input id="f" class="at" style="left:0;top:100px;width:300px;height:60px">`)
   put('other.html', '<!doctype html><h1>Other</h1>')
   put('inside.html', `<!doctype html><style>${style}</style><button class="in" style="width:150px;height:50px;background:#008000">In a frame</button>`)
   const file = join(base, 'picker.cjs')
@@ -249,7 +279,7 @@ describe('what a click gives', () => {
       await sleep(300)
     }, `http://localhost:${port}/outer?other=${otherPort}`)
     const r = await pick(120, 120)
-    expect(r.element).toMatchObject({ path: `/outer?other=${otherPort}`, tag: 'iframe', selector: '#near' })
+    expect(r.element).toMatchObject({ path: '/outer?other=…', tag: 'iframe', selector: '#near' })
     expect(JSON.stringify(r.element)).not.toContain('AD TEXT')
     expect(r.picture).toBeNull()
   })
@@ -277,6 +307,45 @@ describe('what a click gives', () => {
     const pw = (await pick(550, 460)).element
     expect(pw).toMatchObject({ label: 'Password field', selector: '#pw' })
     expect(JSON.stringify([mail, note, pw])).not.toMatch(/TYPED|DEFAULT|COPIED/)
+  })
+
+  it('a field without what a script copied to its other words', async () => {
+    await js("{ const f = document.getElementById('mail'); f.title = f.alt = 'TYPED-MAIL'; document.querySelector('label').remove() } 1")
+    const { element } = await pick(350, 460)
+    expect(element).toMatchObject({ selector: '#mail', label: 'Text box' })
+    expect(JSON.stringify(element)).not.toContain('TYPED')
+  })
+
+  it('a drop-down list without the choice', async () => {
+    await js(`document.body.insertAdjacentHTML('beforeend', '<select id="list" class="at" style="left:700px;top:450px;width:80px"></select>'); {
+      const button = document.createElement('button'), list = document.getElementById('list')
+      button.append(document.createElement('selectedcontent'))
+      list.append(button, new Option('-'), new Option('CHOSEN'))
+      list.selectedIndex = 1
+    } 1`)
+    const { element, picture } = await pick(720, 455)
+    expect(element.selector).toBe('#list')
+    expect(element.html.match(/CHOSEN/g)).toEqual(element.html.includes('<option>CHOSEN') ? ['CHOSEN'] : null)
+    expect(picture).toBeNull()
+  })
+
+  it('the page without what a form put into its address', async () => {
+    await open('ask.html')
+    await js("{ const [mail, q, n] = document.querySelectorAll('input'); mail.value = 'Ann+x@example.com'; q.value = 'My \u00e9\\'s \"secret\" word'; n.value = '7'; document.getElementById('send').click() } 1").catch(() => undefined)
+    await h.run(({ sleep }) => sleep(800))
+    expect(await js('location.search')).toContain('Ann')
+    const all: PointedElement[] = []
+    for (const [x, y] of [[250, 105], [15, 110], [70, 110], [50, 215], [200, 420], [450, 20], [450, 150]]) all.push((await pick(x!, y!)).element)
+    expect(all.map((e) => e.path)).toEqual(all.map(() => '/ask.html?email=…&q=…&n=…'))
+    expect(all.map((e) => e.page)).toEqual(all.map(() => 'ask.html'))
+    expect(JSON.stringify(all)).not.toMatch(/ann|example\.com|secret|word|n=7/i)
+    expect(all.map((e) => e.tag)).toEqual(['nav', 'a', 'a', 'a', 'form', 'a', 'div'])
+    expect(all[1]!.html).toMatch(/href="[^"]*\/ask\.html\?email=…&amp;q=…&amp;n=…&amp;page=2"/)
+    // Another way to find it, and it does.
+    expect(all[3]!.ambiguous).toBeUndefined()
+    expect(await js(`[...document.querySelectorAll(${JSON.stringify(all[3]!.selector)})].map((e) => e.textContent)`)).toEqual(['Alone'])
+    // A link of the page's own stays.
+    expect((await pick(20, 310)).element).toMatchObject({ selector: 'a[href="?page=2"]', html: expect.stringContaining('href="?page=2"') })
   })
 
   it('a form whose fields cover its own properties', async () => {
@@ -335,6 +404,68 @@ describe('the picture', () => {
     expect((await pick(650, 350)).picture).toBeNull()
   })
 
+  it('is not taken when typed text runs out of its box', async () => {
+    await open('fields.html')
+    expect((await pick(690, 30)).picture).toBeNull()
+    await js("document.getElementById('line').style.overflow = 'hidden'; 1")
+    expect((await pick(690, 30)).picture).not.toBeNull()
+    await js("document.getElementById('line').style.cssText += ';overflow:visible;height:0'; 1")
+    expect((await pick(690, 30)).picture).toBeNull()
+    // A field keeps its text to itself.
+    await js("document.getElementById('long').value = 'TYPED '.repeat(100); 1")
+    expect((await pick(60, 110)).picture).not.toBeNull()
+  })
+
+  it('is not taken with a field near the part in a frame that is shown small', async () => {
+    await open('fields.html')
+    const small = await pick(25, 205)
+    expect(small.element).toMatchObject({ selector: '#go', inside: [{ selector: '#small' }] })
+    expect(small.picture).not.toBeNull()
+    await js("document.getElementById('small').contentDocument.getElementById('f').value = 'TYPED'; 1")
+    expect((await pick(25, 205)).picture).toBeNull()
+    // Where the part is can't be told: in a frame with a process of its own, and with the zoom of a style sheet.
+    const apart = await pick(325, 205)
+    expect(apart.element).toMatchObject({ selector: '#go', inside: [{ selector: '#apart' }] })
+    expect(apart.picture).toBeNull()
+    await js("document.getElementById('small').contentDocument.getElementById('f').value = ''; document.getElementById('small').style.cssText = 'left:20px;top:200px;width:500px;height:400px;border:0;zoom:.5'; 1")
+    const zoomed = await pick(20, 105)
+    expect(zoomed.element).toMatchObject({ selector: '#go', inside: [{ selector: '#small' }] })
+    expect(zoomed.picture).toBeNull()
+  })
+
+  it('is not taken with a choice in it that was made', async () => {
+    await open('fields.html')
+    const by = async (): Promise<boolean> => (await pick(60, 410)).picture !== null
+    const list = (code: string): Promise<unknown> => js(`{ const s = document.getElementById('one'); ${code} } 1`)
+    expect(await by()).toBe(true)
+    await list('s.selectedIndex = 2')
+    expect(await by()).toBe(false)
+    await list('s.options[2].defaultSelected = true')
+    expect(await by()).toBe(true)
+    await list("s.innerHTML = '<option>A<option selected>B<option>C'; s.multiple = true")
+    expect(await by()).toBe(true)
+    await list('s.options[0].selected = true')
+    expect(await by()).toBe(false)
+    // What the page is set to, not what is typed.
+    await list("s.outerHTML = '<span class=at style=\"left:130px;top:400px\"><input type=checkbox><input type=radio><input type=range><input type=color></span>'")
+    await js("{ const f = document.querySelectorAll('span input'); f[0].checked = f[1].checked = true; f[2].value = 9; f[3].value = '#ff0000' } 1")
+    expect(await by()).toBe(true)
+  })
+
+  it('is dropped when the page scrolled while it was taken', async () => {
+    await h.run(({ main }) => {
+      const o = (globalThis as unknown as { __pick: { options: { capture: (r: Electron.Rectangle) => Promise<unknown> } } }).__pick.options
+      const take = o.capture
+      o.capture = async (r) => {
+        await main().webContents.mainFrame.executeJavaScript('scrollTo(0, 30), 1')
+        return take(r)
+      }
+    })
+    expect(await pick(200, 120)).toMatchObject({ element: { selector: '#buy' }, picture: null })
+    // It is there already now.
+    expect((await pick(200, 90)).picture).not.toBeNull()
+  })
+
   it('is small for a large part', async () => {
     // Nothing typed, and nothing that might be.
     await js("for (const e of document.querySelectorAll('#mail, #note, #ad, #boxed, #own')) e.remove(); 1")
@@ -368,6 +499,23 @@ describe('the end of a pick', () => {
     expect([first, again]).toEqual([{ ok: false, why: 'cancelled' }, { ok: false, why: 'busy' }])
     await clickAt(200, 120)
     expect(await result()).toMatchObject({ ok: true, element: { selector: '#buy' } })
+    await pageIsFree()
+  })
+
+  it('soon, also with frames that have a process of their own', async () => {
+    await start()
+    const waited = await h.run(async () => {
+      const g = globalThis as unknown as G
+      const at = Date.now()
+      g.__pick.cancel()
+      await g.__result
+      return Date.now() - at
+    })
+    expect(waited).toBeLessThan(500)
+    await pageIsFree()
+    await start()
+    await clickAt(370, 340)
+    expect(await result()).toMatchObject({ ok: true, element: { selector: 'button.far' } })
     await pageIsFree()
   })
 

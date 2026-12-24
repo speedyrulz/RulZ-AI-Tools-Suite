@@ -61,9 +61,9 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   When the app crashes or prints an error, **Fix this** stops it and hands the error to the agent to find and fix.
 - **Point and change**: press **Point** in the panel, click a part of your page in the preview, and type what to change
   ("make this bigger"). Up to 4 parts go with one message, an answer or a request in the queue. The model gets each part's
-  text, HTML and place in the page, marked as data and not instructions, and a small picture when it can see pictures. No
-  picture is taken when a filled-in field is in it, so what you typed isn't sent. The page itself doesn't get the click.
-  Not on the phone.
+  text, HTML and place in the page, marked as data and not instructions, and a small picture when it can see pictures. What
+  is in the page's fields isn't sent: no picture is taken with a filled-in field in or right next to the part. The page
+  itself doesn't get the click (on a touch screen a double tap may still press it). Not on the phone.
 - **Preview window**: your web pages open in a window of the app, with **Open in browser** one click away. The panel
   lists the page's errors and missing files, and **Fix this** hands them to the agent. After a task that changed files, a
   page of your project is loaded again. The page can't read files outside the project folder, or files that may hold keys

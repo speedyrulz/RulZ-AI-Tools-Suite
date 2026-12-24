@@ -50,11 +50,11 @@ Since 0.19.0 the start command is checked like the agent's own commands. One the
 
 - The part appears above the message box with its name and a small picture. Up to 4 parts can go with one message. Remove one with its x.
 - **Esc** or **Cancel** calls it off. It stops by itself after two minutes, or when the page is loaded again.
-- Your click only picks the part. The button or link under it does nothing, also when you double-click.
+- Your click only picks the part. The button or link under it does nothing, also when you double-click. On a touch screen a double tap may still press it.
 - It works with **Build**, **Just ask** and **Plan first**, and when you answer the agent's question. While the agent works, a **Build** request with a part goes into the queue.
 - The model gets the part's text, HTML and place in the page, and the picture if it can see pictures. **text only** on a part means it went without its picture.
-- What you typed into the page isn't sent: a part with a filled-in field in it goes without a picture. Embedded pages from other sites (a map, a video) go without one too.
-- Addresses of links and pictures inside the part are sent as they are in the page.
+- What is in the page's fields isn't sent. With a filled-in field or a changed drop-down in or right next to it, a part goes without a picture. So do embedded pages from other sites (a map, a video), and a part that moves at that moment. What the page itself shows as plain text, such as "Hello Ann", is sent.
+- Addresses of links and pictures inside the part are sent as they are in the page, except for what a form put into the page's own address: only the field names are sent.
 - It works on the computer only, not on the phone.
 
 </details>

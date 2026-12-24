@@ -7,7 +7,8 @@
 // size, and give an element's parents only by streaming the page's tree.) A form can still put its fields over its own
 // properties, in every world, so only the getters of the prototypes are used. The answer is treated as hostile all the
 // same, and everything has a time limit.
-// What is typed into fields never leaves the page: it is not read, and no picture is taken with a filled-in field in it.
+// What is typed into fields never leaves the page: it is not read, not even from the address it was sent to, and no
+// picture is taken with a filled-in field in it.
 import { cleanPointed, keptWhole, POINTED_LIMITS, pointedLabel, type PointedElement, type PointedPlace } from '@shared/pointed'
 
 /** sessionId: '' for the page itself. */
@@ -224,18 +225,19 @@ export class PointPicker {
     ])
   }
 
-  /** Leaves the mode everywhere but stays connected, for reading the element. */
-  private async hush(): Promise<void> {
+  /** Leaves the mode everywhere but stays connected, for reading the element. Waits for the frames only when asked to. */
+  private async hush(everywhere: boolean): Promise<void> {
     const off = (session?: string): Promise<unknown> => this.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} }, session)
     const children = [...this.children.keys()].map((s) => off(s).catch(() => undefined))
-    await Promise.all([off(), ...children])
+    await Promise.all([off(), ...(everywhere ? children : [])])
   }
 
   private async turnOff(): Promise<void> {
     const epoch = ++this.epoch
     const quiet = (sent: Promise<unknown>): Promise<unknown> => sent.catch(() => undefined)
     // Sent all at once, in this order: a page that hangs works through them when it goes on.
-    const hushed = quiet(this.hush())
+    // The answer of a frame that is let go below never comes.
+    const hushed = quiet(this.hush(false))
     const done = this.send('Overlay.disable')
     const rest = quiet(this.send('DOM.disable'))
     // Lets go of the frames, which ends their mode too. The browser does this one, also when a frame hangs.
@@ -302,14 +304,15 @@ export class PointPicker {
     clearTimeout(pick.timer)
     try {
       const work = async (): Promise<PickResult> => {
-        const hushed = this.hush().then(
+        const hushed = this.hush(true).then(
           () => true,
           () => false
         )
-        const { element, rect } = await within(this.read(node, session), this.options.readMs ?? READ_MS)
+        const look = (): ReturnType<typeof this.read> => within(this.read(node, session), this.options.readMs ?? READ_MS)
+        const { element, rect } = await look()
         // With the mark on it the picture would show the wrong colours.
         const clean = await Promise.race([hushed, sleep(ANSWER_MS).then(() => false)])
-        return { ok: true, element, picture: rect && clean ? await this.picture(rect) : null }
+        return { ok: true, element, picture: rect && clean ? await this.picture(rect, look) : null }
       }
       this.end(pick, await Promise.race([work(), pick.over]))
     } catch {
@@ -317,17 +320,20 @@ export class PointPicker {
     }
   }
 
-  private async picture(rect: PickRect): Promise<PointedPicture | null> {
+  private async picture(rect: PickRect, look: () => Promise<{ rect: PickRect | null }>): Promise<PointedPicture | null> {
     if (!this.options.capture) return null
     await sleep(SETTLE_MS)
-    return capturePointed(this.options.capture, rect)
+    const picture = await capturePointed(this.options.capture, rect)
+    // The page may have scrolled in the meantime, and something typed with it.
+    const now = picture && (await look().catch(() => null))?.rect
+    return now && now.x === rect.x && now.y === rect.y && now.width === rect.width && now.height === rect.height ? picture : null
   }
 
   /** From the frame that was clicked outwards, until the page itself: one more round for each frame of another origin. */
   private async read(node: number, session: string | undefined): Promise<{ element: PointedElement; rect: PickRect | null }> {
     const top = frameOf(await this.send('Page.getFrameTree'))
     const origin = originOf(top.url)
-    const offset = { x: 0, y: 0 }
+    const offset = { x: 0, y: 0, known: true }
     const roots: Root[] = []
     let found: { data: Rec; box: PickRect | null } | null = null
     let typed = false
@@ -340,7 +346,7 @@ export class PointPicker {
       try {
         // The frame of a page from elsewhere stands for all of it: what is in it is not the project's to change.
         const el = objectOf(await this.call(LIFT, object, [origin, round === 0], at.session, false))
-        const data = rec(await this.call(READ, el, [origin], at.session, true))
+        const data = rec(await this.call(READ, el, [origin, top.url], at.session, true))
         if (data.foreign === true) {
           found = null
           typed = false
@@ -353,6 +359,7 @@ export class PointPicker {
           if (!found) {
             found = { data, box: await this.boxOf(el, at.session) }
             offset.x = offset.y = 0
+            offset.known = true
           }
         }
         if (data.top !== true) owner = await this.ownerWithin(objectOf(await this.call(DOCUMENT, el, [], at.session, false)), at.session)
@@ -365,15 +372,18 @@ export class PointPicker {
       }
       if (!child) {
         if (!found) break
-        const rect = typed || !found.box ? null : await this.inWindow({ ...found.box, x: found.box.x + offset.x, y: found.box.y + offset.y })
+        const rect = typed || !found.box || !offset.known ? null : await this.inWindow({ ...found.box, x: found.box.x + offset.x, y: found.box.y + offset.y })
         return { element: this.element(found.data, roots, top.url), rect }
       }
       owner = numberOf(rec(await this.send('DOM.getFrameOwner', { frameId: child.frame }, child.parent)).backendNodeId)
       const model = rec(rec(await this.send('DOM.getBoxModel', { backendNodeId: owner }, child.parent).catch(() => null)).model)
-      if (Array.isArray(model.content)) {
-        offset.x += Number(model.content[0]) || 0
-        offset.y += Number(model.content[1]) || 0
-      }
+      const { content, border } = model
+      // Moved only. When it is scaled or turned, a picture might show another part of the page.
+      const same = (from: number, to: number, size: unknown): boolean => Array.isArray(border) && Math.abs(Number(border[to]) - Number(border[from]) - Number(size)) <= 1
+      if (Array.isArray(content) && same(0, 2, model.width) && same(1, 7, model.height)) {
+        offset.x += Number(content[0]) || 0
+        offset.y += Number(content[1]) || 0
+      } else offset.known = false
       at = { node: owner, session: child.parent }
     }
     throw new Error('not found')
@@ -450,7 +460,8 @@ export class PointPicker {
     const height = Number(view.clientHeight)
     // Zoomed with two fingers, the window shows only a part of what the numbers are about.
     if (!(zoom > 0) || !(width > 0) || !(height > 0) || Math.abs(Number(view.scale) - 1) > 0.01) return null
-    const margin = 8
+    // Not more of the page than TYPED looks at, however small it is shown.
+    const margin = 8 * Math.min(1, zoom)
     const left = Math.max(0, box.x * zoom)
     const top = Math.max(0, box.y * zoom)
     const right = Math.min(width * zoom, (box.x + box.width) * zoom)
@@ -497,7 +508,7 @@ export class PointPicker {
 
   private nameOfPage(url: string): string {
     try {
-      const name = this.options.pageName?.(url)
+      const name = this.options.pageName?.(url.replace(/[?#][^]*$/, ''))
       if (name) return name
     } catch {
       // named by its address
@@ -581,7 +592,10 @@ function originOf(url: string): string {
   }
 }
 
-/** Path, query and #part. Values that look like keys are left out: the text goes into the project's saved messages. */
+/**
+ * Path, query and #part. Of a query only the names: a form without a handler puts what was typed there. Of a plain #part
+ * the values that look like keys are left out: the text goes into the project's saved messages.
+ */
 function pathOf(url: string): string {
   try {
     const u = new URL(url)
@@ -592,7 +606,10 @@ function pathOf(url: string): string {
     } catch {
       // shown as it is
     }
-    return path + `${u.search}${u.hash}`.replace(/([?&#][^=&#]*(?:token|key|secret|pass|pwd|code|auth|session|sig)[^=&#]*=)[^&#]+/gi, '$1…')
+    const names = (query: string): string => query.replace(/([?&][^=&]*=)[^&]+/g, '$1…')
+    const asked = u.hash.indexOf('?')
+    const route = asked < 0 ? u.hash : u.hash.slice(0, asked)
+    return path + names(u.search) + route.replace(/([&#][^=&#]*(?:token|key|secret|pass|pwd|code|auth|session|sig)[^=&#]*=)[^&#]+/gi, '$1…') + (asked < 0 ? '' : names(u.hash.slice(asked)))
   } catch {
     return ''
   }
@@ -777,15 +794,31 @@ const LIFT = `function (origin, climb) {${DOM}
   return e
 }`
 
-/** Describes the element. Every loop has an end and every text is cut: the page can be as large as it likes. */
-const READ = `function (origin) {${DOM}
+/**
+ * Describes the element. Every loop has an end and every text is cut: the page can be as large as it likes.
+ * address: the page's own, which a frame of another process can't see.
+ */
+const READ = `function (origin, address) {${DOM}
   const e = this
+  // A form without a handler puts what was typed into the address, and pages repeat their address in links and forms.
+  const plain = (v) => { let s = v.replace(/\\+/g, ' '); for (let i = 0; i < 3; i++) try { s = decodeURIComponent(s) } catch { break } return s.trim().toLowerCase() }
+  const QUERY = /([?&#][^=?&#\\s"'<>]*=)([^&#\\s"'<>]+)/g
+  const sent = new Set()
+  const note = (url) => {
+    const [before, ...part] = url.slice(0, 4000).split('#')
+    for (const s of [before, part.join('#')]) if (s.includes('?')) for (const m of s.slice(s.indexOf('?')).matchAll(QUERY)) { const v = plain(m[2]); if (v) sent.add(v) }
+  }
+  note(address)
+  for (let d = docOf(e), i = 0; d && i < 20; i++) { note(urlOf(d)); const f = frameOf(d); d = f && docOf(f) }
+  const isSent = (v) => { const p = plain(v); if (sent.has(p)) return true; for (const s of sent) if (s.length > 2 && p.includes(s)) return true; return false }
+  const unsent = (text) => sent.size ? text.replace(QUERY, (all, name, v) => isSent(v) ? name + '…' : all) : text
   const typing = (x) => { const n = nameOf(x); if (n === 'input') return !/^(button|submit|reset|image|checkbox|radio)$/i.test(attr(x, 'type')); return n === 'textarea' }
   const edited = (x) => { try { return get(HTMLElement, 'isContentEditable')(x) } catch { return false } }
-  const quiet = (x) => /^(script|style|noscript|template|head|iframe|object|textarea)$/.test(nameOf(x))
+  // (selectedcontent: the browser copies the choice of a drop-down list there.)
+  const quiet = (x) => /^(script|style|noscript|template|head|iframe|object|textarea|selectedcontent)$/.test(nameOf(x))
   const listOf = (x, max) => {
     const all = attrsOf(x), n = Math.min(get(NamedNodeMap, 'length')(all), max), out = []
-    for (let i = 0; i < n; i++) { const a = NamedNodeMap.prototype.item.call(all, i); out.push([get(Attr, 'name')(a).slice(0, 60), get(Attr, 'value')(a).slice(0, 400)]) }
+    for (let i = 0; i < n; i++) { const a = NamedNodeMap.prototype.item.call(all, i); out.push([get(Attr, 'name')(a).slice(0, 60), unsent(get(Attr, 'value')(a).slice(0, 2000)).slice(0, 400)]) }
     return out
   }
   // Scripts copy what is typed to attributes too, so a field only shows the ones that say what it is.
@@ -799,7 +832,7 @@ const READ = `function (origin) {${DOM}
     const walk = (x, depth) => {
       if (!x || out.length >= max || ++seen > 2000 || depth > 60) return
       const k = kindOf(x)
-      if (k === 3) { const t = valueOf(x).slice(0, max * 4).replace(/\\s+/g, ' '); out += / $/.test(out) ? t.trimStart() : t; return }
+      if (k === 3) { const t = unsent(valueOf(x).slice(0, max * 4)).replace(/\\s+/g, ' '); out += / $/.test(out) ? t.trimStart() : t; return }
       if (k !== 1 && k !== 11) return
       const gap = k === 1 && !inline.test(nameOf(x))
       if (k === 1) {
@@ -823,7 +856,7 @@ const READ = `function (origin) {${DOM}
       if (full() || depth > 30) return
       seen++
       const k = kindOf(x)
-      if (k === 3) { out += valueOf(x).slice(0, 300).replace(/^\\s*\\n\\s*$/, '').replace(/\\s+/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;'); return }
+      if (k === 3) { out += unsent(valueOf(x).slice(0, 2000)).slice(0, 300).replace(/^\\s*\\n\\s*$/, '').replace(/\\s+/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;'); return }
       if (k !== 1) return
       const n = nameOf(x)
       out += '<' + n.slice(0, 60)
@@ -845,7 +878,11 @@ const READ = `function (origin) {${DOM}
 
   const describe = (x) => {
     const attrs = {}
-    for (const k of ['data-testid', 'data-test', 'data-cy', 'data-component', 'name', 'aria-label', 'alt', 'placeholder', 'href']) if (has(x, k) && may(x, k)) attrs[k] = attr(x, k)
+    for (const k of ['data-testid', 'data-test', 'data-cy', 'data-component', 'name', 'aria-label', 'alt', 'placeholder', 'href']) if (has(x, k) && may(x, k)) {
+      const v = attr(x, k)
+      // Without the value the selector would find nothing: another one is used.
+      if (unsent(v) === v) attrs[k] = v
+    }
     const n = nameOf(x)
     const before = get(Element, 'previousElementSibling'), after = get(Element, 'nextElementSibling')
     let nth = 1, more = false, steps = 0
@@ -873,14 +910,14 @@ const READ = `function (origin) {${DOM}
   }
 
   const attrs = {}
-  for (const k of ['type', 'role', 'alt', 'aria-label', 'title', 'placeholder']) if (has(e, k)) attrs[k] = attr(e, k)
+  for (const k of ['type', 'role', 'alt', 'aria-label', 'title', 'placeholder']) if (has(e, k) && may(e, k)) attrs[k] = unsent(attr(e, k))
   let caption = ''
   for (const C of [HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement]) {
     try { const l = get(C, 'labels')(e); if (l && l.length) caption = textOf(NodeList.prototype.item.call(l, 0), 100); break } catch {}
   }
   const n = nameOf(e)
   let text = n === 'select' ? '' : textOf(e, 400)
-  if (n === 'input' && /^(button|submit|reset)$/i.test(attr(e, 'type'))) text = attr(e, 'value')
+  if (n === 'input' && /^(button|submit|reset)$/i.test(attr(e, 'type'))) text = unsent(attr(e, 'value'))
   const data = {}
   for (const [k, v] of listOf(e, 60)) if (/^data-/.test(k) && v && may(e, k) && Object.keys(data).length < 4) data[k] = v
   const box = boxOf(e), view = viewOf(docOf(e))
@@ -898,25 +935,57 @@ const READ = `function (origin) {${DOM}
  * (What a page hides from everyone, in a closed shadow root below the element, is not found.)
  */
 const TYPED = `function (came) {${DOM}
-  const end = Date.now() + 500, margin = 24
+  const end = Date.now() + 500
   const isFrame = (n) => /^(iframe|frame|object|embed)$/.test(n)
   const inside = (x, n) => { try { return get({ iframe: HTMLIFrameElement, frame: HTMLFrameElement, object: HTMLObjectElement }[n], 'contentDocument')(x) } catch { return null } }
+  // Whether it is not the choice the page came with.
+  const chose = (x) => {
+    const all = get(HTMLSelectElement, 'options')(x), n = get(HTMLCollection, 'length')(all), several = get(HTMLSelectElement, 'multiple')(x) || get(HTMLSelectElement, 'size')(x) > 1
+    let first = -1, usual = -1
+    for (let i = 0; i < n; i++) {
+      if (Date.now() > end) return true
+      const o = HTMLCollection.prototype.item.call(all, i), d = get(HTMLOptionElement, 'defaultSelected')(o)
+      if (several && get(HTMLOptionElement, 'selected')(o) !== d) return true
+      if (d) usual = i
+      const p = parentOf(o)
+      if (first < 0 && !has(o, 'disabled') && !(nameOf(p) === 'optgroup' && has(p, 'disabled'))) first = i
+    }
+    return !several && get(HTMLSelectElement, 'selectedIndex')(x) !== (usual < 0 ? first : usual)
+  }
   const filled = (x, n) => {
     if (n === 'input') return !/^(button|submit|reset|image|checkbox|radio|range|color|hidden)$/i.test(attr(x, 'type')) && (!!get(HTMLInputElement, 'value')(x) || get(ValidityState, 'badInput')(get(HTMLInputElement, 'validity')(x)))
     if (n === 'textarea') return !!get(HTMLTextAreaElement, 'value')(x)
+    if (n === 'select') return chose(x)
     try { return get(HTMLElement, 'isContentEditable')(x) && /\\S/.test(get(Node, 'textContent')(x)) } catch { return false }
   }
+  // Fields keep to their box, but text that is edited in place can run out of it.
+  const spread = (x) => {
+    const b = boxOf(x), s = getComputedStyle(x)
+    if (s.overflowX !== 'visible' && s.overflowY !== 'visible') return b
+    const r = Document.prototype.createRange.call(docOf(x))
+    Range.prototype.selectNodeContents.call(r, x)
+    const t = Range.prototype.getBoundingClientRect.call(r)
+    if (!(t.width > 0 && t.height > 0)) return b
+    if (!(b.width > 0 && b.height > 0)) return t
+    const left = Math.min(b.left, t.left), top = Math.min(b.top, t.top), right = Math.max(b.right, t.right), bottom = Math.max(b.bottom, t.bottom)
+    return { left, top, right, bottom, width: right - left, height: bottom - top }
+  }
+  // A little more than the picture shows, in the pixels of this document: a frame may be shown smaller than it is.
+  const marginIn = (d) => {
+    let shown = 1
+    for (let f = frameOf(d), i = 0; f && i < 20; f = frameOf(docOf(f)), i++) { const b = boxOf(f); shown *= Math.min(1, b.width / get(HTMLElement, 'offsetWidth')(f), b.height / get(HTMLElement, 'offsetHeight')(f)) }
+    return shown > 0 ? 24 / shown : Infinity
+  }
+  let margin = 24
   // box: null for all of it
-  const near = (x, box) => { const b = boxOf(x); return b.width > 0 && b.height > 0 && (!box || (b.left < box.right + margin && b.right > box.left - margin && b.top < box.bottom + margin && b.bottom > box.top - margin)) }
+  const near = (b, box) => b.width > 0 && b.height > 0 && (!box || (b.left < box.right + margin && b.right > box.left - margin && b.top < box.bottom + margin && b.bottom > box.top - margin))
   const some = (from, box, skip) => {
     for (let c = firstOf(from); c; c = nextOf(c)) {
       if (Date.now() > end) return true
       if (kindOf(c) !== 1 || c === skip) continue
       const n = nameOf(c), shadow = shadowOf(c)
-      if (near(c, box)) {
-        if (isFrame(n)) { const d = inside(c, n); if (!d || some(d, null, null)) return true }
-        else if (filled(c, n)) return true
-      }
+      if (isFrame(n)) { if (near(boxOf(c), box)) { const d = inside(c, n); if (!d || some(d, null, null)) return true } }
+      else if (filled(c, n) && near(spread(c), box)) return true
       if ((shadow && some(shadow, box, skip)) || some(c, box, skip)) return true
     }
     return false
@@ -925,9 +994,12 @@ const TYPED = `function (came) {${DOM}
     let box = boxOf(this)
     for (let x = this, skip = came ? this : null, i = 0; x && i < 20; i++) {
       const root = rootOf(x)
+      margin = marginIn(docOf(x))
       if (some(root, box, skip)) return true
       if (kindOf(root) === 11) { x = hostOf(root); continue }
       x = skip = frameOf(root)
+      // With CSS zoom on a frame the protocol gives a wrong place for what is in it.
+      if (x && get(Element, 'currentCSSZoom')(x) !== 1) return true
       if (x) box = boxOf(x)
     }
     return false
