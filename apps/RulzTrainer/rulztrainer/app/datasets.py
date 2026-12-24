@@ -238,6 +238,15 @@ def rel_name(path: Path, folder: str) -> str:
     return Path(path).relative_to(folder).as_posix()
 
 
+def utf8_path(path: Path) -> bool:
+    """False for a file name that is not UTF-8 (Linux, from an old archive): no URL can name it."""
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 # ---------------------------------------------------------------- locks and "in use"
 
 
@@ -573,7 +582,8 @@ class Datasets:
         if stamp is not None and held is not None and held[0] == stamp:
             return held[1], held[2], held[3]
         imgs, vids, *sounds = api.media(entry["abs"], cdir)  # (a media hook may give just the pictures and the clips)
-        pick = imgs[::max(1, len(imgs) // THUMBS)][:THUMBS]
+        shown = [p for p in imgs if utf8_path(p)]
+        pick = shown[::max(1, len(shown) // THUMBS)][:THUMBS]
         thumbs = [rel_name(p, entry["abs"]) for p in pick]
         videos, recordings = len(vids), len(sounds[0]) if sounds else 0
         if stamp is not None:

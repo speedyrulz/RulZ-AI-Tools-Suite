@@ -448,14 +448,18 @@ class RemoteRenderer:
             deadline_s = self.deadline_for(kind, len(jobs))
         negative_kind = negative_kind or kind
         tmp = self.root / "rounds" / f".tmp-{self.seq}"
-        tmp.mkdir(parents=True, exist_ok=True)
-        (tmp / "lora.safetensors").write_bytes(state_to_bytes(state))
-        write_json(tmp / "round.json", {"protocol": PROTOCOL, "run_token": self.run_token, "seq": self.seq,
-                                        "kind": kind, "step": step, "negative_kind": negative_kind,
-                                        "jobs": [job_to_dict(j, self.job_dir) for j in jobs],
-                                        "deadline_s": deadline_s})
-        if not atomic_rename(tmp, round_path(self.root, "rounds", name)):
-            raise RemoteRenderError(f"could not publish round {name}")
+        try:
+            tmp.mkdir(parents=True, exist_ok=True)
+            (tmp / "lora.safetensors").write_bytes(state_to_bytes(state))
+            write_json(tmp / "round.json", {"protocol": PROTOCOL, "run_token": self.run_token, "seq": self.seq,
+                                            "kind": kind, "step": step, "negative_kind": negative_kind,
+                                            "jobs": [job_to_dict(j, self.job_dir) for j in jobs],
+                                            "deadline_s": deadline_s})
+            if not atomic_rename(tmp, round_path(self.root, "rounds", name)):
+                raise RemoteRenderError(f"could not publish round {name}")
+        except Exception:
+            shutil.rmtree(tmp, ignore_errors=True)  # else every failure leaves a copy of the LoRA on the disk
+            raise
         self.first_round = False
         now = self.clock()
         r = Round(self.seq, kind, step, name, jobs, state, negative_kind, now, now + deadline_s, shadow,
