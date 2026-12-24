@@ -260,12 +260,17 @@ describe('check_page window', () => {
       { method: 'Runtime.runIfWaitingForDebugger', params: {}, sessionId: 's-iframe' }
     ])
     expect(fake.windowOptions[0]).toMatchObject({ webPreferences: { disableBlinkFeatures: 'SharedWorker' } })
+    // A coding practice page too.
+    fake.commands.length = 0
+    await checkPageInWindow({ ...page, practiceFolder: 'C:\\app' }, 0, undefined)
+    expect(fake.commands).toContainEqual({ method: 'Target.setAutoAttach', params: hold })
+    expect(fake.windowOptions[1]).toMatchObject({ webPreferences: { disableBlinkFeatures: 'SharedWorker' } })
     fake.load = () => Promise.resolve()
     fake.commands.length = 0
     await checkPageInWindow(target, 0, undefined, [], { allowFile })
     await checkPageInWindow(page, 0, undefined)
     expect(fake.commands.filter((c) => c.method === 'Target.setAutoAttach')).toEqual([])
-    for (const o of fake.windowOptions.slice(1)) expect(o.webPreferences).toEqual({ partition: 'check-page', sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false })
+    for (const o of fake.windowOptions.slice(2)) expect(o.webPreferences).toEqual({ partition: 'check-page', sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false })
   })
 
   it('reads the page when nothing stops it', async () => {

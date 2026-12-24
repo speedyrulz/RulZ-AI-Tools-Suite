@@ -277,7 +277,7 @@ export async function checkPageInWindow(
    * filter (seen in Electron 44: a worker's fetch of a file: address is never asked about), so it could read any file here.
    * Shared workers are switched off in the window (they are not among the page's own targets), the others held as they start.
    */
-  const holdWorkers = !!opts.allowFile && !onServer(target)
+  const holdWorkers = (!!opts.allowFile || !!target.practiceFolder) && !onServer(target)
   /** Every worker, in the page and its frames, is held at its start and never let go; a frame is let go at once. */
   const HOLD = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }
   const onAttached = (p: { sessionId?: string; targetInfo?: { type?: string } }): void => {

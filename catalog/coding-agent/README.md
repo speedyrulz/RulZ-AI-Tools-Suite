@@ -295,7 +295,8 @@ writes small web pages on its own, so you can compare models and their settings.
   moving to another address.
 - **Folders**: each task runs in a new folder, `coding-practice\<run>\<task>-<try>` in the app's data folder
   (`%APPDATA%\RulZ Coding Agent`), opened like a project but never added to your recent projects. **Open folder**
-  shows it. Your own project opens again when the run ends; if the app closes during a run, it opens again the next
+  shows it. A practice page can load nothing but files in its folder, and since 0.37.1 runs no web workers, which got
+  past that. Your own project opens again when the run ends; if the app closes during a run, it opens again the next
   time the app starts. Practice folders, with their Undo history, are deleted when the app starts 30 days after the
   run (also the data of an old run whose folder you deleted yourself); the scores stay. Removing a run deletes its
   folders at once (not while one of them is the open project, or a project is being opened; while folders are being
