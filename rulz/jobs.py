@@ -157,7 +157,7 @@ class Prepare(rj.Step):
 
 def _reason(e: BaseException) -> str:
     text = str(e)
-    if isinstance(e, MemoryError):
+    if isinstance(e, MemoryError) or getattr(e, "code", None) == -4:  # -4: OpenCV had too little memory
         return "This picture is too big for the memory of this PC."
     if text.startswith("Can't encode"):
         return "This picture could not be saved in its own type."

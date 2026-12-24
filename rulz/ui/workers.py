@@ -145,6 +145,12 @@ class Process(QRunnable):
         emitter.done.emit(self.key, result)
 
 
+def problem_list(errors: list[tuple[str, str]]) -> str:
+    """The first problems of a batch for its closing message, and how many more there were."""
+    text = "\n\nProblems:\n" + "\n".join(f"• {n}: {e}" for n, e in errors[:10])
+    return text + (f"\n…and {len(errors) - 10} more" if len(errors) > 10 else "")
+
+
 def make_emitter(parent: QObject | None = None) -> _Emitter:
     return _Emitter(parent)
 
@@ -289,7 +295,7 @@ class SaveAll(QThread):
             except Exception as e:  # noqa: BLE001
                 ok = False
                 with lock:
-                    errors.append((i, src.name, str(e)))
+                    errors.append((i, src.name, batch.problem_text(e)))
             problem = self.captions.carry(dst) if ok else None  # also after a Cancel: this picture is saved
             with lock:
                 if problem:
