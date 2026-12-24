@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import logging
 import os
 import socket
@@ -253,6 +254,9 @@ def register_pages() -> None:
     ui.page("/fleet")(fleet_page.build)  # MT 0.9.0: nothing of it on a vast.ai instance (fleet_page.build checks)
     ui.page("/settings")(settings_page.build)
     ui.page("/readme")(settings_page.build_readme)
+    shots = settings.package_root() / "docs" / "screenshots"
+    if shots.is_dir():  # the README's pictures
+        app.add_static_files("/docs/screenshots", shots)
 
     @app.get(PING_PATH)
     def ping() -> dict:
@@ -279,14 +283,30 @@ def favicon() -> Path | None:
 
 
 def _port_free(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        if sys.platform != "win32":
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    """Whether the server can listen on every address of `host`, as it will. OSError: `host` is not a name or address
+    of this computer."""
+    found, missing = False, OSError(errno.EADDRNOTAVAIL, os.strerror(errno.EADDRNOTAVAIL))
+    for family, kind, proto, _, address in socket.getaddrinfo(host or None, port, type=socket.SOCK_STREAM,
+                                                              flags=socket.AI_PASSIVE):
         try:
-            s.bind((host, port))
-            return True
-        except OSError:
-            return False
+            s = socket.socket(family, kind, proto)
+        except OSError:  # no IPv6 here
+            continue
+        with s:
+            if sys.platform != "win32":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                s.bind(address)
+                found = True
+            except OSError as e:
+                if e.errno != errno.EADDRNOTAVAIL:
+                    return False
+                missing = e  # another computer's address, or "localhost" as ::1 without IPv6
+    if not found:
+        raise missing
+    return True
 
 
 def background_mode(environ=None) -> bool:
@@ -306,7 +326,14 @@ def main(argv: list[str] | None = None) -> None:
     for noisy in ("httpx", "httpcore", "watchfiles"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    if not _port_free(args.host, args.port):
+    if not 1 <= args.port <= 65535:
+        parser.error(f"--port must be between 1 and 65535, not {args.port}")
+    try:
+        free = _port_free(args.host, args.port)
+    except OSError as e:  # an unknown name, or another computer's address
+        print(f"--host {args.host} is not an address this computer can listen on: {e}", file=sys.stderr)
+        raise SystemExit(1)
+    if not free:
         print(f"Port {args.port} on {args.host} is busy. Pick another with --port.", file=sys.stderr)
         raise SystemExit(1)
 
@@ -329,7 +356,7 @@ def main(argv: list[str] | None = None) -> None:
     if is_loopback_bind(args.host) and (extra := extra_hosts_from_env()) is not None:
         app.add_middleware(LocalHostOnly, extra=extra)
 
-    url = f"http://localhost:{args.port}"
+    url = f"http://{'[::1]' if args.host == '::1' else 'localhost'}:{args.port}"
     print(f"\n  {APP_NAME} WebUI {WEBUI_VERSION}\n  Open {url} in your browser  (Ctrl+C to stop)\n")
     if not is_loopback_bind(args.host):
         print("  WARNING: listening on the network. Anyone who can reach this port can start training runs on this "

@@ -23,7 +23,7 @@ vast.ai rents GPUs by the hour. RulZ AI Trainer, running on your own computer, c
 
 The **GPUs** place shows your vast.ai credit and how long it lasts at what bills now. It lists your instances, with **Start**, **Stop** and **Destroy**, each after a question that says what it costs or what is lost. It also offers every filter of vast.ai's own search page.
 
-It needs your API key. Make one at https://cloud.vast.ai/manage-keys/ and run `vastai set api-key <your key>` once. This page never asks for it.
+It needs your API key. Make one at https://cloud.vast.ai/manage-keys/ and set it once on this PC: paste it in **Settings > Keys**, or run `vastai set api-key <your key>`. It is kept on this PC and never shown again.
 
 ## Renting
 
