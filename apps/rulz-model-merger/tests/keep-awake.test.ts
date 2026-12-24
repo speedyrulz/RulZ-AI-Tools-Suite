@@ -81,7 +81,11 @@ describe('index.ts', () => {
   })
 
   it('a sweep that is not running is noted, without going into history.json', () => {
-    expect(index).toContain("if (job.status !== 'running') noteFinal({ kind: 'grid', job })")
+    expect(index).toContain("if (job.status !== 'running' && !quitting) noteFinal({ kind: 'grid', job })")
+    // Set before the server is stopped, or the sweep the quit cuts off would be noted as failed.
+    const quit = index.slice(index.indexOf("app.on('before-quit'"))
+    expect(quit.indexOf('quitting = true')).toBeGreaterThan(-1)
+    expect(quit.indexOf('quitting = true')).toBeLessThan(quit.indexOf('ownServer.dispose()'))
     expect(index).not.toContain("recordFinal({ kind: 'grid'")
   })
 })

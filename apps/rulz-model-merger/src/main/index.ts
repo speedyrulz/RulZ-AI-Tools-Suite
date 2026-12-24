@@ -692,10 +692,12 @@ async function main(): Promise<void> {
     },
     second: secondServer
   })
+  let quitting = false
   grids.on('job', (job: GridJob) => {
     broadcast('grid:job', job)
     // Only an ended sweep gets a note; it is not added to history.json (Results reads the grid folders).
-    if (job.status !== 'running') noteFinal({ kind: 'grid', job })
+    // Quitting stops the server under a running sweep, which then ends with an error nobody has to be told about.
+    if (job.status !== 'running' && !quitting) noteFinal({ kind: 'grid', job })
   })
   grids.on('twoGpuState', (state: GridTwoGpuState | null) => broadcast('grid:twoGpuState', state))
   scores = new ScoreService({
@@ -786,6 +788,7 @@ async function main(): Promise<void> {
   })
   app.on('before-quit', (e) =>
     onQuit(e, async () => {
+      quitting = true
       // A run stopped by the quit records its final status; wait for those history writes before leaving.
       // A running LoRA merge, extract or combine is cancelled so its partial file in the staging folder is removed (a move is waited for).
       // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
