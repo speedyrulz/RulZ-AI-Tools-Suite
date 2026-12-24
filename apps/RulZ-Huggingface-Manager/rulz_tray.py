@@ -11,8 +11,8 @@ shown, so every console program it starts later (git, nvidia-smi, ffmpeg, traini
 window either; that is why the server is started with python.exe and not pythonw.exe.
 
 Every few seconds the tray asks the status route with the token (below). An app may answer "alerts", a list of
-{"id", "kind": "ok" or "error", "title", "text"} with ids rising from 1; each new one is shown as a notification (more
-than 3 at once: one summary). Nothing is shown under RULZ_BACKGROUND.
+{"id", "kind": "ok", "error" or "warning", "title", "text"} with ids rising from 1; each new one is shown as a
+notification (more than 3 at once: one summary, and each "warning" by itself). Nothing is shown under RULZ_BACKGROUND.
 
 Quit asks http://127.0.0.1:<port>/_rulz/status first. Only an HTTP 200 answer with a JSON object whose "busy" is false
 counts as idle and quits at once. {"busy": true, "what": "..."} gets a Yes/No question before its work is stopped, and
@@ -143,8 +143,8 @@ def parse_alerts(value) -> list[dict]:
     """The "alerts" of a status answer; an entry that is not exactly as described above is left out."""
     if not isinstance(value, list):
         return []
-    return [{"id": a["id"], "kind": "error" if a.get("kind") == "error" else "ok", "title": a["title"],
-             "text": a["text"]}
+    return [{"id": a["id"], "kind": a["kind"] if a.get("kind") in ("error", "warning") else "ok",
+             "title": a["title"], "text": a["text"]}
             for a in value
             if isinstance(a, dict) and type(a.get("id")) is int  # (not a bool)
             and isinstance(a.get("title"), str) and isinstance(a.get("text"), str)]
@@ -176,17 +176,21 @@ def clip(text: str, limit: int) -> str:
 
 
 def notifications(new: list[dict], name: str) -> list[tuple[str, str]]:
-    """(text, title) of what to show for the new alerts."""
-    if len(new) <= NOTIFY_AT_ONCE:
-        return [(clip(a["text"], NOTIFY_TEXT) or " ", clip(a["title"], NOTIFY_TITLE)) for a in new]
-    failed = sum(a["kind"] == "error" for a in new)
-    done = len(new) - failed
+    """(text, title) of what to show for the new alerts. A warning says what is missing although the work finished: no
+    count can say that, so it is never part of the summary."""
+    def one(a: dict) -> tuple[str, str]:
+        return clip(a["text"], NOTIFY_TEXT) or " ", clip(a["title"], NOTIFY_TITLE)
+    rest = [a for a in new if a["kind"] != "warning"]
+    if len(new) <= NOTIFY_AT_ONCE or len(rest) <= 1:
+        return [one(a) for a in new]
+    failed = sum(a["kind"] == "error" for a in rest)
+    done = len(rest) - failed
     parts = []
     if done:
         parts.append(f"{done} transfer{'' if done == 1 else 's'} finished")
     if failed:
         parts.append(f"{failed} failed" if done else f"{failed} transfers failed")
-    return [(", ".join(parts), clip(name, NOTIFY_TITLE))]
+    return [(", ".join(parts), clip(name, NOTIFY_TITLE)), *(one(a) for a in new if a["kind"] == "warning")]
 
 
 def parse_status(text) -> dict:

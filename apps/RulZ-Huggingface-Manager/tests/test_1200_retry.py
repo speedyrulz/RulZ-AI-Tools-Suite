@@ -239,6 +239,9 @@ def test_the_new_look_keeps_the_way_to_a_retry_open(monkeypatch):
         return Job(n, 'x', status=status, redo=redo())
     states = [([], None, None), ([Job(1, 'x', status='done'), Job(2, 'x', status='cancelled')], None, None),
               ([again(1, 'interrupted')], '1 job did not finish', 'warning'),
+              ([Job(1, 'x', status='interrupted', unsure=True)], '1 job needs a look', 'warning'),
+              ([Job(1, 'x', status='interrupted', unsure=True), Job(2, 'x', status='error')], '2 jobs need a look',
+               'warning'),
               ([again(1, 'cancelled'), Job(2, 'x', status='error')], '2 jobs did not finish', 'warning'),
               ([again(1, 'cancelled')], '1 job cancelled', 'grey'),
               ([again(1, 'cancelled'), again(2, 'cancelled')], '2 jobs cancelled', 'grey'),

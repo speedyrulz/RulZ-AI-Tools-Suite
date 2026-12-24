@@ -14,15 +14,17 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-from nicegui import run, ui
+from nicegui import Client, run, ui
 
-from .. import config, hub, kits, vast
+from .. import config, hub, kits, places, vast
 from ..jobs import Job
 from ..remote_agent import COMFY_DIRS
+from . import follows
 from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, confirm, delete_when_hidden,
                      fmt_date, fmt_duration, frame, log, masked_hint, notify_error, notify_ok, on_switch_busy, prompt,
                      public_warning, run_job, save_settings)
 from .pickers import pick_remote_folder
+from .places import PlacesBox, clash_text, count
 from .repo_actions import _id_error
 
 # What the user collected to send together (lives as long as the app runs).
@@ -601,6 +603,8 @@ def kit_how_text(kit: kits.Kit) -> str:
         bits.append(f'only {kit.include}')
     if kit.exclude:
         bits.append(f'skips {kit.exclude}')
+    if n := len(kit.overrides):
+        bits.append(f'{count(n, "file")} with a place of {"its" if n == 1 else "their"} own')
     return ' | '.join(bits)
 
 
@@ -753,7 +757,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
         ui.label('How').classes('text-sm font-semibold mt-1')
         layout = ui.radio(vast.LAYOUTS, value=kit.layout if kit else settings.vast_layout
                           if settings.vast_layout in vast.LAYOUTS else 'keep').props('dense')
-        example = ui.label().classes('text-xs rulz-muted rulz-mono')
+        example = ui.label().classes('text-xs rulz-muted rulz-mono break-all')
 
         with ui.expansion('Only some files', icon='filter_alt', value=bool(kit and (kit.include or kit.exclude))) \
                 .classes('w-full rz-box').props('dense'):
@@ -771,6 +775,9 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                      'by size only.') \
                 .classes('text-xs rulz-muted')
 
+        chosen_places = PlacesBox(kit.overrides if kit else [], lambda: places_changed())
+        state['places_kept'] = dict(chosen_places.chosen)  # as the kit has them
+
         warn = ui.row().classes('w-full items-center gap-2 rz-warn no-wrap')
         warn.set_visibility(False)
         with ui.row().classes('w-full items-center gap-2 no-wrap'):
@@ -782,7 +789,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                 .tooltip('Keep what is sent, how and where to under a name, for your next rental')
             if kit is None:  # the transfer list keeps only what to send: a kit's folder and filters would be lost
                 ui.button('Add to transfer list', icon='playlist_add',
-                          on_click=lambda: (add_to_basket(sources), dialog.submit(None))).props('flat no-caps')
+                          on_click=lambda: once.run('basket', to_basket, grace=0)).props('flat no-caps')
             ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat')
             start_btn = ui.button('Send', icon='send', on_click=lambda: start())
             start_btn.disable()
@@ -843,29 +850,49 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                     ui.button(text, icon=icon, on_click=handler).props('outline no-caps')
         lost_box.set_visibility(True)
 
-    def never_sendable(chosen: list[vast.Source], mode: str, texts: tuple[str, str]) -> str | None:
+    def guard_places() -> None:
+        """Escape or a click beside the dialog does not throw away places that no kit has: they can be the work of many
+        minutes. Cancel does."""
+        dialog.props(**{'add' if chosen_places.chosen != state['places_kept'] else 'remove': 'persistent'})
+
+    def places_changed() -> None:
+        guard_places()
+        replan()
+
+    async def to_basket() -> None:
+        if n := len(chosen_places.chosen):
+            them = 'it' if n == 1 else 'them'
+            keep = (f'To keep {them}, choose another layout and then "Save as kit": a kit for the cache has no places.'
+                    if layout.value == 'cache' else f'"Save as kit" keeps {them}.')
+            if not await confirm('Add without the chosen places?', 'The transfer list keeps only what to send. The '
+                                 f'{count(n, "place")} chosen under "Where each file goes" would be lost. {keep}',
+                                 ok_label='Add without them'):
+                return
+        if not dialog.is_deleted:
+            add_to_basket(sources)
+            dialog.submit(None)
+
+    def never_sendable(chosen: list[vast.Source], mode: str, texts: tuple[str, str], where: dict) -> str | None:
         """Why Send would stay off for these on any instance (None when it would not)."""
         # A source whose files are not known counts as empty: the layout's own rules still apply to it.
         listed = {n: state['known'].get(n, []) for n in range(len(chosen))}
         try:
-            plan = vast.build_plan(chosen, mode, *map(vast.split_patterns, texts), listed=listed)
+            plan = vast.build_plan(chosen, mode, *map(vast.split_patterns, texts), listed=listed, overrides=where)
         except ValueError as e:
             return str(e)
-        if clashes := plan.collisions():
-            return (f'{len(clashes)} file(s) would get the same name (e.g. {clashes[0]}): keep the folders or use a '
-                    'folder per repo.')
-        return None
+        return clash_text(plan) or None
 
     async def save_as_kit() -> None:
         # What the dialog shows when the button is pressed: the sources left after "Go on", and these boxes.
         path, mode = (dest.value or '').strip(), layout.value
         chosen, texts = list(sources), (include.value or '', exclude.value or '')
+        where = shown = dict(chosen_places.chosen)
         if not state['listing'].is_set():
             ui.notify('Listing the files first...')
         await state['listing'].wait()  # which files there are decides whether this can be sent at all
         if dialog.is_deleted:
             return
-        if why := never_sendable(chosen, mode, texts):
+        if why := never_sendable(chosen, mode, texts, where):
             notify_error(why, prefix='This kit could not be sent, so it was not saved: ')
             return
         if mode == 'cache':
@@ -878,15 +905,25 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
         elif not path:
             notify_error('Choose where the files should go on the instance.')
             return
-        name = await prompt('Save as kit', 'Name of the kit', kit.name if kit else '', ok_label='Save',
-                            hint='A kit is kept on this computer. It holds no token and no instance.',
+        # The places of a repo that is not in the kit ("Go on" left it out) go with it: they could never be used again.
+        repos = {places.key(s.kind, s.repo_id, s.revision, '')[:3] for s in chosen}
+        where = {k: d for k, d in where.items() if k[:3] in repos}
+        hint = 'A kit is kept on this computer. It holds no token and no instance.'
+        if mode == 'cache' and where:  # that layout has its own places
+            hint += (f' The {count(len(where), "place")} chosen for single files will not be in it: this layout has '
+                     'its own.')
+            where = {}
+        name = await prompt('Save as kit', 'Name of the kit', kit.name if kit else '', ok_label='Save', hint=hint,
                             validation=kit_name_error)
         if not name or dialog.is_deleted:
             return
         if old := kits.get(name):
             question = (f'There is a kit named "{old.name}" already, with {len(old.sources)} item(s). The new one has '
                         f'{len(chosen)} item(s) and takes its place.')
-            if dropped := kit_dropped(old.sources, chosen):  # also after "Go on": the new list is the shorter one
+            dropped = kit_dropped(old.sources, chosen)  # also after "Go on": the new list is the shorter one
+            if n := len(places.as_table(old.overrides).keys() - where.keys()):
+                dropped.insert(0, f'the place chosen for {count(n, "file")}')
+            if dropped:
                 more = [f'... and {len(dropped) - 10} more'] if len(dropped) > 10 else []
                 question += '\n\nThe kit would no longer have:\n' + '\n'.join(dropped[:10] + more)
             if not await confirm('Replace the kit?', question, ok_label='Replace', ok_color='negative'):
@@ -894,10 +931,13 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
         if dialog.is_deleted:
             return
         try:
-            kits.save(kits.Kit(name, chosen, mode, *texts, dest=path))
+            kits.save(kits.Kit(name, chosen, mode, *texts, dest=path, overrides=places.as_list(where)))
         except (ValueError, OSError) as e:
             notify_error(e, prefix='Could not save the kit: ')
             return
+        if mode != 'cache':  # (that kit has none of them)
+            state['places_kept'] = shown
+            guard_places()
         notify_ok(f'Saved the kit "{name}"')
 
     def use_hf_home() -> bool:
@@ -978,13 +1018,12 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
         if dialog.is_deleted:
             return
         plan: vast.Plan | None = state['plan']
-        clashes = plan.collisions() if plan else []
+        clash = clash_text(plan) if plan else ''
         msgs = []
         if plan and state.get('free') is not None and plan.total > state['free']:
             msgs.append(f'Needs {hub.human_size(plan.total)} but only {hub.human_size(state["free"])} is free there.')
-        if clashes:
-            msgs.append(f'{len(clashes)} file(s) would get the same name (e.g. {clashes[0]}): '
-                        'keep the folders or use a folder per repo.')
+        if clash:
+            msgs.append(clash)
         if plan is not None and not plan.items:
             msgs.append('No file matches.')
         warn.clear()
@@ -993,7 +1032,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
             ui.label(' '.join(msgs)).classes('text-sm')
         warn.set_visibility(bool(msgs))
         # Send waits for the token check too: until it is done, nobody knows whether the token should go.
-        start_btn.set_enabled(bool(plan and plan.items) and not clashes and not state.get('starting', False)
+        start_btn.set_enabled(bool(plan and plan.items) and not clash and not state.get('starting', False)
                               and 'send_token' in state and not waits_for_hf_home())
 
     def replan() -> None:
@@ -1001,13 +1040,16 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
             return
         try:
             plan = vast.build_plan(sources, layout.value, vast.split_patterns(include.value),
-                                   vast.split_patterns(exclude.value), listed=state['listed'])
+                                   vast.split_patterns(exclude.value), listed=state['listed'],
+                                   overrides=chosen_places.chosen)
         except ValueError as e:
             state['plan'] = None
+            chosen_places.show(None, cache=layout.value == 'cache')
             summary.text = str(e)
             start_btn.disable()
             return
         state['plan'] = plan
+        chosen_places.show(plan, cache=layout.value == 'cache')
         skipped = f', {plan.skipped_by_filter} left out by the filter' if plan.skipped_by_filter else ''
         summary.text = f'{len(plan.items)} file(s), {hub.human_size(plan.total)}{skipped}'
         if plan.items:
@@ -1071,9 +1113,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None, kit: kits.Kit
                 except OSError:  # the transfer runs: a settings file that cannot be written must not stop here
                     log.warning('Could not save the last destination', exc_info=True)
             state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
-            if not client.is_deleted:
-                with client:
-                    follow_job(st['id'], f'To vast.ai: {title}', conn)
+            follow_started(client, st['id'], f'To vast.ai: {title}', conn)
             if not dialog.is_deleted:
                 dialog.submit(True)
         finally:
@@ -1252,50 +1292,33 @@ def notify_vast_error(e: BaseException, prefix: str = '', card: vast.Conn | None
         notify_error(e, prefix)
 
 
-def follow_outcome(job_id: str, job: Job | None, conn: vast.Conn | None) -> str:
-    """Follow the transfer to its end and describe it. A changed host key anywhere but the attached address gets the
-    text that works there: the page shows no "Forget this host's key" for it."""
-    try:
-        return vast.describe_outcome(vast.follow(job_id, job, conn))
-    except vast.HostKeyChanged as e:
-        text = host_key_text(e, vast.attached())
-        if text == str(e):
-            raise
-        raise vast.VastError(text) from e
-
-
-_following: dict[tuple[str, str], Job] = {}  # (instance, transfer id) -> the Activity job mirroring it
-
-
 def follow_job(job_id: str, title: str, conn: vast.Conn | None = None) -> Job:
     """A job in the Activity panel that mirrors a transfer on the instance (one per transfer: pressing Follow on a
     transfer that is already followed does not open a second ssh watch)."""
     conn = conn or vast.attached()
-    key = (conn.key if conn else '', job_id)
-    if (existing := _following.get(key)) is not None and existing.active:
+    if (existing := follows.running(conn, job_id)) is not None:
         ui.notify('Already followed in the Activity panel')
         return existing
 
     saves = title.startswith(SAVE_PREFIX)
 
-    def work(job: Job) -> str:
-        job.set(message='Starting on the instance...')
-        outcome = follow_outcome(job_id, job, conn)
-        if saves:  # stays on the finished job in the Activity panel: what was checked, or what is NOT saved
-            job.warning = ' '.join(outcome.splitlines()[1:])  # for the Windows alert: every tab may be closed
-            job.set(message=job.warning or outcome, detail='')
-        return outcome
-
     def left_out(job: Job) -> None:
         for text in job.result.splitlines()[1:]:  # "NOT saved: ...", newer files or left out: not in the green message
             ui.notify(text, type='warning', multi_line=True, close_button=True, timeout=20000)
 
-    job = run_job(title, work, icon='cloud_upload', limited=False, after=left_out if saves else None,
-                  success=lambda job: f'Saved: {job.result.splitlines()[0]}' if saves else f'Sent: {job.result}')
-    for k in [k for k, j in _following.items() if not j.active]:
-        del _following[k]
-    _following[key] = job
-    return job
+    return follows.start(job_id, title, conn, saves, lambda work: run_job(
+        title, work, icon='cloud_upload', limited=False, after=left_out if saves else None,
+        success=lambda job: f'Saved: {job.result.splitlines()[0]}' if saves else f'Sent: {job.result}'))
+
+
+def follow_started(client: Client, job_id: str, title: str, conn: vast.Conn) -> None:
+    """``follow_job`` for what ``client`` has just started, which can take a minute. When its tab was closed meanwhile,
+    the transfer is followed all the same: its card and its alert do not need the tab."""
+    if not client.is_deleted:
+        with client:
+            follow_job(job_id, title, conn)
+    elif follows.running(conn, job_id) is None:
+        follows.start(job_id, title, conn, title.startswith(SAVE_PREFIX))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1966,11 +1989,12 @@ async def save_dialog(conn: vast.Conn, paths: list[str], hidden: bool = False, o
                                          ok_color='negative') or dialog.is_deleted:
                         return
                     public_ok = True
-            vast.remember_upload_target(kind, repo_id, plan['folder'])
+            try:
+                vast.remember_upload_target(kind, repo_id, plan['folder'])
+            except OSError:  # the save runs: a settings file that cannot be written must not stop here
+                log.warning('Could not save the last place for saves', exc_info=True)
             state['started'] = True
-            if not client.is_deleted:
-                with client:
-                    follow_job(st['id'], SAVE_PREFIX + title, conn)
+            follow_started(client, st['id'], SAVE_PREFIX + title, conn)
             if not dialog.is_deleted:
                 dialog.submit(True)
         except Exception as e:  # noqa: BLE001
@@ -2326,6 +2350,7 @@ async def vast_page() -> None:
             return
         state['jobs_ticket'] += 1
         vast.keep_jobs(now, started, info['jobs'])
+        follows.heard(conn, info['jobs'], started)
         state['jobs_conn'], state['jobs'], state['jobs_at'] = now, info['jobs'], time.monotonic()
         render_jobs()
 
@@ -2694,11 +2719,13 @@ async def vast_page() -> None:
         # Every time, not only when the instance changed: the cards act on this Conn, so it must be the newest
         # address of the instance their list comes from.
         state['jobs_conn'] = conn
+        asked = time.monotonic() - (vast.JOBS_SHARE_SECONDS if shared else 0)
         state['jobs_inflight'] = ticket  # the newest request; an older one still hanging does not count
         try:
             r = await run.io_bound(lambda: vast.shared_jobs(conn, fresh=not shared))
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown():
                 state['jobs'], state['jobs_at'] = r.get('jobs', []), time.monotonic()
+                follows.heard(conn, state['jobs'], asked)
                 render_jobs()
         except Exception as e:  # noqa: BLE001
             # Not when another tab reconnected the instance at a new address meanwhile: the error came from the old
@@ -2734,6 +2761,7 @@ async def vast_page() -> None:
         await load_jobs()
 
     async def retry(st: dict, with_token: bool | None = None) -> None:
+        client = ui.context.client
         conn = state.get('jobs_conn')
         if conn is None:
             return
@@ -2750,8 +2778,9 @@ async def vast_page() -> None:
         except Exception as e:  # noqa: BLE001
             notify_vast_error(e, card=state['shown'])
             return
-        follow_job(st['id'], f'To vast.ai: {st.get("title") or st["id"]}', conn)
-        await load_jobs()
+        follow_started(client, st['id'], f'To vast.ai: {st.get("title") or st["id"]}', conn)
+        if not client.is_deleted:
+            await load_jobs()
 
     async def retry_the_save(st: dict, conn: vast.Conn) -> None:
         client = ui.context.client
@@ -2760,9 +2789,10 @@ async def vast_page() -> None:
         except Exception as e:  # noqa: BLE001
             notify_vast_error(e, card=state['shown'])
             return
-        if started and not client.is_deleted:
-            follow_job(st['id'], follow_title(st), conn)
-            await load_jobs()
+        if started:
+            follow_started(client, st['id'], follow_title(st), conn)
+            if not client.is_deleted:
+                await load_jobs()
 
     async def forget(st: dict) -> None:
         conn = state.get('jobs_conn')
@@ -2770,6 +2800,7 @@ async def vast_page() -> None:
             return
         try:
             await run.io_bound(vast.forget_transfer, st['id'], conn)
+            follows.forget(conn, st['id'])
         except Exception as e:  # noqa: BLE001
             notify_vast_error(e, card=state['shown'])
         await load_jobs()

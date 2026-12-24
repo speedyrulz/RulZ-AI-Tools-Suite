@@ -102,6 +102,18 @@ on its own.
 `*.bin, *.pt, onnx/*`. Patterns match the file name or its path in the repo; letter case does not matter. Handy for
 repos that ship the same weights in several formats.
 
+**Where each file goes** (optional, since version 1.25.0): give single files a folder of their own, for example to fill
+ComfyUI's whole `models` folder in one go.
+
+1. Set the folder at the top to the base folder, such as `/workspace/ComfyUI/models`.
+2. Open **Where each file goes** and tick files.
+3. Click **Put ticked files in...** and choose `vae`, `loras`, `text_encoders`... or type another folder, such as
+   `loras/flux`, and click **Put**.
+
+The table shows where every file will land; a pin marks the places you chose. A file keeps its name. **Reset ticked** and
+**Reset all** go back to what the layout says. All files stay below the one base folder. **Save as kit** keeps the places;
+the transfer list does not. The Hugging Face cache has its own places, so it is not possible with that layout.
+
 Click **Send**.
 
 </details>
@@ -123,7 +135,11 @@ instance** on the vast.ai page. There:
   only if the transfer's last start did.
 - **Retry with token** appears on a failed transfer that ran without your token (for example when the app could not
   check whether a repo is private). It starts the transfer again with the token.
-- **Follow** shows a running transfer in the Activity panel again, for example after you restarted the app.
+- **Follow** shows a running transfer in the Activity panel again.
+- **After a restart of the app** (since version 1.25.0), it takes up the transfers it was following by itself, as long as
+  the same instance is attached. You see how they ended, and still get the Windows notification. When the instance cannot
+  be reached, the app tries for about ten minutes. Then the card says so, without calling the transfer failed; opening
+  the vast.ai page later catches up.
 - The bin button removes a finished transfer from the list (and its leftover half-downloaded files); the files that
   arrived stay.
 - A transfer whose instance was stopped or restarted shows as **stopped**; **Retry** carries on from the files that
@@ -161,6 +177,8 @@ Good to know:
 - **Something is not there any more** (deleted, renamed, or no access): the dialog names it, and **Send** stays off until you
   click **Go on with the rest** or **Cancel**. When the Hub just cannot be reached, it offers **Try again**.
 - **Into the Hugging Face cache**: the kit uses the `HF_HOME` of each instance, unless you typed a folder of your own.
+- **Places for single files** are kept too. When such a file is no longer on the Hub, the dialog says so and never uses its
+  place for another file. Versions 1.18.0 to 1.24.0 cannot open a kit with places, but leave it alone.
 - To change a kit, click **Send** on its card, change the dialog, and **Save as kit** under the same name. The app asks
   first, and names what the kit would lose. The pencil renames a kit, the bin deletes it. Neither touches your files.
 - Kits are in the app's settings file on your computer. They hold no token and no instance. An older version of the app

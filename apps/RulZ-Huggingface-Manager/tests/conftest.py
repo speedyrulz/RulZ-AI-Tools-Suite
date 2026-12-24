@@ -47,10 +47,15 @@ def nothing_remembered(monkeypatch, tmp_path):
     app = str(Path(__file__).resolve().parents[1])
     if app not in sys.path:
         sys.path.insert(0, app)
-    from rulz_hf_manager import depcheck, hub, vast
+    from rulz_hf_manager import depcheck, hub, jobs, vast
+    from rulz_hf_manager.ui import follows
     monkeypatch.setattr(depcheck, 'STAMP', tmp_path / 'depcheck-stamp')
     hub._listings_changed()
     vast._jobs_shared.clear()
+    follows._following.clear()
+    follows._asking = None
+    jobs.manager.store._follows.clear()
+    jobs.manager.store._over.clear()
 
 
 @pytest.fixture(autouse=True)

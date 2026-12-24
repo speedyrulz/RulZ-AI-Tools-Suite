@@ -126,7 +126,8 @@ class World:
     def field(self, kind, key: str = ''):
         """The dialog's folder box (no key), or its input labelled ``key``; else its only element of ``kind``."""
         found = [e for e in self.dialog.descendants() if isinstance(e, kind)
-                 and (kind is not ui.input or e.props.get('label') == (key or None))]
+                 and (kind is not ui.input or e.props.get('label') == (key or None))
+                 and (kind is not ui.expansion or e.text == (key or 'Only some files'))]
         assert len(found) == 1, (kind, key, len(found))
         return found[0]
 
@@ -930,17 +931,17 @@ def test_a_kit_sends_in_its_layout_with_its_kind_and_version(world, layout, dest
     asyncio.run(main())
 
 
-# ---------------------------------------------------------------- newer kits
+# ---------------------------------------------------------------- kits that cannot be read
 
 OVERRIDDEN = {'v': 1, 'name': 'Newer', 'sources': [vast.Source('model', 'u/a').to_dict()], 'layout': 'flat',
               'dest': '/workspace/models',
               'overrides': [{'kind': 'model', 'repo_id': 'u/a', 'path': 'readme.md', 'dest': 'x/readme.md'}]}
 
 
-def test_a_kit_with_a_folder_per_file_is_neither_sent_nor_written_over(world):
+def test_a_kit_with_a_damaged_place_is_neither_sent_nor_written_over(world):
     config.get().vast_kits = [dict(OVERRIDDEN)]
     assert kits.list_kits() == [] and kits.unreadable() == 1 and kits.get('Newer') is None
-    with pytest.raises(ValueError, match='newer version'):
+    with pytest.raises(ValueError, match='damaged'):
         kits.save(kits.Kit('Other', [vast.Source('model', 'u/a')], overrides=OVERRIDDEN['overrides']))
     kits.rename_ref('model', 'u/a', 'u/new')
     assert not kits.delete('Newer') and not kits.rename('Newer', 'Mine')
