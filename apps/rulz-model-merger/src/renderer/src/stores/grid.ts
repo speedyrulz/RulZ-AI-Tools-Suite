@@ -109,6 +109,8 @@ interface GridStore {
   seed: number
   /** Seed rows: 1..GRID_MAX_SEEDS distinct seeds. */
   seeds: number[]
+  /** "Keep video clips": counts (and is shown) only with a workflow that makes video. */
+  clips: boolean
   grids: GridJob[]
   selectedId: string | null
   /** data: URLs of cell images, by "<gridId>/<file>". */
@@ -173,6 +175,7 @@ interface GridStore {
   removeSeedRow: (i: number) => void
   /** Gives every seed row a new random seed (all different). */
   rollSeeds: () => void
+  setClips: (on: boolean) => void
   /** Fills the Sweep form from a finished grid's request (Reopen): the recipe goes to the Merge store, the rest to this
    *  store, and the workflow is loaded again from its path. Resolves true when the workflow loaded without error; on
    *  failure a toast says so, the workflow is cleared and the rest stays filled. */
@@ -301,6 +304,7 @@ export const useGrid = create<GridStore>((set, get) => ({
   prompts: [''],
   seed: randomSeed(),
   seeds: randomSeeds(2),
+  clips: true,
   grids: [],
   selectedId: null,
   images: {},
@@ -452,6 +456,7 @@ export const useGrid = create<GridStore>((set, get) => ({
   addSeedRow: () => set({ seeds: addSeed(get().seeds) }),
   removeSeedRow: (i) => set({ seeds: removeSeed(get().seeds, i) }),
   rollSeeds: () => set({ seeds: randomSeeds(Math.max(1, get().seeds.length)) }),
+  setClips: (clips) => set({ clips }),
 
   loadRequest: async (req) => {
     const f = formFromRequest(req)
@@ -487,6 +492,7 @@ export const useGrid = create<GridStore>((set, get) => ({
       prompts: f.prompts,
       seed: f.seed,
       ...(f.seeds ? { seeds: f.seeds } : {}),
+      clips: f.clips,
       // Reopen keeps Use both cards on for a two-card sweep and checks it again; no tick is carried over. A one-card sweep
       // turns it off (as it clears the second setting), so Re-run never starts on two cards by surprise.
       twoGpus: two.twoGpus,
@@ -895,7 +901,9 @@ function requestFromForm(s: GridStore, report: boolean): GridRequest | null {
     prompts: s.prompts,
     seeds: s.seeds,
     seed: s.seed,
-    templatePath: s.template.path
+    templatePath: s.template.path,
+    // On a server reached by URL the switch is off: there are no clips, whatever was chosen before.
+    clips: s.template.clip ? s.clips && useApp.getState().settings?.connection.mode !== 'url' : undefined
   })
   if (!s.twoGpus) return req
   // On two cards the request carries the cards of the latest check, never a guess: no current answer, no request.
@@ -987,7 +995,10 @@ async function openWorkflow(path: string, of: 'grid' | 'test set'): Promise<bool
     const info = await invoke('grid:loadTemplate', path)
     if (seq !== templateSeq) return false
     if (!info) throw new Error('The file was not found.')
-    useGrid.setState({ template: info })
+    // Without a video there is nothing to choose: the setting waits at its default for the next workflow. A test set says nothing
+    // about clips, so another workflow starts with its default too.
+    const anew = !info.clip || (of === 'test set' && info.path !== useGrid.getState().template?.path)
+    useGrid.setState({ template: info, ...(anew ? { clips: true } : {}) })
     if (info.error) {
       toast.error(`The workflow ${info.name} has a problem: ${info.error}`)
       return false
@@ -1009,6 +1020,7 @@ function applyTemplate(info: GridTemplateInfo): void {
   const prompts = st.prompts.slice()
   // The template's own prompt fills an empty first row.
   if (!info.error && info.defaultPrompt && !(prompts[0] ?? '').trim()) prompts[0] = info.defaultPrompt
-  useGrid.setState({ template: info, prompts })
+  // On by default: a no was for the workflow it was said to.
+  useGrid.setState({ template: info, prompts, ...(info.clip && info.path === st.template?.path ? {} : { clips: true }) })
   if (!info.error) rememberTemplatePath(info.path)
 }

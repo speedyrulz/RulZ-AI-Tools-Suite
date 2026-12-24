@@ -10,6 +10,8 @@ in one window.
 
 - **Configurations:** create, duplicate, reorder and delete them. Tick the ones that belong together and start them all
   with **Start checked**.
+- **Switch to this server:** from the right-click menu or the tray, stop the servers that share a GPU or the port and
+  start this one. It asks before a render is stopped. New in 2.7.0.
 - **WSL or Windows:** each configuration has a **Runs in** choice: ComfyUI inside a WSL distro, or ComfyUI installed
   on Windows (a folder with a `venv` or `.venv`, or the portable build). New in 2.1.0.
 - **GPUs by name:** pick one or more cards, all cards, CPU only, or the least used card at start. Memory use, load
@@ -22,8 +24,24 @@ in one window.
   missing values and two configurations on the same GPU (a warning you can accept).
 - **Clean stop:** **Stop** sends Ctrl+C to ComfyUI and forces it only after the waiting time in **Preferences**.
   **Force stop**, shown while it is stopping, skips the wait, and a server stopped before ComfyUI has started ends at once.
+- **Asks before a render is stopped:** **Stop**, **Restart** and **Stop all** ask first when a server is rendering, and
+  can wait until its queue is done. New in 2.3.0.
+- **Restarts without losing the queue:** **Restart** can save the waiting jobs and queue them again on the restarted
+  server. New in 2.9.0.
+- **Keeps the PC awake** while a queue is running (can be switched off in **Preferences**). New in 2.3.0.
+- **Start-up report:** "2 custom nodes failed to load" under the server's name, with the reasons, the slowest nodes
+  and what is new. New in 2.5.0.
+- **Open folder:** the Output, Input, Models or Custom nodes folder of a configuration, opened in Explorer. New in
+  2.5.0.
+- **Drive and folder check:** a start is refused when a folder is on a drive that is not mounted; a missing folder or
+  little free space gives a warning. New in 2.6.0.
 - **Crash restart:** a configuration can restart by itself after a crash, a set number of times.
 - **Notifications:** Windows messages when a server is ready, crashes, is restarted or stops, and when WSL runs low on RAM.
+- **Queue finished and job failed:** a message when a queue of a minute or more is done, and at once when a job
+  fails; each finished job gets a line in the log. Jobs from RulZ Render count too, so both apps may show a message.
+  New in 2.4.0.
+- **Phone alerts:** a message through ntfy, Discord, a webhook or your own command when a server crashes, is not
+  restarted, stops answering, a job fails or a queue has finished. Off by default. New in 2.8.0.
 - **RAM:** how much RAM WSL has left (Windows RAM while only Windows servers run), next to the GPU readings, and a
   warning before a start when it is low.
 - **Server status:** each running server shows its queue and the VRAM it holds, and **Not responding** when it
@@ -66,33 +84,28 @@ in one window.
 
 ## What's new
 
-### 2.2.7
+### 2.9.0
 
-Fixes from an audit.
+**Restart and keep the queue.**
 
-- **Your configurations are safe when `config.json` cannot be read for a moment** (a backup or virus scanner holds it, a
-  network drive is not back yet). The launcher tries again for a second, then leaves the file alone. Before, it could
-  start empty and save over the file.
-- **A double click on Stop** no longer forces the server to stop, and one on **Start** in the list no longer stops it
-  again.
-- **Preferences** scrolls, so **OK** and **Cancel** stay on screen on small or scaled displays.
-- **`~/` in the extra arguments and option values** is your home folder in WSL. Before, ComfyUI made a folder named `~`.
-- **Windows configurations:** quotes around a path pasted with "Copy as path" are dropped from option values too.
-- **Graphics cards:** when `nvidia-smi` stops working, old readings are no longer shown as live. An `nvidia-smi.exe` in
-  the folder the launcher is started from is no longer used.
-- **Servers that keep running:** a failure of WSL itself no longer counts as a ComfyUI crash, so it is not restarted.
-- **Smaller fixes:** **Re-read from ComfyUI** no longer stays greyed out when you change the folder while it reads, the
-  list of WSL distros is asked for again if it failed, a server that sends odd or endless answers no longer blocks its
-  status, and Ctrl+C ends `rcl` cleanly (exit code 130). Names that look like HTML are shown as typed.
-- **From source:** needs only `PySide6-Essentials` now, and says so in a box when it is missing.
+- When **Restart** asks, **Now, and queue the jobs again** saves the waiting jobs, restarts the server and queues them again in the same order; a tick box adds the running job.
+- If the restart fails or the launcher is closed, the header offers the saved jobs with **Queue again** and **Discard**.
+- Jobs from RulZ Render, merges from RulZ Model Merger and paid API jobs cannot be saved; the box counts them first.
 
 ### Earlier versions
 
 <details>
-<summary>1.0.0 to 2.2.6</summary>
+<summary>1.0.0 to 2.8.0</summary>
 
 | Version | Highlights |
 | --- | --- |
+| **2.8.0** | **Phone alerts.** **Preferences** > **Phone alerts** > **Set up…** sends a message through ntfy, a Discord webhook, a JSON webhook or your own command when a server crashes, is not restarted again or stops answering, when a job fails and when a queue has finished, each with its own tick box, and a **Send a test** button. Only the server's name, counts, times, the node and error type and the exit code are sent. Off by default. |
+| **2.7.0** | **Switch to this server.** Right click a configuration (or use its submenu in the tray) to stop the servers that share a GPU or the port with it and start it. A rendering server is asked about first: now, **When the queue is done**, or **Cancel**. The same menus have **Start**, **Stop**, **Restart** and **Open in browser**. |
+| **2.6.0** | **Drive and folder check** before every start and restart. When a folder is on a drive that is not mounted (for example `/mnt/f` without drive F:), the start is refused and the message says what to do. A missing folder, or less free space than set in **Preferences** (20 GB, 0 is off), is a warning: a start by hand asks first, the others write it in the server's log. |
+| **2.5.0** | **Custom node start-up report.** When custom nodes fail to load, a line under the server's name says how many. **Start-up report** beside the tabs shows the failed ones with their reasons, the 10 slowest, what is new since the last start and the total import time, with **Copy**. Lines about failed nodes are red in the log. **Open folder** beside the tabs opens the Output, Input, Models or Custom nodes folder, following `--base-directory` and the folder options; for ComfyUI in WSL, WSL finds the folder. |
+| **2.4.0** | **Queue finished** and **job failed** messages. When a server's queue is done, a message says how it went, for example "Queue finished: 6 jobs, 1 failed, 2 h 10 min"; queues under a minute give none unless a job failed. A failed job is told at once, with the node and a short reason, at most one message a minute for each server. Both can be switched off in **Preferences** (on by default). The log gets a line for each finished job. Jobs from RulZ Render count too, so both apps may show a message. |
+| **2.3.0** | **Asks before a render is stopped.** **Stop**, **Restart** and **Stop all** ask first when a server is rendering: now, **When the queue is done**, or **Cancel**. **Stop when the queue is done** is also in the small menu next to **Stop**. What waits is shown in the list and the header, with a **Cancel** button. A waiting restart uses the settings of the moment you clicked, and if it cannot be done, the old server keeps running. The question on closing the launcher names the servers that would lose their job. **Keep the PC awake while a queue is running** (**Preferences**, on by default): Windows does not go to sleep by itself during a render. `rcl` and the control service still stop at once, without asking. The notice about changed settings and the server's status now stand under the header, so the buttons fit in a small window. |
+| **2.2.7** | Fixes from an audit. **Your configurations are safe when `config.json` cannot be read for a moment** (a backup or virus scanner holds it, a network drive is not back yet). The launcher tries again for a second, then leaves the file alone. Before, it could start empty and save over the file. **A double click on Stop** no longer forces the server to stop, and one on **Start** in the list no longer stops it again. **Preferences** scrolls, so **OK** and **Cancel** stay on screen on small or scaled displays. **`~/` in the extra arguments and option values** is your home folder in WSL. Before, ComfyUI made a folder named `~`. **Windows configurations:** quotes around a path pasted with "Copy as path" are dropped from option values too. **Graphics cards:** when `nvidia-smi` stops working, old readings are no longer shown as live. An `nvidia-smi.exe` in the folder the launcher is started from is no longer used. **Servers that keep running:** a failure of WSL itself no longer counts as a ComfyUI crash, so it is not restarted. **Smaller fixes:** **Re-read from ComfyUI** no longer stays greyed out when you change the folder while it reads, the list of WSL distros is asked for again if it failed, a server that sends odd or endless answers no longer blocks its status, and Ctrl+C ends `rcl` cleanly (exit code 130). Names that look like HTML are shown as typed. **From source:** needs only `PySide6-Essentials` now, and says so in a box when it is missing. |
 | **2.2.6** | Small fixes. **Import from ~/.bashrc** keeps replaced variables where they are (rows that use them still come after). A start that fails on an option a new ComfyUI no longer has says so in the log, reads the option list again and is not crash-restarted. `rcl --stop` and `POST /stop` also stop a running server whose configuration was deleted. Windows configurations show a Windows example path, and a few texts no longer mention only WSL. |
 | **2.2.5** | Less memory. With a very long log (**Log lines kept per instance** at 200,000), searching or saving it no longer needs 60 to 190 MB extra for a moment. Commands from **rcl** and the control service no longer leave a little memory behind each time. |
 | **2.2.4** | A server that keeps running is shown as stopped about a second sooner after it ended, and the check on it starts no new process in WSL while it waits. |

@@ -12,6 +12,7 @@ import { PythonToolSection } from '../components/settings/PythonToolSection'
 import { RagSection } from '../components/settings/RagSection'
 import { VoiceSection } from '../components/settings/VoiceSection'
 import { Button, Field, Input, Kbd, NumberInput, Select, Switch, Textarea } from '../components/ui'
+import { usePageTarget } from '../hooks/usePageTarget'
 import { SHORTCUTS } from '../hooks/useShortcuts'
 import { invoke } from '../lib/api'
 import { openFolder } from '../lib/openFolder'
@@ -93,6 +94,7 @@ export function SettingsPage() {
   }
   // Leaving the page saves what is still waiting.
   useEffect(() => () => flushLoad(), [])
+  usePageTarget('settings', (t) => t.view === 'engine' && document.getElementById('settings-engine')?.scrollIntoView({ block: 'start' }))
 
   if (!settings) return null
 
@@ -300,6 +302,9 @@ export function SettingsPage() {
           </Field>
           <Field inline label="Close to system tray" hint="The close button hides the window to the tray; use Quit in the tray menu to exit">
             <Switch checked={settings.closeToTray} onCheckedChange={(v) => void update({ closeToTray: v })} />
+          </Field>
+          <Field inline label="Notify when a long job ends" hint="A Windows notification when a benchmark, dataset, practice run, download or build finishes or fails while you are in another app">
+            <Switch checked={settings.notifyWhenDone} onCheckedChange={(v) => void update({ notifyWhenDone: v })} />
           </Field>
         </Card>
 

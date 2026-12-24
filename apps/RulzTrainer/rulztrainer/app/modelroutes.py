@@ -11,10 +11,11 @@ model's files must never look free to delete)."""
 from __future__ import annotations
 
 from fastapi import Depends
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer import modelstore
 
+from .answers import JSONResponse
 from . import trainroutes
 from .security import ApiError
 
