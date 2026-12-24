@@ -15518,7 +15518,8 @@ async def blind_test_compare(test_dir, results: dict, cols: list[dict], on_vote=
     if len(cols) < 2:
         ui.notify("This test has fewer than two columns to compare.", type="warning")
         return
-    options = {i: f"{c['label']} at strength {c['strength']:.2f}" for i, c in enumerate(cols)}
+    options = {i: f"{lt_column_name(c['label'], c['strength'])} at strength {c['strength']:.2f}"
+               for i, c in enumerate(cols)}
     with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
         ui.label("Blind compare").classes("rz-setting-title")
         hint("Pick two columns. You then see their pictures of the same prompt and seed side by side, in a random "
@@ -16363,8 +16364,8 @@ def lt_parse_numbers(text, what: str, whole: bool) -> list:
     return out
 
 
-def lt_count(n_files: int, n_soups: int, strengths, prompts, seeds) -> int:
-    return (n_files + n_soups) * len(strengths) * len(prompts) * len(seeds)
+def lt_count(n_files: int, n_soups: int, strengths, prompts, seeds, once: bool = False) -> int:
+    return loratest.picture_count(n_files + n_soups, strengths, len(prompts), len(seeds), once)
 
 
 def lt_estimate_text(pictures: int, n_gpus: int) -> str:
@@ -16574,7 +16575,77 @@ def lt_score_text(cell) -> str:
         return "-" if not isinstance(v, (int, float)) else f"{v:.1f}"
 
     cell = cell or {}
-    return f"face {one(cell.get('face'))} · body {one(cell.get('body'))} · gold {one(cell.get('gold'))}"
+    text = f"face {one(cell.get('face'))} · body {one(cell.get('body'))} · gold {one(cell.get('gold'))}"
+    if cell.get("clarity") is not None:
+        text += f" · clarity {one(cell['clarity'])}"
+    if cell.get("frame"):
+        text += f" · framing {cell['frame']}"
+    if cell.get("copy") is not None:
+        text += f" · closest photo {cell['copy']:.2f} ({cell.get('copy_of')})"
+    return text
+
+
+def lt_column_name(label: str, strength: float) -> str:
+    """A column's LoRA name; strength 0 is the base model without any LoRA, whoever's column it is."""
+    return "No LoRA" if loratest.strength_name(float(strength)) == "0.00" else label
+
+
+def lt_framing_text(framing) -> str:
+    """"7 of 8" for a column's framing count ("-" when it was not measured)."""
+    return f"{framing['kept']} of {framing['counted']}" if isinstance(framing, dict) and framing.get("counted") else "-"
+
+
+def lt_measure_marks(entry: dict) -> list[str]:
+    """The words a picture or column is marked with: "framing lost", "soft", "copy" (testmeasures.py)."""
+    out = []
+    if entry.get("kept") is False:
+        out.append("framing lost")
+    if entry.get("soft") is True:
+        out.append("soft")
+    copied, limit, copy = entry.get("copied"), entry.get("copy_limit"), entry.get("copy")
+    if copied or (limit is not None and copy is not None and "copied" not in entry and copy > limit):
+        out.append("copy")
+    return out
+
+
+def lt_winner_line(results: dict, labels: dict) -> str:
+    """The winner's line ("" without one). Strength 0 is the base model, no LoRA's; "No save scored higher" is left
+    out of a stopped test, whose saves may never have been rendered."""
+    winner = results.get("winner")
+    if not winner:
+        return ""
+    comb = winner.get("combined") if winner.get("combined") is not None else "-"
+    who = f"{labels.get(winner['contestant'], winner['contestant'])} at strength {float(winner['strength']):.2f}"
+    if loratest.strength_name(float(winner["strength"])) == "0.00":
+        who = "no LoRA (strength 0)"
+        if results.get("complete") is not False:
+            comb = f"{comb}. No save scored higher."
+    return f"Winner: {who}, combined {comb}"
+
+
+def lt_best_line(results: dict, labels: dict) -> str:
+    """"Best strength: ..." per LoRA ("" without any). A LoRA the base model beat has none, not 0.00."""
+    none = "none" if results.get("complete") is False else "none (no LoRA scored highest)"
+    parts = [f"{labels.get(cid, cid)} " + (none if loratest.strength_name(float(s)) == "0.00" else f"{float(s):.2f}")
+             for cid, s in (results.get("best_strength") or {}).items() if s is not None]
+    return "Best strength: " + " · ".join(parts) if parts else ""
+
+
+def lt_suggestion_lines(results: dict, labels: dict) -> list[str]:
+    """The advisory suggestion under the winner, then what was not checked and why ([] for a test without measures)."""
+    s = results.get("suggested")
+    if not isinstance(s, dict):
+        return []
+    if s.get("contestant") is None or s.get("strength") is None:
+        lines = [f"No suggestion: {s.get('why')}"]
+    else:
+        lines = [f"Suggested (advice only): {labels.get(s['contestant'], s['contestant'])} at strength "
+                 f"{float(s['strength']):.2f}. {s.get('why')}"]
+    if s.get("not_checked"):
+        lines.append("Not checked: " + ", ".join(s["not_checked"]) + ".")
+    measures = results.get("measures") or {}
+    lines += [str(m["note"]) for m in measures.values() if isinstance(m, dict) and m.get("note")]
+    return lines
 
 
 def lt_grid_model(spec: dict, results: dict) -> dict:
@@ -16588,8 +16659,11 @@ def lt_grid_model(spec: dict, results: dict) -> dict:
     win = results.get("winner") or {}
     best = results.get("best_strength") or {}
     columns = []
-    for c in contestants:
+    once = loratest.without_once(spec, spec.get("strengths") or [])  # strength 0: the first contestant's column only
+    for i, c in enumerate(contestants):
         for s in spec.get("strengths") or []:
+            if once and i and loratest.strength_name(float(s)) == "0.00":
+                continue
             columns.append({"contestant": c["id"], "label": labels[c["id"]], "strength": float(s),
                             "kind": c.get("kind", "file"), "stats": stats.get((c["id"], key(s))) or {},
                             "winner": win.get("contestant") == c["id"] and win.get("strength") is not None
@@ -16717,7 +16791,7 @@ def lt_remote_precheck(spec: dict) -> str | None:
     if any(len(s.get("of") or []) < 2 for s in spec.get("soups") or []):
         return "Each soup needs two or more LoRAs."
     total = lt_count(len(spec["contestants"]), len(spec.get("soups") or []), spec["strengths"], spec["prompts"],
-                     spec["seeds"])
+                     spec["seeds"], loratest.without_once(spec, spec["strengths"]))
     if total > loratest.MAX_CELLS:
         return f"{total} pictures is more than the {loratest.MAX_CELLS} a test may render"
     return None
@@ -17014,11 +17088,13 @@ def lt_number_list(values, what: str, whole: bool) -> list:
 
 
 def lt_form_spec(name, picks: list[dict], prompts: list[dict], seeds, strengths, soups: list[list[int]],
-                 devices: list[str], base: Path | None = None) -> tuple[dict | None, str, int]:
+                 devices: list[str], base: Path | None = None, no_lora: bool = False) -> tuple[dict | None, str, int]:
     """(spec or None, the refusal or "", pictures) from what a form holds: picks [{"path", "config", "label", "run_id"
     (, "spec_lora", "spec_config" for an instance's file)}] in order (c1, c2, ...), prompts [{"text", "kind"}], seeds
     and strengths as text ("1, 2", lt_parse_numbers) or lists of numbers (lt_number_list), soups as lists of indexes
-    into picks, devices the GPUs to render on (the classic page passes the ticked ones no job holds). The classic
+    into picks, devices the GPUs to render on (the classic page passes the ticked ones no job holds). no_lora ("Also
+    render without the LoRA"): strength 0 is added and rendered once for the whole test (the spec's without_once). The
+    classic
     form's current() and the new UI's check and Start build the spec here; the full validation comes after."""
     try:
         seeds = (lt_parse_numbers(seeds, "Seeds", True) if isinstance(seeds, str)
@@ -17028,7 +17104,11 @@ def lt_form_spec(name, picks: list[dict], prompts: list[dict], seeds, strengths,
     except ValueError as e:
         return None, str(e), 0
     soups = [list(s) for s in soups]
-    n = lt_count(len(picks), len(soups), strengths, prompts, seeds)
+    if no_lora and strengths and not any(loratest.strength_name(s) == "0.00" for s in strengths):
+        strengths = [0.0, *strengths]
+    # once only when strength 0 is there to be shared: an empty Strengths field has none, and counted no pictures less
+    n = lt_count(len(picks), len(soups), strengths, prompts, seeds,
+                 loratest.without_once({"without_once": no_lora}, strengths))
     if not picks:
         return None, "Pick at least one LoRA file.", n
     if not prompts:
@@ -17037,7 +17117,10 @@ def lt_form_spec(name, picks: list[dict], prompts: list[dict], seeds, strengths,
         return None, "Each soup needs two or more LoRAs.", n
     if not devices:
         return None, "Pick a GPU that no training job is using.", n
-    return lt_build_spec(name, picks, prompts, seeds, strengths, soups, devices, base=base), "", n
+    spec = lt_build_spec(name, picks, prompts, seeds, strengths, soups, devices, base=base)
+    if no_lora:
+        spec["without_once"] = True
+    return spec, "", n
 
 
 def lt_local_busy(gpus: list[str], intruders: Path | None = None) -> dict[str, str]:
@@ -17316,11 +17399,12 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
     winner = results.get("winner")
     labels = {c["id"]: c.get("label") or c["id"] for c in results.get("contestants") or []}
     if winner:
-        ui.label(f"Winner: {labels.get(winner['contestant'], winner['contestant'])} at strength "
-                 f"{float(winner['strength']):.2f}, combined {winner.get('combined') if winner.get('combined') is not None else '-'}") \
-            .classes("rz-step-title")
+        ui.label(lt_winner_line(results, labels)).classes("rz-step-title")
     else:
         hint("No winner: nothing was scored.")
+    for line in lt_suggestion_lines(results, labels):
+        hint(line)
+    measured = isinstance(results.get("measures"), dict)  # (a test of an older Trainer: no measure columns)
     if results.get("complete") is False:
         hint("This test was stopped early. The grid shows the pictures that were rendered.", warn=True)
     if results.get("scale") == "references":
@@ -17328,24 +17412,29 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
              "do not compare with the Monitor's or Previous Runs' numbers.", warn=True)
     elif results.get("scale_note"):
         hint(str(results["scale_note"]))
-    best = results.get("best_strength") or {}
-    if best:
-        ui.label("Best strength: " + " · ".join(f"{labels.get(cid, cid)} {float(s):.2f}" for cid, s in best.items())) \
-            .classes("rz-hint")
+    best_line = lt_best_line(results, labels)
+    if best_line:
+        ui.label(best_line).classes("rz-hint")
 
     # the column table: one row per contestant x strength
     def num(v):
         return "-" if not isinstance(v, (int, float)) else f"{v:.1f}"
 
-    table_rows = [{"key": f"{c['contestant']}-{c['strength']:.2f}", "lora": c["label"], "strength": f"{c['strength']:.2f}",
+    table_rows = [{"key": f"{c['contestant']}-{c['strength']:.2f}", "lora": lt_column_name(c["label"], c["strength"]),
+                   "strength": f"{c['strength']:.2f}",
+                   "framing": lt_framing_text(c["stats"].get("framing")), "clarity": num(c["stats"].get("clarity")),
+                   "copy": "-" if c["stats"].get("copy") is None else f"{c['stats']['copy']:.2f}",
                    "face": num(c["stats"].get("face")), "body": num(c["stats"].get("body")),
                    "gold": num(c["stats"].get("gold")), "combined": num(c["stats"].get("combined")),
                    "n": c["stats"].get("n", 0),
-                   "result": "winner" if c["winner"] else ("best strength" if c["best"] else "")} for c in cols]
+                   "result": " · ".join((["winner"] if c["winner"] else ["best strength"] if c["best"] else [])
+                                        + lt_measure_marks(c["stats"]))} for c in cols]
     columns = [{"name": k, "label": lbl, "field": k, "align": "left" if k in ("lora", "result") else "right",
                 "sortable": True} for k, lbl in (("lora", "LoRA"), ("strength", "Strength"), ("face", "Face"),
                                                  ("body", "Body"), ("gold", "Gold"), ("combined", "Combined"),
-                                                 ("n", "n"), ("result", ""))]
+                                                 ("n", "n"), *((("framing", "Framing kept"), ("clarity", "Clarity"),
+                                                                ("copy", "Closest photo")) if measured else ()),
+                                                 ("result", ""))]
     ui.table(columns=columns, rows=table_rows, row_key="key", pagination={"rowsPerPage": 0}) \
         .props("flat dense hide-pagination").classes("w-full")
 
@@ -17399,12 +17488,15 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
             ui.element("div")
             for c in cols:
                 with ui.element("div").classes("rz-lt-head" + (" rz-lt-win" if c["winner"] else "")):
-                    ui.label(c["label"]).classes("rz-shot-title").style("padding: 0")
+                    ui.label(lt_column_name(c["label"], c["strength"])).classes("rz-shot-title").style("padding: 0")
                     ui.label(f"strength {c['strength']:.2f}" + ("  ·  winner" if c["winner"] else
                                                                   "  ·  best" if c["best"] else "")).classes("rz-hint")
                     comb = c["stats"].get("combined")
                     ui.label(f"combined {num(comb)}").classes("rz-hint")
-                    if on_pick is not None:
+                    if measured:
+                        ui.label("  ·  ".join([f"framing {lt_framing_text(c['stats'].get('framing'))}",
+                                              *lt_measure_marks(c["stats"])])).classes("rz-hint")
+                    if on_pick is not None and loratest.strength_name(c["strength"]) != "0.00":
                         ui.button("Pick", on_click=lambda _, cid=c["contestant"], s=c["strength"]: on_pick(cid, s),
                                   color=None).props("outline dense no-caps")
             for row in rows:
@@ -17421,10 +17513,13 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
                         img = ui.image(url).props("fit=contain loading=lazy").classes("w-full rz-imgbg")
                         if open_image is not None:
                             img.classes("cursor-pointer")
-                            img.on("click", lambda _, u=url, t=f"{col['label']} at {col['strength']:.2f}, prompt "
+                            img.on("click", lambda _, u=url, t=f"{lt_column_name(col['label'], col['strength'])} at "
+                                   f"{col['strength']:.2f}, prompt "
                                    f"{row['prompt_index'] + 1}, seed {row['seed']}": open_image(u, t))
                         comb = cell.get("combined")
-                        ui.label(num(comb)).classes("rz-lt-score")
+                        limit = col["stats"].get("copy_limit")
+                        marks = lt_measure_marks({**cell, "copy_limit": limit})
+                        ui.label("  ·  ".join([num(comb), *marks])).classes("rz-lt-score")
                         ui.tooltip(lt_score_text(cell))
 
 
@@ -18095,6 +18190,9 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             strengths_in = ui.input("Strengths", value="0.8, 1.0, 1.2").props("dense").classes("w-56")
             with strengths_in:
                 ui.tooltip("1.0 is the LoRA exactly as the probes render it. Allowed: 0 to 2.")
+        base_in = ui.checkbox("Also render without the LoRA", value=True)
+        hint("Adds one shared column with no LoRA (strength 0), one more picture per prompt and seed. The framing, "
+             "softness and suggestion are judged against it.")
 
     with card():
         subhead("3. Seed soups (optional)")
@@ -18476,7 +18574,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             soups.append(idx)
         devices = [g for g, cb in gpu_boxes.items() if cb.value and cb.enabled and g not in st["held"]]
         spec, why, n = lt_form_spec(name_in.value, picks, st["prompts"], seeds_in.value, strengths_in.value, soups,
-                                    devices)
+                                    devices, no_lora=bool(base_in.value))
         if spec is None:
             return None, why, n
         if is_remote():
@@ -18513,7 +18611,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             refusal.text, refusal.visible = st["refused"], True
         start_btn.set_enabled(spec is not None and not live)
 
-    for w in (seeds_in, strengths_in, name_in):
+    for w in (seeds_in, strengths_in, name_in, base_in):
         w.on_value_change(changed)
 
     async def start() -> None:
