@@ -1,4 +1,4 @@
-"""0.13.7, fixes of an audit: writes that gave up on a lock, holding entries without files, holding folders that could not
+"""0.13.8, fixes of an audit: writes that gave up on a lock, holding entries without files, holding folders that could not
 be read, crafted model files the pickle check passed, messages of closed dialogs, and the start scripts."""
 import asyncio
 import binascii

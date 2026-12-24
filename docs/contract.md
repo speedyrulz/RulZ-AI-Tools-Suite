@@ -474,7 +474,7 @@ Name `.rulz-model-trash` (already skipped by scans). Location per file, which mu
 the file (checked with `st_dev`) and **not inside any root** (checked by real path):
 
 - Windows: `<drive>:\.rulz-model-trash` for a file on drive `<drive>:`, or on the local drive a junction in its path leads
-  to (0.13.7). UNC and network paths: delete refused ("no
+  to (0.13.8). UNC and network paths: delete refused ("no
   holding folder for network paths").
 - WSL: `~/.rulz-model-trash` when the file's real folder is on the home folder's filesystem;
   `/mnt/<x>/.rulz-model-trash` when the file's real folder (links resolved) is under `/mnt/<x>/`; anything else
@@ -1220,7 +1220,7 @@ What is removed, and every check before it, is unchanged; only the number of hel
   emptied stays held, and the next Empty or auto-empty tries it again. (0.3.0: an Empty by hand of a `held` entry
   with files missing removes what is there, then the journal, so a half-finished Empty can be retried; the
   auto-empty leaves an entry with files missing alone. An entry stuck in `moving` is not emptied, see
-  0.13.7 for the one exception.) An entry the helper removed just before it
+  0.13.8 for the one exception.) An entry the helper removed just before it
   died is reported as not emptied; the Holding tab's next listing shows it gone. Shutdown is checked between batches.
 - **Helper starts** (counted around `wsl.run_agent`) for N entries of one WSL holding folder: plan, confirm and
   removal once each (3) instead of 3N, plus one removal run per further 25 ids or 8,000 characters. Measured: N = 10,
@@ -1441,7 +1441,7 @@ styles (the design guide could not be read).
 
 - Only `.ckpt`, `.pt`, `.pth`, `.bin`. Opcodes are walked with `pickletools.genops`; nothing is ever unpickled or
   imported. Zip layouts (every `.pkl` entry), raw layouts (any protocol, several streams in a row) and
-  PyTorch's old tar layout (0.13.7) are read.
+  PyTorch's old tar layout (0.13.8) are read.
 - One byte budget of 64 MiB per file. A file is a pickle when a walk reaches `STOP`, starts with `PROTO`, or met a
   reference or a call before it broke; a failed probe is read again with the full budget before a file is called
   `not-pickle`. Bytes behind the last clean stream are raw storage only when the broken walk recorded nothing at all.
@@ -1482,7 +1482,7 @@ styles (the design guide could not be read).
   raises code `incomplete`, `held()` reports `emptiable` false, `plan_action('empty')` refuses ("The move into the
   holding folder did not finish for this entry, so Empty is switched off for it. Restore puts back the files that are
   there."), and Empty all skips it. *Restore* stays on: it puts back the files present and skips missing ones.
-  (0.13.7: with none of its files present there is nothing to restore, and Empty by hand takes the entry off the list.)
+  (0.13.8: with none of its files present there is nothing to restore, and Empty by hand takes the entry off the list.)
 - **An entry in state `held` with files missing** (or with no files or no entry folder left) can be emptied by hand:
   Empty removes what is there, then the journal. The auto-empty leaves it alone.
 - **The auto-empty binds each file to its journal identity**: size, mtime_ns and inode must match the journal's
@@ -2526,7 +2526,13 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
 - **`action_history`** parses a line again only for the rows it returns. **`records_csv`** encodes while it writes.
 - **Page.** The Library table's rows are held once per browser tab (`_drawn_rows` is the table's own list: never edit it).
 
-# 0.13.7: fixes of an audit
+# 0.13.7: links from workflows
+
+- `missing_links` accepts a ref's `url` only when its raw text starts with `https://`, one of `LINK_HOSTS` or a subdomain of
+  it, and then `/`, `?`, `#`, `:443` or the end, with no backslash or control character anywhere. Do not go back to
+  `urlsplit` for this: it and a browser can name different hosts for one address. Anything else gets the search links.
+
+# 0.13.8: fixes of an audit
 
 - **Index writes** are `with conn:` or roll back by hand. A write that gives up on a lock must never leave its transaction
   open: the thread would read old rows and fail every later write.
