@@ -17,6 +17,7 @@ import { queueNote } from './queueNote'
 import { postJobNote } from './rulzEvents'
 import { createSendHandlers, SendReceiver, sendDir } from './rulzSendto'
 import { createTestService, type TestServiceImpl } from './tests'
+import { libraryForTests } from './tests/library'
 import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
 import { createLoraCatalog } from './integrations/loras'
@@ -420,6 +421,7 @@ async function main(): Promise<void> {
     fileSize: createFileSize(),
     rental: rented,
     readLoras: (serverId) => models.loras(serverId),
+    hasTest: (testId) => tests?.list().some((t) => t.run.id === testId) ?? true,
     onJobs: (jobs) => {
       send('jobs', jobs)
       phoneHost?.jobsChanged(jobs)
@@ -440,7 +442,10 @@ async function main(): Promise<void> {
     onLibraryAdded: (items) => {
       send('libraryAdded', items)
       phoneHost?.libraryAdded(items)
-      tests?.libraryChanged(items.map((i) => i.testId).filter((t): t is string => !!t))
+      tests?.libraryChanged(
+        items.map((i) => i.testId).filter((t): t is string => !!t),
+        items.map((i) => i.jobId)
+      )
     }
   })
   scheduler = sched
@@ -499,7 +504,10 @@ async function main(): Promise<void> {
     recipes,
     scheduler: sched,
     library: lib,
-    loras: (serverId) => models.loras(serverId),
+    loras: (serverId, fresh) => {
+      if (fresh) models.forgetLoras()
+      return models.loras(serverId)
+    },
     holdGrid: (testId) => likenessService.holdGrid(testId),
     onTests: (list) => {
       send('tests', list)
@@ -511,21 +519,7 @@ async function main(): Promise<void> {
     }
   })
   const testService = tests
-  // a picture trashed in the Gallery, or a rebuild, changes what the tests see in the library
-  const ipcLibrary: Library = {
-    ...lib,
-    async trash(ids) {
-      const testIds = ids.map((id) => lib.get(id)?.testId).filter((t): t is string => !!t)
-      const r = await lib.trash(ids)
-      testService.libraryChanged(testIds)
-      return r
-    },
-    async rebuild() {
-      const r = await lib.rebuild()
-      testService.libraryChanged()
-      return r
-    }
-  }
+  const ipcLibrary = libraryForTests(lib, testService)
 
   // RulZ Render's list of downloadable model files, read once when the Models check first needs it
   let fileList: Manifest | undefined | null = null

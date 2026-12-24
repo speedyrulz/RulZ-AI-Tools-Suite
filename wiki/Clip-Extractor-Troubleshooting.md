@@ -22,6 +22,18 @@ The error window shows the exact ffmpeg command and its log. Common causes:
 - **AV1 selected on an older GPU.** AV1 encoding needs a recent NVIDIA card. Choose H.264 or HEVC.
 - **Output file is open elsewhere**, or the output folder is not writable. Pick another folder under Preferences > Output.
 
+## Export says a folder or name can't be used
+
+The Export dialog refuses a folder that does not exist and a name with one of these characters: `<` `>` `:` `"` `|` `?` `*`. Create the folder first, or pick another folder or name.
+
+## Export asks because the video file has changed
+
+The file on disk is no longer the one you opened, for example because another program saved it again. Your marks may point at other frames now. To be safe, answer **No**, open the video again and set the marks anew. **Quick export** and **Frames as PNG** ask the same; **Export list** marks a clip from such a file as failed.
+
+## An export fails because it has no picture
+
+An export that wrote no picture is reported as failed. If you were replacing a file, the old one is kept. Check that In and Out are on the part you want, then try again.
+
 ## Lossless is greyed out
 
 The dialog says why. Lossless needs both marks on keyframes, and no crop, scale, flip, colour match or distortion repair. Move the marks with **Shift+Left / Shift+Right** to land on keyframes, or choose NVENC. See [Exporting](Clip-Extractor-Exporting).
@@ -32,7 +44,13 @@ The keyframes are still being found. The status bar says **finding keyframes…*
 
 ## A lossless clip ends with one extra frame
 
-Some video (HEVC from the x265 encoder by default, MPEG-2, some H.264) has frames just before a keyframe that can't be shown without it, so a lossless cut that ends there keeps the keyframe. MP4 and MOV hide it. Other types, such as MKV and TS, can't. Save the clip as `.mp4` or `.mov`, or choose NVENC. Before version 1.12.1 those last frames were lost instead; export the clip again to get them back.
+Some video (HEVC from the x265 encoder by default, MPEG-2, some H.264) has frames just before a keyframe that can't be shown without it, so a lossless cut that ends there keeps the keyframe.
+
+- **MP4 and MOV** hide it. Save the clip as `.mp4` or `.mov`, or choose NVENC.
+- **Other types**, such as MKV and TS, can't hide it.
+- **A clip from an AVI** keeps the extra frame also as `.mp4` or `.mov`. Choose NVENC for it.
+
+Before version 1.12.1 those last frames were lost instead; export the clip again to get them back.
 
 ## A re-encoded clip is missing frames at the start, or has no picture
 
@@ -55,7 +73,7 @@ When the keyframe scan finds such jumps, the app offers a fixed copy:
 - **Make fixed copy** saves a copy with continuous time next to the original, for example `holiday (fixed).mkv`, checks it and opens it. Nothing is re-encoded, so no quality is lost. It needs about as much disk space as the original. If the folder can't be written to, the app asks for another place.
 - **Keep original** goes on with the file as it is. Clips from it can still lose frames, and before the scan is done a clip from a later part can come out empty.
 
-The original is never changed. To be asked again, choose **Make a fixed copy…** in the menu. When you open the original later, the app offers the copy you already have.
+The original is never changed. To be asked again, choose **File > Make a fixed copy…**. When you open the original later, the app offers the copy you already have.
 
 Good to know:
 
@@ -109,6 +127,14 @@ ffmpeg -i in.h264 -c copy out.mkv
 
 Then open `out.mkv`. A file that fails to open leaves the video you had open as it was.
 
+## A small file that points to a video won't open
+
+A DASH manifest (`.mpd`) is a list that says where the video is, not a video. The app refuses one also when it has been renamed to `.mp4` or another video name. Open the video file itself.
+
+## The crop sits elsewhere in part of a clip
+
+Some recordings change picture size half-way. In a clip exported from one, the crop can sit in another place after the change. The frame PNG saved with **S** follows the preview.
+
 ## The picture is sideways
 
 Rotate it with **R**. Phone videos with their own rotation flag normally show upright automatically.
@@ -141,7 +167,11 @@ Every frame is corrected on the CPU before it is encoded, so these exports take 
 
 ## Reset everything
 
-Delete the registry key `HKEY_CURRENT_USER\Software\SimpleCut`. See [Preferences and Themes](Clip-Extractor-Preferences-and-Themes#where-settings-are-stored).
+1. Close the app first. A running app writes its settings and clip list back.
+2. Delete the registry key `HKEY_CURRENT_USER\Software\SimpleCut` to reset the settings. The first-launch question then comes back too.
+3. To also remove the stored clip lists, scene cuts and waveforms, delete the folder `%LOCALAPPDATA%\SimpleCut`.
+
+Your videos and exported clips are not touched. See [Preferences and Themes](Clip-Extractor-Preferences-and-Themes#where-settings-are-stored).
 
 ## Still stuck?
 

@@ -63,16 +63,18 @@ namespace RulZImageGrid
         /// <param name="title">The new look's dialog title; the old look shows the app's name, as before.</param>
         /// <param name="okText">The new look's name for the OK button (for example "Remove all").</param>
         /// <param name="danger">The new look draws OK in the danger style.</param>
+        /// <param name="noText">The new look's name for the No button.</param>
+        /// <param name="noFirst">Enter answers No.</param>
         public static MessageBoxResult Show(Window owner, string title, string text, MessageBoxButton buttons,
-            MessageBoxImage icon, string okText = null, bool danger = false, string oldTitle = "RulZ Image Grid")
+            MessageBoxImage icon, string okText = null, bool danger = false, string oldTitle = "RulZ Image Grid", string noText = null, bool noFirst = false)
         {
-            if (Theme.NewLook) return NewDialog.Show(owner, title, text, buttons, icon, okText, danger);
+            if (Theme.NewLook) return NewDialog.Show(owner, title, text, buttons, icon, okText, danger, noText, noFirst);
             ComponentDispatcher.PushModal(); // Windows' box doesn't do this itself, and a question that comes by itself waits for it
             try
             {
                 return owner != null
-                    ? MessageBox.Show(owner, text, oldTitle, buttons, icon)
-                    : MessageBox.Show(text, oldTitle, buttons, icon);
+                    ? MessageBox.Show(owner, text, oldTitle, buttons, icon, noFirst ? MessageBoxResult.No : MessageBoxResult.None)
+                    : MessageBox.Show(text, oldTitle, buttons, icon, noFirst ? MessageBoxResult.No : MessageBoxResult.None);
             }
             finally { ComponentDispatcher.PopModal(); }
         }

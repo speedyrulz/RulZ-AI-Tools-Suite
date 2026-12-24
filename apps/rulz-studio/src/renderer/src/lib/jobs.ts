@@ -1,4 +1,5 @@
-import type { Job, JobState } from '@shared/types'
+import type { GpuChoice, Job, JobState } from '@shared/types'
+import { isRentalId } from './rental'
 
 // Pure logic of the Queue page.
 
@@ -49,7 +50,8 @@ export interface BatchGroup {
   failed: number
 }
 
-/** Jobs grouped by batch, newest batch first; jobs of a batch in their order. */
+/** Jobs grouped by batch, newest batch first; jobs of a batch in their order. The list is in the order of sending, and a
+ *  retry keeps its place there, so a batch never moves under the pointer because one of its jobs was made anew. */
 export function groupBatches(jobs: Job[]): BatchGroup[] {
   const map = new Map<string, BatchGroup>()
   for (const j of jobs) {
@@ -66,7 +68,43 @@ export function groupBatches(jobs: Job[]): BatchGroup[] {
   }
   const groups = [...map.values()]
   for (const g of groups) g.jobs.sort((a, b) => a.index - b.index)
-  return groups.sort((a, b) => b.createdAt - a.createdAt || (a.batchId < b.batchId ? 1 : -1))
+  return groups.reverse()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Retry
+// ---------------------------------------------------------------------------------------------
+export function isRetryable(job: Job): boolean {
+  return job.state === 'failed' || job.state === 'cancelled'
+}
+
+/** What the button of a batch retries: its failed jobs, or the cancelled ones when none failed. A batch of one has the
+ *  button of its job. */
+export function batchRetry(jobs: Job[]): { label: string; jobs: Job[] } | null {
+  if (jobs.length < 2) return null
+  const failed = jobs.filter((j) => j.state === 'failed')
+  if (failed.length > 0) return { label: 'Retry failed', jobs: failed }
+  const cancelled = jobs.filter((j) => j.state === 'cancelled')
+  return cancelled.length > 0 ? { label: 'Retry cancelled', jobs: cancelled } : null
+}
+
+/** The job was for a rental, or ran on one. */
+export function wasOnRental(job: Job): boolean {
+  return isRentalId(job.pinnedServerId) || isRentalId(job.serverId)
+}
+
+export type RetryCard = { ask: false; gpu: GpuChoice } | { ask: true; why: string }
+
+/** Where a retry goes without a question: the choice the jobs were sent with. A rental costs money and a card that does
+ *  not answer would only keep the jobs waiting, so then the user chooses. `online`: the own cards that answer. */
+export function retryCard(jobs: Job[], online: string[]): RetryCard {
+  const one = jobs.length === 1
+  if (jobs.some(wasOnRental)) return { ask: true, why: one ? 'This job was for a rental.' : 'These jobs were for a rental.' }
+  const cards = new Set(jobs.map((j) => j.pinnedServerId ?? 'both'))
+  if (cards.size !== 1) return { ask: true, why: 'These jobs were for different cards.' }
+  const [gpu] = cards
+  if (gpu === 'both' || online.includes(gpu)) return { ask: false, gpu }
+  return { ask: true, why: `The card ${one ? 'this job was' : 'these jobs were'} for is offline, switched off or gone.` }
 }
 
 /** 0..1 of the job's own progress; 1 when done. */
