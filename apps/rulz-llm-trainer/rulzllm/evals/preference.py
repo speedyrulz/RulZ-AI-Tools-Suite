@@ -13,7 +13,9 @@ writes the same id into the `train.jsonl` row it exported for that request; with
 chosen text identify the row). `split_by_training` looks that request up in the run's own split (`build.train` /
 `build.held_out`, the data layer's, by sample id): trained requests are left out, held-out ones are scored, and a request
 with no training sample at all (not exported, refused, or the file is not beside a data source) is scored and labelled
-evaluation-only (`unmatched`). This holds for every pairs file, wherever it sits.
+evaluation-only (`unmatched`). A run that continues from an earlier one also leaves out every request that run (or one
+before it) trained, by the ids and prompts in `build.history`; of a row that is in no data file any more, that is the
+prompt of its last answer. This holds for every pairs file, wherever it sits.
 
 Scoring a pair: the prompt is rendered with the chat template and the generation prompt, the completion is the
 assistant message rendered after it (the training rule: the span between the generation prompt and the message's end
@@ -26,7 +28,7 @@ penalised for being long).
 
 A step's result is `preference/step-<N>.json` (written whole): {step, accuracy, margin, n, accuracy_per_token,
 margin_per_token, seconds, errors, pairs: [{id, chosen_logp, rejected_logp, chosen_tokens, rejected_tokens, margin,
-correct}]}. Step 0 is the base model (the LoRA switched off).
+correct}]}. Step 0 is what the run started from: the base model (the LoRA switched off) or an earlier run's adapter.
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ from typing import Callable
 
 import torch
 
+from ..data import rows
 from .probes import _first_line, eval_mode, is_oom, lora_disabled
 
 log = logging.getLogger("rulzllm")
@@ -92,7 +95,7 @@ def step_path(job, step: int) -> Path:
 def read_pairs(path) -> tuple[list[Pair], Counter]:
     """The pairs of a pairs.jsonl (or a JSON array), and the refused rows by reason. Raises PairsError when the file
     is missing or unreadable."""
-    from rulzllm.data.formats import REFUSE_SURROGATE, content_hash, fix_tool_calls, iter_json_rows, plain_messages
+    from rulzllm.data.formats import fix_tool_calls, hash_problem, iter_json_rows, plain_messages
 
     p = Path(path)
     if not p.is_file():
@@ -112,16 +115,15 @@ def read_pairs(path) -> tuple[list[Pair], Counter]:
                     or any(not isinstance(m, dict) or not isinstance(m.get("role"), str) for m in prompt)):
                 refused[REFUSE_FIELDS] += 1
                 continue
-            try:
-                content_hash(obj)
-            except UnicodeEncodeError:
-                refused[REFUSE_SURROGATE] += 1
-                continue
             fixed = plain_messages(prompt)  # as the training rows, so split_by_training can match the two
             if not isinstance(fixed, str):
                 fixed = fix_tool_calls(fixed)
             if isinstance(fixed, str):
                 refused[fixed] += 1
+                continue
+            problem = hash_problem(obj) or hash_problem(fixed)  # (fixed: its arguments are parsed, a few levels deeper)
+            if problem:
+                refused[problem] += 1
                 continue
             meta = obj.get("meta") if isinstance(obj.get("meta"), dict) else {}
             pid = meta.get("id")
@@ -136,24 +138,13 @@ def read_pairs(path) -> tuple[list[Pair], Counter]:
     return pairs, refused
 
 
-def _add(h, obj):
-    """The sha256 `h` with one more JSON value in it (a NUL ends it: JSON text never holds one)."""
-    h.update(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8") + b"\x00")
-    return h
-
-
 def _prompt_hash(prompt: list[dict]):
     """The sha256 object of a prompt's messages, one after the other: the next message only adds to it, so every
     prefix of a long session is hashed in one pass (training_index)."""
     h = hashlib.sha256()
     for m in prompt:
-        _add(h, m)
+        rows.add(h, m)
     return h
-
-
-def _key(h, last) -> str:
-    """The key of a prompt (its _prompt_hash, left as it is) with an answer's text or with the tools."""
-    return _add(h.copy(), last).hexdigest()
 
 
 def _trained_spans(labels) -> int:
@@ -163,19 +154,21 @@ def _trained_spans(labels) -> int:
 
 def training_index(cfg, build) -> tuple[dict[str, set], dict[str, set], dict[str, set]]:
     """What the run's own split did with every request of its data sources: ({meta.id: {"train" | "held"}}, {prompt
-    messages + answer text: {...}}, {prompt messages + tools, without the answer: {...}}); the keys are _key's.
-    A source row is a request's training sample when its id (the data layer's sample
-    id: file name, line, content) is in `build.train` ("train") or `build.held_out` ("held"); rows that were refused or
-    dropped are in neither and are not listed. The rows carry `meta.id` (LLM Suite's request id, the same one its
-    pairs carry); the second table answers for rows without it (the prompt messages and the answer's text), and the third catches a
-    request trained on with another answer than the pair's chosen one (an edited or regenerated answer in train.jsonl):
-    the same prompt (and tools) means the model has seen this request.
+    messages + answer text: {...}}, {prompt messages + tools, without the answer: {...}}); the keys are rows.key's of
+    the messages before the answer (_prompt_hash) and the answer's text or the tools. A source row is a request's
+    training sample when its id (the data layer's sample id: file name, line, content) is in `build.train` ("train") or
+    `build.held_out` ("held"). A row whose sample was left out because another row gives the same one (data.duplicates:
+    drop) is on that one's side (rulzllm.data.rows). Rows that were refused or dropped are in neither and are not
+    listed. The rows carry `meta.id` (LLM Suite's request id, the same one its pairs carry); the second table answers
+    for rows without it (the prompt messages and the answer's text), and the third catches a request trained on with
+    another answer than the pair's chosen one (an edited or regenerated answer in train.jsonl): the same prompt (and
+    tools) means the model has seen this request.
 
     A row's earlier answers count too when the run trains them: with more than one trained span in the sample, a
     sample that does not end with a trained answer, or a cut one (its last answer need not be the row's), every
-    assistant message is listed with the messages before it. That may list an earlier answer the template
-    rule left untrained: a pair too few, never a trained one scored. One span is the last answer alone (Qwen3 on plain
-    chat)."""
+    assistant message is listed with the messages before it, as for a row whose own sample was left out. That may list
+    an earlier answer the template rule left untrained: a pair too few, never a trained one scored. One span is the
+    last answer alone (Qwen3 on plain chat)."""
     from rulzllm.data import formats, sample_id
 
     train = {s.sample_id: s for s in build.train}
@@ -183,27 +176,31 @@ def training_index(cfg, build) -> tuple[dict[str, set], dict[str, set], dict[str
     by_id: dict[str, set] = {}
     by_text: dict[str, set] = {}
     by_prompt: dict[str, set] = {}
-    for sc in cfg.data.sources:
+    noted = (getattr(build, "rows", None) or {}).get("rows", ())
+    side = {(r[0], r[1]): "held" if r[7] == "held_out" else "train" for r in noted  # (rows.COLUMNS)
+            if r[7] != rows.LEFT_OUT}  # (one an earlier run had on both sides: build.history knows it)
+    for at, sc in enumerate(cfg.data.sources):
         if formats.resolve(sc.path, sc.kind)[0] == "text":  # (no rows to match: not read)
             continue
         src = formats.read_source(sc.path, sc.kind)
         for row in src.rows:
             sid = sample_id(src.name, row.index, row.content_hash)
-            st = "train" if sid in train else "held" if sid in held else None
+            st = "train" if sid in train else "held" if sid in held else side.get((at, row.index))
             if st is None or not row.messages:
                 continue
             rid = row.meta.get("id") if isinstance(row.meta, dict) else None
             if rid not in (None, ""):
                 by_id.setdefault(str(rid), set()).add(st)
-            sample = train.get(sid) or held[sid]
-            earlier = (sample.cut is not None or sample.labels[-1] == IGNORE or _trained_spans(sample.labels) > 1)
+            sample = train.get(sid) or held.get(sid)
+            earlier = (sample is None or sample.cut is not None or sample.labels[-1] == IGNORE
+                       or _trained_spans(sample.labels) > 1)
             h = _prompt_hash([])
             for i, m in enumerate(row.messages):
                 if m.get("role") == "assistant" and (earlier or i == len(row.messages) - 1):
-                    by_prompt.setdefault(_key(h, row.tools or None), set()).add(st)
+                    by_prompt.setdefault(rows.key(h, row.tools or None), set()).add(st)
                     if isinstance(m.get("content"), str):
-                        by_text.setdefault(_key(h, m["content"]), set()).add(st)
-                _add(h, m)
+                        by_text.setdefault(rows.key(h, m["content"]), set()).add(st)
+                rows.add(h, m)
     return by_id, by_text, by_prompt
 
 
@@ -215,14 +212,18 @@ def split_by_training(pairs: list[Pair], cfg, build) -> tuple[list[Pair], dict]:
     ("unmatched"). The match is meta.id, the prompt messages and
     the chosen text, or the prompt (and tools) alone: a pair whose prompt a training sample has is "trained" whatever
     answer that sample holds. Returns (the scored pairs, {trained,
-    held_out, unmatched}). With train and held-out both matching one request, train wins."""
+    held_out, unmatched}). With train and held-out both matching one request, train wins. What an earlier run trained
+    (build.history) is "trained" as well."""
     by_id, by_text, by_prompt = training_index(cfg, build)
+    history = getattr(build, "history", None)
+    before = history.sides["trained"] if history is not None else {"id": (), "asked": ()}
     scored, counts = [], {"trained": 0, "held_out": 0, "unmatched": 0}
     for p in pairs:
         h = _prompt_hash(p.prompt)
-        st = (set(by_id.get(p.id, ())) | set(by_text.get(_key(h, p.chosen), ()))
-              | set(by_prompt.get(_key(h, p.tools or None), ())))
-        if "train" in st:
+        asked = rows.key(h, p.tools or None)
+        st = (set(by_id.get(p.id, ())) | set(by_text.get(rows.key(h, p.chosen), ()))
+              | set(by_prompt.get(asked, ())))
+        if "train" in st or p.id in before["id"] or asked[:32] in before["asked"]:  # (as rows.content_keys cuts it)
             counts["trained"] += 1
         else:
             counts["held_out" if "held" in st else "unmatched"] += 1

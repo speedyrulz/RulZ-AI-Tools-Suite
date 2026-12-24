@@ -2,10 +2,13 @@ import type { StudioApi } from '@shared/ipc'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
 import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
 import type { RentalState } from '@shared/rental'
+import type { DatasetFolder, DatasetPreview, DatasetRequest } from '@shared/datasetExport'
 import { EXTEND_DEFAULT_FRAMES, EXTEND_MIN_FRAMES, extendedFrames, extendProblem, isVideoTask } from '@shared/video'
+import { isRentalId, rentalAlive } from '../lib/rental'
 import { createFakeRental, type FakeRentalControls, type RentalScenario } from './fakeRental'
 import type { Look } from '@shared/looks'
 import type { SendArrival } from '@shared/sendTo'
+import { reasonCounts, type ExtendPreview, type RenderReason } from '@shared/testExtend'
 import { cleanLines, wildcardLinesProblem, wildcardNameProblem, type WildcardList } from '@shared/wildcards'
 import {
   EMPTY_WORKFLOW_LAYOUT,
@@ -20,6 +23,9 @@ import {
   type WorkflowRunRequest,
   type WorkflowValue
 } from '@shared/workflows'
+import type { GalleryQuery } from '@shared/gallery'
+import type { LoraEntry } from '@shared/loraFiles'
+import type { NotificationPage, NotificationSettings } from '@shared/notifications'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -30,7 +36,6 @@ import {
   type JobSettings,
   type LibraryItem,
   type LibraryPage,
-  type LibraryQuery,
   type LoraInfo,
   type ParamKey,
   type PreviewFrame,
@@ -541,7 +546,7 @@ export interface FakeState {
   servers: ServerConfig[]
   statuses: ServerStatus[]
   recipes: RecipeSummary[]
-  loras: LoraInfo[]
+  loras: LoraEntry[]
   files: Record<string, string[]>
   jobs: Job[]
   items: LibraryItem[]
@@ -550,7 +555,7 @@ export interface FakeState {
   /** serverId -> files that server lacks (makes recipes.check fail for it). */
   missing: Record<string, { folder: string; file: string }[]>
   submitted: BatchRequest[]
-  queries: LibraryQuery[]
+  queries: GalleryQuery[]
   trashed: string[]
   calls: string[]
   tests: TestStatus[]
@@ -588,6 +593,9 @@ export interface FakeState {
   /** Likeness scores: what the scorer says, the people, the records by test, what the next pick returns, and the
    *  calls made (score, cancel, redrawGrid, downloadModels). */
   workflows: FakeWorkflowsState
+  /** Export for training: what the folder dialog answers next (null = cancelled), and the runs that were asked for. */
+  datasetFolder: DatasetFolder | null
+  datasetRuns: DatasetRequest[]
   likeness: {
     scorer: ScorerState
     people: Person[]
@@ -620,6 +628,8 @@ export interface FakeControls {
   state: FakeState
   /** The rental: its state, what the page sent, and a switch for its phase (also reflected in the server list). */
   rental: FakeRentalControls
+  /** A notification was clicked. */
+  openPage(page: NotificationPage): void
   setOnline(serverId: string, online: boolean): void
   setMissing(serverId: string, files: { folder: string; file: string }[]): void
   emitJobs(): void
@@ -643,7 +653,7 @@ export type FakeStudio = StudioApi & { fake: FakeControls }
 
 type Listener<T> = (value: T) => void
 
-function matches(item: LibraryItem, q: LibraryQuery): boolean {
+function matches(item: LibraryItem, q: GalleryQuery, reused: string[]): boolean {
   if (q.text && !String(item.settings.values.prompt ?? '').toLowerCase().includes(q.text.toLowerCase())) return false
   if (q.family && item.family !== q.family) return false
   if (q.recipeId && item.settings.recipeId !== q.recipeId) return false
@@ -651,7 +661,9 @@ function matches(item: LibraryItem, q: LibraryQuery): boolean {
   if (q.model && !Object.values(item.settings.models).some((m) => m.toLowerCase().includes(q.model!.toLowerCase()))) return false
   if (q.tag && !item.tags.includes(q.tag)) return false
   if (q.kind && item.kind !== q.kind) return false
-  if (q.testId && item.testId !== q.testId) return false
+  // the pictures a test took over from an older one carry the id of that one
+  if (q.testId && item.testId !== q.testId && !(item.kind !== 'grid' && reused.includes(item.jobId))) return false
+  if (q.batchId && item.batchId !== q.batchId) return false
   if (q.minRating !== undefined && item.rating < q.minRating) return false
   if (q.from !== undefined && item.createdAt < q.from) return false
   if (q.to !== undefined && item.createdAt > q.to) return false
@@ -718,6 +730,57 @@ function previewSpec(spec: TestSpec, recipes: RecipeSummary[]): { cells: number;
         rows.push(parts.join(' \u00b7 '))
       }
   return { cells: cols.length * rows.length, cols, rows }
+}
+
+function applyAxis(s: JobSettings, a: TestAxis | undefined, i: number, recipe: RecipeSummary, loras: LoraEntry[], leftOut: Set<number>): void {
+  switch (a?.kind) {
+    case 'loraStrength':
+      s.loras[a.loraIndex].strength = a.values[i]
+      break
+    case 'loraFile': {
+      const file = a.files[i]
+      if (file === '') leftOut.add(a.loraIndex)
+      else s.loras[a.loraIndex] = { ...s.loras[a.loraIndex], file, triggers: loras.find((l) => l.file === file)?.triggers ?? s.loras[a.loraIndex].triggers }
+      break
+    }
+    case 'variant': {
+      const v = recipe.variants.find((x) => x.id === a.variantIds[i])
+      if (v) Object.assign(s, { variantId: v.id, models: { ...v.models } })
+      break
+    }
+    case 'steps':
+    case 'guidance':
+    case 'seed':
+    case 'sampler':
+      s.values[a.kind] = a.values[i]
+      break
+    case 'promptReplace':
+      s.values.prompt = String(s.values.prompt ?? '').split(a.find).join(a.replacements[i])
+      break
+    default:
+      break
+  }
+}
+
+/** What each cell of a test renders, row by row. */
+function cellSettings(spec: TestSpec, recipe: RecipeSummary, loras: LoraEntry[]): JobSettings[] {
+  const seedVaries = spec.x.kind === 'seed' || spec.y?.kind === 'seed'
+  const out: JobSettings[] = []
+  const ys = spec.y ? axisLabels(spec.y).length : 1
+  for (let y = 0; y < ys; y++)
+    for (const prompt of spec.prompts?.length ? spec.prompts : [undefined])
+      for (const seed of seedVaries ? [undefined] : spec.seeds)
+        for (let x = 0; x < axisLabels(spec.x).length; x++) {
+          const s = structuredClone(spec.base)
+          const leftOut = new Set<number>()
+          if (prompt !== undefined) s.values.prompt = prompt
+          if (seed !== undefined) s.values.seed = seed
+          applyAxis(s, spec.y, y, recipe, loras, leftOut)
+          applyAxis(s, spec.x, x, recipe, loras, leftOut)
+          s.loras = s.loras.filter((_l, i) => !leftOut.has(i))
+          out.push(s)
+        }
+  return out
 }
 
 /** A made-up input reference: 'input:' and 64 hex digits that depend on the text. */
@@ -892,6 +955,26 @@ export function makeWorkflowItem(i = 9, form: WorkflowForm = harbourForm(1)): Li
   }
 }
 
+/** The export's rules as far as the pages show them (the real ones are in main/library/exportDataset.ts). */
+function datasetPreview(state: FakeState, ids: string[], word: string): DatasetPreview {
+  const out: DatasetPreview = { pictures: [], skipped: [] }
+  for (const id of ids) {
+    const item = state.items.find((i) => i.id === id)
+    if (!item) out.skipped.push({ id, reason: 'missing' })
+    else if (item.kind === 'video') out.skipped.push({ id, reason: 'clip' })
+    else if (item.kind === 'grid') out.skipped.push({ id, reason: 'grid' })
+    else {
+      const task = state.recipes.find((r) => r.id === item.settings.recipeId)?.task
+      const prompt = String(item.settings.values.prompt ?? '')
+      const caption = (word.trim() ? prompt.split(word.trim()).join('') : prompt).replace(/\s+/g, ' ').trim()
+      if (task === 'edit') out.pictures.push({ id, caption: null, noCaption: 'instruction' })
+      else if (!caption) out.pictures.push({ id, caption: null, noCaption: 'no-prompt' })
+      else out.pictures.push({ id, caption, ...(task === 'inpaint' ? { inpaint: true as const } : {}) })
+    }
+  }
+  return out
+}
+
 /** `withVideo` adds the two video LoRA files, the extend recipe and one finished clip (the tests of the other pages leave it off).
  *  `withExtended` also adds a clip that was extended once, with its source clip's file stored. */
 export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boolean; rental?: RentalScenario } = {}): FakeStudio {
@@ -950,6 +1033,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     phone: { enabled: false, state: 'off', port: PHONE_DEFAULT_PORT, addresses: ['100.64.0.10'], clients: [] },
     phoneToken: 'example-pairing-code-not-real',
     sendTo: { pending: [], done: [], freshReads: [], appearing: [] },
+    datasetFolder: { path: 'D:\\Example\\Dataset', firstNumber: 1 },
+    datasetRuns: [],
     workflows: { entries: makeFakeWorkflows(), updated: {}, layouts: {}, last: {}, runs: [], failSave: null, failList: null },
     likeness: {
       scorer: { state: 'ready', trainerVersion: '4.117.0', secondFace: true, missingMB: 0 },
@@ -993,6 +1078,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     opts.rental ?? 'none'
   )
   const rentalCbs = new Set<Listener<RentalState>>()
+  const openPageCbs = new Set<(page: NotificationPage) => void>()
+  const notifications: NotificationSettings = { rental: true }
   rentalFake.subscribe((s) => rentalCbs.forEach((cb) => cb(s)))
   const jobsCbs = new Set<Listener<Job[]>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
@@ -1074,7 +1161,7 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     const next = state.jobs.find((j) => j.state === 'queued' || j.state === 'waiting')
     if (next) {
       next.state = 'running'
-      next.serverId = next.serverId ?? onlineIds()[0]
+      next.serverId = next.serverId ?? next.pinnedServerId ?? onlineIds()[0]
       next.startedAt = Date.now()
       next.waitReason = undefined
       next.progress = { value: 0, max: 20 }
@@ -1096,8 +1183,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
           jobId: cell.jobId,
           batchId: t.run.id,
           testId: t.run.id,
-          settings: structuredClone(t.run.spec.base),
+          settings: cellSettings(t.run.spec, recipe, state.loras)[running] ?? structuredClone(t.run.spec.base),
           createdAt: Date.now(),
+          timings: { queuedAt: Date.now(), startedAt: Date.now(), finishedAt: Date.now() },
           tags: [`test:${t.run.spec.name}`]
         })
         state.items.unshift(item)
@@ -1115,6 +1203,61 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       }
     }
     return false
+  }
+
+  /** Puts a test in the list; `reused` names the finished job of each cell that needs no new picture. */
+  function addTest(spec: TestSpec, p: { cols: string[]; rows: string[] }, reused: (string | undefined)[]): TestStatus {
+    counter++
+    const id = `20261210-140000-t${counter}`
+    const cells: TestRun['cells'] = []
+    for (let row = 0; row < p.rows.length; row++)
+      for (let col = 0; col < p.cols.length; col++) {
+        const i = row * p.cols.length + col
+        cells.push({ col, row, jobId: reused[i] ?? `${id}-${i}` })
+      }
+    const run: TestRun = { id, createdAt: Date.now(), spec: structuredClone(spec), cols: p.cols, rows: p.rows, cells }
+    const status: TestStatus = {
+      run,
+      cells: cells.map((c, i) => (reused[i] ? { state: 'done' as const, itemId: `${c.jobId}-1` } : { state: 'queued' as const })),
+      needsGrid: false
+    }
+    refreshNeedsGrid(status)
+    state.tests.unshift(status)
+    emitTests()
+    return structuredClone(status)
+  }
+
+  /** The rules of src/main/tests/reuse.ts, with the settings in the place of the built job. */
+  function planExtend(testId: string, spec: TestSpec): { preview: ExtendPreview; jobIds: (string | undefined)[] } {
+    const p = previewSpec(spec, state.recipes)
+    const old = state.tests.find((t) => t.run.id === testId)
+    if (!old) throw new Error('The test to extend is not in the list any more.')
+    if (!old.cells.every(isFinishedCell)) throw new Error('The test to extend is still being made. Wait until it is finished, or cancel it.')
+    const recipe = state.recipes.find((r) => r.id === spec.base.recipeId)!
+    const oldRecipe = state.recipes.find((r) => r.id === old.run.spec.base.recipeId) ?? recipe
+    const was = cellSettings(old.run.spec, oldRecipe, state.loras)
+    const choice = (s: JobSettings): string => JSON.stringify([s.recipeId, s.variantId, s.values, s.models, s.loras.map((l) => [l.file, l.strength])])
+    const reasons: RenderReason[] = []
+    let unknownDates = 0
+    const jobIds = cellSettings(spec, recipe, state.loras).map((want) => {
+      const i = was.findIndex((s) => choice(s) === choice(want))
+      const cell = old.cells[i]
+      const item = cell?.state === 'done' ? state.items.find((x) => x.id === cell.itemId) : undefined
+      const dates = want.loras.map((l) => state.loras.find((x) => x.file === l.file)?.addedAt)
+      let why: RenderReason | undefined
+      if (!cell) why = 'added'
+      else if (cell.state === 'failed' || cell.state === 'cancelled') why = 'lost'
+      else if (!item) why = 'gone'
+      else if (JSON.stringify(item.settings.loras.map((l) => l.triggers)) !== JSON.stringify(want.loras.map((l) => l.triggers))) why = 'changed'
+      else if (dates.some((at) => at !== undefined && at > (item.timings.queuedAt ?? 0))) why = 'newerLora'
+      if (why) {
+        reasons.push(why)
+        return undefined
+      }
+      if (dates.includes(undefined)) unknownDates++
+      return item!.jobId
+    })
+    return { preview: { ...p, reused: p.cells - reasons.length, render: reasons.length, why: reasonCounts(reasons), unknownDates }, jobIds }
   }
 
   const api: StudioApi = {
@@ -1221,6 +1364,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       async loras() {
         return structuredClone(state.loras)
       },
+      async rescan() {
+        call('models.rescan')
+      },
       async setTriggers(file, words) {
         const l = state.loras.find((x) => x.file === file)
         if (!l) throw new Error(`No LoRA ${file}`)
@@ -1272,6 +1418,33 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       mediaUrl(ref) {
         // 'input:<sha>' or 'clip:<sha>'
         return svgDataUrl(ref.slice(ref.indexOf(':') + 1).slice(0, 12))
+      }
+    },
+    datasets: {
+      async preview(ids, options) {
+        call('datasets.preview')
+        return datasetPreview(state, ids, options.removeWord)
+      },
+      async chooseFolder() {
+        call('datasets.chooseFolder')
+        return structuredClone(state.datasetFolder)
+      },
+      async run(req) {
+        call('datasets.run')
+        if (!state.datasetFolder) throw new Error('Choose a folder for the pictures first.')
+        state.datasetRuns.push(structuredClone(req))
+        const { pictures, skipped } = datasetPreview(state, req.ids, req.removeWord)
+        const first = state.datasetFolder.firstNumber
+        return {
+          path: state.datasetFolder.path,
+          written: pictures.map((_p, i) => `${String(first + i).padStart(3, '0')}.png`),
+          captions: pictures.filter((p) => p.caption !== null).length,
+          skipped,
+          failed: []
+        }
+      },
+      async openFolder() {
+        call('datasets.openFolder')
       }
     },
     workflows: {
@@ -1461,6 +1634,51 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
         for (const j of state.jobs) if (['queued', 'waiting', 'running'].includes(j.state)) j.state = 'cancelled'
         emitJobs()
       },
+      async retry(req) {
+        call('queue.retry')
+        if (req.jobIds.length === 0 || new Set(req.jobIds).size !== req.jobIds.length) throw new Error('A job can be retried only once.')
+        if (isRentalId(req.gpu)) {
+          if (!rentalAlive(rentalFake.controls.state.rental, req.gpu)) throw new Error('This rental is gone. You can run it again on your own card.')
+        } else if (req.gpu !== 'both' && !state.servers.some((s) => s.id === req.gpu && s.enabled)) {
+          throw new Error('That card is switched off or not in the server list any more. Choose another one.')
+        }
+        // all are checked before one is changed
+        for (const id of req.jobIds) {
+          const j = state.jobs.find((x) => x.id === id)
+          if (!j) throw new Error('This job is not in the queue any more. It was retried already, or cleared.')
+          if (j.state !== 'failed' && j.state !== 'cancelled') throw new Error(j.state === 'done' ? 'This job is done, so there is nothing to retry.' : 'This job has not ended yet.')
+          if (j.testId && state.tests.some((t) => t.run.id === j.testId)) throw new Error('This picture belongs to a LoRA test. Go on with it on the Test page.')
+          const { workflow, values } = j.settings
+          if (workflow && isRentalId(req.gpu)) throw new Error('A workflow cannot run on a rented card. Run it on your own card.')
+          if (workflow && !state.workflows.entries.some((e) => [e.forms.v1, e.forms.v2].some((f) => f?.id === workflow.snapshot))) throw new Error('That form is not stored any more. Open the workflow again.')
+          for (const ref of [values.image, values.mask]) if (ref && !state.inputs[String(ref)]) throw new Error("The picture to edit is gone from RulZ Render's input folder")
+          if (values.clip && !state.clips[String(values.clip)]) throw new Error("The clip to extend is gone from RulZ Render's input folder")
+        }
+        counter++
+        const jobIds: string[] = []
+        state.jobs = state.jobs.map((j) => {
+          const n = req.jobIds.indexOf(j.id)
+          if (n < 0) return j
+          const id = `20261210-130000-r${String(counter)}-${n}`
+          jobIds[n] = id
+          return {
+            id,
+            batchId: j.batchId,
+            index: j.index,
+            settings: structuredClone(j.settings),
+            sentPrompt: j.sentPrompt,
+            state: 'waiting',
+            pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+            createdAt: Date.now(),
+            resultIds: [],
+            ...(j.tags ? { tags: [...j.tags] } : {}),
+            ...(j.sourceItemId ? { sourceItemId: j.sourceItemId } : {}),
+            ...(j.promptPattern ? { promptPattern: structuredClone(j.promptPattern) } : {})
+          }
+        })
+        emitJobs()
+        return { jobIds }
+      },
       async freeMemory(jobId) {
         const j = state.jobs.find((x) => x.id === jobId)
         if (!j?.canFreeMemory) throw new Error('This job does not wait for the memory of ComfyUI any more.')
@@ -1475,7 +1693,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     library: {
       async query(q) {
         state.queries.push(structuredClone(q))
-        const all = state.items.filter((i) => matches(i, q))
+        const reused = state.tests.find((t) => t.run.id === q.testId)?.run.cells.map((c) => c.jobId) ?? []
+        const all = state.items.filter((i) => matches(i, q, reused))
         const sort = q.sort ?? 'newest'
         all.sort((a, b) => (sort === 'oldest' ? a.createdAt - b.createdAt : sort === 'rating' ? b.rating - a.rating || b.createdAt - a.createdAt : b.createdAt - a.createdAt))
         const offset = q.offset ?? 0
@@ -1539,6 +1758,12 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       async imageTournament(ids) {
         call(`handoff.imageTournament:${ids.join(',')}`)
       },
+      async tournamentFolder() {
+        return { path: 'D:\\RulZ Studio\\Tournament', files: 12, bytes: 25_600_000 }
+      },
+      async openTournamentFolder() {
+        call('handoff.openTournamentFolder')
+      },
       async imageGrid(ids) {
         call(`handoff.imageGrid:${ids.join(',')}`)
       },
@@ -1551,16 +1776,21 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
         state.likeness.runWith.push(scorePersonId)
         const p = previewSpec(spec, state.recipes)
         if (p.cells > TEST_MAX_CELLS) throw new Error(`That would make ${p.cells} pictures. The most is ${TEST_MAX_CELLS}.`)
-        counter++
-        const id = `20261210-140000-t${counter}`
-        const cells: TestRun['cells'] = []
-        for (let row = 0; row < p.rows.length; row++)
-          for (let col = 0; col < p.cols.length; col++) cells.push({ col, row, jobId: `${id}-${row * p.cols.length + col}` })
-        const run: TestRun = { id, createdAt: Date.now(), spec: structuredClone(spec), cols: p.cols, rows: p.rows, cells }
-        const status: TestStatus = { run, cells: cells.map(() => ({ state: 'queued' as const })), needsGrid: false }
-        state.tests.unshift(status)
-        emitTests()
-        return structuredClone(status)
+        return addTest(spec, p, [])
+      },
+      async previewExtend(testId, spec) {
+        call('tests.previewExtend')
+        return planExtend(testId, spec).preview
+      },
+      async extend(testId, spec, expectRender, scorePersonId) {
+        call('tests.extend')
+        const { preview, jobIds } = planExtend(testId, spec)
+        if (preview.cells > TEST_MAX_CELLS) throw new Error(`That would make ${preview.cells} pictures. The most is ${TEST_MAX_CELLS}.`)
+        if (preview.render > expectRender) {
+          throw new Error(`Nothing was started: this test would now render ${preview.render} pictures, not ${expectRender}. Look at the new count, then run it again.`)
+        }
+        state.likeness.runWith.push(scorePersonId)
+        return addTest(spec, preview, jobIds)
       },
       async preview(spec) {
         return previewSpec(spec, state.recipes)
@@ -1820,7 +2050,25 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
         call(`likeness.redrawGrid:${testId}`)
       }
     },
+    notifications: {
+      async get() {
+        return { ...notifications }
+      },
+      async set(settings) {
+        call(`notifications.set:${settings.rental}`)
+        notifications.rental = settings.rental
+        return { ...notifications }
+      },
+      async test() {
+        call('notifications.test')
+        return { error: null }
+      }
+    },
     on: {
+      openPage(cb) {
+        openPageCbs.add(cb)
+        return () => openPageCbs.delete(cb)
+      },
       likeness(cb) {
         likenessCbs.add(cb)
         return () => likenessCbs.delete(cb)
@@ -1863,6 +2111,9 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
   const fake: FakeControls = {
     state,
     rental: rentalFake.controls,
+    openPage(page) {
+      openPageCbs.forEach((cb) => cb(page))
+    },
     setOnline(serverId, online) {
       const s = state.statuses.find((x) => x.id === serverId)
       if (s) s.online = online

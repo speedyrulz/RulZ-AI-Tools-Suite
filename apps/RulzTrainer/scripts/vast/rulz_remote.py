@@ -848,6 +848,10 @@ def send(remote: Remote, items: list[tuple[Path, str]], target: str, hidden: boo
 def cmd_test_start(args) -> int:
     """Start a LoRA test from a local JSON spec."""
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    if spec.get("companions"):  # as the tab refuses it: the files are here, and an older Trainer there renders without
+        print("Also load (the spec's companions) works on this PC only for now: remove them from the spec.",
+              file=sys.stderr)
+        return 1
     if not spec.get("test_id"):
         spec["test_id"] = "t" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     print(f"Test ID: {spec['test_id']}", flush=True)

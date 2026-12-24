@@ -53,14 +53,16 @@ A file is never overwritten. If a file with the same name is already in the Lose
 | **Shuffle** | Randomize the order of newly added images instead of using file-name order. |
 | **Keep zoom** | Keep the zoom and position from one match to the next. |
 | **Hide names until there is a champion** (under **More**) | Hide file names and sizes during a match. Images you add are shuffled; turned on before the first pick, it shuffles the ones already there too. |
+| **Show generation settings** (under **More**, or in the new look's Settings; key `I`) | Show what each image was made with ([more](Image-Tournament-Comparing-Images#generation-settings)). Off until you turn it on. |
 | **Light mode** | Switch between the dark look and a light look with a white background. It switches immediately and is remembered. |
 
 ## Where settings are stored
 
 Settings and your tournament progress are saved in `%APPDATA%\RulZ Image Tournament`:
 
-- `settings.ini` holds your options (including the Loser choice, the Losers folder and the view), the window position, the look, the page size and the folder you last added from.
+- `settings.ini` holds your options (including the Loser choice, the Losers folder, the view and whether generation settings show), the window position, the look, the page size and the folder you last added from.
 - `tournament.txt` holds the tournament in progress, so it can be resumed.
+- `results-<number>.txt` holds the matches of that tournament, for the standings, with the model, sampler and LoRA names of the images. Prompts are not in it. It goes when the tournament does.
 - `startup.profile` is a note .NET keeps to start the app faster. It is made again if you delete it.
 - `picks.txt` and `launches.txt` appear now and then. They hold picks and images not saved yet, so nothing is lost after a crash.
 - `tournament.txt.unreadable-<date>` is a damaged saved tournament the app set aside.

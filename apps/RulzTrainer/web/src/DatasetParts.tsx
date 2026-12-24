@@ -6,7 +6,7 @@ import { ApiError, getJson, sendJson } from './api'
 import { toast } from './toast'
 import { CheckBox, Dialog } from './ui'
 import {
-  EMPTY_BULK, bulkBody, bulkReady, errText, failedText, plural, planLines, skippedText, thumbUrl, undoText,
+  EMPTY_BULK, bulkBody, bulkReady, errText, failedText, flagText, plural, planLines, skippedText, thumbUrl, undoText,
   type BulkForm, type BulkPreview, type CaptionSaver, type Job, type Picture, type Plan, type UndoAnswer, type UndoInfo, dsPath
 } from './datasetModel'
 import type { UploadItem, SaverRegistry } from './datasetStore'
@@ -128,7 +128,7 @@ function SaveLine({ saver, onReload }: { saver: CaptionSaver; onReload?: () => v
   )
 }
 
-export function CaptionBox({ saver, name, json, onReload, error }: { saver: CaptionSaver; name: string; json: boolean; onReload?: () => void; error?: string }) {
+export function CaptionBox({ saver, name, json, onReload, error, locked }: { saver: CaptionSaver; name: string; json: boolean; onReload?: () => void; error?: string; locked?: boolean }) {
   const v = useSyncExternalStore(saver.subscribe, saver.getSnapshot)
   return (
     <div className="ds-cap">
@@ -138,8 +138,8 @@ export function CaptionBox({ saver, name, json, onReload, error }: { saver: Capt
         rows={3}
         spellCheck={false}
         value={v.text}
-        readOnly={!!error}
-        onChange={(e) => { if (!error) saver.edit(e.target.value) }}
+        readOnly={!!error || !!locked}
+        onChange={(e) => { if (!error && !locked) saver.edit(e.target.value) }}
         onBlur={() => saver.flush()}
       />
       {error ? <div className="ds-cap__line ds-cap__line--bad" role="alert"><span className="ds-cap__state"><I.Error className="rz-icon" aria-hidden />{error}</span></div> : <SaveLine saver={saver} onReload={onReload} />}
@@ -163,6 +163,9 @@ export function PictureCard(props: {
   onBaseline: () => void
   /** Read this picture's caption file again (after a refused save of a changed target). */
   onReload?: () => void
+  /** Move this picture out of the dataset; `moving` while that waits or runs. */
+  onAside: () => void
+  moving: boolean
 }) {
   const { pic } = props
   return (
@@ -175,12 +178,33 @@ export function PictureCard(props: {
         <span className="rz-faint rz-tnum">{props.score != null && <>Look {props.score.toFixed(2)}</>}</span>
       </div>
       {props.marked && <span className="rz-badge rz-badge--sm rz-badge--warn ds-pic__mark"><I.EyeOff className="rz-icon" aria-hidden />Marked</span>}
-      <CaptionBox saver={props.saver} name={pic.name} json={pic.caption.kind === 'json'} onReload={props.onReload} error={pic.caption.error} />
+      {!!pic.flags?.length && <span className="ds-pic__flags"><I.Warn className="rz-icon" aria-hidden /><span>Flagged: {flagText(pic.flags)}</span></span>}
+      <CaptionBox saver={props.saver} name={pic.name} json={pic.caption.kind === 'json'} onReload={props.onReload} error={pic.caption.error} locked={props.moving} />
       <div className="ds-pic__tog" role="group" aria-label={`Roles of ${pic.name}`}>
-        <button type="button" className="rz-chip" aria-pressed={props.face} onClick={() => props.onRef('face')}>Face ref</button>
-        <button type="button" className="rz-chip" aria-pressed={props.body} onClick={() => props.onRef('body')}>Body ref</button>
-        <button type="button" className="rz-chip" aria-pressed={props.baseline} onClick={props.onBaseline}>Baseline</button>
+        <button type="button" className="rz-chip" disabled={props.moving} aria-pressed={props.face} onClick={() => props.onRef('face')}>Face ref</button>
+        <button type="button" className="rz-chip" disabled={props.moving} aria-pressed={props.body} onClick={() => props.onRef('body')}>Body ref</button>
+        <button type="button" className="rz-chip" disabled={props.moving} aria-pressed={props.baseline} onClick={props.onBaseline}>Baseline</button>
       </div>
+      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={props.moving} aria-label={`Set aside ${pic.name}`} onClick={props.onAside}>
+        {props.moving ? <><I.Clock className="rz-icon" aria-hidden />Setting aside</> : <><I.Archive className="rz-icon" aria-hidden />Set aside</>}
+      </button>
+    </li>
+  )
+}
+
+/** A set aside picture: what it is and its caption, read only, and the way back. */
+export function AsideCard({ id, pic, moving, onOpen, onRestore }: { id: string; pic: Picture; moving: boolean; onOpen: () => void; onRestore: () => void }) {
+  return (
+    <li className="ds-pic">
+      <button type="button" className="ds-pic__thumb" aria-label={`Open ${pic.name} full size`} onClick={onOpen}>
+        <img src={thumbUrl(id, pic.name, true)} alt="" loading="lazy" />
+      </button>
+      <div className="ds-pic__meta"><b className="ds-pic__name" title={pic.name}>{pic.name}</b></div>
+      <span className="ds-pic__flags"><I.Archive className="rz-icon" aria-hidden /><span>Set aside</span></span>
+      <p className="ds-pic__text" tabIndex={0} aria-label={`Caption of ${pic.name}`}>{pic.caption.error ?? (pic.caption.text || 'No caption.')}</p>
+      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={moving} aria-label={`Restore ${pic.name}`} onClick={onRestore}>
+        {moving ? <><I.Clock className="rz-icon" aria-hidden />Restoring</> : <><I.RotateCcw className="rz-icon" aria-hidden />Restore</>}
+      </button>
     </li>
   )
 }

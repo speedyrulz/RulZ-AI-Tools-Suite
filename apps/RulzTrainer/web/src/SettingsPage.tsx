@@ -20,6 +20,7 @@ interface SettingsData {
   notify: { configured: boolean; channels: number }
   after: AfterInfo | null
   autostop: QueueInfo['autostop']
+  pc?: { keep_awake: boolean; gpu_busy_warn_gb: number; windows: boolean }
   native_dialog?: boolean
 }
 
@@ -30,7 +31,8 @@ interface Channel {
   has_url: boolean
   enabled: boolean
   events: string[]
-  pictures: boolean
+  send_pictures: boolean
+  link: boolean
   url?: string
 }
 
@@ -70,6 +72,9 @@ function Card(props: { title: string; icon: keyof typeof I; note?: string; child
   )
 }
 
+const PICTURES_HINT = 'Adds a small copy of one picture from the run to the finished, failed and stopped messages. The picture leaves this PC: anyone who knows a public ntfy topic can see it, ntfy.sh keeps it for a few hours and Discord keeps it.'
+const LINK_HINT = 'Adds a link that opens the run over Tailscale (start the WebUI with --tailscale). The address holds the names of this PC and of your tailnet.'
+
 function NotifyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const [data, setData] = useState<NotifyData | null>(null)
   const [channels, setChannels] = useState<Channel[]>([])
@@ -80,8 +85,8 @@ function NotifyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =
   }, [])
   const patch = (i: number, p: Partial<Channel>) => setChannels((l) => l.map((c, n) => (n === i ? { ...c, ...p } : c)))
   const toggleEvent = (i: number, ev: string) => setChannels((l) => l.map((c, n) => (n === i ? { ...c, events: c.events.includes(ev) ? c.events.filter((x) => x !== ev) : [...c.events, ev] } : c)))
-  const add = () => setChannels((l) => [...l, { id: `new${Date.now()}`, kind: 'ntfy', url_masked: '', has_url: false, enabled: true, events: data?.defaults ?? [], pictures: false, url: '' }])
-  const payload = (c: Channel) => ({ id: c.id.startsWith('new') ? undefined : c.id, kind: c.kind, url: c.url ?? '', enabled: c.enabled, events: c.events, pictures: c.pictures })
+  const add = () => setChannels((l) => [...l, { id: `new${Date.now()}`, kind: 'ntfy', url_masked: '', has_url: false, enabled: true, events: data?.defaults ?? [], send_pictures: false, link: false, url: '' }])
+  const payload = (c: Channel) => ({ id: c.id.startsWith('new') ? undefined : c.id, kind: c.kind, url: c.url ?? '', enabled: c.enabled, events: c.events, send_pictures: c.send_pictures, link: c.link })
   const save = async () => {
     setBusy(true)
     try {
@@ -132,10 +137,17 @@ function NotifyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =
               </div>
               <div className="st-ch__row">
                 <div className="rz-check"><CheckBox checked={c.enabled} onChange={() => patch(i, { enabled: !c.enabled })} label="On" /><span className="rz-check__label">On</span></div>
-                <div className="rz-check"><CheckBox checked={c.pictures} onChange={() => patch(i, { pictures: !c.pictures })} label="Send pictures" /><span className="rz-check__label">Send pictures</span></div>
                 <span className="grow" />
                 <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || (!c.url && !c.has_url)} onClick={() => test(c)}><I.Send className="rz-icon" aria-hidden />Send a test</button>
                 <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => setChannels((l) => l.filter((_, n) => n !== i))}><I.Trash className="rz-icon" aria-hidden />Remove</button>
+              </div>
+              <div className="rz-check">
+                <CheckBox checked={c.send_pictures} onChange={() => patch(i, { send_pictures: !c.send_pictures })} label="Send pictures" />
+                <span><span className="rz-check__label">Send pictures</span><span className="rz-check__hint">{PICTURES_HINT}</span></span>
+              </div>
+              <div className="rz-check">
+                <CheckBox checked={c.link} onChange={() => patch(i, { link: !c.link })} label="Link to the run" />
+                <span><span className="rz-check__label">Link to the run</span><span className="rz-check__hint">{LINK_HINT}</span></span>
               </div>
               {data.errors[c.id] && <p className="st-err"><I.Warn className="rz-icon" aria-hidden />Last problem: {data.errors[c.id]}</p>}
               <details className="st-ev">
@@ -221,6 +233,7 @@ export function SettingsPage() {
   // what was typed or picked and not saved yet comes back with the page; null: the server's own value
   const [actionPick, setAction] = useKept<string | null>('settings:action', null)
   const [commandTyped, setCommand] = useKept<string | null>('settings:command', null)
+  const [warn, setWarn] = useState<string | null>(null)
   const [folder, setFolder] = useKept('settings:folder', '')
   const action = actionPick ?? data?.after?.action ?? 'nothing'
   const command = commandTyped ?? data?.after?.command ?? ''
@@ -311,6 +324,17 @@ export function SettingsPage() {
     toast(what === 'resume' ? 'The move is finished.' : 'The move is cancelled.')
     load()
   })
+  const keepAwake = (on: boolean) => guard(async () => {
+    await sendJson('PUT', '/api/v1/settings/pc', { keep_awake: on })
+    toast(on ? 'Saved: this PC stays awake while it works.' : 'Saved: this PC can go to sleep while it works.')
+    load()
+  })
+  const saveWarn = (gb: number) => guard(async () => {
+    await sendJson('PUT', '/api/v1/settings/pc', { gpu_busy_warn_gb: gb })
+    toast(gb ? `Saved: you are warned when other programs hold ${gb} GB of a GPU.` : 'Saved: the warning about a GPU in use is off.')
+    setWarn(null)
+    load()
+  })
   const autostop = (armed: boolean) => guard(async () => {
     await sendJson('PUT', '/api/v1/settings/autostop', { armed })
     toast(armed ? 'The instance stops itself when the runs are done.' : 'Autostop is off.')
@@ -322,6 +346,10 @@ export function SettingsPage() {
   })
   const a = data.after
   const stop = data.autostop
+  const pc = data.pc
+  const warnText = warn ?? String(pc?.gpu_busy_warn_gb ?? '')
+  // (an empty box reads as 0 in Number(), which would switch the warning off unasked)
+  const warnOk = warnText.trim() !== '' && Number(warnText) >= 0 && Number(warnText) <= 64
   return (
     <div className="rz-page st">
       <h1 className="rz-h1">Settings</h1>
@@ -334,11 +362,11 @@ export function SettingsPage() {
           <button type="button" className="rz-btn rz-btn--secondary" disabled={!local} onClick={() => setNotify(true)}><I.Pencil className="rz-icon" aria-hidden />Edit notifications</button>
         </Card>
         {!stop && (
-          <Card title="When the queue ends" icon="Power" off={!local} note="What this PC does once the last waiting run is done.">
+          <Card title="When the queue ends" icon="Power" off={!local} note="What this PC does once the last waiting run is done. A download from vast.ai that is still going is waited for.">
             {a?.counting && (
               <div className="st-count" role="status">
                 <I.Clock className="rz-icon" aria-hidden />
-                <span>{AFTER_LABEL[a.action] ?? a.action} in {a.seconds_left ?? 0} s.</span>
+                <span>{a.held ? `Waiting for a download from vast.ai to finish. Then a new countdown starts: ${AFTER_LABEL[a.action] ?? a.action}.` : `${AFTER_LABEL[a.action] ?? a.action} in ${a.seconds_left ?? 0} s.`}</span>
                 <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!local || busy} onClick={cancelAfter}>Cancel</button>
               </div>
             )}
@@ -364,9 +392,25 @@ export function SettingsPage() {
             <button type="button" className="rz-btn rz-btn--danger" disabled={busy || stop.can_stop === false} onClick={stopNow}><I.Power className="rz-icon" aria-hidden />Stop the instance now</button>
           </Card>
         )}
+        {pc && (
+          <Card title="This PC" icon="Pc" off={!local}>
+            {pc.windows && (
+              <>
+                <div className="rz-check"><CheckBox checked={pc.keep_awake} onChange={() => { if (local && !busy) keepAwake(!pc.keep_awake) }} label="Keep this PC awake while it works" /><span className="rz-check__label">Keep this PC awake while it works</span></div>
+                <p className="cv-hint">Windows does not go to sleep by itself during a training run, a queue that is not paused, a LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can still turn off.</p>
+              </>
+            )}
+            <label className="mv-f"><span className="rz-faint">Warn when a GPU is already in use (GB)</span>
+              <input className="rz-input" type="number" min={0} max={64} step={0.5} disabled={!local} value={warnText} onChange={(e) => setWarn(e.target.value)} />
+            </label>
+            <p className="cv-hint">Before a run starts, warns when a GPU it uses already has this much memory taken by other programs, such as ComfyUI or a game. The run still starts. 0 turns the warning off.</p>
+            <button type="button" className="rz-btn rz-btn--secondary" disabled={!local || busy || warn === null || !warnOk} onClick={() => saveWarn(Number(warnText))}>Save the warning</button>
+          </Card>
+        )}
         {comfy?.available && (
           <Card title="ComfyUI" icon="Folder" note="Where Copy to ComfyUI puts a finished LoRA.">
             <p className="cv-sum">{comfy.folder ? `${comfy.folder}${comfy.subfolders ? ' (each model family in its own subfolder)' : ''}` : 'No folder is set yet.'}</p>
+            <p className="cv-hint">{comfy.card === false ? 'No info card is written beside a copy.' : 'Each copy gets an info card: trigger word, strength, steps, CFG and a preview picture.'}</p>
             <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setComfyEdit(true)}><I.Pencil className="rz-icon" aria-hidden />Edit the folder</button>
           </Card>
         )}

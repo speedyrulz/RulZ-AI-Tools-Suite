@@ -41,6 +41,8 @@ export interface OwnServerDeps {
   killTree: (pid: number) => Promise<boolean>
   /** The second server only: the first one's input folder, passed as --input-directory. Asked once per start. */
   inputDirectory?: () => string | null
+  /** Runs right before the process is started, after a leftover server in this base folder was stopped. */
+  beforeStart?: (baseDir: string) => Promise<void>
   files?: ServerFiles
   now?: () => number
   /** Test hooks. Defaults: 500 ms and 180 s. */
@@ -470,6 +472,11 @@ export class OwnServer extends EventEmitter {
       const spec = buildServerArgs(s, port, this.d.inputDirectory?.() ?? null)
       await this.files.prepare(spec.baseDir, spec.extraPathsYaml)
       if (launch.cancelled) return cancelled()
+      if (this.d.beforeStart) {
+        // Only tidies up: it never stops a start.
+        await this.d.beforeStart(spec.baseDir).catch(() => undefined)
+        if (launch.cancelled) return cancelled()
+      }
 
       const proc = this.d.startProcess(spec)
       launch.proc = proc

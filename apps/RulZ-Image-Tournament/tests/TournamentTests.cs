@@ -362,6 +362,8 @@ static class TournamentTests
         Directory.CreateDirectory(temp);
         try
         {
+            ResultsTests.Run(Check, temp);
+            TallyTests.Run(Check, temp);
             SameFileTests(temp);
             SavedStateTests(temp);
             SettingsSaveTests(temp);
@@ -383,6 +385,7 @@ static class TournamentTests
         InboxFlagTests();
         OldCopyTests();
         SendToTests.Run(Check);
+        GenerationInfoTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;
@@ -683,7 +686,8 @@ static class TournamentTests
         using (var later = new SingleInstance(folder))
         {
             Check(!later.IsFirst, "the crashed copy's lock still exists");
-            Check(later.TryBecomeFirst(0) && later.IsFirst, "a launch runs once the first copy is gone");
+            // Not 0: Join can return a moment before Windows has ended the thread and given up its lock.
+            Check(later.TryBecomeFirst(10000) && later.IsFirst, "a launch runs once the first copy is gone");
         }
         GC.KeepAlive(leaked);
     }

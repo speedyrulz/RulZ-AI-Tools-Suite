@@ -438,6 +438,109 @@ def test_picture_path_leaving_the_work_folder_fails_the_round(world):
     assert not w.renderer.calls and not (w.tmp / "work" / "escape.png").exists()
 
 
+@pytest.mark.parametrize("field, value", [("start_image", "C:/Users/me/private.png"), ("end_image", "//host/share/x.png"),
+                                          ("ref_images", ["/home/me/private.png"]), ("text_path", "/home/me/a.safetensors"),
+                                          ("context_path", "//host/share/a.safetensors")])
+def test_a_round_that_names_files_of_this_pc_is_never_rendered(world, monkeypatch, field, value):
+    from rulztrainer.remoterender import job_from_dict
+
+    w = world
+    h = ready_state(w)
+    fake = rh.remote()
+    monkeypatch.setattr(rh, "remote", lambda: SimpleNamespace(PROTOCOL=1, render_hash=fake.render_hash,
+                                                              job_from_dict=job_from_dict))
+    w.add_round("000001_sample_5", "sample", 5, jobs=[{
+        "prompt": "p", "width": 64, "height": 64, "steps": 1, "cfg_scale": 1.0, "seed": 1, "label": "sample 1/1",
+        "out_path": "samples/5_0.png", field: value}])
+    drive(h, lambda: (w.base / "failed/000001_sample_5").exists() or (w.base / "done/000001_sample_5").exists())
+    assert not w.renderer.calls
+    assert "names picture or feature files" in read_json(w.base / "failed/000001_sample_5/error.json")["error"]
+
+
+def prepare_with(w, monkeypatch, **kw):
+    """Prepare the run and return (the reason it is not ready or None, the configs that reached a file lookup)."""
+    looked = []
+    monkeypatch.setattr(rh, "fetch_text_cache_inputs", lambda cfg: looked.append(dict(cfg)))
+    w.write_prepare()
+    h = w.make(**kw)
+    drive(h, lambda: (w.base / "prepare/not_ready.json").exists() or (w.base / "prepare/ready.json").exists())
+    p = w.base / "prepare/not_ready.json"
+    if p.exists():
+        assert h.next_prepare == float("inf")  # the same settings again would change nothing
+    return (read_json(p)["reason"] if p.exists() else None), looked
+
+
+@pytest.mark.parametrize("field, value", [
+    ("model_path", "//host/share/Z-Image"), ("model_path", " \\\\host\\share\\Z-Image"), ("vae_file", "\\??\\UNC\\host\\share\\v"),
+    ("sample_lora", "/\\host/share/l.safetensors"), ("merge_loras", [{"path": "//host/share/l.safetensors", "strength": 1.0}]),
+    ("soup_files", ["a.safetensors", "//host/share/b.safetensors"]),
+    ("sample_reference_images", ["a.png; //host/share/b.png"])])
+def test_a_network_path_in_the_settings_is_never_looked_up(world, monkeypatch, field, value):
+    w = world
+    w.prep["cfg"][field] = value
+    reason, looked = prepare_with(w, monkeypatch)
+    assert reason and field in reason and "network path" in reason
+    assert not looked and not w.loads and not w.downloads
+
+
+@pytest.mark.parametrize("key", ["repo", "file", "name"])
+def test_a_network_path_in_a_files_provenance_is_never_looked_up(world, monkeypatch, key):
+    w = world
+    info = w.prep["files"]["transformer_file"]
+    info.update(repo="Comfy-Org/x", file="split/model.safetensors")
+    w.cached[("Comfy-Org/x", "split/model.safetensors")] = w.models / "model.safetensors"
+    info[key] = "\\\\host\\share\\model.safetensors"
+    monkeypatch.setattr(rh, "ensure_hf_file", lambda repo, file: w.downloads.append((repo, file)) or
+                        w.models / "model.safetensors")
+    reason, looked = prepare_with(w, monkeypatch)
+    assert reason and "transformer_file names a network path" in reason
+    assert not looked and not w.loads and not w.downloads
+
+
+def test_a_network_path_as_the_family_is_never_looked_up(world, monkeypatch):
+    w = world
+    w.prep.update(family="//host/share", render_hash="h-//host/share")
+    hashed = []
+    monkeypatch.setattr(rh, "remote", lambda: SimpleNamespace(
+        PROTOCOL=1, render_hash=lambda family: hashed.append(family) or "h-" + family))
+    reason, looked = prepare_with(w, monkeypatch)
+    assert reason and "family names a network path" in reason and not hashed and not looked
+
+
+def test_the_text_encoders_network_path_keeps_only_its_name(world, monkeypatch):
+    w = world
+    w.prep["files"]["text_encoder_file"] = {"path": "//host/share/te.safetensors", "name": "te.safetensors", "size": 8,
+                                            "repo": None, "file": None}
+    reason, looked = prepare_with(w, monkeypatch)
+    assert reason is None and w.loads[0][0]["text_encoder_file"] == "te.safetensors"
+
+
+def test_prompts_may_start_with_slashes_and_models_dir_may_be_a_network_folder(world, monkeypatch):
+    w = world
+    w.prep["cfg"].update(sample_prompts=["// a cat"], probe_checks=[{"prompt": "//x"}], trigger_word="//ohwx",
+                         datasets=[{"path": "/data/a", "trigger": "//ohwx"}], model_path="Tongyi-MAI/Z-Image")
+
+    class OnTheShare:
+        def stat(self):
+            return SimpleNamespace(st_size=10)
+
+        def __str__(self):
+            return "//nas/models/model.safetensors"
+
+    monkeypatch.setattr(rh, "find_local_file", lambda name, size, folders: OnTheShare())
+    make = w.make
+
+    def make_nas(**kw):
+        h = make(**kw)
+        h.o.models_dir = "//nas/models"
+        return h
+
+    w.make = make_nas
+    reason, looked = prepare_with(w, monkeypatch)
+    assert reason is None and w.loads[0][0]["transformer_file"] == "//nas/models/model.safetensors"
+
+
+
 def test_missing_picture_fails_the_round(world):
     w = world
     h = ready_state(w)

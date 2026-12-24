@@ -33,7 +33,8 @@ namespace RulZImageGrid
         Border header;
         TextBlock titleText, lineText;
         StackPanel actions;
-        Button addButton, sortButton, removeButton, clearButton, exportButton;
+        Button addButton, removeButton, clearButton, arrangeButton, gridButton, exportButton;
+        Button[] headerButtons;
         double fullActionsWidth;
         bool compact;
 
@@ -190,11 +191,13 @@ namespace RulZImageGrid
 
             actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             addButton = ActionButton("image-plus", "Add images", "Add images (Ctrl+O)", null, (s, e) => W.BrowseForImages());
-            sortButton = ActionButton("arrow-down-a-z", "Sort A–Z", "Sort by file name (img2 before img10)", "GhostButton", (s, e) => W.SortByName());
             removeButton = ActionButton("image-minus", "Remove", "Remove the selected image (Del)", "GhostButton", (s, e) => W.RemoveSelected());
             clearButton = ActionButton("trash-2", "Clear all", "Remove every image from the grid", "GhostButton", (s, e) => W.ClearAll());
+            arrangeButton = ActionButton("move", "Arrange", "Make a grid from folders, swap rows and columns, line up by the names, write the generation settings under the images, or sort", "GhostButton", (s, e) => W.ShowArrangeMenu(arrangeButton));
+            gridButton = ActionButton("grid-3x3", "Grid", "Undo and redo, copy and paste, save the grid and open it again", "GhostButton", (s, e) => W.ShowGridMenu(gridButton));
             exportButton = ActionButton("download", "Export image", "Save the grid as one image (Ctrl+E)", "PrimaryButton", (s, e) => W.ShowExport());
-            foreach (var b in new[] { addButton, sortButton, removeButton, clearButton, exportButton }) actions.Children.Add(b);
+            headerButtons = new[] { addButton, removeButton, clearButton, arrangeButton, gridButton, exportButton };
+            foreach (var b in headerButtons) actions.Children.Add(b);
             exportButton.Margin = new Thickness(12, 0, 0, 0);
             Grid.SetColumn(actions, 1);
             g.Children.Add(actions);
@@ -238,7 +241,7 @@ namespace RulZImageGrid
             bool want = fullActionsWidth > 0 && room - fullActionsWidth < 320;
             if (want == compact) return;
             compact = want;
-            foreach (var b in new[] { addButton, sortButton, removeButton, clearButton, exportButton })
+            foreach (var b in headerButtons)
             {
                 var sp = (StackPanel)b.Content;
                 sp.Children[1].Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
@@ -256,14 +259,13 @@ namespace RulZImageGrid
             else
             {
                 titleText.Text = $"{info.Count} image{(info.Count == 1 ? "" : "s")} in a {info.Cols} × {info.Rows} grid";
-                lineText.Text = $"Tiles {info.CellW:N0} × {info.CellH:N0} px · saved image {Math.Round(info.SavedW):N0} × {Math.Round(info.SavedH):N0} px at 100%";
+                lineText.Text = (info.Gaps == 0 ? "" : $"{info.Gaps} empty slot{(info.Gaps == 1 ? "" : "s")} · ") + $"Tiles {info.Tiles("N0")} · saved image {Math.Round(info.SavedW):N0} × {Math.Round(info.SavedH):N0} px at 100%";
             }
             bool any = info != null;
             exportButton.IsEnabled = any;
             exportButton.ToolTip = any ? "Save the grid as one image (Ctrl+E)" : "Add images first";
             anyImages = any;
             UpdateClearButton();
-            sortButton.IsEnabled = any && info.Count > 1;
         }
 
         /// <summary>On while images load too: with the grid still empty, Clear all stops the load.</summary>
@@ -351,7 +353,7 @@ namespace RulZImageGrid
             card.Children.Add(title);
             card.Children.Add(Ui.Dim(new TextBlock
             {
-                Text = "Or a folder: its images are added in name order, img2 before img10. Drag tiles to rearrange them afterwards.",
+                Text = "Or a folder: its images are added in name order, img2 before img10. Drop two or more folders to line them up in rows or columns.",
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
                 LineHeight = 24,
@@ -390,15 +392,25 @@ namespace RulZImageGrid
 
             p.Children.Add(Ui.Section("Grid"));
             p.Children.Add(Setting("Columns", W.columnsBox));
+            p.Children.Add(W.keepCheck);
+            p.Children.Add(Hint("Images stay under their own labels: removing one leaves a gap, and dragging swaps two.", 0, 34));
             p.Children.Add(Setting("Padding", W.paddingBox, "Space around and between the tiles."));
             p.Children.Add(Setting("Background", W.bgCombo, "Transparent keeps see-through edges in a PNG; a JPG gets white."));
             p.Children.Add(Setting("Text colour", W.textColorCombo, "Auto picks dark text on a light background and light text on a dark one."));
             p.Children.Add(W.upscaleCheck);
-            p.Children.Add(Hint("Tiles are as big as the largest image; this enlarges the smaller ones to fill theirs.", 0, 34));
+            p.Children.Add(Hint("The largest image sets the size of the tiles; this enlarges the smaller ones to fill theirs.", 0, 34));
+            p.Children.Add(Setting("Row height", W.rowHeightCombo, "Fit each row removes the empty space above wide images."));
+            p.Children.Add(Setting("Crop to shape", W.cropCombo, "Shows the middle of each image in this shape. The files are not changed."));
+            p.Children.Add(Setting("Detail", W.detailCombo, MainWindow.DetailHint));
+            p.Children.Add(W.detailOutlineCheck);
+            W.clearDetailButton.HorizontalAlignment = HorizontalAlignment.Left;
+            W.clearDetailButton.Margin = new Thickness(0, 6, 0, 0);
+            p.Children.Add(W.clearDetailButton);
 
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);
-            p.Children.Add(Setting("Size", W.captionFontBox, "The file name under each image, without its extension."));
+            p.Children.Add(Setting("Size", W.captionFontBox, "The file name under each image, without its extension. Double-click it on the grid to write something else."));
+            p.Children.Add(Setting("Lines of text", W.captionLinesBox, "Longer text wraps onto up to this many lines, then ends in \"…\"."));
 
             p.Children.Add(Ui.Section("Row and column labels"));
             p.Children.Add(W.colLabelsCheck);
@@ -425,9 +437,13 @@ namespace RulZImageGrid
             AutomationProperties.SetName(W.columnsBox.Box, "Columns");
             AutomationProperties.SetName(W.paddingBox.Box, "Padding");
             AutomationProperties.SetName(W.captionFontBox.Box, "File name size");
+            AutomationProperties.SetName(W.captionLinesBox.Box, "Lines of text");
             AutomationProperties.SetName(W.labelFontBox.Box, "Label size");
             AutomationProperties.SetName(W.bgCombo, "Background");
             AutomationProperties.SetName(W.textColorCombo, "Text colour");
+            AutomationProperties.SetName(W.rowHeightCombo, "Row height");
+            AutomationProperties.SetName(W.cropCombo, "Crop to shape");
+            AutomationProperties.SetName(W.detailCombo, "Detail");
 
             var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = p, Focusable = false };
             AutomationProperties.SetName(scroll, "Layout settings");
@@ -588,6 +604,14 @@ namespace RulZImageGrid
                 W.SetPageSize((int)Math.Round(slider.Value));
             };
 
+            p.Children.Add(Ui.Section("Pasted pictures"));
+            var kept = Hint("A picture you paste is kept as a file in the app's own folder. Saving the grid copies it to a folder beside the grid file, and saving under another name later keeps using that folder.", 0);
+            kept.Margin = new Thickness(0, 0, 0, 14); // as above the button of the next section
+            p.Children.Add(kept);
+            var clear = Ui.Button("Clear pasted pictures…", (s, e) => W.ClearPastedPictures());
+            clear.HorizontalAlignment = HorizontalAlignment.Left;
+            p.Children.Add(clear);
+
             p.Children.Add(Ui.Section("The new look"));
             p.Children.Add(Ui.Dim(new TextBlock
             {
@@ -627,17 +651,43 @@ namespace RulZImageGrid
             }
             Group("Mouse",
                 "Drop files or a folder", "Adds them. Dropped on the grid, they go in at the slot marked in red.",
-                "Drag a tile", "Moves it to another slot.",
-                "Right-click a tile", "Remove it, or show it in File Explorer.",
+                "Drop two or more folders", "Asks whether each one becomes a row or a column. So does one folder that holds only folders with images.",
+                "Drop a grid file", "Opens that saved grid in place of this one.",
+                "Drag a tile", "Moves it to another slot. On an empty slot it fills it and leaves its old place empty.",
+                "Right-click a tile", "Edit its text, remove it, remove it and leave a gap, show it in File Explorer, or mark a detail on it.",
+                "Right-click an empty slot", "Remove the gap. The dashed outline is not in the saved image.",
+                "Double-click a file name", "Change the text under that image. The file keeps its name.",
                 "Double-click a label", "Edit that row or column label.",
                 "Ctrl+wheel", "Zoom in and out.");
+            Group("Arrange",
+                "From folders…", "Lines up the images of several folders by file name, with the folder names as labels. A missing image leaves an empty slot.",
+                "Swap rows and columns", "Turns the grid on its side, labels included.",
+                "By numbers in the names…", "Lines up the images by what changes in their file names, such as step and sample number. You choose what goes across and down.",
+                "Text from generation settings…", "Writes the seed, steps, CFG, sampler, scheduler, model and LoRAs under the images, as far as RulZ Studio, ComfyUI or Automatic1111 stored them. Settings that are the same in a whole row or column can become its label.",
+                "Sort A–Z", "Sorts by file name (img2 before img10) and closes the gaps.",
+                "Keep rows and columns", "In the Layout panel, and on for a grid from folders. Removing leaves a gap, dragging swaps two images, and dropped files fill the empty slots or start a new row.");
+            Group("Images of different shapes",
+                "Row height", "In the Layout panel. Fit each row makes every row only as high as its own images, which removes the empty space above wide ones.",
+                "Crop to shape", "In the Layout panel. Shows the middle of each image in the shape you choose, so all tiles look alike. The image files are not changed.");
+            Group("Details",
+                "Mark a detail…", "Right-click an image, then draw a box on it. The same area of every image is shown enlarged, under each image or instead of it. In that window the arrow keys move the box, with Shift they resize it, and with Ctrl they take bigger steps.",
+                "Red outline", "Shows on each whole image where its detail is. It is in the saved image too.",
+                "Clear detail", "In the Layout panel, or right-click an image. The grid is as it was before.");
             Group("Keys",
                 "Ctrl+O", "Add images.",
+                "Ctrl+C", "Copy the finished grid as one image, to paste in another app.",
+                "Ctrl+V", "Add copied image files, or a picture that was copied in another app.",
+                "Ctrl+S", "Save the grid, to go on with it later.",
                 "Ctrl+E", "Export the grid as one image.",
-                "Delete", "Remove the selected image.",
+                "Delete", "Remove the selected image or gap.",
+                "Ctrl+Z", "Undo the last change to the grid, up to 50 of them. In a box you type in, it undoes the typing.",
+                "Ctrl+Y or Ctrl+Shift+Z", "Redo what was undone.",
                 "Esc", "Cancel a tile drag, or close this panel.");
             Group("Saving",
-                "Export image", "Choose a scale from 1% to 200% and see the size in pixels before you save. The file name decides PNG or JPG.");
+                "Export image", "Choose a scale from 1% to 200% and see the size in pixels before you save. The file name decides PNG or JPG.",
+                "Save grid", "In the Grid menu. Keeps the layout, labels, texts and gaps in a .rulzgrid file, with where the images are and not the images themselves. Only pasted pictures are copied, to a folder beside the file. Move the file together with the images' folder and it still finds them.",
+                "Open grid…", "Brings a saved grid back. Undo returns to the one before it. A * after the file name in the title bar means there are changes that aren't saved.",
+                "Find missing images…", "For images that were moved: looks for them by file name in a folder you pick and its subfolders.");
             return p;
         }
 

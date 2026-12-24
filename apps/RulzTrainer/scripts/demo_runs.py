@@ -49,6 +49,7 @@ or Save of a file outside DIR (an absolute path elsewhere, a `..` out of it) is 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -904,10 +905,33 @@ def demo_test_cells(spec: dict, upto: int | None = None) -> list[dict]:
     return cells if upto is None else cells[:upto]
 
 
-def demo_test_folder(d: Path, spec: dict, status: dict, upto: int | None, results: bool, complete: bool = True) -> None:
+def demo_measures(d: Path, spec: dict, cells: list[dict], columns: list[dict]) -> dict:
+    """The extra measures and the suggestion of a demo test, by testmeasures' own rules: the framing is made up (the
+    last LoRA's strength 1.0 loses the full body), clarity is read from the demo pictures, and copies are not checked
+    (a demo run has no dataset folder)."""
+    from rulztrainer import promptcheck, testmeasures
+
+    order = [c["id"] for c in spec["contestants"]]
+    expects = [promptcheck.guess_expect(p) for p in spec["prompts"]]
+    frames = {c["image"]: {"frame": "upper" if c["contestant"] == order[-1] and c["strength"] == 1.0
+                           else expects[c["prompt"]], "people": 1} for c in cells if expects[c["prompt"]]}
+    measures, suggested = testmeasures.measure(
+        d, cells, columns, order=order, expects=expects, full=len(spec["prompts"]) * len(spec["seeds"]),
+        frames=frames, why_no_frames=None, configs={c: [{"dataset_dir": "datasets/demo"}] for c in order}, base=d,
+        make_checker=None)
+    return {"measures": measures, "suggested": suggested}
+
+
+def demo_test_folder(d: Path, spec: dict, status: dict, upto: int | None, results: bool, complete: bool = True,
+                     shas: dict | None = None) -> None:
     """A test folder as the tester writes it: spec.json, status.json, the pictures, and results.json (best strength
-    and winner by loratest's own rules)."""
+    and winner by loratest's own rules). The results name the tested files by their real SHA-256, so Pick can remember
+    a strength for them: shas {contestant id: hex} for files that are not under the demo folder."""
     from rulztrainer import loratest
+
+    def sha(c: dict) -> str:
+        f = d.parents[2] / c["lora"]
+        return (shas or {}).get(c["id"]) or (loratest.sha256_of(f) if f.is_file() else "0" * 64)
 
     d.mkdir(parents=True, exist_ok=True)
     write_json(d / "spec.json", spec)
@@ -918,9 +942,11 @@ def demo_test_folder(d: Path, spec: dict, status: dict, upto: int | None, result
         order = [c["id"] for c in spec["contestants"]]
         columns = loratest.build_columns(cells, order)
         best, winner = loratest.pick_best(columns, order)
+        extra = demo_measures(d, spec, cells, columns)
         write_json(d / "results.json", {
+            **extra,
             "version": 1, "test_id": spec["test_id"], "complete": complete, "scale": "run", "scale_note": None,
-            "contestants": [{"id": c["id"], "label": c["label"], "lora": c["lora"], "sha256": "0" * 64, "kind": "file"}
+            "contestants": [{"id": c["id"], "label": c["label"], "lora": c["lora"], "sha256": sha(c), "kind": "file"}
                             for c in spec["contestants"]],
             "cells": cells, "columns": loratest._round_columns(columns), "best_strength": best,
             "winner": None if winner is None else {"contestant": winner["contestant"], "strength": winner["strength"],
@@ -970,7 +996,9 @@ def seed_tests(root: Path) -> dict:
     tid = "t20261130-060000-4242"
     d = root / "fleet" / DEMO_INSTANCE / "_tests" / tid
     demo_test_folder(d, demo_test_spec(tid, "On instance 4242", remote),
-                     {"state": "done", "test_id": tid, "pid": 4321, "done": total, "total": total}, None, True)
+                     {"state": "done", "test_id": tid, "pid": 4321, "done": total, "total": total}, None, True,
+                     shas={"c1": hashlib.sha256(demo_lora_bytes(200)).hexdigest(),
+                           "c2": hashlib.sha256(demo_lora_bytes(1)).hexdigest()})
     write_json(d / "remote.json", {"instance": DEMO_INSTANCE, "test_id": tid, "pulled": True,
                                    "run_ids": {"c1": vast, "c2": vast},
                                    "loras": {"c1": remote[0]["lora"], "c2": remote[1]["lora"]}})

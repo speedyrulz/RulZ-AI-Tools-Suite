@@ -1,4 +1,5 @@
-"""Settings: look, the output folder, the llama.cpp folder (and what was found there), LLM Suite's models folder."""
+"""Settings: look, the output folder, keeping the PC awake, the llama.cpp folder (and what was found there), LLM
+Suite's models folder."""
 from __future__ import annotations
 
 import dataclasses
@@ -38,6 +39,11 @@ def build() -> None:
             output = folder_input("Output folder", cfg.output_dir, title="Choose the output folder",
                                   hint=f"Run folders go here. Empty: {settings_mod.app_dir() / 'output'}")
 
+        with card("Jobs", "coffee"):
+            awake = ui.switch("Keep the PC awake while a job runs", value=cfg.keep_awake != "off")
+            ui.label("Windows only, for jobs started after you save. The screen may still turn off; closing a laptop "
+                     "lid or choosing Sleep still puts the PC to sleep.").classes("rz-hint")
+
         with card("GGUF export", "inventory_2", "The GGUF adapter is made with llama.cpp's convert_lora_to_gguf.py."):
             llama = folder_input("llama.cpp folder", cfg.llama_cpp_dir, title="Choose the llama.cpp folder",
                                  hint=f"Empty: {settings_mod.app_dir() / 'llama.cpp'} (made by the installer), then "
@@ -61,15 +67,18 @@ def build() -> None:
         with card("This server", "dns"):
             ui.input("Host", value=st.host).props("outlined dense readonly").classes("w-64")
             ui.input("Port", value=str(st.port)).props("outlined dense readonly").classes("w-64")
-            ui.label("Set with --host and --port when starting the WebUI.").classes("rz-hint")
+            ui.label("The port is set when the WebUI is started: run_webui.bat 8000 (Windows) or ./run_webui.sh 8000 "
+                     "(Linux).").classes("rz-hint")
 
         def save() -> None:
-            cfg.output_dir = (output.value or "").strip()
-            cfg.llama_cpp_dir = (llama.value or "").strip()
-            cfg.models_dir = (models.value or "").strip()
-            cfg.theme = "light" if look.light else "dark"
+            # a copy: values that could not be written must not be used until the next restart either
+            new = dataclasses.replace(cfg, output_dir=(output.value or "").strip(),
+                                      llama_cpp_dir=(llama.value or "").strip(),
+                                      models_dir=(models.value or "").strip(),
+                                      theme="light" if look.light else "dark",
+                                      keep_awake="on" if awake.value else "off")
             try:
-                st.save_settings()
+                settings_mod.save(new)  # (updates the live settings, `cfg`, after the write)
             except OSError as e:
                 notify_error(f"Could not save the settings: {e}")
                 return

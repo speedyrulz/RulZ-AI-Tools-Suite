@@ -1,5 +1,6 @@
 """Compare: two probe renders at the same probe and seed (two steps of a run, or one step of two runs) in synced
-players, optional blind voting, the vote tally, and "Keep this one", which exports a chosen checkpoint's LoRA."""
+players, optional blind voting, the vote tally, the Knockout card (knockout_card.py), and "Keep this one", which exports a
+chosen checkpoint's LoRA."""
 from __future__ import annotations
 
 import collections
@@ -17,7 +18,7 @@ import numpy as np
 from nicegui import app, run, ui
 from starlette.responses import FileResponse, Response
 
-from . import state, votes
+from . import knockout, state, votes
 from .frame import frame, notify_error
 from .jobs import list_races, list_remote_races, list_runs, read_status, safe_relative
 from .monitor_page import EXPORT_KEYS, fmt_pm, fmt_score, is_remote_running, read_remote
@@ -178,12 +179,28 @@ def sa3_base_model_cached(model: dict, variant: str = "small-music-base") -> boo
 
 def keep_refusal(run_info: dict, step: int, hf_cache_dir: str = "") -> str | None:
     """Why Keep this one cannot export `step` on this PC right now, or None when everything needed is here."""
-    family, model = run_family_and_model(run_info["path"], hf_cache_dir)
+    family, _ = run_family_and_model(run_info["path"], hf_cache_dir)
     if checkpoint_dir(run_info, step) is None:
         if family == "stableaudio3":
             return ("The checkpoint for this step is not on this PC: download the checkpoints first "
                     "(for Stable Audio 3, the base model must also be in this PC's cache).")
         return "The checkpoint for this step is not on this PC: download the checkpoints first."
+    return base_model_refusal(run_info["path"], hf_cache_dir)
+
+
+def keepable(run_info: dict | None, step: int) -> bool:
+    """Whether a Keep this one button is offered: the checkpoint is here, or the run was on vast.ai and it can be
+    downloaded."""
+    if run_info is None:
+        return False
+    if checkpoint_dir(run_info, step) is not None:
+        return True
+    return is_remote_run(run_info["path"]) and (int(step) > 0 or bool(summary_at(run_info, step).get("checkpoint")))
+
+
+def base_model_refusal(run_dir: str | Path, hf_cache_dir: str = "") -> str | None:
+    """Why a checkpoint of the run cannot be exported without its base model, which is not on this PC; else None."""
+    family, model = run_family_and_model(run_dir, hf_cache_dir)
     if family == "stableaudio3":
         variant = str(model.get("variant") or "small-music-base")
         if not sa3_base_model_cached(model, variant):
@@ -298,8 +315,9 @@ def level_gains(lufs_a: float, lufs_b: float) -> tuple[float, float]:
 # Keep this one
 # ----------------------------------------------------------------------------------------------------------------
 
-def export_command(run_dir: str | Path, step: int) -> list[str]:
-    return [sys.executable, "-m", "rulzmusic.export_checkpoint", str(run_dir), "--step", str(int(step))]
+def export_command(run_dir: str | Path, step: int, name: str | None = None) -> list[str]:
+    command = [sys.executable, "-m", "rulzmusic.export_checkpoint", str(run_dir), "--step", str(int(step))]
+    return command if name is None else command + ["--name", name]
 
 
 _EXPORTS_LOCK = threading.Lock()
@@ -311,23 +329,24 @@ def exports_running() -> int:
     return _EXPORTS_RUNNING
 
 
-def run_export(run_dir: str | Path, step: int) -> dict:
-    """Export the LoRA of one checkpoint in a subprocess. Returns the JSON line it printed (`lora`, `peft_folder`,
+def run_export(run_dir: str | Path, step: int, name: str | None = None) -> dict:
+    """Export the LoRA of one checkpoint in a subprocess, as `<name>` (None: `<run>-chosen`). Returns the JSON line it printed (`lora`, `peft_folder`,
     `step`); RuntimeError with the tool's message when it fails. Blocking: call it from a worker thread."""
     global _EXPORTS_RUNNING
     with _EXPORTS_LOCK:
         _EXPORTS_RUNNING += 1
     try:
-        return _run_export(run_dir, step)
+        return _run_export(run_dir, step) if name is None else _run_export(run_dir, step, name)
     finally:
         with _EXPORTS_LOCK:
             _EXPORTS_RUNNING -= 1
 
 
-def _run_export(run_dir: str | Path, step: int) -> dict:
+def _run_export(run_dir: str | Path, step: int, name: str | None = None) -> dict:
     from . import settings
 
-    proc = subprocess.run(export_command(run_dir, step), cwd=str(settings.package_root()), capture_output=True,
+    command = export_command(run_dir, step) if name is None else export_command(run_dir, step, name)
+    proc = subprocess.run(command, cwd=str(settings.package_root()), capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=1800, check=False)
     lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
     if proc.returncode != 0:
@@ -356,6 +375,17 @@ def running_run_dir() -> Path | None:
 def coin() -> bool:
     """Which render is shown as X when blind (tests replace this)."""
     return random.random() < 0.5
+
+
+async def listen(wavs: dict[str, Path], blind: bool) -> tuple[list[str], list[str], list[float]]:
+    """What a player needs for the renders `{"a": wav, "b": wav}`: which of them is first and second (mixed up when
+    blind), their opaque addresses and their gains, in that order. Raises when a render cannot be read."""
+    lufs = await run.io_bound(lambda: (file_lufs(wavs["a"]), file_lufs(wavs["b"])))
+    gains = dict(zip("ab", level_gains(*lufs)))
+    slots = ["a", "b"]
+    if blind and coin():
+        slots.reverse()
+    return slots, [TOKENS.url(TOKENS.issue(wavs[s])) for s in slots], [gains[s] for s in slots]
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -388,7 +418,7 @@ async def build() -> None:
     with frame("compare"):
         page_title("Compare", "Listen to two renders of the same probe and seed, and keep the better checkpoint.")
         picks: dict[str, ui.select] = {}
-        with card("Choose two renders", "compare", "Two steps of one run, or the same step of two runs."):
+        with card("Choose two renders", "compare", "Two steps of one run, or the same step of two runs.") as pick_card:
             with ui.row().classes("w-full gap-6 items-start"):
                 for side in ("a", "b"):
                     with ui.column().classes("gap-2 flex-1 min-w-[240px]"):
@@ -405,6 +435,7 @@ async def build() -> None:
                 blind_switch = ui.switch("Blind mode").mark("blind")
                 button("Refresh runs", icon="refresh", on_click=lambda: load_runs())
             status_label = ui.label("").classes("rz-hint")
+        knockout_box = ui.column().classes("w-full gap-3")
         area = ui.column().classes("w-full gap-3")
         tally_card = ui.column().classes("w-full gap-3")
 
@@ -431,6 +462,7 @@ async def build() -> None:
                 fill_steps(side)
             view["quiet"] = False
             await choices_changed()
+            await knockout_card.sync()
 
         def group_names() -> list[str]:
             group = group_select.value or ""
@@ -504,7 +536,7 @@ async def build() -> None:
             area.clear()
             view["voted"] = False
             view["shown"] = shown = view.get("shown", 0) + 1  # a newer call replaces this one while it waits
-            if not view["pairs"]:
+            if not view["pairs"] or view["ko_playing"]:  # a knockout match shows no names and has its own player
                 return
             ra, sa, rb, sb = info_a_b()
             probe, seed = view["pairs"][view["index"]]
@@ -517,7 +549,7 @@ async def build() -> None:
                         .mark("missing-render")
                 return
             try:
-                lufs = await run.io_bound(lambda: (file_lufs(wavs["a"]), file_lufs(wavs["b"])))
+                slots, urls, gains = await listen(wavs, blind)
             except Exception as e:  # noqa: BLE001  (a damaged or empty file)
                 if shown == view["shown"]:
                     with area:
@@ -525,17 +557,12 @@ async def build() -> None:
                 return
             if shown != view["shown"]:
                 return
-            gains = dict(zip("ab", level_gains(*lufs)))
-            slots = ["a", "b"]
-            if blind and coin():
-                slots.reverse()
             view["slots"] = slots  # slot 0 and 1 (X and Y when blind): which of A and B each is
             labels = ["X", "Y"] if blind else ["A", "B"]
-            urls = [TOKENS.url(TOKENS.issue(wavs[s])) for s in slots]
             view["urls"] = urls
             with area:
                 with card(f"{probe} (seed {seed})", "music_note"):
-                    player = ComparePlayer(urls, labels, [gains[s] for s in slots], blind).mark("compare-player")
+                    player = ComparePlayer(urls, labels, gains, blind).mark("compare-player")
                     ui.label(LEVEL_NOTE).classes("rz-hint")
                     ui.label(KEYS_NOTE).classes("rz-hint")
                     if blind:
@@ -616,46 +643,48 @@ async def build() -> None:
             """The tally and its Keep buttons: outside blind mode only."""
             tally_card.clear()
             view["tallied"] = tallied = view.get("tallied", 0) + 1  # a newer call replaces this one while it waits
-            if blind_switch.value:
+            if blind_switch.value or view["ko_playing"]:
                 return
-            table = await run.io_bound(votes.tally, root)
+            hidden = await run.io_bound(knockout.unfinished, root)  # its votes would say who was X and who was Y
+            table = {} if hidden else await run.io_bound(votes.tally, root)
             if tallied != view["tallied"]:
                 return
             rows = sorted(table.items(), key=lambda kv: (-(kv[1]["wins"] - kv[1]["losses"]), -kv[1]["wins"], kv[0]))
             with tally_card:
                 with card("Votes", "how_to_vote", "Blind votes only; the latest vote of each comparison counts."):
+                    if hidden:
+                        ui.label("Votes are hidden while a knockout is unfinished: finish or discard it to see them.") \
+                            .classes("rz-hint").mark("votes-hidden")
+                        return
                     if not rows:
                         ui.label("No blind votes yet.").classes("rz-hint").mark("no-votes")
                         return
                     first_keepable = True
                     for (name, step), t in rows:
-                        info = view["runs"].get(name)
-                        has_cp = info is not None and checkpoint_dir(info, step) is not None
-                        remote_step = info is not None and is_remote_run(info["path"]) and (
-                            int(step) > 0 or bool(summary_at(info, step).get("checkpoint"))
-                        )
-                        keepable = has_cp or remote_step
+                        can_keep = keepable(view["runs"].get(name), step)
                         with ui.column().classes("rz-step-card gap-1 w-full").mark(f"tally-{name}-{step}"):
                             with ui.row().classes("w-full items-center gap-4 no-wrap"):
                                 ui.label(run_label(name, step)).classes("rulz-mono text-sm rz-num flex-1 min-w-0")
                                 ui.label(f"Wins {t['wins']}  Losses {t['losses']}  Ties {t['ties']}") \
                                     .classes("text-sm rz-num")
-                                if keepable:
+                                if can_keep:
                                     # one primary button per view: the top-ranked keepable row's
                                     btn = button("Keep this one", icon="inventory_2",
                                                  kind="primary" if first_keepable else "secondary") \
                                         .mark(f"keep-{name}-{step}")
                                     first_keepable = False
-                            if keepable:
-                                note_row = ui.row().classes("w-full items-start gap-2 no-wrap")
-                                note_row.set_visibility(False)
-                                with note_row:
-                                    note_icon = ui.icon("info").classes("text-base")
-                                    note = ui.label("").classes("text-xs rz-num flex-1 min-w-0") \
-                                        .style("word-break: break-word; overflow-wrap: anywhere") \
-                                        .mark(f"keep-note-{name}-{step}")
-                                btn.on_click(lambda _=None, n=name, s=step, b=btn, r=(note_row, note_icon, note):
-                                             keep(n, s, b, r))
+                            if can_keep:
+                                keep_row(name, step, btn, f"keep-note-{name}-{step}")
+
+        def keep_row(name: str, step: int, btn: ui.button, mark: str = "ko-keep-note") -> None:
+            """The line under a Keep this one button that says what came of it, and the button's click."""
+            note_row = ui.row().classes("w-full items-start gap-2 no-wrap")
+            note_row.set_visibility(False)
+            with note_row:
+                note_icon = ui.icon("info").classes("text-base")
+                note = ui.label("").classes("text-xs rz-num flex-1 min-w-0") \
+                    .style("word-break: break-word; overflow-wrap: anywhere").mark(mark)
+            btn.on_click(lambda _=None, n=name, s=step, b=btn, r=(note_row, note_icon, note): keep(n, s, b, r))
 
         async def keep(name: str, step: int, btn: ui.button, parts: tuple) -> None:
             note_row, note_icon, note = parts
@@ -713,6 +742,12 @@ async def build() -> None:
             await show_pair()
             await refresh_tally()
 
+        async def knockout_changed() -> None:
+            """A knockout starts, stops or ends: while one is played, only its card is shown."""
+            pick_card.set_visibility(not view["ko_playing"])
+            await show_pair()
+            await refresh_tally()
+
         def when_user(fn, *args):
             """A change handler that ignores the changes the page makes itself (see view["quiet"])."""
             return lambda _: None if view.get("quiet") else fn(*args)
@@ -725,4 +760,9 @@ async def build() -> None:
         picks["b_step"].on_value_change(when_user(choices_changed))
         pair_select.on_value_change(when_user(pair_changed))
         blind_switch.on_value_change(lambda _: blind_changed())
+        from .knockout_card import build_knockout_card
+
+        with knockout_box:
+            knockout_card = build_knockout_card(root=root, view=view, keep_row=keep_row, changed=knockout_changed,
+                                                reload=load_runs)
         await load_runs()

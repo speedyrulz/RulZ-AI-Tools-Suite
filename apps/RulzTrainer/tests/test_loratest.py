@@ -121,6 +121,10 @@ def hooks(runner=None, scorer=None, **kw):
         made["cfg"], made["devices"] = cfg, devices
         return runner or FakeRunner()
 
+    def no_copy_checker(models_dir, provider):  # never the real detector: it would be downloaded
+        raise RuntimeError("no copy detector in this test")
+
+    kw.setdefault("make_copy_checker", no_copy_checker)
     h = T.Hooks(make_runner=mk_runner, make_job=lambda **f: SimpleNamespace(**f),
                 prepare_prompts=lambda cfg, prompts, device: made.setdefault("prompts", list(prompts)),
                 make_scorer=lambda plan, scale, note, fr, br: scorer, release_gpu=lambda: None, status_every=0.05, **kw)
@@ -391,14 +395,19 @@ def test_full_run_layout_results_and_tie_rules(tmp_path):
     assert len(res["cells"]) == 24
     cell = next(c for c in res["cells"] if (c["contestant"], c["strength"], c["prompt"], c["seed"]) == ("c1", 1.0, 0, 2))
     assert cell == {"contestant": "c1", "strength": 1.0, "prompt": 0, "seed": 2,
-                    "image": "images/c1/s1.00_p0_seed2.png", "face": 62.0, "body": None, "gold": 61.0, "combined": 60.0}
+                    "image": "images/c1/s1.00_p0_seed2.png", "face": 62.0, "body": None, "gold": 61.0, "combined": 60.0,
+                    # the extra measures (testmeasures.py): the pictures here are flat, no prompt names a framing and
+                    # the run's dataset folder does not exist
+                    "clarity": 0.0, "frame": None, "kept": None, "copy": None, "copy_of": None}
     body = next(c for c in res["cells"] if c["prompt"] == 1)  # a body prompt: no face score
     assert body["face"] is None and body["gold"] is None and body["body"] is not None
     assert len(res["columns"]) == 6
     col = next(c for c in res["columns"] if (c["contestant"], c["strength"]) == ("c1", 1.0))
-    assert set(col) == {"contestant", "strength", "face", "body", "gold", "combined", "n"}
-    assert col == {"contestant": "c1", "strength": 1.0, "face": 62.0, "body": 58.0, "gold": 61.0, "combined": 60.0,
-                   "n": 4}
+    assert set(col) == {"contestant", "strength", "face", "body", "gold", "combined", "n",
+                        "clarity", "soft", "framing", "copy", "copied", "copy_limit"}
+    assert {k: col[k] for k in ("contestant", "strength", "face", "body", "gold", "combined", "n")} == {
+        "contestant": "c1", "strength": 1.0, "face": 62.0, "body": 58.0, "gold": 61.0, "combined": 60.0, "n": 4}
+    assert [res["measures"][k]["ok"] for k in ("clarity", "framing", "copy")] == [True, False, False]
     # ties: c1's 1.00 and 1.20 are both 60 -> the lower strength; c1 and c2 both 60 at 1.00 -> the earlier contestant
     assert res["best_strength"] == {"c1": 1.0, "c2": 1.0}
     assert res["winner"] == {"contestant": "c1", "strength": 1.0, "combined": 60.0}

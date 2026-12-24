@@ -81,6 +81,22 @@ def name_error(v: str) -> str | None:
     return None
 
 
+def repo_privacy(summary: dict) -> bool | None:
+    """True / False when the repo is known to be private / public, None when that is not known."""
+    value = summary.get('private')
+    return value if isinstance(value, bool) else None
+
+
+def public_warning(private: bool | None, what: str = 'repo') -> str | None:
+    """The warning shown before files go to a repo or bucket (``what``): none for a private one, and a warning when it
+    is public or could not be checked (not knowing must not read as private)."""
+    if private is True:
+        return None
+    if private is False:
+        return f'This {what} is public: anyone can see these files.'
+    return f'Could not check whether this {what} is public. If it is, anyone can see these files.'
+
+
 def browse_url(kind: str, repo_id: str, path: str = '', rev: str | None = None) -> str:
     url = f'/browse/{kind}/{quote(repo_id)}'
     params = {k: v for k, v in (('path', path.strip('/')), ('rev', rev or '')) if v}
@@ -94,6 +110,25 @@ def browse_url(kind: str, repo_id: str, path: str = '', rev: str | None = None) 
 def notify_error(e: BaseException | str, prefix: str = '') -> None:
     msg = e if isinstance(e, str) else hub.friendly_error(e)
     ui.notify(f'{prefix}{msg}', type='negative', multi_line=True, close_button=True, timeout=10000)
+
+
+def save_settings(undo: bool = True, **values: Any) -> bool:
+    """Change settings and write the file. When it cannot be written (read-only, disk full, held by another program):
+    say so and return False. With ``undo`` the old values come back, so the app does not go on with a token that is
+    gone after a restart, or without one that is still in the file; without it the change holds until then."""
+    settings = config.get()
+    before = {k: getattr(settings, k) for k in values}
+    for k, v in values.items():
+        setattr(settings, k, v)
+    try:
+        config.save()
+    except OSError as e:
+        if undo:
+            for k, v in before.items():
+                setattr(settings, k, v)
+        notify_error(e, prefix='Could not save the settings: ')
+        return False
+    return True
 
 
 def notify_ok(msg: str) -> None:
@@ -481,7 +516,7 @@ def _job_list(refs: dict | None = None) -> None:
                     ui.linear_progress(show_value=False).props('indeterminate rounded size=6px')
             if job.message or job.detail:
                 ref['msg'] = ui.label(' / '.join(x for x in (job.message, job.detail) if x)) \
-                    .classes('text-xs rulz-muted ellipsis')
+                    .classes('text-xs rulz-muted ellipsis w-full')
             if job.error:
                 ui.label(job.error).classes('text-xs rz-err whitespace-pre-line')
             if (result := _result_folder(job)) is not None:

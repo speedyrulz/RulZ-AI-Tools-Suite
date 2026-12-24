@@ -79,7 +79,8 @@ def rulz_status() -> dict:
     """What the tray supervisor (rulz_tray.py) asks before it quits the WebUI: {"busy", "what", "urls"}. Busy = a
     process this WebUI started that ending it would kill: a training run, a fit check, an export, a data check, a fit
     plan, a task-scores run. A job found again from its record after a restart is not a child of this process, so it
-    is not counted. Cheap and never raises: whatever cannot be read counts as not busy."""
+    is not counted. A run queue that would start another run by itself counts too. Cheap and never raises: whatever
+    cannot be read counts as not busy."""
     what: list[str] = []
     try:
         st = state.get()
@@ -88,6 +89,12 @@ def rulz_status() -> dict:
             proc = getattr(job, "_proc", None)
             if proc is not None and proc.poll() is None:
                 what.append(label)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        runner = state.get().runner
+        if runner is not None and (text := runner.busy_text()):
+            what.append(text)
     except Exception:  # noqa: BLE001
         pass
     return {"busy": bool(what), "what": " and ".join(what), "urls": []}
@@ -107,7 +114,7 @@ def register_pages() -> None:
     @ui.page("/")
     def index():
         st = state.get()
-        if st.jobs.is_running() or list_runs(st.output_root()):
+        if st.jobs.is_running() or list_runs(st.output_root()) or st.queue.peek()["entries"]:
             return RedirectResponse("/monitor")
         return RedirectResponse("/data")
 
@@ -117,6 +124,7 @@ def register_pages() -> None:
     ui.page("/compare")(compare_page.build)
     ui.page("/export")(export_page.build)
     ui.page("/settings")(settings_page.build)
+    app.on_shutdown(_save_form)
 
     @app.get(PING_PATH)
     def ping() -> dict:
@@ -129,6 +137,12 @@ def register_pages() -> None:
     @app.post("/_rulz/quit")
     def quit_route(request: Request):
         return rulz_quit_answer(request, lambda: _quit_server())
+
+
+def _save_form() -> None:
+    """What was typed since the pages last saved the form is kept too."""
+    if state._state is not None:  # noqa: SLF001
+        state._state.save_form()  # noqa: SLF001
 
 
 def _quit_server() -> None:
@@ -173,6 +187,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port (default {DEFAULT_PORT})")
     parser.add_argument("--open", action="store_true", help="open the WebUI in the browser on start")
     args = parser.parse_args(argv)
+    if not 1 <= args.port <= 65535:  # Linux would wrap 78900 to 13364 and listen there
+        parser.error(f"the port must be from 1 to 65535, got {args.port}")
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     for noisy in ("httpx", "httpcore", "watchfiles"):
@@ -187,11 +203,15 @@ def main(argv: list[str] | None = None) -> None:
 
     from . import theme
     from .hostcheck import LocalHostOnly, extra_hosts_from_env, is_loopback_bind
+    from .train_queue import QueueRunner
 
     st = state.get()
     st.host, st.port = args.host, args.port
     theme.setup()
     register_pages()
+    st.runner = QueueRunner(st, st.queue)
+    app.on_startup(st.runner.start)
+    app.on_shutdown(st.runner.close)
     # A server that listens on this computer only answers only this computer's own names (DNS rebinding).
     if is_loopback_bind(args.host) and (extra := extra_hosts_from_env()) is not None:
         app.add_middleware(LocalHostOnly, extra=extra)

@@ -1,6 +1,7 @@
 // Every StudioApi call as an ipcMain handler on 'studio:<group>.<name>'. Arguments come from the renderer, so each is
 // checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
-import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings } from '@shared/types'
+import { DATASET_MAX, type DatasetsApi } from '@shared/datasetExport'
+import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings, TestStatus } from '@shared/types'
 import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import { extendProblem, isVideoFile, isVideoTask } from '@shared/video'
@@ -13,8 +14,11 @@ import { isRentalServerId } from './rental/contract'
 import type { ServerRegistry } from './servers'
 import type { SettingsStore } from './settings'
 import {
+  expectedRender,
   id,
   inputKind,
+  parseDatasetOptions,
+  parseDatasetRequest,
   int,
   isRecord,
   modelFile,
@@ -26,6 +30,7 @@ import {
   parsePromptHelperRequest,
   parsePromptHelperSettings,
   parsePromptSet,
+  parseRetryRequest,
   parseTestSpec,
   pngBytes,
   scoresAt,
@@ -55,6 +60,8 @@ export interface IpcDeps {
   settings: SettingsStore
   /** The Models check. Optional so older fakes may leave it out; its calls then fail in plain words. */
   modelsCheck?: ModelsCheckApi
+  /** Export for training. Optional so older fakes may leave it out. */
+  datasets?: DatasetsApi
   /** M5: the prompt helper client (LLM Suite). */
   promptHelper: PromptHelper
   version: string
@@ -111,6 +118,11 @@ function needCheck(d: IpcDeps): ModelsCheckApi {
   return d.modelsCheck
 }
 
+function needDatasets(d: IpcDeps): DatasetsApi {
+  if (!d.datasets) throw new Error('The dataset export is not available.')
+  return d.datasets
+}
+
 export function createHandlers(d: IpcDeps): Record<string, Handler> {
   const needItem = (itemId: string): LibraryItem => {
     const item = d.library.get(itemId)
@@ -120,6 +132,20 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
   const serversDone = (list: ServerConfig[]): ServerConfig[] => {
     d.serversChanged()
     return list
+  }
+
+  /** Checked before anything is queued. */
+  const scorePerson = (v: unknown): string | undefined => {
+    if (v === undefined || v === null) return undefined
+    const personId = id(v, 'The person id')
+    if (!d.likeness?.hasPerson(personId)) throw new Error('That person is not in the list. Add them under People first.')
+    return personId
+  }
+  const scored = async (made: Promise<TestStatus>, personId: string | undefined): Promise<TestStatus> => {
+    const status = await made
+    if (personId === undefined || !d.likeness?.attach(status.run.id, personId)) return status
+    // the scoring holds the grid back: the answer must not say that a test of finished pictures needs one now
+    return d.tests.list().find((t) => t.run.id === status.run.id) ?? status
   }
 
   return {
@@ -171,6 +197,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
 
     'models.list': (folder, sid) => d.models.list(modelFolder(folder), sid === undefined ? undefined : serverId(sid)),
     'models.loras': (sid) => d.models.loras(sid === undefined ? undefined : serverId(sid)),
+    'models.rescan': () => d.models.rescan(),
     'models.setTriggers': async (file, words): Promise<LoraInfo> => {
       const info = await d.loras.setTriggers(modelFile(file, 'The LoRA file'), stringList(words, 'The trigger words', 50, 80))
       d.models.forgetLoras()
@@ -184,6 +211,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     'queue.cancel': (jobId) => d.scheduler.cancel(id(jobId, 'The job id')),
     'queue.cancelBatch': (batchId) => d.scheduler.cancelBatch(id(batchId, 'The batch id')),
     'queue.cancelAll': () => d.scheduler.cancelAll(),
+    'queue.retry': (req) => d.scheduler.retry(parseRetryRequest(req)),
     'queue.freeMemory': (jobId) => d.scheduler.freeMemory(id(jobId, 'The job id')),
     'queue.clearFinished': () => d.scheduler.clearFinished(),
 
@@ -199,6 +227,11 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     },
     'library.tags': () => d.library.tags(),
     'library.rebuildIndex': () => d.library.rebuild(),
+
+    'datasets.preview': (ids, options) => needDatasets(d).preview(idList(ids, 'The pictures', DATASET_MAX), parseDatasetOptions(options)),
+    'datasets.chooseFolder': () => needDatasets(d).chooseFolder(),
+    'datasets.run': (req) => needDatasets(d).run(parseDatasetRequest(req)),
+    'datasets.openFolder': () => needDatasets(d).openFolder(),
 
     'inputs.fromItem': (itemId) => {
       const p = d.library.filePath(id(itemId, 'The picture id'))
@@ -236,6 +269,8 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
 
     'handoff.targets': (): HandoffTargets => d.handoff.targets(),
     'handoff.imageTournament': (ids) => d.handoff.imageTournament(idList(ids, 'The pictures', 500)),
+    'handoff.tournamentFolder': () => d.handoff.tournamentFolder(),
+    'handoff.openTournamentFolder': () => d.handoff.openTournamentFolder(),
     'handoff.imageGrid': (ids) => d.handoff.imageGrid(idList(ids, 'The pictures', 500)),
     'handoff.openInComfy': async (itemId) => {
       const item = needItem(id(itemId, 'The picture id'))
@@ -250,15 +285,18 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
 
     'tests.run': (spec, scorePersonId) => {
       const parsed = parseTestSpec(spec)
-      const personId = scorePersonId === undefined || scorePersonId === null ? undefined : id(scorePersonId, 'The person id')
-      // the person is checked before anything is queued
-      if (personId !== undefined && !d.likeness?.hasPerson(personId)) throw new Error('That person is not in the list. Add them under People first.')
-      return d.tests.run(parsed).then((status) => {
-        if (personId !== undefined) d.likeness?.attach(status.run.id, personId)
-        return status
-      })
+      const personId = scorePerson(scorePersonId)
+      return scored(d.tests.run(parsed), personId)
     },
     'tests.preview': (spec) => d.tests.preview(parseTestSpec(spec)),
+    'tests.previewExtend': (testId, spec) => d.tests.previewExtend(id(testId, 'The test id'), parseTestSpec(spec)),
+    'tests.extend': (testId, spec, expectRender, scorePersonId) => {
+      const tid = id(testId, 'The test id')
+      const parsed = parseTestSpec(spec)
+      const expected = expectedRender(expectRender)
+      const personId = scorePerson(scorePersonId)
+      return scored(d.tests.extend(tid, parsed, expected), personId)
+    },
     'tests.list': () => d.tests.list(),
     'tests.saveGrid': (testId, png, scoresAtTime) => {
       const tid = id(testId, 'The test id')

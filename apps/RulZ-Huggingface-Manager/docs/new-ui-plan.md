@@ -1,5 +1,95 @@
 # RulZ Huggingface Manager: plan for the new look
 
+**Status:** the preview shipped in 1.14.0 and is still a preview in 1.15.6: the old UI is the default. Not done yet:
+
+- Lucide icons inside the pages (cards, toolbars, tables, row menus, dialogs).
+- The new UI as the default (2.0.0) and the removal of the old one (2.1.0): both wait for the owner's OK.
+
+## What 1.14.0 built
+
+All twelve proposals, with these differences from the original plan (at the end of this page):
+
+- The old frame stayed in `ui/common.py` as `old_frame()` instead of moving to `ui/old_frame.py`; `frame()` picks
+  between it and `ui/new/frame.py`. 2.1.0 deletes `old_frame()` and the old top bar from `common.py`.
+- The Settings cards are unchanged inside; the new look adds its page header, and Appearance gains Page size and
+  **Back to the old UI**.
+- Lucide icons are in the rail, the top and bottom bars and the Activity panel. Icons inside the pages (cards,
+  toolbars, tables) are still Material in 1.15.6: moving them to Lucide was planned for 1.15.0 and is not done.
+- No Help panel was added: the app has none today, and the wiki links stay where they were.
+- Activity jobs have no Cancel, as before: the jobs themselves cannot be stopped.
+- Ask-first on switching covers a running command in the command prompt only. Uploads and the file editor run in
+  dialogs that cover the page, so the switch cannot be pressed while they are open; other jobs keep running.
+- Fixes found in the browser check: a select you can type in (Namespace) keeps a 56px field so its label and value
+  do not touch; Esc closes Activity also while a button has focus, and opening Activity moves focus into it; the
+  72px rail has no sideways scroll bar; the phone's top-bar ring is 28px.
+- Tests: `tests/test_ui_new_look.py` (23): the setting, the scoped stylesheet, the old stylesheet's SHA-256, the
+  switch both ways, ask-first, My Hub's carried type and filter, the rail, pinned repos, the Activity card and
+  panel, the meter, the open box, the three page headers, vast.ai's first view and the page-size clamp.
+
+## How the rollout works (the same for every app)
+
+| Stage | Version | What the user sees |
+| --- | --- | --- |
+| Preview | **1.14.0**, then 1.15.0… as it changes | The old UI is the default. **Try the new UI** in the top bar, left of Activity, opens the new one; its Settings page has **Back to the old UI**. |
+| New UI is the default | **2.0.0** (after you OK it) | The new UI opens by default. The button goes the other way: **Use the old UI**. |
+| Old UI removed | 2.1.0 (when you say so) | The old UI, its button, its settings key and every file only it uses are deleted. |
+
+- The choice is kept in `settings.json` as `ui: "new"` (left out while it is `"old"`), so every browser tab and the
+  next start agree. At 2.0.0 the app reads a new key instead, so everyone lands on the new UI once.
+- **Switching reloads the page at the same address.** The address keeps the page, the repo, the folder and the
+  branch; My Hub's type and filter text are carried over the reload. Everything in the Activity list runs in the server
+  and carries on. Other open tabs follow at their next page change (they are not reloaded under you: see Proposal 9).
+- Both UIs use the same pages' code, `hub`, `jobs` and `vast`, so every action behaves the same in both.
+
+## Releases
+
+- **1.14.0**: the preview. README section *The new look (preview)* with a screenshot, Lucide's ISC notice, the wiki's
+  HF-Manager page (version line and a short section), the catalog synced.
+- **1.15.0…**: your feedback from trying it.
+- **2.0.0**: after your OK. The new UI is the default, the button reads **Use the old UI**, README and screenshots
+  show the new look.
+- **2.1.0**: when you say so. Delete `ui/old_frame.py`, the old CSS, the top bar, the switch and its settings key,
+  and the old screenshots.
+- **Design guide**, with 1.14.0: add the app to the NiceGUI row's "new look", and record **Pinned** (if you OK it) and
+  the Activity card for apps whose jobs are a list.
+
+## Proposals (accepted 2026-12-19)
+
+<details>
+<summary>The twelve proposals</summary>
+
+1. **Two places, My Hub and vast.ai,** with the full rail (names shown), as in Model Library. Settings moves to the
+   rail's foot. A repo's page is reached from My Hub and keeps My Hub marked current.
+2. **Pinned repos in the rail:** your Favorites (the first 12), then up to five Recent ones, one click to open. They leave My Hub's
+   chip row on wide windows. (The guide has no such list yet; it would add it.)
+3. **The Activity card replaces the Activity button**, and the drawer becomes the 480px Activity panel. It **no longer
+   opens by itself** when a job starts: the card shows the new job at once. (Today the drawer opens over the page each
+   time a job starts; say if you want to keep that.)
+4. **One disk meter**: free space on the drive of the download folder, read once a minute.
+5. **The open box moves into the rail** as "Open a repo or URL", with Ctrl+K. It works as today.
+6. **My Hub's four type tiles become the totals line** under the title, and the type toggle becomes chips with
+   counts. Clicking a type still filters the table.
+7. **A repo's toolbar shows the ticked-files actions only while files are ticked**, after "N ticked"; Upload stays the
+   one primary.
+8. **vast.ai gets three view tabs**: Send, Command prompt, Connection, with the attached instance and its Test /
+   Browse files / Detach in the page header. Today all five sections are one long page.
+9. **Switching looks asks first** when it would stop something on the page: a command running in the command prompt,
+   an upload through the browser, unsaved text in the editor. Other open tabs switch at their next page change, not
+   at once, for the same reason.
+10. **Lucide icons in the new frame**, the PageHeaders and the toolbar; the icons in the tables' row menus and the
+    dialogs were to follow in 1.15.0 (not done yet).
+11. **Page size per browser** (localStorage); the look (old/new) in `settings.json`.
+12. **Versions:** 1.14.0 preview, 2.0.0 default, 2.1.0 removal.
+
+</details>
+
+## The original plan
+
+What was written before 1.14.0, kept as it was. "Today" means version 1.13.0.
+
+<details>
+<summary>Background: the app at 1.13.0 and what makes it different</summary>
+
 Written 2026-12-19 against the RulZ Design Guide (GitHub copy `speedyrulz/RulZ-Design-Guide`, main of that day, with
 the page-size rule and the new *The new look in NiceGUI* section from Model Library). The app then: version **1.13.0**,
 a local web page made with NiceGUI 4 (Quasar), its own `--rz-*` CSS variables in the compact look (a 60px top bar,
@@ -18,7 +108,12 @@ bars, the page size by CSS `zoom` kept per browser, Lucide icons in the frame. T
   goes away, an upload through the browser is cut off, and an open text editor loses unsaved changes. Switching looks
   reloads the page, so it must ask first in those cases (Proposal 9).
 
-## What the app has today (nothing below is dropped)
+</details>
+
+<details>
+<summary>What the app had before the new look</summary>
+
+### What the app has today (nothing below is dropped)
 
 | Where | What |
 | --- | --- |
@@ -31,22 +126,12 @@ bars, the page size by CSS `zoom` kept per browser, Lucide icons in the frame. T
 | vast.ai | Intro line; **Instance** (attached instance with **Test**, **Browse files**, **Detach**; the instances on your account with **Attach**; refresh; *Connect with an ssh command instead*; *vast.ai API key and ssh key*); **Command prompt** (**Clear**, **Copy ssh command**, **Open terminal**, the output, the command line with history, **Run**, **Stop**); **Pick what to send** (paste ids or links, **Add**, search the Hub); **Transfer list** (**Clear**, **Send to vast.ai...**); **Transfers on the instance** (progress, **Cancel**, **Retry**, **Forget**) |
 | Settings | **Hugging Face access token** (save & test, test, import from `hf auth login` / HF_TOKEN, remove; who you are, organizations, expiry and read-only notes); **Downloads** (download folder, browse); **Appearance & behaviour** (Look, show hidden files, repo dates, rows per page); **Server** (port, listen on, save) |
 
-## How the rollout works (the same for every app)
+</details>
 
-| Stage | Version | What the user sees |
-| --- | --- | --- |
-| Preview | **1.14.0**, then 1.15.0… as it changes | The old UI is the default. **Try the new UI** in the top bar, left of Activity, opens the new one; its Settings page has **Back to the old UI**. |
-| New UI is the default | **2.0.0** (after you OK it) | The new UI opens by default. The button goes the other way: **Use the old UI**. |
-| Old UI removed | 2.1.0 (when you say so) | The old UI, its button, its settings key and every file only it uses are deleted. |
+<details>
+<summary>Steps 0 to 4: how it was planned</summary>
 
-- The choice is kept in `settings.json` as `ui: "new"` (left out while it is `"old"`), so every browser tab and the
-  next start agree. At 2.0.0 the app reads a new key instead, so everyone lands on the new UI once.
-- **Switching reloads the page at the same address.** The address keeps the page, the repo, the folder and the
-  branch; My Hub's type and filter text are carried over the reload. Everything in the Activity list runs in the server
-  and carries on. Other open tabs follow at their next page change (they are not reloaded under you: see Proposal 9).
-- Both UIs use the same pages' code, `hub`, `jobs` and `vast`, so every action behaves the same in both.
-
-## Step 0: make the frame swappable (no visible change)
+### Step 0: make the frame swappable (no visible change)
 
 - `common.frame(active)` becomes the one switch: it reads the look and builds either the old frame (today's code,
   moved unchanged into `ui/old_frame.py`) or the new one (`ui/new/frame.py`). Both yield the same `PageLook` and give
@@ -57,7 +142,7 @@ bars, the page size by CSS `zoom` kept per browser, Lucide icons in the frame. T
 - The app has no page tests today (its tests cover `hub`, `vast`, jobs and helpers). Step 4 adds page tests with
   NiceGUI's `user_simulation` and a fake `hub`, for both looks.
 
-## Step 1: tokens and page size (`ui/new/style.py`, `ui/design/tokens.json`)
+### Step 1: tokens and page size (`ui/new/style.py`, `ui/design/tokens.json`)
 
 - The guide's `tokens.json` (with `SOURCE.md`), and the new look's CSS generated from it at start, as in Model
   Library: the `--rz-*` names point at the `comfortable-*` values in both themes, Quasar's `--q-primary` and friends
@@ -67,14 +152,14 @@ bars, the page size by CSS `zoom` kept per browser, Lucide icons in the frame. T
   (`localStorage`, `rulz-hf-manager.zoom`) and stored only when it is not 90%; set by a script in `<head>` before the
   page is drawn. The focus ring stays two screen pixels.
 
-## Step 2: the controls
+### Step 2: the controls
 
 Quasar's controls get the new sizes through CSS scoped to the new look (as in Model Library): buttons 40 / 48px with
 radius 10 / 12 and one solid primary per view, fields 48px, toggles and checkboxes, chips 40px, badges, tables with
 52px rows, menus radius 12, dialogs radius 16, toasts at the bottom right. Focus only from the keyboard; a *Skip to
 the page* link first. The file viewer's CodeMirror keeps its own colours (githubDark / githubLight).
 
-## Step 3: the frame and the places
+### Step 3: the frame and the places
 
 The app has two places today (My Hub and vast.ai) and Settings. A repo's page is not a place: you reach it from My
 Hub, Favorites, Recent or the open box.
@@ -138,7 +223,7 @@ Hub, Favorites, Recent or the open box.
 - **Short confirmations** (Copied id, Added to favorites) become toasts at the bottom right.
 - **Help**: none today, and none added; the README and the wiki stay the help.
 
-## Step 4: check it
+### Step 4: check it
 
 - The old UI unchanged: its stylesheet pinned, every existing test passing.
 - New tests (`user_simulation` with a fake `hub` and `vast`): the switch keeps the address, My Hub's type and filter;
@@ -149,60 +234,4 @@ Hub, Favorites, Recent or the open box.
 - In a real browser, both themes, at 1280, 1440 and 1920px wide and at 390 × 844, with the fake hub (demo repos and
   files, never your account, no token in view, no paths with your user name in screenshots).
 
-## Releases
-
-- **1.14.0**: the preview. README section *The new look (preview)* with a screenshot, Lucide's ISC notice, the wiki's
-  HF-Manager page (version line and a short section), the catalog synced.
-- **1.15.0…**: your feedback from trying it.
-- **2.0.0**: after your OK. The new UI is the default, the button reads **Use the old UI**, README and screenshots
-  show the new look.
-- **2.1.0**: when you say so. Delete `ui/old_frame.py`, the old CSS, the top bar, the switch and its settings key,
-  and the old screenshots.
-- **Design guide**, with 1.14.0: add the app to the NiceGUI row's "new look", and record **Pinned** (if you OK it) and
-  the Activity card for apps whose jobs are a list.
-
-## Proposals (accepted 2026-12-19)
-
-1. **Two places, My Hub and vast.ai,** with the full rail (names shown), as in Model Library. Settings moves to the
-   rail's foot. A repo's page is reached from My Hub and keeps My Hub marked current.
-2. **Pinned repos in the rail:** your Favorites, then up to five Recent ones, one click to open. They leave My Hub's
-   chip row on wide windows. (The guide has no such list yet; it would add it.)
-3. **The Activity card replaces the Activity button**, and the drawer becomes the 480px Activity panel. It **no longer
-   opens by itself** when a job starts: the card shows the new job at once. (Today the drawer opens over the page each
-   time a job starts; say if you want to keep that.)
-4. **One disk meter**: free space on the drive of the download folder, read once a minute.
-5. **The open box moves into the rail** as "Open a repo or URL", with Ctrl+K. It works as today.
-6. **My Hub's four type tiles become the totals line** under the title, and the type toggle becomes chips with
-   counts. Clicking a type still filters the table.
-7. **A repo's toolbar shows the ticked-files actions only while files are ticked**, after "N ticked"; Upload stays the
-   one primary.
-8. **vast.ai gets three view tabs**: Send, Command prompt, Connection, with the attached instance and its Test /
-   Browse files / Detach in the page header. Today all five sections are one long page.
-9. **Switching looks asks first** when it would stop something on the page: a command running in the command prompt,
-   an upload through the browser, unsaved text in the editor. Other open tabs switch at their next page change, not
-   at once, for the same reason.
-10. **Lucide icons in the new frame**, the PageHeaders and the toolbar; the icons in the tables' row menus and the
-    dialogs follow in 1.15.0.
-11. **Page size per browser** (localStorage); the look (old/new) in `settings.json`.
-12. **Versions:** 1.14.0 preview, 2.0.0 default, 2.1.0 removal.
-
-## What 1.14.0 built
-
-All twelve proposals, with these differences from the steps above:
-
-- The old frame stayed in `ui/common.py` as `old_frame()` instead of moving to `ui/old_frame.py`; `frame()` picks
-  between it and `ui/new/frame.py`. 2.1.0 deletes `old_frame()` and the old top bar from `common.py`.
-- The Settings cards are unchanged inside; the new look adds its page header, and Appearance gains Page size and
-  **Back to the old UI**.
-- Lucide icons are in the rail, the top and bottom bars and the Activity panel. Icons inside the pages (cards,
-  toolbars, tables) stay Material until 1.15.0.
-- No Help panel was added: the app has none today, and the wiki links stay where they were.
-- Activity jobs have no Cancel, as before: the jobs themselves cannot be stopped.
-- Ask-first on switching covers a running command in the command prompt only. Uploads and the file editor run in
-  dialogs that cover the page, so the switch cannot be pressed while they are open; other jobs keep running.
-- Fixes found in the browser check: a select you can type in (Namespace) keeps a 56px field so its label and value
-  do not touch; Esc closes Activity also while a button has focus, and opening Activity moves focus into it; the
-  72px rail has no sideways scroll bar; the phone's top-bar ring is 28px.
-- Tests: `tests/test_ui_new_look.py` (23): the setting, the scoped stylesheet, the old stylesheet's SHA-256, the
-  switch both ways, ask-first, My Hub's carried type and filter, the rail, pinned repos, the Activity card and
-  panel, the meter, the open box, the three page headers, vast.ai's first view and the page-size clamp.
+</details>

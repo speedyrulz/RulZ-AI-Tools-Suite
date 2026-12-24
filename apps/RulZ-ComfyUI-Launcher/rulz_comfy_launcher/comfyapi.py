@@ -4,18 +4,33 @@
 memory the server's PyTorch holds. ``StatusPoller`` asks every watched server each
 interval without ever blocking the window (Qt network replies are asynchronous), and
 notices a server that stopped answering, so a stuck server is not mistaken for an idle one.
+``QueueReading`` is one extra look at one server's queue, right before it is stopped.
+``StatusPoller.read_jobs`` reads the finished jobs (see jobs.py), apart from the status rounds.
 """
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from time import monotonic
+from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
+from .jobs import HISTORY_LIMIT, JOBS_LIMIT, UNFILTERED_LIMIT, parse_history, parse_jobs, server_time
+
 _GIB = 1024 ** 3
 _DOT = chr(0xB7)
+
+_NEWEST = "sort_by=created_at&sort_order=desc"
+# The ways to ask for the finished jobs, the newest ComfyUI first.
+_JOB_WAYS = (
+    (f"/api/jobs?status=completed,failed,cancelled&{_NEWEST}&limit={JOBS_LIMIT}", parse_jobs),
+    (f"/api/jobs?{_NEWEST}&limit={UNFILTERED_LIMIT}", parse_jobs),   # it does not know a status (HTTP 400)
+    (f"/history?max_items={HISTORY_LIMIT}", parse_history),          # it has no /api/jobs
+)
+_HISTORY_WAY = len(_JOB_WAYS) - 1
 
 
 @dataclass(frozen=True)
@@ -79,7 +94,7 @@ def parse_queue_size(data) -> tuple[int, int] | None:
 def _int(value, default: int = 0) -> int:
     if isinstance(value, bool):
         return default
-    if isinstance(value, (int, float)):
+    if isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)):   # JSON's 1e999, NaN
         return int(value)
     return default
 
@@ -110,8 +125,86 @@ def parse_system_stats(data) -> tuple[DeviceStatus, ...] | None:
 def _loads(raw: bytes):
     try:
         return json.loads(bytes(raw).decode("utf-8", "replace"))
-    except ValueError:
+    except (ValueError, RecursionError):   # RecursionError: lists nested thousands deep
         return None
+
+
+def _send(nam: QNetworkAccessManager, base_url: str, path: str, timeout_ms: int) -> QNetworkReply:
+    req = QNetworkRequest(QUrl(base_url + path))
+    req.setTransferTimeout(int(timeout_ms))
+    req.setAttribute(QNetworkRequest.Attribute.CacheLoadControlAttribute,
+                     QNetworkRequest.CacheLoadControl.AlwaysNetwork)
+    reply = nam.get(req)
+    if base_url.startswith("https:"):
+        # The user's own server on this PC, often with a self-signed certificate.
+        reply.sslErrors.connect(lambda _errs, r=reply: r.ignoreSslErrors())
+    return reply
+
+
+class QueueReading(QObject):
+    """One look at a server's queue, for a decision that cannot wait for the next round.
+
+    ``done`` is called once, from the event loop and never from the constructor, with (running, pending), or
+    with None when there was no usable answer within ``timeout_ms`` (all of it together). Not at all after
+    ``cancel``."""
+
+    def __init__(self, nam: QNetworkAccessManager, url: str, done: Callable[[tuple[int, int] | None], None],
+                 timeout_ms: int, parent: QObject | None = None):
+        super().__init__(parent)
+        self._nam = nam
+        self._url = url.rstrip("/")
+        self._done: Callable[[tuple[int, int] | None], None] | None = done
+        self._timeout_ms = int(timeout_ms)
+        self._reply: QNetworkReply | None = None
+        self._finished = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(lambda: self._finish(None))
+        self._timer.start(self._timeout_ms)
+        self._get(StatusPoller._PATHS["queue"])
+
+    def cancel(self) -> None:
+        self._done = None
+        self._finish(None)
+
+    def _get(self, path: str) -> None:
+        reply = _send(self._nam, self._url, path, self._timeout_ms)
+        self._reply = reply
+        reply.finished.connect(lambda: self._on_reply(reply, path))
+
+    def _on_reply(self, reply: QNetworkReply, path: str) -> None:
+        if self._finished or reply is not self._reply:
+            return
+        self._reply = None
+        code = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        parsed = None
+        full = path == StatusPoller._FULL_QUEUE
+        if reply.error() == QNetworkReply.NetworkError.NoError and (code is None or int(code) == 200):
+            parsed = (parse_queue if full else parse_queue_size)(_loads(reply.readAll().data()))
+        reply.deleteLater()
+        if parsed is None and not full and code in (200, 404, 405):
+            self._get(StatusPoller._FULL_QUEUE)   # it answers, but not with the size (see StatusPoller)
+            return
+        self._finish(parsed)
+
+    def _finish(self, result: tuple[int, int] | None) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self._timer.stop()
+        reply, self._reply = self._reply, None
+        if reply is not None:
+            reply.finished.disconnect()   # an aborted reply still emits finished
+            reply.abort()
+            reply.deleteLater()
+        # Not from inside the network reply's own signal: the answer may open a box (a nested event loop).
+        QTimer.singleShot(0, self, lambda: self._deliver(result))
+
+    def _deliver(self, result: tuple[int, int] | None) -> None:
+        done, self._done = self._done, None
+        self.deleteLater()
+        if done is not None:
+            done(result)
 
 
 class _Watch:
@@ -126,6 +219,8 @@ class _Watch:
         self.responding = True
         self.fails = 0
         self.full_queue = False                        # /prompt does not give the queue's size: read /queue
+        self.jobs_reply: QNetworkReply | None = None   # apart from ``replies``: not part of a round
+        self.jobs_way = 0                              # which of _JOB_WAYS this server answers
 
     @property
     def in_flight(self) -> bool:
@@ -147,14 +242,21 @@ class StatusPoller(QObject):
     status = Signal(str, object)
     responding = Signal(str, bool)
     round_failed = Signal(str)
+    # (profile_id, list of jobs.Job or None when the read failed, the server's time in ms or None): the
+    # answer to ``read_jobs``.
+    jobs = Signal(str, object, object)
 
     _PATHS = {"queue": "/prompt", "stats": "/system_stats"}
     _FULL_QUEUE = "/queue"
 
     def __init__(self, interval_ms: int = 5000, timeout_ms: int = 3000, fail_limit: int = 3,
-                 parent: QObject | None = None):
+                 parent: QObject | None = None, jobs_timeout_ms: int = 10000, *, deadline_ms: int = 30000,
+                 max_bytes: int = 64 * 1024 * 1024):
         super().__init__(parent)
-        self._timeout_ms = int(timeout_ms)
+        self._timeout_ms = int(timeout_ms)       # without any new data
+        self._jobs_timeout_ms = int(jobs_timeout_ms)
+        self._deadline_ms = int(deadline_ms)     # for a whole answer, also one that keeps trickling
+        self._max_bytes = int(max_bytes)         # a long /queue is a few MB
         self._fail_limit = max(1, int(fail_limit))
         self._watches: dict[str, _Watch] = {}
         self._nam = QNetworkAccessManager(self)
@@ -194,6 +296,48 @@ class StatusPoller(QObject):
         if self._timer.interval() != int(interval_ms):
             self._timer.setInterval(int(interval_ms))
 
+    def read_queue(self, url: str, done: Callable[[tuple[int, int] | None], None],
+                   timeout_ms: int = 1000) -> QueueReading:
+        """One fresh look at the queue of the server at ``url``, apart from the rounds (see QueueReading)."""
+        return QueueReading(self._nam, url, done, timeout_ms, self)
+
+    # -- finished jobs -----------------------------------------------------
+    def read_jobs(self, profile_id: str) -> bool:
+        """Ask a watched server for its finished jobs; ``jobs`` answers. False when it is not watched or a
+        read is out already. A failed or slow one never counts as a missed status round."""
+        w = self._watches.get(profile_id)
+        if w is None or w.jobs_reply is not None:
+            return False
+        self._get_jobs(w, w.jobs_way)
+        return True
+
+    def _get_jobs(self, w: _Watch, way: int) -> None:
+        reply = _send(self._nam, w.url, _JOB_WAYS[way][0], self._jobs_timeout_ms)
+        w.jobs_reply = reply
+        reply.finished.connect(lambda: self._on_jobs(w, way, reply))
+        self._limit(reply)
+
+    def _on_jobs(self, w: _Watch, way: int, reply: QNetworkReply) -> None:
+        if self._watches.get(w.profile_id) is not w or w.jobs_reply is not reply:
+            reply.deleteLater()    # unwatched (or re-watched) meanwhile: drop it
+            return
+        w.jobs_reply = None
+        code = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        parsed = None
+        if reply.error() == QNetworkReply.NetworkError.NoError and (code is None or int(code) == 200):
+            parsed = _JOB_WAYS[way][1](_loads(reply.readAll().data()))
+        server_ms = server_time(reply.rawHeader("Date").data())
+        reply.deleteLater()
+        if way < _HISTORY_WAY and code in (404, 405):
+            self._get_jobs(w, _HISTORY_WAY)
+            return
+        if way == 0 and code == 400:
+            self._get_jobs(w, 1)
+            return
+        if parsed is not None:
+            w.jobs_way = way
+        self.jobs.emit(w.profile_id, parsed, server_ms)
+
     # -- polling -----------------------------------------------------------
     def poll_now(self) -> None:
         for pid in list(self._watches):
@@ -208,19 +352,29 @@ class StatusPoller(QObject):
             self._get(w, kind, self._FULL_QUEUE if kind == "queue" and w.full_queue else path)
 
     def _get(self, w: _Watch, kind: str, path: str) -> None:
-        req = QNetworkRequest(QUrl(w.url + path))
-        req.setTransferTimeout(self._timeout_ms)
-        req.setAttribute(QNetworkRequest.Attribute.CacheLoadControlAttribute,
-                         QNetworkRequest.CacheLoadControl.AlwaysNetwork)
-        reply = self._nam.get(req)
+        reply = _send(self._nam, w.url, path, self._timeout_ms)
         w.replies[kind] = reply
-        if w.url.startswith("https:"):
-            # The user's own server on this PC, often with a self-signed certificate.
-            reply.sslErrors.connect(lambda _errs, r=reply: r.ignoreSslErrors())
         reply.finished.connect(lambda: self._on_finished(w, kind, reply, path))
+        self._limit(reply)
+
+    def _limit(self, reply: QNetworkReply) -> None:
+        """An answer that is too big or takes too long is aborted: it finishes with an error, a failed round."""
+        reply.downloadProgress.connect(self._on_progress)
+        deadline = QTimer(reply)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(reply.abort)
+        deadline.start(self._deadline_ms)
+
+    def _on_progress(self, received: int, _total: int) -> None:
+        # Not a lambda that holds the reply: that crashed when the poller was destroyed after _abort(), as on exit.
+        if received > self._max_bytes:
+            self.sender().abort()
 
     def _abort(self, w: _Watch) -> None:
         replies, w.replies = list(w.replies.values()), {}
+        if w.jobs_reply is not None:
+            replies.append(w.jobs_reply)
+            w.jobs_reply = None
         for r in replies:
             r.finished.disconnect()    # an aborted reply still emits finished: nobody should hear it
             r.abort()

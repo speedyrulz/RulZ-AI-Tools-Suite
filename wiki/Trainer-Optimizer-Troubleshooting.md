@@ -12,6 +12,7 @@
 | "settings.json is damaged and could not be kept aside" | The damaged file could not be renamed or copied (another program may have it open), so the app writes nothing over it. Close other programs that use it and save again. |
 | "Python 3.11 or newer is needed" | Install a newer Python from <https://www.python.org/downloads/> and start again. The app's Python environment is made anew by itself. |
 | "Cannot listen on …" | The address in `host` (settings file) or `--host` is no longer an address of this PC. Correct it, or start with `--host 127.0.0.1`. |
+| "Dependency install failed" at the start | The first start and some updates download packages, so check the internet connection and start again. The app repairs a Python environment that lost `pip` by itself. If it still fails, delete the folder the message names (`.venv`) and start again. |
 | The app is reachable from other PCs | It was started with `--host 0.0.0.0`. Restart it without that option: anyone who can reach it can read your run folders and start the AI helpers. |
 
 ## Recommend
@@ -46,6 +47,7 @@ Problems checking or queueing a config, and what to do.
 | "RulZ AI Trainer not found" | Set the trainer folder in **Settings** and click **Check**. It must contain `rulztrainer\config.py`. **Save YAML** still works without it. |
 | Validate shows an error | The trainer's own check refused the config. The message is the trainer's. Change the setting it names, or the model paths in a base config. |
 | **Queue locally** says queued, but nothing starts | The queue only advances while the RulZ AI Trainer WebUI is running. Click **Open RulZ AI Trainer**, or start it yourself. |
+| "Could not add the run to the queue" | The message gives the reason, such as a full disk or a queue file another program holds. Your config is saved; fix the reason and queue it again. |
 | **Open RulZ AI Trainer** says the file is not found | The trainer folder has no `run_webui.bat` (or `run_webui.sh`). Start the WebUI the way you normally do. |
 | "vast.ai queue refused" | The trainer's fleet turned the job down. Read the message under the buttons. |
 | "vast.ai queue timed out" or "unreachable" | No fleet instance could be reached in time. Check the instances in the trainer's Fleet tab. |
@@ -62,6 +64,8 @@ Problems checking or queueing a config, and what to do.
 | Problem | What to do |
 | --- | --- |
 | "No runs found in these folders" | Check the trainer folder in Settings, or type the run's folder in the box on the **Runs** tab. A run folder needs a `config.yaml` and a `status.json` or `likeness.jsonl`. |
+| "Could not read this run" | A file could not be read just now, for example on a drive that went to sleep. Click **Try again**. |
+| "run folder(s) left out" (Linux) | The folder's name is not valid UTF-8 text, so a page cannot show it. Rename the folder. |
 | A run shows no chart | The run has no likeness probes. Turn on `probe_every` and give face and body references in the trainer. |
 | "Raw likeness scores" | The run has no normalised scores, so the thresholds were skipped. |
 | No images under the best checkpoints | The run didn't keep probe images, or they are not in its `probes` folder. |

@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, History, ListTree, Redo2, Smartphone, Sparkles, Undo2, Volume2 } from 'lucide-react'
+import { BookMarked, ChevronLeft, ChevronRight, History, ListTree, Redo2, Smartphone, Sparkles, Undo2, Volume2 } from 'lucide-react'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { findScene } from '@shared/novelOutline'
@@ -14,10 +14,11 @@ import { useWaitingDrafts } from '../stores/draftSync'
 import { historyLocked, useScene } from '../stores/editor'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
+import { BibleLookupSheet } from './BibleLookupSheet'
 import { BufferTextarea, EditorBanners } from './EditorParts'
 import { HistorySheet } from './HistorySheet'
 import { JobsPill } from './JobCards'
-import { ReadAloud } from './ReadAloud'
+import { NoteChips } from './NoteChips'
 import { WhyOff } from './NeedsComputer'
 import { Button, Field, IconButton, Sheet, Textarea } from './ui'
 
@@ -60,6 +61,7 @@ export function WriteTab() {
   const sel = useRef<{ path: string; start: number; end: number } | null>(null)
   const [snap, setSnap] = useState<SceneSnapshot | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [bibleOpen, setBibleOpen] = useState(false)
 
   const found = state && sceneId ? findScene(state.outline, sceneId) : null
   // The scene's file was removed on the computer and the owner kept the text on this phone: the editor is closed, the
@@ -107,23 +109,28 @@ export function WriteTab() {
     const el = ta.current
     const seen = sel.current && sel.current.path === b.path ? sel.current : null
     const live = el && el.selectionEnd > el.selectionStart ? { start: el.selectionStart, end: el.selectionEnd } : seen
-    const result = await startReading(live ? textToRead(b.text, live.start, live.end) : b.text)
+    const result = await startReading(live ? textToRead(b.text, live.start, live.end) : b.text, { id: scene.id, label: scene.title, kind: 'scene' })
     if (result === 'no-voice') toast.error(NO_VOICE_MESSAGE)
     else if (result === 'nothing') toast.message('There is nothing to read in this scene yet.')
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <button className="flex items-center gap-2 border-b border-border px-4 py-2 text-left active:bg-hover" onClick={() => setOutlineOpen(true)}>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[16px] font-medium">{scene.title}</div>
-          <div className="truncate text-[12.5px] text-faint">
-            {chapter.title} · <WordCount text={buffer?.text ?? ''} /> words
-            {scene.targetWords ? ` of about ${formatNumber(scene.targetWords)}` : ''}
+      <div className="flex items-center gap-1 border-b border-border pr-2">
+        <button className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-2 pl-4 text-left active:bg-hover" onClick={() => setOutlineOpen(true)}>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[16px] font-medium">{scene.title}</div>
+            <div className="truncate text-[12.5px] text-faint">
+              {chapter.title} · <WordCount text={buffer?.text ?? ''} /> words
+              {scene.targetWords ? ` of about ${formatNumber(scene.targetWords)}` : ''}
+            </div>
           </div>
-        </div>
-        <ListTree size={18} className="shrink-0 text-muted" />
-      </button>
+          <ListTree size={18} className="shrink-0 text-muted" />
+        </button>
+        <IconButton label="Story bible" onClick={() => setBibleOpen(true)}>
+          <BookMarked size={18} />
+        </IconButton>
+      </div>
       {parked ? (
         <div role="status" className="flex flex-1 flex-col items-center justify-center gap-2 px-8 text-center">
           <Smartphone size={28} className="text-warn" aria-hidden />
@@ -144,6 +151,7 @@ export function WriteTab() {
           <BufferTextarea
             store={useScene}
             taRef={ta}
+            keepPlace
             onSelection={(start, end) => { const p = useScene.getState().buffer?.path; if (p) sel.current = { path: p, start, end } }}
             onRetry={() => void useScene.getState().open(state.folder, scenePath(scene))}
             placeholder={scene.beats ? `Beats: ${scene.beats}` : 'Start writing…'}
@@ -151,7 +159,6 @@ export function WriteTab() {
         </>
       )}
       <JobsPill />
-      <ReadAloud sceneId={scene.id} />
       {fromCopy && <WhyOff className="border-t border-border bg-panel px-4 pt-2">{needsComputerLine('ai')}</WhyOff>}
       <div className="flex items-center gap-0.5 border-t border-border bg-panel px-2 py-2">
         <IconButton className="size-9" label="Previous scene" disabled={!prev} onClick={() => prev && setScene(prev.id)}>
@@ -177,6 +184,7 @@ export function WriteTab() {
         </IconButton>
       </div>
       <ActionSheet snap={snap} onClose={() => setSnap(null)} />
+      <BibleLookupSheet open={bibleOpen} onOpenChange={setBibleOpen} sceneId={scene.id} />
       {buffer && (
         <HistorySheet
           open={historyOpen}
@@ -266,6 +274,7 @@ function ActionSheet({ snap, onClose }: { snap: SceneSnapshot | null; onClose: (
         <Field label="Note" hint={def.needsNote ? 'Needed for this one.' : 'Optional. Tell the AI what you want.'}>
           <Textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
+        <NoteChips note={note} onChange={setNote} />
         <Field label="Alternatives" hint="How many versions to write. More takes longer.">
           <div className="flex gap-1.5">
             {[1, 2, 3, 4].map((n) => (

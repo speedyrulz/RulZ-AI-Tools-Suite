@@ -4,17 +4,21 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from nicegui import background_tasks, run, ui
 
-from . import state, vastui
+from . import formstore, state, vastui
+from .continue_dialog import open_continue_dialog
 from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok, open_folder, request_is_local
+from ..resume import can_continue
+from ..runfolder import has_settings
 from ..status import finetune_lines  # noqa: F401  (also the Monitor card's text)
 from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
 from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_remote_races, list_runs,
                    read_remote_race, read_status, request_stop, run_folder_target, tail_lines)
 from .player import audio_player
+from .queue_card import build_queue_card
 from .theme import button
 from .widgets import card, page_title
 
@@ -25,6 +29,8 @@ RACE_RESCAN_SECONDS = 15.0  # the folders next to a run are searched for its rac
 SAMPLE_FILE_TRIES = 5  # a sample listed in status.json whose file is not there is looked for this many times
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
+HELD_LOSS_HINT = ("The loss on songs the run does not train on, measured the same way each time. When it stops falling and "
+                  "starts to rise, the LoRA is probably memorizing your songs. A rough aid only: decide by ear.")
 EXPORT_KEYS = ("delta", "lora", "peft_folder", "sa3_lora", "notice", "license", "workflow")
 EXPORT_LABELS = {
     "lora": "LoRA",
@@ -208,6 +214,13 @@ def chart_options(losses: list, palette: dict[str, str]) -> dict:
     }
 
 
+def held_loss_chart_options(points: list, palette: dict[str, str]) -> dict:
+    """The held-out loss chart: the loss chart with a symbol at each of its few points."""
+    options = chart_options(points, palette)
+    options["series"][0]["showSymbol"] = True
+    return options
+
+
 def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
     """The style drift chart: a chart-1 line per probe step, with the seed spread as a subtle band."""
     axis = {"axisLine": {"lineStyle": {"color": palette["border"]}}, "axisLabel": {"color": palette["faint"]},
@@ -244,10 +257,20 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
     }
 
 
+def resumed_text(status: dict | None) -> str:
+    """"Continued from step 500 of my-style" from status.json's `resumed_from`, or "" for a run from scratch. The
+    checkpoint's path is only read as text (a PureWindowsPath splits at both kinds of slash)."""
+    info = (status or {}).get("resumed_from")
+    if not isinstance(info, dict) or not isinstance(info.get("step"), int):
+        return ""
+    parts = PureWindowsPath(str(info.get("checkpoint") or "")).parts  # <run>/checkpoints/checkpoint-000500
+    return f"Continued from step {info['step']}" + (f" of {parts[-3]}" if len(parts) > 3 else "")
+
+
 def fmt_when(ts) -> str:
     try:
         return datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M")
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, OverflowError):
         return ""
 
 
@@ -643,11 +666,16 @@ def build() -> None:
             ui.space()
             back_btn = button("Back to the current run", icon="arrow_back")
             open_btn = button("Open folder", icon="folder_open")
+            continue_btn = button("Continue", icon="play_arrow").mark("continue-run")
+            continue_btn.set_visibility(False)
+            use_btn = button("Use these settings", icon="tune").mark("use-settings")
+            use_btn.set_visibility(False)
             stop_btn = button("Stop", icon="stop", kind="primary")
             stop_btn.set_visibility(False)
 
         if vast_ui is not None:
             vast_ui.build_sends_card()
+            build_queue_card(st)  # not on a vast.ai instance: nothing advances the queue there
 
         build_power_card()  # MT 0.11: "When all work is done"
 
@@ -681,6 +709,8 @@ def build() -> None:
 
             with card("Progress", "timeline"):
                 step_label = ui.label("").classes("text-sm rz-num")
+                resumed_label = ui.label("").classes("rz-hint rz-num").mark("resumed-from")
+                resumed_label.set_visibility(False)
                 bar = ui.linear_progress(value=0, show_value=False).props("rounded size=8px")
                 with ui.row().classes("w-full gap-3"):
                     metrics = {}
@@ -700,6 +730,17 @@ def build() -> None:
                 chart = ui.echart(chart_options([], look.palette)).classes("w-full").style("height: 260px")
                 look.on_change(lambda _: (chart.options.update(chart_options(chart.options["series"][0]["data"], look.palette)),
                                           chart.update()))
+
+            held_loss_card = ui.column().classes("w-full").mark("held-loss-card")
+            with held_loss_card:
+                with card("Held-out loss", "show_chart", HELD_LOSS_HINT):
+                    held_loss_line = ui.label("").classes("rz-hint")
+                    held_loss_note = ui.label("").classes("rz-hint")
+                    held_loss_chart = ui.echart(held_loss_chart_options([], look.palette)).classes("w-full") \
+                        .style("height: 260px")
+                    look.on_change(lambda _: (held_loss_chart.options.update(held_loss_chart_options(
+                        held_loss_chart.options["series"][0]["data"], look.palette)), held_loss_chart.update()))
+            held_loss_card.set_visibility(False)
 
             scores_card = ui.column().classes("w-full")
             with scores_card:
@@ -747,11 +788,13 @@ def build() -> None:
             error_box.set_visibility(False)
             error_label.set_text("")
             step_label.set_text("")
+            resumed_label.set_visibility(False)
             bar.set_value(0)
             for metric in metrics.values():
                 metric.set_text("-")
             chart.options["series"][0]["data"] = []
             chart.update()
+            held_loss_card.set_visibility(False)
             drift_chart.options.update(drift_chart_options([], look.palette))
             drift_chart.update()
 
@@ -1143,8 +1186,13 @@ def build() -> None:
             await tick()
 
         async def _confirm_stop_run(job_dir: Path) -> None:
+            try:
+                queued = await run.io_bound(st.queue.is_running, job_dir)
+            except OSError:
+                queued = False
             if await confirm("Stop this run?", "The trainer saves a checkpoint and exports the LoRA first, then ends. "
-                             "That can take a minute.", ok_label="Stop and save"):
+                             "That can take a minute." + (" The run queue is paused." if queued else ""),
+                             ok_label="Stop and save"):
                 remote = read_remote(job_dir)
                 if remote is not None:
                     try:
@@ -1189,6 +1237,24 @@ def build() -> None:
                     notify_error(vastui.sentence(e))
                     return
                 notify_ok("Stop requested: the current run saves and ends, and the rest of the race is cancelled.")
+
+        async def continue_run() -> None:
+            if view["dir"] is None:
+                return
+            new_dir = await open_continue_dialog(st, view["dir"])
+            if new_dir is not None:
+                await open_run(str(new_dir))
+
+        async def use_settings() -> None:
+            if view["dir"] is None:
+                return
+            try:
+                loaded = await run.io_bound(formstore.read_run, view["dir"], dict(st.form), st.settings.hf_cache_dir)
+            except (OSError, ValueError) as e:
+                notify_error(e)
+                return
+            st.loaded_note = formstore.use_run(st.form, loaded)
+            ui.navigate.to("/train")
 
         def compare_group(name: str) -> None:
             st.compare_group = name  # the Compare page opens with this race's runs together
@@ -1275,7 +1341,8 @@ def build() -> None:
             job_dir = selected()
             snap: dict = {"job_dir": job_dir, "active": current_active_run(), "race": (None, None),
                           "remote_race": (None, None), "remote": None, "status": None, "running": False,
-                          "stoppable": False, "log": "", "present": set(), "is_current": False}
+                          "stoppable": False, "log": "", "present": set(), "is_current": False,
+                          "can_continue": False, "can_reuse": False}
             snap["race"] = current_race(job_dir)  # also with no run chosen: a race that runs is shown through its run
             if job_dir is None:
                 return snap
@@ -1291,6 +1358,8 @@ def build() -> None:
                         running=snap["is_current"] or is_remote_running(job_dir, remote, status),
                         stoppable=remote_stoppable(remote) if remote is not None else False,
                         log=tail_lines(job_dir / LOG_FILE, 200))
+            snap["can_continue"] = remote is None and not snap["running"] and can_continue(job_dir)
+            snap["can_reuse"] = has_settings(job_dir)
             if status:
                 snap["present"] = exports_present(job_dir, status)
             return snap
@@ -1319,6 +1388,8 @@ def build() -> None:
             job_dir = snap["job_dir"]
             if job_dir != view["dir"]:
                 reset_view(job_dir)
+            continue_btn.set_visibility(snap["can_continue"])
+            use_btn.set_visibility(snap["can_reuse"])
             race_info = sync_race(job_dir, snap["race"][1])
             rr_folder, rr_info = snap["remote_race"]
             sync_remote_race(rr_folder, rr_info, job_dir)
@@ -1362,6 +1433,7 @@ def build() -> None:
                     update_progress(status, name)
                     sync_finetune(status)
                     sync_chart(status)
+                    sync_held_loss(status)
                     sync_scores(status)
                     if not view["samples_busy"] and len(view["samples_built"]) < len(status.get("samples") or []):
                         view["samples_busy"] = True
@@ -1398,6 +1470,9 @@ def build() -> None:
             else:
                 step_label.set_text(f"Step {step} of {steps}" if steps else "Step -")
                 bar.set_value(min(1.0, step / steps) if steps else 0)
+            resumed = resumed_text(status)
+            resumed_label.set_text(resumed)
+            resumed_label.set_visibility(bool(resumed))
             metrics["loss"].set_text(fmt_loss(status.get("loss")))
             metrics["avg"].set_text(fmt_loss(status.get("avg_loss")))
             lr = status.get("lr")
@@ -1419,8 +1494,22 @@ def build() -> None:
             chart.options["series"][0]["data"] = losses
             chart.update()
 
+        def sync_held_loss(status: dict) -> None:
+            info = status.get("held_loss") if isinstance(status.get("held_loss"), dict) else {}
+            points = info.get("points") if isinstance(info.get("points"), list) else []
+            note = str(info.get("note") or "")
+            held_loss_card.set_visibility(bool(points or note))
+            held_loss_line.set_text("Measured on: " + ", ".join(str(s) for s in info.get("songs") or []))
+            held_loss_note.set_text(note)
+            held_loss_note.set_visibility(bool(note))
+            if points != held_loss_chart.options["series"][0]["data"]:
+                held_loss_chart.options["series"][0]["data"] = points
+                held_loss_chart.update()
+
         back_btn.on_click(back_to_current)
         open_btn.on_click(lambda: open_path(view["dir"], None) if view["dir"] else None)
         stop_btn.on_click(stop)
+        continue_btn.on_click(continue_run)
+        use_btn.on_click(use_settings)
         ui.timer(0.05, tick, once=True)  # the first look, as soon as the page is up
         ui.timer(1.0, tick)

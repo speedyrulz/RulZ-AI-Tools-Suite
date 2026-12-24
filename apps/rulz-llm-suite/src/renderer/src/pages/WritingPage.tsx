@@ -11,9 +11,11 @@ import { StatusBar } from '../components/writing/StatusBar'
 import { GuidedSwitch } from '../components/writing/guided/GuidedSwitch'
 import { GuidedView } from '../components/writing/guided/GuidedView'
 import { ModeReloadBar } from '../components/models/ModeReloadBar'
+import { usePageTarget } from '../hooks/usePageTarget'
 import { useGuided } from '../stores/guided'
 import { useModels } from '../stores/models'
 import { lastProjectFolder, useNovel } from '../stores/novel'
+import { useWbench } from '../stores/wbench'
 
 let triedReopen = false
 let benchWasOpen = false
@@ -32,6 +34,11 @@ export function WritingPage() {
     benchWasOpen = v
     setBenchOpenState(v)
   }
+  usePageTarget('writing', (t) => {
+    if (t.view !== 'wbench') return
+    setBenchOpen(true)
+    if (t.id) useWbench.getState().open(t.id)
+  })
 
   useEffect(() => {
     const s = useNovel.getState()
@@ -45,9 +52,10 @@ export function WritingPage() {
     }
   }, [])
 
+  // Before the project: a clicked notification opens the benchmark also while a project is open.
+  if (benchOpen) return <WbenchView onBack={() => setBenchOpen(false)} />
   if (!folder) {
     if (opening) return <div className="flex h-full items-center justify-center text-sm text-faint">Opening the project…</div>
-    if (benchOpen) return <WbenchView onBack={() => setBenchOpen(false)} />
     return (
       <div className="relative h-full">
         <Welcome />

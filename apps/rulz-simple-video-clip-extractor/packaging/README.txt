@@ -19,7 +19,12 @@ Keep the "_internal" folder next to the .exe; the app needs it.
 Dark or light look: Settings > Light mode. The first launch asks once.
 
 Settings are stored per user in the Windows registry under
-HKEY_CURRENT_USER\Software\SimpleCut. Delete that key to reset everything.
+HKEY_CURRENT_USER\Software\SimpleCut. Clip lists, scene cuts and waveforms are
+stored in the folder %LOCALAPPDATA%\SimpleCut.
+
+To reset the settings (and get the first-launch prompt again), close the app and
+delete that registry key. To also remove the stored clip lists, scene cuts and
+waveforms, delete that folder. Your videos and exported clips are not touched.
 
 Full documentation, keyboard shortcuts and source code:
 https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/rulz-simple-video-clip-extractor

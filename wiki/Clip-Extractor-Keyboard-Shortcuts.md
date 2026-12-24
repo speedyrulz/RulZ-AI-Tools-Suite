@@ -1,6 +1,6 @@
 # Keyboard Shortcuts
 
-Every action also has an on-screen button or a menu item; hover over a button to see its key.
+Every action also has an on-screen button or a menu item. The key is on the button in [brackets], in its tooltip, or beside the menu item.
 
 ## Playback
 
@@ -14,6 +14,7 @@ Every action also has an on-screen button or a menu item; hover over a button to
 | Go to start | Home |
 | Go to end | End |
 | Mute | M |
+| [Loop](Clip-Extractor-Playback-and-Marks#loop) on / off | P |
 
 ## Marks and export
 
@@ -39,6 +40,7 @@ See [Scene Cuts](Clip-Extractor-Scene-Cuts).
 | Previous / next scene cut | Page Up / Page Down |
 | Mark the scene at the playhead | Shift+X |
 | Add every scene to the clip list | Ctrl+Shift+X |
+| [Fill with clips](Clip-Extractor-Clip-List#fill-with-clips) of the fixed length | Ctrl+Shift+F |
 
 With Fixed length on, Page Up / Page Down and Shift+X move the clip box instead.
 
@@ -62,6 +64,7 @@ Turn the mode on with **L**. Then:
 | Action | Key |
 | --- | --- |
 | Toggle fixed length | L |
+| [Fill with clips](Clip-Extractor-Clip-List#fill-with-clips) (also turns the mode on) | Ctrl+Shift+F |
 | Next clip (start right after this one) | N |
 | Start the clip at the playhead | I |
 | End the clip just before the playhead | O |
@@ -77,6 +80,8 @@ In this mode the normal playback keys stay **inside** the selection. **Home** an
 | Action | Key |
 | --- | --- |
 | Open a video | Ctrl+O |
+| [Next video](Clip-Extractor-Playback-and-Marks#next-and-previous-video) | Ctrl+Page Down |
+| [Previous video](Clip-Extractor-Playback-and-Marks#next-and-previous-video) | Ctrl+Page Up |
 | Close video | Ctrl+W |
 | Preferences | Ctrl+, |
 | Quit | Ctrl+Q |

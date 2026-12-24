@@ -13,8 +13,10 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from ..prep import health, textlength
 from ..prep.store import atomic_write, dataset_lock
-from ..runsettings import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
+from ..runsettings import (AUDIO_EXTS, MIN_KEPT_SECONDS, _read_text, check_exclude, check_trim, kept_seconds,
+                           read_sidecars, scan_dataset)
 from . import prep
 from .audio import duration_seconds
 
@@ -25,8 +27,16 @@ RIGHTS_SOURCES = {
     "public-domain": "Public domain",
     "other": "Other",
 }
+SILENCE_KEPT = 0.2  # seconds of silence a trim to the sound leaves at each end
 CACHE_MB_PER_MINUTE = 1.6  # latents (an estimate)
 CACHE_MB_PER_SONG = 3.0  # text conditioning (an estimate)
+
+
+def _text(value: Any) -> str:
+    """A sidecar's caption or key as text: a hand-made JSON may hold a list or a number."""
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(v) for v in value)
+    return "" if value is None else str(value)
 
 
 def song_row(audio: Path, root: Path) -> dict[str, Any]:
@@ -39,12 +49,13 @@ def song_row(audio: Path, root: Path) -> dict[str, Any]:
         "path": str(audio),
         "rel": audio.relative_to(root).as_posix(),
         "duration": duration_seconds(audio),
-        "caption": side.get("caption", ""),
+        "caption": _text(side.get("caption")),
         "lyrics": side.get("lyrics", ""),
         "has_caption": bool(side.get("caption")),
         "has_lyrics": bool(str(side.get("lyrics", "")).strip()),
         "bpm": side.get("bpm", ""),
-        "keyscale": side.get("keyscale", ""),
+        "keyscale": _text(side.get("keyscale")),
+        "tag": _text(side.get("custom_tag")),
     }
 
 
@@ -161,22 +172,32 @@ def read_rights(folder: str | Path) -> dict[str, str]:
     return {"source": source if source in RIGHTS_SOURCES else "unknown", "note": str(rights.get("note") or "")}
 
 
+def dataset_file_data(folder: str | Path, again: str) -> dict:
+    """What `.rulz_dataset.json` holds, {} without one. A file that exists but is not a JSON object is refused
+    (ValueError) rather than replaced: it may hold something the owner wants."""
+    path = Path(folder) / RIGHTS_FILE
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(_read_text(path) or "{}")
+    except ValueError as e:
+        raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
+    return loaded
+
+
+def dataset_file_bytes(data: dict) -> bytes:
+    return json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+
+
 def _update_dataset_file(folder: str | Path, mutate: Callable[[dict], None], again: str) -> Path:
-    """Change `.rulz_dataset.json`, keeping any other keys the file has. A file that exists but is not a JSON object
-    is refused (ValueError) rather than replaced: it may hold something the owner wants."""
+    """Change `.rulz_dataset.json`, keeping any other keys the file has (see dataset_file_data)."""
     path = Path(folder) / RIGHTS_FILE
     with dataset_lock(folder):  # the read-modify-write must not interleave with another key's write (lost update)
-        data: dict = {}
-        if path.is_file():
-            try:
-                loaded = json.loads(_read_text(path) or "{}")
-            except ValueError as e:
-                raise ValueError(f"{path} is not valid JSON ({e}); fix or delete it, then {again}") from e
-            if not isinstance(loaded, dict):
-                raise ValueError(f"{path} is not a JSON object; fix or delete it, then {again}")
-            data = loaded
+        data = dataset_file_data(folder, again)
         mutate(data)
-        atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8"))
+        atomic_write(path, dataset_file_bytes(data))
     return path
 
 
@@ -200,6 +221,15 @@ def read_lrclib(folder: str | Path) -> bool:
 def save_lrclib(folder: str | Path, enabled: bool) -> Path:
     """Write `"lrclib": true|false` into `.rulz_dataset.json`, keeping the other keys; a malformed file is refused."""
     return _update_dataset_file(folder, lambda d: d.__setitem__("lrclib", bool(enabled)), "try again")
+
+
+def read_trigger(folder: str | Path) -> str:
+    """The trigger word set for this dataset (`"trigger"`; webui.bulkedit writes it), "" when it has none."""
+    try:
+        word = dataset_file_data(folder, "try again").get("trigger")
+    except (OSError, ValueError):
+        return ""
+    return word if isinstance(word, str) else ""
 
 
 def read_held_out(folder: str | Path, songs: Iterable[str] | None = None) -> tuple[list[str], bool]:
@@ -235,6 +265,94 @@ def write_held_out(folder: str | Path, held_out: Iterable[str]) -> Path:
     return _update_dataset_file(folder, lambda d: d.__setitem__("held_out", items), "try again")
 
 
+# ----------------------------------------------------------------------------------------------------------------
+# Excluded and trimmed songs
+# ----------------------------------------------------------------------------------------------------------------
+
+def _set_key(data: dict, key: str, value: Any) -> None:
+    """Set a key of the dataset file, or take it out when there is nothing to say."""
+    if value:
+        data[key] = value
+    else:
+        data.pop(key, None)
+
+
+def set_excluded(folder: str | Path, rel: str, excluded: bool) -> Path:
+    """Tick or untick one song in the `"exclude"` list of `.rulz_dataset.json`. The last song that is left cannot be
+    excluded."""
+    songs = {p.relative_to(Path(folder)).as_posix() for p in scan_dataset(folder)}
+
+    def mutate(data: dict) -> None:
+        now = set(check_exclude(data.get("exclude") or []))
+        now = now | {rel} if excluded else now - {rel}
+        if excluded and not songs - now:
+            raise ValueError("At least one song must stay: every song would be excluded.")
+        _set_key(data, "exclude", sorted(now))
+
+    return _update_dataset_file(folder, mutate, "try again")
+
+
+def parse_time(text: Any) -> float | None:
+    """A time typed in the page, as seconds (83.5) or minutes and seconds (1:23.5). None for empty."""
+    raw = str(text if text is not None else "").strip()
+    if not raw:
+        return None
+    match = re.fullmatch(r"(?:(\d+):)?(\d+(?:\.\d+)?)", raw)
+    if not match or (match[1] and float(match[2]) >= 60):
+        raise ValueError("Give a time as seconds, like 83.5, or as minutes and seconds, like 1:23.5")
+    return round(int(match[1] or 0) * 60 + float(match[2]), 3)
+
+
+def fmt_time(seconds: float | None) -> str:
+    """`parse_time`'s text of a time: 1:23.5."""
+    if seconds is None:
+        return ""
+    ms = round(seconds * 1000)
+    return f"{ms // 60000}:{ms % 60000 / 1000:06.3f}".rstrip("0").rstrip(".") if ms % 1000 else \
+        f"{ms // 60000}:{ms % 60000 // 1000:02d}"
+
+
+def save_trim(folder: str | Path, rel: str, start: float | None, end: float | None) -> list | None:
+    """Write one song's trim into the `"trim"` mapping of `.rulz_dataset.json` and return it: [start, end] in seconds,
+    end None for the song's own end. A trim that cuts nothing takes the song's entry out (None). ValueError when it
+    would leave too little of the song."""
+    seconds = duration_seconds(Path(folder) / rel)
+    start = start or 0.0
+    if end is not None and seconds and end >= seconds:
+        end = None
+    if seconds and (start or end is not None) and kept_seconds(seconds, [start, end]) < MIN_KEPT_SECONDS:
+        raise ValueError(f"This trim leaves {kept_seconds(seconds, [start, end]):.1f} s of the song: at least "
+                         f"{MIN_KEPT_SECONDS:g} s is needed.")
+    trim = check_trim({rel: [start, end]})
+    _update_dataset_file(folder, lambda d: _set_key(d, "trim", {**{k: v for k, v in check_trim(d.get("trim") or {}).items()
+                                                                  if k != rel}, **trim}), "try again")
+    return trim.get(rel)
+
+
+def silence_trim(facts: dict, trim: list | None = None) -> tuple[float, float | None]:
+    """(start, end) that cut the silence the health check measured at the start and the end of a song, keeping a
+    moment of it. (0, None) when there is none. What `trim`, the song's trim so far, cuts stays cut."""
+    silence, seconds = facts.get("silence") or {}, float(facts.get("seconds") or 0.0)
+    head, tail = float(silence.get("head") or 0.0), float(silence.get("tail") or 0.0)
+    if head >= seconds - 0.1:
+        raise ValueError("The whole song is silent.")
+    start = round(head - SILENCE_KEPT, 2) if head > SILENCE_KEPT else 0.0
+    end = round(seconds - tail + SILENCE_KEPT, 2) if tail > SILENCE_KEPT else None
+    if trim:
+        start = max(start, trim[0])
+        end = min((t for t in (end, trim[1]) if t is not None), default=None)
+    return start, end
+
+
+def find_silence(audio: str | Path) -> tuple[float, float | None]:
+    """`silence_trim` of a song that is read now (it decodes the whole file)."""
+    try:
+        wave, rate = health.decode(audio)
+    except Exception as e:  # noqa: BLE001  (any decode failure is the answer)
+        raise ValueError(f"{Path(audio).name} does not decode: {e}") from e
+    return silence_trim(health.check_wave(wave, rate)[1])
+
+
 def health_long_seconds(form: dict | None) -> float:
     """How much of a song the chosen family encodes, for the health check's "long" note: ACE-Step 1.5 encodes the
     first 240 s; Stable Audio 3 crops from the whole song (0: no note)."""
@@ -243,6 +361,22 @@ def health_long_seconds(form: dict | None) -> float:
         from ..families.acestep15.settings import AceStepSettings
         return float(AceStepSettings.cache_max_seconds)
     return 0.0
+
+
+def health_text_check(form: dict | None, hf_cache_dir: str = ""):
+    """The health check's test for captions and lyrics too long for the chosen family, with the Train page's settings;
+    None for a family without a known limit (YuE2, HeartMuLa)."""
+    form = form or {}
+    family = str(form.get("family") or "acestep15")
+    if family not in textlength.FAMILIES:
+        return None
+    try:
+        max_seconds = float(form.get("max_seconds") or 30.0)
+    except (TypeError, ValueError):
+        max_seconds = 30.0
+    return textlength.TextCheck(family, variant=str(form.get("variant") or ""), hf_cache_dir=hf_cache_dir,
+                                audio_source=str(form.get("audio_source") or "mix"),
+                                section_crops=bool(form.get("section_crops")), max_seconds=max_seconds)
 
 
 def meta_path(audio: Path) -> Path:
