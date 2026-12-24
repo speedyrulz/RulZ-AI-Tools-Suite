@@ -18,6 +18,7 @@ import { BibleLookupSheet } from './BibleLookupSheet'
 import { BufferTextarea, EditorBanners } from './EditorParts'
 import { HistorySheet } from './HistorySheet'
 import { JobsPill } from './JobCards'
+import { NoteChips } from './NoteChips'
 import { ReadAloud } from './ReadAloud'
 import { WhyOff } from './NeedsComputer'
 import { Button, Field, IconButton, Sheet, Textarea } from './ui'
@@ -275,6 +276,7 @@ function ActionSheet({ snap, onClose }: { snap: SceneSnapshot | null; onClose: (
         <Field label="Note" hint={def.needsNote ? 'Needed for this one.' : 'Optional. Tell the AI what you want.'}>
           <Textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
+        <NoteChips note={note} onChange={setNote} />
         <Field label="Alternatives" hint="How many versions to write. More takes longer.">
           <div className="flex gap-1.5">
             {[1, 2, 3, 4].map((n) => (
