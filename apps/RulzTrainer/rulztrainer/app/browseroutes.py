@@ -29,8 +29,9 @@ import threading
 from pathlib import Path
 
 from fastapi import Depends
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
+from .answers import JSONResponse
 from .security import ApiError, local_only, register_local_only
 
 KINDS = ("file", "dir")

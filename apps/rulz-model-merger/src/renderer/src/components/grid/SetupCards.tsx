@@ -22,6 +22,7 @@ import {
   templateFit,
   validSeed
 } from '../../lib/grid'
+import { CLIPS_HELP, CLIPS_LABEL, CLIPS_SPACE, CLIPS_URL, clipFacts } from '../../lib/clips'
 import { parallelImages } from '../../lib/twoGpu'
 import { useApp } from '../../stores/app'
 import { useExtract } from '../../stores/extract'
@@ -30,12 +31,15 @@ import { useMerge } from '../../stores/merge'
 import { AxisValuesEditor } from './AxisEditor'
 import { LoraFilesEditor } from './LoraFilesEditor'
 import { ModelFilesEditor } from './ModelFilesEditor'
-import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented, SELECT_CLASS } from '../ui'
+import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented, SELECT_CLASS, Switch } from '../ui'
 
 export function TemplateCard() {
   const template = useGrid((s) => s.template)
   const loading = useGrid((s) => s.loadingTemplate)
   const choose = useGrid((s) => s.chooseTemplate)
+  const clips = useGrid((s) => s.clips)
+  const setClips = useGrid((s) => s.setClips)
+  const byUrl = useApp((s) => s.settings?.connection.mode === 'url')
   return (
     <Card
       title="Workflow"
@@ -80,6 +84,23 @@ export function TemplateCard() {
               {w}
             </p>
           ))}
+          {template.clip && !template.error && (
+            <div className="space-y-1 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Switch id="keep-clips" label={CLIPS_LABEL} checked={clips && !byUrl} onCheckedChange={setClips} disabled={byUrl} />
+                <label htmlFor="keep-clips" className="text-[13px] font-medium">
+                  {CLIPS_LABEL}
+                </label>
+              </div>
+              {byUrl ? (
+                <p className="text-xs text-muted">{CLIPS_URL}</p>
+              ) : (
+                <p className="text-xs text-muted">
+                  {CLIPS_HELP} {clipFacts(template.clip)} {CLIPS_SPACE}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
     </Card>

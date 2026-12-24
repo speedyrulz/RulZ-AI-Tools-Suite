@@ -10,6 +10,7 @@ import { ModeReloadBar } from '../models/ModeReloadBar'
 import { DropdownMenu, IconButton, Tooltip } from '../ui'
 import { exportItems } from './ConversationList'
 import { Composer, type ComposerHandle } from './Composer'
+import { FindBar } from './FindBar'
 import { HandoffDialogs, useHandoffTrigger } from './Handoff'
 import { MessageList } from './MessageList'
 import { PoolBanner, ReBanner } from './ReBanner'
@@ -122,9 +123,11 @@ export function ChatView() {
       <PoolBanner id={current.id} />
       {!poolOwned && <ModeReloadBar modelId={activeModelId ?? current.modelId} mode={current.re ? 're' : 'chat'} />}
 
+      <FindBar messages={current.messages} scroller={scroller} onClose={() => composer.current?.focus()} />
       <div
         ref={scroller}
-        className="min-h-0 flex-1 overflow-y-auto"
+        // relative: the hidden copies of formulas are placed absolutely, and would make the page longer than the window.
+        className="relative min-h-0 flex-1 overflow-y-auto"
         onScroll={(e) => {
           const el = e.currentTarget
           const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
