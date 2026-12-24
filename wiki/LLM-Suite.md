@@ -38,15 +38,16 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.103.0** | **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs)** when a long job ends. |
 | **0.102.0** | **[A judge for Datasets](LLM-Suite-Datasets#suggestions-from-a-judge-model)** suggests which outputs to keep. |
 | **0.101.0** | **Several models in one [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings)** run. |
 | **0.100.0** | **[Model rules](LLM-Suite-Local-API-Server#model-rules)** for the API server: choose which model answers which name. |
 | **0.99.0** | **[Search inside chats](LLM-Suite-Chat#search)**, and **Ctrl+F** in the open one. |
-| **0.98.0** | **[Versions of a reply](LLM-Suite-Chat#versions-of-a-reply)**: read the replies you regenerated away and bring one back. |
 
 <details>
-<summary>Versions 0.90 to 0.102 in full</summary>
+<summary>Versions 0.90 to 0.103 in full</summary>
 
+- **0.103.0** — **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs) when a long job ends** while you are in another app. A click opens the job.
 - **0.102.0** — **A judge for [Datasets](LLM-Suite-Datasets#suggestions-from-a-judge-model).** A model reads the undecided outputs and suggests Keep or Reject with a reason.
   - You accept the suggestions one by one or all at once, with Undo.
 - **0.101.0** — **Benchmark several models at once.** Tick up to eight models on the [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings) page, press Start once and compare their speed and memory in one table.

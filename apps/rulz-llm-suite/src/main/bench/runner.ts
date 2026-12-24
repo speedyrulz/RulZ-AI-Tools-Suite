@@ -55,6 +55,14 @@ export interface BenchRunStore {
   save(run: BenchmarkRun): Promise<void>
 }
 
+export interface BenchEnded {
+  /** The runs that were made, in order. */
+  runs: BenchmarkRun[]
+  /** How many models were asked for. */
+  models: number
+  stopped: boolean
+}
+
 export interface BenchDeps {
   instances: BenchInstances
   getModel: (id: string) => ModelEntry | undefined
@@ -72,6 +80,8 @@ export interface BenchDeps {
   onChange: (run: BenchmarkRun) => void
   /** The benchmark in progress changed: started, on to the next model, or over (null). */
   onActive?: (active: BenchActive | null) => void
+  /** The benchmark is over, once for a whole queue and however it ended. For notifications only. */
+  onEnded?: (e: BenchEnded) => void
   store: BenchRunStore
   /** The one model gate (src/main/modelGate.ts): held as `bench:` from the start to the end of a run, or of a whole queue. */
   gate?: ModelGateLike
@@ -346,19 +356,28 @@ export class BenchmarkRunner {
       end()
       throw err
     }
-    void this.runAll(plan, run, turn).finally(end)
+    const runs = [run]
+    void this.runAll(plan, runs, turn).finally(() => {
+      const stopped = this.stopping
+      end()
+      try {
+        this.deps.onEnded?.({ runs, models: plan.length, stopped })
+      } catch (err) {
+        console.warn(`After the benchmark: ${errText(err)}`)
+      }
+    })
     return snapshot
   }
 
-  /** Runs the models one after another, the first with the run already made. Never throws; a stop ends all of it. */
-  private async runAll(plan: Planned[], first: BenchmarkRun, turn: (index: number) => void): Promise<void> {
+  /** Runs the models one after another, the first with the run already made in `runs`; the others are added. Never throws; a stop ends all of it. */
+  private async runAll(plan: Planned[], runs: BenchmarkRun[], turn: (index: number) => void): Promise<void> {
     for (const [i, item] of plan.entries()) {
       if (i > 0 && this.stopping) return
       try {
-        if (i === 0) await this.execute(first, item.model)
+        if (i === 0) await this.execute(runs[0], item.model)
         else {
           turn(i)
-          await this.runNext(item)
+          await this.runNext(item, runs)
         }
       } catch (err) {
         // One model's trouble is not the next one's.
@@ -368,7 +387,7 @@ export class BenchmarkRunner {
   }
 
   /** A later model of a queue. The queue may have waited for hours, so the model is checked again first. */
-  private async runNext(item: Planned): Promise<void> {
+  private async runNext(item: Planned, runs: BenchmarkRun[]): Promise<void> {
     const run = this.newRun(item)
     let model = item.model
     let problem: string | null = null
@@ -381,6 +400,7 @@ export class BenchmarkRunner {
     }
     // Stopped before anything of this model started: it gets no run.
     if (this.stopping) return
+    runs.push(run)
     if (problem === null) {
       await this.emit(run)
       return this.execute(run, model)

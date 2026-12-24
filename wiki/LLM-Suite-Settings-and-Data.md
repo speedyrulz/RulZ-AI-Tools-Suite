@@ -23,7 +23,7 @@ Open it with **Ctrl+5**. Changes are saved as you make them. Since **0.70.0** th
 | **Fast resume** | **Save long chats to disk** (on by default), the **Size limit** (50 GB by default), the space used now and **Clear saved chats**. See [Fast resume](LLM-Suite-Loading-Models#fast-resume-0680) (0.68.0+). |
 | **Phone access** | **Let my phone connect** and its **Port** (7421 by default), the QR code and pairing code, **New pairing code**, and the phones connected right now. See [Writer for Android](Writer-Android-App). |
 | **vast.ai machines** | The favorite and the ignored vast.ai machines, with **Remove favorite** and **Un-ignore**. The lists are shared with the other RulZ apps that rent on vast.ai. See [vast.ai](LLM-Suite-vast-ai#favorite-and-ignored-machines-0460). |
-| **Appearance** | **Dark**, **Light** or **System**. The sun/moon button in the top bar switches between dark and light quickly.<br>**Minimize to system tray** and **Close to system tray** (both off by default); see [Running in the system tray](#running-in-the-system-tray). |
+| **Appearance** | **Dark**, **Light** or **System**. The sun/moon button in the top bar switches between dark and light quickly.<br>**Minimize to system tray** and **Close to system tray** (both off by default); see [Running in the system tray](#running-in-the-system-tray).<br>**Notify when a long job ends** (0.103.0+, on by default); see [Notifications for long jobs](#notifications-for-long-jobs). |
 | **Keyboard shortcuts** | See [Keyboard Shortcuts](LLM-Suite-Keyboard-Shortcuts). |
 | **About** | The app version and a button that opens the data folder. |
 
@@ -60,6 +60,27 @@ Two switches under **Settings → Appearance** (both off by default) let the app
 - Signing out of Windows or shutting down still closes the app normally.
 
 If you turn both switches off while the window is hidden, it comes back by itself.
+
+</details>
+
+## Notifications for long jobs
+
+*(0.103.0)* When a long job ends while the app's window is not in front, Windows shows one notification. A click brings the window back and opens the job. Turn it off with **Settings → Appearance → Notify when a long job ends**.
+
+<details>
+<summary>Which jobs, and what it says</summary>
+
+It covers:
+
+- writing and judging a dataset;
+- a Reverse Engineering practice run;
+- the load-settings benchmark (one notification for a whole queue) and the writing benchmark;
+- judging in Compare and in the writing benchmark;
+- Quantize;
+- downloads (one notification when the whole queue is done);
+- a new llama.cpp build.
+
+You get none for a job you stopped yourself. The text has the job, the name of the run, model or file, and counts, never a prompt or a reply. If nothing appears, check that Windows allows notifications for RulZ LLM Suite and that **Do not disturb** is off.
 
 </details>
 

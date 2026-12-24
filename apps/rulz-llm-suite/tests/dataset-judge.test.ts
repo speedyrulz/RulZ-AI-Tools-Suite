@@ -11,7 +11,7 @@ import { criteriaHash, judgeTargets, suggestions } from '../src/shared/datasetJu
 import { DEFAULT_GRADE_CRITERIA, GRADE_REASON_MAX, gradeMessages, parseGradeAnswer } from '../src/shared/judge'
 import type { ChatRequest, StreamEvent } from '../src/shared/types'
 import { exportDatasetRun } from '../src/main/dataset/export'
-import { DatasetService, type DatasetDeps } from '../src/main/dataset/service'
+import { DatasetService, type DatasetDeps, type DatasetEnded } from '../src/main/dataset/service'
 import { ModelGate } from '../src/main/modelGate'
 
 const h = vi.hoisted(() => ({ invoke: vi.fn(), success: vi.fn(), error: vi.fn() }))
@@ -412,6 +412,39 @@ describe('the job', () => {
     await expect(f.s.judge('r', { ...judge, modelId: 'gone' })).rejects.toThrow(/not in your models/)
     await expect(f.s.judge('gone', judge)).rejects.toThrow(/deleted/)
     expect(f.changes).toEqual([])
+  })
+
+  it('says once that it ended, with what it did; after Stop, a delete or a rewrite as stopped', async () => {
+    const told: DatasetEnded[] = []
+    const over = { onEnded: (e: DatasetEnded) => void told.push(e) }
+    const three = (): DatasetRun => runOf([item('a', { output: 'GOOD text a' }), item('b', { output: 'MUTE text b' }), item('c', { output: 'BOOM text c' })])
+    const f = setup(three(), over)
+    await f.s.judge('r', judge)
+    await ended(f.s)
+    await until(() => told.length > 0)
+    expect(told).toEqual([{ kind: 'judge', id: 'r', title: three().title, stopped: false, complete: true, done: 1, failed: 2, total: 3 }])
+    await f.s.flush()
+
+    for (const stop of [(s: DatasetService) => s.stop('r', true), (s: DatasetService) => s.remove('r'), (s: DatasetService) => s.retry('r', ['a'])]) {
+      told.length = 0
+      const g = setup(runOf([item('a'), item('b')]), over)
+      g.hold = true
+      await g.s.judge('r', judge)
+      await until(() => g.held.length === 1)
+      g.hold = false
+      await stop(g.s)
+      await until(() => told.some((t) => t.kind === 'judge'))
+      expect(told.filter((t) => t.kind === 'judge')).toEqual([expect.objectContaining({ stopped: true, complete: false })])
+      await g.s.stopAll()
+    }
+
+    told.length = 0
+    const h2 = setup(runOf([item('a')]), over)
+    h2.loadError = 'out of memory'
+    await h2.s.judge('r', judge)
+    await until(() => told.length > 0)
+    expect(told).toEqual([expect.objectContaining({ kind: 'judge', stopped: false, complete: false, done: 0 })])
+    await h2.s.flush()
   })
 })
 

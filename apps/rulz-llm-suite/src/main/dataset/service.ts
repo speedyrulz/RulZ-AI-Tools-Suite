@@ -48,11 +48,28 @@ export interface DatasetDeps {
   /** One item changed. A run can hold thousands, so the others are not sent with it. */
   onItem?: (e: DatasetItemEvent) => void
   onDelta: (d: { id: string; itemId: string; text: string }) => void
+  /** Writing or judging a run ended, however it ended. For notifications only. */
+  onEnded?: (e: DatasetEnded) => void
   now?: () => number
   newId?: () => string
   sleep?: (ms: number) => Promise<void>
   /** How long to wait between tries while the model gate is taken (default 2 s). */
   gateRetryMs?: number
+}
+
+export interface DatasetEnded {
+  kind: 'write' | 'judge'
+  id: string
+  title: string
+  /** The user stopped it (or deleted the run, or wrote outputs again while it was judged). */
+  stopped: boolean
+  /** It got through all of its outputs, failed ones included. */
+  complete: boolean
+  /** Outputs written (of the whole run), or outputs that got a suggestion in this job. */
+  done: number
+  /** Outputs that failed; for the judge also those without a clear answer. */
+  failed: number
+  total: number
 }
 
 /** What works on a run now. One at a time, so there is one writer of its items. */
@@ -191,6 +208,15 @@ export class DatasetService {
     const data = structuredClone(run)
     void this.save(run, data)
     this.deps.onChange(this.view(run, data))
+  }
+
+  /** Tells that a job ended. Whatever goes wrong there is not the job's problem. */
+  private ended(run: DatasetRun, a: Active, e: Pick<DatasetEnded, 'complete' | 'done' | 'failed' | 'total'>): void {
+    try {
+      this.deps.onEnded?.({ kind: a.kind, id: run.id, title: run.title, stopped: a.stop !== null || !this.runs.has(run.id), ...e })
+    } catch (err) {
+      console.warn(`After the dataset run: ${(err as Error).message}`)
+    }
   }
 
   private itemChanged(run: DatasetRun, item: DatasetItem): void {
@@ -436,6 +462,8 @@ export class DatasetService {
       run.status = left ? 'idle' : 'done'
       run.note = left && a.stop ? 'Stopped. Start continues where it left off.' : null
       if (this.runs.has(run.id)) this.changed(run)
+      const of = (state: DatasetItem['state']): number => run.items.filter((i) => i.state === state).length
+      this.ended(run, a, { complete: !left, done: of('done'), failed: of('error'), total: run.items.length })
     }
   }
 
@@ -447,6 +475,7 @@ export class DatasetService {
       p.note = note
       this.changed(run)
     }
+    let suggested = 0
     let unclear = 0
     let failed = 0
     let inARow = 0
@@ -493,6 +522,7 @@ export class DatasetService {
               else {
                 item.judged = { ...answer, model: setup.modelId, criteria: hash, at: new Date(this.now()).toISOString() }
                 stored = true
+                suggested++
                 a.before = null
               }
             }
@@ -532,6 +562,7 @@ export class DatasetService {
           .filter(Boolean)
           .join(' ') || null
       if (this.runs.has(run.id)) this.changed(run)
+      this.ended(run, a, { complete: p.ended === 'done', done: suggested, failed: unclear + failed, total: p.total })
     }
   }
 

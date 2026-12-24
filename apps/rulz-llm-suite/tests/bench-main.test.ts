@@ -32,7 +32,7 @@ import {
 import { samplesFromRuns } from '@shared/calibration'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { EngineBuildChoice, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
-import { BenchmarkRunner, leftOutOptions, type BenchDeps } from '../src/main/bench/runner'
+import { BenchmarkRunner, leftOutOptions, type BenchDeps, type BenchEnded } from '../src/main/bench/runner'
 import { BenchStore } from '../src/main/bench/store'
 import { benchPadding, chatMessages, frameFromTemplate, kindFrame, PADDING_MARK, PADDING_UNIQUE_WORDS, plainChatFrame } from '../src/main/bench/text'
 import { ModelGate } from '../src/main/modelGate'
@@ -979,6 +979,44 @@ describe('several models in one queue', () => {
     const again = await h.runner.startSeries({ ...queue(['c']), series: { id: 'old', modelIds: ['a', 'b', 'c'] } })
     expect(again.series).toEqual({ id: 'old', index: 2, modelIds: ['a', 'b', 'c'] })
     await finish(h)
+  })
+
+  it('says once that it ended, with every run, also when a model failed and when that throws', async () => {
+    const h = harness({ models: three(), failLoadAt: 2 })
+    const g = countingGate(h)
+    const told: BenchEnded[] = []
+    h.deps.onEnded = (e) => {
+      told.push(e)
+      throw new Error('no notifications')
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await h.runner.startSeries(queue())
+    await finish(h)
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    expect(told[0]).toMatchObject({ models: 3, stopped: false })
+    expect(told[0].runs.map((r) => [r.modelId, r.results.some((x) => x.status === 'ok')])).toEqual([['a', true], ['b', false], ['c', true]])
+    expect(g).toEqual({ takes: ['bench:run'], releases: 1, held: false })
+    // One model: the next start works, and is its own end.
+    await h.runner.start(request([], { modelId: 'a' }))
+    await finish(h)
+    await vi.waitFor(() => expect(told).toHaveLength(2))
+    expect(told[1]).toMatchObject({ models: 1, stopped: false, runs: [{ modelId: 'a', status: 'done' }] })
+    warn.mockRestore()
+  })
+
+  it('ends as stopped after Stop, once', async () => {
+    let started!: () => void
+    const inFlight = new Promise<void>((r) => (started = r))
+    const h = harness({ models: three(), hangCompletion: true, onCompletion: () => started() })
+    const told: BenchEnded[] = []
+    h.deps.onEnded = (e) => void told.push(e)
+    await h.runner.startSeries(queue())
+    await inFlight
+    await h.runner.stop()
+    await finish(h)
+    await vi.waitFor(() => expect(told).toHaveLength(1))
+    expect(told[0]).toMatchObject({ models: 3, stopped: true })
+    expect(told[0].runs).toHaveLength(1)
   })
 })
 

@@ -59,8 +59,8 @@ export interface EngineUpdateStatus {
   step: string
   /** Cancel works now (only while cmake runs). */
   cancelable: boolean
-  /** How the last update ended; null = none since the app started. */
-  outcome: { ok: boolean; message: string; warnings: string[]; build: EngineBuildRecord | null } | null
+  /** How the last update ended; null = none since the app started. `cancelled`: the user cancelled it, so it did not fail. */
+  outcome: { ok: boolean; message: string; warnings: string[]; build: EngineBuildRecord | null; cancelled?: true } | null
   check: EngineUpdateCheck | null
   builds: EngineBuildRecord[]
   /** The exe folder Switch back returns to ('' = none). */

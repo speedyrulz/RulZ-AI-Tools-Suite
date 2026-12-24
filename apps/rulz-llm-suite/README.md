@@ -1203,6 +1203,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   </details>
 - **System tray** — optional minimize-to-tray and close-to-tray (Settings ▸ Appearance), so loaded models and the API
   server keep running with the window hidden.
+- **Notifications** (0.103.0) — a Windows notification when a benchmark, dataset, judge or practice run, Quantize, a
+  download or a llama.cpp build ends while you are in another app; a click opens it (Settings ▸ Appearance).
 - GPU/RAM meters (nvidia-smi), keyboard shortcuts (see Settings).
 
 ## Engine
