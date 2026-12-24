@@ -23,11 +23,17 @@ SETTINGS_NAME = "settings.json"
 THEMES = ("dark", "light")
 LOOKS = ("old", "new")  # the compact look of 0.1, and the new look (a preview until 1.0.0)
 PAGE_SIZE_DEFAULT = 90
+# "Similar": how alike results must be to share a tile; higher means more alike. The start value
+# is GROUP_LIMIT of library/grouping.py, which needs numpy and so is not imported here.
+GROUP_LIMIT_DEFAULT = 85
+GROUP_LIMIT_MIN, GROUP_LIMIT_MAX = 50, 100
 # Written only when they differ from these, so an untouched choice stays out of the file.
 _OMIT_WHEN = {
     "ui": "old", "page_size": PAGE_SIZE_DEFAULT, "facing_wanted": None, "ignore_parts": [],
     "show_facings": [], "legs_in_frame": False, "arms_in_frame": False, "min_limbs": 0,
-    "check_new_files": True, "check_everyone": False, "save_flipped": True, "batch_top_n": 3,
+    "check_new_files": True, "check_everyone": False, "save_flipped": True,
+    "group_similar": False, "group_limit": GROUP_LIMIT_DEFAULT,
+    "batch_top_n": 3,
 }
 
 
@@ -56,6 +62,8 @@ class Settings:
     check_new_files: bool = True  # count new and changed images of the chosen library
     check_everyone: bool = False  # rank a picture by the best matching person in it, not the main one
     save_flipped: bool = True  # "Save N copies" saves the mirrored matches flipped
+    group_similar: bool = False  # nearly equal results share a tile
+    group_limit: int = GROUP_LIMIT_DEFAULT
     batch_top_n: int = 3  # matches kept per image of a batch (1 to 10)
     # Fields of a newer app, kept as they were read. Not a setting.
     extra: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
@@ -158,6 +166,8 @@ _CHECKS = {
     "check_new_files": _bool,
     "check_everyone": _bool,
     "save_flipped": _bool,
+    "group_similar": _bool,
+    "group_limit": _int_in(GROUP_LIMIT_MIN, GROUP_LIMIT_MAX),
     "batch_top_n": _int_in(1, 10),
 }
 

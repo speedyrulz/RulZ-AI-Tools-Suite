@@ -504,9 +504,9 @@ class BatchList(QListView):
         name = os.path.basename(entry.path)
         self._line(p, QRect(x, y, width, s["line"]), name, "faint", theme.font("caption"))
         y += s["line"]
-        score_w = theme.pick(34, 40)
-        self._line(p, QRect(x, y, score_w, s["score"]), f"{round(entry.total)}", "text",
-                   theme.font("page-title", size_px=theme.pick(20, 24)))
+        score, score_font = f"{round(entry.total)}", theme.font("page-title", size_px=theme.pick(20, 24))
+        score_w = QFontMetrics(score_font).horizontalAdvance(score) + 2  # (100 is the widest)
+        self._line(p, QRect(x, y, score_w, s["score"]), score, "text", score_font)
         if entry.mirrored:
             height = theme.pick(22, 26)
             top = y + (s["score"] - height) / 2

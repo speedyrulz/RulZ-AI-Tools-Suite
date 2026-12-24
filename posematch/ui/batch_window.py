@@ -300,15 +300,15 @@ class BatchWindow(QDialog):
     # -- starting and stopping ------------------------------------------------------------------
     def batch_settings(self) -> BatchSettings:
         """THE ONE PLACE where a batch's settings are made: what the main window shows at the moment
-        Start is pressed. This version has no grouping setting; when it has one, give ``group`` and
-        ``group_limit`` here."""
+        Start is pressed."""
         controls = self._window.controls
         hidden = self._window.shortlist.store.marks.keys("hidden")
+        group, group_limit = controls.grouping()
         return BatchSettings(
             weights=controls.weights(), allow_mirror=controls.allow_mirror(),
             everyone=controls.check_everyone(), query=controls.query_options(),
             filters=dataclasses.replace(controls.view_filters(), hidden=hidden),
-            top_n=self.top_n_spin.value(),
+            top_n=self.top_n_spin.value(), group=group, group_limit=float(group_limit),
         )
 
     def why_not(self) -> str:
