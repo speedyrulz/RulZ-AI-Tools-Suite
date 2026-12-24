@@ -25,6 +25,12 @@ class FakeHub:
         self.files, self.wait = files, wait
         self.requests: list[tuple[str, str]] = []
         self.commits: list[tuple[str, list[dict]]] = []
+        # ``live``: a commit changes ``files`` and gives a new commit id, listings answer for the commit they are asked
+        # about, and a commit made on another parent than the newest one is refused (412), as on the real Hub.
+        self.live = False
+        self.past: dict[str, dict[str, dict[str, bytes]]] = {}  # repo -> commit id -> its files
+        self.ignored: set[str] = set()  # paths the repo's .gitignore leaves out
+        self.private = True
         self.wrong: set[str] = set()  # paths whose content is not what the listing says
         self.cut: set[str] = set()  # paths whose next answer breaks off in the middle
         self.now = self.most = 0
@@ -66,11 +72,31 @@ class FakeHub:
 
             def route(self, path: str, body: bytes) -> None:
                 parts = path.strip('/').split('/')
+                if parts[:2] == ['api', 'validate-yaml']:
+                    return self.answer(b'{"errors": [], "warnings": []}')
                 if parts[0] == 'api':
                     repo, what = '/'.join(parts[2:4]), (parts[4] if len(parts) > 4 else '')
                     files = fake.files.get(repo)
                     if files is None:
                         return self.answer(b'{"error":"no"}', 404, {'X-Error-Code': 'RepoNotFound'})
+                    if fake.live and what in {'paths-info', 'revision', 'commit'}:
+                        head = fake.head(repo)
+                        if what == 'revision':
+                            return self.answer(json.dumps({'id': repo, 'sha': head, 'siblings': [],
+                                                           'private': fake.private}).encode())
+                        if what == 'paths-info' and parts[5] != 'main':
+                            files = fake.past[repo][parts[5]]
+                        if what == 'commit':
+                            rows = [json.loads(x) for x in body.splitlines()]
+                            if rows[0]['value'].get('parentCommit') not in (None, head):
+                                return self.answer(b'{"error":"A commit has happened since"}', 412)
+                            with lock:
+                                fake.commits.append((repo, rows))
+                                files.update({r['value']['path']: base64.b64decode(r['value']['content'])
+                                              for r in rows if r['key'] == 'file'})
+                            return self.answer(json.dumps({
+                                'commitUrl': f'https://huggingface.co/{repo}/commit/{fake.head(repo)}',
+                                'commitOid': fake.head(repo), 'success': True}).encode())
                     if what == 'paths-info':
                         form = json.loads(body) if body[:1] == b'{' else None
                         asked = form['paths'] if form else [unquote(x.split('=', 1)[1].replace('+', ' '))
@@ -87,7 +113,7 @@ class FakeHub:
                                                        'commitOid': COMMIT, 'success': True}).encode())
                     if what == 'preupload':
                         return self.answer(json.dumps({'files': [
-                            {'path': f['path'], 'uploadMode': 'regular', 'shouldIgnore': False}
+                            {'path': f['path'], 'uploadMode': 'regular', 'shouldIgnore': f['path'] in fake.ignored}
                             for f in json.loads(body)['files']]}).encode())
                     return self.answer(json.dumps({'id': repo, 'sha': COMMIT, 'siblings': []}).encode())
                 if fake.allowed is not None:
@@ -120,6 +146,13 @@ class FakeHub:
         self.server = Server(('127.0.0.1', 0), Handler)
         self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+
+    def head(self, repo: str) -> str:
+        """The commit id of what ``repo`` holds now (``live``)."""
+        files = self.files[repo]
+        oid = hashlib.sha1(repr(sorted(files.items())).encode()).hexdigest()
+        self.past.setdefault(repo, {})[oid] = dict(files)
+        return oid
 
     @staticmethod
     def info(files: dict, path: str) -> dict:

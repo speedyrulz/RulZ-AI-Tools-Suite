@@ -1,18 +1,19 @@
-"""The instance's side of "Send to vast.ai". Standard library only, Python 3.8+.
+"""The instance's side of "Send to vast.ai" and "Save from vast.ai". Standard library only, Python 3.8+.
 
 RulZ Huggingface Manager pipes this file into ``python -`` over ssh on every call, with the call's arguments written
 into ``PAYLOAD`` below (compressed JSON as base64), so nothing has to be installed on the instance beforehand and the instance always
 runs the same version as the app. Arguments never go on the command line: the Hugging Face token travels in this
 program's text on stdin, and the background download gets it through its environment only.
 
-Calls (``cmd`` in the payload): info, ls, df, start, jobs, status, watch, cancel, retry, forget.
+Calls (``cmd`` in the payload): info, ls, df, scan, start, jobs, status, watch, cancel, retry, forget.
 
 A transfer runs as a detached background process (``--run <job dir>``) that survives the ssh connection: closing the
 app, or losing the network, does not stop it. Its state lives in ``~/.rulz-hf/jobs/<id>/status.json``.
 
 Downloads use the instance's own internet connection, straight from Hugging Face: nothing passes through the user's
-computer. ``huggingface_hub`` is installed once into ``~/.rulz-hf/pylib-<python version>`` (it never touches the
-instance's own Python environments).
+computer. So do uploads (``Uploader``, a job with ``direction: 'up'``), the other way round: an upload is "done" only
+when every file of it was compared with its copy on Hugging Face. ``huggingface_hub`` is installed once into
+``~/.rulz-hf/pylib-<python version>`` (it never touches the instance's own Python environments).
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,7 @@ import threading
 import time
 import traceback
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 PAYLOAD = ''
 
@@ -42,6 +45,7 @@ HUB_REQUIREMENT = 'huggingface_hub[hf_xet]>=2.4,<3'
 PIP_TIMEOUT = 15 * 60  # a stuck pip must not hold the install lock forever
 REPORTER_JOIN_TIMEOUT = 10
 FINAL = ('done', 'error', 'cancelled', 'stopped')
+MAX_SCAN = 20000  # files of one save
 COMFY_DIRS = ('checkpoints', 'diffusion_models', 'unet', 'loras', 'text_encoders', 'clip', 'vae', 'clip_vision',
               'controlnet', 'upscale_models', 'embeddings', 'model_patches', 'style_models', 'audio_encoders')
 
@@ -116,9 +120,10 @@ def pid_alive(pid) -> bool:
 
 
 def file_digest(path: str, kind: str, size: int = 0) -> str:
-    """sha256 of a file, or its git blob sha1 (kind 'blob', needs the size), read in 1 MiB chunks."""
-    if kind == 'blob':
-        h = hashlib.sha1(b'blob %d\0' % size)
+    """sha256 of a file, or its git blob id (needs the size; 'blob' in a sha1 repo, 'blob256' in a sha256 one), read in
+    1 MiB chunks."""
+    if kind in ('blob', 'blob256'):
+        h = (hashlib.sha1 if kind == 'blob' else hashlib.sha256)(b'blob %d\0' % size)
     else:
         h = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -128,6 +133,33 @@ def file_digest(path: str, kind: str, size: int = 0) -> str:
                 break
             h.update(chunk)
     return h.hexdigest()
+
+
+# A whole token: "hf_" and 34 letters and digits today, or an OAuth login's.
+TOKEN = re.compile(r'(?<![A-Za-z0-9_])hf_(?:oauth_[\w.\-]{16,}|[A-Za-z0-9]{16,})')
+SECRETS: list = []  # the token this process was given: never written anywhere, whatever it looks like
+
+
+def scrub(text) -> str:
+    """Text for a status, an error or the log, without any Hugging Face token in it."""
+    text = str(text)
+    for secret in SECRETS:
+        text = text.replace(secret, 'hf_***')
+    return TOKEN.sub('hf_***', text)
+
+
+class Scrubbed:
+    """The runner's log (stdout and stderr go to runner.log), without tokens."""
+
+    def __init__(self, stream) -> None:
+        self.stream = stream
+
+    def write(self, text: str) -> int:
+        self.stream.write(scrub(text))
+        return len(text)
+
+    def __getattr__(self, name: str):
+        return getattr(self.stream, name)
 
 
 def is_disk_full(e: BaseException) -> bool:
@@ -283,6 +315,217 @@ def cmd_df(p: dict) -> dict:
     return {'path': path, 'exists': os.path.isdir(path), **disk(path)}
 
 
+# ------------------------------------------------------------------------------------------------ what may be saved
+
+# By name, anywhere: files that hold a login or a private key.
+SECRET_NAME = re.compile(r'(?:^|/)(?:\.env(?:\.[^/]*)?|\.netrc|\.git-credentials|id_(?:rsa|ed25519|ecdsa)[^/]*'
+                         r'|stored_tokens|\.?vast_api_key|[^/]*\.(?:pem|key))(?:/|\Z)', re.I)
+# Still being written by a download. The file next to an "x.aria2" is x, which aria2 makes at its full size at once.
+HALF_WRITTEN = re.compile(r'^\.rulz-(?:hf|part-)|\.(?:incomplete|part|aria2)\Z', re.I)
+ODD_NAME = re.compile('[\x00-\x1f\x7f]')
+# A token (at its real length, so stricter than TOKEN), or a file that is a private key.
+WRITTEN_SECRET = re.compile(r'(?<![A-Za-z0-9_])hf_(?:oauth_[\w.\-]{16,}|[A-Za-z0-9]{30,})'
+                            r'|\A\s*-----BEGIN [A-Z ]*PRIVATE KEY-----')
+TOKEN_FILE_LIMIT = 64 * 1024  # files up to this size are searched for a written-in token (a config, a workflow)
+LEFT_NAMES = 20
+
+
+def outside_env() -> dict:
+    """The Hugging Face and config folders the instance is set up with: {variable: {values}}. An ssh command does not
+    always get the variables the container was started with, and a login folder we do not know of is not protected."""
+    names = ('HF_HOME', 'HF_TOKEN_PATH', 'HF_STORED_TOKENS_PATH', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME')
+    found = {n: set() for n in names}
+    lines = ['%s=%s' % (n, os.environ[n]) for n in names if os.environ.get(n)]
+    for path, end in (('/proc/1/environ', b'\0'), ('/etc/environment', b'\n')):
+        try:
+            with open(path, 'rb') as f:
+                lines += [x.decode('utf-8', 'surrogateescape') for x in f.read().split(end)]
+        except OSError:
+            pass
+    for line in lines:
+        name, _, value = line.strip().partition('=')
+        name, value = name.replace('export ', '').strip(), value.strip().strip('\'"')
+        if name in found and value:
+            found[name].add(os.path.expanduser(value))
+    return found
+
+
+def protected_roots() -> dict:
+    """{real path: what it is} of files and folders that are never uploaded, nor anything inside them."""
+    env = outside_env()
+    homes = {os.path.expanduser('~'), '/root'}
+    login = 'Hugging Face keeps your login there'
+    roots = {}
+
+    def add(path: str, what: str) -> None:
+        if os.path.isabs(path):
+            roots.setdefault(os.path.realpath(path), what)
+
+    for path in list(env['HF_HOME']) + hf_home_candidates() + ['/workspace/.hf_home', '/workspace/.cache/huggingface']:
+        add(path, login)
+    for path in list(env['HF_TOKEN_PATH']) + list(env['HF_STORED_TOKENS_PATH']):
+        add(path, login)
+    for path in env['XDG_CACHE_HOME']:
+        add(os.path.join(path, 'huggingface'), login)
+    for path in env['XDG_CONFIG_HOME']:
+        add(os.path.join(path, 'vastai'), 'your vast.ai key')
+    for home in homes:
+        add(os.path.join(home, '.cache', 'huggingface'), login)
+        add(os.path.join(home, '.huggingface'), login)
+        add(os.path.join(home, '.ssh'), 'ssh keys')
+        add(os.path.join(home, '.rulz-hf'), "this app's own folder")
+        add(os.path.join(home, '.config', 'vastai'), 'your vast.ai key')
+        add(os.path.join(home, '.vast_api_key'), 'your vast.ai key')
+        for name in ('.netrc', '.git-credentials', '.aws', os.path.join('.config', 'gcloud')):
+            add(os.path.join(home, name), 'saved logins')
+    add(STATE, "this app's own folder")
+    add(JOBS, "this app's own folder")
+    for path in ('/etc', '/proc', '/sys', '/dev', '/run'):
+        add(path, 'system files')
+    return roots
+
+
+def why_protected(path: str, real: str, roots: dict) -> str:
+    """Why ``path`` (``real`` is where it leads) is never uploaded, or ''."""
+    at = real
+    while True:
+        if at in roots:
+            return '%s is protected (%s)' % (at, roots[at])
+        parent = os.path.dirname(at)
+        if parent == at:
+            break
+        at = parent
+    if SECRET_NAME.search(path) or SECRET_NAME.search(real):
+        return 'by its name it holds a login or a private key'
+    return ''
+
+
+def secret_inside(path: str, size: int) -> bool:
+    """Whether a small file has a Hugging Face token written in it (a copy of the login file, a config, a workflow) or
+    is a private key."""
+    if size > TOKEN_FILE_LIMIT:
+        return False
+    with open(path, 'rb') as f:
+        text = f.read(TOKEN_FILE_LIMIT + 1).decode('latin-1')
+    return bool(WRITTEN_SECRET.search(text)) or any(s in text for s in SECRETS)
+
+
+class TooMany(Exception):
+    pass
+
+
+class Scan:
+    """The files under what the user ticked, and what is left out and why: nothing is left out silently."""
+
+    def __init__(self, hidden: bool) -> None:
+        self.hidden = hidden
+        self.roots = protected_roots()
+        self.rows: list = []
+        self.left: dict = {}
+        self.blocked: list = []
+
+    def leave(self, why: str, rel: str) -> None:
+        entry = self.left.setdefault(why, {'count': 0, 'names': []})
+        entry['count'] += 1
+        if len(entry['names']) < LEFT_NAMES:
+            entry['names'].append(shown(rel))
+
+    def block(self, path: str, why: str, text: str) -> None:
+        """A ticked item that is left out as a whole: said with the reason."""
+        self.leave(why, path)
+        self.blocked.append({'path': shown(path), 'why': shown(text)})
+
+    def pick(self, path: str) -> None:
+        name = os.path.basename(path)
+        if not os.path.lexists(path):
+            return self.block(path, 'unreadable', 'It is not on the instance any more.')
+        if not name:
+            return self.block(path, 'protected', 'Pick a folder, not the whole disk.')
+        real = os.path.realpath(path)
+        if os.path.islink(path) and os.path.isdir(path):
+            return self.block(path, 'linked', 'It is a link to the folder %s: open that folder and tick what is in it.'
+                              % real)
+        if why := why_protected(path, real, self.roots):
+            return self.block(path, 'protected', 'It is never uploaded: %s.' % why)
+        if not os.path.isdir(path):
+            siblings = {name + '.aria2'} if os.path.exists(path + '.aria2') else set()
+            return self.file(path, real, name, siblings)
+        if name == '.git':
+            return self.block(path, 'internal', 'A .git folder is not saved.')
+        self.folder(path, real, name)
+
+    def folder(self, top: str, top_real: str, top_rel: str) -> None:
+        todo = [(top, top_real, top_rel)]
+        while todo:
+            path, real, rel = todo.pop()
+            try:
+                with os.scandir(path) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                self.leave('unreadable', rel + '/')
+                continue
+            names = {e.name for e in entries}
+            below = []
+            for e in entries:
+                sub, sub_rel = os.path.join(path, e.name), rel + '/' + e.name
+                try:
+                    is_dir, is_link = e.is_dir(), e.is_symlink()
+                except OSError:
+                    self.leave('unreadable', sub_rel)
+                    continue
+                mark = sub_rel + '/' if is_dir else sub_rel
+                sub_real = os.path.realpath(sub) if is_link else os.path.join(real, e.name)
+                if not is_utf8(e.name) or ODD_NAME.search(e.name):
+                    self.leave('odd', mark)
+                elif is_dir and is_link:
+                    self.leave('linked', mark)
+                elif why_protected(sub, sub_real, self.roots):
+                    self.leave('protected', mark)
+                elif is_dir and (e.name == '.git' or (e.name == 'huggingface' and os.path.basename(path) == '.cache')):
+                    self.leave('internal', mark)
+                elif HALF_WRITTEN.search(e.name):
+                    self.leave('half', mark)
+                elif e.name.startswith('.') and not self.hidden:
+                    self.leave('hidden', mark)
+                elif is_dir:
+                    below.append((sub, sub_real, sub_rel))
+                else:
+                    self.file(sub, sub_real, sub_rel, names)
+            todo += reversed(below)
+
+    def file(self, path: str, real: str, rel: str, siblings: set) -> None:
+        name = os.path.basename(path)
+        if HALF_WRITTEN.search(name) or name + '.aria2' in siblings:
+            return self.leave('half', rel)
+        if ODD_NAME.search(name) or not is_utf8(path):
+            return self.leave('odd', rel)
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode):
+                return self.leave('special', rel)
+            if not os.access(path, os.R_OK):
+                return self.leave('unreadable', rel)
+            if secret_inside(path, st.st_size):
+                return self.leave('protected', rel)
+        except OSError:  # a link that leads nowhere, or gone meanwhile
+            return self.leave('unreadable', rel)
+        if len(self.rows) >= MAX_SCAN:
+            raise TooMany
+        self.rows.append({'src': path, 'rel': rel, 'size': st.st_size, 'mtime': st.st_mtime})
+
+
+def cmd_scan(p: dict) -> dict:
+    """The files a save of ``paths`` would send: a ticked folder keeps its own name, a ticked file gives its name."""
+    scan = Scan(bool(p.get('hidden')))
+    try:
+        for path in dict.fromkeys(os.path.normpath(x) for x in p.get('paths') or [] if os.path.isabs(x)):
+            scan.pick(path)
+    except TooMany:
+        return {'error': 'More than %s files: pick a smaller folder.' % format(MAX_SCAN, ',')}
+    return {'files': scan.rows, 'count': len(scan.rows), 'bytes': sum(r['size'] for r in scan.rows),
+            'left_out': scan.left, 'blocked': scan.blocked}
+
+
 # ------------------------------------------------------------------------------------------------ jobs
 
 def job_dir(job_id: str) -> str:
@@ -304,7 +547,7 @@ def job_status(job_id: str) -> dict:
         st = {'state': 'stopped' if not os.path.isdir(folder) else 'queued'}
     st.setdefault('id', job_id)
     st.setdefault('title', job.get('title', job_id))
-    st.setdefault('dest', job.get('dest'))
+    st.setdefault('dest', upload_address(job) if job.get('direction') == 'up' else job.get('dest'))
     st.setdefault('mode', job.get('mode'))
     st.setdefault('created', job.get('created'))
     if 'token_sent' in job:  # absent for jobs from before 1.8.3: the app treats that as "sent"
@@ -327,7 +570,11 @@ def list_jobs() -> list:
     return [job_status(n) for n in names if not n.startswith('.') and os.path.isdir(os.path.join(JOBS, n))]
 
 
-def spawn(folder: str, token: str, source: str) -> int:
+# Variables that must not reach an upload's runner: another address for Hugging Face would get the files and the token.
+NOT_FOR_UPLOADS = ('HF_ENDPOINT', 'HF_HUB_OFFLINE', 'HF_DEBUG', 'HF_HUB_DISABLE_PROGRESS_BARS')
+
+
+def spawn(folder: str, token: str, source: str, upload: bool = False) -> int:
     with open(os.path.join(folder, 'runner.py'), 'w', encoding='utf-8') as f:
         f.write(source)
     env = dict(os.environ)
@@ -335,6 +582,9 @@ def spawn(folder: str, token: str, source: str) -> int:
         env['HF_TOKEN'] = token
     env.update({'HF_HUB_DISABLE_TELEMETRY': '1', 'HF_HUB_DISABLE_PROGRESS_BARS': '1',
                 'HF_XET_HIGH_PERFORMANCE': '1', 'PYTHONUNBUFFERED': '1'})
+    if upload:  # its progress comes out of the library's progress bars (Uploader.watch_progress)
+        for name in NOT_FOR_UPLOADS:
+            env.pop(name, None)
     log = open(os.path.join(folder, 'runner.log'), 'ab')
     proc = subprocess.Popen([sys.executable, os.path.join(folder, 'runner.py'), '--run', folder],
                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
@@ -349,8 +599,67 @@ def runner_pid(folder: str, st: dict):
     return st.get('pid') or read_json(os.path.join(folder, 'runner.pid'), None)
 
 
+def upload_address(job: dict) -> str:
+    """Where an upload goes, readable: hf://datasets/user/name/folder. In its status only: an upload's job.json has no
+    'dest', so that the runner of an older app version, which knows only downloads, stops instead of running it."""
+    target = job.get('target') or {}
+    prefix = {'dataset': 'datasets/', 'bucket': 'buckets/'}.get(target.get('kind'), '')
+    folder = (job.get('folder') or '').strip('/')
+    return 'hf://%s%s%s' % (prefix, target.get('repo'), '/' + folder if folder else '')
+
+
+def upload_status(job: dict) -> dict:
+    """What an upload's status says from the first one on, beside what a download's has."""
+    return {'direction': 'up', 'mode': 'upload', 'dest': upload_address(job), 'target': job.get('target'),
+            'folder': job.get('folder') or '', 'replace': bool(job.get('replace')),
+            'left_out': job.get('left_out') or {}, 'token_kind': job.get('token_kind') or '',
+            'public_ok': bool(job.get('public_ok')), 'verified': 0, 'verified_at': None}
+
+
+def upload_problem(job: dict, token: str) -> str:
+    """Why this upload cannot start ('' when it can)."""
+    target, items = job.get('target') or {}, job.get('items') or []
+    if not token:
+        return 'Saving to Hugging Face needs a token: nothing was started.'
+    if target.get('kind') not in ('model', 'dataset', 'bucket') or str(target.get('repo') or '').count('/') != 1:
+        return 'This is not a model, dataset or bucket the instance can save to: nothing was started.'
+    if not items:
+        return 'There is no file to save: nothing was started.'
+    try:
+        names = {'/'.join(Runner.parts(i['dest'], 'destination')) for i in items}
+    except ValueError as e:
+        return '%s: nothing was started.' % e
+    if any(i['dest'] not in names or not os.path.isabs(i['src']) for i in items):
+        return 'The list of files is not usable: nothing was started.'
+    if len(names) != len(items):
+        return 'Two files would get the same name on Hugging Face: nothing was started.'
+    return ''
+
+
+def start_upload(p: dict) -> dict:
+    job, token = p['job'], p.get('token') or ''
+    problem = upload_problem(job, token)
+    if problem:
+        return {'error': problem}
+    job.pop('dest', None)  # see upload_address
+    job.update({'mode': 'upload', 'created': time.time(), 'token_sent': True, 'token_kind': p.get('token_kind') or ''})
+    job['id'] = job.get('id') or time.strftime('%Y%m%d-%H%M%S') + '-%04x' % (os.getpid() & 0xffff)
+    folder = job_dir(job['id'])
+    os.makedirs(folder, exist_ok=True)
+    with job_lock(folder):
+        write_json(os.path.join(folder, 'job.json'), job)
+        write_json(os.path.join(folder, 'status.json'), dict(
+            upload_status(job), id=job['id'], state='queued', title=job.get('title'), created=job['created'],
+            token_sent=True, spawned=time.time(), files_total=len(job['items']), files_done=0,
+            bytes_total=sum(int(i.get('size') or 0) for i in job['items']), bytes_done=0))
+        spawn(folder, token, base64.b64decode(p['source']).decode('utf-8'), upload=True)
+    return job_status(job['id'])
+
+
 def cmd_start(p: dict) -> dict:
     job = p['job']
+    if job.get('direction') == 'up':
+        return start_upload(p)
     job_id = job.get('id') or time.strftime('%Y%m%d-%H%M%S') + '-%04x' % (os.getpid() & 0xffff)
     folder = job_dir(job_id)
     os.makedirs(folder, exist_ok=True)
@@ -403,15 +712,30 @@ def cmd_retry(p: dict) -> dict:
         st = job_status(p['id'])
         if st.get('state') not in FINAL:
             return st
+        job = read_json(os.path.join(folder, 'job.json'), {}) or {}
+        upload = 'up' in (job.get('direction'), st.get('direction'))
+        if upload:
+            # The app looks up the target's privacy and asks about the token first (vast.retry_upload), and says so
+            # with token_kind: a retry without it did not go through that.
+            problem = upload_problem(job, p.get('token') or '')
+            if not problem and not p.get('token_kind'):
+                problem = 'Use the Retry of this save: nothing was started.'
+            if problem:
+                return {'error': problem}
+            job.update({'token_kind': p['token_kind'], 'public_ok': bool(p.get('public_ok'))})
+            st.update(upload_status(job))
         st.update({'state': 'queued', 'error': '', 'failed': [], 'spawned': time.time(), 'finished': None,
                    'pid': None})
-        job = read_json(os.path.join(folder, 'job.json'), {}) or {}
         job['token_sent'] = bool(p.get('token'))
         write_json(os.path.join(folder, 'job.json'), job)
         st['token_sent'] = job['token_sent']
         write_json(os.path.join(folder, 'status.json'), st)
         # the runner writes from now on
-        spawn(folder, p.get('token') or '', base64.b64decode(p['source']).decode('utf-8'))
+        source = base64.b64decode(p['source']).decode('utf-8')
+        if upload:
+            spawn(folder, p['token'], source, upload=True)
+        else:
+            spawn(folder, p.get('token') or '', source)
     return job_status(p['id'])
 
 
@@ -516,6 +840,8 @@ DEAD_PART = re.compile(r'\.[0-9a-f]{8}\.incomplete$')
 
 class Runner:
     def __init__(self, folder: str) -> None:
+        if os.environ.get('HF_TOKEN'):
+            SECRETS.append(os.environ['HF_TOKEN'])
         self.folder = folder
         self.job = read_json(os.path.join(folder, 'job.json'), {})
         self.status_path = os.path.join(folder, 'status.json')
@@ -524,8 +850,7 @@ class Runner:
             raise SystemExit(0)  # cancelled before this process got going: leave it cancelled, start nothing
         self.items = self.job.get('items', [])
         self.mode = self.job.get('mode') or 'keep'
-        self.dest = self.job['dest']
-        self.staging = os.path.join(self.dest, '.rulz-hf-partial-' + self.job['id'])
+        self.place()
         self.lock = threading.Lock()
         self.done_bytes = 0
         self.files_done = 0
@@ -553,9 +878,19 @@ class Runner:
                    'replaced': self.replaced}  # in the first status too: a runner killed before its next write keeps it
         if 'token_sent' in self.job:  # so that job_status need not read job.json for it
             self.st['token_sent'] = self.job['token_sent']
-        self.job['staging'] = self.staging
-        write_json(os.path.join(folder, 'job.json'), self.job)
+        self.st.update(self.more_status())
         write_json(self.status_path, self.st)  # "starting", with this process's pid: the status is ours now
+
+    def place(self) -> None:
+        """Where the files go, and the folder for unfinished ones, which Forget finds in job.json."""
+        self.dest = self.job['dest']
+        self.staging = os.path.join(self.dest, '.rulz-hf-partial-' + self.job['id'])
+        self.job['staging'] = self.staging
+        write_json(os.path.join(self.folder, 'job.json'), self.job)
+
+    def more_status(self) -> dict:
+        """What a subclass adds to the status, from the first one on."""
+        return {}
 
     # ---- status
     def cache_dir(self) -> str:
@@ -619,7 +954,9 @@ class Runner:
             self.st['skipped'] = self.skipped
             self.st['skipped_by_size'] = self.skipped_by_size
             self.st['replaced'] = self.replaced
-            self.st['failed'] = self.failed[:50]
+            self.st['failed'] = [dict(f, error=scrub(f.get('error', ''))) for f in self.failed[:50]]
+            for k in ('error', 'message'):
+                self.st[k] = scrub(self.st.get(k) or '')
             write_json(self.status_path, self.st)
 
     def reporter(self) -> None:
@@ -803,51 +1140,69 @@ class Runner:
         signal.signal(signal.SIGTERM, terminated)
         try:
             hf = self.hub()
-            api = hf.HfApi()
-            os.makedirs(self.dest, exist_ok=True)
-            self.set_leftovers_aside()
-            self.write(state='running', message='Downloading')
+            api = self.make_api(hf)
+            self.prepare()
+            self.write(state='running', message=self.doing)
             self.reporter_thread = threading.Thread(target=self.reporter, daemon=True)
             self.reporter_thread.start()
-            # Big files first: they set the pace, and small ones fill the gaps.
-            items = sorted(self.items, key=lambda i: -int(i.get('size') or 0))
-            workers = max(1, min(int(self.job.get('workers') or 4), 8))
-            lock = threading.Lock()
-            queue = list(items)
-
-            def worker() -> None:
-                while not self.stop.is_set():
-                    with lock:
-                        if not queue:
-                            return
-                        item = queue.pop(0)
-                    self.one(hf, api, item)
-
-            threads = [threading.Thread(target=worker, daemon=True) for _ in range(workers)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
+            self.transfer(hf, api)
             self.stop.set()
             self.join_reporter()  # its last write must come before the final status, not after it
-            if self.mode != 'cache' and (not self.failed or self.disk_full):
-                # On a full disk the partial downloads are what filled it: free them so the final status can be written.
-                shutil.rmtree(self.staging, ignore_errors=True)
-            if self.disk_full:
-                self.final_write(state='error', finished=time.time(), partial=0,
-                                 error="The instance's disk is full: %d of %d files done. Free space, then Retry."
-                                       % (self.files_done, len(self.items)))
-            elif self.failed:
-                self.final_write(state='error', finished=time.time(), partial=0,
-                                 error='%d of %d file(s) failed. Retry resumes them.'
-                                       % (len(self.failed), len(self.items)))
-            else:
-                self.final_write(state='done', finished=time.time(), partial=0, message='Done')
+            self.cleanup()
+            self.finish()
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             self.stop.set()
             self.join_reporter()
             self.final_write(state='error', error='%s: %s' % (type(e).__name__, e), finished=time.time())
+
+    # ---- the parts of run() that differ between a download and an upload
+    doing = 'Downloading'
+
+    def make_api(self, hf):
+        return hf.HfApi()
+
+    def prepare(self) -> None:
+        os.makedirs(self.dest, exist_ok=True)
+        self.set_leftovers_aside()
+
+    def transfer(self, hf, api) -> None:
+        # Big files first: they set the pace, and small ones fill the gaps.
+        items = sorted(self.items, key=lambda i: -int(i.get('size') or 0))
+        workers = max(1, min(int(self.job.get('workers') or 4), 8))
+        lock = threading.Lock()
+        queue = list(items)
+
+        def worker() -> None:
+            while not self.stop.is_set():
+                with lock:
+                    if not queue:
+                        return
+                    item = queue.pop(0)
+                self.one(hf, api, item)
+
+        threads = [threading.Thread(target=worker, daemon=True) for _ in range(workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    def cleanup(self) -> None:
+        if self.mode != 'cache' and (not self.failed or self.disk_full):
+            # On a full disk the partial downloads are what filled it: free them so the final status can be written.
+            shutil.rmtree(self.staging, ignore_errors=True)
+
+    def finish(self) -> None:
+        if self.disk_full:
+            self.final_write(state='error', finished=time.time(), partial=0,
+                             error="The instance's disk is full: %d of %d files done. Free space, then Retry."
+                                   % (self.files_done, len(self.items)))
+        elif self.failed:
+            self.final_write(state='error', finished=time.time(), partial=0,
+                             error='%d of %d file(s) failed. Retry resumes them.'
+                                   % (len(self.failed), len(self.items)))
+        else:
+            self.final_write(state='done', finished=time.time(), partial=0, message='Done')
 
     def join_reporter(self) -> None:
         t = getattr(self, 'reporter_thread', None)
@@ -863,14 +1218,705 @@ class Runner:
             traceback.print_exc()
 
 
-COMMANDS = {'info': cmd_info, 'ls': cmd_ls, 'df': cmd_df, 'start': cmd_start,
+# ------------------------------------------------------------------------------------------------ the uploader
+
+BUCKET_BATCH = (200, 2 << 30)  # files, bytes sent in one go (a bigger file goes alone)
+REPO_BATCH = (1000, 20 << 30)  # each batch is a commit: big ones, so that a big save does not make hundreds
+INLINE_BATCH = 100 << 20  # small text files go inside the commit request itself, which has a size limit on the Hub
+INLINE_FILE = 10 << 20
+SETTLE_SECONDS = 10  # a file changed less than this ago may still be being written
+ASK_AGAIN = (0, 2, 5, 10)  # seconds before each look at the Hub after sending: its listing can lag behind
+READ_BACK_ROOM = 512 << 20  # stays free on the disk when a copy is read back
+FINAL_ROUNDS = 3
+
+
+def fingerprint(info) -> str:
+    """What the Hub says about the content of one path (a RepoFile, BucketFile or folder of huggingface_hub):
+    'sha256:..', 'blob:..' (a git blob id), 'xet:..' or 'folder'. The app (vast.py) uses it too."""
+    if type(info).__name__ in ('RepoFolder', 'BucketFolder') or getattr(info, 'type', '') in ('directory', 'folder'):
+        return 'folder'
+    lfs = getattr(info, 'lfs', None)
+    sha = lfs.get('sha256') if isinstance(lfs, dict) else getattr(lfs, 'sha256', None)
+    if sha:
+        return 'sha256:' + str(sha).lower()
+    if getattr(info, 'xet_hash', None):
+        return 'xet:' + str(info.xet_hash).lower()
+    blob = getattr(info, 'blob_id', None)
+    return 'blob:' + str(blob).lower() if blob and lfs is None else ''
+
+
+class Refused(Exception):
+    """One file cannot be saved: the text says why."""
+
+
+class StopSaving(Exception):
+    """Nothing more can be saved in this run: the text says why."""
+
+
+class Local:
+    """A file of the instance as it was when it was looked at: any write, replacement or changed link shows in ``sig``.
+    ctime is in it because mtime can be set back (cp -p, tar, rsync)."""
+
+    def __init__(self, src: str, roots: dict) -> None:
+        self.real = os.path.realpath(src)
+        why = why_protected(src, self.real, roots)
+        if why:
+            raise Refused('It is never uploaded: %s.' % why)
+        try:
+            st = os.stat(self.real)
+        except OSError as e:
+            raise Refused('It cannot be read on the instance any more (%s).' % (e.strerror or e))
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused('It is not a regular file any more.')
+        self.size = st.st_size
+        self.mtime_ms = int(st.st_mtime * 1000)  # as huggingface_hub sends it with a bucket file
+        self.sig = (self.real, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
+        self.age = time.time() - max(st.st_mtime, st.st_ctime)
+
+
+class Uploader(Runner):
+    """Saves files of the instance to a model, dataset or bucket. The rule for all of it: a file counts as saved only
+    after the Hub was asked what it holds under that name and this was compared with the file on the disk, and the
+    whole job is done only when every file passed that, and passed it again at the end. The user may delete the
+    instance on the strength of "done", so whatever could not be checked ends as an error."""
+
+    doing = 'Uploading'
+
+    def __init__(self, folder: str) -> None:
+        self.ledger_path = os.path.join(folder, 'files.json')
+        super().__init__(folder)
+        # Out of the environment: a child (pip) must not get it.
+        self.token = os.environ.pop('HF_TOKEN', '')
+        os.environ.pop('HUGGING_FACE_HUB_TOKEN', None)
+        target = self.job.get('target') or {}
+        self.kind, self.repo = target.get('kind'), target.get('repo')
+        self.bucket = self.kind == 'bucket'
+        self.replace = bool(self.job.get('replace'))
+        self.by_dest = {i['dest']: i for i in self.items}
+        self.sizes = {d: int(i.get('size') or 0) for d, i in self.by_dest.items()}
+        self.roots = protected_roots()
+        self.saved: dict = {}  # dest -> {'local': Local, 'hub': fingerprint, 'sha256': of a copy read back}
+        self.trouble: set = set()  # the dests in ``failed``
+        self.before: dict = {}  # dest -> what the Hub had there when this run first looked ('' = nothing)
+        self.sending: dict = {}  # dest -> size, the batch on its way
+        self.sent_now = 0  # bytes of it that are through, from the library
+        self.stopped = ''  # why nothing more can be saved
+        self.checked_at = None  # when every file was last found unchanged, once the final check has passed
+        # What this job uploaded itself, over all its runs: dest -> {'sent': fingerprint, 'sending': [size, mtime_ms]}.
+        # A Retry may replace that without asking, and nothing else the Hub has got since Start.
+        ledger = read_json(self.ledger_path, {})
+        self.ledger = ledger if isinstance(ledger, dict) else {}
+
+    def place(self) -> None:
+        self.dest = upload_address(self.job)
+        self.staging = ''
+        self.drop_read_back()
+
+    def more_status(self) -> dict:
+        return upload_status(self.job)
+
+    def make_api(self, hf):
+        return hf.HfApi(token=self.token)
+
+    def prepare(self) -> None:
+        pass  # nothing to make on the instance
+
+    def cleanup(self) -> None:
+        self.drop_read_back()
+
+    def drop_open_parts(self) -> None:
+        """On Cancel. The folder stays in job.json: the library may still be writing into it until this process ends."""
+        folder = self.job.get('staging') or ''
+        if os.path.basename(folder).startswith('.rulz-hf-partial-'):
+            shutil.rmtree(folder, ignore_errors=True)
+
+    # ---- progress
+    def partial_bytes(self) -> int:
+        with self.lock:
+            return min(self.sent_now, sum(self.sending.values()))
+
+    def watch_progress(self) -> None:
+        """Take the bytes sent out of huggingface_hub's own progress bars. They are not part of its public interface:
+        when they are not there any more, the bar moves once per batch."""
+        owner = self
+
+        class Meter:
+            def __init__(self, *_a, **_k) -> None:
+                owner.sent_now = 0
+
+            def update_progress(self, group, *_a) -> None:
+                owner.sent_now = int(getattr(group, 'total_bytes_completed', 0) or 0)
+
+            def reset_for_next_commit(self) -> None:
+                owner.sent_now = 0
+
+            def __getattr__(self, _name):  # close(), and whatever a later version calls
+                return lambda *_a, **_k: None
+
+        try:
+            from huggingface_hub.utils import _xet_progress_reporting as bars  # noqa: PLC0415
+            bars.XetUploadProgressReporter  # noqa: B018  (raises when it is gone)
+            bars.XetUploadProgressReporter = Meter
+        except Exception:  # noqa: BLE001
+            try:
+                from huggingface_hub.utils import disable_progress_bars  # noqa: PLC0415
+                disable_progress_bars()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def resize(self, dest: str, size: int) -> None:
+        """The file has another size now than when it was listed (call it with the lock held)."""
+        self.st['bytes_total'] += size - self.sizes[dest]
+        self.sizes[dest] = size
+
+    def uncount(self, dest: str) -> None:
+        self.sending.pop(dest, None)
+        if self.saved.pop(dest, None) is not None:
+            self.files_done -= 1
+            self.done_bytes -= self.sizes[dest]
+
+    # ---- what happened to a file
+    def fail(self, dest: str, why: str) -> None:
+        with self.lock:
+            self.uncount(dest)
+            if dest not in self.trouble:
+                self.failed.append({'file': dest, 'error': why[:600]})
+            self.trouble.add(dest)
+
+    def keep(self, dest: str, local: Local, hub_has: str, sha256: str = '') -> None:
+        """The file is on the Hub: ``hub_has`` was just compared with what ``local`` saw."""
+        with self.lock:
+            self.uncount(dest)
+            self.resize(dest, local.size)
+            self.saved[dest] = {'local': local, 'hub': hub_has, 'sha256': sha256}
+            self.files_done += 1
+            self.done_bytes += local.size
+
+    def note_sent(self, dest: str, **what) -> None:
+        entry = self.ledger.get(dest)
+        self.ledger[dest] = dict(entry if isinstance(entry, dict) else {}, **what)
+
+    def is_ours(self, dest: str, hub_has: str, info) -> bool:
+        """Whether this job itself put there what the Hub has under this name."""
+        entry = self.ledger.get(dest)
+        if not isinstance(entry, dict):
+            return False
+        if hub_has and entry.get('sent') == hub_has:
+            return True
+        # Sent, and the run ended before it could look: a bucket keeps the time the uploaded file was changed.
+        mtime = getattr(info, 'mtime', None)
+        if not self.bucket or mtime is None or not entry.get('sending'):
+            return False
+        try:
+            return entry['sending'] == [int(info.size), int(round(mtime.timestamp() * 1000))]
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    # ---- the instance's files
+    def settle(self, dests: list) -> dict:
+        """{dest: Local} of the files that can be read now; the others fail. A file changed a moment ago gets time to
+        be finished: one that changes meanwhile is still being written."""
+        found, fresh = {}, []
+        for dest in dests:
+            src = self.by_dest[dest]['src']
+            try:
+                local = Local(src, self.roots)
+                if os.path.exists(local.real + '.aria2'):
+                    raise Refused('It is still being downloaded: Retry when it is finished.')
+                if secret_inside(local.real, local.size):
+                    raise Refused('It is never uploaded: a Hugging Face token or a private key is written in it.')
+                found[dest] = local
+                if local.age < SETTLE_SECONDS:
+                    fresh.append(dest)
+            except (Refused, OSError) as e:
+                self.fail(dest, str(e))
+        if fresh:
+            self.stop.wait(SETTLE_SECONDS)
+        for dest in fresh:
+            if not self.unchanged(dest, found[dest]):
+                del found[dest]
+                self.fail(dest, 'It is still being written: Retry when it is finished.')
+        return found
+
+    def unchanged(self, dest: str, local: Local) -> bool:
+        try:
+            return Local(self.by_dest[dest]['src'], self.roots).sig == local.sig
+        except Refused:
+            return False
+
+    # ---- the Hub
+    def look(self, api, last: bool = False):
+        """The commit the repo's main branch is at (None for a bucket). A target that has become public since the user
+        was asked gets nothing."""
+        if self.bucket:
+            info, commit = api.bucket_info(self.repo), None
+        else:
+            info = api.repo_info(self.repo, repo_type=self.kind, revision='main')
+            commit = getattr(info, 'sha', None)
+            if not commit:
+                raise StopSaving('The Hub does not say which version of %s is the current one.' % self.repo)
+        if not last and getattr(info, 'private', None) is not True and not self.job.get('public_ok'):
+            raise StopSaving('%s is not private (any more): nothing more was sent. Retry asks you first.' % self.repo)
+        return commit
+
+    def ask(self, api, paths: list, commit) -> dict:
+        """{path: what the Hub has there} for the paths that exist."""
+        found = {}
+        for i in range(0, len(paths), 500):
+            some = paths[i:i + 500]
+            infos = (api.get_bucket_paths_info(self.repo, some) if self.bucket else
+                     api.get_paths_info(self.repo, some, repo_type=self.kind, revision=commit))
+            for info in infos:
+                found[info.path.rstrip('/')] = info
+        return found
+
+    def same(self, api, looked: dict, read_back: set) -> dict:
+        """Compare files with the Hub: ``looked`` is {dest: (Local, info)}, the answer {dest: (verdict, sha256)}, the
+        verdict 'same', 'different' or 'unproven'. Copies in ``read_back`` may be downloaded to find out."""
+        out_, digests, xet = {}, [], []
+        for dest, (local, info) in looked.items():
+            kind, _, value = fingerprint(info).partition(':')
+            size = getattr(info, 'size', None)
+            if size is None or not value:
+                out_[dest] = ('unproven', '')
+            elif int(size) != local.size:
+                out_[dest] = ('different', '')
+            elif local.size == 0:
+                out_[dest] = ('same', '')
+            elif kind == 'xet':
+                xet.append((dest, local, info, value))
+            else:
+                digests.append((dest, local, 'blob256' if kind == 'blob' and len(value) == 64 else kind, value))
+
+        def digest(row) -> tuple:
+            dest, local, kind, value = row
+            try:
+                return dest, 'same' if file_digest(local.real, kind, local.size) == value else 'different'
+            except OSError:
+                return dest, 'unproven'
+        if digests:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for dest, verdict in pool.map(digest, digests):
+                    out_[dest] = (verdict, '')
+        if xet:
+            hashes = self.xet_hashes([local.real for _d, local, _i, _v in xet])
+            for dest, local, info, value in xet:
+                # Other hash, same size: not proof of other content. The hash depends on how the uploading program cut
+                # the file into chunks, and ours can differ for a file another program wrote.
+                if hashes.get(local.real) == value:
+                    out_[dest] = ('same', '')
+                else:
+                    out_[dest] = self.read_back(api, local, info) if dest in read_back else ('unproven', '')
+        for dest, (local, _info) in looked.items():
+            if out_[dest][0] == 'same' and not self.unchanged(dest, local):  # it changed while it was read
+                out_[dest] = ('moving', '')
+        return out_
+
+    @staticmethod
+    def xet_hashes(paths: list) -> dict:
+        try:
+            from hf_xet import hash_files  # noqa: PLC0415
+        except ImportError:
+            return {}
+
+        def ask(some: list) -> dict:
+            rows = hash_files(some)
+            return {p: str(r.hash).lower() for p, r in zip(some, rows)} if len(rows) == len(some) else {}
+        try:
+            return ask(paths)
+        except Exception:  # noqa: BLE001  (one unreadable file fails the whole call)
+            found = {}
+            for p in paths:
+                try:
+                    found.update(ask([p]))
+                except Exception:  # noqa: BLE001
+                    pass
+            return found
+
+    def read_back(self, api, local: Local, info) -> tuple:
+        """Download the Hub's copy of a bucket file, compare the contents and delete it again."""
+        if not self.bucket:
+            return 'unproven', ''
+        for base in (self.folder, os.path.dirname(local.real)):
+            try:
+                if shutil.disk_usage(base).free > local.size + READ_BACK_ROOM:
+                    break
+            except OSError:
+                pass
+        else:
+            return 'unproven', ''
+        self.write(message='Reading the copy of %s back from the Hub' % os.path.basename(local.real))
+        # Forget (and the next run) finds it in job.json, also when this process is killed.
+        folder = os.path.join(base, '.rulz-hf-partial-' + self.job['id'])
+        self.job['staging'] = folder
+        write_json(os.path.join(self.folder, 'job.json'), self.job)
+        copy = os.path.join(folder, 'copy')
+        try:
+            os.makedirs(folder, exist_ok=True)
+            # The entry itself, not its path: the bytes of exactly the version that was listed.
+            api.download_bucket_files(self.repo, files=[(info, copy)])
+            if os.path.getsize(copy) != local.size:
+                return 'unproven', ''
+            sha256 = file_digest(copy, 'sha256')
+            return ('same', sha256) if file_digest(local.real, 'sha256') == sha256 else ('different', '')
+        except OSError as e:
+            if is_disk_full(e) or isinstance(e, FileNotFoundError):
+                return 'unproven', ''
+            raise
+        finally:
+            self.drop_read_back()
+            self.write(message='Checking the copies on the Hub')
+
+    def drop_read_back(self) -> None:
+        folder = self.job.get('staging') or ''
+        if os.path.basename(folder).startswith('.rulz-hf-partial-'):
+            shutil.rmtree(folder, ignore_errors=True)
+        if folder:
+            self.job['staging'] = ''
+            write_json(os.path.join(self.folder, 'job.json'), self.job)
+
+    # ---- one batch
+    def batches(self) -> list:
+        most_files, most_bytes = BUCKET_BATCH if self.bucket else REPO_BATCH
+        out_, batch, total, inline = [], [], 0, 0
+        for dest in self.by_dest:
+            # In a repo, README.md goes alone: with a wrong header the Hub refuses the whole commit it is in. And
+            # .gitignore goes last: from then on the Hub leaves out what it lists.
+            if not self.bucket and dest in ('README.md', '.gitignore'):
+                continue
+            size = self.sizes[dest]
+            text = 0 if self.bucket else self.inline_size(dest)
+            if batch and (len(batch) >= most_files or total + size > most_bytes or inline + text > INLINE_BATCH):
+                out_.append(batch)
+                batch, total, inline = [], 0, 0
+            batch.append(dest)
+            total, inline = total + size, inline + text
+        if batch:
+            out_.append(batch)
+        if not self.bucket:
+            out_ += [[d] for d in ('README.md', '.gitignore') if d in self.by_dest]
+        return out_
+
+    def inline_size(self, dest: str) -> int:
+        """How much a file adds to the commit request: a small text file goes inside it, anything else beside it."""
+        size = self.sizes[dest]
+        if size > INLINE_FILE:
+            return 0
+        try:
+            with open(self.by_dest[dest]['src'], 'rb') as f:
+                return 0 if b'\0' in f.read(8000) else size
+        except OSError:
+            return 0
+
+    def save_batch(self, hf, api, dests: list) -> None:
+        """Send the files that are not on the Hub yet, and compare each with what the Hub has then. After a failure the
+        Hub is asked again before anything is sent again: part of the batch may have got there."""
+        left = list(dests)
+        tries = moved = 0
+        reasons: dict = {}
+        last = ''
+        while left and not self.stop.is_set():
+            try:
+                self.write(message='Looking at what is on the Hub already')
+                commit = self.look(api)
+                to_send = self.sort_out(api, left, commit)
+                left = list(to_send)
+                if not left:
+                    return
+                if tries >= 4:
+                    break
+                self.send(hf, api, to_send, commit)
+                return
+            except StopSaving:
+                raise
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                left = [d for d in left if d not in self.saved and d not in self.trouble]  # decided before it failed
+                status = getattr(getattr(e, 'response', None), 'status_code', None)
+                name = type(e).__name__
+                last = '%s: %s' % (name, str(e)[:400])
+                if is_disk_full(e):
+                    raise StopSaving("The instance's disk is full (%s). Free space, then Retry." % last)
+                if status in (401, 403) or name in ('RepositoryNotFoundError', 'BucketNotFoundError',
+                                                    'GatedRepoError', 'RevisionNotFoundError'):
+                    raise StopSaving('Hugging Face refused: %s' % last)
+                failures = getattr(e, 'failures', None)  # a bucket says which files of a batch it did not take
+                if failures:
+                    reasons = {f.get('path'): str(f.get('error') or last) for f in failures if isinstance(f, dict)}
+                elif status in (409, 412) and not self.bucket and moved < 20:
+                    # Somebody committed since the check: look again before anything is replaced.
+                    moved += 1
+                    self.stop.wait(min(moved, 5))
+                    continue
+                elif status in (400, 413, 422) or (isinstance(e, ValueError)
+                                                   and not isinstance(e, json.JSONDecodeError)):
+                    if len(left) > 1:  # one file the Hub does not take must not keep the others from being saved
+                        half = len(left) // 2
+                        self.save_batch(hf, api, left[:half])
+                        self.save_batch(hf, api, left[half:])
+                        return
+                    tries = max(tries, 3)  # sending it again would not help
+                tries += 1
+                if tries > 6:  # not even the last look works
+                    break
+                self.stop.wait(0 if tries == 4 else 60 if status == 429 else 3 * tries)
+        for dest in left:
+            if not self.stop.is_set():
+                self.fail(dest, reasons.get(dest) or last or 'It could not be sent.')
+
+    def sort_out(self, api, dests: list, commit) -> dict:
+        """{dest: (Local, info)} of the files to send now (info: what the Hub has under the name, or None). The ones
+        already there are kept, the ones that may not be sent fail."""
+        self.roots = protected_roots()
+        files = self.settle(dests)
+        parents = set()
+        if not self.bucket:  # a bucket has no folders: a file "a" and a file "a/b" do not touch each other
+            for dest in files:
+                parts = dest.split('/')
+                parents.update('/'.join(parts[:n]) for n in range(1, len(parts)))
+        there = self.ask(api, list(files) + sorted(parents - set(files)), commit)
+        looked = {d: (local, there[d]) for d, local in files.items() if d in there}
+        may_send, ticked = set(), set()
+        for dest, (_local, info) in looked.items():
+            has = fingerprint(info)
+            self.before.setdefault(dest, has)
+            if self.replace and has and self.by_dest[dest].get('seen') == has:
+                ticked.add(dest)
+            if dest in ticked or self.is_ours(dest, has, info):
+                may_send.add(dest)
+        for dest in files:
+            self.before.setdefault(dest, '')
+        # Not worth reading a copy back when the user said that it may be replaced.
+        verdicts = self.same(api, looked, set(looked) - ticked)
+        to_send = {}
+        for dest, local in files.items():
+            info = there.get(dest)
+            parts = dest.split('/')
+            above = [] if self.bucket else ['/'.join(parts[:n]) for n in range(1, len(parts))]
+            in_way = next((p for p in above if p in there and fingerprint(there[p]) != 'folder'), '')
+            if in_way:
+                self.fail(dest, 'On the Hub %s is a file, not a folder.' % in_way)
+            elif info is None:
+                to_send[dest] = (local, None)
+            elif fingerprint(info) == 'folder':
+                self.fail(dest, 'On the Hub this is the name of a folder.')
+            elif verdicts[dest][0] == 'same':
+                if self.before[dest] == fingerprint(info):
+                    self.skipped += 1
+                    self.keep(dest, local, fingerprint(info), verdicts[dest][1])
+                else:  # an earlier try of this batch failed, but this file got there
+                    self.arrived(dest, local, fingerprint(info), verdicts[dest][1])
+            elif verdicts[dest][0] == 'moving':
+                self.fail(dest, 'It is still being written: Retry when it is finished.')
+            elif dest in may_send:
+                to_send[dest] = (local, info)
+            elif self.replace:
+                self.fail(dest, 'The file on the Hub was changed after this save was started, so it was not replaced. '
+                                'Start a new save to replace it.')
+            elif verdicts[dest][0] == 'different':
+                self.fail(dest, 'A different file with this name is already on the Hub (Replace was not ticked).')
+            else:
+                self.fail(dest, 'A file with this name is already on the Hub, and could not be compared with this one '
+                                '(Replace was not ticked).')
+        return to_send
+
+    def arrived(self, dest: str, local: Local, hub_has: str, sha256: str) -> None:
+        if self.before.get(dest) and self.before[dest] != hub_has:
+            self.replaced += 1
+        self.note_sent(dest, sent=hub_has)
+        self.keep(dest, local, hub_has, sha256)
+
+    def send(self, hf, api, to_send: dict, commit) -> None:
+        for dest in [d for d in to_send if not self.unchanged(d, to_send[d][0])]:
+            # Comparing the others of the batch can take minutes. Also a link that leads somewhere else by now.
+            del to_send[dest]
+            self.fail(dest, 'It is still being written: Retry when it is finished.')
+        if not to_send:
+            return
+        with self.lock:
+            self.sent_now = 0
+            for dest, (local, _info) in to_send.items():
+                self.resize(dest, local.size)
+            self.sending = {d: local.size for d, (local, _i) in to_send.items()}
+        self.write(message=self.doing)
+        for dest, (local, _info) in to_send.items():
+            self.note_sent(dest, sending=[local.size, local.mtime_ms])
+        write_json(self.ledger_path, self.ledger)
+        if self.bucket:
+            # The real path, so that a link changed since the check cannot lead to another file.
+            api.batch_bucket_files(self.repo, add=[(local.real, d) for d, (local, _i) in to_send.items()])
+            at = None
+        else:
+            files = [hf.CommitOperationAdd(path_in_repo=d, path_or_fileobj=local.real)
+                     for d, (local, _i) in to_send.items()]
+            done = api.create_commit(self.repo, files, commit_message='Add %d file(s)' % len(files),
+                                     repo_type=self.kind, revision='main', parent_commit=commit)
+            at = done.oid
+            self.st['commit'] = at
+        self.write(message='Checking the copies on the Hub')
+        self.prove(api, to_send, at)
+
+    def prove(self, api, sent: dict, commit) -> None:
+        """Compare what was sent with what the Hub has now, at the commit just made. Files that are not there, or not
+        the same, are looked at again a few times; then they fail."""
+        left = dict(sent)
+        judged: dict = {}  # dest -> (what the Hub had, the verdict): the same answer is not compared twice
+        for wait in ASK_AGAIN:
+            if self.stop.wait(wait):
+                return
+            last_look = wait == ASK_AGAIN[-1]
+            there = self.ask(api, list(left), commit)
+            looked = {}
+            for dest, (local, was) in left.items():
+                info = there.get(dest)
+                if info is None:
+                    judged.pop(dest, None)
+                    continue
+                has = fingerprint(info)
+                if was is not None and fingerprint(was) == has:
+                    if not last_look:
+                        continue  # still the file from before: the listing lags behind, or the content is the same
+                elif not self.bucket or self.is_ours(dest, '', info):
+                    # Written down before the comparison: also a copy that turns out different (the file changed while
+                    # it was sent) is this job's own, and Retry may replace it.
+                    self.note_sent(dest, sent=has)
+                if judged.get(dest, ('',))[0] != has:
+                    looked[dest] = (local, info)
+            write_json(self.ledger_path, self.ledger)
+            for dest, (verdict, sha256) in self.same(api, looked, set(looked)).items():
+                judged[dest] = (fingerprint(there[dest]), verdict)
+                if verdict == 'same':
+                    self.arrived(dest, left.pop(dest)[0], fingerprint(there[dest]), sha256)
+            for dest in [d for d in left if not self.unchanged(d, left[d][0])]:
+                del left[dest]
+                self.fail(dest, 'It changed while it was being saved: Retry when it is finished.')
+            if not left:
+                break
+        write_json(self.ledger_path, self.ledger)
+        for dest in left:
+            self.fail(dest, {
+                '': 'It was sent, but it is not on the Hub (a .gitignore there can leave files out).',
+                'different': 'It was sent, but the Hub has something else under this name. Retry sends it again.',
+            }.get(judged.get(dest, ('', ''))[1], 'Uploaded, but could not be checked: the Hub has a file of the same '
+                                                 'size, and there was no way to compare it.'))
+
+    # ---- the whole job
+    def transfer(self, hf, api) -> None:
+        """In a thread of its own: a signal handler runs in the main thread, and only when that is not inside a long
+        call of the library, so Cancel would not work."""
+        def work() -> None:
+            try:
+                self.save_all(hf, api)
+            except StopSaving as e:
+                self.stopped = str(e)
+            except BaseException as e:  # noqa: BLE001  (a panic in hf_xet is not an Exception)
+                traceback.print_exc()
+                self.stopped = '%s: %s' % (type(e).__name__, str(e)[:400])
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        thread.join()
+
+    def save_all(self, hf, api) -> None:
+        if not self.token:
+            raise StopSaving('No Hugging Face token was given: nothing was sent.')
+        self.watch_progress()
+        for batch in self.batches():
+            if self.stop.is_set():
+                return
+            self.save_batch(hf, api, batch)
+        self.final_check(api)
+
+    def final_check(self, api) -> None:
+        """Between a file's own check and the end of the job a training can have written it again, and somebody can have
+        changed the target: every file is looked at once more, here and on the Hub."""
+        self.write(message='Checking all files once more')
+        self.roots = protected_roots()
+        for _ in range(FINAL_ROUNDS):
+            at = time.time()
+            changed = [d for d in list(self.saved) if not self.unchanged(d, self.saved[d]['local'])]
+            if not changed:
+                break
+            self.check_changed(changed)
+        else:
+            at = time.time()
+            for dest in list(self.saved):
+                if not self.unchanged(dest, self.saved[dest]['local']):
+                    self.fail(dest, 'It keeps changing: Retry when it is finished.')
+        for attempt in range(4):
+            try:
+                there = self.ask(api, list(self.saved), self.look(api, last=True))
+                break
+            except StopSaving:
+                raise
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                if attempt == 3:
+                    raise StopSaving('The last check on the Hub did not work, so nothing is certain. Retry checks '
+                                     'again. (%s: %s)' % (type(e).__name__, str(e)[:300]))
+                if self.stop.wait(3 * (attempt + 1)):
+                    return
+        for dest in list(self.saved):
+            info = there.get(dest)
+            if info is None:
+                self.fail(dest, 'It was saved, but it is not on the Hub any more.')
+            elif fingerprint(info) != self.saved[dest]['hub']:
+                self.fail(dest, 'It was saved, but the file on the Hub was changed after that.')
+        self.checked_at = at
+
+    def check_changed(self, dests: list) -> None:
+        """Files whose date, size or place changed after they were saved: the same content is fine."""
+        saved = {d: self.saved[d] for d in dests}
+        files = self.settle(dests)  # fails the ones that are gone or being written
+        for dest in dests:
+            if dest not in files:
+                continue
+            local, was = files[dest], saved[dest]
+            kind, _, value = was['hub'].partition(':')
+            same = False
+            try:
+                if local.size != was['local'].size:
+                    pass
+                elif local.size == 0:
+                    same = True
+                elif was['sha256']:  # proven by reading the copy back: its Xet hash says nothing here
+                    same = file_digest(local.real, 'sha256') == was['sha256']
+                elif kind == 'xet':
+                    same = self.xet_hashes([local.real]).get(local.real) == value
+                else:
+                    kind = 'blob256' if kind == 'blob' and len(value) == 64 else kind
+                    same = file_digest(local.real, kind, local.size) == value
+            except OSError:
+                pass
+            if same:
+                self.keep(dest, local, was['hub'], was['sha256'])
+            else:
+                self.fail(dest, 'It changed after it was saved: Retry saves the new version.')
+
+    def finish(self) -> None:
+        total = len(self.items)
+        if (total and not self.stopped and not self.failed and self.checked_at and len(self.saved) == total
+                and len(self.by_dest) == total):
+            self.final_write(state='done', finished=time.time(), partial=0, message='Done', verified=total,
+                             verified_at=self.checked_at)
+            return
+        text = '%d of %d file(s) are not saved.' % (total - len(self.saved), total)
+        if self.stopped:
+            text = self.stopped if len(self.saved) == total else self.stopped + '\n' + text
+        else:
+            text += ' Retry tries them again.'
+        self.final_write(state='error', finished=time.time(), partial=0, error=text)
+
+
+COMMANDS = {'info': cmd_info, 'ls': cmd_ls, 'df': cmd_df, 'scan': cmd_scan, 'start': cmd_start,
             'jobs': lambda p: {'jobs': list_jobs()}, 'status': lambda p: job_status(p['id']), 'cancel': cmd_cancel,
             'retry': cmd_retry, 'forget': cmd_forget}
 
 
 def main() -> None:
     if len(sys.argv) >= 3 and sys.argv[1] == '--run':
-        Runner(sys.argv[2]).run()
+        sys.stdout, sys.stderr = Scrubbed(sys.stdout), Scrubbed(sys.stderr)
+        job = read_json(os.path.join(sys.argv[2], 'job.json'), {}) or {}
+        (Uploader if job.get('direction') == 'up' else Runner)(sys.argv[2]).run()
         return
     payload = json.loads(zlib.decompress(base64.b64decode(PAYLOAD)).decode('utf-8')) if PAYLOAD else {'cmd': 'info'}
     cmd = payload.get('cmd')
@@ -883,7 +1929,7 @@ def main() -> None:
             return
         out(COMMANDS[cmd](payload))
     except Exception as e:  # noqa: BLE001
-        out({'error': '%s: %s' % (type(e).__name__, e)})
+        out({'error': scrub('%s: %s' % (type(e).__name__, e))})
 
 
 if __name__ == '__main__':
