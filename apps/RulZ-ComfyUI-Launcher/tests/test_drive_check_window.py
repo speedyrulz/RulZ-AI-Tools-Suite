@@ -115,6 +115,10 @@ def test_the_folders_comfyui_will_use(catalog):
     assert targets["base"].path == "/data" and targets["temp"].path == "/mnt/f/t/temp"
     assert targets["input"].path == "./~/in" and not targets["input"].is_created   # a folder called "~"
     assert targets["output"].path == "/mnt/g/out" and targets["custom_nodes"].path == "/data/custom_nodes"
+    assert targets["user"].is_created
+    profile.extra_args += " --user-directory /home/u/mine"      # ComfyUI does not start when it is missing
+    targets = {t.kind: t for t in request_for(profile, catalog).targets}
+    assert targets["user"].path == "/home/u/mine" and not targets["user"].is_created
 
 
 def test_the_folders_of_a_windows_configuration(catalog):
@@ -126,11 +130,29 @@ def test_the_folders_of_a_windows_configuration(catalog):
 
 
 def test_the_launch_script_is_not_changed_by_the_check(catalog):
-    from rulz_comfy_launcher.command import build_launch_script
-    profile = cpu("A", 8188)
-    before = build_launch_script(profile, catalog)
+    from rulz_comfy_launcher.command import launch_signature
+    from rulz_comfy_launcher.model import Profile
+    profile = Profile(name="A", port=8188, comfy_dir="~/ComfyUI", pre_commands="sudo mount /mnt/f")
+    profile.options = {"--output-directory": OptionState(True, "/mnt/f/out")}
     request_for(profile, catalog)
-    assert build_launch_script(profile, catalog) == before
+    # The value of 2.4.0, before this check: a kept-running server is recognised by it.
+    assert launch_signature(profile, catalog) == "e7dbf5034df7327f30f72e30edb64ba19d00dbcc"
+
+
+def test_one_that_ends_while_the_question_is_open_is_checked_too(check):
+    a, b = cpu("A", 8188), cpu("B", 8189)
+    r, drives, shown = check([a, b])
+    inst = r.start(a)
+    drives.state.update(A="unmounted", B="low")
+
+    def ends_and_yes():
+        inst.end(0)
+        return True
+
+    r.w._confirm = lambda title, text, ok: (shown.append((title, text)), ends_and_yes())[1]
+    r.w._start_profiles([a, b])
+    assert [title for title, _text in shown] == ["Start anyway?", "Cannot start"] and "Drive F:" in shown[1][1]
+    assert states(r, a, b) == [State.STOPPED, State.STOPPED]
 
 
 def test_the_preference_is_saved_and_clamped():
@@ -296,6 +318,11 @@ def test_a_deferred_restart_ignores_a_late_answer(check, qapp, monkeypatch, what
         qapp.processEvents()
         time.sleep(0.01)
     assert r.looks == [] and inst.stops == stops
+    if what == "job":                  # it still restarts once that job is done
+        r.finish_queue(a)
+        pump(qapp, lambda: r.looks)
+        r.looks[-1].answer(IDLE)
+        assert inst.stops == stops + 1
 
 
 def test_a_deferred_restart_fires_after_the_background_reading(check, qapp, monkeypatch):   # noqa: F811

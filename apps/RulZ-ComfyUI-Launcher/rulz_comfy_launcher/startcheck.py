@@ -38,10 +38,11 @@ DEFAULT_LOW_GB = 20
 TIMEOUT_SECONDS = 8.0          # one whole reading
 PATH_TIMEOUT_SECONDS = 3       # one path inside it
 
-# Kinds ComfyUI makes by itself: not "missing" while the folder above exists. It makes the temp and user
-# folders at each start and the output folder with the first saved file. An input folder given with
-# --input-directory is NOT made (LoadImage fails without it); only the default one is, and the caller says so
-# with created=True.
+# Kinds ComfyUI makes by itself: not "missing" while the folder above exists. It makes the temp folder (with
+# every folder above it, so that one is never missing) and the user folder at each start, and the output folder
+# with the first saved file. An input folder given with --input-directory is NOT made (LoadImage fails without
+# it), and one given with --user-directory must exist or ComfyUI does not start: only the default ones are
+# made, and the caller says so with created.
 CREATED_KINDS = frozenset({"output", "temp", "user"})
 # Kinds ComfyUI writes into: only these warn about free space.
 WRITTEN_KINDS = frozenset({"output", "temp", "input", "user", "comfy"})
@@ -130,8 +131,8 @@ def request_for(profile: Profile, catalog: Catalog) -> Request:
         full = literal(path)
         if inside:
             full = join(full, inside) if full else inside
-        # An input folder of its own (no "inside") is the one ComfyUI does not make.
-        created = bool(inside) if kind == folders.INPUT else None
+        # An input or user folder of its own (no "inside") is one ComfyUI does not make.
+        created = bool(inside) if kind in (folders.INPUT, folders.USER) else None
         targets.append(Target(label, full, kind, created=created))
     return Request(profile.id, profile.comfy_dir, tuple(targets), profile.distro, profile.user,
                    profile.pre_commands, profile.is_windows)
@@ -310,8 +311,9 @@ def _windows_record(number: int, full: str, fs: WindowsFs) -> str:
     free = total = device = "-"
     if mounted == "1":
         real = fs.realpath(full)
-        if real.startswith("\\\\?\\") and not real.startswith("\\\\?\\UNC\\"):
-            real = real[4:]
+        if real.startswith("\\\\?\\"):
+            # A volume without a letter ("\\\\?\\Volume{...}\\") has no other name: the user's path stays.
+            real = real[4:] if letter_of(real[4:]) else ""
         # A mapped network drive resolves to its share: keep the letter the user wrote then.
         if real and not _is_unc(real):
             path = real
@@ -401,17 +403,18 @@ def _parse(raw: str) -> dict[int, _Record]:
 
 _LEADING = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "nohup", "exec", "command"}
 _SUDO_VALUE = {"-u", "-g", "-p", "-h", "-C", "-D", "-r", "-t", "-U"}
+_WSL_VALUE = {"-u", "--user", "-d", "--distribution", "--distribution-id", "--cd", "--shell-type"}
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def mounts_a_drive(pre_commands: str) -> bool:
-    """True when a configuration's start commands run ``mount``.
+    """True when a configuration's start commands mount something.
 
     The rule: some command in them, at the start of a line or after ``;``, ``&&``, ``||``, ``|``, ``&`` or
-    ``(``, is ``mount`` or ``mount.drvfs`` (any path to it; ``sudo``, ``timeout``, ``if``, ``!``, variable
+    ``(``, is ``mount``, ``mount.<type>``, ``sshfs`` or ``rclone mount`` (any path to it; ``sudo``, ``timeout``, ``if``, ``!``, variable
     assignments and the like in front are passed over) and it is given something to mount (``-a`` or a
-    word that is not an option), not a bare ``mount`` that only lists. Comments and quoted text do not
-    count, nor does a script that mounts inside itself. Which drive it mounts is not looked at."""
+    word that is not an option), not a bare ``mount`` that only lists. What ``wsl.exe`` or ``sh -c`` is told to
+    run counts too. Comments and other quoted text do not, nor does a script file that mounts inside itself. Which drive it mounts is not looked at."""
     text = pre_commands.replace("\r\n", "\n").replace("\r", "\n").replace("\\\n", " ")
     for line in text.split("\n"):
         try:
@@ -445,9 +448,24 @@ def _is_mount(words: list[str]) -> bool:
                 i += 1      # the duration
         else:
             break
-    if i >= len(words) or words[i].rsplit("/", 1)[-1] not in ("mount", "mount.drvfs"):
+    if i >= len(words):
         return False
-    rest = words[i + 1:]
+    name, rest = words[i].rsplit("/", 1)[-1], words[i + 1:]
+    if name in ("wsl", "wsl.exe"):        # "wsl.exe -u root mount ...": mounts without a password
+        while rest and rest[0].startswith("-"):
+            rest = rest[2 if rest[0] in _WSL_VALUE else 1:]
+        return _is_mount(rest)
+    if name in ("sh", "bash", "dash"):
+        for at, word in enumerate(rest[:-1]):
+            if not word.startswith("-"):
+                break
+            if re.fullmatch(r"-[a-z]*c", word):
+                return mounts_a_drive(rest[at + 1])
+        return False
+    if name == "rclone":
+        return any(word in ("mount", "nfsmount") for word in rest)
+    if name != "mount" and name != "sshfs" and not name.startswith("mount."):
+        return False
     j = 0
     while j < len(rest):
         word = rest[j]
@@ -478,6 +496,9 @@ def _drive_text(request: Request, target: Target, letter: str, path: str, mounts
     if mounts:
         return (text + " The start commands of this configuration mount a drive, so it may be mounted by "
                 "the time ComfyUI runs.")
+    if request.pre_commands.strip():
+        text += (" (If a script in the start commands mounts it, the launcher cannot see that: write the mount "
+                 "command itself there, or make it `sudo mount -a`.)")
     low = letter.lower()
     return (text + f" Connect the drive. Then run `wsl --shutdown` in Windows (this stops everything running "
             f"in WSL) and start again. WSL mounts only fixed drives by itself; for a USB or network drive run "
@@ -517,7 +538,7 @@ def findings(requests: list[Request], raw: str, low_gb: float = DEFAULT_LOW_GB) 
         if record.exists != "?" and not record.is_dir:
             if record.exists == "1":
                 problem = f"The {target.label} {path} is not a folder."
-            elif target.is_created and record.parent_is_dir:
+            elif target.is_created and (record.parent_is_dir or target.kind == "temp"):
                 problem = ""
             else:
                 problem = f"The {target.label} {path} does not exist."

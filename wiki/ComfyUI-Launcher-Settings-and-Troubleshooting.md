@@ -86,7 +86,7 @@
 | The normal page opens instead of RulZFlow | Read the status bar. "Not installed" means the extension is missing or ComfyUI was not restarted after installing it; "missing page files" means the extension's built page is not there. |
 | RulZFlow opens but the page does not load | The server did not answer within 3 seconds. Check the **Log** tab, then use **Open in browser** again. |
 | No GPUs are listed | Install the NVIDIA driver on Windows, so that `nvidia-smi` works. |
-| **Cannot start**: "Drive F: is not mounted in WSL" | Connect the drive. Then run `wsl --shutdown` in Windows (it stops everything in WSL) and start again. For a USB or network drive, run `sudo mkdir -p /mnt/f && sudo mount -t drvfs F: /mnt/f` in WSL. A configuration that mounts the drive in its bash commands only gets a warning. |
+| **Cannot start**: "Drive F: is not mounted in WSL" | Connect the drive. Then run `wsl --shutdown` in Windows (it stops everything in WSL) and start again. For a USB or network drive, run `sudo mkdir -p /mnt/f && sudo mount -t drvfs F: /mnt/f` in WSL. A configuration that mounts the drive in its bash commands only gets a warning; the launcher cannot see a mount inside a script file, so write the mount command itself there. |
 | **Cannot start**: "Drive F: does not exist" | A Windows configuration uses a folder on a drive that is not there. Connect it, or change the folder. |
 | "The ... folder ... does not exist" or "is not a folder" | Check the path in the message and your folder options for a typing mistake, or make the folder. The server can still be started. |
 | "Only ... is free on ..." | Free some space on that drive, or lower the limit in **Preferences**. The server can still be started. |
