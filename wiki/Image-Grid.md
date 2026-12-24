@@ -16,6 +16,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
   file name.
 - **Empty slots:** leave a gap where a picture is missing, and keep every picture in its row and column.
 - **Undo and redo:** Ctrl+Z and Ctrl+Y take back and repeat changes to the grid, up to 50 steps.
+- **Save and open grids:** keep a grid in a file (Ctrl+S) and go on with it later.
 - **File names and labels:** show each picture's file name under it, and add your own row and column labels.
   Double-click the text under a picture to write something else there.
 - **Layout:** choose the number of columns, the spacing, the text sizes, the background (including transparent)
@@ -32,6 +33,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 | --- | --- |
 | Install it and make your first grid | [Getting Started](Image-Grid-Getting-Started) |
 | Add, arrange and label pictures, and change the layout | [Building a Grid](Image-Grid-Building-a-Grid) |
+| Save the grid and open it again | [Saving a grid](Image-Grid-Building-a-Grid#saving-and-opening-a-grid) |
 | Save the grid as an image | [Exporting](Image-Grid-Exporting) |
 | Find your settings, or fix a problem | [Settings and Troubleshooting](Image-Grid-Settings-and-Troubleshooting) |
 
@@ -51,6 +53,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.9.0** | Save grids to a file, open them again, and find pictures that have moved. |
 | **1.8.0** | Build a grid from folders, leave empty slots, swap rows and columns, and a new **Arrange** menu. |
 | **1.7.0** | Change the text under a picture, undo and redo, and layout options that come back at the next start. |
 | **1.6.6** | Fixes from a review of the app: pictures you edit after adding them are no longer saved stretched or turned twice, and your own pictures are better protected when you save. |
@@ -59,6 +62,16 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 <details>
 <summary>Every version in detail</summary>
+
+**1.9.0**
+
+- **Save and open grids.** **Grid** > **Save grid** (Ctrl+S), **Save grid as…** and **Open grid…**, or drop a grid file
+  on the window or the `.exe`. The `.rulzgrid` file holds where your pictures are, not the pictures, and still finds them
+  if you move it together with them.
+- **Find missing images…** looks for moved pictures in a folder you pick and its subfolders.
+- **Asks before you lose work.** The app asks whether to save when closing or replacing the grid would lose something.
+- **Network pictures.** It asks before looking for a grid file's pictures on a network share, as that can send your
+  Windows sign-in details to that computer.
 
 **1.8.0**
 
