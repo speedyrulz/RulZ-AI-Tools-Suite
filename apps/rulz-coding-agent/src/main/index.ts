@@ -21,7 +21,7 @@ import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
 import { Attention } from './attention'
 import { nativeDecoder } from './project/nativeImages'
-import { pdfHandlers, startArguments } from './agent/pdfHandlers'
+import { answerArgument, pdfHandlers, pointedArgument, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
 import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, setOwnWindow, WINDOW_CALLER } from './ipc'
 import { GithubSaver, type SaveTarget } from './github/save'
@@ -654,15 +654,16 @@ async function main(): Promise<void> {
     projectChanged()
   })
 
-  handle('task:start', async (path, text, ids, mode) => {
+  handle('task:start', async (path, text, ids, mode, parts) => {
     assertIdle()
+    const pointed = pointedArgument(parts, currentCaller())
     const readOnly = readOnlyArgument(mode)
     const s = requireSession(path)
     // Checked before anything starts: a message with a PDF that is not known here does not start at all.
     const args = await startArguments(s, text, ids)
     assertIdle()
     if (s !== session) throw new Error('That project is not open.')
-    s.start(args.text, { attachments: args.attachments, readOnly })
+    s.start(args.text, { attachments: args.attachments, readOnly, pointed })
   })
   handle('task:buildPlan', async (path, taskId, plan) => {
     assertIdle()
@@ -700,7 +701,7 @@ async function main(): Promise<void> {
   })
   handle('batch:stop', (mode) => batch.stop(mode))
   handle('queue:state', (path) => queue.state(path))
-  handle('queue:add', (path, text) => queue.add(path, text))
+  handle('queue:add', (path, text, parts) => queue.add(path, text, pointedArgument(parts, currentCaller())))
   handle('queue:remove', (path, id) => queue.remove(path, id))
   handle('queue:move', (path, id, delta) => queue.move(path, id, delta))
   // A client that sends no yes is too old to ask for one: a model off this computer is then refused (see QueueRunner.start).
@@ -724,7 +725,7 @@ async function main(): Promise<void> {
     if (s !== session) throw new Error('The project was closed.')
     s.start(t.text, { shown: t.shown, re: t.info })
   })
-  handle('task:answer', (path, id, answer) => requireSession(path).answer(id, answer))
+  handle('task:answer', (path, id, answer) => requireSession(path).answer(id, answerArgument(answer, currentCaller())))
   handle('task:note', (path, text, interrupt) => requireSession(path).addNote(text, interrupt))
   handle('task:cancelNote', (path, id) => requireSession(path).cancelNote(id))
   handle('task:interrupt', (path) => requireSession(path).interrupt())
@@ -821,6 +822,42 @@ async function main(): Promise<void> {
   handle('run:openInBrowser', (path) => {
     computerOnly()
     return requireRunner(path).openInBrowser()
+  })
+  handle('run:point', async (path) => {
+    computerOnly()
+    if (shuttingDown) throw new Error('The app is closing.')
+    const s = requireSession(path)
+    const comeForward = (): void => {
+      if (!mainWindow || isBackgroundMode()) return
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
+    const part = await requireRunner(path).point()
+    // Another project was opened: nothing here is about that one.
+    if (s !== session || s.isClosed) return { message: null }
+    if ('message' in part) {
+      // It is said in the main window, and the owner may still be looking at the page. In another program they are left alone.
+      const at = BrowserWindow.getFocusedWindow()
+      if (part.message && at && at !== mainWindow) comeForward()
+      return part
+    }
+    const { element, picture } = part
+    // Without its picture the part is still told in words.
+    const stored = picture && (await attachments.addScreenshot(s.root, { ...picture, bytes: picture.data, ext: picture.mime === 'image/png' ? 'png' : 'jpg' }, 'Part of your page').catch(() => null))
+    if (s !== session || s.isClosed) return { message: null }
+    // The owner goes on in the message box.
+    comeForward()
+    return { element: stored ? { ...element, picture: stored.id } : element }
+  })
+  handle('run:cancelPoint', (path) => {
+    computerOnly()
+    requireRunner(path).cancelPoint()
+  })
+  handle('run:pointPicture', async (path, id) => {
+    computerOnly()
+    const found = typeof id === 'string' ? await attachments.readImage(requireSession(path).root, id) : null
+    return found && `data:${found.mime};base64,${found.data.toString('base64')}`
   })
   handle('run:stop', (path) => requireRunner(path).stop())
   handle('run:setCommand', async (path, command) => {

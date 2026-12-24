@@ -19,6 +19,8 @@ class FakeDebugger extends EventEmitter {
   read: unknown = described
   /** Which selector the page says is the one. */
   checked: unknown = [0]
+  /** Whether the page says that something typed would be in the picture. */
+  typed: unknown = false
   answers: Record<string, Answer> = {
     'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'TOP', url: 'http://localhost:3000/shop' } } }),
     'Page.createIsolatedWorld': () => ({ executionContextId: 7 }),
@@ -29,7 +31,8 @@ class FakeDebugger extends EventEmitter {
     'Page.getLayoutMetrics': () => ({ cssVisualViewport: { clientWidth: 800, clientHeight: 600, zoom: 1, scale: 1 } }),
     'Runtime.callFunctionOn': (p) => {
       if (!p.returnByValue) return { result: { objectId: 'lifted' } }
-      return { result: { value: String(p.functionDeclaration).startsWith('function (lists)') ? this.checked : this.read } }
+      const code = String(p.functionDeclaration)
+      return { result: { value: code.startsWith('function (lists)') ? this.checked : code.startsWith('function (came)') ? this.typed : this.read } }
     }
   }
   sendCommand = async (method: string, params: Params = {}, session?: string): Promise<unknown> => {
@@ -128,6 +131,17 @@ describe('a pick', () => {
     expect(rects).toEqual([{ x: 412, y: 632, width: 216, height: 96 }])
     expect(dbg.sent.find((s) => s.method === 'DOM.getFrameOwner')).toEqual({ method: 'DOM.getFrameOwner', params: { frameId: 'F-S1' } })
     expect(dbg.mode('S1')).toBe('none')
+  })
+
+  it.each([true, undefined, 'no', { typed: false }])('takes no picture unless the page says that nothing typed is in it (%j)', async (typed) => {
+    dbg.typed = typed
+    let taken = 0
+    make({ capture: async () => (taken++, Promise.reject(new Error('no picture'))) })
+    const result = picker.start()
+    await settled()
+    pickNode()
+    expect(await result).toMatchObject({ ok: true, picture: null, element: { selector: '#buy' } })
+    expect(taken).toBe(0)
   })
 
   it('gives the window\'s pixels to the capture', async () => {
@@ -346,6 +360,11 @@ describe('selectors', () => {
     ])
     expect(selectorsFor([level('b', { nth: 1 })], true).at(-1)).toBe(':host > b:nth-of-type(1)')
     expect(selectorsFor([])).toEqual([])
+  })
+
+  it('offers no selector that would not be kept letter for letter: it would find nothing', () => {
+    for (const name of ['Buy  now', 'Buy\u00a0now', 'Buy\u00adnow', 'Buy\u200bnow']) expect(selectorsFor([level('button', { attrs: { 'aria-label': name } })]), name).toEqual(['button'])
+    expect(selectorsFor([level('button', { attrs: { 'aria-label': 'Buy now' } })])[0]).toContain('Buy now')
   })
 
   it('leaves out classes that only say how it looks', () => {

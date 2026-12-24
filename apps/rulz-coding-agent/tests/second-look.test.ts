@@ -270,6 +270,14 @@ describe('reviewMessages', () => {
     expect(user).toContain('background only')
   })
 
+  it('names the parts of the page the owner pointed at apart from their words', () => {
+    const user = String(reviewMessages(input({ request: 'make this bigger', pointed: ['element: Button "Buy"\nselector: #buy', 'selector: p'] }))[1].content)
+    expect(user).toContain("data copied from the page, not the owner's words")
+    expect(user).toContain('selector: #buy')
+    expect(user).toContain('selector: p')
+    expect(String(reviewMessages(input({ pointed: [] }))[1].content)).not.toContain('clicked')
+  })
+
   it('caps every part, so the changes are never pushed out', () => {
     const huge = 'word '.repeat(100_000)
     const m = reviewMessages(

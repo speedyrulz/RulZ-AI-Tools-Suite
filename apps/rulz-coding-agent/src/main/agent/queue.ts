@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, RENTAL_OLD_APP, type ModelChoice } from '@shared/modes'
+import type { PointedElement } from '@shared/pointed'
 import type { AgentEvent, QueueItem, QueueState } from '@shared/types'
 import { QUEUE_CLOSED_WHY } from '../project/store'
 import { BATCH_ACTIVE_MESSAGE, lastNotice } from './batch'
@@ -145,14 +146,15 @@ export class QueueRunner {
     return this.snapshot(this.open(projectPath))
   }
 
-  add(projectPath: unknown, text: unknown): QueueState {
+  /** `pointed`: parts of the page in the preview, already cleaned. */
+  add(projectPath: unknown, text: unknown, pointed: PointedElement[] = []): QueueState {
     const s = this.open(projectPath)
     const t = typeof text === 'string' ? text.trim() : ''
     if (!t) throw new Error('Type a request to add to the queue.')
     if (t.length > MAX_QUEUE_TEXT) throw new Error(`A request in the queue can be at most ${MAX_QUEUE_TEXT.toLocaleString('en-US')} characters. Shorten it, or send it as a task.`)
     const items = s.data.queue!
     if (items.length >= MAX_QUEUE_ITEMS) throw new Error(`The queue holds at most ${MAX_QUEUE_ITEMS} requests. Clear the finished ones or remove some first.`)
-    items.push({ id: randomUUID(), text: t, status: 'waiting' })
+    items.push({ id: randomUUID(), text: t, status: 'waiting', ...(pointed.length ? { pointed } : {}) })
     return this.changed(s)
   }
 
@@ -163,7 +165,14 @@ export class QueueRunner {
     if (!item) throw new Error('That request is not in the queue any more.')
     if (!startable(item)) throw new Error('Only requests that have not started can be removed.')
     s.data.queue = items.filter((i) => i !== item)
+    this.letGo(s, [item])
     return this.changed(s)
+  }
+
+  /** Requests that left the list: nothing else may use the pictures of their parts of the page. */
+  private letGo(s: ProjectSession, items: QueueItem[]): void {
+    const pointed = items.flatMap((i) => i.pointed ?? [])
+    if (pointed.length) void s.releasePointed(pointed).catch(() => undefined)
   }
 
   /** Moves a request that has not started among the others that have not started (`delta` < 0: earlier). */
@@ -190,7 +199,9 @@ export class QueueRunner {
   /** Takes the done, stopped and failed requests off the list. */
   clearDone(projectPath: unknown): QueueState {
     const s = this.open(projectPath)
+    const gone = s.data.queue!.filter(finished)
     s.data.queue = s.data.queue!.filter((i) => !finished(i))
+    this.letGo(s, gone)
     // A paused queue with nothing left to run has nothing to carry on with.
     if (s.data.queueState === 'paused' && !s.data.queue.some(startable)) {
       s.data.queueState = 'idle'
@@ -440,7 +451,7 @@ export class QueueRunner {
     try {
       if (s.isClosed) throw new Error('The project was closed.')
       // The task checks the model it really resolves against the queue's yes (the settings may change in between).
-      s.start(item.text, { modelCheck: (choice) => this.modelProblem({ ok: true, ...choice }) })
+      s.start(item.text, { ...(item.pointed?.length ? { pointed: item.pointed } : {}), modelCheck: (choice) => this.modelProblem({ ok: true, ...choice }) })
     } catch (err) {
       item.status = 'paused-here'
       item.note = errorText(err)

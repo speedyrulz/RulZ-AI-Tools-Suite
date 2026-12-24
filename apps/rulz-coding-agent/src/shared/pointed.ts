@@ -1,6 +1,7 @@
 // "Point and change": a part of the page in the preview that the owner clicked, as it is kept with a message, shown as a
 // chip and told to the model. Everything in it comes from the page, which may be hostile, and it also arrives over IPC
 // and from saved projects: cleanPointed() is the only way in.
+import { PDF_ID } from './pdf'
 
 /** A step on the way to an element that is not in the page's own document. Outermost first. */
 export interface PointedPlace {
@@ -33,7 +34,14 @@ export interface PointedElement {
   position?: { x: number; y: number }
   /** What may be found in the source. */
   hints?: { id?: string; classes?: string[]; data?: Record<string, string> }
+  /** Its picture among the project's stored pictures: an id the app made up, never something of the page's. */
+  picture?: string
+  /** It has a picture, but the model got only the text (it can't see pictures, or there were too many). */
+  textOnly?: true
 }
+
+/** What "Point" gave: the part, or a sentence that says why there is none (null: the owner called it off). */
+export type PointAnswer = { element: PointedElement } | { message: string | null }
 
 export const POINTED_LIMITS = {
   /** Pointed elements in one message. */
@@ -58,10 +66,12 @@ const L = POINTED_LIMITS
 const MAX_BLOCK = 1_500
 const MAX_PIXELS = 1_000_000
 
-// The same characters as in previewPolicy.ts: control characters, and the invisible ones that turn or hide text. Without
+// Control characters, and all that Unicode calls ignorable: nobody sees them, and a model can read words in them. Without
 // line breaks no text of a page can begin a line of its own, so none can close the block it is quoted in.
 // eslint-disable-next-line no-control-regex
-const HIDDEN = /[\s\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]+/g
+const HIDDEN = /[\s\u0000-\u001f\u007f-\u009f\u2800\ufff9-\ufffb\p{Default_Ignorable_Code_Point}]+/gu
+/** They only choose how the character before them looks, mostly in an emoji: gone without a gap. */
+const LOOKS = /[\ufe00-\ufe0f]+/g
 
 // Half of an emoji breaks the request to the model. The cast: TypeScript's ES2023 library doesn't have it yet.
 const wellFormed = (text: string): string => (text as string & { toWellFormed(): string }).toWellFormed()
@@ -70,12 +80,15 @@ const wellFormed = (text: string): string => (text as string & { toWellFormed():
 function line(v: unknown, max: number): string {
   if (typeof v !== 'string') return ''
   // Cut first: a page may hand over megabytes.
-  const s = wellFormed(v.slice(0, max * 4)).replace(HIDDEN, ' ').trim()
+  const s = wellFormed(v.slice(0, max * 4)).replace(LOOKS, '').replace(HIDDEN, ' ').trim()
   return s.length > max ? wellFormed(`${s.slice(0, max - 1)}…`) : s
 }
 
 /** The same for what is of no use in part, such as a selector: '' when it is too long. */
 const whole = (v: unknown, max: number): string => (typeof v === 'string' && v.length <= max ? line(v, max) : '')
+
+/** Whether a text is kept letter for letter: a selector with a character that is replaced would find something else. */
+export const keptWhole = (text: string): boolean => line(text, text.length) === text
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -141,7 +154,9 @@ export function cleanPointed(value: unknown): PointedElement | null {
       html: line(value.html, L.html),
       ...(size ? { size } : {}),
       ...(position ? { position } : {}),
-      ...(hints ? { hints } : {})
+      ...(hints ? { hints } : {}),
+      ...(typeof value.picture === 'string' && PDF_ID.test(value.picture) ? { picture: value.picture } : {}),
+      ...(value.textOnly === true ? { textOnly: true as const } : {})
     }
   } catch {
     return null // a getter that throws
@@ -207,6 +222,9 @@ function blockOf(e: PointedElement): string {
   return out.join('\n')
 }
 
+/** The lines about each element, for whoever says what they are; each value is one line that starts with our own word. */
+export const pointedLines = (items: readonly PointedElement[]): string[] => cleanPointedList(items).map(blockOf)
+
 /**
  * What the model is told about the elements the owner pointed at, to go with their message; '' without any. Every value
  * from the page is one line that starts with our own word, inside a block, so it can't pass for anything outside of it.
@@ -222,3 +240,10 @@ export function pointedForModel(items: readonly PointedElement[]): string {
     `[Find the place in the source files that makes ${one ? 'this element' : 'each element'} before you change it: search for its text, id, classes or attributes. A page built by scripts or templates may not contain this HTML literally. If you can't find it, say so and ask; don't guess.]`
   ].join('\n')
 }
+
+/**
+ * A message to the model without what pointedForModel() put before the owner's words, and without the line about its
+ * pictures (pointedPictureBlock). No line inside a block can look like the last one.
+ */
+export const withoutPointed = (text: string): string =>
+  text.replace(/^\[The owner clicked [^\n]*\n[^]*?^\[Find the place in the source files that makes [^\n]*\n*(?:\[The last (?:\d+ )?pictures? below [^\n]*\n*)?/m, '')

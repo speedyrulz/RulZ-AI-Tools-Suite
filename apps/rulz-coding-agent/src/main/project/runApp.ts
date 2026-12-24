@@ -7,7 +7,7 @@ import { childPids } from '../agent/childPids'
 import { cleanOutput, lastChars, startShell, stopShell } from '../agent/commands'
 import { classifyCommand, classifyStartCommand } from '../agent/safety'
 import { wellFormed } from '../rulz/wellFormed'
-import type { PreviewState } from './previewWindow'
+import type { PointedPart, PreviewState } from './previewWindow'
 import { PreviewError, projectPage, type PreviewTarget, UnsafePreviewError } from './previewPolicy'
 
 /** A plain web page: shown in the preview (or the browser) rather than run. */
@@ -50,6 +50,8 @@ export interface AppPreview {
   open(target: PreviewTarget): Promise<void>
   reload(): Promise<void>
   close(): Promise<void>
+  point(): Promise<PointedPart>
+  cancelPoint(): void
 }
 
 export interface PreviewHooks {
@@ -212,6 +214,16 @@ export class AppRunner {
     await this.openFile(path)
     this.set({ opened: page })
     return this.get()
+  }
+
+  /** "Point": the part of the page the owner clicks next. */
+  async point(): Promise<PointedPart> {
+    if (!this.preview?.isOpen) throw new Error('The preview is closed. Open your page again, then press Point.')
+    return this.preview.point()
+  }
+
+  cancelPoint(): void {
+    this.preview?.cancelPoint()
   }
 
   /** Closes the preview, also one that is still opening. Never fails, and takes about a second at most. */

@@ -210,11 +210,15 @@ describe('"Second look": the report', () => {
     await h.run('First request about apples')
     const task = await h.run('Second request about pears')
     h.session.data.memory = 'Always use tabs.'
+    // As when the owner pointed at a part of the page for the answer.
+    const said = h.session.data.timeline.findLast((i) => i.kind === 'user')!
+    Object.assign(said, { pointed: [{ page: 'index.html', path: '/index.html', tag: 'button', label: 'Button "Buy"', text: 'Buy', selector: '#buy', html: '' }] })
     await h.session.secondLook(task.id)
     const text = String(reviews(h)[0].body.messages![1].content)
     expect(text).toContain('First request about apples')
     expect(text).toContain('Second request about pears')
     expect(text).toContain('(asked: Which colour?) The blue one.')
+    expect(text).toContain('selector: #buy')
     expect(text).toContain('Always use tabs.')
     await h.close()
   })

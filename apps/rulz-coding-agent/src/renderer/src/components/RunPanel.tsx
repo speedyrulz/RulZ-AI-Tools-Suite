@@ -1,9 +1,11 @@
-import { ChevronDown, Eye, ExternalLink, Sparkles, Square, TriangleAlert, Wrench, X } from 'lucide-react'
+import { ChevronDown, Eye, ExternalLink, MousePointerClick, Sparkles, Square, TriangleAlert, Wrench, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { POINTED_LIMITS } from '@shared/pointed'
 import { outputLooksLikeError, pageHasProblems } from '@shared/runOutput'
 import type { RunPreview } from '@shared/types'
 import { invoke } from '../lib/api'
 import { cn } from '../lib/format'
+import { usePointing } from '../stores/pointed'
 import { useBusy, useWorkspace } from '../stores/workspace'
 import { Button, IconButton, Input } from './ui'
 
@@ -62,6 +64,9 @@ export function RunPanel() {
   const openInBrowser = useWorkspace((s) => s.openInBrowser)
   const setRunCommand = useWorkspace((s) => s.setRunCommand)
   const startRun = useWorkspace((s) => s.startRun)
+  const projectPath = useWorkspace((s) => s.project?.path)
+  const pointing = usePointing((s) => !!projectPath && s.project === projectPath)
+  const togglePoint = usePointing((s) => s.toggle)
   const [hidden, setHidden] = useState(false)
   const [details, setDetails] = useState(false)
   const [typing, setTyping] = useState(false)
@@ -164,6 +169,15 @@ export function RunPanel() {
                   <Eye size={13} /> Preview
                 </Button>
               )}
+              {(preview?.open || pointing) && (
+                <Button
+                  size="sm"
+                  title={pointing ? 'Stop waiting for your click' : 'Click a part of your page in the preview, then type what I should do with it'}
+                  onClick={() => void togglePoint(projectPath!, POINTED_LIMITS.items)}
+                >
+                  {pointing ? <X size={13} /> : <MousePointerClick size={13} />} {pointing ? 'Cancel' : 'Point'}
+                </Button>
+              )}
               {plainPage && preview && (
                 <Button size="sm" onClick={() => void openInBrowser()}>
                   <ExternalLink size={13} /> Open in browser
@@ -185,6 +199,11 @@ export function RunPanel() {
             <X size={14} />
           </IconButton>
         </div>
+        {pointing && (
+          <p role="status" className="border-b border-border px-3 py-2.5 text-[13px]">
+            Click a part of your page in the preview window. I'll add it to your message. Press Esc to cancel.
+          </p>
+        )}
         {preview?.instead && <p className="border-b border-border px-3 py-2.5 text-[13px]">{preview.instead}</p>}
         {/* One "Fix this": the one above sends the page's problems, too. */}
         {pageHasProblems(preview) && <PageProblems preview={preview} fix={!canFix && fixButton(fixPage, 'Ask the AI to find and fix these problems')} />}

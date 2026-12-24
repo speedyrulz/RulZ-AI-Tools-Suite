@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CODING_HANDS_OFF_CHANNELS } from '../src/main/agent/codingRuns'
 import { fixPageTask } from '../src/main/agent/prompt'
 import { PreviewError, type PreviewTarget, UnsafePreviewError } from '../src/main/project/previewPolicy'
-import type { PreviewState } from '../src/main/project/previewWindow'
+import type { PointedPart, PreviewState } from '../src/main/project/previewWindow'
 import { ProjectSwitcher } from '../src/main/project/projectSwitch'
 import { AppRunner, type AppPreview } from '../src/main/project/runApp'
 import { isComputerOnly } from '../src/main/remote/server'
@@ -72,6 +72,13 @@ class FakePreview implements AppPreview {
     await sleep(20)
     this.set({ errors: [] }, false)
     this.release?.()
+  }
+  async point(): Promise<PointedPart> {
+    this.calls.push('point')
+    return { message: null }
+  }
+  cancelPoint(): void {
+    this.calls.push('cancelPoint')
   }
   set(now: Partial<PreviewState>, open = this.open_): void {
     this.now = now
@@ -209,6 +216,18 @@ describe('Run my app with a plain page', () => {
     await expect(runner.start(null, false, true)).rejects.toThrow('There is no page')
     expect(runner.get().preview).toBeUndefined()
     expect(runner.get().opened).toBeUndefined()
+  })
+
+  it('points only at a page that is open in the preview', async () => {
+    const closed = 'The preview is closed. Open your page again, then press Point.'
+    await expect(runner.point()).rejects.toThrow(closed)
+    expect(() => runner.cancelPoint()).not.toThrow()
+    await runner.start(null, false, true)
+    expect(await runner.point()).toEqual({ message: null })
+    runner.cancelPoint()
+    expect(previews[0].calls.slice(-2)).toEqual(['point', 'cancelPoint'])
+    await runner.stop()
+    await expect(runner.point()).rejects.toThrow(closed)
   })
 
   it('a preview closed by hand shows in the state at once', async () => {

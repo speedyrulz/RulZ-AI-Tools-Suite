@@ -6,8 +6,9 @@
 // can't reach it, and what they put over the DOM's functions is not there. (The protocol's own answers have no limit in
 // size, and give an element's parents only by streaming the page's tree.) A form can still put its fields over its own
 // properties, in every world, so only the getters of the prototypes are used. The answer is treated as hostile all the
-// same, everything has a time limit, and what is typed into fields never leaves the page.
-import { cleanPointed, POINTED_LIMITS, pointedLabel, type PointedElement, type PointedPlace } from '@shared/pointed'
+// same, and everything has a time limit.
+// What is typed into fields never leaves the page: it is not read, and no picture is taken with a filled-in field in it.
+import { cleanPointed, keptWhole, POINTED_LIMITS, pointedLabel, type PointedElement, type PointedPlace } from '@shared/pointed'
 
 /** sessionId: '' for the page itself. */
 type PickListener = (event: unknown, method: string, params: unknown, sessionId: string) => void
@@ -329,6 +330,7 @@ export class PointPicker {
     const offset = { x: 0, y: 0 }
     const roots: Root[] = []
     let found: { data: Rec; box: PickRect | null } | null = null
+    let typed = false
     let at = { node, session }
     for (let round = 0; round <= POINTED_LIMITS.inside; round++) {
       const child = at.session === undefined ? undefined : this.children.get(at.session)
@@ -341,8 +343,10 @@ export class PointPicker {
         const data = rec(await this.call(READ, el, [origin], at.session, true))
         if (data.foreign === true) {
           found = null
+          typed = false
           roots.length = 0
         } else {
+          if (this.options.capture) typed ||= (await this.call(TYPED, el, [found !== null], at.session, true)) !== false
           const levels = rootsOf(data.roots)
           const picks = await this.call(CHECK, el, [levels.map((r) => r.tries)], at.session, true)
           levels.forEach((r, i) => roots.push({ ...r, pick: Array.isArray(picks) ? picks[i] : undefined }))
@@ -361,7 +365,7 @@ export class PointPicker {
       }
       if (!child) {
         if (!found) break
-        const rect = found.box && (await this.inWindow({ ...found.box, x: found.box.x + offset.x, y: found.box.y + offset.y }))
+        const rect = typed || !found.box ? null : await this.inWindow({ ...found.box, x: found.box.x + offset.x, y: found.box.y + offset.y })
         return { element: this.element(found.data, roots, top.url), rect }
       }
       owner = numberOf(rec(await this.send('DOM.getFrameOwner', { frameId: child.frame }, child.parent)).backendNodeId)
@@ -716,7 +720,7 @@ export function selectorsFor(chain: readonly Level[], shadow = false): string[] 
   }
   const top = chain.findIndex((l) => l.tag === 'body')
   out.push(shadow ? `:host > ${path(chain.length)}` : path(top < 0 ? chain.length : top + 1))
-  return [...new Set(out)].filter((s) => s.length <= POINTED_LIMITS.selector).slice(0, 60)
+  return [...new Set(out)].filter((s) => s.length <= POINTED_LIMITS.selector && keptWhole(s)).slice(0, 60)
 }
 
 // ---------------------------------------------------------------------------------------------------- the page's side
@@ -886,6 +890,48 @@ const READ = `function (origin) {${DOM}
     position: { x: box.left + view.scrollX, y: box.top + view.scrollY },
     hints: { id: attr(e, 'id'), classes: attr(e, 'class').split(/\\s+/).filter(Boolean).slice(0, 6), data }
   }
+}`
+
+/**
+ * Whether something that was typed is where the picture would be, or may be. A field with a value counts, whoever filled
+ * it in: scripts copy what is typed to the attribute of the first value. came: `this` is the frame that was looked into.
+ * (What a page hides from everyone, in a closed shadow root below the element, is not found.)
+ */
+const TYPED = `function (came) {${DOM}
+  const end = Date.now() + 500, margin = 24
+  const isFrame = (n) => /^(iframe|frame|object|embed)$/.test(n)
+  const inside = (x, n) => { try { return get({ iframe: HTMLIFrameElement, frame: HTMLFrameElement, object: HTMLObjectElement }[n], 'contentDocument')(x) } catch { return null } }
+  const filled = (x, n) => {
+    if (n === 'input') return !/^(button|submit|reset|image|checkbox|radio|range|color|hidden)$/i.test(attr(x, 'type')) && (!!get(HTMLInputElement, 'value')(x) || get(ValidityState, 'badInput')(get(HTMLInputElement, 'validity')(x)))
+    if (n === 'textarea') return !!get(HTMLTextAreaElement, 'value')(x)
+    try { return get(HTMLElement, 'isContentEditable')(x) && /\\S/.test(get(Node, 'textContent')(x)) } catch { return false }
+  }
+  // box: null for all of it
+  const near = (x, box) => { const b = boxOf(x); return b.width > 0 && b.height > 0 && (!box || (b.left < box.right + margin && b.right > box.left - margin && b.top < box.bottom + margin && b.bottom > box.top - margin)) }
+  const some = (from, box, skip) => {
+    for (let c = firstOf(from); c; c = nextOf(c)) {
+      if (Date.now() > end) return true
+      if (kindOf(c) !== 1 || c === skip) continue
+      const n = nameOf(c), shadow = shadowOf(c)
+      if (near(c, box)) {
+        if (isFrame(n)) { const d = inside(c, n); if (!d || some(d, null, null)) return true }
+        else if (filled(c, n)) return true
+      }
+      if ((shadow && some(shadow, box, skip)) || some(c, box, skip)) return true
+    }
+    return false
+  }
+  try {
+    let box = boxOf(this)
+    for (let x = this, skip = came ? this : null, i = 0; x && i < 20; i++) {
+      const root = rootOf(x)
+      if (some(root, box, skip)) return true
+      if (kindOf(root) === 11) { x = hostOf(root); continue }
+      x = skip = frameOf(root)
+      if (x) box = boxOf(x)
+    }
+    return false
+  } catch { return true }
 }`
 
 /** The document of the element, or of the outermost frame around it that can be seen from there. */

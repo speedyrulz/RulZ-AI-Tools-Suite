@@ -237,7 +237,8 @@ describe('what a click gives', () => {
     expect(r.element).toMatchObject({ tag: 'iframe', selector: '#ad', label: 'Embedded page', text: '' })
     expect(JSON.stringify(r.element)).not.toContain('AD TEXT')
     expect(r.element.inside).toBeUndefined()
-    expect(await colours(r.picture!.png, [[0.5, 0.2]])).toEqual([[128, 128, 128]])
+    // Something may be typed in it, and that can't be seen from here.
+    expect(r.picture).toBeNull()
   })
 
   it('the whole frame too when the other page shares the process (another port of this computer)', async () => {
@@ -250,7 +251,7 @@ describe('what a click gives', () => {
     const r = await pick(120, 120)
     expect(r.element).toMatchObject({ path: `/outer?other=${otherPort}`, tag: 'iframe', selector: '#near' })
     expect(JSON.stringify(r.element)).not.toContain('AD TEXT')
-    expect(await colours(r.picture!.png, [[0.5, 0.3]])).toEqual([[128, 128, 128]])
+    expect(r.picture).toBeNull()
   })
 
   it('an element of a very large page that never rests, soon', async () => {
@@ -314,7 +315,29 @@ describe('the picture', () => {
     expect(await colours(picture!.png, [[0.5, 0.8], [0.01, 0.05]])).toEqual([[255, 128, 0], [255, 255, 255]])
   })
 
+  it('is not taken when something typed would be in it', async () => {
+    await js("document.getElementById('mail').value = ''; 1")
+    expect((await pick(350, 460)).picture).not.toBeNull()
+    await js("document.getElementById('mail').value = 'TYPED-MAIL'; 1")
+    const mail = await pick(350, 460)
+    expect(mail.element.selector).toBe('#mail')
+    expect(mail.picture).toBeNull()
+    expect((await pick(560, 30)).picture).toBeNull()
+    // Next to it is as good as in it.
+    await js("document.getElementById('mail').style.cssText = 'left:270px;top:110px;width:60px;height:20px'; 1")
+    expect((await pick(120, 120)).picture).toBeNull()
+    await js("document.getElementById('mail').style.left = '700px'; 1")
+    expect((await pick(120, 120)).picture).not.toBeNull()
+    // In a frame, and in a frame that can't be looked into.
+    expect((await pick(105, 322)).picture).not.toBeNull()
+    await js("document.getElementById('same').contentDocument.body.insertAdjacentHTML('beforeend', '<input value=x>'); 1")
+    expect((await pick(105, 322)).picture).toBeNull()
+    expect((await pick(650, 350)).picture).toBeNull()
+  })
+
   it('is small for a large part', async () => {
+    // Nothing typed, and nothing that might be.
+    await js("for (const e of document.querySelectorAll('#mail, #note, #ad, #boxed, #own')) e.remove(); 1")
     const { picture, element } = await pick(850, 600)
     expect(element.tag).toMatch(/^(html|body)$/)
     expect(Math.max(picture!.width, picture!.height)).toBeLessThanOrEqual(800)

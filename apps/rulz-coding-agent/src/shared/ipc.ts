@@ -1,5 +1,6 @@
 // Single source of truth for IPC channels between the renderer and the main process.
 import type { PdfAttachment } from './pdf'
+import type { PointAnswer, PointedElement } from './pointed'
 import type {
   AgentEvent,
   AgentMode,
@@ -99,9 +100,10 @@ export interface IpcInvoke {
   /**
    * Starts a task. `attachments` are the ids of PDFs (at most 10) and pictures (at most 4, this computer only) attached to the open
    * project (pdf:attachPath or pdf:upload*); the text may be empty when there are some. Attachments only go with the message that
-   * starts a task. A message with pictures is refused unless the model in use can see them.
+   * starts a task. A message with pictures is refused unless the model in use can see them. `pointed` (this computer only, the
+   * phone's is ignored): parts of the page in the preview; their pictures never stand in the way of the start.
    */
-  'task:start': (projectPath: string, text: string, attachments?: string[], readOnly?: ReadOnlyMode) => void
+  'task:start': (projectPath: string, text: string, attachments?: string[], readOnly?: ReadOnlyMode, pointed?: PointedElement[]) => void
   /** "Build this": starts a normal task with the request of the "Plan first" task `taskId`, its attachments and the plan as the owner approved it (this computer only). */
   'task:buildPlan': (projectPath: string, taskId: string, plan: string) => void
   /** Attaches a PDF or a picture (PNG, JPEG or WebP, told by its first bytes) from a path on this computer (this computer only); the open project only. A picture comes back scaled down (kind 'image'). */
@@ -164,8 +166,8 @@ export interface IpcInvoke {
   'batch:delete': (id: string) => BatchState
   /** The open project's task queue. */
   'queue:state': (projectPath: string) => QueueState
-  /** Adds a request to the end of the queue (at most 30 items, 4,000 characters each); allowed while a task or the queue runs. */
-  'queue:add': (projectPath: string, text: string) => QueueState
+  /** Adds a request to the end of the queue (at most 30 items, 4,000 characters each); allowed while a task or the queue runs. `pointed`: as for task:start. */
+  'queue:add': (projectPath: string, text: string, pointed?: PointedElement[]) => QueueState
   /** Removes a request that has not started yet. */
   'queue:remove': (projectPath: string, id: string) => QueueState
   /** Moves a request that has not started yet up (negative) or down among the others still waiting. */
@@ -192,6 +194,15 @@ export interface IpcInvoke {
   'run:preview': (projectPath: string) => RunState
   /** Opens the plain web page "Run my app" shows in the default browser (this computer only). */
   'run:openInBrowser': (projectPath: string) => RunState
+  /**
+   * "Point": waits (two minutes at most) until the owner has clicked a part of the page in the preview, and gives it (this
+   * computer only). Its picture is stored like an attached one: pdf:remove removes it. Called again, it starts anew.
+   */
+  'run:point': (projectPath: string) => PointAnswer
+  /** Calls off the "Point" going on; run:point then answers. */
+  'run:cancelPoint': (projectPath: string) => void
+  /** The stored picture of a part the owner pointed at, as a data URL; null when it is gone (this computer only). */
+  'run:pointPicture': (projectPath: string, id: string) => string | null
   'run:setCommand': (projectPath: string, command: string | null) => RunState
   /** Starts a task that asks the agent how to run the project and saves the answer. */
   'run:askAgent': (projectPath: string) => void

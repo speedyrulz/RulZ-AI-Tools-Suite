@@ -17,6 +17,7 @@ import type {
   TimelineItem
 } from '@shared/types'
 import { isReadOnlyTask } from '@shared/history'
+import type { PointedElement } from '@shared/pointed'
 import { errorMessage, invoke, on } from '../lib/api'
 
 const MAX_LIVE_OUTPUT = 40_000
@@ -57,8 +58,9 @@ interface WorkspaceState {
    * Starts a task, or answers my question when `promptId` (the question shown when the owner
    * pressed Send) is given. False when it didn't go through, so the typed text can stay.
    * `attachments` (ids of attached PDFs) go only with a message that starts a task; the text may then be empty.
+   * `pointed`, the parts of the page in the preview, go with an answer, too.
    */
-  send: (text: string, promptId?: string, attachments?: string[], readOnly?: ReadOnlyMode) => Promise<boolean>
+  send: (text: string, promptId?: string, attachments?: string[], readOnly?: ReadOnlyMode, pointed?: PointedElement[]) => Promise<boolean>
   setMode: (mode: ReadOnlyMode | 'build') => void
   setPlanEdit: (taskId: string, plan: string) => void
   /** "Build this": starts building the approved plan of the "Plan first" task `taskId`. */
@@ -376,7 +378,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
-    send: async (text, promptId, attachments, readOnly) => {
+    send: async (text, promptId, attachments, readOnly, pointed) => {
       const project = get().project
       if (!project || (!text.trim() && !(attachments?.length && promptId === undefined))) return false
       const prompt = get().prompt
@@ -388,11 +390,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           toast.error(promptId ? 'That question was already answered (from your phone?). What you typed is still in the box.' : 'I asked you something meanwhile: read my question first.')
           return false
         }
-        get().answer({ kind: 'question', text: text.trim() })
+        get().answer({ kind: 'question', text: text.trim(), ...(pointed?.length ? { pointed } : {}) })
         return true
       }
       try {
-        if (readOnly) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly)
+        if (pointed?.length) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly, pointed)
+        else if (readOnly) await invoke('task:start', project.path, text, attachments?.length ? attachments : undefined, readOnly)
         else if (attachments?.length) await invoke('task:start', project.path, text, attachments)
         else await invoke('task:start', project.path, text)
         return true

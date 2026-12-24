@@ -1,6 +1,8 @@
 // The handlers of the pdf:* channels and the checks of task:start's attachments. The phone is not trusted: every
 // argument is checked here, and every project path must be the open project.
 import type { PdfAttachment } from '@shared/pdf'
+import { cleanPointedList, type PointedElement } from '@shared/pointed'
+import type { PromptAnswer } from '@shared/types'
 import type { AttachmentStore } from './attachments'
 import type { ProjectSession } from './session'
 
@@ -50,6 +52,16 @@ export function pdfHandlers(deps: PdfHandlerDeps) {
       await open(projectPath).removePdf(id)
     }
   }
+}
+
+/** The parts of the page sent with a message, cleaned. Only this computer's window can point at any, so nobody else's count. */
+export const pointedArgument = (value: unknown, caller: string): PointedElement[] => (caller === WINDOW ? cleanPointedList(value) : [])
+
+/** An answer of the owner's, with its parts of the page cleaned. */
+export function answerArgument(answer: PromptAnswer, caller: string): PromptAnswer {
+  if (answer?.kind !== 'question') return answer
+  const pointed = pointedArgument(answer.pointed, caller)
+  return { kind: 'question', text: answer.text, ...(pointed.length ? { pointed } : {}) }
 }
 
 /** The task:start arguments, checked: the text a string, the attachments a valid list of this project's ids (and a model that sees pictures, when there are any). */

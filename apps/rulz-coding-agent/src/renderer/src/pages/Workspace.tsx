@@ -12,6 +12,7 @@ import { PlanDialog } from '../components/PlanDialog'
 import { ChecksDialog } from '../components/ChecksDialog'
 import { GithubDialog } from '../components/GithubDialog'
 import { PdfChip } from '../components/PdfChips'
+import { PointedChip } from '../components/PointedChip'
 import { QueuePanel } from '../components/QueuePanel'
 import { ReDialog, useReOverview } from '../components/ReDialog'
 import { LogoMark } from '../components/Logo'
@@ -29,6 +30,7 @@ import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
 import { REVIEW_WAIT, undoableTask, useBusy, useWorkspace } from '../stores/workspace'
+import { FOCUS_EVENT, pointedOf, usePointed, usePointing } from '../stores/pointed'
 import { useQueue } from '../stores/queue'
 import { ThemeToggle } from './Home'
 import { whyNotDelete, whyNotRedo } from '@shared/history'
@@ -61,17 +63,20 @@ export function Workspace() {
   const prompt = useWorkspace((s) => s.prompt)
   const stop = useWorkspace((s) => s.stop)
   const projectPath = useWorkspace((s) => s.project?.path)
+  const pointing = usePointing((s) => !!projectPath && s.project === projectPath)
 
-  // Esc stops the task. Dialogs and menus handle their own Esc first: Radix closes the layer and
+  // Esc stops the task (or first the wait for a click in the preview). Dialogs and menus handle their own Esc first: Radix closes the layer and
   // marks the key as handled, and by the time it gets here the dialog may already be gone.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
-      if (running && prompt?.kind !== 'approval' && !document.querySelector('[role="dialog"], [role="menu"]')) stop()
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return
+      if (pointing) usePointing.getState().cancel()
+      else if (running && prompt?.kind !== 'approval') stop()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [running, prompt, stop])
+  }, [running, prompt, stop, pointing])
 
   return (
     <div className="flex h-full flex-col">
@@ -487,6 +492,13 @@ const UserItem = memo(function UserItem({
         </div>
       ) : null}
       <div className="max-w-[85%] rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-[14px] whitespace-pre-wrap">{item.text}</div>
+      {item.pointed?.length ? (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5" role="group" aria-label="Parts of your page you pointed at">
+          {item.pointed.map((p, i) => (
+            <PointedChip key={i} element={p} />
+          ))}
+        </div>
+      ) : null}
       <MessageActions item={item} copyText={item.text} onEdit={() => onEdit(item.id)} onRemember={item.text.trim() ? () => onRemember(item.text) : undefined} />
     </div>
   )
@@ -693,6 +705,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
   const task = useWorkspace((s) => s.tasks.find((t) => t.id === item.taskId))
   const undoesFiles = !!task?.files.length && !task.undone
   const stays = item.mode === 'ask' ? ' It stays a question.' : item.mode === 'plan' ? ' It stays a request for a plan.' : item.mode === 'build' ? ' It keeps the approved plan.' : ''
+  const parts = item.pointed?.length ? (item.pointed.length === 1 ? ' The part you pointed at stays with it.' : ' The parts you pointed at stay with it.') : ''
   useEffect(() => {
     const el = ref.current
     if (!el) return
@@ -724,6 +737,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
         <span className="text-[11px] text-faint">
           {undoesFiles ? `Running it again first undoes what “${task!.title}” changed in your files.` : 'Runs as a new task.'}
           {stays}
+          {parts}
         </span>
         <div className="flex gap-2">
           <Button size="sm" onClick={onClose}>
@@ -948,7 +962,11 @@ function Composer() {
   const attachPaths = useAttachments((s) => s.attachPaths)
   const removeChip = useAttachments((s) => s.remove)
   const clearSent = useAttachments((s) => s.clearSent)
+  const pointed = usePointed((s) => pointedOf(s, projectPath))
+  const removePointed = usePointed((s) => s.remove)
+  const clearPointed = usePointed((s) => s.clearSent)
   const addToQueue = useQueue((s) => s.add)
+  const queueState = useQueue((s) => s.queue?.state)
   const mode = useWorkspace((s) => s.mode)
   const setMode = useWorkspace((s) => s.setMode)
   const chosen = MODES.find((m) => m.value === mode)!
@@ -969,6 +987,8 @@ function Composer() {
   const ready = chips.filter((c) => c.id)
   const reading = chips.some((c) => c.busy)
   const starting = !noting && !answering
+  /** A note can't carry a part of the page, so while a task runs such a request goes into the queue. */
+  const toQueue = noting && pointed.length > 0
   // The text may be empty when PDFs go along; a PDF still being read waits.
   const canSend = connected && !reviewing && (!!text.trim() || (starting && ready.length > 0)) && !(starting && reading)
 
@@ -977,8 +997,13 @@ function Composer() {
       setText((e as CustomEvent<string>).detail)
       ref.current?.focus()
     }
+    const focus = (): void => ref.current?.focus()
     window.addEventListener('rulz:fill', fill)
-    return () => window.removeEventListener('rulz:fill', fill)
+    window.addEventListener(FOCUS_EVENT, focus)
+    return () => {
+      window.removeEventListener('rulz:fill', fill)
+      window.removeEventListener(FOCUS_EVENT, focus)
+    }
   }, [])
   useEffect(() => {
     if (!questionId) return
@@ -992,14 +1017,16 @@ function Composer() {
 
   /** `now` cuts the model's current reply short so the note applies at once. */
   const submit = async (now = false): Promise<void> => {
+    if (toQueue) return queueIt()
     if (!canSend || sending.current) return
     const sent = text
     // The box is emptied only once it went through (a task can't start while another one runs).
     sending.current = true
     const sentIds = starting ? ready.map((c) => c.id!) : []
+    const parts = noting ? [] : pointed
     let ok = false
     try {
-      ok = noting ? await addNote(sent, now) : await send(sent, questionId, sentIds, starting && mode !== 'build' ? mode : undefined)
+      ok = noting ? await addNote(sent, now) : await send(sent, questionId, sentIds, starting && mode !== 'build' ? mode : undefined, parts.map((p) => p.element))
     } finally {
       sending.current = false
     }
@@ -1008,22 +1035,35 @@ function Composer() {
       draftFor.current = undefined
       // The chips go only once the start went through; after a failed start they stay.
       if (sentIds.length && projectPath) clearSent(projectPath, sentIds)
+      if (parts.length && projectPath) clearPointed(projectPath, parts.map((p) => p.key))
     }
   }
 
-  /** Queued requests carry text only; adding is allowed at any time, also while a task or the queue runs. */
-  // They are always built: a question or a plan can't wait in the queue (while a task runs the picker is not shown).
-  const canQueue = connected && !!projectPath && !answering && !!text.trim() && chips.length === 0 && (noting || mode === 'build')
+  /** Queued requests carry text and parts of the page, no files; adding is allowed at any time, also while a task or the queue runs. */
+  // They are always built: a question or a plan can't wait in the queue (for a note the choice is not shown).
+  const canQueue = connected && !!projectPath && !answering && !!text.trim() && chips.length === 0 && ((noting && !toQueue) || mode === 'build')
   const queueIt = async (): Promise<void> => {
     if (!canQueue || sending.current) return
     const sent = text
     sending.current = true
     try {
-      if (await addToQueue(sent)) setText((current) => (current === sent ? '' : current))
+      if (await addToQueue(sent, pointed.map((p) => p.element))) {
+        setText((current) => (current === sent ? '' : current))
+        if (pointed.length) clearPointed(projectPath, pointed.map((p) => p.key))
+      }
     } finally {
       sending.current = false
     }
   }
+
+  const partsNamed = pointed.length === 1 ? 'this part' : 'these parts'
+  const toQueueHint = chips.length
+    ? 'Requests in the queue can’t have files. Remove them, or wait until I’m done.'
+    : mode !== 'build'
+      ? 'I’m working, and the queue only takes Build requests. Choose Build, or wait until I’m done.'
+      : queueState === 'running'
+        ? 'I’m working, so this waits its turn in the queue.'
+        : `I’m working, so this goes in the queue. Press ${queueState === 'paused' ? 'Start again' : 'Start queue'} when I’m done.`
 
   const pickPdfs = async (): Promise<void> => {
     if (!canAttach || !projectPath) return
@@ -1097,6 +1137,14 @@ function Composer() {
             ))}
           </div>
         )}
+        {pointed.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 px-1 pt-0.5 pb-1.5" role="group" aria-label="Parts of your page">
+            {pointed.map((p) => (
+              <PointedChip key={p.key} element={p.element} onRemove={() => removePointed(projectPath!, p.key)} />
+            ))}
+          </div>
+        )}
+        {toQueue && <p className="px-2 pb-1 text-[12px] text-muted">{toQueueHint}</p>}
         <textarea
           ref={ref}
           value={text}
@@ -1112,17 +1160,17 @@ function Composer() {
             }
           }}
           rows={3}
-          placeholder={answering ? 'Type your answer…' : running ? 'I’m working on it… add a note and I’ll take it into account before my next step.' : chosen.placeholder}
+          placeholder={answering ? 'Type your answer…' : pointed.length ? (mode === 'ask' ? `What do you want to know about ${partsNamed}?` : `What should I do with ${partsNamed}? For example: make this bigger`) : running ? 'I’m working on it… add a note and I’ll take it into account before my next step.' : chosen.placeholder}
           className="max-h-60 min-h-[76px] w-full resize-none bg-transparent px-2 py-1.5 text-[15px] leading-relaxed placeholder:text-faint focus:outline-none"
           aria-label="What should I build or change?"
         />
         {/* In a narrow window the buttons move to a second line rather than past the edge. */}
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1">
-          <div className={cn('flex flex-1 items-center gap-1', starting ? 'min-w-40' : 'min-w-9')}>
+          <div className={cn('flex flex-1 items-center gap-1', starting || toQueue ? 'min-w-40' : 'min-w-9')}>
             <IconButton label="Attach PDFs and pictures" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE + MAX_IMAGES_PER_MESSAGE} onClick={() => void pickPdfs()}>
               <Paperclip size={16} />
             </IconButton>
-            {starting && (
+            {(starting || toQueue) && (
               <Tooltip content={chosen.hint}>
                 <div className="w-28 shrink-0">
                   <Select aria-label="What to do with this message" value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
@@ -1138,7 +1186,7 @@ function Composer() {
             <span className="min-w-0 truncate text-[11px] text-faint">
               {reviewing ? (
                 'Send waits for the second look.'
-              ) : noting ? (
+              ) : toQueue ? null : noting ? (
                 <>
                   <Kbd>Enter</Kbd> add note · <Kbd>Ctrl+Enter</Kbd> send now · <Kbd>Esc</Kbd> to stop
                 </>
@@ -1154,6 +1202,7 @@ function Composer() {
             <CostMeter />
             <ContextMeter />
             {!answering &&
+              !toQueue &&
               (noting ? (
                 // While a task runs the row is full (Now, Add note, Stop): the icon alone.
                 <IconButton label="Add to queue" disabled={!canQueue} onClick={() => void queueIt()}>
@@ -1168,7 +1217,12 @@ function Composer() {
                   </span>
                 </Tooltip>
               ))}
-            {noting && (
+            {toQueue && (
+              <Button variant="primary" className="h-10 px-4 text-sm" disabled={!canQueue} onClick={() => void queueIt()}>
+                <ListPlus size={15} /> Add to queue
+              </Button>
+            )}
+            {noting && !toQueue && (
               <>
                 <Tooltip content="Stop my current reply and apply this note now (running commands keep going) · Ctrl+Enter">
                   <Button className="h-10 px-3 text-sm" disabled={!canSend} onClick={() => submit(true)} aria-label="Send now">

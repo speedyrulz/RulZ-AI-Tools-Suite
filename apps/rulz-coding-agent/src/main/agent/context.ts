@@ -3,6 +3,7 @@
 // task are never dropped.
 import { contentText } from '@shared/content'
 import { IMAGE_TOKENS } from '@shared/pdf'
+import { withoutPointed } from '@shared/pointed'
 import type { WireMessage, WireToolCall } from '@shared/types'
 
 /** Code and command output run at roughly 3 characters per token; err on the safe side. */
@@ -217,7 +218,8 @@ export function mechanicalSummary(messages: WireMessage[], max = 6000): string {
     if (m.role === 'user') {
       // (The app's own notes to the model start with a bracket.)
       if (m.task || !text.startsWith('[')) asked.add(lines.length)
-      lines.push(`- The owner asked: ${clip(text, 300)}`)
+      // What a page says must not stand here as the owner's words, nor take their place.
+      lines.push(`- The owner asked: ${clip(withoutPointed(text), 300)}`)
     }
     else if (m.role === 'assistant') {
       if (text) lines.push(`- Agent: ${clip(text, 200)}`)
