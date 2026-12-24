@@ -38,15 +38,21 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.97.0** | **Cleaner training data** from [Datasets](LLM-Suite-Datasets): bad outputs are flagged. |
+| **0.96.0** | **Word, Excel and PowerPoint files** in [chats](LLM-Suite-Chat#attachments) and [document folders](LLM-Suite-Chat#document-folders-0800). |
 | **0.95.11** | **Fixes from an audit**: more than 50 bugs, safer tools, and updated packages. |
 | **0.95.10** | Less GPU memory for small embedding models in [document folders](LLM-Suite-Chat#document-folders-0800). |
 | **0.95.9** | Less memory for reverse-engineering exports, dictation, document indexing and the API server. |
-| **0.95.8** | Training exports no longer hang on long text without a break. |
-| **0.95.7** | The setup no longer crashes now and then right after its start. |
 
 <details>
-<summary>Versions 0.90 to 0.95 in full</summary>
+<summary>Versions 0.90 to 0.97 in full</summary>
 
+- **0.97.0** — **Cleaner training data from [Datasets](LLM-Suite-Datasets).** Outputs that repeat another, open like a refusal or were cut off are flagged, and refusals can be rejected together.
+  - The export no longer uses cut-off outputs as the bad side of a pair.
+  - The same text for one input is written only once.
+- **0.96.0** — **Word, Excel and PowerPoint files in chats and document folders.** [Attach](LLM-Suite-Chat#attachments) a `.docx`, `.xlsx` or `.pptx` and the model gets its text, as with a PDF.
+  - [Document folders](LLM-Suite-Chat#document-folders-0800) index these files too, and sources name the slide.
+  - Before, some Word files were attached as unreadable data.
 - **0.95.11** — **Fixes from an audit.** The main ones:
   - **Rentals**: the rental list survives a locked file at the start, new time limits are sent again until they reach the instance, and an ignored stop stays visible ([vast.ai](LLM-Suite-vast-ai)).
   - **Python tool**: code in the sandbox could open network connections. It can't any more ([Python](LLM-Suite-MCP-Tools#python-0780)).

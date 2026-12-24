@@ -468,7 +468,7 @@ const poseMatch: AppSpec = {
         auto('allow_mirror', BOOL, 'Allow mirrored matches'),
         auto('min_score', int(0, 100), 'Lowest score shown'),
         auto('top_n', int(1, 100000), 'Most results shown'),
-        auto('save_to_dir', FOLDER, 'Folder for saved results', { nullOk: true }),
+        auto('save_to_dir', FOLDER, 'Folder for saved copies', { nullOk: true }),
         ask('device', text(200), 'Graphics card (a card name, cpu or auto)')
       ],
       secrets: []

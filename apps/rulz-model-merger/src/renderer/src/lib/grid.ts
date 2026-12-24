@@ -24,6 +24,7 @@ import {
   type GridStatus,
   type GridTemplateInfo
 } from '@shared/grid'
+import { resumedAtOf } from '@shared/gridFinish'
 import { loraRules, type MergeCheck, type MergeRecipe } from '@shared/merge'
 import { PER_BLOCK_UNAVAILABLE_TEXT, groupBlockInputs, loraNames, loraSummary, perBlockState, splitName } from './merge'
 import { twoGpuBusyReason, twoGpuKey, twoGpuReason, type TwoGpuSlice } from './twoGpu'
@@ -905,8 +906,11 @@ export const GRID_STATUS: Record<GridStatus, { label: string; tone: 'ok' | 'warn
   cancelled: { label: 'Cancelled', tone: 'idle', busy: false }
 }
 
-/** Which of two versions of the same grid to keep: a finished one is never replaced by a running one. */
+/** Which of two versions of the same grid to keep: a finished one is never replaced by a running one, unless its missing images
+ *  are being made since then ("Finish missing images" gives the grid a later resumedAt). */
 export function newerGrid(old: GridJob, incoming: GridJob): GridJob {
+  const later = resumedAtOf(incoming) - resumedAtOf(old)
+  if (later !== 0) return later > 0 ? incoming : old
   const oldDone = old.status !== 'running'
   const newDone = incoming.status !== 'running'
   if (oldDone && !newDone) return old

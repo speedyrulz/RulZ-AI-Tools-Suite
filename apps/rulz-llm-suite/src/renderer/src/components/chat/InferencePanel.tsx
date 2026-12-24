@@ -340,7 +340,7 @@ function DocumentsSection() {
       }
     >
       {!folders.length ? (
-        <div className="text-[11px] text-muted">Add folders of notes, PDFs or code in Settings ▸ Document folders; then tick them here and each message gets their most relevant parts.</div>
+        <div className="text-[11px] text-muted">Add folders of notes, PDFs, Office files or code in Settings ▸ Document folders; then tick them here and each message gets their most relevant parts.</div>
       ) : (
         <div className="space-y-1">
           {folders.map((f) => (
