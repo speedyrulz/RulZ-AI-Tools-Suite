@@ -20,7 +20,7 @@ import { RulzClient } from '../src/main/rulz/client'
 import { startMockRulz, type MockRequest, type MockTurn } from './helpers/mockRulz'
 
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-bring-'))
-afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }), 120_000)
 const hasGit = await gitInstalled()
 const MODEL = 'Qwen3-Coder-30B-A3B-Instruct-Q5_K_M'
 let counter = 0
