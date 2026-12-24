@@ -421,3 +421,26 @@ def _delete_windows():
             w.close()
             w.deleteLater()
     QApplication.processEvents()
+
+
+@pytest.mark.parametrize("px", [14, 19, 23])
+def test_a_refusal_is_shortened_until_it_fits_whatever_the_font(tmp_path, px):
+    host = Host()
+    w = opened([change(tmp_path, "a"), change(tmp_path, "b")], host)
+    w.setStyleSheet(f"QLabel {{ font-size: {px}px; }}")
+    w.resize(w.minimumSize())
+    w.splitter.setSizes([10000, 1])
+    w.now.insertPlainText(" typed")
+    host.refuse = "Could not write " + "C:\\a folder\\" + "very_long_name_" * 12 + ".txt: " + "because " * 60
+    w.step(1)
+
+    def fits():
+        for _ in range(5):
+            QApplication.processEvents()
+        return w.error.height() >= w.error.heightForWidth(w.error.width())
+    small = len(w.error.text())
+    assert fits() and w.error.text().startswith("Not saved") and w.error.toolTip() == "Not saved: " + host.refuse
+    w.resize(1600, 1000)
+    assert fits() and len(w.error.text()) >= small  # room again: the longer text is back
+    w.resize(w.minimumSize())
+    assert fits()
