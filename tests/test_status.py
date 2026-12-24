@@ -196,6 +196,58 @@ def test_a_sample_pause_does_not_count_into_the_eta(tmp_path):
     assert read(w)["eta_seconds"] == 2 * 95
 
 
+def test_timing_is_the_median_step_per_micro_batch_and_ignores_pauses_and_saves(tmp_path):
+    w, clock = make(tmp_path, steps=100)
+    w.micro_batches = 4
+    w.set_state("training")
+    assert "timing" not in read(w) and "gpu" not in read(w)  # optional: nothing until something was measured
+    for step in range(1, 21):
+        clock.now += 2
+        w.step(step, 1.0, 1e-4)
+    assert "timing" not in read(w)  # 19 step times say too little
+    w.set_state("sampling")
+    clock.now += 600  # a long render
+    w.set_state("training")
+    for step in range(21, 41):
+        clock.now += 30 if step == 30 else 2  # a checkpoint save inside one step
+        w.step(step, 1.0, 1e-4)
+    w.finish("done")
+    assert read(w)["timing"] == {"micro_batch": 0.5}
+
+
+def test_steps_too_short_for_the_clock_leave_no_time(tmp_path):
+    w, clock = make(tmp_path)
+    w.set_state("training")
+    for step in range(1, 41):
+        clock.now += 0.015625 if step % 4 == 0 else 0  # most steps end within one tick
+        w.step(step, 1.0, 1e-4)
+    w.finish("done")
+    assert "timing" not in read(w)
+
+
+def test_steps_are_timed_with_perf_counter_not_with_the_coarse_wall_clock(tmp_path, monkeypatch):
+    ticks = Clock(5.0)
+    monkeypatch.setattr(status_mod.time, "perf_counter", ticks)
+    w = StatusWriter(tmp_path / "job", "my-style", 100)
+    w.set_state("training")
+    for step in range(1, 31):
+        ticks.now += 0.25
+        w.step(step, 1.0, 1e-4)
+    w.finish("done")
+    assert read(w)["timing"] == {"micro_batch": 0.25}
+
+
+def test_render_and_encode_times_are_kept_per_unit(tmp_path):
+    w, _ = make(tmp_path)
+    for seconds in (900.0, 300.0, 300.0):  # the first set loads the scoring models
+        w.timed("render_unit", seconds, 2 * 30.0 * 50)
+    w.timed("render_unit", 5.0, 0)  # nothing was rendered: no number, no error
+    w.timed("encode_song", 4.0)
+    w.timed("encode_song", 2.0)
+    w.write(force=True)
+    assert read(w)["timing"] == {"render_unit": 0.1, "encode_song": 3.0}
+
+
 def test_encode_progress_throttles_but_writes_the_end(tmp_path):
     w, clock = make(tmp_path)
     w.set_state("encoding")
