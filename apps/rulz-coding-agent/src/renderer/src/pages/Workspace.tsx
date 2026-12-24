@@ -109,6 +109,8 @@ function TopBar() {
   const tip = (text: string): string => (reviewing ? REVIEW_WAIT : text)
   // Only what the bar shows: the tasks and the run change with every piece of output.
   const undoTask = useWorkspace((s) => undoableTask(s.tasks))
+  // Which task is the last one is about to change.
+  const bringingBack = useWorkspace((s) => s.bringingBack)
   const appRunning = useWorkspace((s) => !!s.run?.running)
   const close = useWorkspace((s) => s.close)
   const startRun = useWorkspace((s) => s.startRun)
@@ -184,7 +186,7 @@ function TopBar() {
       </Tooltip>
       <Tooltip content={tip(undoTask ? `Put the project back to how it was before “${undoTask.title}”` : 'Nothing to undo yet')}>
         <span>
-          <Button className="h-9.5 px-3 text-sm" aria-label="Undo last task" disabled={!undoTask || busy} onClick={() => undoTask && setConfirmUndo(undoTask)}>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Undo last task" disabled={!undoTask || busy || bringingBack} onClick={() => undoTask && setConfirmUndo(undoTask)}>
             <Undo2 size={15} /> {label('Undo last task')}
           </Button>
         </span>
@@ -259,7 +261,7 @@ function TopBar() {
             <Button onClick={() => setConfirmUndo(null)}>Cancel</Button>
             <Button
               variant="primary"
-              disabled={busy || undoStale}
+              disabled={busy || bringingBack || undoStale}
               onClick={() => {
                 setConfirmUndo(null)
                 if (confirmUndo) void undo(confirmUndo.id)

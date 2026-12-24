@@ -488,6 +488,21 @@ describe.skipIf(!hasGit)('"Bring it back" after Undo', { timeout: 60_000 }, () =
     })
   })
 
+  it('tells the window of the tasks before the button, so "Undo last task" is never about another task meanwhile', async () => {
+    const h = await harness([write('a.txt'), done, write('b.txt'), done])
+    await using(h, async () => {
+      await h.run('Write a')
+      const b = await h.run('Write b')
+      const told = async (what: Promise<void>): Promise<string[]> => {
+        h.events.length = 0
+        await what
+        return h.events.map((e) => e.type).filter((t) => t === 'tasks' || t === 'undos').slice(0, 2)
+      }
+      expect(await told(h.session.undo(b.id).then(() => undefined))).toEqual(['tasks', 'undos'])
+      expect(await told(back(h))).toEqual(['tasks', 'undos'])
+    })
+  })
+
   it('goes back through several undos, newest first, also after a restart', async () => {
     const h = await harness([write('a.txt'), done, write('b.txt'), done])
     await using(h, async () => {

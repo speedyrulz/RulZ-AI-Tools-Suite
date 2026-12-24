@@ -1048,8 +1048,9 @@ export class ProjectSession {
       point && !again
         ? [...(this.data.undos ?? []), { point, notice, title: target.title, tasks: tasks.map((t) => t.id), last: this.data.tasks.at(-1)!.id, note, ...checks, reviews, notices }]
         : []
-    this.setUndos(list.slice(-MAX_UNDOS))
+    // In this order: with the new button and the old tasks, "Undo last task" would be about the task just undone.
     this.emit({ type: 'tasks', tasks: this.data.tasks })
+    this.setUndos(list.slice(-MAX_UNDOS))
     await this.saveNow()
     await this.forgetUndos(list.slice(0, -MAX_UNDOS))
   }
@@ -1144,8 +1145,9 @@ export class ProjectSession {
       })
       const later = takeBackUndo(this.data, undo)
       this.notice(`Brought back: "${undo.title}"${andLater(later)}. The project is back to how it was before that undo.`, 'ok', undo.tasks[0])
-      this.setUndos(this.data.undos!.filter((u) => u !== undo))
+      // The tasks first: without the undo and with the old tasks, "Undo last task" would be about an older one.
       this.emit({ type: 'tasks', tasks: this.data.tasks })
+      this.setUndos(this.data.undos!.filter((u) => u !== undo))
       // The work is back whether or not this can be written now, so it must not read like a failure.
       const saved = await this.saveNow().then(() => true, () => false)
       if (saved) await this.forgetUndos([undo])
