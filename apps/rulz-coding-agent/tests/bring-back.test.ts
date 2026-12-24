@@ -20,7 +20,7 @@ vi.mock('node:fs', async (original) => {
 })
 
 const base = mkdtempSync(join(tmpdir(), 'rulz-bring-back-'))
-afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }), 120_000)
 afterEach(() => void vi.restoreAllMocks())
 const onWindows = process.platform === 'win32'
 /** More of them on demand: BRING_BACK_SEEDS=300. */
