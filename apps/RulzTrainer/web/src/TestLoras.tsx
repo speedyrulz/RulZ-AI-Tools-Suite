@@ -5,15 +5,16 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { ApiError, getJson } from './api'
 import { DASH_SVG, slotLook } from './compareModel'
 import * as I from './icons'
+import { BrowseButton } from './PathBrowse'
 import { HandNote, IntruderPanel } from './IntruderPanel'
 import { FILLED, HAND_READ_FAILED, HAND_TARGET_CHANGED, Handoff, PC_FIRST, applyHandoff } from './intruderModel'
 import { navigate } from './nav'
 import { StateBadge } from './TestParts'
 import { formFits, pressStart, saveForm, savedForm, startSnap, subscribeStart } from './testStore'
 import {
-  Group, KINDS, Kind, OptFile, OptOther, PanelState, PC, TestOptions, TargetRow,
+  Group, KINDS, Kind, MAX_COMPANIONS, addCompanion, removeCompanion, setCompanion, OptFile, OptOther, PanelState, PC, TestOptions, TargetRow,
   addExtra, addFile, addPrompt, addSoup, draftOf, draftSig, driverLines, fileText, groupsOf, initialState, restoreState,
-  removePrompt, removeRow, removeSoup, setExtraFiles, setField, setFile, setPrompt, testHref, toggleDevice, toggleTick, whenText, whereLabel
+  removePrompt, removeRow, removeSoup, setExtraFiles, setField, setFile, setPrompt, testHref, toggleBase, toggleDevice, toggleTick, whenText, whereLabel
 } from './testsModel'
 import { useCheck, useTestOptions, useTestsList } from './useTests'
 import { useModal } from './ui'
@@ -255,7 +256,38 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
                   <input className="rz-input" value={st.strengths} aria-label="Strengths" onChange={(e) => update((s) => setField(s, 'strengths', e.target.value))} />
                 </label>
                 <p className="cp-hint tl-wide">Separate the numbers with commas, semicolons or spaces.</p>
+                <label className="tl-gpu tl-base tl-wide">
+                  <input type="checkbox" checked={st.base} onChange={() => update(toggleBase)} />
+                  <span>Also render without the LoRA</span>
+                </label>
+                <p className="cp-hint tl-wide">Adds one shared column with no LoRA (strength 0), one more picture per prompt and seed. Framing, softness and the suggestion are judged against it. Files under Also load are on in this column too.</p>
                 {built?.problems.map((p) => <p key={p} className="cp-err tl-wide" role="alert">{p}</p>)}
+              </section>
+
+              <section className="tl-sec" aria-label="Also load">
+                <h3 className="tl-h">Also load (optional)</h3>
+                <p className="cp-hint">Up to {MAX_COMPANIONS} other LoRAs, each at a fixed strength, on in every picture of the test: a detail or style LoRA you will use together with yours.</p>
+                {onInstance && <p className="cp-note"><I.Info className="rz-icon" aria-hidden />Also load works on this PC only for now.</p>}
+                {st.companions.map((c, i) => (
+                  <div key={c.uid} className="tl-group">
+                    <div className="tl-group__h">
+                      <b>Extra LoRA {i + 1}</b>
+                      <span className="grow" />
+                      <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Remove extra LoRA ${i + 1}`} title="Remove" onClick={() => update((s) => removeCompanion(s, c.uid))}><I.X className="rz-icon" aria-hidden /></button>
+                    </div>
+                    <div className="pb">
+                      <input className="rz-input" aria-label={`File of extra LoRA ${i + 1}`} placeholder="A .safetensors file" value={c.path} onChange={(e) => update((s) => setCompanion(s, c.uid, { path: e.target.value }))} />
+                      <BrowseButton kind="file" label={`extra LoRA ${i + 1}`} value={c.path} onPick={(v) => update((s) => setCompanion(s, c.uid, { path: v }))} />
+                    </div>
+                    <p className="cp-hint">The file: type its path or browse for it.</p>
+                    <label className="bc-field">
+                      <span>Strength</span>
+                      <input className="rz-input" type="number" min={0} max={2} step={0.05} aria-label={`Strength of extra LoRA ${i + 1}`} value={c.strength} onChange={(e) => update((s) => setCompanion(s, c.uid, { strength: e.target.value }))} />
+                    </label>
+                    <p className="cp-hint">From 0 to 2; 1.0 is the file as it was trained.</p>
+                  </div>
+                ))}
+                <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={st.companions.length >= MAX_COMPANIONS} onClick={() => update(addCompanion)}><I.Plus className="rz-icon" aria-hidden />Add an extra LoRA</button>
               </section>
 
               <details className="tl-sec tl-soups">

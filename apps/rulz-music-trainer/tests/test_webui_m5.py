@@ -103,7 +103,7 @@ def env(tmp_path, monkeypatch, caplog):
     app_dir = tmp_path / "app"
     app_dir.mkdir()
     monkeypatch.setenv("RULZMUSIC_APP_DIR", str(app_dir))
-    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None: ["song.wav"])
+    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None, exclude=None: ["song.wav"])
     st = state.reset()
     audio.ROOTS.clear()
     compare_page.TOKENS.clear()
@@ -249,7 +249,7 @@ def test_race_adapter_parse_values_errors(text, needle):
 
 
 def test_race_adapter_apply_setting_and_make_race_run_names(tmp_path, monkeypatch):
-    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None: ["a.wav"])
+    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None, exclude=None: ["a.wav"])
     base = {
         "family": "acestep15", "dataset": str(tmp_path / "ds"), "output_dir": str(tmp_path / "my-race"),
         "name": "my-race", "model": {"variant": "base", "adapter": "lora", "rank": 8, "alpha": 16.0},

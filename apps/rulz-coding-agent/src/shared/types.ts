@@ -31,6 +31,8 @@ export interface AppSettings {
   remotePort: number
   /** Secret the phone sends to connect; made the first time phone access is turned on. */
   remoteToken: string
+  /** Keep this computer awake the whole time phone access is on, so the phone can always connect. Only this computer changes it. */
+  remoteStayAwake: boolean
   /** Leave the thought-process box open once the answer starts, instead of folding it away. */
   keepThinkingOpen: boolean
   /**
@@ -625,6 +627,19 @@ export interface RunPreview {
   moreProblems?: boolean
   /** The preview could not be opened, so the page was opened in the browser instead: a sentence for the owner. */
   instead?: string
+}
+
+/** The width of the page in run:screenshot: a phone's (390 x 844) or a computer's (1280 x 800). */
+export type AppShotView = 'phone' | 'computer'
+
+/** A picture of the open project's web page, as a fresh visit shows it: not signed in, first screen only. */
+export interface AppShot {
+  jpegBase64: string
+  /** Size of the picture in pixels. */
+  width: number
+  height: number
+  view: AppShotView
+  takenAt: number
 }
 
 export type RunEvent =
