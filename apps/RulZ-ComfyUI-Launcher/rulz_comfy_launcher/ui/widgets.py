@@ -244,7 +244,9 @@ class LogHighlighter(QSyntaxHighlighter):
         self._format.setForeground(theme.colour("danger-text"))
 
     def highlightBlock(self, text: str) -> None:
-        if text and not text.startswith(_LAUNCHER_PREFIX) and _ERROR_LINE.search(text):
+        if (text and not text.startswith(_LAUNCHER_PREFIX)
+                and (_ERROR_LINE.search(text) or "IMPORT FAILED" in text
+                     or ("Cannot import " in text and " module for custom nodes" in text))):
             self.setFormat(0, len(text), self._format)
 
 

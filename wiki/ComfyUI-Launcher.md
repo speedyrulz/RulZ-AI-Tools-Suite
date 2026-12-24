@@ -24,6 +24,10 @@ options, environment), then start one or several with a click and watch their lo
 - **Asks before a render is stopped:** **Stop**, **Restart** and **Stop all** ask first when a server is rendering, and
   can wait until its queue is done. New in 2.3.0.
 - **Keeps the PC awake** while a queue is running (can be switched off in **Preferences**). New in 2.3.0.
+- **Start-up report:** "2 custom nodes failed to load" under the server's name, with the reasons, the slowest nodes
+  and what is new. New in 2.5.0.
+- **Open folder:** the Output, Input, Models or Custom nodes folder of a configuration, opened in Explorer. New in
+  2.5.0.
 - **Crash restart:** a configuration can restart by itself after a crash, a set number of times.
 - **Notifications:** Windows messages when a server is ready, crashes, is restarted or stops, and when WSL runs low on RAM.
 - **RAM:** how much RAM WSL has left (Windows RAM while only Windows servers run), next to the GPU readings, and a
@@ -69,6 +73,7 @@ options, environment), then start one or several with a click and watch their lo
 
 | Version | Highlights |
 | --- | --- |
+| **2.5.0** | **Custom node start-up report.** When custom nodes fail to load, a line under the server's name says how many. **Start-up report** beside the tabs shows the failed ones with their reasons, the 10 slowest, what is new since the last start and the total import time, with **Copy**. Lines about failed nodes are red in the log. **Open folder** beside the tabs opens the Output, Input, Models or Custom nodes folder, following `--base-directory` and the folder options; for ComfyUI in WSL, WSL finds the folder. |
 | **2.3.0** | **Asks before a render is stopped.** **Stop**, **Restart** and **Stop all** ask first when a server is rendering: now, **When the queue is done**, or **Cancel**. **Stop when the queue is done** is also in the small menu next to **Stop**. What waits is shown in the list and the header, with a **Cancel** button. A waiting restart uses the settings of the moment you clicked, and if it cannot be done, the old server keeps running. The question on closing the launcher names the servers that would lose their job. **Keep the PC awake while a queue is running** (**Preferences**, on by default): Windows does not go to sleep by itself during a render. `rcl` and the control service still stop at once, without asking. The notice about changed settings and the server's status now stand under the header, so the buttons fit in a small window. |
 | **2.2.6** | Small fixes. **Import from ~/.bashrc** keeps replaced variables where they are (rows that use them still come after). A start that fails on an option a new ComfyUI no longer has says so in the log, reads the option list again and is not crash-restarted. `rcl --stop` and `POST /stop` also stop a running server whose configuration was deleted. Windows configurations show a Windows example path, and a few texts no longer mention only WSL. |
 | **2.2.5** | Less memory. With a very long log (**Log lines kept per instance** at 200,000), searching or saving it no longer needs 60 to 190 MB extra for a moment. Commands from **rcl** and the control service no longer leave a little memory behind each time. |

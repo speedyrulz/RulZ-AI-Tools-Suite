@@ -29,6 +29,7 @@
 | Path | Content |
 | --- | --- |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.startreports.json` | The custom node names of each configuration's last start, for "new since the last start" |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The control service's token, readable only by your Windows user (made when you switch the service on) |
@@ -76,6 +77,9 @@
 | The normal page opens instead of RulZFlow | Read the status bar. "Not installed" means the extension is missing or ComfyUI was not restarted after installing it; "missing page files" means the extension's built page is not there. |
 | RulZFlow opens but the page does not load | The server did not answer within 3 seconds. Check the **Log** tab, then use **Open in browser** again. |
 | No GPUs are listed | Install the NVIDIA driver on Windows, so that `nvidia-smi` works. |
+| Custom nodes failed to load | Click the line under the server's name, or **Start-up report** beside the tabs: it shows ComfyUI's reason for each. The full error is in the **Log** tab, in red. |
+| There is no **Start-up report** button | ComfyUI printed no table of custom nodes (they are switched off, or there are none), the server has not reached that point yet, or it kept running while the launcher was closed. |
+| **Open folder** says the folder does not exist | It is not created for you. ComfyUI makes the output folder when it saves its first file. Check the path in the message and your folder options. |
 | A server fails at start | The **Log** tab has ComfyUI's own message. Check the folder and the Python path. |
 | The log says ComfyUI does not know an option | It may have been removed by an update. Untick it under **ComfyUI options** (or remove it from **Extra arguments**) and start again. The launcher reads the option list again by itself, and does not crash-restart this failure. |
 | A Windows configuration says Python was not found | Look at the **Found:** line under **Python**. With the field empty, the launcher looks for `venv\Scripts\python.exe` and `.venv\Scripts\python.exe` in the ComfyUI folder, then `..\python_embeded\python.exe`. Check that **ComfyUI folder** is the one that holds `main.py` (for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`), or type the path of the Python. |
