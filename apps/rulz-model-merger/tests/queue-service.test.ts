@@ -383,6 +383,25 @@ describe('the loop', () => {
     expect(names(r.q)).toEqual(['a:done', 'b:running'])
   })
 
+  it('isRunning: true while it runs or waits for another job, false once paused or out of jobs', async () => {
+    const r = rig()
+    r.host.busy = 'a merge'
+    await r.q.add(req('extract', 'a'))
+    expect(r.q.isRunning()).toBe(false)
+    r.q.start()
+    await flush()
+    expect(r.q.isRunning()).toBe(true)
+    r.q.pause()
+    await flush()
+    expect(r.q.isRunning()).toBe(false)
+    r.host.busy = null
+    r.q.start()
+    await flush()
+    r.adapters.extract.emit('extract-1', 'done')
+    await flush()
+    expect(r.q.isRunning()).toBe(false)
+  })
+
   it('a pause before the job has started stops it from starting', async () => {
     const r = rig()
     r.host.busy = 'a merge'
@@ -657,6 +676,35 @@ describe('the file', () => {
     expect(r.adapters.extract.started).toHaveLength(0)
     await expect(r.q.retry(s.entries[0].id)).rejects.toThrow(/not known/)
     await expect(r.q.retry(s.entries[1].id)).rejects.toThrow(/not valid/)
+  })
+
+  it('an entry that could not be read keeps its kind over later app starts, so Try again still works', async () => {
+    const first = rig()
+    first.adapters.extract.validate = () => {
+      throw new Error('The recipe is not valid.')
+    }
+    const base = { addedAt: 1, target: null, wsl: null, stamp: null, jobId: null, error: null, note: null, startedAt: null, finishedAt: null, status: 'waiting' }
+    first.store.loaded = {
+      file: { version: QUEUE_VERSION, stopOnFailure: true, entries: [{ ...base, id: 'b', kind: 'extract', title: 'y', recipe: { name: 'b' } }] },
+      notice: null,
+      locked: null
+    }
+    await first.q.load()
+    await flush()
+    const saved = JSON.parse(JSON.stringify(first.store.last())) as { stopOnFailure: boolean; entries: unknown[] }
+    expect(saved.entries[0]).toMatchObject({ kind: 'invalid', rawKind: 'extract' })
+
+    // The next start, with an app that can read the recipe.
+    const second = rig()
+    second.store.loaded = { file: { version: QUEUE_VERSION, ...saved } as never, notice: null, locked: null }
+    await second.q.load()
+    const id = second.q.get().entries[0].id
+    expect(second.q.get().entries[0].status).toBe('error')
+    second.q.start()
+    await flush()
+    expect(second.adapters.extract.started).toHaveLength(0) // never run by itself
+    const s = await second.q.retry(id)
+    expect(s.entries[0]).toMatchObject({ kind: 'extract', status: 'waiting' })
   })
 
   it('a newer file refuses adding and changing, with the reason', async () => {

@@ -87,6 +87,7 @@ python -m venv .venv
 | Find scene cuts     | Scene cuts | X         |
 | Mark the scene at the playhead | | Shift+X  |
 | Add every scene to the clip list | | Ctrl+Shift+X |
+| Fill with clips     |        | Ctrl+Shift+F  |
 | Show or hide the sound waveform | | W       |
 | Open last export    |        | Ctrl+Shift+O  |
 | Save frame as PNG   | 💾     | S             |
@@ -146,8 +147,9 @@ and choose "Export frames as PNG" to do the same for each of them.
 
 - **What is written**: one PNG per source frame from In (included) to Out (not
   included), nothing dropped and nothing repeated. There is no frame-rate
-  change, so Quick export's 24 fps default does not apply here; variable-rate
-  video gives each frame it really has, in order.
+  change, so neither Quick export's 24 fps default nor a
+  [video model](#frames-for-a-video-model) applies here; variable-rate video
+  gives each frame it really has, in order.
 - **Where**: a new folder in the output folder per clip, named
   `<video name>_<In timecode>_f<In frame>_frames` (with `_repair` and `_crop`
   added when those are on; an existing folder gets `_1`, `_2`, ... instead of
@@ -337,7 +339,8 @@ use the manual Distortion panel.
 Press **L** (or the Fixed length button) to pick a clip by length instead of
 by In/Out marks. Type the length in **seconds** (to 0.01 s) or in **frames**;
 the other box updates to match. Whichever you typed last is what gets exported
-exactly. A length longer than the video is clamped to the video (for that
+exactly (with a [video model](#frames-for-a-video-model) chosen, the boxes work
+differently). A length longer than the video is clamped to the video (for that
 video only: the next one gets your length back).
 
 While fixed length is on:
@@ -376,10 +379,47 @@ While fixed length is on:
   frame of the selection without moving the selection.
 - Export uses the selection. Lossless is still offered if both ends happen to
   land on keyframes (and no crop, flip, colour match or distortion repair is
-  active); otherwise NVENC.
+  active); otherwise NVENC. A video model adds a condition (below).
 - Crop works at the same time.
 
 Turning fixed length off restores your In/Out marks.
+
+### Frames for a video model
+
+Video models are trained at one frame rate and take only certain clip lengths.
+With Fixed length on, pick the model in the **Frames for** menu and every clip
+comes out with a frame count it accepts:
+
+| Frames for         | Frame rate | Valid counts              | Shortest |
+| ------------------ | ---------- | ------------------------- | -------- |
+| Source video       | the clip length is set as above (the default) | | |
+| Wan 2.2 14B        | 16         | 4k+1 (5, 9, ... 81, ...)  | 5        |
+| Wan 2.2 5B / PAN 2 | 24         | 4k+1                      | 5        |
+| LTX                | 24         | 8k+1 (9, 17, ... 121, ...) | 9       |
+| MiniMax H3         | 24         | 17n+5 (5, 22, ... 124, ...) | 5      |
+| Custom             | you choose | any                       | 1        |
+
+- The frames box now counts **exported** frames, at the model's rate, and the
+  seconds box shows how long they last. Typing in either box snaps to the
+  nearest valid count, and the frame arrows step from one valid count to the
+  next.
+- The clip is re-encoded at the model's rate with exactly that many frames.
+  This rate replaces the one from Preferences or the Export dialog, whose
+  Frame rate box is fixed while a model is on.
+- **Lossless** is offered only when the video already has that rate (a short
+  clip of a 23.976 fps video counts as 24), its frame rate does not vary, and
+  the cut would not end with an extra frame, on top of the usual conditions.
+- After the export the app counts the frames in the file. If the count is off,
+  the clip is still saved and you are told to check it (in the clip list its
+  status is "saved, check").
+- The sound may run a few hundredths of a second past the picture.
+- If the video is too short for the count, this video gets the next lower valid
+  one; if even the shortest does not fit, the model is off for this video. The
+  next video gets your choice back.
+- **Frames as PNG** still writes the source video's frames, one per source
+  frame of the selection.
+- The choice is remembered between runs. It is not part of the launcher's
+  settings backup, and Preferences does not change it.
 
 ## Clip list
 
@@ -393,10 +433,12 @@ each export before marking the next.
   with the rotation, flip, crop, "Scale to" size, colour match and distortion
   repair as they are at that moment, so you can change any of them for the
   next clip without touching the ones already listed. With Fixed length on,
-  pressing A and then N adds back-to-back clips.
+  pressing A and then N adds back-to-back clips. A clip added while a
+  [video model](#frames-for-a-video-model) is chosen also keeps its frame rate
+  and count.
 - The list shows each clip's In, Out and length, what is applied to it
-  ("turned", "crop", "colour", "repair"; hover a row for the details) and its
-  status. A strip above the timeline bar shows where the clips are: solid red
+  ("81f" for a video model's frame count, "turned", "crop", "colour",
+  "repair"; hover a row for the details) and its status. A strip above the timeline bar shows where the clips are: solid red
   while a clip waits, outlined once it is saved.
 - **Export list** (Ctrl+Shift+A) exports every clip that is not saved yet, one
   after another, in the background. The encode settings are Quick export's
@@ -404,7 +446,9 @@ each export before marking the next.
   go to the output folder with the usual names. A clip is cut losslessly when
   Quick export is allowed to do that and the clip qualifies; otherwise it is
   re-encoded with NVENC. The status bar shows which clip is being written,
-  with a progress bar and **Cancel**.
+  with a progress bar and **Cancel**. A clip with a video model's frame count
+  keeps its own rate and count, so Quick export's frame rate does not apply to
+  it.
 - You can keep working while the list exports: mark and add more clips (press
   Export list again to queue them), or open another video. The export goes on
   with the first video's clips. Quick export and Export wait until the list
@@ -441,6 +485,22 @@ each export before marking the next.
   "finding keyframes…"): it needs them to tell which clips can be cut
   losslessly.
 
+### Fill with clips
+
+**Scenes → Fill with clips…** (Ctrl+Shift+F) adds back-to-back clips of the
+fixed length to the clip list in one go. It turns Fixed length on if it is off;
+set the length (and a [video model](#frames-for-a-video-model)) first.
+
+- Choose what to fill: **every scene** (needs [scene cuts](#scene-cuts), X),
+  the **marked range** (your In/Out marks) or the **whole video**.
+- **Gap between clips** is counted in source frames (0 by default), and
+  **At most per scene/range** limits the number ("no limit" by default).
+- Every clip lies wholly inside its scene or range, so none runs across a cut.
+  The dialog shows how many clips it will add and how many scenes are too
+  short.
+- The clips get the picture settings as they are now, as with Add to list.
+  Clips already listed aren't added twice.
+
 ## Scene cuts
 
 Find where the shots of a video change (the hard cuts between scenes), then
@@ -469,7 +529,8 @@ clip list.
   Out set, only the scenes between them, cut to the marks. With Fixed length
   on, it adds one clip of that length at the start of every scene that is long
   enough for it and leaves out the shorter ones. Scenes already in the list
-  aren't added twice, and adding more than 25 at once asks first.
+  aren't added twice, and adding more than 25 at once asks first. For more
+  than one clip per scene, use [Fill with clips](#fill-with-clips).
 - **Sensitivity** (Scenes menu: Low, Normal, High) sets how big a change
   counts as a cut. Normal suits most video; High also finds cuts between
   shots that look alike (same place, same colours); Low only the clearest
@@ -586,7 +647,9 @@ path; that file is used instead.
   **24**. "Same as source" keeps the original timing; picking or typing a rate
   (24, 30, 60, 24000/1001, 48, ...) resamples the clip by duplicating or
   dropping frames. NTSC presets use exact fractions, so 23.976 is really
-  24000/1001. Audio is unaffected.
+  24000/1001. Audio is unaffected. With Fixed length and a
+  [video model](#frames-for-a-video-model), the box is fixed to the model's
+  rate.
 
 ### Quick export
 
@@ -594,7 +657,9 @@ path; that file is used instead.
 selection (In/Out marks or the fixed-length box), or the **whole video** when
 nothing is selected, straight to the output folder using the default NVENC
 settings from Preferences (out of the box: H.264, CQ 18, preset p5, 24 fps,
-audio copied when MP4-compatible). The current rotation, flip, crop, scale,
+audio copied when MP4-compatible). With Fixed length and a
+[video model](#frames-for-a-video-model), the model's rate and frame count are
+used instead of the frame rate setting. The current rotation, flip, crop, scale,
 colour match and distortion repair are applied. It re-encodes unless the Quick
 export tab in Preferences allows lossless cuts and the clip qualifies. Progress
 and a Cancel button appear in the status bar (Cancel deletes the partial file),
@@ -622,6 +687,9 @@ clips exported before this fix, this repairs one without touching the video:
 - `simplecut/timeline.py` — timeline widget (marks, fixed-length box)
 - `simplecut/cropview.py` — video preview with interactive crop box
 - `simplecut/export.py` — ffmpeg command builder + async job
+- `simplecut/framegrid.py` — the video models' frame rates and valid frame
+  counts
+- `simplecut/fill.py` — Fill with clips: where the clips start, and its dialog
 - `simplecut/joins.py` — joined recordings: finding the parts of a file and the
   copy with one continuous clock
 - `simplecut/scenes.py` — scene-cut detection: the scan, picking cuts, storage

@@ -5,5 +5,7 @@ __pycache__/
 /output/
 /models/
 /llama.cpp/
+/llama.cpp.new/
+/llama.cpp.old/
 .webui_*.json
 .webui_*.lock

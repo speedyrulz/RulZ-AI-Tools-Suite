@@ -1,6 +1,8 @@
 # Rulz Training Captioner
 
-A Windows desktop app for captioning image datasets (LoRA / fine-tune training data) with a **local vision LLM**. Nothing is uploaded anywhere: the model runs on your own GPU(s). Since 1.8.0 you can also rent a GPU on vast.ai for one job with [Caption on vast.ai](Training-Captioner-vast.ai) (then the images are uploaded to that instance).
+A Windows desktop app for captioning image datasets (LoRA / fine-tune training data) with a **local vision LLM**. By default nothing is uploaded: the model runs on your own GPU(s).
+
+Images leave this PC only if you enter the address of a server elsewhere as an external server, or rent a GPU for one job with [Caption on vast.ai](Training-Captioner-vast.ai) (since 1.8.0).
 
 ![Caption grid, dark theme](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/01-main-dark.png)
 
@@ -13,6 +15,10 @@ A Windows desktop app for captioning image datasets (LoRA / fine-tune training d
 - Save your own **system prompts** for different caption styles, with placeholders for each image's folder, file name and trigger word.
 - A **caption check** marks captions that look wrong, miss a required word or contain a banned one, and re-captions just those.
 - **Multi-GPU**: split one big model across cards, or run one copy per card and caption images in parallel.
+- **Video clips** are captioned from still frames (needs ffmpeg).
+- Fix many captions at once: find and replace, add text, rename or delete **tags and words**, with undo.
+- **Compare prompts** on a few images, give a folder its own prompt, or have the model **revise** existing captions.
+- **Export** a finished dataset, or send its folder on to RulZ AI Trainer.
 - Dark theme (default) and light theme.
 
 ## Start here
@@ -39,9 +45,16 @@ A Windows desktop app for captioning image datasets (LoRA / fine-tune training d
 
 | Version | What changed |
 | --- | --- |
+| 2.8.4 | **Fixes from an audit.** Text you typed that could not be saved is tried again, and asked about, before the app closes or the image leaves the list. The mouse wheel no longer swaps the prompt you are typing, and **Save As** asks before it replaces another prompt. A hosted server typed without `https://` is reached with https, so the API key is not sent unencrypted. **Export dataset:** `2024_trip` no longer counts as 2024 repeats. **vast.ai:** a stalled model download goes on by itself, a dropped connection no longer costs the upload, and a missing ssh is said before anything is rented. `run.bat` finishes an interrupted install. |
 | 2.8.3 | **Less RAM, same captions.** llama-server no longer keeps a copy of every finished prompt, which could grow to 8 GB of RAM per server during a long run (on vast.ai too). Large PNG and WebP files are decoded side by side only as far as they fit in about 1 GB together: eight 8192×8192 images at once took 2 GB or more. Preparing several very large grey or see-through images at once can take up to twice as long for it. The large preview gives its image back when you close it (about 260 MB for an 8192×8192 one). VRAM use is unchanged. |
 | 2.8.2 | **Faster start and big selections.** The window opens about a fifth sooner. In the new look, captioning, undoing, removing or filtering a big selection no longer freezes the window for seconds or longer: the selection is looked through once, not again for every group of cards that leaves it. Changing the filter or the search with thousands of images selected takes a fraction of a second in both looks. **Tags and words** counts only the captions that changed. The large preview reads the next image ahead, so **Page Down** no longer waits on large files. Changing **Page size** or **Light mode**, adding images to a long list, and renaming or deleting a rare tag are quicker too. |
 | 2.8.1 | **Faster with big lists.** The window no longer freezes for seconds after each caption while **Tags and words** is open, and saving a caption no longer goes through the whole list to count the video clips. **Compare prompts** reads its images once, typing a name in **Export dataset** no longer works the plan out again for every letter, and **Folder settings** opens at once with hundreds of folders. Closed windows such as Settings give their memory back. vast.ai: images are prepared several at a time, so less rented time goes by before captioning starts, and the list of runs no longer grows with the image list of every finished run. |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | What changed |
+| --- | --- |
 | 2.8.0 | **Fixes from an audit** (68 bugs). Undo and Redo work again after a captioning run or a failed server start, and a run stays one undo step while you type. Text you typed is kept when its caption file can't be written, and Undo brings back a caption another program wrote meanwhile. **Remove banned words** leaves the rest of the caption alone. A server that stops near the end of a job no longer costs its last images. New look: **Apply** in Settings saves only what is in the panel, and changing Page size no longer closes the app. vast.ai: runs with thinking on start on one GPU, **Destroy** chosen while a run ends is carried out, every open run can be reached, and a second window leaves the first one's run alone. |
 | 2.7.0 | **A workflow step without the window.** The workflows of the coming RulZ AI Studio can caption a folder in the background with llama-server: `{trigger}` in the prompt is filled in, a caption you corrected is kept as you wrote it, and a caption the check flags is written once more. The window's word lists and folder settings are not used. Nothing changes in the window, and there is nothing new to use until the workflow screens come. |
 | 2.6.0 | **Revise existing captions** (after Fizgig): a tick under *Skip images that already have a caption*. The model is shown each image's caption as well as the image and corrects it: what is wrong is changed, what is right stays in the same words, names and style words included. An image with no caption is captioned from scratch. Works on vast.ai too, and Undo brings the old captions back. See [Using the grid](Training-Captioner-Using-the-Grid). |
@@ -64,12 +77,6 @@ A Windows desktop app for captioning image datasets (LoRA / fine-tune training d
 | 1.7.0 | New look: the same dark and light colours, fonts, buttons and keyboard focus outline as the launcher. The app has its own icon, captions. |
 | 1.6.0 | **Caption check**: captions that look wrong (cut off, refusals, chat text, "This image shows…", markdown or model tokens, repeats, odd lengths, duplicates, your flagged words) get an amber **!** and a short reason on their card, with a **Needs review** filter (and **Failed**); **Edit ▸ Find and Replace** (`Ctrl+H`) and **Add Text to Captions** change many captions at once; **undo and redo** (`Ctrl+Z` / `Ctrl+Y`) of caption changes, a whole captioning run as one step. See [Using the Grid](Training-Captioner-Using-the-Grid#needs-review-caption-check) |
 | 1.5.0 | What you type in a caption box is no longer erased when the card updates (its thumbnail loading, its status dot); clicking into a box without typing no longer rewrites the file or throws away the model's new caption; captions are saved as a new file that replaces the old one, so a full disk or a crash never leaves a caption empty; a caption file another program changes during a run is kept; a caption file that can't be read is shown in red and never replaced unseen; images removed during a run are skipped; CMYK JPEGs are sent with the right colours; local servers work behind a system proxy; Stop during a server start is no longer missed; a broken `settings.json` or `prompts.json` is kept as a `.bad` copy instead of stopping the app or losing your prompts; Notepad "Unicode" caption files read correctly; clearing thousands of captions, and starting and finishing big runs, is much faster; search waits until you pause typing |
-
-<details>
-<summary>Older versions</summary>
-
-| Version | What changed |
-| --- | --- |
 | 1.4.0 | Big folders are added in the background, so the window stays usable, and new datasets (no captions yet) load about three times faster; images in subfolders stay grouped by folder; the blue "being captioned" dot now shows; a caption that can't be saved counts as failed; the GPUs tab shows *no GPU ticked* when none is saved instead of showing every GPU ticked; Stop Servers frees the GPU almost instantly; a reply that takes the full 15 minutes is no longer retried three times; smoother scrolling with long captions and less memory for thumbnails |
 | 1.3.0 | A caption is never saved as just your prefix: an empty reply or unfinished thinking now counts as a failure, and a caption cut off by *Max new tokens* is saved with a warning; GPU numbers now match `nvidia-smi` on mixed cards; if one server stops responding the others finish its images; the servers close with the app even if it crashes; a port that's already in use is reported before starting; Start/Stop Servers can't break a running job; very large PNG, TIFF and WebP pictures load; a warning when two images would share one caption file (`photo.png` + `photo.jpg`); smoother thumbnails; *Thinking limit: Unlimited* really has no token cap |
 | 1.2.0 | Faster captioning (pictures are shrunk while they load and the next one is prepared while the model works); busy-server errors are retried; a caption you type during Caption All is no longer overwritten; Start Servers with the same settings doesn't reload the model. |

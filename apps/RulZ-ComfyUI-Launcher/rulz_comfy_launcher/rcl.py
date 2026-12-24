@@ -282,6 +282,7 @@ def servers_left_running(config_path: Path, name: str | None) -> bool:
         if name is None:
             return bool(servers)
         wanted = name.strip().casefold()
+        wanted = wanted.removesuffix(pipename.ORPHAN_SUFFIX)   # a deleted one, as --status lists it
         if any(wanted in (key.casefold(), str(e.get("name")).strip().casefold()) for key, e in servers.items()):
             return True
     except FileNotFoundError:

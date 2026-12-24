@@ -7,11 +7,13 @@ import { Button, Dialog, Textarea } from './ui'
 /** "Things to always remember": the owner's notes, sent to the AI with every request. */
 export function NotesDialog({ open, onOpenChange, add = '' }: { open: boolean; onOpenChange: (open: boolean) => void; add?: string }) {
   const memory = useWorkspace((s) => s.memory)
+  const projectPath = useWorkspace((s) => s.project?.path)
   const setMemory = useWorkspace((s) => s.setMemory)
-  const [text, setText] = useState(memory)
+  const [text, setText] = useState('')
+  // Not again when the notes change meanwhile (on the phone): that would throw away what is being typed.
   useEffect(() => {
-    if (open) setText(addToNotes(memory, add).text)
-  }, [open, memory, add])
+    if (open) setText(addToNotes(useWorkspace.getState().memory, add).text)
+  }, [open, projectPath, add])
   // Saving cuts anything over the limit without a word, so it must not be possible.
   const over = text.trim().length - MAX_CHARS
 

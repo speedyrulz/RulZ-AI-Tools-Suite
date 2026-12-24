@@ -161,12 +161,42 @@ const isReference = (v: string): boolean => /^\$\{[^}]*\}$|^\$[A-Za-z_][A-Za-z0-
 
 /**
  * The `password = …` rule: a long, spread-out value with letters and digits that is not a placeholder, a reference or
- * a lookup (process.env…). Short or plain passwords (`hunter2`) are not found: a known limit.
+ * a lookup (process.env…). Short or plain passwords (`hunter2`) are not found: a known limit. Nor is the key Django writes
+ * into every new project's settings.py (`django-insecure-…`): it would block the first save of each one.
  */
 function looksRandom(value: string): boolean {
-  if (value.length < 16 || isPlaceholder(value) || isReference(value)) return false
+  if (value.length < 16 || isPlaceholder(value) || isReference(value) || value.startsWith('django-insecure-')) return false
   if (/process\.env|os\.environ|getenv|environ\[|^env\.|^config\.|^settings\./i.test(value)) return false
   return /[0-9]/.test(value) && /[A-Za-z]/.test(value) && entropy(value) >= 3.3
+}
+
+/** Reads as names put together (`keyPair2.privateKey`), not as random characters: its runs of letters are words. */
+function readsAsNames(value: string): boolean {
+  const words = value.match(/[A-Z]?[a-z]+|[A-Z]+/g) ?? []
+  const letters = words.join('').length
+  return letters >= words.length * 3 && value.replace(/[^0-9]/g, '').length * 4 <= letters
+}
+
+/** A place on the disk: `/home/me/app`, `../keys/a`, `C:\x`, `keys/server.pem`. (Base64 can start with a `/`, too.) */
+const isFilePath = (v: string): boolean => /^(?:\.{1,2}[\\/]|~[\\/]|[A-Za-z]:[\\/]|\/[^+=/]+\/[^+=]*$)/.test(v) || /\.(?:pem|key|crt|cer|pub|p12|pfx|jks)$/i.test(v)
+/** A web address without a sign-in in it. */
+const isPlainUrl = (v: string): boolean => /^https?:\/\/[^@]*$/i.test(v)
+/** `a.b.c`, `this.a?.b`, `Config::KEY2`, `$this->key`: code, or the name of a text. */
+const isDottedName = (v: string): boolean => /^[A-Za-z_$][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$-]*)+[)\]}]*$/.test(v) && readsAsNames(v)
+/** Laravel's rules for a form's field: `required|string|min:8`. */
+const isFormRule = (v: string): boolean => /^[a-z_]+(?::[^|]*)?(?:\|[a-z_]+(?::[^|]*)?)+$/.test(v)
+
+/**
+ * looksRandom for the wider list of names and forms: many of those values are not the secret, but where it is or how it is
+ * made. `bare`: a value without quotes in source code, so an expression.
+ */
+function looksSecret(value: string, name: string, bare: boolean): boolean {
+  if (!looksRandom(value) || isFilePath(value) || isPlainUrl(value) || isDottedName(value) || isFormRule(value)) return false
+  // A bcrypt hash can't be used as the password; new Laravel projects come with one.
+  if (/^\$2[abxy]\$\d\d\$/.test(value)) return false
+  // `pwd` is mostly the working folder.
+  if (/^pwd/i.test(name) && /[\\/]/.test(value)) return false
+  return !(bare && /^[\w$]+[)\]}]*$/.test(value) && readsAsNames(value))
 }
 
 /**
@@ -183,7 +213,8 @@ interface Pattern {
   codeRe?: RegExp
   /** The part of the match that is the secret (a capture group), default the whole match. */
   group?: number
-  check?: (value: string) => boolean
+  /** `name`: the match from its start; `bare`: in source code, and not in quotes. */
+  check?: (value: string, name: string, bare: boolean) => boolean
   /** Looked for inside every file's readable runs too (binary files, mixed files); the others are for text lines only. */
   token: boolean
 }
@@ -206,7 +237,15 @@ const CODE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|pyw?|ipynb|ps[md]?1|
  */
 const CALL = '(?:\\[[\\w.]+\\]::)?[A-Za-z_$][\\w$]*(?:(?:\\?\\.|\\.|::|->)[A-Za-z_$][\\w$]*|\\[\\w+\\])*(?:<[\\w.[\\]]+>)?\\((?![^\\s"\'`,;]{0,200}\\)(?:[\\w$#@%^~]|!?["\'])|[\\w$#@%^~!&*+./=-]{2,200}\\w(?:["\';]|$))'
 const NAMED = '(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["\']?\\s*[:=]\\s*'
-const VALUE = '([^\\s"\'`,;]{16,})'
+// More names, and more ways to give them a value (see looksSecret).
+const MORE_NAMES = '(?:password|passwd|passphrase|(?:db|user|admin|root)[_-]?pass|(?<![a-z])pwd|secret(?:[_-]?key)?|token|(?:api|access|private|encryption|signing)[_-]?key)'
+// A quote, also as it stands inside a JSON string (a notebook's lines): `\"`.
+const QUOTE = '\\\\?["\']'
+const MORE_NAMED = `${MORE_NAMES}(?:${QUOTE})?\\s*[:=]\\s*`
+// Counted only when the value is in quotes: `key: string = "…"`, Go's `:=`, PHP's and Ruby's `=>`, `os.environ["KEY"] = "…"`.
+const NAMED_QUOTED = `${MORE_NAMES}(?:${QUOTE}\\]?)?\\s*(?::\\s*string\\s*=|:=|=>|=)\\s*${QUOTE}`
+// It ends before a `\"`: that backslash belongs to the quote.
+const VALUE = '([^\\s"\'`,;]{15,}(?:[^\\s"\'`,;\\\\]|\\\\(?!["\'])))'
 
 const PATTERNS: Pattern[] = [
   { kind: 'private key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g, token: true },
@@ -216,6 +255,10 @@ const PATTERNS: Pattern[] = [
   { kind: 'Anthropic API key', re: new RegExp(`${B}sk-ant-[A-Za-z0-9_-]{20,}`, 'g'), token: true },
   { kind: 'OpenAI API key', re: new RegExp(`${B}sk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{20,}`, 'g'), check: hasDigitAndLetter, token: true },
   { kind: 'Slack token', re: new RegExp(`${B}xox[abprs]-[A-Za-z0-9-]{10,}`, 'g'), check: hasDigitAndLetter, token: true },
+  // Whoever has the address of a webhook can post with it; its last part is the secret.
+  { kind: 'Slack webhook', re: /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/([A-Za-z0-9]{16,})/g, group: 1, token: true },
+  { kind: 'Discord webhook', re: /discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/([\w-]{60,})/g, group: 1, token: true },
+  { kind: 'GitLab token', re: new RegExp(`${B}glpat-[A-Za-z0-9_-]{20,}`, 'g'), token: true },
   { kind: 'Google API key', re: new RegExp(`${B}AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])`, 'g'), token: true },
   { kind: 'Stripe secret key', re: new RegExp(`${B}(?:sk|rk)_live_[0-9A-Za-z]{16,}`, 'g'), token: true },
   { kind: 'Hugging Face token', re: new RegExp(`${B}hf_[A-Za-z0-9]{30,}`, 'g'), check: hasDigitAndLetter, token: true },
@@ -233,6 +276,14 @@ const PATTERNS: Pattern[] = [
     codeRe: new RegExp(`${NAMED}(?:["']|(?!${CALL}))${VALUE}`, 'gi'),
     group: 1,
     check: looksRandom,
+    token: false
+  },
+  {
+    kind: 'password or key',
+    re: new RegExp(`(?:${MORE_NAMED}(?:${QUOTE})?|${NAMED_QUOTED})${VALUE}`, 'gi'),
+    codeRe: new RegExp(`(?:${MORE_NAMED}(?:${QUOTE}|(?!${CALL}))|${NAMED_QUOTED})${VALUE}`, 'gi'),
+    group: 1,
+    check: looksSecret,
     token: false
   }
 ]
@@ -304,7 +355,7 @@ export function scanText(text: string, file: string, opts: ScanTextOptions = {})
         const value = p.group ? m[p.group] : m[0]
         if (!value) continue
         const start = m.index + (p.group ? m[0].lastIndexOf(value) : 0)
-        if (p.check && !p.check(value)) continue
+        if (p.check && !p.check(value, m[0], code && !/["']/.test(line[start - 1] ?? ''))) continue
         if (p.token && p.kind !== 'private key' && plainStandIn(value)) continue
         // Each place counts once (an Anthropic key is not also an OpenAI one; a key in `token = …` not twice).
         if (!taken.take(start, start + value.length)) continue
