@@ -13,7 +13,7 @@ import pytest
 from nicegui import ui
 from PIL import Image
 
-from rulz_optimizer import advisor, diagnose, photos, runs, settings
+from rulz_optimizer import advisor, diagnose, people, photos, runs, settings
 from rulz_optimizer.ui import photos_section
 from test_audit_2026_12_ui import env, wait_for  # noqa: F401 (env is a fixture)
 
@@ -459,3 +459,13 @@ def test_an_unplaced_relative_folder_is_not_said_to_be_missing(env):
         assert photos_section.NO_PICTURE['no_folder'] not in h.labels('runs')
 
     env(scenario)
+
+
+def test_the_folders_of_saved_people_are_looked_in(tmp_path):
+    folder = tmp_path / 'mine' / 'anna'
+    photo = picture(folder / 'a.jpg')
+    run = runs.load_run(write_run(tmp_path, ['datasets/anna'], [row(100, 0.8, 'datasets/anna/a.jpg')]))
+    assert [f.state for f in photos_section._look_up(run, [])[1]] == ['no_folder']
+    people.remember({'folders': [str(folder)], 'trigger': 'anna', 'model': 'krea2'})
+    (found,) = photos_section._look_up(run, [])[1]
+    assert (found.state, found.path) == ('found', photo)
