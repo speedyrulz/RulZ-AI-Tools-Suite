@@ -1411,9 +1411,40 @@ def test_an_interrupted_instance_is_shown_and_watched_and_failed_when_back_with_
     w.tick()
     w.tick()
     view = w.view(send["id"])
-    assert view["state"] == "failed" and "Retry on the instance's own page" in view["error"]
+    assert view["state"] == "failed" and "Retry here goes on from the step that failed" in view["error"]
+    assert "instance's own page" not in view["error"]  # MT: an instance has no page of its own
     assert view["after"] == "stop"  # after-run falls to stop
     assert ("stop", 500) in w.market.calls and not w.market.of("destroy")
+
+
+@pytest.mark.parametrize("looked", [True, False])
+def test_retry_after_an_interrupted_run_says_it_does_not_train_again_and_does_not(tmp_path, monkeypatch, looked):
+    w = World(tmp_path, ids=())
+    if not looked:  # the look before the stop fails: the longest sentence that is added to the error
+        monkeypatch.setattr(w.mgr, "_stop_verdict", lambda iid: ("unknown", ""))
+    w.machines["500"] = Machine(500)
+    send = w.create(instance=None, rent={"offer": offer()}, after="destroy")
+    w.market.rows[500].update(status="running", actual_status="running")
+    w.until(lambda: w.view(send["id"])["step"] == "run" and w.view(send["id"])["state"] == "running")
+    w.market.rows[500].update(status="exited", actual_status="exited", billing=False)
+    w.tick()
+    w.tick()
+    assert w.view(send["id"])["state"] == "interrupted"
+    w.machines["500"].finish("ended")  # the reboot killed the trainer: the job folder is left, nothing runs
+    w.market.rows[500].update(status="running", actual_status="running", billing=True)
+    w.tick()
+    w.tick()
+    error = w.view(send["id"])["error"]
+    assert w.view(send["id"])["state"] == "failed"
+    assert "Retry here does not restart the training" in error and "Download files on the Fleet tab" in error
+    last = "its disk keeps what was sent." if looked else "nothing is running there."
+    assert error.endswith(last), error  # nothing of it was cut off
+    w.market.rows[500].update(status="running", actual_status="running", billing=True)  # started again by the user
+    starts = [c for c in w.machines["500"].calls if c[0] == "start" and "--dry-run" not in c]
+    w.mgr.retry(send["id"])
+    for _ in range(8):
+        w.tick()
+    assert [c for c in w.machines["500"].calls if c[0] == "start" and "--dry-run" not in c] == starts
 
 
 def test_an_instance_that_left_the_account_fails_the_send_without_a_stop(world):

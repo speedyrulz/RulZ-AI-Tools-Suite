@@ -91,11 +91,11 @@ function Notifications() {
 
   return (
     <Section title="Notifications" hint="When this app isn't on screen. While it's open, you see everything here anyway.">
-      <Field label="When a writing job finishes" hint="With the start of what was written" inline>
-        <Switch checked={prefs.finished} onCheckedChange={(finished) => void setPrefs({ finished })} label="When a writing job finishes" />
+      <Field label="When a job finishes" hint="Writing, adventure passages started on this phone, and Guided chapter plans and scenes" inline>
+        <Switch checked={prefs.finished} onCheckedChange={(finished) => void setPrefs({ finished })} label="When a job finishes" />
       </Field>
       {isNative && (
-        <Field label="Stay connected in the background" hint="Needed for notifications while the app is in the background. Android shows a small ongoing notification for it. Swiping the app away from your recent apps ends it." inline>
+        <Field label="Stay connected in the background" hint="Needed for notifications while the app is in the background. Android shows a small ongoing notification for it. While a job runs the phone stays awake, and for up to 10 minutes after the connection drops, which uses some battery. Guided jobs are followed only while their project is open. Swiping the app away from your recent apps ends it." inline>
           <Switch checked={prefs.background} disabled={!prefs.finished} onCheckedChange={(background) => void setPrefs({ background })} label="Stay connected in the background" />
         </Field>
       )}

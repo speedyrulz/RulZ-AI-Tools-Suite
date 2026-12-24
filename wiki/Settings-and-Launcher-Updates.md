@@ -183,11 +183,14 @@ apps in one file, and puts them back on this PC or another one.
 | LLM Suite presets and load settings per model | Conversations, projects and histories |
 | Image Organizer settings | Photo libraries, named people, tags |
 | ComfyUI Launcher profiles | Commands, extra arguments and environment values |
+| A list of your installed apps: version, optional parts, shortcuts, and whether an app is held | Where the apps are installed |
 | | Models, LoRAs, datasets and outputs, the launcher's own settings, the shared vast.ai machine lists |
 
 - **These need a tick:** what belongs to one PC (ports, graphics cards, program folders), addresses outside this PC, and
   switches that let an app act by itself, open it to other devices, or ask you less. Each shows the value now and the value
   in the backup.
+- The list of installed apps is only a note for now: the launcher does not install from it. A backup with only that list
+  has nothing to restore.
 - Only the listed settings change. Everything else in an app's settings stays, and nothing is deleted.
 - A folder that is not on this PC is left out, and the list says so. Network folders (`\\server\share`) are left out too.
 - A setting you changed after the restore stays as you have it when you press **Undo**.
@@ -219,6 +222,10 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.59.0 | **[Workflows (preview)](Workflows)**: the page of a failed run has a new part, **Why it stopped**, with the error and the end of the step's log. **Copy report** copies it for a bug report; your user folder, logins and what looks like a key are hidden. |
+| 1.58.0 | **Settings backup**: the file now also lists your installed apps with their version, optional parts, shortcuts and whether they are held, but not where they are installed. **Back up settings** says how many were noted, and works too when no app has settings yet. The launcher does not install from the list yet. Older backups still work. |
+| 1.57.0 | **Free space.** The install dialog says when the drive you picked, or the one downloads go to first, is short of space, for example "D: has 3.1 GB free. Installing RulZ AI Trainer will probably run out of space." An update and **Update all** say it with a message and in the log. It is only a warning: **Install** still works, and an update is never held back. |
+| 1.56.0 | **Closed right after starting.** When an app you started from the launcher ends with an error within 60 seconds, its card says **Closed early** and its page says, for example, "RulZ Training Captioner closed 4 s after starting (exit code 1)". **Check** looks at that app's files, setup and free space, **Repair** runs its setup again, and **Reinstall latest** (portable and setup apps) installs the newest release. When the launcher's window is hidden or covered you get a Windows notification instead. Nothing is said when the launcher can't tell whether the app still runs, or when you closed or stopped it yourself. |
 | 1.55.7 | The page of [RulZ ComfyUI Launcher](ComfyUI-Launcher) now says what happens when you close it: it asks first, then stops the servers it started. A server in WSL can keep running (**Keep running when the launcher closes**), and **Preferences** can keep the launcher in the tray instead. Nothing else changed. |
 | 1.55.5 | Nothing new to see: the script in the source code that builds RulZ Image Tournament for its screenshots works with the current app again, and a test now keeps it that way. The launcher itself works as before. |
 | 1.55.2 | Only corrects a note in the source code on what a [settings backup](#settings-backup) leaves out for [RulZ Image Tournament](Image-Tournament): also the choice of old or new UI and the page size of the new UI. The launcher works as before. |

@@ -58,7 +58,9 @@ import {
   type ParagraphRange,
   type SceneDraft
 } from '../lib/guidedScene'
+import { mimeOf } from '../lib/manuscript'
 import { link } from '../lib/remote'
+import { shareText } from '../lib/share'
 import { useProject } from './project'
 
 /** An Approve that found the scene file changed (or unsaved edits on the computer): both values, and the author chooses. */
@@ -1299,18 +1301,9 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
           return null
         }
         for (const w of new Set(res.warnings)) toast.warning(w)
-        try {
-          if (typeof navigator !== 'undefined' && navigator.share) {
-            await navigator.share({ title: res.name, text: res.text })
-            return 'shared'
-          }
-          await navigator.clipboard.writeText(res.text)
-          toast.success('Copied the book')
-          return 'copied'
-        } catch (e) {
-          if (e instanceof Error && e.name === 'AbortError') return 'cancelled'
-          throw e
-        }
+        const shared = await shareText({ title: res.name, name: res.name, mime: mimeOf(format), text: res.text })
+        if (shared === 'copied') toast.success('Copied the book')
+        return shared
       } catch (e) {
         if (mine === bookSeq) failed(e, true)
         return null
