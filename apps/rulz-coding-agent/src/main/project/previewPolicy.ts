@@ -227,6 +227,38 @@ export function ownerInput(input: { type: string; key?: string; modifiers?: read
   return shortcut && /^[-+=0r]$/i.test(key) ? null : 'key'
 }
 
+/** Growth (bytes) of this process that no ordinary page or work of the app causes in one go. */
+const ENDLESS_PILE = 1_000_000_000
+/** Growth of less than this in this time is an end to it. */
+const PILE_STEP = 100_000_000
+const PILE_STEP_MS = 5_000
+
+/**
+ * Tells a page that fills this process's memory without end from one that needs a lot of it once (a file it makes) and
+ * from the app's own work: the growth goes on and on, and the page's processes are busy all the while.
+ */
+export class PileWatch {
+  private start: { at: number; memory: number; cpu: number } | null = null
+  private step = { at: -Infinity, memory: 0 }
+
+  /** Called at every beat. `cpu`: processor time (seconds) the page has used, null when unknown; only asked while there is growth. */
+  endless(now: number, memory: number, cpu: () => number | null): boolean {
+    if (memory - this.step.memory < PILE_STEP) {
+      if (now - this.step.at <= PILE_STEP_MS && memory >= this.step.memory) return false
+      this.start = null
+      this.step = { at: now, memory }
+      return false
+    }
+    this.step = { at: now, memory }
+    const used = cpu()
+    if (used === null) this.start = null
+    else if (!this.start) this.start = { at: now, memory, cpu: used }
+    else if (used - this.start.cpu < (now - this.start.at) / 2 / 1000) this.start = null
+    else return memory - this.start.memory > ENDLESS_PILE
+    return false
+  }
+}
+
 // ------------------------------------------------------------------------------------------------------------ requests
 
 export interface PreviewRequest {
@@ -543,7 +575,7 @@ export function refusedProblem(url: string, app: PreviewApp): Omit<PreviewProble
 /** Said once, whatever was asked for: a frame from the internet may be the one that asks. */
 export const STRANGERS_PROBLEM: Omit<PreviewProblem, 'count'> = {
   kind: 'missing',
-  message: 'A sandboxed frame (or a worker in one) asked for a file of the project and did not get it: the preview gives it none once the page has shown a frame from the internet, which could read them that way. Take one of the two out, then close the preview and open it again.'
+  message: 'A sandboxed frame or a worker asked for a file of the project and did not get it: the preview gives them none once the page has shown a frame from the internet, which could read them that way. Take one of the two out, then close the preview and open it again.'
 }
 
 /** A form that is sent to a page opened as a file. */

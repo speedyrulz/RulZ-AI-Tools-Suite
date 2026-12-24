@@ -22,6 +22,7 @@ import {
   openFound,
   ownerInput,
   plainLine,
+  PileWatch,
   plainText,
   POPUP_PROBLEM,
   PREVIEW_SCHEME,
@@ -65,9 +66,6 @@ const LATE_MS = 150
 const VERY_LATE_MS = 1_000
 /** This process grows by more than this (bytes) when messages of a page pile up in it. */
 const PILE = 30_000_000
-/** Growing by this much within a few seconds while the page is busy is a pile too, even if this process hardly runs late. */
-const BIG_PILE = 200_000_000
-const PILE_WINDOW_MS = 5_000
 
 /**
  * Parts of the web the page does without (Chromium's names): files and folders of the computer, a window that floats
@@ -282,7 +280,7 @@ export class PreviewWindow {
   /** What the page made happen in the last two seconds. */
   private events = { since: 0, count: 0 }
   /** Checks that the page leaves this process some time. `late`: how things stood at the last beat, when that was late. */
-  private beat: { timer: ReturnType<typeof setInterval>; at: number; late: { ms: number; cpu: number; memory: number } | null; pile: { at: number; memory: number; cpu: number | null } } | null = null
+  private beat: { timer: ReturnType<typeof setInterval>; at: number; late: { ms: number; cpu: number; memory: number } | null; pile: PileWatch } | null = null
   /** Why we ended the page, said instead of "crashed". */
   private stoppedFor: string | null = null
 
@@ -527,7 +525,7 @@ export class PreviewWindow {
 
   private stop(wc: Electron.WebContents): void {
     if (!this.closing) {
-      this.stoppedFor = 'The page kept the preview busy without end (with error messages or log lines, for example), so the preview stopped it. Press F5 to open it again.'
+      this.stoppedFor = 'The page kept the preview busy without end (with messages or log lines, for example), so the preview stopped it. Press F5 to open it again.'
     }
     this.endProcess(wc)
   }
@@ -535,8 +533,8 @@ export class PreviewWindow {
   /**
    * Not everything a page can send without end is an event (messages between its workers, window.name ...). So the page is
    * also ended when this process gets its turn late twice in a row while the page's own processes are busy, and its
-   * memory fills up or it is very late. Late alone may only mean a busy computer. Memory that fills up fast is enough
-   * without that: where messages are taken in as fast as they come, this process is hardly late.
+   * memory fills up or it is very late. Late alone may only mean a busy computer. Memory that goes on filling up is enough
+   * without that (see PileWatch): where messages are taken in as fast as they come, this process is hardly late.
    */
   private watch(wc: Electron.WebContents): void {
     const timer = setInterval(() => {
@@ -548,30 +546,14 @@ export class PreviewWindow {
       const before = beat.late
       const cpu = ms > LATE_MS ? this.cpuOf(wc) : null
       beat.at = now
-      if (this.pilesUp(wc, beat, now)) return this.stop(wc)
+      if (beat.pile.endless(now, process.memoryUsage.rss(), () => this.cpuOf(wc))) return this.stop(wc)
       beat.late = cpu === null ? null : { ms, cpu, memory: process.memoryUsage.rss() }
       if (!before || !beat.late || beat.late.cpu - before.cpu < passed / 2 / 1000) return
       if (beat.late.memory - before.memory < PILE && Math.min(ms, before.ms) < VERY_LATE_MS) return
       beat.late = null
       this.stop(wc)
     }, BEAT_MS)
-    this.beat = { timer, at: Date.now(), late: null, pile: { at: Date.now(), memory: process.memoryUsage.rss(), cpu: null } }
-  }
-
-  /** Whether this process grew by BIG_PILE within the last few seconds while the page's processes were busy. */
-  private pilesUp(wc: Electron.WebContents, beat: NonNullable<PreviewWindow['beat']>, now: number): boolean {
-    const memory = process.memoryUsage.rss()
-    const from = beat.pile
-    if (memory < from.memory || now - from.at > PILE_WINDOW_MS) beat.pile = { at: now, memory, cpu: null }
-    else if (from.cpu === null) {
-      // The page's processor time is only looked at (and counted from here) once there is some growth.
-      if (memory - from.memory > PILE) beat.pile = { at: now, memory, cpu: this.cpuOf(wc) }
-    } else if (memory - from.memory > BIG_PILE) {
-      const cpu = this.cpuOf(wc)
-      beat.pile = { at: now, memory, cpu: null }
-      return cpu !== null && cpu - from.cpu > (now - from.at) / 2 / 1000
-    }
-    return false
+    this.beat = { timer, at: Date.now(), late: null, pile: new PileWatch() }
   }
 
   private endWatch(): void {
