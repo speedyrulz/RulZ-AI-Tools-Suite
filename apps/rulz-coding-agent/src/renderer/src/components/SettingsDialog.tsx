@@ -227,6 +227,10 @@ export function SettingsDialog() {
           <Switch checked={settings.keepThinkingOpen} onCheckedChange={(v) => void update({ keepThinkingOpen: v })} label="Keep thinking open after the answer" />
         </Field>
 
+        <Field label="Tell me when you need me" hint="If you're in another window when I have a question or I'm done, I show a Windows notification and flash my taskbar button." inline>
+          <Switch checked={settings.notifyWhenNeeded} onCheckedChange={(v) => void update({ notifyWhenNeeded: v })} label="Tell me when you need me" />
+        </Field>
+
         <Field
           label="Record tasks for reverse-engineering training"
           hint="RulZ LLM Suite saves each task as a reverse-engineering session on its Reverse Engineering page, where you grade it and export the good ones to fine-tune the model. Needs RulZ LLM Suite 0.13 or newer. Leave it off for normal coding."

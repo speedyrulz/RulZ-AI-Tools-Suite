@@ -45,6 +45,8 @@ export interface AppSettings {
   modelRental: boolean
   /** The chosen model was an OpenRouter one when it was chosen (worked out from the model list, like `modelRental`). */
   modelCloud: boolean
+  /** A Windows notification and a flashing taskbar button when the agent needs the owner or is done, while the window isn't in front. */
+  notifyWhenNeeded: boolean
 }
 
 /** How the model writes its answers. Missing = the recommended value for that model. */
@@ -356,6 +358,11 @@ export interface TaskRecord {
   /** Snapshot taken before the task, for Undo. */
   snapshot?: { kind: 'git'; commit: string } | { kind: 'copy'; dir: string }
   undone?: boolean
+  /**
+   * Set at the end of a task that verifiably changed nothing Undo could put back (no files, with a git restore point, and no saved
+   * check added or retired): "Undo last task" in this computer's window passes over it. Missing = not known, so it is not passed over.
+   */
+  unchanged?: true
   /** The model never got the request (the task ended before that); missing in tasks saved by an older version. */
   unsent?: boolean
   /** What the model was asked when it differs from the shown request (a button's task), for running it again. */

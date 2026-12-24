@@ -62,7 +62,7 @@ import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, 
 import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
-import { backgroundNote, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, savedChecksNote, systemPrompt } from './prompt'
+import { backgroundNote, CHECK_TASK, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, savedChecksNote, systemPrompt } from './prompt'
 import { approvalKey, askedEveryTime, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
 import { attachmentBlock, imageBlock, pdfsForPrompt } from './pdfNotes'
 import { selectImages } from './imageMessages'
@@ -256,6 +256,8 @@ const TOOLS_WITH_PDF = [...TOOL_DEFS, PDF_TOOL_DEF]
 const CHECK_REFUSED: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'delete_path'])
 /** At most this many changed files are named in the warning after a check. */
 const CHECK_NAMED_FILES = 10
+/** What goes between CHECK_TASK and the owner's own words when an edited check is run. */
+const CHECK_EDITED = 'The owner wants this looked at in this check (it is still a check only: change nothing):'
 
 /** What ask_user gets back in a batch task. */
 /** What a model that takes over a stuck task is told first. */
@@ -783,6 +785,8 @@ export class ProjectSession {
   }
 
   canUndo(): TaskRecord | undefined {
+    // Tasks marked `unchanged` are deliberately not skipped here (the window's button does): the phone app has its own
+    // copy of this rule and calls undo without an id, so both must keep picking the same task.
     // The newest task that can still be undone; if it has no restore point there is nothing for this button
     // (going back past it would also wipe its work). History can still go back to an older task.
     const last = [...this.data.tasks].reverse().find((t) => !t.undone && t.outcome !== 'running')
@@ -819,11 +823,12 @@ export class ProjectSession {
     }
     for (const t of tasks) t.undone = true
     this.undoChecks(new Set(tasks.map((t) => t.id)))
-    const later = tasks.slice(1).map((t) => `"${t.title}"`)
+    // Tasks that changed nothing are marked undone with the rest, but there is nothing to say about them.
+    const later = tasks.slice(1).filter((t) => !t.unchanged).map((t) => `"${t.title}"`)
     this.data.notes.push(
-      (taskId
+      (taskId && later.length
         ? `The owner used History to go back, so the project files are back to how they were before the task "${target.title}"` +
-          (later.length ? ` (the later tasks ${later.join(', ')} were undone too)` : '')
+          ` (the later tasks ${later.join(', ')} were undone too)`
         : `The owner clicked "Undo last task", so the project files are back to how they were before the task "${target.title}"`) +
         '. Everything those tasks created or changed is gone; check the files again before relying on earlier results.'
     )
@@ -872,7 +877,10 @@ export class ProjectSession {
       const edited = text?.trim()
       const request: { text: string; opts: StartOptions } =
         edited && edited !== item.text
-          ? { text: edited, opts: {} }
+          ? task.request?.check
+            ? // Still a check: a fresh CHECK_TASK with the owner's words, never the earlier edited text.
+              { text: `${CHECK_TASK}\n\n${CHECK_EDITED}\n${edited}`, opts: { check: true, shown: edited } }
+            : { text: edited, opts: {} }
           : task.request
             ? {
                 text: task.request.text,
@@ -1023,12 +1031,16 @@ export class ProjectSession {
       // Pictures go only to a model that can see them.
       if (images.length && !this.taskVision) throw new FriendlyError(NO_VISION_SENTENCE)
       // A coding practice task never loads tool servers: its result must not depend on what else is set up.
-      this.extraServers = this.practiceOnly ? [] : ((await this.deps.toolServers?.configured().catch(() => [])) ?? [])
-      // Tools loaded from a server the owner has since turned off or removed aren't offered any more.
-      for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
-      // Nor more than fit: this task's context may be smaller than the one they were loaded for (see switchModel).
-      this.loadTools([])
-      this.readServerAdvice()
+      // Nor does "Check my app": an outside tool could change things, and a check only looks.
+      this.extraServers = this.practiceOnly || check ? [] : ((await this.deps.toolServers?.configured().catch(() => [])) ?? [])
+      // A check leaves the loaded tools as they are (none are offered), so the next task still has them.
+      if (!check) {
+        // Tools loaded from a server the owner has since turned off or removed aren't offered any more.
+        for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
+        // Nor more than fit: this task's context may be smaller than the one they were loaded for (see switchModel).
+        this.loadTools([])
+        this.readServerAdvice()
+      }
       await this.readTaskSkills(task, signal)
       // What the history last told the model: commands may have ended since (Undo, a crash, reopening).
       this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
@@ -1075,7 +1087,7 @@ export class ProjectSession {
       if (e instanceof StopTask || signal.aborted) {
         task.outcome = 'stopped'
         this.notice(
-          `Stopped. What was done so far is kept${task.snapshot ? '; use **Undo last task** to go back to before this task' : ''}.`,
+          `Stopped. What was done so far is kept${task.snapshot ? '. If this task changed files, **Undo last task** puts them back' : ''}.`,
           'info',
           task.id
         )
@@ -1110,6 +1122,8 @@ export class ProjectSession {
         task.endedAt = Date.now()
         // A check leaves nothing running: what it started in the background is stopped (and waited for) before the files are looked at.
         if (check) await this.stopCheckBackground()
+        // Looked at before the files are: what a command still running writes later belongs to this task too.
+        const stillWorking = this.background.running().some((b) => b.startedAt >= task.startedAt)
         let verified = true
         if (snap) {
           verified = await this.refreshFiles(task, snap, { rescan: true }).then(
@@ -1131,6 +1145,9 @@ export class ProjectSession {
           )
         }
         if (check && verified) this.warnCheckChanged(task)
+        // Nothing for "Undo last task" to put back. Only a git restore point sees everything, so only then is it certain.
+        const touchedChecks = this.data.checks?.some((c) => c.createdBy === task.id || c.retiredBy === task.id)
+        if (snap && verified && !task.files.length && task.snapshot?.kind === 'git' && !touchedChecks && !stillWorking) task.unchanged = true
         // Taken last: notes are accepted until `running` goes false, so one written during the final
         // look at the files would otherwise wait unseen and go into the next task.
         const unsent = this.notes.take()
@@ -1384,6 +1401,11 @@ export class ProjectSession {
       for (const c of list) {
         c.retiredBy = id
         c.retiredAt = now
+      }
+      // The task has something to undo now.
+      if (task.unchanged) {
+        delete task.unchanged
+        this.emit({ type: 'tasks', tasks: this.data.tasks })
       }
       // The buttons go: there is nothing left to fix or retire.
       for (const item of this.data.timeline) {
@@ -2537,6 +2559,9 @@ export class ProjectSession {
     // A coding practice task: commands and outside tools are refused before anything is asked or run.
     if (this.practiceOnly && (PRACTICE_REFUSED.has(name) || EXTRA_TOOL_NAMES.has(name) || name.includes('__'))) {
       return finish({ text: `Refused: ${PRACTICE_REFUSAL}`, isError: true }, 'refused', PRACTICE_REFUSAL)
+    }
+    if (this.checking && (EXTRA_TOOL_NAMES.has(name) || name.includes('__'))) {
+      return finish({ text: `${name} is not available in this task: "Check my app" doesn't use the tool servers. Check with the other tools.`, isError: true })
     }
     const known = TOOL_NAMES.has(name) || (this.extraServers.length > 0 && EXTRA_TOOL_NAMES.has(name))
     const extra = known

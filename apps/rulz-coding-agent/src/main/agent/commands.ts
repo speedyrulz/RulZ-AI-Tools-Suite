@@ -459,7 +459,7 @@ export class BackgroundCommands {
     await Promise.all([...this.procs.keys()].map((id) => this.stop(id)))
   }
 
-  running(): { id: string; command: string }[] {
-    return [...this.procs.values()].filter((p) => p.running).map((p) => ({ id: p.id, command: p.command }))
+  running(): { id: string; command: string; startedAt: number }[] {
+    return [...this.procs.values()].filter((p) => p.running).map((p) => ({ id: p.id, command: p.command, startedAt: p.startedAt }))
   }
 }

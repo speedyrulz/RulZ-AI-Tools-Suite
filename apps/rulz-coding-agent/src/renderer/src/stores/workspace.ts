@@ -555,8 +555,8 @@ export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskR
 
 /** The task "Undo last task" would undo. */
 export function undoableTask(tasks: TaskRecord[]): TaskRecord | undefined {
-  // The newest task still doing anything: if it has no restore point there is nothing to undo here.
-  const last = [...tasks].reverse().find((t) => !t.undone && t.outcome !== 'running')
+  // The newest task that changed something: if it has no restore point there is nothing to undo here.
+  const last = [...tasks].reverse().find((t) => !t.undone && !t.unchanged && t.outcome !== 'running')
   return last?.snapshot ? last : undefined
 }
 

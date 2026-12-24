@@ -43,7 +43,8 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   stops it at any moment, even mid-command. While it works you can type a note: `Enter` (**Add note**) hands it over
   before the agent's next step, `Ctrl+Enter` (**Now**) cuts its current reply short so the note applies at once
   (running commands are never cut). Hover a message to **Copy** it, **Edit** or **Run again** your latest request
-  (its file changes are undone first), or **Delete** a request or a reply.
+  (its file changes are undone first), or **Delete** a request or a reply. **Remember this** on one of your own messages
+  opens **Notes** with its text added at the end, for you to trim and save.
 - **Steps** on the right: each thing the agent does ("Installing the pieces your app needs") with a status icon.
   Click a step to see the exact command and its output.
 - **Plan**, above the steps: for a task that takes more than a few steps, the agent writes itself a short checklist
@@ -59,11 +60,14 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   down when it hides what it runs, and a page it names (`open:`) must be an `.html` file in the project.
   When the app crashes or prints an error, **Fix this** stops it and hands the error to the agent to find and fix.
 - **Undo last task** puts the project back exactly as it was before the last task (press again to go further back).
+  A task that changed nothing, such as **Check my app**, is passed over (this needs Git for Windows; the phone's Undo
+  still takes the very last task).
 - **History** lists every task in the project, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
 - **Check my app** runs your app, tries it out and tells you in plain words what works and what is broken, without
-  changing any file (the agent isn't even given the tools that write or delete files). For websites it opens the
+  changing any file (the agent isn't even given the tools that write or delete files, nor your tool servers). Edit its request to say what
+  to look at, and it stays a check. For websites it opens the
   pages and tries the main features (add, click, fill in, reload to see what was saved); for apps with their own
   window it starts them and reads their output for errors, but it can't click buttons in those windows. Commands ask
   first, as usual. When it finds problems, the conversation shows **Fix these**, which starts a normal task that
@@ -99,6 +103,11 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   Click it to open or close it again, now or later, to see why the agent did what it did. Turn on **Keep thinking
   open after the answer** in Settings to leave it open instead (you can still fold it by hand). Thinking written inline
   as `<think>…</think>` goes in the same box. It's shown only; it is never sent back to the model.
+- **Tell me when you need me** (in Settings, on by default): when the agent needs your OK, has a question, is stuck or is
+  done while you are in another window, Windows shows a notification and the taskbar button flashes. A queue, batch run or
+  practice run tells you once, at its end or when a problem stops it, not after every task; what you stopped yourself says
+  nothing. The notification names the project and never shows code or commands; clicking it only brings the window up.
+  Windows shows notifications for the installed app; started with `run.bat`, you may only see the flashing button.
 - **Extra tools**: tool servers you set up in RulZ LLM Suite (its MCP page, saved in its `mcp.json`), such as
   [REA](https://www.npmjs.com/package/rea-agents) for reverse engineering, work here too with nothing to set up
   twice. Settings lists them and can start them; otherwise they start the first time the agent needs one. Ask for
@@ -496,7 +505,7 @@ runs the suite's Apps workflow, which builds the installer and attaches it to a 
 
 ## Later
 
-Not in version 1: several agents at once, models of your own in the cloud (only the ones RulZ LLM Suite lists), web browsing, image input, a built-in code editor, git
+Not in version 1: several agents at once, models of your own in the cloud (only the ones RulZ LLM Suite lists), web browsing, a built-in code editor, git
 branches, publishing apps, plug-ins.
 
 ## License

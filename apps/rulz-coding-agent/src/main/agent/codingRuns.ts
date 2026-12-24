@@ -101,7 +101,7 @@ export function codingHoldsConnection(runActive: boolean, current: { url: string
 }
 
 /** The settings a run does not depend on: only these may change while it is going (theme, phone access, ...). */
-const CODING_FREE_SETTINGS: ReadonlySet<string> = new Set(['theme', 'keepThinkingOpen', 'firstRunDone', 'projectsDir', 'remoteEnabled', 'remotePort', 'remoteToken'])
+const CODING_FREE_SETTINGS: ReadonlySet<string> = new Set(['theme', 'keepThinkingOpen', 'notifyWhenNeeded', 'firstRunDone', 'projectsDir', 'remoteEnabled', 'remotePort', 'remoteToken'])
 
 /**
  * While a run is going: true when a settings change (settings:update) would touch what the run was started with (server

@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   remotePort: 7420,
   remoteToken: '',
   keepThinkingOpen: false,
+  notifyWhenNeeded: true,
   reRecording: false,
   modelRental: false,
   modelCloud: false
