@@ -83,6 +83,8 @@ class TrainConfig:
     eval_every: int = 25
     save_every: int = 25
     keep_checkpoints: int = 3
+    keep_best: bool = False  # also keep the checkpoint with the lowest held-out loss
+    early_stop: int = 0  # end the run after this many held-out measurements without a new best (0 = off)
 
 
 @dataclass
@@ -101,6 +103,7 @@ class ExportConfig:
     gguf: bool = True
     llama_cpp_dir: str | None = None
     logits_check: bool = True
+    best: bool = False  # a finished run also exports its best checkpoint, into exports/
 
 
 @dataclass
@@ -170,7 +173,8 @@ def _number(kind: str, val: Any, key: str):
 
 # Fields left blank in the YAML (null) that then mean their default. Not every null does: train.max_grad_norm (no
 # clipping), lora.exclude and the switches (off) had a meaning of their own before, which existing runs rely on.
-_BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan")}
+_BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan"),
+                     (TrainConfig, "keep_best"), (ExportConfig, "best")}
 
 
 def _blank(cls, f, raw: dict):
@@ -259,6 +263,12 @@ def _check(cfg: RunConfig) -> None:
     need(cfg.train.schedule in SCHEDULES, f"train.schedule must be one of {', '.join(SCHEDULES)}")
     need(int(cfg.train.eval_every) >= 0 and int(cfg.train.save_every) >= 0, "eval_every / save_every must be >= 0")
     need(int(cfg.train.keep_checkpoints) >= 1, "train.keep_checkpoints must be at least 1")
+    need(isinstance(cfg.train.keep_best, bool), "train.keep_best must be true or false")
+    need(isinstance(cfg.train.early_stop, int) and not isinstance(cfg.train.early_stop, bool)
+         and cfg.train.early_stop >= 0, "train.early_stop must be 0 (off) or a whole number of held-out measurements")
+    need(cfg.train.early_stop == 0 or int(cfg.train.eval_every) > 0,
+         "train.early_stop needs the held-out loss: set train.eval_every above 0")
+    need(isinstance(cfg.export.best, bool), "export.best must be true or false")
     need(int(cfg.memory.tile_mlp) >= 0, "memory.tile_mlp must be 0 (off) or more")
     need(cfg.memory.keep_blocks == "auto" or (isinstance(cfg.memory.keep_blocks, int) and cfg.memory.keep_blocks >= 0),
          'memory.keep_blocks must be "auto" or a number >= 0')
@@ -291,6 +301,23 @@ def _check(cfg: RunConfig) -> None:
          "eval.pairs must be a list of pairs.jsonl file paths")
     need(isinstance(e.pairs_every, int) and not isinstance(e.pairs_every, bool) and e.pairs_every >= 0,
          "eval.pairs_every must be 0 (with the held-out loss) or more")
+
+
+def keeps_best(cfg: RunConfig) -> bool:
+    """Whether the run keeps its best measured checkpoint: train.keep_best, or export.best, which needs that checkpoint
+    to be there when the run ends."""
+    return bool(cfg.train.keep_best or cfg.export.best)
+
+
+def held_out_warning(cfg: RunConfig, held_out_samples: int) -> str | None:
+    """What a run without held-out samples cannot do although the config asks for it, or None."""
+    wants = (("train.early_stop", cfg.train.early_stop > 0), ("train.keep_best", cfg.train.keep_best),
+             ("export.best", cfg.export.best))
+    asked = [key for key, on in wants if on]
+    if held_out_samples or not asked:
+        return None
+    return (f"{' and '.join(asked)} can do nothing in this run: there are no held-out samples, so no held-out loss is "
+            f"measured (data.held_out)")
 
 
 def two_copies_warning(cfg: RunConfig) -> str | None:
@@ -328,11 +355,14 @@ def to_dict(cfg: RunConfig) -> dict:
 # model.revision is left out like model.path: a run resolves the hub revision to one commit at its start and records
 # it in the base identity; a resume loads exactly that recorded commit (it does not look a branch up again), so a run
 # whose branch moved on still resumes on its own commit, and a model.revision naming another commit is refused.
+# train.early_stop only ends a run sooner: every step up to there is the one the longer run takes, and the learning rate
+# follows the planned steps either way. train.keep_best only decides which checkpoints stay on disk.
 # gpus (M3) is out as a whole: one card, two copies and a split model train the same samples with the same N per step
 # (only the float summation order differs), so a resume may change the mode or the cards; leaving it out keeps every
 # 0.1.0 config's hash as it was (tests/test_scaffold.py pins one).
-_NOT_TRAINING = {"name", "output_dir", "export", "gpus", "eval",("train", "eval_every"), ("train", "save_every"),
-                 ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
+_NOT_TRAINING = {"name", "output_dir", "export", "gpus", "eval", ("train", "eval_every"), ("train", "save_every"),
+                 ("train", "keep_checkpoints"), ("train", "keep_best"), ("train", "early_stop"),
+                 ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
                  ("memory", "block_swap"), ("memory", "keep_blocks"), ("memory", "activation_offload"),
                  ("memory", "tile_mlp"), ("memory", "vram_limit_gb")}
 

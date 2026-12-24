@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import threading
+from fractions import Fraction
 
 import pytest
 
@@ -324,3 +325,37 @@ async def test_the_page_gives_no_verdict_while_running_and_renders_an_old_file(e
         write_comparison(run, [{"taskId": f"t{i}", "outcome": "base_only"} for i in range(6)], updated=2.0)
         await user.should_see("Verdict: worse with the adapter.", retries=80)
         await user.should_see("could not be checked, because the data file is gone")
+
+
+# ------------------------------------------------------------------------------------------------ several variants
+@pytest.mark.parametrize("m", range(1, 7))
+def test_the_bar_of_m_variants_matches_every_sign_assignment(m):
+    def passes(differences):
+        hits, assignments = brute_force(differences)
+        return sum(differences) != 0 and Fraction(hits, assignments) < Fraction(1, 20 * m)
+
+    smallest = next(n for n in itertools.count(1) if passes([1] * n))
+    assert taskstats.min_differing(m) == smallest
+    rng = random.Random(m)
+    cases = [[1] * n for n in range(1, 11)] + [[-1] * smallest, [1] * (smallest - 1) + [0] * 3]
+    cases += [[rng.choice((-1, 0, 1, 1, 2, 3)) for _ in range(rng.randint(5, 11))] for _ in range(120)]
+    words = set()
+    for differences in cases:
+        result = taskstats.assess(pairs_of(differences, tries=3), known(), m)
+        word = result["verdict"]["word"]
+        assert (word != taskstats.CLOSE) == passes(differences), differences
+        words.add(word)
+        if word == taskstats.CLOSE:
+            assert f"at least {smallest} tasks" in " ".join(taskstats.note_lines(result))
+        assert ("variants were compared" in " ".join(taskstats.note_lines(result))) == (m > 1)
+    assert words == {taskstats.CLOSE, taskstats.BETTER, taskstats.WORSE}
+
+
+def test_m_counts_the_comparable_variants():
+    assert [taskstats.min_differing(m) for m in range(1, 7)] == [6, 7, 7, 8, 8, 8]
+    variants = [{"comparable": True}, {"comparable": False}, {"comparable": None}, {"comparable": True}, "odd"]
+    assert taskstats.compared(variants) == 2
+    assert taskstats.compared([]) == taskstats.compared(None) == 1
+    rows = pairs_of([1] * 6)
+    assert taskstats.assess(rows, known()) == taskstats.assess(rows, known(), 1)
+    assert "0.05 / 3 = 0.0167" in taskstats.stricter_line(3) and taskstats.stricter_line(1) is None

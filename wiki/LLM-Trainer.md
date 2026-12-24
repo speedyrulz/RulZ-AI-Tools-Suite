@@ -50,6 +50,20 @@ Training writes its own export at the end of a run, so step 4 is only needed to 
 copied from another PC, the Monitor lists its checkpoints with a note ("not on this PC") for the ones whose folders are
 missing, and the Export page says they cannot be exported.
 
+**Keeping the right checkpoint.** A run keeps its newest checkpoints (**Checkpoints kept**, 3 by default) and deletes older
+ones. These stay as well:
+
+- **Keep the best checkpoint** (Train page, on for new runs) keeps the one with the lowest held-out loss. When a new
+  best is measured between two saves, it is saved there and then. That needs disk space for one more checkpoint.
+- **Pin** on the Monitor and Export pages: a pinned checkpoint is never deleted by the run. When the list of pins cannot
+  be read, the run deletes nothing.
+
+**Stop early after** (Train page, off by default; 4 is a good start) ends the run when that many held-out measurements in
+a row bring no improvement. The learning rate follows the planned steps either way, so the steps before that are the same
+with and without it. To go on after all, run the trainer's `--resume` on a config with it raised or off.
+**Also export the best checkpoint** writes a second export into `exports/` when the best checkpoint is not the last one.
+The held-out loss needs held-out samples; without them these three do nothing, and Check data and the log say so.
+
 **Using settings again.** **Use these settings** on a run in the Monitor's list fills the Data and Train pages with
 that run's settings under a new run name; the Train page then lists what could not come along (a data file that is
 gone, for example). **Presets** on the Train page keep the model, longest sample, LoRA, training, memory, export and
@@ -227,6 +241,12 @@ tasks that were never in the data, or over all tasks when there are none or it c
 takes at least 6 tasks that came out differently. A set of only trained tasks says little about new ones: create a new
 set with another seed.
 
+**Several adapters at once.** **Add another** compares up to 6 variants, each an adapter at a strength, with one run of the
+base model: two checkpoints of a run, for example, or one adapter at strength 0.5 and 1. The page shows one table with
+every variant beside the base. The more variants you compare, the more likely one looks better by luck, so the bar for a
+verdict gets stricter: p below 0.05 divided by the number of variants, which takes 7 or 8 tasks that differ, not 6. A
+variant that fails is noted and the next one goes on; **Stop** ends the whole comparison and keeps what is finished.
+
 **Sample length speed.** `python -m rulzllm.bench_lengths config.yaml` is a measurement, not a feature: it times a
 forward and backward pass at sample lengths from 512 to 16,384 tokens, and with `--data` estimates what packing short
 samples into full rows would save. It loads the model, so it needs a free card.
@@ -241,7 +261,8 @@ saved nothing on that data, because nearly every session fills the row.
 
 A run lives in a folder named after it in the output folder (set in **Settings**): `config.yaml`, `status.json`,
 `train.log`, `console.log`, `checkpoints/step-N/` (enough to resume exactly), `export/` (`peft/`, a GGUF adapter and
-`logits_check.json`) and `exports/step-N-<time>/` for each export started on the Export page. Nothing is overwritten.
+`logits_check.json`) and `exports/step-N-<time>/` for each export started on the Export page and for the
+best checkpoint; nothing is overwritten. `pins.json` lists the checkpoints you pinned.
 Evaluation adds `probes/` (`step-N.jsonl` with the answers, `step-0.jsonl` for the base model, and `prompts.jsonl`, a
 copy of what each probe asked), `preference/step-N.json`, `helper.json` and `helper.log` (Train + helper only),
 `votes.json` (your blind votes) and `taskscores/<id>.json` (one Task scores comparison, written while it runs).
@@ -300,7 +321,8 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 `rulzllm.taskscores` takes `--set-id ID` (score on this task set; without it a new set is generated with
 `--per-family N`, default 3, and `--seed N`), `--attempts N` (tries per task, default 2), `--minutes-per-task M`
-(default 30), `--max-tasks N`, `--scale S` (the adapter's strength), `--out FILE`, `--no-verdict` (leave out the check
+(default 30), `--max-tasks N`, `--scale S` (the adapter's strength; once for all adapters or once per
+`--adapter`, which can be given up to 6 times), `--out FILE`, `--no-verdict` (leave out the check
 of the trained tasks and the verdict at the end), and `--url` / `--api-key` for where
 RulZ LLM Suite listens. Exit codes: 0 done, 1 another error, 2 RulZ LLM Suite is not running, 3 it does not know the
 model, the adapter or the set, 4 another run is going on there, 5 a run did not finish.
@@ -328,6 +350,13 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.11.0:** **Keep the right checkpoint.**
+  - **Keep the best checkpoint** (on for new runs) keeps the one with the lowest held-out loss, and **Pin** keeps any
+    checkpoint you choose. The Monitor and Export pages mark both.
+  - **Stop early after** ends a run once the held-out loss stops improving (off by default).
+  - **Also export the best checkpoint** exports it beside the last one (off by default).
+  - **Task scores** compares up to 6 adapters or strengths with one base run, with a stricter bar for the verdict.
+  - Old runs resume as before and keep deleting checkpoints as they did.
 - **0.10.0:** **Use settings again, and Task scores that say how much they mean.**
   - **Use these settings** on every run in the Monitor starts a new run from an earlier run's settings, and says what
     could not come along.

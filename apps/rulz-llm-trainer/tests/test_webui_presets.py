@@ -46,6 +46,7 @@ SAMPLES = {
     "train.epochs": 3.0, "train.max_steps": 50, "train.tokens_per_step": 8192, "train.lr": 2e-4,
     "train.warmup_steps": 3, "train.schedule": "linear", "train.weight_decay": 0.1, "train.max_grad_norm": 2.0,
     "train.seed": 7, "train.eval_every": 10, "train.save_every": 11, "train.keep_checkpoints": 5,
+    "train.keep_best": True, "train.early_stop": 4, "export.best": True,
     "memory.tile_mlp": 1024, "memory.activation_offload": False, "memory.keep_blocks": 2, "memory.block_swap": 4,
     "memory.loss": "chunked", "memory.ce_chunk": 512, "memory.vram_limit_gb": 12.0,
     "export.gguf": False, "export.logits_check": False,
