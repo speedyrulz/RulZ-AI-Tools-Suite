@@ -19,7 +19,8 @@ from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 
 from . import wsl
 from .command import (EXIT_NO_FOLDER, EXIT_NO_PIDFILE, EXIT_NO_PYTHON, LOG_PREFIX, PID_PATTERN,
-                      READY_PATTERN, build_launch_script, build_signal_script, instance_url, launch_signature)
+                      READY_PATTERN, USAGE_EXIT, build_launch_script, build_signal_script, instance_url, launch_signature,
+                      unknown_arguments, unknown_arguments_hint)
 from .model import Profile
 from .options import Catalog
 from .textstream import LineSplitter, TextStream
@@ -335,6 +336,7 @@ class InstanceManager(QObject):
     # A queued start nobody is watching (a batch from rcl, the control service or sign-in) that the
     # unattended check refused right before it would have started: profile id, reasons.
     queued_start_refused = Signal(str, str)
+    unknown_option = Signal(str)           # profile id: it ended on an option ComfyUI does not know
     # Servers that keep running when the launcher closes (detached.py):
     reattach_gone = Signal(list)           # names found not running any more when the launcher started
     detached_gone = Signal(str)            # profile id: it ended while watched, how is not known
@@ -344,6 +346,9 @@ class InstanceManager(QObject):
         self._job = job
         self._instances: dict[str, Instance] = {}
         self._queue: list[tuple[Profile, Catalog, int]] = []
+        # Per server, for this run: its output as whole lines, and the options ComfyUI said it does not know.
+        self._arg_lines: dict[str, LineSplitter] = {}
+        self._unknown_args: dict[str, list[str]] = {}
         self._restart: dict[str, tuple[Profile, Catalog, int]] = {}
         # Automatic crash restarts: ids whose entry in the queue is one, and when each
         # profile's automatic restarts were scheduled (for the retry cap).
@@ -486,7 +491,7 @@ class InstanceManager(QObject):
         else:
             inst = Instance(profile_id, self._job, self)
         inst.state_changed.connect(self._on_state_changed)
-        inst.output.connect(self.output)
+        inst.output.connect(self._on_instance_output)
         inst.ready.connect(self.ready)
         self._instances[profile_id] = inst
         return inst
@@ -505,7 +510,7 @@ class InstanceManager(QObject):
         inst = self._instances.pop(profile_id, None)
         if inst is None:
             return
-        links = [(inst.state_changed, self._on_state_changed), (inst.output, self.output),
+        links = [(inst.state_changed, self._on_state_changed), (inst.output, self._on_instance_output),
                  (inst.ready, self.ready)]
         if getattr(inst, "detached", False):
             links.append((inst.gone, self.detached_gone))
@@ -675,13 +680,16 @@ class InstanceManager(QObject):
         if not self._start_now(profile, catalog, stop_timeout):
             self.state_changed.emit(profile.id)
 
-    def _handle_crash(self, inst: Instance) -> None:
+    def _handle_crash(self, inst: Instance, restart: bool = True) -> None:
         """A server ended by itself with an error: report it and, if wanted, restart it."""
         profile_id = inst.profile_id
         code = int(inst.exit_code if inst.exit_code is not None else 0)
         self.crashed.emit(profile_id, code)
         started_with = inst.profile
         if started_with is None or inst.catalog is None or not started_with.restart_on_crash:
+            return
+        if not restart:
+            self._log(profile_id, "Not restarted: it would fail the same way again.")
             return
         window = started_with.restart_window_minutes * 60.0
         now = _now()
@@ -710,8 +718,34 @@ class InstanceManager(QObject):
         if not self._queue_timer.isActive():
             self._queue_timer.start(wait_ms)
 
+    def _on_instance_output(self, profile_id: str, text: str) -> None:
+        lines = self._arg_lines.setdefault(profile_id, LineSplitter())
+        for line in lines.feed(text):
+            names = unknown_arguments(line)
+            if names:
+                self._unknown_args[profile_id] = names
+        self.output.emit(profile_id, text)
+
+    def _explain_unknown_args(self, inst) -> bool:
+        """A run that ended on an option ComfyUI does not know: say so in its log. True when it did."""
+        names = self._unknown_args.pop(inst.profile_id, None)
+        # No exit code: a server that keeps running, watched again after the launcher was closed.
+        if (not names or inst.state != State.FAILED or inst.stop_requested
+                or inst.exit_code not in (USAGE_EXIT, None)):
+            return False
+        self._log(inst.profile_id, unknown_arguments_hint(names))
+        self.unknown_option.emit(inst.profile_id)
+        return True
+
     def _on_state_changed(self, profile_id: str):
         inst = self._instances.get(profile_id)
+        unknown = False
+        if inst is not None and inst.state == State.STARTING:
+            self._arg_lines.pop(profile_id, None)
+            self._unknown_args.pop(profile_id, None)
+        elif inst is not None and not inst.active:
+            # Before state_changed: the window closes the run's log file on it.
+            unknown = self._explain_unknown_args(inst)
         if inst is not None and not inst.active and profile_id in self._restart:
             # The old process has ended. Start again from the event loop, a moment
             # later. The request stays registered until then, so Stop can cancel it.
@@ -720,7 +754,7 @@ class InstanceManager(QObject):
         if (inst is not None and inst.state == State.FAILED and not inst.stop_requested
                 and profile_id not in self._restart
                 and is_crash(inst.exit_code, bool(getattr(inst, "detached", False)))):
-            self._handle_crash(inst)
+            self._handle_crash(inst, restart=not unknown)
 
 
 class PortWatcher(QObject):
