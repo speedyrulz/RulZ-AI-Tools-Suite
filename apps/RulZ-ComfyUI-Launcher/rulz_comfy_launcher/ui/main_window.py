@@ -811,7 +811,7 @@ class MainWindow(QMainWindow):
                 row.addWidget(self.stop_menu_button)
                 force = button.fontMetrics().horizontalAdvance("Force stop") + 30
                 both = button.minimumWidth() + 2 + self.stop_menu_button.sizeHint().width()
-                group.setMinimumWidth(max(force, both))
+                group.setFixedWidth(max(force, both))   # not only at least: its size hint can be a pixel wider
                 header.addWidget(group, 0, Qt.AlignmentFlag.AlignTop)
             else:
                 header.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
