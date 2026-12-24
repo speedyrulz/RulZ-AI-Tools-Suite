@@ -20,6 +20,8 @@ const shots = join(appRoot, 'test-results')
 /** A git before the real one, which can be made slow at the end of bringing back, or missing (not on Windows). */
 const bin = join(base, 'bin')
 const onWindows = process.platform === 'win32'
+/** The app doesn't take a git from the temporary folder, and our stand-in is in there: the app gets another one. */
+const ownTmp = join(base, 'tmp')
 const gitIs = (how: 'slow' | 'gone' | 'normal'): void => writeFileSync(join(bin, 'how'), how)
 
 let app: ElectronApplication
@@ -53,7 +55,7 @@ async function start(): Promise<void> {
   app = await electron.launch({
     executablePath: (await import('electron')).default as unknown as string,
     args: [...windowArgs(), '--disable-gpu', appRoot],
-    env: { ...process.env, ...(onWindows ? {} : { PATH: `${bin}:${process.env.PATH}` }), RULZ_AGENT_USER_DATA: userData, RULZ_AGENT_CANDIDATES: mock.url, RULZ_AGENT_MCP_CONFIG: fakeToolConfig(base), ELECTRON_RENDERER_URL: '' } as Record<string, string>
+    env: { ...process.env, ...(onWindows ? {} : { PATH: `${bin}:${process.env.PATH}`, TMPDIR: ownTmp }), RULZ_AGENT_USER_DATA: userData, RULZ_AGENT_CANDIDATES: mock.url, RULZ_AGENT_MCP_CONFIG: fakeToolConfig(base), ELECTRON_RENDERER_URL: '' } as Record<string, string>
   })
   page = await firstWindow(app)
   await page.setViewportSize({ width: 940, height: 860 })
@@ -75,6 +77,7 @@ const openProject = async (channel: 'projects:create' | 'projects:open'): Promis
 beforeAll(async () => {
   for (const d of [userData, projectsDir, shots, bin]) mkdirSync(d, { recursive: true })
   if (!onWindows) {
+    mkdirSync(ownTmp, { recursive: true })
     const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
     const script = `#!/bin/sh\nhow=$(cat "${bin}/how")\n[ "$how" = gone ] && exit 127\ncase "$how $*" in "slow "*--mixed*) sleep 1;; esac\nexec "${real}" "$@"\n`
     writeFileSync(join(bin, 'git'), script, { mode: 0o755 })
