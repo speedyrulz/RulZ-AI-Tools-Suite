@@ -17,7 +17,8 @@ receives; the cache is a plain Python object they leave alone).
 
 The base model is the same model with the LoRA switched off (`lora_disabled`: every adapter's alpha, so its scale, is
 0 while the block runs; the weights are never touched and no second model is loaded). The base's answers are
-`probes/step-0.jsonl`; a checkpoint's are `probes/step-<N>.jsonl`, one row per probe:
+`probes/step-0.jsonl` (in a run that continues from an earlier one it is that run's adapter that answers for step 0,
+with the LoRA on); a checkpoint's are `probes/step-<N>.jsonl`, one row per probe:
 
     {"id", "step", "text", "tokens", "seconds", "finish", "prompt_tokens"} (+ "reason" when finish is refused / oom)
 

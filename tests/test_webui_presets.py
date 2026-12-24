@@ -55,10 +55,12 @@ SAMPLES = {
     "gpus.split_plan": "cuda:0=0-1;cuda:1=2-3",
     "eval.probes": "probes.jsonl", "eval.probe_every": 2, "eval.max_new_tokens": 99, "eval.pairs": ["pairs.jsonl"],
     "eval.pairs_every": 40,
+    "start.run": "/out/run-a", "start.step": 150, "start.data": "new", "start.unchecked": True,
 }
 
 # what else a key needs for the config check to accept its sample
 NEEDS = {
+    **{f"start.{k}": {"start.run": "/out/run-a"} for k in ("step", "data", "unchecked")},
     "gpus.mode": {"gpus.devices": [0, 1]},
     "gpus.devices": {"gpus.mode": "two_copies"},
     "gpus.split_plan": {"gpus.mode": "split", "gpus.devices": [0, 1]},

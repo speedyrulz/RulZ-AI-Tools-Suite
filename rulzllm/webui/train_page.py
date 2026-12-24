@@ -19,13 +19,14 @@ from typing import Any
 from nicegui import run, ui
 
 from rulzllm import config as rcfg
+from rulzllm import keep, starting
 
-from . import presets, queue_view, runconfig, state
+from . import presets, queue_view, runconfig, start_view, state
 from .data_page import show_problem, step_shape_lines, step_shape_of
 from .frame import choose, confirm, frame, notify_error, notify_ok
 from .jobs import (check_dir, job_name_error, job_taken, safe_job_name, suggest_free_name, tail_lines)
 from .theme import button
-from .widgets import bound_fields, card, file_input, folder_input, page_title
+from .widgets import bound_fields, card, file_input, folder_input, page_title, set_hint
 
 DATA_FIELDS = {"sources", "max_tokens", "long_sessions", "held_out_every", "held_out_ids", "text_window",
                "text_overlap", "drop_duplicates", "held_out_stable"}
@@ -314,7 +315,8 @@ def fit_summary(fit: dict | None) -> dict[str, Any] | None:
     oom_text = (f"Ran out of GPU memory during {oom.get('phase') or 'the step'}: {oom.get('error') or ''}".strip()
                 if isinstance(oom, dict) else None)
     return {
-        "error": str(fit.get("error")) if fit.get("ok") is False and fit.get("error") else None, "oom": oom_text,
+        "error": start_view.plain(fit.get("error")) if fit.get("ok") is False and fit.get("error") else None,
+        "oom": oom_text,
         "fits": fit.get("fits"), "card": fit.get("card"),
         "allocated": memory_text(peak, limit), "reserved": memory_text(reserved, limit) if reserved is not None else None,
         "free": memory_text(fit.get("free_gb")) if fit.get("free_gb") is not None else None,
@@ -468,6 +470,16 @@ def plan_summary(plan: dict | None, base_format: str | None = None) -> dict[str,
 # The page
 # ------------------------------------------------------------------------------------------------------------------
 
+def probes_hint(form: dict[str, Any]) -> str:
+    """What the probes file is, and what answers it before training: the base model, or a continued run's adapter."""
+    run_from, step = str(form.get("start_run") or "").strip(), form.get("start_step")
+    if run_from and step is None:
+        step = start_view.checkpoints(run_from)[1]
+    start = {"start": {"run": start_view.run_name(run_from), "step": step}} if run_from else None
+    return (f"JSONL with {{id, prompt}} or {{id, messages}}. Answered by {keep.zero_name(start)} once, then at "
+            "checkpoints.")
+
+
 def _verdict_row(fits: Any, yes: str = "Fits", no: str = "Does not fit") -> None:
     if fits is None:
         return
@@ -590,8 +602,13 @@ def build() -> None:
             if values is None:
                 notify_error("Choose a preset first.")
                 return
-            presets.apply_preset(form, values)
-            reload_with(f"Applied the preset {name}.")
+            kept = presets.apply_preset(form, values)
+            lines = [f"Applied the preset {name}."]
+            if kept:
+                parent = start_view.run_name(form.get("start_run"))
+                lines.append(f"The LoRA settings and Base weights stay as {parent} has them, because this run "
+                             "continues from it.")
+            reload_with(*lines)
 
         async def save_as() -> None:
             with ui.dialog() as dialog, ui.card().classes("rulz-card w-[520px] max-w-[95vw] gap-3 p-5"):
@@ -654,6 +671,11 @@ def build() -> None:
             ui.label("The output folder is set on the Settings page.").classes("rz-hint")
             gpu_label = ui.label("").classes("text-sm")
 
+        refresh_start = start_view.starting_card(st, form, registry, reload_with)
+        # a continued run keeps the earlier run's LoRA: these are its values and cannot be changed (the card says why)
+        continued = str(form.get("start_run") or "").strip()
+        locked_note = f"Locked: this run continues from {start_view.run_name(continued)} (see Starting point)."
+
         with card("Model", "psychology"):
             model = folder_input("Model", form.get("model_path", ""), title="Choose the model folder",
                                  hint="A Hugging Face repo id (Qwen/Qwen3-8B) or a folder with config.json and "
@@ -667,6 +689,9 @@ def build() -> None:
                 with ui.column().classes("w-96"):
                     text("Revision (optional)", "model_revision", "Pin a Hugging Face commit.", mono=True)
             ui.label("The data and its length are set on the Data page.").classes("rz-hint")
+            if continued:
+                registry["base_format"].disable()
+                ui.label(locked_note.replace("Locked:", "Base weights are locked:")).classes("rz-hint")
 
         with card("LoRA", "tune"):
             with ui.row().classes("w-full gap-3 items-start"):
@@ -681,6 +706,10 @@ def build() -> None:
             target_list.bind_visibility_from(form, "targets", backward=lambda v: v == "custom")
             text("Leave out (optional)", "exclude", "Module names to skip, separated by commas.", mono=True)
             switch("rsLoRA (alpha divided by the square root of the rank)", "rslora")
+            if continued:
+                for key in runconfig.START_LOCKED:
+                    registry[key].disable()
+                ui.label(locked_note).classes("rz-hint").mark("lora-locked")
 
         with card("Training", "model_training"):
             with ui.row().classes("w-full gap-3 items-start"):
@@ -783,9 +812,7 @@ def build() -> None:
         with card("Evaluation", "fact_check", "Probes and preference pairs measured during training; never changes "
                                                "what a step computes."):
             probes_el = file_input("Probes file (optional)", str(form.get("eval_probes") or ""),
-                                   title="Choose a probes JSONL file",
-                                   hint="JSONL with {id, prompt} or {id, messages}. Answered by the base model once, "
-                                        "then at checkpoints.")
+                                   title="Choose a probes JSONL file", hint=probes_hint(form))
             probes_el.on_value_change(lambda e: (form.__setitem__("eval_probes", e.value), fill_hint()))
             registry["eval_probes"] = probes_el
             with ui.expansion("Write probes here", icon="edit_note").classes("w-full"):
@@ -928,6 +955,14 @@ def build() -> None:
             early_note.set_visibility(bool(form.get("early_stop"))
                                       and not (form.get("keep_best") or form.get("export_best")))
             fill_hint()
+            start_changed()
+
+        def start_changed() -> None:
+            refresh_start()
+            hint = probes_hint(form)
+            if shown.get("probes_hint") != hint:
+                shown["probes_hint"] = hint
+                set_hint(probes_el, hint)
 
         def fill_hint() -> None:
             """The mode's one-line description and, for Two copies, the samples-per-step lines."""
@@ -1015,6 +1050,8 @@ def build() -> None:
                 return None
             res = runconfig.build(form, job_dir, llama_cpp_dir=st.settings.effective_llama_cpp_dir())
             problem = res.problem or runconfig.eval_file_problem(form, st.jobs.cwd)
+            if problem is None and (why := starting.problem(res.cfg, job_dir)):
+                problem = runconfig.ConfigProblem(start_view.plain(why), runconfig.problem_field(why) or "start_step")
             if problem is not None:
                 show_problem(problem_note(problem), registry)
                 return None
@@ -1029,7 +1066,7 @@ def build() -> None:
             add_btn.set_text("Reading the data files...")  # they are hashed now, which can take minutes
             name, root = job_dir.name, job_dir.parent
             try:
-                await run.io_bound(st.queue.add, raw, name, root, st.jobs.cwd)
+                entry = await run.io_bound(st.queue.add, raw, name, root, st.jobs.cwd)
             except Exception as e:  # noqa: BLE001
                 if not add_btn.is_deleted:
                     notify_error(e)
@@ -1040,6 +1077,9 @@ def build() -> None:
                     add_btn.set_enabled(True)
                     add_btn.set_text("Add to queue")
             message = f"Added {name} to the queue."
+            if pinned := entry.get("pinned"):
+                message += (f" Step {pinned['step']} of {pinned['run']} is now pinned, because {name} starts from it. "
+                            "Unpin it on the Monitor page when you no longer need it.")
             if str(form.get("name") or "").strip() == name:  # (else another name was typed meanwhile)
                 form["name"] = suggest_free_name(root, name, st.queue.reserved_names(root))
                 st.save_form()
@@ -1189,5 +1229,6 @@ def build() -> None:
         refresh()
         fill_gpus()
         ui.timer(1.0, refresh)
+        ui.timer(2.0, start_changed)  # the earlier run's checkpoints, or a refused start
         ui.timer(2.0, st.save_form)
         ui.timer(0.1, load_gpu, once=True)
