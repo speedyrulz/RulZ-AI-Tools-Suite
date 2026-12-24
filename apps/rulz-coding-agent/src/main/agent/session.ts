@@ -196,6 +196,7 @@ const MODE_NAMES: Record<ReadOnlyMode, string> = { ask: 'Just ask', plan: 'Plan 
 
 const ASK_NOTICE = "This answer comes from reading your project's files. I didn't run or change anything."
 const PLAN_NOTICE = 'Here is my plan. Press **Review plan** to read or change it, then let me build it.'
+const LONG_PLAN_NOTICE = 'My plan was too long to keep, so its end is missing. Press **Review plan** to read or change what is there, or ask me for a shorter plan.'
 const NO_PLAN_NOTICE = "I didn't get as far as a plan, so there is nothing to review. Ask me again, or try another model."
 
 /**
@@ -1398,19 +1399,24 @@ export class ProjectSession {
       if (reply) this.notice(ASK_NOTICE, 'info', task.id)
       return
     }
-    // A model may write its plan along with a tool call and then end with nothing: a reply that is marked as a plan still counts.
+    // The last reply isn't always the plan: a model may write it along with a tool call and then end with nothing, or a note
+    // the owner sent meanwhile gets one more short reply. A reply marked as a plan then still counts, unless the last one is a new list.
+    const isMarked = (t: string): boolean => parsePlanReply(t) !== t
     const marked = (): string =>
       this.data.messages
         .slice(this.taskStart)
         .filter((m) => m.role === 'assistant')
         .map((m) => contentText(m.content).trim())
         .reverse()
-        .find((t) => parsePlanReply(t) !== t) ?? ''
-    const text = reply || (ended === 'done' ? marked() : '')
-    const proposal = headChars(parsePlanReply(text), MAX_PLAN_CHARS).trim()
+        .find(isMarked) ?? ''
+    const isPlan = isMarked(reply) || (reply.match(/^[ \t]*\d+[.)][ \t]/gm)?.length ?? 0) > 1
+    const text = ended !== 'done' ? '' : isPlan ? reply : marked() || reply
+    const whole = parsePlanReply(text)
+    const proposal = headChars(whole, MAX_PLAN_CHARS).trim()
     if (!proposal) return this.notice(NO_PLAN_NOTICE, 'warn', task.id)
     task.proposal = proposal
-    this.addItem({ id: randomUUID(), kind: 'notice', text: PLAN_NOTICE, tone: 'ok', taskId: task.id, reviewPlan: true })
+    const cut = whole.length > MAX_PLAN_CHARS
+    this.addItem({ id: randomUUID(), kind: 'notice', text: cut ? LONG_PLAN_NOTICE : PLAN_NOTICE, tone: cut ? 'warn' : 'ok', taskId: task.id, reviewPlan: true })
   }
 
   /** After "Check my app": says how many problems the report names, with a "Fix these" button when there are some. */

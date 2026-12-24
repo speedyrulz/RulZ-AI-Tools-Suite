@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { contentText } from '@shared/content'
 import { DEFAULT_SETTINGS, MAX_PLAN_CHARS } from '@shared/defaults'
 import type { AgentEvent, AppSettings, PromptAnswer, TaskRecord, TimelineItem } from '@shared/types'
 import { AttachmentStore } from '../src/main/agent/attachments'
@@ -433,7 +434,29 @@ describe('how a read-only task ends', () => {
     const h = await harness([{ content: 'PLAN:\n1. First.', finish: 'length' }, { content: '2. Second.' }, { content: `PLAN:\n${'a'.repeat(MAX_PLAN_CHARS + 500)}` }])
     try {
       expect((await h.run('Add saving', { readOnly: 'plan' })).proposal).toBe('1. First.\n2. Second.')
-      expect((await h.run('A long one', { readOnly: 'plan' })).proposal).toHaveLength(MAX_PLAN_CHARS)
+      const long = await h.run('A long one', { readOnly: 'plan' })
+      expect(long.proposal).toHaveLength(MAX_PLAN_CHARS)
+      // The owner approves this text, so they must know its end is missing.
+      expect(notices(h.session, long.id).at(-1)).toMatchObject({ text: expect.stringMatching(/too long.*end is missing/), tone: 'warn', reviewPlan: true })
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('"Plan first" keeps the plan when a note during it gets one more reply, but a new list replaces it', async () => {
+    const short = 'Noted, I will keep it blue.'
+    const fresh = 'Here it is again:\n1. Add a blue button.\n2. Make it save.'
+    const h = await harness([{ content: PLAN, delay: 300 }, { content: short }, { content: PLAN, delay: 300 }, { content: fresh }])
+    try {
+      for (const [last, kept] of [[short, STEPS], [fresh, fresh]]) {
+        const ended = h.run('Add saving', { readOnly: 'plan' })
+        const before = h.requests.length
+        await vi.waitFor(() => expect(h.requests.length).toBeGreaterThan(before))
+        h.session.addNote('Keep it blue')
+        const task = await ended
+        expect(contentText(h.session.data.messages.at(-1)!.content)).toBe(last)
+        expect(task.proposal).toBe(kept)
+      }
     } finally {
       await h.close()
     }
