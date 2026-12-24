@@ -1,10 +1,12 @@
 """The new UI's safety checks (docs/new-ui-contract.md: Token, Host and Origin checks, Local-only actions).
 
-They apply to /app and /api/v1 only; the classic page's routes get none of them. Light to import: webui imports
-PROXY_HEADERS and is_local_viewer from here at import time.
+The token and Origin checks apply to /app and /api/v1 only. The Host check covers every route: ClassicGuard does it for
+the classic page's (/classic, NiceGUI's own, /rz-*, /_rulz/*), and refuses another web site's requests to /rz-*. Light
+to import: webui imports PROXY_HEADERS and is_local_viewer from here at import time.
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import os
 import secrets
@@ -14,13 +16,19 @@ import time
 from collections import OrderedDict
 from urllib.parse import urlsplit
 
+from starlette.datastructures import Headers
 from starlette.requests import Request
+from starlette.responses import PlainTextResponse
 
 TOKEN_HEADER = "X-RulZ-Token"
 TOKEN_LIMIT = 512  # tokens kept at most; the least recently used goes first
 TOKEN_IDLE_SECONDS = 24 * 3600.0  # a token not used for this long is forgotten
 ALLOWED_HOSTS_ENV = "RULZ_ALLOWED_HOSTS"  # more host names for the allow-list, comma-separated
 LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
+HOST_REFUSED = ("Not an address this RulZ AI Trainer answers (Host check). Open it as http://localhost:<port> or by its "
+                f"IP address, or add this name to the environment variable {ALLOWED_HOSTS_ENV} and restart it.")
+CROSS_SITE_REFUSED = "Refused: another web site asked for this file. Open it from the RulZ AI Trainer's own page."
+CLOSE_HOST = 4403  # the live connection's code for a refused Host or Origin (live.CLOSE_ORIGIN)
 SAFE_METHODS = ("GET", "HEAD")  # every other method under /api/v1 needs the token
 
 # a request that came through a proxy or a tunnel (it connects from 127.0.0.1 too) carries one of these; a browser
@@ -161,7 +169,11 @@ def name_forms(name: str) -> set[str]:
     if name.endswith(".local"):
         name = name[: -len(".local")]
     short = name.split(".")[0]
-    return {n for n in (name, short, f"{short}.local", f"{name}.local") if n and not n.startswith(".")}
+    forms = {n for n in (name, short, f"{short}.local", f"{name}.local") if n and not n.startswith(".")}
+    for n in tuple(forms):  # (a browser sends a name with letters outside ASCII as xn--...)
+        with contextlib.suppress(UnicodeError):
+            forms.add(n.encode("idna").decode("ascii"))
+    return forms
 
 
 def machine_names() -> set[str]:
@@ -191,7 +203,7 @@ def tailscale_host(url: str | None) -> str | None:
 
 
 class HostPolicy:
-    """Which Host headers /app and /api/v1 answer (DNS rebinding): localhost, 127.0.0.1, [::1], any IP literal, this
+    """Which Host headers the server answers (DNS rebinding): localhost, 127.0.0.1, [::1], any IP literal, this
     machine's name and <name>.local, the Tailscale name while `tailscale serve` is on, and RULZ_ALLOWED_HOSTS. The
     port is ignored. On a vast.ai instance (instance_mode) every host passes: the page is reached through vast.ai's
     portal under a name the instance does not know, and the token and the portal's login are the guard there."""
@@ -215,6 +227,37 @@ class HostPolicy:
         if self.tailscale and host == self.tailscale:
             return True
         return host in extra_hosts(self.env)
+
+
+class ClassicGuard:
+    """ASGI middleware for the routes outside /app and /api/v1 (those answer a refused Host themselves), websockets
+    included: without it a DNS-rebinding page gets the classic UI as a browser on this PC. It also refuses another web
+    site's requests to /rz-*: some take a path, and on Windows looking up //host/share sends that host this PC's
+    login. The policy is read at every request, so a name it learns later works at once."""
+
+    def __init__(self, app, policy: HostPolicy):
+        self.app, self.policy = app, policy
+
+    async def __call__(self, scope, receive, send) -> None:
+        refused = self.refusal(scope) if scope["type"] in ("http", "websocket") else None
+        if refused is None:
+            await self.app(scope, receive, send)
+        elif scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": CLOSE_HOST, "reason": "Host check"})
+        else:
+            await PlainTextResponse(refused, status_code=403, headers={"Cache-Control": "no-store"})(scope, receive,
+                                                                                                    send)
+
+    def refusal(self, scope) -> str | None:
+        path, headers = scope["path"], Headers(scope=scope)
+        if any(path == p or path.startswith(p + "/") for p in ("/app", "/api/v1")):
+            return None
+        if not self.policy.allowed(headers.get("host")):
+            return HOST_REFUSED
+        # (no header: not a browser, or plain http on another address than localhost; "none": typed or a bookmark)
+        if path.startswith("/rz-") and headers.get("sec-fetch-site") == "cross-site":
+            return CROSS_SITE_REFUSED
+        return None
 
 
 def origin_allowed(origin: str | None, host: str | None, forwarded_host: str | None = None) -> bool:

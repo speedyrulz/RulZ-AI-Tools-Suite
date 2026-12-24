@@ -12,7 +12,7 @@ def stop(tmp_path, monkeypatch):
     auto = machine.AutoStop(tmp_path / "_autostop.json", grace=0, stop=lambda: (calls.append(1), (True, "stopped"))[1])
     monkeypatch.setattr(webui, "AUTOSTOP", auto)
     monkeypatch.setattr(webui, "_running", lambda: False)
-    monkeypatch.setattr(webui.QUEUE, "snapshot", lambda: {"waiting": []})
+    monkeypatch.setattr(webui.QUEUE, "snapshot", lambda strict=False: {"waiting": []})
     monkeypatch.setattr(webui, "lt_live_test", lambda: None)
     monkeypatch.setattr(webui.scoreruns, "holder", lambda root: None)
     auto.calls = calls
@@ -38,3 +38,16 @@ def test_a_test_or_a_score_run_holds_the_stop_off(stop, monkeypatch, busy):
 def test_an_unarmed_switch_does_not_look_for_tests(stop, monkeypatch):
     monkeypatch.setattr(webui, "lt_live_test", lambda: pytest.fail("looked"))
     assert webui.autostop_tick() is None
+
+
+def test_a_queue_file_that_cannot_be_read_holds_the_stop_off(stop, monkeypatch):
+    def held(strict=False):
+        if strict:
+            raise PermissionError(13, "held")
+        return {"waiting": []}
+
+    stop.arm(running=True)
+    monkeypatch.setattr(webui.QUEUE, "snapshot", held)  # (runs may wait in it)
+    for _ in range(3):
+        assert webui.autostop_tick() is None
+    assert not stop.calls and stop.armed
