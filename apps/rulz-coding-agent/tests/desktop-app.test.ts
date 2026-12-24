@@ -1,10 +1,10 @@
 // Trying out desktop apps: what can be tried out, where an app saves, what it gets from this program, and above all
 // that a hostile app can't get anything past the report and that nothing of it is left running. The app here is a
 // stand-in (helpers/desktopFake.cjs), so this runs on Windows too; the real Electron is in e2e/desktop-driver.e2e.ts.
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ChildPids } from '../src/main/agent/childPids'
@@ -50,10 +50,17 @@ const target = (more: Partial<DesktopTarget> = {}): DesktopTarget => ({ root, pr
 const SAVE: PageAction = { do: 'click', target: 'Save' }
 const run = (mode: string, actions: PageAction[] = [], opts: CheckDesktopOptions = {}, signal?: AbortSignal, more: Partial<DesktopTarget> = {}): Promise<DesktopReport> =>
   checkDesktopApp(target(more), 0, signal, actions, { ...opts, forTests: { args: [FAKE, mode, pidFile], anyProgram: true } })
+/** Windows soon gives the number of a program that ended to another one, so there the command line decides: all of the app's have the file they note their number in. */
+const stillOurs = (pid: number): boolean => {
+  if (process.platform !== 'win32') return true
+  const command = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop | ForEach-Object { 'found:' + $_.CommandLine })`], { encoding: 'utf8', windowsHide: true }).trim()
+  // Gone since, or another program's. One whose command line can't be read counts as the app's.
+  return command !== '' && (command === 'found:' || command.includes(basename(pidFile)))
+}
 /** Nothing of the app is left: no process it wrote down, and no temporary folder. */
 const expectAllGone = (atLeast: number): void => {
   expect(pids().length).toBeGreaterThanOrEqual(atLeast)
-  expect(pids().filter(alive)).toEqual([])
+  expect(pids().filter((pid) => alive(pid) && stillOurs(pid))).toEqual([])
   expect(leftFolders()).toEqual([])
 }
 
@@ -112,7 +119,7 @@ describe('nothing of the app is left afterwards', () => {
       // On Windows, starting PowerShell to look for leftovers takes most of this.
       expect(Date.now() - from).toBeLessThan(process.platform === 'win32' ? 40_000 : 6000)
       expect(r.crashed).toBeUndefined()
-      expect(pids().filter(alive)).toEqual([])
+      expect(pids().filter((pid) => alive(pid) && stillOurs(pid))).toEqual([])
       expect(leftFolders()).toEqual([])
     }
     const before = pids().length
@@ -121,8 +128,9 @@ describe('nothing of the app is left afterwards', () => {
   }, 120_000)
 
   it('ends at the time limit', async () => {
-    const r = await run('stay', [{ do: 'wait', seconds: 10 }], { limitMs: process.platform === 'win32' ? 14_000 : 2000 })
-    expect(r.steps?.[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/took more than \d+ seconds, so it was ended/) })
+    // Two steps: where the app starts quickly, the first one is done before the limit.
+    const r = await run('stay', [{ do: 'wait', seconds: 10 }, { do: 'wait', seconds: 10 }], { limitMs: process.platform === 'win32' ? 14_000 : 2000 })
+    expect(r.steps?.find((s) => s.status !== 'done')).toMatchObject({ status: 'failed', error: expect.stringMatching(/took more than \d+ seconds, so it was ended/) })
     expectAllGone(1)
   }, 90_000)
 
@@ -184,7 +192,7 @@ describe('nothing of the app is left afterwards', () => {
     expect(pids().filter(alive).length).toBe(1)
     await guard!.end()
     await new Promise((r) => setTimeout(r, 1000))
-    expect(pids().filter(alive)).toEqual([])
+    expect(pids().filter((pid) => alive(pid) && stillOurs(pid))).toEqual([])
     expect(app.exitCode).not.toBeNull()
   }, 90_000)
 

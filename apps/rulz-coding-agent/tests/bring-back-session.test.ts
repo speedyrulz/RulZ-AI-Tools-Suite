@@ -445,7 +445,7 @@ describe.skipIf(!hasGit)('"Bring it back" is refused', { timeout: 60_000 }, () =
   it('from a phone and in coding practice; its handler asks whether a queue or a batch runs', () => {
     expect(isComputerOnly('task:bringBack')).toBe(true)
     expect(CODING_HANDS_OFF_CHANNELS).toContain('task:bringBack')
-    const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+    const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     const body = main.slice(main.indexOf("handle('task:bringBack'")).split('\n  })')[0]
     expect(body).toContain('assertIdle()')
     expect(body).toContain('requireSession(path)')
@@ -648,7 +648,7 @@ describe.skipIf(!hasGit)('"Bring it back" after Undo', { timeout: 60_000 }, () =
       await back(h)
       expect(h.read('a.txt')).toBe('a.txt')
       // The handler says who asks.
-      const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+      const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
       expect(main.slice(main.indexOf("handle('task:deleteItem'")).split('\n  })')[0]).toContain('s.deleteItem(itemId, currentCaller() !== WINDOW_CALLER)')
     })
   })
@@ -759,14 +759,14 @@ describe.skipIf(!hasGit)('"Bring it back" after Undo', { timeout: 60_000 }, () =
       expect(seen).toEqual([false, true, true, false])
       expect(h.read('a.txt')).toBeNull()
       // The app that is closing then stops that task too, so it does not go on until the time is up.
-      const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+      const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
       expect(main).toMatch(/while \(\(s\.isRunning \|\| s\.restoring\).*\{\n\s+\/\/.*\n\s+s\.stop\(\)/)
     })
   })
 
   // index.ts can't run here: only that it is asked is seen.
   it('the app and its preview do not start meanwhile, but do during a second look', () => {
-    const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+    const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     for (const channel of ['run:start', 'run:preview']) expect(main.slice(main.indexOf(`handle('${channel}'`)).split('\n  })')[0]).toContain('assertFilesStay(path)')
     expect(main.slice(main.indexOf('const assertFilesStay')).split('\n  }')[0]).toContain('s.busyWith && s.busyWith !== REVIEW_BUSY')
   })

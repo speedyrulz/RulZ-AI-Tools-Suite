@@ -170,6 +170,7 @@ describe('mayRequest', () => {
 describe('project files', () => {
   const base = mkdtempSync(join(tmpdir(), 'rulz-preview-policy-'))
   const root = join(base, 'My #1 app')
+  const alias = join(base, 'alias')
   const put = (rel: string): void => {
     mkdirSync(join(root, rel, '..'), { recursive: true })
     writeFileSync(join(root, rel), rel)
@@ -186,6 +187,11 @@ describe('project files', () => {
       symlinkSync(join(root, '.git'), join(root, 'pics'), 'junction')
       symlinkSync(join(root, 'out'), join(root, 'twice'), 'junction')
       symlinkSync(join(root, 'loop'), join(root, 'loop'), 'junction')
+      // The project opened by another name, and links that use that name.
+      symlinkSync(root, alias, 'junction')
+      symlinkSync(join(alias, 'a b'), join(root, 'named'), 'junction')
+      symlinkSync(join(alias, '.git'), join(root, 'named-git'), 'junction')
+      symlinkSync(join(alias, 'out'), join(root, 'named-out'), 'junction')
     } catch {
       links = false
     }
@@ -221,6 +227,11 @@ describe('project files', () => {
     if (!links) skip('this system does not let a test make a link')
     expect(await find('in/c%23d.js')).toBe('file')
     for (const p of ['out/x.js', 'twice/x.js', 'out/nothing', 'pics/config', 'loop', 'loop/x']) expect(await find(p), p).toBe('refused')
+    const byAlias = async (p: string): Promise<string> => (await findProjectFile(alias, 'rulz-preview://app/' + p)).kind
+    for (const p of ['in/c%23d.js', 'named/c%23d.js']) expect(await byAlias(p), p).toBe('file')
+    for (const p of ['out/x.js', 'named-out/x.js', 'named-git/config', 'loop/x']) expect(await byAlias(p), p).toBe('refused')
+    // Opened by its own name, the other name is a place outside the project like any other.
+    expect(await find('named/c%23d.js')).toBe('refused')
   })
 
   it('opens web pages of the project only', async () => {
