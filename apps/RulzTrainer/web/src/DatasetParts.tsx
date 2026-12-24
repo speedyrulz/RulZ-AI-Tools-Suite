@@ -9,6 +9,7 @@ import {
   EMPTY_BULK, bulkBody, bulkReady, errText, failedText, flagText, plural, planLines, skippedText, thumbUrl, undoText,
   type BulkForm, type BulkPreview, type CaptionSaver, type Job, type Picture, type Plan, type UndoAnswer, type UndoInfo, dsPath
 } from './datasetModel'
+import { HEAVY, ignoredText } from './maskModel'
 import type { UploadItem, SaverRegistry } from './datasetStore'
 
 // ---------------------------------------------------------------- a job
@@ -166,6 +167,10 @@ export function PictureCard(props: {
   /** Move this picture out of the dataset; `moving` while that waits or runs. */
   onAside: () => void
   moving: boolean
+  /** Open the "Ignore areas" editor; absent where painted areas are not used (edit pairs). */
+  onPaint?: () => void
+  /** Paint on this picture that was not saved. */
+  unsavedPaint?: boolean
 }) {
   const { pic } = props
   return (
@@ -178,6 +183,8 @@ export function PictureCard(props: {
         <span className="rz-faint rz-tnum">{props.score != null && <>Look {props.score.toFixed(2)}</>}</span>
       </div>
       {props.marked && <span className="rz-badge rz-badge--sm rz-badge--warn ds-pic__mark"><I.EyeOff className="rz-icon" aria-hidden />Marked</span>}
+      <IgnoredLines pic={pic} />
+      {props.unsavedPaint && <span className="ds-pic__flags"><I.Warn className="rz-icon" aria-hidden /><span>Painted areas not saved</span></span>}
       {!!pic.flags?.length && <span className="ds-pic__flags"><I.Warn className="rz-icon" aria-hidden /><span>Flagged: {flagText(pic.flags)}</span></span>}
       <CaptionBox saver={props.saver} name={pic.name} json={pic.caption.kind === 'json'} onReload={props.onReload} error={pic.caption.error} locked={props.moving} />
       <div className="ds-pic__tog" role="group" aria-label={`Roles of ${pic.name}`}>
@@ -185,10 +192,25 @@ export function PictureCard(props: {
         <button type="button" className="rz-chip" disabled={props.moving} aria-pressed={props.body} onClick={() => props.onRef('body')}>Body ref</button>
         <button type="button" className="rz-chip" disabled={props.moving} aria-pressed={props.baseline} onClick={props.onBaseline}>Baseline</button>
       </div>
-      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={props.moving} aria-label={`Set aside ${pic.name}`} onClick={props.onAside}>
-        {props.moving ? <><I.Clock className="rz-icon" aria-hidden />Setting aside</> : <><I.Archive className="rz-icon" aria-hidden />Set aside</>}
-      </button>
+      <div className="ds-pic__acts">
+        {props.onPaint && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={props.moving} aria-label={`Ignore areas of ${pic.name}`} onClick={props.onPaint}><I.Brush className="rz-icon" aria-hidden />Ignore areas</button>}
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={props.moving} aria-label={`Set aside ${pic.name}`} onClick={props.onAside}>
+          {props.moving ? <><I.Clock className="rz-icon" aria-hidden />Setting aside</> : <><I.Archive className="rz-icon" aria-hidden />Set aside</>}
+        </button>
+      </div>
     </li>
+  )
+}
+
+/** How much of a picture is ignored in training, on its card. */
+function IgnoredLines({ pic }: { pic: Picture }) {
+  const share = pic.ignored
+  const heavy = share != null && share > HEAVY
+  return (
+    <>
+      {share != null && <span className={`rz-badge rz-badge--sm ds-pic__mark${heavy ? ' rz-badge--warn' : ''}`}>{heavy ? <I.Warn className="rz-icon" aria-hidden /> : <I.Brush className="rz-icon" aria-hidden />}{ignoredText(share)}</span>}
+      {pic.ignored_problem && <span className="ds-pic__flags"><I.Warn className="rz-icon" aria-hidden /><span>{pic.ignored_problem}</span></span>}
+    </>
   )
 }
 
@@ -201,6 +223,7 @@ export function AsideCard({ id, pic, moving, onOpen, onRestore }: { id: string; 
       </button>
       <div className="ds-pic__meta"><b className="ds-pic__name" title={pic.name}>{pic.name}</b></div>
       <span className="ds-pic__flags"><I.Archive className="rz-icon" aria-hidden /><span>Set aside</span></span>
+      <IgnoredLines pic={pic} />
       <p className="ds-pic__text" tabIndex={0} aria-label={`Caption of ${pic.name}`}>{pic.caption.error ?? (pic.caption.text || 'No caption.')}</p>
       <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={moving} aria-label={`Restore ${pic.name}`} onClick={onRestore}>
         {moving ? <><I.Clock className="rz-icon" aria-hidden />Restoring</> : <><I.RotateCcw className="rz-icon" aria-hidden />Restore</>}

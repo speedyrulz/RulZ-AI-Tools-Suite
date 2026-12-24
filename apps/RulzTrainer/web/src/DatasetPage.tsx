@@ -16,6 +16,7 @@ import { normPath, tickDataset } from './trainModel'
 import { Viewer, type ViewerItem } from './Viewer'
 import { AsideCard, BulkPanel, JobBar, PictureCard, PlanDialog, UploadList } from './DatasetParts'
 import { CheckPanel, LookPanel } from './DatasetPanels'
+import { MaskEditor } from './MaskEditor'
 import {
   COLUMN_CHOICES, DEFAULT_COLUMNS, HF_REMOTE_NOTE, NETWORK_NOTE, PAGE_SIZE, PHONE_COLUMNS, SHOW_FILTERS, SOURCE_LABEL, canOpen, countOf, dsPath, errText, hfPath, cacheText, imageUrl,
   picturePath, picturesPath, plural, refLineMatches, type DatasetItem, type Plan, type PicturesAnswer, type ShowFilter
@@ -86,7 +87,7 @@ function CopyDialog({ onClose, onStart, local }: { onClose: () => void; onStart:
     }
   }
   return (
-    <Dialog title="Copy from a folder" desc="Copies the pictures and captions of another folder into this dataset. Files that are already here are kept, not replaced." onClose={() => { if (!busy) onClose() }}
+    <Dialog title="Copy from a folder" desc="Copies the pictures, captions and ignored areas of another folder into this dataset. Files that are already here are kept, not replaced." onClose={() => { if (!busy) onClose() }}
       foot={<>
         <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={onClose}>Cancel</button>
         <button type="button" className="rz-btn rz-btn--primary" disabled={busy || !path.trim()} onClick={() => { void go() }}>Copy</button>
@@ -184,6 +185,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   const [query, setQuery] = useKept(`ds:${id}:query`, '')
   const [q, setQ] = useState(query.trim())
   const [dialog, setDialog] = useState<'copy' | 'password' | 'forget' | 'remove' | null>(null)
+  const [painting, setPainting] = useState<string | null>(null) // the picture open in "Ignore areas"
   const [plan, setPlan] = useState<Plan | null>(null)
   const [hfPlan, setHfPlan] = useState<Plan | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -473,6 +475,9 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
               {pics.data?.json_captions && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />This model reads JSON captions: the boxes below are .json files.</p>}
               {pics.error && <p className="ds-err" role="alert"><I.Error className="rz-icon" aria-hidden />{pics.error} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={pics.reload}>Try again</button></p>}
               {pictures.length > 0 && <p className="rz-muted ds-filter__hint">{show === 'moved' ? 'Restore puts a picture and its caption back into the dataset.' : 'Set aside moves a picture and its caption to excluded_by_look, which never trains. Nothing is deleted.'}</p>}
+              {pictures.length > 0 && show !== 'moved' && (pics.data?.pairs
+                ? <p className="ds-note"><I.Info className="rz-icon" aria-hidden />Ignore areas is not offered here: edit training does not use painted areas.</p>
+                : <p className="rz-muted ds-filter__hint">Ignore areas lets you paint over parts of a photo that training should ignore.</p>)}
               <ul className="ds-grid" style={{ '--ds-cols': columns } as CSSProperties}>
                 {pictures.map((p, i) => p.moved ? (
                   <AsideCard key={`moved:${p.name}`} id={id} pic={p} moving={aside.busy.has(asideKey(p.name, true))}
@@ -483,6 +488,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
                     face={refOverride[`face:${p.name}`] ?? p.refs.face} body={refOverride[`body:${p.name}`] ?? p.refs.body}
                     baseline={baselines.has(p.name)} marked={look ? look.marks.includes(p.name) : p.look?.marked ?? false}
                     score={look && typeof look.scores[p.name] === 'number' ? (look.scores[p.name] as number) : p.look?.score ?? null}
+                    onPaint={pics.data?.pairs ? undefined : () => { registry.flushAll(); setPainting(p.name) }} unsavedPaint={painting !== p.name && stores.masks.has(p.name)}
                     onOpen={() => setViewer({ names, index: i })} onRef={(k) => toggleRef(p.name, k)} onBaseline={() => toggleBaseline(p.name)} onReload={() => { void reloadCaption(p.name) }} />
                 ))}
               </ul>
@@ -503,6 +509,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
         <Viewer items={viewer.names.map((n): ViewerItem => ({ url: imageUrl(id, n, viewer.moved), caption: n, score: !viewer.moved && look && typeof look.scores[n] === 'number' ? `Look ${(look.scores[n] as number).toFixed(2)}` : undefined }))}
           index={viewer.index} onIndex={(i) => setViewer({ ...viewer, index: i })} onClose={() => setViewer(null)} />
       )}
+      {painting != null && <MaskEditor key={painting} id={id} name={painting} drafts={stores.masks} onSaved={pics.reload} onClose={() => setPainting(null)} />}
       {dialog === 'copy' && <CopyDialog local={local.local && local.native_dialog} onClose={() => setDialog(null)} onStart={startCopy} />}
       {dialog === 'password' && hf && <PasswordDialog name={hf.name} local={local.local} onClose={() => setDialog(null)} />}
       {dialog === 'forget' && hf && <ForgetDialog name={hf.name} onClose={() => setDialog(null)} onDone={(deleted) => { setDialog(null); lst.reload(); toast(deleted ? 'Forgot the zip and deleted its folder.' : 'Forgot the zip. The folder stays.'); if (deleted) { void draftStore.load(); close() } }} />}

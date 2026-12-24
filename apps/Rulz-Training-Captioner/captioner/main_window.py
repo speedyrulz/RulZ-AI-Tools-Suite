@@ -9,8 +9,8 @@ from pathlib import Path
 from PySide6.QtCore import (QCoreApplication, QDateTime, QEvent, QItemSelection, QItemSelectionModel, QLocale, QObject,
                             Qt, QTimer, Signal)
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
-                               QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog,
+                               QFormLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
@@ -20,21 +20,23 @@ from . import (backend, check, config, edits, export, folder_settings, ignore_ui
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .compare_dialog import CompareDialog
+from .eta import Eta
 from .export_dialog import ExportDialog
 from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
-from .prompt_dialogs import PreviewDialog, RecaptionDialog
+from .prompt_dialogs import SECOND_LABELS, SET_LABELS, PreviewDialog, PromptCombo, RecaptionDialog, SaveAsDialog
 from .restore_dialog import RestoreDialog
 from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
-from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, WriteFailed, caption_clashes,
-                    _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
+from .model import (ADDED, BUSY, ERROR, IDLE, LENGTH, NAME, PROBLEM, QUEUED, FilterProxy, ImageModel, PathRole,
+                    WriteFailed, caption_clashes, _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
                     write_caption)
 from .settings_dialog import SettingsDialog
 from .terms_panel import TermsPanel
 from .vast_dialog import VastDialog
 from .vast_engine import VastEngine
+from .vision_dialog import SELECTED, SHOWN, UNCHECKED, Scope, VisionCheckDialog
 from .wheel import guard_combo
 
 MANAGED_KEYS = ("llama_server", "model", "mmproj", "gpus", "gpu_mode", "tensor_split", "ctx_size", "ngl",
@@ -47,13 +49,47 @@ MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all ask
 BIG_SELECTION = 500   # more selected images than this are put back by hand after a new filter (see _refilter)
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
+ETA_TICK_MS = 5000    # during a run the time left is worked out again this often, also when no caption arrives
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
-           ("review", "Needs review"), ("failed", "Failed")]
+           ("review", "Needs review"), ("failed", "Failed"), ("unchecked", "Not checked")]
+SORTS = [("As added", ADDED, False), ("Folder and name", NAME, False), ("Caption length", LENGTH, False),
+         ("Caption length, longest first", LENGTH, True), ("Problem", PROBLEM, False)]
 REVISE_TIP = ("The model is shown each image's caption as well as the image, and corrects it: what is wrong for the "
               "image is changed, what is right stays in the same words, names and style words included. Good for "
               "captions that name things the model can't tell apart by itself. An image with no caption yet is "
               "captioned from scratch. Every image is captioned (Skip is off), and the corrected caption replaces "
               "the old one (Undo brings it back).")
+
+REVISE_OFF_TIP = "Not together with a second prompt. Set Second prompt to Off to use this."
+SECOND_TIP = ("The model is asked about each image twice, first with the prompt above, then with this saved prompt (as it "
+              "was last saved), and one caption is saved. {previous} in the second prompt stands for the first answer. "
+              "Only its texts are used, not its remembered settings. A folder's own prompt replaces the first prompt "
+              "only. Not for clips, Compare prompts or vast.ai.")
+SECOND_OFF_TIP = "Not together with Revise. Turn Revise off to use a second prompt."
+SECOND_MODE_TIP = ("Refine: only the second answer is saved. Its prompt should hold {previous}, where the first answer "
+                   "goes.\nJoin: both answers are saved, on one line.")
+# config.SECOND_MODES as the engine takes them (backend.check_second), and in words for the log and the preview
+SECOND_JOBS = {"refine": {"mode": "refine"}, "join_first": {"mode": "join", "order": "first"},
+               "join_second": {"mode": "join", "order": "second"}}
+SECOND_WORDS = {"refine": "The second answer is the caption.",
+                "join_first": "Both answers are joined, the first prompt's first.",
+                "join_second": "Both answers are joined, the second prompt's first."}
+CHECK_TITLE = "Check against image"
+NOT_READ = "the model's answer couldn't be read"
+OLD_EDIT_HEIGHT = 52  # the old look's prompt boxes can get this low (two lines): its panel does not scroll
+
+
+class CheckRun:
+    """A check against the images that is going (or waits for the model to load), and what it has found so far."""
+
+    def __init__(self):
+        self.texts = None  # path -> the caption the model is asked about, once the engine has the job
+        self.done = 0     # answers that could be read, about captions that are still the same
+        self.wrong = 0    # of these: the model thinks a detail doesn't match
+        self.known = 0    # of those: the user marked the caption as checked with these very details
+        self.chosen = ()  # the paths the user chose; `texts` lacks those without a caption by then
+        self.changed = 0  # captions changed before their answer came: it was dropped
+        self.over = set()  # images whose turn is over, however it went
 
 
 class ServerBridge(QObject):
@@ -87,7 +123,12 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.s = config.load_settings()
         self.prompts = config.load_prompts()
+        self._set_undo = None  # ({key: value before}, {key: value the pick gave}) of the settings a prompt replaced
+        self.frame = None  # until _install_frame
+        self._second_note = ""  # why the second prompt was set to Off, not said yet
+        self._set_live = ""  # the prompt whose remembered settings were picked or saved last
         self.model = ImageModel()
+        self.model.marks_problem.connect(self._marks_problem)  # before anything can ask for marks
         self.proxy = FilterProxy()
         self.proxy.setSourceModel(self.model)
         self.servers = ServerManager()
@@ -104,6 +145,8 @@ class MainWindow(QMainWindow):
         self.writing = False  # _apply_changes is saving captions
         self.failures = 0
         self.warnings = 0
+        self.unread = 0  # of a check against the images: answers that couldn't be read
+        self.check_run = None  # CheckRun while such a check is the current job. It writes no caption, whatever happens
         self.run_managed = False  # the current job runs on the app's own llama-servers
         self.snapshots = {}  # path -> caption when it was queued, to spot edits made meanwhile
         self.job_group = None  # the captions one job writes are undone together
@@ -122,6 +165,13 @@ class MainWindow(QMainWindow):
         self._points_bridge = PointsBridge()
         self._points_bridge.found.connect(self._points_found)
         self.job_note = None  # what the job note needs, set by _begin_job (None: no note for this end)
+        # time left of the run that is going (eta.py)
+        self._eta = Eta()
+        self._eta_counts = (0, 0)  # (done, total) as the engine last reported them
+        self._eta_fed = 0  # captions really made, what the speed is taken from
+        self.progress_line = ""  # the run's line in the status bar, "" while no run reports
+        self._eta_timer = QTimer(self, interval=ETA_TICK_MS)
+        self._eta_timer.timeout.connect(self._tick_eta)
 
         self.grid = ImageGrid()
         self.grid.setModel(self.proxy)
@@ -152,12 +202,12 @@ class MainWindow(QMainWindow):
 
         self._build_actions()
         self._build_controls()
-        self.frame = None
         self._install_frame(theme.NEW)
 
-        self.engine.started.connect(lambda p: self.model.set_status(p, BUSY))
-        self.engine.requeued.connect(lambda p: self.model.set_status(p, QUEUED))
+        self.engine.started.connect(lambda p: self._show_turn(p, BUSY))
+        self.engine.requeued.connect(lambda p: self._show_turn(p, QUEUED))
         self.engine.captioned.connect(self._on_captioned)
+        self.engine.checked.connect(self._on_checked)
         self.engine.failed.connect(self._on_failed)
         self.engine.warning.connect(self._on_warning)
         self.engine.progress.connect(self._on_progress)
@@ -166,7 +216,7 @@ class MainWindow(QMainWindow):
         self.vast_job_run = None  # the vast.ai run whose results the window takes now
         self.vast.progress.connect(self._on_progress)
         self.vast.finished.connect(self._on_finished)
-        self.vast.status.connect(lambda m: self.statusBar().showMessage(m))
+        self.vast.status.connect(self._on_vast_status)
         self.vast.log.connect(self._log)
         self.bridge.log.connect(self._log)
         self.bridge.ready.connect(self._servers_ready)
@@ -184,6 +234,7 @@ class MainWindow(QMainWindow):
         self._apply_review_options()
         self._update_stats()
         self._update_undo()
+        self._say_second_off()
         self.grid.setFocus()  # start on the content, not on a control
         if vast.open_runs():  # a vast.ai run the app was closed during (no box and no API call otherwise)
             QTimer.singleShot(0, lambda: self.open_vast_runs(at_start=True))
@@ -206,6 +257,9 @@ class MainWindow(QMainWindow):
         self.a_cap_all = self._act("Caption All", lambda: self.caption("all"), "Ctrl+Return")
         self.a_cap_sel = self._act("Caption Selected", lambda: self.caption("selected"), "Ctrl+Shift+Return")
         self.a_recap = self._act("Re-caption flagged…", self.recaption_flagged)
+        self.a_vision = self._act("Check against image…", self.check_against_image)
+        self.a_vision.setToolTip("The model compares captions with their images and lists what it thinks doesn't match. "
+                                 "No caption is changed.")
         self.a_review = self._act("Review last run…", self.review_last_run)
         self.a_restore = self._act("Restore points…", self.open_restore_points)
         self.a_compare = self._act("Compare prompts…", self.compare_prompts)
@@ -225,7 +279,8 @@ class MainWindow(QMainWindow):
         self.a_replace = self._act("Find and Replace…", lambda: self.edit_captions(edits.REPLACE), "Ctrl+H")
         self.a_add_text = self._act("Add Text to Captions…", lambda: self.edit_captions(edits.START))
         self.a_remove_banned = self._act("Remove banned words…", self.remove_banned_words)
-        self.a_checked = self._act("Mark Selected as Checked", self.mark_checked)
+        self.a_checked = self._act("Mark as checked", self.mark_checked, "Ctrl+M")
+        self.a_unchecked = self._act("Remove checked mark", self.unmark_checked, "Ctrl+Shift+M")
         self.a_send = self._act("Send folder to RulZ AI Trainer…", self.send_folder_to_trainer)
         self.a_exit = self._act("Exit", self.close)
         self.a_preview = QAction("Preview", self)  # no shortcut: Space belongs to the grid
@@ -246,6 +301,23 @@ class MainWindow(QMainWindow):
         self.filter_box = QComboBox()
         self.filter_box.addItems([label for _, label in FILTERS])
         self.filter_box.currentIndexChanged.connect(self._filter_changed)
+        # under Needs review: one problem only (filled by _update_reasons, hidden otherwise)
+        self.reason_box = QComboBox()
+        self.reason_box.setAccessibleName("Problem to show")
+        self.reason_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        guard_combo(self.reason_box)
+        self.reason_box.currentIndexChanged.connect(self._reason_changed)
+        self._reasons = None  # the entries the box holds
+        self.sort_box = QComboBox()
+        self.sort_box.addItems([label for label, _, _ in SORTS])
+        self.sort_box.setAccessibleName("Sort by")
+        self.sort_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        guard_combo(self.sort_box)
+        self.sort_box.currentIndexChanged.connect(self._sort_changed)
+        self.sort_again_btn = QPushButton("Sort again")
+        self.sort_again_btn.setToolTip("Cards stay where they are when captions change. This sorts them as they are now.")
+        self.sort_again_btn.setAutoDefault(False)
+        self.sort_again_btn.clicked.connect(lambda _=False: self._sort_changed(self.sort_box.currentIndex()))
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search captions / names")
         self.search.setClearButtonEnabled(True)
@@ -281,9 +353,16 @@ class MainWindow(QMainWindow):
         """The prompt, the output fields and the prompt buttons (a dock in the old look, a card in the new)."""
         w = self.prompt_widget = QWidget()
         v = QVBoxLayout(w)
-        self.prompt_combo = QComboBox()
+        self.prompt_combo = PromptCombo()
+        self.prompt_combo.view().setTextElideMode(Qt.ElideMiddle)  # a long name keeps its " + settings"
         guard_combo(self.prompt_combo)  # another entry replaces the prompt being typed
+        # a long name must not push the panel wider
+        self.prompt_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.prompt_combo.setMinimumContentsLength(16)
+        self.prompt_combo.setAccessibleName("Saved prompts")
         self.prompt_combo.currentIndexChanged.connect(self._prompt_selected)
+        # activated is the user's own pick only (mouse or keys): nothing the app selects changes a setting
+        self.prompt_combo.activated.connect(self._prompt_picked)
         self._sections = []  # (label, the old look's text, the new look's)
         v.addWidget(self._section("SAVED PROMPTS", "Saved prompts"))
         v.addWidget(self.prompt_combo)
@@ -312,17 +391,23 @@ class MainWindow(QMainWindow):
                 b.setObjectName("primary")
             row.addWidget(b)
             self.prompt_button[text] = b
-        # the new look keeps Save as and Delete in a menu behind this button
+        # the menu behind this button: in the new look Save as and Delete too
         self.prompt_more = QPushButton("…")
         self.prompt_more.setToolTip("More prompt actions")
         self.prompt_more.setAccessibleName("More prompt actions")
         more = QMenu(self.prompt_more)
-        more.addAction("Save as…", self.save_prompt_as)
-        more.addAction("Delete", self.delete_prompt)
+        more.setToolTipsVisible(True)
+        self.prompt_menu_new = [more.addAction("Save as…", self.save_prompt_as),
+                                more.addAction("Delete", self.delete_prompt), more.addSeparator()]
+        self.prompt_menu_builtins = more.addAction("Add built-in prompts", self.add_builtin_prompts)
+        self.prompt_menu_put_back = more.addAction("Put back the settings from before", self.put_back_settings)
+        self.prompt_menu_put_back.setToolTip("The settings as they were before picking a prompt changed them")
+        self.prompt_menu_put_back.setVisible(False)
+        more.aboutToShow.connect(self._update_prompt_menu)
         self.prompt_more.setMenu(more)
-        self.prompt_more.setVisible(False)
         row.addWidget(self.prompt_more)
         v.addLayout(row)
+        self._build_second(v)
         v.addWidget(self._section("OUTPUT", "Output"))
         form = self.prompt_form = QFormLayout()
         self.trigger = QLineEdit(self.s["trigger"])
@@ -341,10 +426,36 @@ class MainWindow(QMainWindow):
         self.revise = QCheckBox("Revise existing captions")
         self.revise.setChecked(self.s.get("revise_existing", False))
         self.revise.setToolTip(REVISE_TIP)
-        self.revise.toggled.connect(lambda on: self.skip.setEnabled(not on))
+        self.revise.toggled.connect(self._revise_toggled)
         self.skip.setEnabled(not self.revise.isChecked())
         v.addWidget(self.revise)
         self._reload_prompt_combo(self.s["last_prompt"])
+
+    def _build_second(self, v):
+        """Second prompt (2.13.0): which saved prompt, and below it, only while one is picked, how it is used."""
+        self.second_combo = PromptCombo()
+        self.second_mode = QComboBox()
+        for key in config.SECOND_MODES:
+            self.second_mode.addItem(SECOND_LABELS[key], key)
+        self.second_mode.setCurrentIndex(self.second_mode.findData(self.s["second_mode"]))
+        self.second_mode.setToolTip(SECOND_MODE_TIP)
+        self.second_combo.setAccessibleName("Second prompt")
+        self.second_mode.setAccessibleName("How the two answers are used")
+        for box in (self.second_combo, self.second_mode):
+            guard_combo(box)
+            # a long name must not push the panel wider
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(12)
+        self.second_combo.view().setTextElideMode(Qt.ElideMiddle)
+        self.second_label, self.second_mode_label = QLabel("Second prompt"), QLabel("How")
+        self._second_rows = []  # beside the box in the old look, whose panel is full; above it in the new, narrower one
+        for label, box in ((self.second_label, self.second_combo), (self.second_mode_label, self.second_mode)):
+            row = QBoxLayout(QBoxLayout.LeftToRight)
+            row.addWidget(label)
+            row.addWidget(box, 1)
+            v.addLayout(row)
+            self._second_rows.append(row)
+        self.second_combo.currentIndexChanged.connect(self._second_changed)
 
     def _section(self, text, new_text=None):
         lbl = QLabel(text)
@@ -359,9 +470,10 @@ class MainWindow(QMainWindow):
         self.prompt_button["Save"].setObjectName("" if new else "primary")  # the new look's one primary is Caption all
         self.prompt_button["Save As…"].setVisible(not new)
         self.prompt_button["Delete"].setVisible(not new)
-        self.prompt_more.setVisible(new)
+        for a in self.prompt_menu_new:
+            a.setVisible(new)
         self.prompt_more.setObjectName("more" if new else "")
-        self.prompt_more.setText("" if new else "…")
+        self.prompt_more.setText("" if new else "More")
         if new:
             from .ui.new import style
             side = style.size("icon-md")
@@ -369,10 +481,16 @@ class MainWindow(QMainWindow):
         else:
             from PySide6.QtGui import QIcon
             self.prompt_more.setIcon(QIcon())
+        for box in (self.sys_edit, self.user_edit):  # 0: as Qt has it (the new look's panel scrolls)
+            box.setMinimumHeight(0 if new else OLD_EDIT_HEIGHT)
+        for row, label in zip(self._second_rows, (self.second_label, self.second_mode_label)):
+            row.setDirection(QBoxLayout.TopToBottom if new else QBoxLayout.LeftToRight)
+            label.setObjectName("section" if new else "")
+        self._show_second()  # the frame gave Revise its own words
         self.search.setMaximumWidth(16777215 if new else 220)
         self.thumb_slider.setFixedWidth(160 if new else 130)
-        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.revise,
-                  self.prompt_widget):  # names changed
+        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.revise, self.second_label,
+                  self.second_mode_label, self.prompt_widget):  # names changed
             c.style().unpolish(c)
             c.style().polish(c)
 
@@ -388,8 +506,11 @@ class MainWindow(QMainWindow):
         self.frame.build()
         self.prompt_look(new)
         self.grid.card.set_look(new)
+        self._show_view_controls()
         self._update_stats()
         self._update_review()
+        if self._eta_timer.isActive():  # the new status bar starts empty
+            self._tick_eta()
 
     def switch_look(self, new, save=True):
         """Switch between the old and the new look, live: the list, the selection, the filter, the prompt, a caption
@@ -439,49 +560,243 @@ class MainWindow(QMainWindow):
         self.frame.show_log()
 
     # ------------------------------------------------------------------ prompts
-    def _reload_prompt_combo(self, select=None):
+    def _reload_prompt_combo(self, select=None, texts=True):
+        """Fill the box again and select `select` (else the first). The name is each entry's data: the shown text
+        may say more. ``texts`` False keeps what is in the two prompt boxes."""
         self.prompt_combo.blockSignals(True)
         self.prompt_combo.clear()
-        self.prompt_combo.addItems([p["name"] for p in self.prompts])
-        i = max(0, self.prompt_combo.findText(select or ""))
+        for p in self.prompts:
+            self.prompt_combo.addItem(p["name"] + (" + settings" if p.get("settings") else ""), p["name"])
+            self.prompt_combo.setItemData(self.prompt_combo.count() - 1, self._set_tip(p), Qt.ToolTipRole)
+        i = max(0, self.prompt_combo.findData(select or ""))
         self.prompt_combo.setCurrentIndex(i)
         self.prompt_combo.blockSignals(False)
-        self._prompt_selected(i)
+        if texts:
+            self._prompt_selected(i)
+        else:
+            self.prompt_combo.setToolTip(self.prompt_combo.itemData(i, Qt.ToolTipRole) or "")
+        self._reload_second_combo()
+
+    # the second prompt: every image is asked about twice (backend.py). Never together with Revise: each switches the
+    # other off, and what is off says why in its own text.
+    def _reload_second_combo(self):
+        """Fill the box again, keeping its choice. One that is gone (deleted, or saved under another name by another
+        program) gives Off, and that is said: a run must not quietly ask once."""
+        box = self.second_combo
+        name = box.currentData() if box.count() else self.s["second_prompt"]
+        box.blockSignals(True)
+        box.clear()
+        box.addItem("Off", "")
+        for p in self.prompts:
+            box.addItem(p["name"], p["name"])
+        i = box.findData(name) if name else 0
+        if i < 0:
+            self._second_note = f"Second prompt set to Off: there is no saved prompt '{name}' any more"
+        elif i and self.revise.isChecked():  # both in the settings file
+            i, self._second_note = 0, f"Second prompt '{name}' set to Off: it can't be used together with Revise"
+        box.setCurrentIndex(max(0, i))
+        box.blockSignals(False)
+        self._show_second()
+        if self.frame is not None:
+            self._say_second_off()
+
+    def _say_second_off(self):
+        note, self._second_note = self._second_note, ""
+        if note:
+            self.statusBar().showMessage(note, 12000)
+            self._log(note)
+
+    def second_prompt(self):
+        """The saved prompt every image is also asked about, or None (Off)."""
+        i = self.second_combo.currentIndex() - 1
+        return self.prompts[i] if 0 <= i < len(self.prompts) else None
+
+    def _second_changed(self, i):
+        if i > 0 and self.revise.isChecked():
+            self.revise.setChecked(False)
+        self._show_second()
+
+    def _revise_toggled(self, on):
+        self.skip.setEnabled(not on)
+        if on:
+            self.second_combo.setCurrentIndex(0)
+        self._show_second()
+
+    def _show_second(self):
+        """What the second prompt's boxes and Revise show for the choices made."""
+        on, revise = self.second_prompt() is not None, self.revise.isChecked()
+        self.second_mode_label.setVisible(on)
+        self.second_mode.setVisible(on)
+        self.second_combo.setEnabled(not revise)
+        self.second_combo.setItemText(0, "Off (not with Revise)" if revise else "Off")
+        name = self.second_combo.currentText() + "\n\n" if on else ""  # the box may be too narrow for it
+        self.second_combo.setToolTip(SECOND_OFF_TIP if revise else name + SECOND_TIP)
+        self.revise.setEnabled(not on)
+        new = self.frame is not None and self.frame.new
+        self.revise.setText("Revise (off: second prompt)" if on else
+                            "Revise captions" if new else "Revise existing captions")
+        self.revise.setToolTip(REVISE_OFF_TIP if on else REVISE_TIP)
+
+    @staticmethod
+    def _set_tip(prompt):
+        keys = [SET_LABELS[k].lower() for k in config.SET_KEYS if k in prompt.get("settings", {})]
+        return f"Has remembered settings. Picking it sets: {', '.join(keys)}." if keys else ""
+
+    def prompt_name(self):
+        """The name of the selected saved prompt ("" for none), without what the box shows after it."""
+        return self.prompt_combo.currentData() or ""
 
     def _prompt_selected(self, i):
         if 0 <= i < len(self.prompts):
             self.sys_edit.setPlainText(self.prompts[i]["system"])
             self.user_edit.setPlainText(self.prompts[i]["user"])
+            self.prompt_combo.setToolTip(self._set_tip(self.prompts[i]))
+
+    def _prompt_picked(self, i):
+        """The user picked an entry: a prompt with remembered settings sets them and says what changed."""
+        if not 0 <= i < len(self.prompts):
+            return
+        wanted = self.prompts[i].get("settings") or {}
+        self._set_live = self.prompts[i]["name"] if wanted else ""
+        self.current_settings()
+        changed = {k: v for k, v in wanted.items() if self.s[k] != v}
+        if not changed:
+            self.frame.show_settings(wanted)
+            return
+        # The way back holds the user's own values: a value an earlier pick put there, untouched since, keeps the
+        # one from before that pick (the arrow keys go through several prompts).
+        before, after = self._set_undo or ({}, {})
+        before = {k: v for k, v in before.items() if self.s[k] == after[k]}
+        after = {k: after[k] for k in before}
+        for k, v in changed.items():
+            before.setdefault(k, self.s[k])
+            after[k] = v
+        for k in [k for k in before if before[k] == after[k]]:
+            del before[k], after[k]
+        self._set_undo = (before, after) if before else None
+        self.prompt_menu_put_back.setVisible(bool(before))
+        self._change_settings(changed, f"Prompt '{self.prompts[i]['name']}'")
+        self.frame.show_settings(wanted)  # an edit not applied yet, of a value the prompt has just as it was, too
+
+    def _change_settings(self, values, lead):
+        """Set, save and show some settings at once, and say which changed. A job that runs keeps its own copy."""
+        parts = []
+        for k in config.SET_KEYS:
+            if k not in values:
+                continue
+            old, new, label = self.s[k], values[k], SET_LABELS[k]
+            label = label[0].lower() + label[1:]
+            if k in ("prefix", "suffix", "required_words"):
+                label = label.replace("caption ", "")
+                parts.append(f"{label} {'set' if new else 'cleared'}")
+            elif k == "single_line":
+                parts.append(f"one line {'on' if new else 'off'}")
+            else:
+                parts.append(f"{label} {old:g} to {new:g}")
+        self.s.update(values)
+        for k, box in (("prefix", self.prefix), ("suffix", self.suffix)):
+            if k in values:
+                box.setText(values[k])
+                box.setCursorPosition(0)
+        self._apply_review_options()
+        self.frame.show_settings(values)
+        self._save_settings()
+        message = f"{lead}: {', '.join(parts)}. Trigger word unchanged."
+        self.statusBar().showMessage(message, 12000)
+        self._log(message)
+
+    def put_back_settings(self):
+        """The prompt menu: the settings as they were before picking a prompt replaced them."""
+        if not self._set_undo:
+            return
+        before, after = self._set_undo
+        self.current_settings()
+        edited = [SET_LABELS[k].lower() for k in config.SET_KEYS if k in before and self.s[k] != after[k]]
+        if edited and QMessageBox.question(
+                self, "Put back the settings", f"Changed since the prompt was picked: {', '.join(edited)}. "
+                "Replace with the settings from before?") != QMessageBox.Yes:
+            return
+        self._set_undo, self._set_live = None, ""
+        self.prompt_menu_put_back.setVisible(False)
+        values = {k: v for k, v in before.items() if self.s[k] != v}
+        if values:
+            self._change_settings(values, "Settings from before put back")
+
+    def _update_prompt_menu(self):
+        missing = config.missing_builtins(self.prompts)
+        self.prompt_menu_builtins.setEnabled(bool(missing))
+        self.prompt_menu_builtins.setToolTip("Adds " + ", ".join(p["name"] for p in missing) if missing
+                                             else "All built-in prompts are in the list")
+
+    def add_builtin_prompts(self):
+        """The prompt menu: the built-in prompts that are not in the list (by name). What is typed stays."""
+        missing = config.missing_builtins(self.prompts)
+        if not missing:
+            return
+        name = self.prompt_name()
+        self.prompts += missing
+        saved = self._save_prompts()
+        self._reload_prompt_combo(name, texts=False)
+        if saved:
+            message = "Added built-in prompts: " + ", ".join(p["name"] for p in missing)
+            self.statusBar().showMessage(message, 6000)
+            self._log(message)
+
+    def _settings_now(self):
+        """The settings a prompt would remember now."""
+        s = self.current_settings()
+        return config.prompt_settings({k: s[k] for k in config.SET_KEYS})
 
     def save_prompt(self):
         i = self.prompt_combo.currentIndex()
         if i < 0:
             return self.save_prompt_as()
-        self.prompts[i]["system"] = self.sys_edit.toPlainText()
-        self.prompts[i]["user"] = self.user_edit.toPlainText().strip()
+        p = self.prompts[i]
+        also, now = bool(p.get("settings")), self._settings_now()
+        # selected but not picked (after a start, say): the settings in use have nothing to do with the prompt's own
+        if also and p["name"] != self._set_live and any(now[k] != v for k, v in p["settings"].items()):
+            answer = QMessageBox.question(
+                self, "Save prompt", f"'{p['name']}' remembers other settings than the ones in use now. Replace them too?"
+                "\n\nNo saves only the prompt's text.", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                QMessageBox.No)
+            if answer not in (QMessageBox.Yes, QMessageBox.No):
+                return
+            also = answer == QMessageBox.Yes
+        p["system"] = self.sys_edit.toPlainText()
+        p["user"] = self.user_edit.toPlainText().strip()
+        if also:
+            p["settings"], self._set_live = now, p["name"]
+            self.prompt_combo.setItemData(i, self._set_tip(p), Qt.ToolTipRole)
+            self.prompt_combo.setToolTip(self._set_tip(p))
         if self._save_prompts():
-            self.statusBar().showMessage(f"Saved prompt '{self.prompts[i]['name']}'", 3000)
+            self.statusBar().showMessage(f"Saved prompt '{p['name']}'" + (" and its settings" if also else ""), 3000)
 
     def save_prompt_as(self):
-        name, ok = QInputDialog.getText(self, "Save prompt", "Name:", text=self.prompt_combo.currentText())
-        name = name.strip()
+        current = self.prompt_name()
+        values = self._settings_now()
+        dlg = SaveAsDialog(self.prompts, current, values, self)
+        ok = dlg.exec()
+        name, remember = dlg.choice()
+        dlg.deleteLater()
         if not ok or not name:
             return
         # the prompt that is selected may be saved over, as with Save; another one only after a question
-        i = self.prompt_combo.currentIndex()
-        current = self.prompts[i]["name"] if 0 <= i < len(self.prompts) else None
         if name != current and any(p["name"] == name for p in self.prompts) and QMessageBox.question(
                 self, "Save prompt", f"Replace the saved prompt '{name}'?") != QMessageBox.Yes:
             return
         entry = {"name": name, "system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip()}
+        if remember:
+            entry["settings"], self._set_live = values, name
         for i, p in enumerate(self.prompts):
             if p["name"] == name:
                 self.prompts[i] = entry
                 break
         else:
             self.prompts.append(entry)
-        self._save_prompts()
+        saved = self._save_prompts()
         self._reload_prompt_combo(name)
+        if saved:
+            self.statusBar().showMessage(f"Saved prompt '{name}'" + (" and its settings" if remember else ""), 3000)
 
     def delete_prompt(self):
         i = self.prompt_combo.currentIndex()
@@ -667,7 +982,7 @@ class MainWindow(QMainWindow):
         if not self.model.items:
             return None, "Add images first."
         if self._busy():
-            return None, "Captioning is running. Wait until it has finished, or stop it."
+            return None, f"{self._doing()}. Wait until it has finished, or stop it."
         if self._send_checking:
             return None, "The folder is being looked at."
         try:
@@ -792,6 +1107,8 @@ class MainWindow(QMainWindow):
             return False
         self._send_checking = True
         self.statusBar().showMessage("Looking at the folder…")
+        # with a trigger word set, the captions of images that are not in the list are read too: they go along
+        listed = self.model.known_keys() if self._any_trigger() else None
 
         def run():
             # What is found goes back as it is: the list may change while the folder is looked at, so what is not in
@@ -802,13 +1119,20 @@ class MainWindow(QMainWindow):
                     found.append(os.path.normcase(os.path.normpath(p)))
             except Exception:  # noqa: BLE001
                 unreadable.append(folder)
-            self._send_bridge.scanned.emit((folder, found, unreadable))
+            others = {}  # path -> caption of an image outside the list
+            for p in found if listed is not None else ():
+                if p not in listed:
+                    try:
+                        others[p] = read_caption(p)[0]
+                    except OSError:
+                        pass  # it can't be counted; the Trainer has its own word about such a file
+            self._send_bridge.scanned.emit((folder, found, unreadable, others))
         threading.Thread(target=run, daemon=True).start()
         return True
 
     def _send_scanned(self, result):
         self._send_checking = False
-        folder, found, unreadable = result
+        folder, found, unreadable, others = result
         if self._closing:
             return
         again, _ = self._send_folder()
@@ -829,6 +1153,11 @@ class MainWindow(QMainWindow):
             lines.append(f"{bare:,} listed image(s) have no caption.")
         if unreadable:
             lines.append(f"{len(unreadable):,} folder(s) inside it could not be read.")
+        n = self._captions_with_trigger(others, known)
+        if n:
+            lines.append(f"{n:,} caption{' starts' if n == 1 else 's start'} with the trigger word. The Trainer adds "
+                         "the trigger word itself, so it would be there twice. To leave it out, use File ▸ Export "
+                         "dataset… instead and tick \"Leave the trigger word out (RulZ Trainer adds it)\".")
         if lines and QMessageBox.question(
                 self, "Send to RulZ AI Trainer",
                 f"RulZ AI Trainer reads the whole folder {folder}, not only the list.\n\n" + "\n".join(lines)
@@ -836,6 +1165,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Not sent", 4000)
             return
         self._send_to_trainer(folder)
+
+    def _captions_with_trigger(self, others, known):
+        """How many captions of the folder about to be sent start with their image's trigger word: those of the list
+        and those of `others` ({path: caption}) that are still not in it. 0, at no cost, with no trigger set."""
+        if not self._any_trigger():
+            return 0
+        trigger_of = self._trigger_of()
+        captions = [(it["path"], it["caption"]) for it in self.model.items]
+        captions += [(p, c) for p, c in others.items() if p not in known]
+        return sum(export.starts_with_trigger(c, trigger_of(p)) for p, c in captions)
 
     def _send_to_trainer(self, folder):
         """Ask the launcher to open `folder` in RulZ AI Trainer: it asks the user first, and nothing is moved or
@@ -851,7 +1190,7 @@ class MainWindow(QMainWindow):
 
     def _export_live(self):
         """For the Export dataset dialog: (captioning is running now, images that failed to caption)."""
-        return self._busy(), sum(1 for it in self.model.items if it["status"] == ERROR)
+        return self._captioning_now(), sum(1 for it in self.model.items if it["status"] == ERROR)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -866,6 +1205,10 @@ class MainWindow(QMainWindow):
         px = self.proxy
         return sorted({px.mapToSource(px.index(r, 0)).row() for g in self.grid.selectionModel().selection()
                        for r in range(g.top(), g.bottom() + 1)})
+
+    def _selected_as_shown(self):
+        """The selected rows in the order the grid shows them, which Caption Selected and Compare follow."""
+        return self.proxy.in_shown_order(self._selected_rows())
 
     def remove_selected(self):
         # paths, taken first: a caption saved now may not pass the filter any more, which ends its selection
@@ -939,11 +1282,17 @@ class MainWindow(QMainWindow):
             except RuntimeError:  # already deleted
                 pass
         w = PreviewWindow(self.model, self.proxy, idx.row(), on_error=self._save_failed, parent=self,
-                          settings=self.current_settings)
+                          settings=self.current_settings, token_hint=self._token_hint)
         w.setAttribute(Qt.WA_DeleteOnClose)
         w.set_look(theme.NEW)
         self._preview = w
         w.show()
+
+    def _token_hint(self, path, text):
+        """The preview's line under the caption: how long `text` is for what is trained, "" with no limit set."""
+        row = self.model.index_of.get(path)
+        note = "" if row is None else self.model.token_note(row, text)
+        return f"Length: {note} (estimate)" if note else ""
 
     def _preview_path(self, path):
         """The preview of this image, or a message when it is not shown any more (never another image)."""
@@ -966,7 +1315,7 @@ class MainWindow(QMainWindow):
         change()
         shown = [i.row() for i in (self.proxy.mapFromSource(self.model.index(r)) for r in rows) if i.isValid()]
         again = QItemSelection()
-        for lo, hi in _runs(shown):
+        for lo, hi in _runs(shown):  # (sorted there: a sorted grid gives them in any order)
             again.select(self.proxy.index(lo, 0), self.proxy.index(hi, 0))
         sm.select(again, QItemSelectionModel.Select)
         # Qt holds the newest select() as one still being made, and the next Shift+click would take its place
@@ -977,7 +1326,54 @@ class MainWindow(QMainWindow):
         if mode == "review":
             self.model.recheck()  # the check trails captions by a moment: list what is true now
         self._refilter(lambda: self.proxy.set_filter(mode=mode))
+        self._show_view_controls()
         self._update_stats()
+
+    def _reason_changed(self, i):
+        code = self.reason_box.itemData(i) or ""
+        # before the check: it can fill the box anew, which then shows the problem the grid is filtered by
+        self._refilter(lambda: self.proxy.set_filter(reason=code))
+        self.model.recheck()  # as when Needs review is picked: list what is true now
+        self._update_stats()
+
+    def _sort_changed(self, i):
+        """Sort the grid as the Sort box says, once: cards don't move when captions change afterwards."""
+        _, order, reverse = SORTS[i]
+        self._commit_open_editors()  # sorted by the captions as they are on screen
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # about a second for 20,000
+        try:
+            self._refilter(lambda: self.proxy.apply_order(order, reverse))
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._show_view_controls()
+        self.grid.scrollToTop()
+
+    def _update_reasons(self):
+        """The problem box: "All problems" and each problem that occurs, with counts. A problem that is gone is no
+        longer picked."""
+        problems = self.model.problems
+        if self.proxy.reason and self.proxy.reason not in problems:
+            self._refilter(lambda: self.proxy.set_filter(reason=""))
+        entries = [("", f"All problems ({self.model.review:,})")]
+        entries += [(c, f"{check.TAGS[c].capitalize()} ({n:,})") for c, n in problems.items()]
+        box = self.reason_box
+        if entries != self._reasons and not box.view().isVisible():  # not under the user's mouse
+            self._reasons = entries
+            box.blockSignals(True)
+            box.clear()
+            for code, text in entries:
+                box.addItem(text, code)
+            box.setCurrentIndex(max(0, box.findData(self.proxy.reason)))
+            box.blockSignals(False)
+        self._show_view_controls()
+
+    def _show_view_controls(self):
+        """The problem box shows under Needs review only, Sort again only when the grid is sorted."""
+        # without a parent (while a frame is taken down) "visible" would open a window of its own
+        if self.reason_box.parent() is not None:
+            self.reason_box.setVisible(self.proxy.mode == "review" and bool(self.model.problems))
+        if self.sort_again_btn.parent() is not None:
+            self.sort_again_btn.setVisible(self.proxy.order != ADDED)
 
     def _apply_search(self):
         self.search_timer.stop()
@@ -990,13 +1386,15 @@ class MainWindow(QMainWindow):
         self.grid.set_thumb_size(v)
 
     def _update_stats(self):
+        self._update_reasons()  # first: it may change what is shown
         n, c = len(self.model.items), self.model.captioned_count()
         shown = self.proxy.rowCount()
+        checked = f" · {self.model.checked_count():,} of {c:,} checked" if c else ""
         self.a_export.setEnabled(n > 0)
         review = f" · {self.model.review} to review" if self.model.review else ""
         clips = self.model.clips
         what = f"{n} files ({clips} clips)" if clips else f"{n} images"
-        self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}"
+        self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}{checked}"
                            + (f" · showing {shown}" if shown != n else ""))
         if self.frame is not None:
             self.frame.stats_changed()
@@ -1012,10 +1410,14 @@ class MainWindow(QMainWindow):
         m.addAction("Preview", lambda: self._preview_path(path))
         m.addAction("Caption selected", lambda: self.caption("selected"))
         m.addAction("Compare prompts…", self.compare_prompts)
+        m.addAction("Check against image…", lambda: self.check_against_image(True))  # these, also when it is one
         m.addAction("Export selected…", lambda: self.export_dataset(True))
         m.addAction("Clear caption(s)", self._clear_selected_captions)
-        if any(self.model.items[r].get("issues") for r in self._selected_rows()):
-            m.addAction("Mark as checked", self.mark_checked)
+        can_mark, can_unmark = self._mark_choices()
+        if can_mark:
+            m.addAction(self.a_checked)
+        if can_unmark:
+            m.addAction(self.a_unchecked)
         # one string, quoted here: a list leaves a path with a comma and no space unquoted, and Explorer cuts it there
         m.addAction("Show in Explorer", lambda: subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"'))
         m.addAction("Remove from list", self.remove_selected)
@@ -1024,6 +1426,8 @@ class MainWindow(QMainWindow):
 
     def _clear_selected_captions(self):
         rows = self._selected_rows()
+        if self._edit_refused():
+            return
         if not rows or QMessageBox.question(self, "Clear captions", f"Empty the caption of {len(rows)} image(s)?") != QMessageBox.Yes:
             return
         result = self._apply_changes([(r, "") for r in rows], "clear captions")
@@ -1054,6 +1458,8 @@ class MainWindow(QMainWindow):
         image is looked up when its turn comes, never trusted from the start."""
         if self.writing:
             return 0, [], []
+        if self._edit_refused():  # also Tags and words, whose panel is open beside the window
+            return None
         changed, failed, skipped = 0, [], []
         # with the caption each new text was planned from: one that changes during the loop (a job's
         # caption arriving while the progress dialog lets events in) is not written over
@@ -1137,7 +1543,17 @@ class MainWindow(QMainWindow):
             rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
         return [(r, self.model.items[r]["caption"]) for r in rows if not self.model.items[r].get("unreadable")]
 
+    def _edit_refused(self):
+        """True, and said, while captions are checked against the images: a bulk edit waits for that to end. (During a
+        captioning run it is allowed. Typing in one caption is always.)"""
+        if self.check_run is None:
+            return False
+        self.statusBar().showMessage(f"Nothing was changed: {self._doing(True)}. Wait for it or stop it first", 6000)
+        return True
+
     def edit_captions(self, action):
+        if self._edit_refused():
+            return
         self._commit_open_editors()
         self._apply_search()  # "the images shown" is what the search box says now
         dlg = BulkEditDialog(self._captions, self._apply_changes, len(self._selected_rows()),
@@ -1145,12 +1561,43 @@ class MainWindow(QMainWindow):
         dlg.exec()
         dlg.deleteLater()  # its parent, the window, would keep it until the app closes (here and below)
 
+    def _mark_choices(self):
+        """(Mark as checked, Remove checked mark): which of the two has something to do for the selection. A checked
+        caption with a new problem can be marked again."""
+        items = [self.model.items[r] for r in self._selected_rows()]
+        return (any(it["caption"].strip() and ("ok" not in it or it.get("issues")) for it in items),
+                any("ok" in it for it in items))
+
     def mark_checked(self):
-        rows = [r for r in self._selected_rows() if self.model.items[r].get("issues")]
-        if rows:
-            self.model.mark_checked(rows)
-            self.statusBar().showMessage(f"{len(rows)} caption(s) marked as checked (until they change or "
-                                         "the app closes)", 4000)
+        """The selected captions are fine as they are, until they change. What is being typed is saved first, and when
+        that fails nothing is marked."""
+        paths = [self.model.items[r]["path"] for r in self._selected_rows()]  # a saved card may leave the filter
+        if not paths:
+            self.statusBar().showMessage("Select the images to mark as checked", 4000)
+            return
+        if not self._save_open_editors():
+            self.statusBar().showMessage("Nothing was marked: a caption could not be saved", 8000)
+            return
+        rows = [self.model.index_of[p] for p in paths if p in self.model.index_of]
+        marked = []
+        self._refilter(lambda: marked.append(self.model.mark_checked(rows)))
+        n, left = marked[0], len(rows) - marked[0]
+        msg = f"{n:,} caption(s) marked as checked" if n else "Nothing was marked"
+        if left:
+            msg += f"; {left:,} left out (no caption, or typed text that isn't saved)"
+        self.statusBar().showMessage(msg, 4000)
+
+    def unmark_checked(self):
+        rows = self._selected_rows()
+        removed = []
+        self._refilter(lambda: removed.append(self.model.unmark_checked(rows)))
+        self.statusBar().showMessage(f"Checked mark removed from {removed[0]:,} caption(s)", 4000)
+
+    def _marks_problem(self, msg):
+        self._log(msg)
+        self._show_log()
+        # a moment later: this can come while images are being added, whose own message would replace it
+        QTimer.singleShot(0, lambda: self.statusBar().showMessage(msg, 15000))
 
     def undo(self):
         if not self.a_stop.isEnabled():  # see _update_undo
@@ -1184,8 +1631,9 @@ class MainWindow(QMainWindow):
             # not while a job runs: its next caption would wipe what Redo holds and split the job
             a.setEnabled(bool(steps) and not self.a_stop.isEnabled())
             n = len(steps[-1]["changes"]) if steps else 0
-            a.setText(f"{name} {steps[-1]['label']}" + (f" ({n:,})" if n > 1 else "") if steps else name)
-            a.setToolTip("Not while captioning" if self.a_stop.isEnabled() else "")
+            label = steps[-1]["label"].replace("&", "&&") if steps else ""  # a prompt's name can hold an &
+            a.setText(f"{name} {label}" + (f" ({n:,})" if n > 1 else "") if steps else name)
+            a.setToolTip(self._not_while() if self.a_stop.isEnabled() else "")
         self._update_review()  # it changes with the start and the end of a run too
 
     # ------------------------------------------------------------------ restore points and review
@@ -1298,11 +1746,11 @@ class MainWindow(QMainWindow):
         n = 0 if running else self._review_new
         self.a_review.setText(f"Review changes ({n:,})…" if n else "Review last run…")
         self.a_review.setEnabled(not running and self._last_run is not None)
-        self.a_review.setToolTip("Not while captioning" if running else "Step through the captions of a run: keep, "
+        self.a_review.setToolTip(self._not_while() if running else "Step through the captions of a run: keep, "
                                  "revert or edit each" if self._last_run else "There is no run to review")
         self.a_restore.setEnabled(not running)
-        self.a_restore.setToolTip("Not while captioning" if running else "Bring back the captions from before a run or "
-                                  "a bulk change")
+        self.a_restore.setToolTip(self._not_while() if running else "Bring back the captions from before a run or a "
+                                  "bulk change")
         if self.frame is not None:
             self.frame.review_changed(n)
 
@@ -1439,7 +1887,7 @@ class MainWindow(QMainWindow):
         if self._closing:
             return "Nothing was changed: the app is closing"
         if self.a_stop.isEnabled():
-            return "Nothing was changed: captioning is running. Wait for it or stop it first"
+            return f"Nothing was changed: {self._doing(True)}. Wait for it or stop it first"
         return "Nothing was changed: other captions are being saved" if self.writing else ""
 
     def _put_one(self, path, text, has_file, expect, expect_file, group):
@@ -1479,13 +1927,19 @@ class MainWindow(QMainWindow):
                                       self.suffix.text(), self.prefix.text(), self.trigger.text().strip(),
                                       check.flag_words(self.s["required_words"]),
                                       check.flag_words(self.s["banned_words"]),
-                                      folders=self.s.get("folder_settings") or {})
+                                      folders=self.s.get("folder_settings") or {}, limit=self.s["token_limit"])
+        if self._preview is not None:
+            try:
+                self._preview.refresh_token_hint()
+            except RuntimeError:  # the window is already deleted
+                self._preview = None
 
     # ------------------------------------------------------------------ settings / servers
     def current_settings(self):
         self.s.update(prefix=self.prefix.text(), suffix=self.suffix.text(), trigger=self.trigger.text().strip(),
                       skip_existing=self.skip.isChecked(), revise_existing=self.revise.isChecked(),
-                      last_prompt=self.prompt_combo.currentText())
+                      last_prompt=self.prompt_name(), second_prompt=self.second_combo.currentData() or "",
+                      second_mode=self.second_mode.currentData())
         return dict(self.s)
 
     def open_settings(self):
@@ -1501,6 +1955,9 @@ class MainWindow(QMainWindow):
         """Use and save the settings from Settings (the dialog, or the new look's side panel)."""
         self.s = s
         self._apply_review_options()
+        self._save_settings()
+
+    def _save_settings(self):
         if not config.save_settings(self.s):
             QMessageBox.warning(self, "Settings not saved", f"{config.SETTINGS_FILE} couldn't be saved: it "
                                 "couldn't be read when the app started, so it isn't overwritten, or "
@@ -1584,7 +2041,8 @@ class MainWindow(QMainWindow):
             return
         elif self.engine.active and self.run_managed:
             # a restart would kill the servers the job is using and fail every image left
-            self.statusBar().showMessage("Captioning is using the servers: stop it first", 4000)
+            self.statusBar().showMessage(("The check against the images" if self.check_run else "Captioning")
+                                         + " is using the servers: stop it first", 4000)
         elif self.servers.running() and self.server_sig == self._managed_sig():
             # same settings: reloading would only re-read the whole model from disk
             self.statusBar().showMessage(f"{len(self.servers.endpoints)} server(s) already running", 4000)
@@ -1594,8 +2052,10 @@ class MainWindow(QMainWindow):
 
     def stop_servers(self):
         if self.engine.active and self.run_managed:
-            if QMessageBox.question(self, "Stop servers", "Captioning is running on these servers. "
-                                    "Stop captioning and the servers?") != QMessageBox.Yes:
+            if QMessageBox.question(self, "Stop servers", (
+                    "Captions are being checked against the image on these servers. Stop the check and the servers?"
+                    if self.check_run else "Captioning is running on these servers. Stop captioning and the servers?")
+                    ) != QMessageBox.Yes:
                 return
             self._no_job_note()
             self.engine.cancel()  # first, so the dropped connections count as stopped, not failed
@@ -1642,8 +2102,10 @@ class MainWindow(QMainWindow):
 
     def _controls_idle(self):
         self._reset_queued()
+        self.check_run = None
         self.progress.setVisible(False)
         self.a_stop.setEnabled(False)
+        self._new_eta()
         self._update_undo()  # after Stop: undo is off while Stop is on
 
     # ------------------------------------------------------------------ captioning
@@ -1678,15 +2140,28 @@ class MainWindow(QMainWindow):
             self._commit_preview()
 
     def _busy(self):
-        return self.engine.active or self.starting or self.vast.active
+        # a check counts until its last answer is handled: a run begun before that would get its late signals
+        return self.engine.active or self.starting or self.vast.active or self.check_run is not None
+
+    def _captioning_now(self):
+        """Captions are being made, so the ones on the list may be replaced any moment (a check never does that)."""
+        return self._busy() and self.check_run is None
+
+    def _doing(self, inside=False):
+        """What the job that is going does, as the start of a sentence, or `inside` one."""
+        text = "Captions are being checked against the image" if self.check_run else "Captioning is running"
+        return text[0].lower() + text[1:] if inside else text
+
+    def _not_while(self):
+        return "Not while captions are being checked" if self.check_run else "Not while captioning"
 
     def _job_rows(self, which, s):
         """The rows Caption All (which="all") or Caption Selected would caption."""
         if which == "selected":
-            rows = self._selected_rows()
+            rows = self._selected_as_shown()
         else:  # everything currently visible in the grid
             self.proxy.refilter()  # a box closed just now: its image may not pass the filter any more
-            rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
+            rows = self.proxy.shown_rows()
         if which == "all" and s.get("revise_existing"):
             # revising takes captioned images too, but never a caption file that couldn't be read: its caption is
             # unknown, so there is nothing to correct and a caption of its own may be lost
@@ -1701,9 +2176,23 @@ class MainWindow(QMainWindow):
         """Mark rows queued and start the job's bookkeeping (snapshots, undo group, Stop button)."""
         self.model.set_statuses(rows, QUEUED)
         self.snapshots = {self.model.items[r]["path"]: self.model.items[r]["caption"] for r in rows}
-        self.failures = self.warnings = 0
-        self.job_group, self.job_saved = self.model.history.group(label), set()
+        self.job_group = self.model.history.group(label)
+        self._count_job(rows, engine)
+
+    def _begin_check(self, rows):
+        """_begin_job for a check against the images: no snapshots, no undo group and no restore point, because it
+        writes nothing. An image whose captioning failed stays shown as failed."""
+        self.check_run = CheckRun()
+        self.check_run.chosen = [self.model.items[r]["path"] for r in rows]
+        self.model.set_statuses(rows, QUEUED, only=(IDLE,))
+        self.snapshots, self.job_group = {}, None
+        self._count_job(rows, self.engine)
+
+    def _count_job(self, rows, engine):
+        self.failures = self.warnings = self.unread = 0
+        self.job_saved = set()
         self.job_engine = engine
+        self._new_eta()
         # for the job note (docs/job-notes-contract.md): when it began, how much work, which folder, which run
         self.job_note = {"start": time.time(), "total": len(rows), "stopped": False, "id": uuid.uuid4().hex,
                          "title": self._job_title([self.model.items[r]["path"] for r in rows])}
@@ -1724,21 +2213,22 @@ class MainWindow(QMainWindow):
         if self.job_note:
             self.job_note["stopped"] = True
 
-    def _post_job_note(self, reason):
+    def _post_job_note(self, reason, check=None):
         """Leave the launcher a note that this job ended (never for a stop by the user, a recovery download or a
-        job that was not begun here). Never raises, never touches the job."""
+        job that was not begun here). `check`: the CheckRun that ended. Never raises, never touches the job."""
         try:
             job, self.job_note = self.job_note, None
             if not job or job["stopped"] or self.vast.recovering and self.job_engine is self.vast:
                 return
-            saved = len(self.job_saved)
-            failed = bool(reason) or (self.failures > 0 and saved == 0)  # captions kept as they were are not failures
+            saved = len(self.job_saved) if check is None else check.done
+            lost = self.failures + self.unread  # an answer nobody can read checked nothing
+            failed = bool(reason) or (lost > 0 and saved == 0)  # captions kept as they were are not failures
             now = time.time()
             rulz_events.post_job_note(
                 "training-captioner", "failed" if failed else "done", job["title"],
                 rulz_events.job_key("training-captioner", job["start"], job["id"]),
                 where="vast" if self.job_engine is self.vast else "pc", at=now, seconds=now - job["start"],
-                done=saved, failed=self.failures)
+                done=saved, failed=lost)
         except Exception:  # noqa: BLE001
             pass
 
@@ -1749,6 +2239,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 (f"Stopping: waiting for {n} request(s) the server is still answering. " if n else "Stopping. ")
                 + "Captioning can start again when that is done.", 8000)
+        elif self.check_run is not None:
+            self.statusBar().showMessage(f"{self._doing()}: wait for it or stop it first", 4000)
 
     def caption(self, which):
         if self._busy():
@@ -1766,8 +2258,57 @@ class MainWindow(QMainWindow):
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
-        self._start_local_job(rows, paths, self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), s,
-                              "captioning")
+        system, user, label = self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), "captioning"
+        if self.second_prompt() is not None:
+            job = self._with_second(s, rows)
+            if job is None:
+                self.statusBar().showMessage("Captioning was not started", 4000)
+                return
+            rows, s, label = job
+            paths = [self.model.items[r]["path"] for r in rows]
+        self._start_local_job(rows, paths, system, user, s, label)
+
+    def _ask_go_on(self, title, text, go_text):
+        """A question before a run: True for `go_text`, False for Cancel."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle(title)
+        box.setTextFormat(Qt.PlainText)  # it can hold a prompt's name
+        box.setText(text)
+        go = box.addButton(go_text, QMessageBox.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        box.deleteLater()
+        return box.clickedButton() is go
+
+    def _with_second(self, s, rows):
+        """A run with the second prompt that is picked: (rows, settings with the engine's "second", the job's name), or
+        None when it is not to begin. The texts are read here, once: a prompt saved or deleted later, also while the
+        model still loads, does not change this run."""
+        prompt, mode, title = self.second_prompt(), s["second_mode"], "Second prompt"
+        second = dict(SECOND_JOBS[mode], system=prompt["system"], user=prompt["user"].strip())
+        first, name = self.prompt_name() or "the current prompt", prompt["name"]
+        images, clips = video.split_clips(rows, lambda r: self.model.items[r]["path"])
+        if not images:
+            QMessageBox.information(self, title, "A second prompt can't be used for video clips, and there are only "
+                                    "clips to caption here. Set Second prompt to Off to caption them.")
+            return None
+        if clips and not self._ask_go_on(title, (
+                f"A second prompt can't be used for video clips. Leave out the {clips:,} clip{'' if clips == 1 else 's'} "
+                f"and caption the {len(images):,} image{'' if len(images) == 1 else 's'}?"), "Leave out clips"):
+            return None
+        if mode == "refine" and not (placeholders.has_previous(second["system"])
+                                     or placeholders.has_previous(second["user"])) and not self._ask_go_on(title, (
+                f"The second prompt has no {placeholders.PREVIOUS}, so it doesn't see the first answer. The first answer "
+                f"would be lost.\n\nTo use it, write {placeholders.PREVIOUS} in the saved prompt '{name}' where the "
+                "first answer goes."), "Go on"):
+            return None
+
+        def short(text):  # the name of the undo step is an entry of a menu
+            return text if len(text) <= 32 else text[:31].rstrip() + "…"
+        return images, dict(s, second=second), f"captioning with {short(first)} + {short(name)}"
 
     def _with_revise(self, s, rows):
         """With Revise existing captions on: the settings with each row's caption as the grid shows it now
@@ -1784,10 +2325,17 @@ class MainWindow(QMainWindow):
             return
         paths = [self.model.items[r]["path"] for r in rows]
         self._begin_job(rows, self.engine, label)
+        if s.get("second"):
+            self._log(f"Two prompts for each image: {label}. {SECOND_WORDS[s['second_mode']]}")
+        self._to_servers(paths, system, user, s)
+
+    def _to_servers(self, *job):
+        """Start the job that has begun, (paths, system prompt, user message, settings), on the servers, or keep it in
+        pending_job while the model loads."""
+        s = job[-1]
         self.run_managed = s["backend"] == "managed"
         # the settings go with the job: ones changed while the model loads apply to the next job, not
         # to this one (whose servers were started with the old ones)
-        job = (paths, system, user, s)
         if s["backend"] == "external":
             self._run_engine(external_endpoints(s), *job)
         elif self.servers.running() and self.server_sig == self._managed_sig():
@@ -1796,6 +2344,152 @@ class MainWindow(QMainWindow):
             self.pending_job = job
             self.server_sig = self._managed_sig()
             self._launch_servers()
+
+    # ------------------------------------------------------------------ check against image
+    def check_against_image(self, selected=False):
+        """Captions > Check against image: the model compares captions with their images (vision_check.py). A job like
+        captioning, on a local or external server, that writes nothing: what it finds goes to the review marks' file.
+        `selected`: that choice is the one ticked."""
+        if self.vast.active:
+            QMessageBox.information(self, CHECK_TITLE, "Captions can't be checked against the image on vast.ai, only on "
+                                    "a local or external server. A Caption on vast.ai run is going: start the check "
+                                    "when it has ended.")
+            return
+        if self._busy() or self.a_stop.isEnabled():
+            if self.engine.stopping:
+                self._refuse_while_stopping()
+            else:
+                self.statusBar().showMessage("The model is loading: the check can start when it is ready"
+                                             if self.starting and not self.pending_job else
+                                             f"{self._doing()}: wait for it or stop it first", 4000)
+            return
+        if self.writing:
+            return
+        self._commit_open_editors()
+        self._apply_search()  # "the images shown" is what the search box says now
+        s = self.current_settings()
+        if s["backend"] == "external" and not external_endpoints(s):
+            QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
+            return
+        scopes = self._check_scopes()
+        if not any(scope.paths for scope in scopes.values()):
+            self.statusBar().showMessage("There are no captions to check", 4000)
+            return
+        dlg = VisionCheckDialog(scopes, "It runs on the external server set in Settings, not on vast.ai."
+                                if s["backend"] == "external" else
+                                "It runs on this PC with the model set in Settings, not on vast.ai.", self, selected,
+                                "vision" not in s["review_skip"].split(","))
+        paths = dlg.paths() if dlg.exec() else []
+        dlg.deleteLater()
+        rows = [self.model.index_of[p] for p in paths if p in self.model.index_of]
+        if not rows or self._busy():
+            return
+        self._begin_check(rows)
+        # neither a second prompt nor Revise is in these settings: only caption() puts them there
+        self._to_servers([self.model.items[r]["path"] for r in rows], "", "", s)
+
+    def _can_check(self, it):
+        return bool(it["caption"].strip()) and not it.get("unreadable") and it.get("unsaved") is None
+
+    def _check_scopes(self):
+        """What the three choices of the dialog stand for now."""
+        items = self.model.items
+
+        def scope(rows):
+            chosen = [items[r] for r in rows]
+            good = [it for it in chosen if self._can_check(it)]
+            return Scope(tuple(it["path"] for it in good),
+                         frozenset(it["path"] for it in good if it.get("vision") is not None), len(chosen) - len(good))
+        self.proxy.refilter()  # a box closed just now: its image may not pass the filter any more
+        unchecked = [r for r, it in enumerate(items) if it["caption"].strip() and "ok" not in it]
+        return {SELECTED: scope(self._selected_as_shown()), SHOWN: scope(self.proxy.shown_rows()),
+                UNCHECKED: scope(self.proxy.in_shown_order(unchecked))}
+
+    def _show_turn(self, path, status):
+        """The engine took an image, or put it back in its queue."""
+        row = self.model.index_of.get(path)
+        if self.check_run is not None and row is not None and self.model.items[row]["status"] == ERROR:
+            return  # its captioning failed, which a check does not change
+        self.model.set_status(path, status)
+
+    def _turn_over(self, path):
+        """An image of a check is done with, however that went."""
+        if self.check_run is not None:
+            self.check_run.over.add(path)
+        row = self.model.index_of.get(path)
+        if row is not None and self.model.items[row]["status"] in (QUEUED, BUSY):
+            self.model.set_status(path, IDLE)
+
+    def _on_checked(self, path, text, finding):
+        """The model's answer about the caption `text` (None: it can't be read). It counts only while that is still the
+        image's caption, letter for letter. Nothing here writes a caption, a restore point or an undo step."""
+        row = self.model.index_of.get(path)
+        if row is None or self._closing or self.engine.is_dropped(path):
+            return
+        run, name = self.check_run or CheckRun(), os.path.basename(path)
+        if self.model.items[row]["caption"] != text:
+            run.changed += 1
+            self._log(f"Not checked against the image: {name}: its caption was changed meanwhile")
+        elif finding is None:
+            self.unread += 1
+            self.model.set_not_seen(path, text, NOT_READ)
+            self._log(f"Not checked against the image: {name}: {NOT_READ}")
+        elif self.model.set_finding(path, text, finding):
+            run.done += 1
+            run.wrong += bool(finding.wrong)
+            run.known += bool(finding.wrong) and self.model.quieted(row)
+        self._turn_over(path)
+
+    def _on_check_failed(self, path, err):
+        self.failures += 1
+        self.model.set_not_seen(path, (self.check_run.texts or {}).get(path), "the request failed (see the log)")
+        self._log(f"Not checked against the image: {os.path.basename(path)}: {err}")
+        self._turn_over(path)
+
+    def run_problems(self):
+        """What went wrong in the current (or last) job so far, a few words each."""
+        return ([f"{self.unread:,} answers couldn't be read" if self.unread > 1 else "1 answer couldn't be read"]
+                if self.unread else []) + ([f"{self.failures} failed"] if self.failures else []) \
+            + ([f"{self.warnings} warning(s)"] if self.warnings else [])
+
+    def _check_finished(self, run, stopped):
+        """A check ended: what it found, in one line. Never "fine" for a caption the model gave no answer about."""
+        reason, n = self.engine.stop_reason, run.done
+        what = f"Checked {n:,} caption{'' if n == 1 else 's'} against the image: "
+        if not n:
+            msg = "No caption was checked against the image"
+        elif run.wrong:
+            msg = what + (f"the model thinks {run.wrong:,} {'has a detail' if run.wrong == 1 else 'have details'} "
+                          "that may not match" + (
+                              "" if "vision" in self.s["review_skip"].split(",") else
+                              " (Needs review)" if not run.known else
+                              " (you marked it as checked)" if run.known == run.wrong == 1 else
+                              " (you marked them as checked)" if run.known == run.wrong else
+                              f" (Needs review, less {run.known:,} you marked as checked)"))
+        else:
+            msg = what + "the model found nothing that doesn't match"
+        rest = self.run_problems()[:bool(self.unread) + bool(self.failures)]  # a warning is no caption
+        if run.changed:
+            rest.append(f"{run.changed:,} changed meanwhile")
+        gone = sum(p not in run.texts and p in self.model.index_of for p in run.chosen) if run.texts is not None else 0
+        if gone:
+            rest.append(f"{gone:,} had no saved caption any more")
+        left = sum(p not in run.over and not self.engine.is_dropped(p) for p in run.texts or ())
+        if left > 0 and (stopped or reason):
+            rest.append(f"{left:,} not reached")
+        msg += f". Not checked: {', '.join(rest)}" if rest else ""
+        if reason:
+            msg = "The check stopped: no server responding. " + msg
+        elif stopped:
+            msg = "The check was stopped. " + msg
+        self._log(msg)
+        self.statusBar().showMessage(msg, 60000)  # longer than captioning's: it is the only place with the numbers
+        if rest or reason:
+            self._show_log()
+        self._post_job_note(reason, run)
+        if reason:
+            self._log(reason.replace("\n\n", " "))
+            self._stop_box("Check stopped", reason)
 
     def recaption_flagged(self):
         """Re-caption the images the caption check flags (and that are not marked as checked), as one
@@ -1815,8 +2509,15 @@ class MainWindow(QMainWindow):
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
-        dlg = RecaptionDialog(len(rows), self.prompts, s["max_tokens"], self)
+        # a caption that is only too long is a good one: replaced only when its box is ticked
+        long = {r for r in rows if self.model.only_too_long(r)}
+        # and so may one be that only the image check doubts, whether it is too long as well or not
+        doubted = {r for r in rows if self.model.flagged_by_model_only(r)}
+        dlg = RecaptionDialog(len(rows) - len(long) - len(doubted), self.prompts, s["max_tokens"], self,
+                              too_long=len(long), vision=len(doubted), **self._second_name())
         choice = dlg.choice() if dlg.exec() else None
+        spared = (set() if dlg.include_too_long else long) | (set() if dlg.include_vision else doubted)
+        rows = [r for r in rows if r not in spared]
         dlg.deleteLater()
         if choice is None or self._busy():
             return
@@ -1846,12 +2547,19 @@ class MainWindow(QMainWindow):
         # exactly what the job gives this image: the folder's own prompts, prefix, suffix and trigger included
         system, user, s_img = backend.fill_for_image(path, self.sys_edit.toPlainText(),
                                                      self.user_edit.toPlainText().strip(), s)
-        dlg = PreviewDialog(path, (system, user, s_img["prefix"], s_img["suffix"]), self)
+        second, clip_note = self.second_prompt(), ""
+        if second is not None and video.is_video(path):
+            second, clip_note = None, " The second prompt is not used for clips: a run with one leaves them out."
+        if second is not None:
+            sys2, user2, _ = backend.fill_for_image(path, second["system"], second["user"].strip(), s,
+                                                    folder_prompts=False, previous="(the first answer)")
+            second = (sys2, user2, SECOND_WORDS[s["second_mode"]])
+        dlg = PreviewDialog(path, (system, user, s_img["prefix"], s_img["suffix"]), self, second=second)
         key, own = folder_settings.match(path, s.get("folder_settings"))
         if video.is_video(path):  # a clip uses the video prompt: the folder's own prompts don't apply to it
             own = {k: v for k, v in own.items() if k not in ("system", "user")}
             note = QLabel("This is a video clip: the system prompt and user message are the video prompt "
-                          "(Settings \u25b8 Video clips).")
+                          "(Settings \u25b8 Video clips)." + clip_note)
             note.setWordWrap(True)
             dlg.layout().insertWidget(1, note)
         if own:
@@ -1863,6 +2571,11 @@ class MainWindow(QMainWindow):
             dlg.layout().insertWidget(1, note)
         dlg.exec()
         dlg.deleteLater()
+
+    def _second_name(self):
+        """What the windows that use no second prompt are told, so they can say so."""
+        second = self.second_prompt()
+        return {"second": second["name"]} if second is not None else {}
 
     def _compare_endpoints(self):
         """The endpoints Compare may use right now ([] when none: managed servers not loaded yet)."""
@@ -1883,10 +2596,10 @@ class MainWindow(QMainWindow):
             elif self.starting:
                 self.statusBar().showMessage("The model is loading: Compare can run when it is ready", 4000)
             else:
-                self.statusBar().showMessage("Captioning is running: wait for it or stop it first", 4000)
+                self.statusBar().showMessage(f"{self._doing()}: wait for it or stop it first", 4000)
             return
         self._commit_open_editors()
-        rows, clips = video.split_clips(self._selected_rows(), lambda r: self.model.items[r]["path"])
+        rows, clips = video.split_clips(self._selected_as_shown(), lambda r: self.model.items[r]["path"])
         if clips and not rows:
             self.statusBar().showMessage(f"Compare prompts works on images only: {clips} clip(s) left out, "
                                          "nothing to compare", 6000)
@@ -1907,7 +2620,7 @@ class MainWindow(QMainWindow):
         items = [self.model.items[r] for r in rows]
         dlg = CompareDialog([it["path"] for it in items], rows, [it["caption"] for it in items], self.prompts,
                             (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()),
-                            self._compare_endpoints, self._save_compared, s, self)
+                            self._compare_endpoints, self._save_compared, s, self, **self._second_name())
         dlg.cut_saved = self._compare_cut_off
         if clips:
             dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
@@ -1953,11 +2666,12 @@ class MainWindow(QMainWindow):
             return
         dlg = ExportDialog(self._export_items(), self._selected_paths(), self.s.get("trainer_dir") or "",
                            self.s.get("export") or {},
-                           self._save_export_state, self._save_trainer_dir, selected_only, self._busy(),
-                           parent=self)
+                           self._save_export_state, self._save_trainer_dir, selected_only, self._captioning_now(),
+                           parent=self, trigger_of=self._trigger_of())
         dlg.send_to = self._send_to_trainer  # Send to RulZ AI Trainer after the export (only when the launcher is there)
         dlg.live = self._export_live
         dlg.fresh = self._export_items
+        dlg.checked_of = self._checked_paths  # Leave out images not checked
         dlg.finished.connect(lambda _=0, d=dlg: (setattr(self, "_export_dlg", None) if self._export_dlg is d
                                                  else None, d.deleteLater()))
         self._export_dlg = dlg
@@ -1966,7 +2680,28 @@ class MainWindow(QMainWindow):
     def _export_items(self):
         self._commit_open_editors()
         self.model.recheck()  # the check trails captions by a moment: flag what is true now
-        return [(it["path"], it["caption"], bool(it.get("issues"))) for it in self.model.items]
+        return [(it["path"], it["caption"], export.flagged(it.get("issues"))) for it in self.model.items]
+
+    def _checked_paths(self):
+        return {it["path"] for it in self.model.items if "ok" in it}
+
+    def _trigger_of(self):
+        """trigger_of(path): the trigger word of that image as it is set when asked (its folder may have its own)."""
+        cache, seen = {}, [None]
+
+        def trigger_of(path):
+            table = self.s.get("folder_settings") or {}
+            if table is not seen[0]:  # changed while the Export dialog was open
+                cache.clear()
+                seen[0] = table
+            own = folder_settings.for_image(path, table, cache)
+            return own.get("trigger", self.trigger.text().strip())
+        return trigger_of
+
+    def _any_trigger(self):
+        """True when a trigger word is set, in the main settings or for a folder."""
+        return bool(self.trigger.text().strip()) or any(
+            folder_settings.overrides(e).get("trigger") for e in (self.s.get("folder_settings") or {}).values())
 
     def _selected_paths(self):
         return {self.model.items[r]["path"] for r in self._selected_rows()}
@@ -1980,6 +2715,8 @@ class MainWindow(QMainWindow):
         config.save_settings(self.s)
 
     def remove_banned_words(self):
+        if self._edit_refused():
+            return
         words = check.flag_words(self.s["banned_words"])
         if not words:
             QMessageBox.information(self, "Remove banned words", "No banned words are set. Add them in "
@@ -1997,8 +2734,15 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, len(paths))
         self.progress.setValue(0)
         workers = sum(e["slots"] for e in eps)
-        self._log(f"Captioning {len(paths)} image(s) with {workers} worker(s) on {len(eps)} endpoint(s)")
-        self.engine.start(paths, eps, system, user, s)
+        if self.check_run is not None:  # with the captions as they are now: the model may have loaded for minutes
+            items = [self.model.items[self.model.index_of[p]] for p in paths if p in self.model.index_of]
+            texts = self.check_run.texts = {it["path"]: it["caption"] for it in items if self._can_check(it)}
+            self._log(f"Checking {len(texts)} caption(s) against the image with {workers} worker(s) on {len(eps)} "
+                      "endpoint(s)")
+            self.engine.start_check(list(texts.items()), eps, s)
+        else:
+            self._log(f"Captioning {len(paths)} image(s) with {workers} worker(s) on {len(eps)} endpoint(s)")
+            self.engine.start(paths, eps, system, user, s)
         if not eps:  # nothing ran. (Not engine.active: a very short job may be over already, its signals still to come)
             self._on_finished()
             return
@@ -2128,6 +2872,8 @@ class MainWindow(QMainWindow):
     def _on_failed(self, path, err):
         if self.job_engine.is_dropped(path):
             return
+        if self.check_run is not None:
+            return self._on_check_failed(path, err)
         self.failures += 1
         self.model.set_status(path, ERROR)
         self._log(f"FAILED {os.path.basename(path)}: {err}")
@@ -2141,15 +2887,68 @@ class MainWindow(QMainWindow):
     def _on_progress(self, done, total):
         self.progress.setRange(0, total)
         self.progress.setValue(done)
-        self.statusBar().showMessage(f"Captioning {done}/{total}")
+        self._eta_counts = (done, total)
+        self._feed_eta()
+        if not self._eta_timer.isActive() and self.a_stop.isEnabled():
+            self._eta_timer.start()
+        self._show_progress()
+
+    def _new_eta(self):
+        """A job begins or has ended: nothing measured so far counts any more."""
+        self._eta_timer.stop()
+        self._eta.start(0)
+        self._eta_counts, self._eta_fed, self.progress_line = (0, 0), 0, ""
+
+    def _feed_eta(self):
+        """Hand the engine's counts to the estimate. An image removed during the job is counted as done without being
+        captioned (or still will be): it is taken out of both numbers, or the speed would jump."""
+        done, total = self._eta_counts
+        skips = getattr(self.job_engine, "skips", None)  # vast.ai captions removed images all the same
+        skipped, waiting = skips() if skips else (0, 0)
+        # never down: the engine may have skipped more by now than the count being handled says
+        self._eta_fed = max(self._eta_fed, done - skipped)
+        self._eta.total = total - skipped - waiting
+        self._eta.update(self._eta_fed)
+
+    def eta_text(self):
+        """"12 a minute, about 38 min left", or "" when it can't be told (or the job is being stopped)."""
+        if getattr(self.job_engine, "stopping", False):
+            return ""
+        return self._eta.text(self._eta_fed)
+
+    def _show_progress(self):
+        done, total = self._eta_counts
+        where = " on vast.ai" if self.job_engine is self.vast else ""
+        left = self.eta_text()
+        self.progress_line = (f"{'Checking' if self.check_run else 'Captioning'}{where} {done}/{total}"
+                              + (f", {left}" if left else ""))
+        self.statusBar().showMessage(self.progress_line)
+
+    def _tick_eta(self):
+        """The estimate moves on while no caption arrives. Only the run's own line, or an empty status bar, is written
+        over: another message stays."""
+        if not self.a_stop.isEnabled():
+            return self._eta_timer.stop()
+        if self.statusBar().currentMessage() in ("", self.progress_line):
+            self._feed_eta()
+            self._show_progress()
+
+    def _on_vast_status(self, msg):
+        if msg.startswith("Captioning on vast.ai ") and self._eta_counts[1]:  # the count, which has a time left to it
+            self._show_progress()
+        else:
+            self.statusBar().showMessage(msg)
 
     def _on_finished(self):
         # late signal of the previous job, after the next one started (or while that one waits for the model)
         if self.job_engine.active or (self.pending_job and self.job_engine is self.engine):
             return
+        check, stopped = self.check_run, bool(self.job_note and self.job_note["stopped"])
         self._end_job_point()  # every caption of the job was handled before this signal
         self._controls_idle()
         self.a_start_srv.setEnabled(True)
+        if check is not None:
+            return self._check_finished(check, stopped)
         notes = [f"{self.failures} failed"] if self.failures else []
         notes += [f"{self.warnings} warning(s)"] if self.warnings else []
         remote = self.job_engine is self.vast
@@ -2165,15 +2964,20 @@ class MainWindow(QMainWindow):
         self._post_job_note(reason)  # before the box below: it stays open until you are back at the PC
         if reason:
             self._log(reason.replace("\n\n", " "))
-            # part of it can come from the rented machine: never shown as HTML, which could load a file or a share
-            if "<" in reason:
-                reason = "<p>" + html.escape(reason).replace("\n", "<br>") + "</p>"
-            QMessageBox.warning(self, "Caption on vast.ai" if remote else "Captioning stopped", reason)
+            self._stop_box("Caption on vast.ai" if remote else "Captioning stopped", reason)
+
+    def _stop_box(self, title, reason):
+        """Why a job stopped by itself. Part of it can come from the server or the rented machine: never shown as HTML,
+        which could load a file or a share."""
+        if "<" in reason:
+            reason = "<p>" + html.escape(reason).replace("\n", "<br>") + "</p>"
+        QMessageBox.warning(self, title, reason)
 
     def closeEvent(self, e):
         # also while the model still loads for a job that waits for it
         if (self.engine.active or self.pending_job) and QMessageBox.question(
-                self, "Quit", "Captioning is in progress. Quit anyway?") != QMessageBox.Yes:
+                self, "Quit", "Captions are being checked against the image. Quit anyway? What was found so far is "
+                "kept." if self.check_run else "Captioning is in progress. Quit anyway?") != QMessageBox.Yes:
             e.ignore()
             return
         if self.vast.active:
@@ -2210,6 +3014,7 @@ class MainWindow(QMainWindow):
                 self.servers.stop()
                 self._end_job_point()  # captions still on their way are not saved any more (_closing)
                 self.put_done()
+                self.model.close_marks()  # last: the typed captions are saved and the window does close
         e.accept()
 
     def _typed_done(self):
@@ -2236,10 +3041,15 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ Caption on vast.ai
     def caption_on_vast(self):
         if self._busy():
-            self.statusBar().showMessage("A captioning job is running: wait for it or stop it first", 4000)
+            self.statusBar().showMessage(f"{self._doing()}: wait for it or stop it first" if self.check_run else
+                                         "A captioning job is running: wait for it or stop it first", 4000)
             return
         if missing := vast.missing_ssh():  # before anything is rented
             QMessageBox.warning(self, "Caption on vast.ai", missing)
+            return
+        if self.second_prompt() is not None and not self._ask_go_on(
+                "Caption on vast.ai", "Caption on vast.ai can't use a second prompt. Go on with the first prompt only "
+                f"({self.prompt_name() or 'the current prompt'})?", "First prompt only"):
             return
         self._commit_open_editors()
         self._apply_search()
@@ -2338,7 +3148,8 @@ class MainWindow(QMainWindow):
         it, or leave it (which goes on to the next one)."""
         if self._busy():
             if not at_start:
-                self.statusBar().showMessage("A captioning job is running: wait for it or stop it first", 4000)
+                self.statusBar().showMessage(f"{self._doing()}: wait for it or stop it first" if self.check_run else
+                                             "A captioning job is running: wait for it or stop it first", 4000)
             return
         runs = vast.open_runs()
         if not runs:
@@ -2420,6 +3231,7 @@ class MainWindow(QMainWindow):
         self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
         self.snapshots = {}
         self.job_engine = self.vast
+        self._new_eta()
         self.run_managed = False
         self.a_stop.setEnabled(True)
         self._update_undo()

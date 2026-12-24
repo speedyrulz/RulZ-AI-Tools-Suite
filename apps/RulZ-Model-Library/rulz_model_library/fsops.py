@@ -878,7 +878,9 @@ def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_
     is renamed to final_name without overwriting. On any failure only the partial is deleted, and only when this call
     created it (an existing file of that name is never touched); the source is never touched. Progress counts both
     passes (2 x size). notify('partial-created', path, (st_dev, st_ino, gen)) / notify('partial-removed', path)
-    report the partial's life; the same identity is returned as 'ident'."""
+    report the partial's life; the same identity is returned as 'ident'. 'uncached' (0.16.0): the read-back came from
+    the disk as far as _open_verify can tell: False on Windows when the drive refused unbuffered reads; elsewhere True
+    (a plain read after asking the system to drop the file's cached pages, best effort)."""
     if not _match(HEX64, expected_sha256):
         raise OpError('invalid', 'a copy needs an independent expected SHA-256')
     final = os.path.join(dst_dir, final_name)
@@ -933,6 +935,7 @@ def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_
                 got += n
                 if progress:
                     progress(n, 'verify')
+            uncached = bool(getattr(f, 'uncached', True))  # after the loop: the reader may have fallen back
         st1 = os.stat(src)
         if st1.st_size != st0.st_size or st1.st_mtime_ns != st0.st_mtime_ns:
             raise OpError('changed', 'The file changed while it was copied; the original is kept.')
@@ -954,6 +957,7 @@ def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_
                 _add_note(e, 'The partial copy %s could not be removed (%s).' % (partial, err))
         raise
     return {'sha256': expected_sha256, 'size': st0.st_size, 'partial': partial, 'final': final, 'ident': ident,
+            'uncached': uncached,
             'src': {'name': os.path.basename(src), 'size': st0.st_size, 'mtime_ns': st0.st_mtime_ns,
                     'ino': st0.st_ino, 'dev': st0.st_dev}}
 
@@ -2319,7 +2323,13 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
     """A verified copy of the model and its side files into dest_dir (another filesystem). Every file is copied and
     verified into its partial first; only then are the partials renamed to their final names. notify(kind, path[,
     ident]) reports partials and folders as this op creates and removes them ('partial-created', 'partial-removed',
-    'dir-created', 'dir-removed'), so a caller that has to clean up after a killed helper removes only those."""
+    'dir-created', 'dir-removed'), so a caller that has to clean up after a killed helper removes only those.
+
+    0.16.0, optional, nothing changes without them: new_name (the model's name at the destination, same extension; the
+    side files follow its stem), skip_existing_sides (a side file whose target name exists is left out and listed in
+    'skipped_sides'; the model itself never is), dest_must_exist (no folder is ever made: a destination that is gone is
+    OpError('changed')), mtime_ns (the time the copied model gets instead of its source's; one the drive does not take
+    is let go). The answer's 'uncached' is True only when every read-back was (see copy_verify)."""
     roots = _roots(req) + _roots(req, 'dest_roots')
     src = check_path(req['src'], 'That file')
     dest_dir = check_path(req['dest_dir'], 'That folder')
@@ -2335,7 +2345,16 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
     if _norm(real_folder(dest_dir)) == _norm(os.path.realpath(os.path.dirname(src))):
         raise OpError('invalid', 'The file is already in that folder.')
     name = os.path.basename(src)
+    if req.get('new_name'):
+        name = check_name(req['new_name'], model_ext(name))
+    mtime_ns = req.get('mtime_ns')
+    if mtime_ns is not None and not _is_int(mtime_ns):
+        raise OpError('invalid', 'bad file time')
     pairs, shared = _pairs_for(src, dest_dir, name)
+    skipped = []
+    if req.get('skip_existing_sides'):
+        skipped = [os.path.basename(d) for _, d in pairs[1:] if os.path.lexists(d)]
+        pairs = pairs[:1] + [(s, d) for s, d in pairs[1:] if os.path.basename(d) not in skipped]
     _targets_free(pairs)
     files = _file_list(pairs)
     total = sum(f['size'] for f in files)
@@ -2357,6 +2376,8 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
                 raise OpError('invalid', 'The name %s is too long to copy to another drive: rename it to something '
                                          'shorter first.' % os.path.basename(d))
     plan = {'files': files, 'target': pairs[0][1], 'shared': shared, 'partials': partials}
+    if req.get('skip_existing_sides'):
+        plan['skipped_sides'] = skipped
     if dry:
         return plan
     expected = req.get('sha256')
@@ -2367,8 +2388,14 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
     # each side file is hashed only while it is still the very file the user confirmed
     confirmed = None if verify is None else {v['name']: v for v in verify
                                              if isinstance(v, dict) and isinstance(v.get('name'), str)}
-    created = makedirs_inside(dest_dir, roots, notify)
+    if req.get('dest_must_exist'):
+        if not _plain_dir(dest_dir):
+            raise OpError('changed', 'The folder the copy goes to is not there any more: nothing was copied.')
+        created = []
+    else:
+        created = makedirs_inside(dest_dir, roots, notify)
     staged, committed, results, sources, idents = [], [], {}, [], {}
+    uncached = True
     try:
         # side files first (small; each with its own fresh hash pass), then the model
         order = list(range(1, len(pairs))) + [0]
@@ -2386,6 +2413,12 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
             idents[i] = r['ident']
             results[i] = sha
             sources.append(r['src'])
+            uncached = uncached and r['uncached']
+        if mtime_ns is not None:
+            try:
+                os.utime(partials[0], ns=(mtime_ns, mtime_ns))
+            except (OSError, OverflowError, ValueError):
+                pass  # a time this drive cannot hold: the copy keeps its source's
         _check_cancel(cancel)
         for i in order:  # the commit: no cancel from here on
             try:
@@ -2424,7 +2457,7 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
                     'model': i == 0})
     plan.update(path=pairs[0][1], size=out[0]['size'], mtime=out[0]['mtime'], real_path=resolved_path(pairs[0][1]),
                 copied=out, sources=sources,
-                created_dirs=created)
+                created_dirs=created, uncached=uncached)
     return plan
 
 

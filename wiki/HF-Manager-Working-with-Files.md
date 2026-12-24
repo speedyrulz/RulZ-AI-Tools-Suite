@@ -111,6 +111,20 @@ first, instead of "Saved to …".
 
 </details>
 
+<details>
+<summary>The free-space check</summary>
+
+Since 1.16.0 the app checks the free space before a download starts, and asks when it will not fit: **Cancel**, or
+**Download anyway**.
+
+- The question shows what is needed, what is free, and what is already there or still to come from other running
+  downloads. A file that is there with the same size counts as already there, also if its content differs.
+- A download through the browser needs room on the drive of your temporary folder (usually `C:`), about twice its size
+  when it is zipped.
+- **Run sync** down to this computer and **Copy to…** from a bucket to a repo are checked too.
+
+</details>
+
 ## Rename, move, copy, delete
 
 | Button | What it does |
@@ -190,3 +204,24 @@ right opens the panel; it opens by itself when something starts.
 - **Clear finished** tidies it up.
 - Up to three jobs run at once; the rest wait as *queued*. The number on the Activity button counts the running and
   queued ones.
+- A **Windows notification** tells you when one failed, or finished after 30 seconds or more, also when every browser tab
+  is closed (since 1.16.0).
+- The PC does not go to sleep by itself while files transfer (since 1.16.0). Both can be turned off: see
+  [Settings](HF-Manager-Settings-and-Troubleshooting).
+
+### Cancel a transfer
+
+Since 1.19.0 a job's card has a **Cancel** button:
+
+| What | When you can cancel it |
+| --- | --- |
+| Download, upload, push a folder, copy to another repo or bucket, sync to a bucket | While it waits and while it runs |
+| Move or rename, delete, copy inside a repo, sync to this computer | Only while it waits: stopping half way could leave things in a mess |
+| A transfer on a vast.ai instance | On the vast.ai page |
+
+- **A download** keeps the files that were already finished, and removes the half-downloaded ones. Download again to get
+  the rest; files that are there already are skipped.
+- **An upload** that is stopped before the Hub saves it leaves nothing there. Was it stopped while the Hub was saving, or
+  between two parts of a big one, the card says that part of it may be there: look in the repo.
+- Cancelling never deletes anything on the Hub.
+- **Quit** from the tray icon asks first when a transfer runs, and then ends the transfers.

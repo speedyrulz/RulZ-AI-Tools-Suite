@@ -47,6 +47,8 @@ export interface AppSettings {
   modelRental: boolean
   /** The chosen model was an OpenRouter one when it was chosen (worked out from the model list, like `modelRental`). */
   modelCloud: boolean
+  /** A Windows notification and a flashing taskbar button when the agent needs the owner or is done, while the window isn't in front. */
+  notifyWhenNeeded: boolean
 }
 
 /** How the model writes its answers. Missing = the recommended value for that model. */
@@ -291,6 +293,8 @@ export type TimelineItem =
       id: string
       kind: 'user'
       text: string
+      /** How the request was started, when not as a normal build: "Just ask", "Plan first", or "Build this" on an approved plan. */
+      mode?: ReadOnlyMode | 'build'
       taskId: string
       /** Sent while the task ran; `cut` when it cut the model's reply short. */
       note?: 'queued' | 'cut'
@@ -315,6 +319,8 @@ export type TimelineItem =
       fixCheck?: boolean
       /** Set on a saved-checks results notice with broken checks: it gets a "This changed on purpose" button (channel `checks:changedOnPurpose`, with `taskId`). */
       changedOnPurpose?: boolean
+      /** Set on the notice of a "Plan first" task that ended with a plan (TaskRecord.proposal): it gets a "Review plan" button. */
+      reviewPlan?: boolean
     }
 
 /** How much of the model's context the conversation uses (the "Memory" meter). */
@@ -351,6 +357,9 @@ export interface PlanItem {
   status: 'todo' | 'doing' | 'done'
 }
 
+/** A task that only reads the project: "Just ask" answers a question, "Plan first" ends with a plan to approve. */
+export type ReadOnlyMode = 'ask' | 'plan'
+
 export interface TaskRecord {
   id: string
   title: string
@@ -360,10 +369,15 @@ export interface TaskRecord {
   /** Snapshot taken before the task, for Undo. */
   snapshot?: { kind: 'git'; commit: string } | { kind: 'copy'; dir: string }
   undone?: boolean
+  /**
+   * Set at the end of a task that verifiably changed nothing Undo could put back (no files, with a git restore point, and no saved
+   * check added or retired): "Undo last task" in this computer's window passes over it. Missing = not known, so it is not passed over.
+   */
+  unchanged?: true
   /** The model never got the request (the task ended before that); missing in tasks saved by an older version. */
   unsent?: boolean
-  /** What the model was asked when it differs from the shown request (a button's task), for running it again. */
-  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[] }
+  /** What the model was asked when it differs from the shown request (a button's task), for running it again. For `readOnly` and `approvedPlan`: the owner's own words ('' when only files were attached). */
+  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[]; /** The task may only read the project (see ReadOnlyMode). */ readOnly?: ReadOnlyMode; /** "Build this": the approved plan the task follows; an edited request keeps it. */ approvedPlan?: string }
   /** Set for a reverse-engineering task (from the RE panel). */
   re?: ReTaskInfo
   steps: Step[]
@@ -371,6 +385,8 @@ export interface TaskRecord {
   draft?: DraftStats
   /** What the task's requests cost at OpenRouter, in dollars, summed from the servers' `usage.cost`; missing for models that report none. */
   cost?: number
+  /** "Plan first": the plan the agent proposed, for the "Review plan" box; missing when the task ended without one. */
+  proposal?: string
   /** The agent's checklist for this task, as it last wrote it; missing when it kept none. */
   plan?: PlanItem[]
 }

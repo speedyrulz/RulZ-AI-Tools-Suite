@@ -10,7 +10,7 @@ import re
 import shutil
 import stat
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import folder_settings as fs
@@ -44,6 +44,7 @@ class Plan:
     folders: list = field(default_factory=list)  # [(key, shown path, image count, exported name)]
     left_nocaption: int = 0
     left_flagged: int = 0
+    left_unchecked: int = 0
     not_trainer: int = 0       # exported images of a type RulZ Trainer skips
     repeats_used: bool = False  # a folder is exported as N_name
 
@@ -190,14 +191,74 @@ def _inherited(parts):
     return 1
 
 
+def flagged(issues):
+    """True when the caption check's [(code, message)] hold anything that says the caption is broken. A caption that
+    is only too long is a good one: "Leave out flagged images" must not drop it."""
+    return any(code != "toolong" for code, _ in issues or ())
+
+
+# ------------------------------------------------------------------ the trigger word
+def _trigger_match(caption, trigger):
+    """The match of `trigger` and the comma after it at the very start of `caption`, else None. The comma is what
+    makes it the trigger: "ohwx person, ..." and "ohwx_2, ..." are other words."""
+    trigger = _clean_trigger(trigger)
+    if not trigger:
+        return None
+    return re.match(rf"\s*{re.escape(trigger)}\s*,", caption or "", re.IGNORECASE)
+
+
+def _clean_trigger(trigger):
+    return str(trigger or "").strip().rstrip(",").rstrip()
+
+
+def starts_with_trigger(caption, trigger):
+    """True when `caption` starts with the trigger word followed by a comma, in any letter case."""
+    return _trigger_match(caption, trigger) is not None
+
+
+def without_trigger(caption, trigger):
+    """`caption` without the trigger word and its comma at the start. A caption that is only the trigger stays as it
+    is: an empty caption file would be worse than a doubled trigger."""
+    m = _trigger_match(caption, trigger)
+    rest = caption[m.end():].lstrip() if m else ""
+    return rest or caption
+
+
+def common_trigger(plan, trigger_of):
+    """(trigger, "") when every image of the plan has the same trigger word (letter case aside), else ("", why):
+    "none" when no image has one, "differ" otherwise, an image without one among images with one included, because
+    RulZ Trainer adds one trigger to the whole dataset."""
+    found = {}
+    for f in plan.files:
+        t = _clean_trigger(trigger_of(f[0])) if trigger_of else ""
+        found.setdefault(t.casefold(), t)
+    if len(found) > 1:
+        return "", "differ"
+    t = next(iter(found.values()), "")
+    return (t, "") if t else ("", "none")
+
+
+def drop_trigger(plan, trigger):
+    """A copy of the plan whose captions (the .txt copies and metadata.jsonl) leave the trigger out. Only what is
+    written into the new folder changes."""
+    return replace(plan, files=[(path, parts, without_trigger(caption, trigger))
+                                for path, parts, caption in plan.files])
+
+
 def count_flagged(items):
     """How many of the (path, caption, flagged) items have a caption and are flagged by the caption check."""
     return sum(1 for _, caption, flagged in items if flagged and caption.strip())
 
 
-def build_plan(items, repeats=None, leave_flagged=False):
+def count_unchecked(items, checked):
+    """How many of the items have a caption that is not marked as checked (`checked`: the paths of those that are)."""
+    return sum(1 for path, caption, _ in items if caption.strip() and path not in checked)
+
+
+def build_plan(items, repeats=None, leave_flagged=False, checked=None):
     """What would be exported from `items` ([(path, caption, flagged)], in list order). Images without a
-    caption are always left out; flagged ones only when `leave_flagged`."""
+    caption are always left out; flagged ones only when `leave_flagged`, and those whose caption is not marked as
+    checked only when `checked` (the paths of the ones that are) is given."""
     plan = Plan()
     kept = []
     for path, caption, flagged in items:
@@ -205,6 +266,8 @@ def build_plan(items, repeats=None, leave_flagged=False):
             plan.left_nocaption += 1
         elif flagged and leave_flagged:
             plan.left_flagged += 1
+        elif checked is not None and path not in checked:
+            plan.left_unchecked += 1
         else:
             kept.append((str(path), caption))
     folders, shown, counts = {}, {}, {}

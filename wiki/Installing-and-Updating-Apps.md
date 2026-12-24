@@ -29,7 +29,7 @@ An app that a launcher update added to the catalog shows **New** until you open 
   compact list with one row per app. The launcher remembers the choice.
 - **Tiles** show only the app's icon and name, so many more apps fit on one screen: 16 installed apps fit without
   scrolling at the launcher's standard window size. A status appears under the name only when there is something to
-  say: **Running**, **Update**, **Files missing**, **Setup incomplete**, **Closed early**, **Not installed**, **New**, or the progress
+  say: **Working**, **Running**, **Update**, **Files missing**, **Setup incomplete**, **Closed early**, **Not installed**, **New**, or the progress
   of an install or update. One click on a tile starts an installed app; for an app that is not installed or not
   ready to start, it opens the app's page. Point at a tile (or move to it with Tab) for its **...** button. Its menu
   has **Open page** and, depending on the app's state, **Open in browser** and **Stop…** (while it runs), **Update**,
@@ -206,6 +206,8 @@ says after how many seconds, and with which exit code.
 ### Running apps and Stop
 
 A green **Running** mark shows which apps are open. **Stop** closes one after asking.
+While one of the browser apps below works on something, the mark says what, for example **Working: A training run**, and
+Windows does not go to sleep by itself (see [Settings](Settings-and-Launcher-Updates)).
 
 <details>
 <summary>More details</summary>
@@ -270,10 +272,32 @@ another app is installed inside that folder: uninstall or move that one first.
 
 </details>
 
+### When the app is open
+
+**Update** on an app that is running asks first, then closes it, updates it and opens it again.
+
+<details>
+<summary>More details</summary>
+
+- **It is only asked to close, never forced.** A browser app (RulZ AI Trainer, Music Trainer and others) is asked to quit
+  through its tray icon. An app with its own window is asked as if you closed that window, and you tick **I saved my work**
+  first. Anything such an app is doing, an export for example, is stopped.
+- **The launcher leaves the app open and says why** when a job runs in it or it can't say, when it is open twice, when
+  another program runs from its folder, or when the update can't work: files you changed, no answer from GitHub, or a
+  missing requirement. Close the app yourself then, and click **Update**.
+- The app stays closed while the update is downloaded and installed. Closing RulZ AI Trainer or Music Trainer also pauses
+  their Fleet: rented machines keep billing.
+- **If the update fails or you cancel it**, the app is opened again, unless its files were already being changed. A message
+  says how it ended, and stays until you close it if something went wrong.
+- If the launcher itself ends in between, it says so at its next start.
+- **Update all** can do this too, for apps with a tray icon: see [Update all](#update-all).
+
+</details>
+
 ### Update all
 
 When at least one installed app has an update, the top bar shows **Update all (N)**. One click updates them all, one
-after the other.
+after the other. If an app with an update is open, it asks you first.
 
 <details>
 <summary>More details</summary>
@@ -287,6 +311,22 @@ after the other.
 - **Cancelling stops the queue.** Cancelling the update in progress (the **×** on its card) also skips the apps still
   waiting.
 - At the end, a message says how many apps were updated, for example *Updated 2 of 3 apps* if one failed.
+
+**When an app with an update is open**, a window lists what will happen to each app before anything starts:
+
+- **Updated now:** apps that are not running.
+- **Closed, updated and opened again:** open apps with a tray icon. Untick the ones to leave alone. RulZ AI Trainer and
+  Music Trainer start unticked, because closing them pauses their Fleet while rented machines keep billing.
+- **Left alone**, each with the reason: an app with a job running, for example. An app with its own window is always left
+  alone here, because the launcher can't tell whether something in it is unsaved. Use **Update** on that app instead.
+
+Your answer is good for 60 minutes, so that a long update before an app doesn't use it up. (For **Stop** and a single
+**Update** it is two minutes.) It doesn't close anything by itself: when an app's turn comes, the launcher looks again,
+and leaves the app open if a job runs in it by then, or if it was started again or changed since you answered. No app is
+ever forced to close.
+
+One message at the end names every app that was not updated or not opened again, and why. It stays until you close it if
+something went wrong. If RulZ AI Trainer or Music Trainer is left closed, you are also told at once.
 
 Apps that still show **Finish setup** aren't included; finish their setup first. **Held** apps are left out too (see
 below).

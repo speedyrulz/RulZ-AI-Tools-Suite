@@ -14,6 +14,10 @@ export const FRESH_MS = 10 * 60_000
 export const STALE_MS = DAY_MS
 export const NOTE_MAX_BYTES = 4096
 export const TITLE_LIMIT = 120
+/** A job on vast.ai that ended at most this long ago is checked for a rental that is still billed. */
+export const CHECK_FRESH_MS = 60 * 60_000
+/** Such a check that could not be done is dropped this long after the job ended. */
+export const CHECK_KEEP_MS = 3 * 3600_000
 /** The list shows this many items. */
 export const LIST_MAX = 50
 /** One look reads at most this many files. */
@@ -51,6 +55,10 @@ export interface JobNewsItem extends JobNote {
   /** `<app>:<key>`, or `file:<name>` for a note without a key. */
   id: string
   read: boolean
+  /** 'billed': a rental that was still billed after the app's job (see main/stillBilled.ts). Absent: a job. */
+  kind?: 'billed'
+  /** For 'billed' only: what those rentals cost per hour together; null = not all prices were reported. */
+  dollarsPerHour?: number | null
 }
 
 /** The news list as the window gets it. `seq` rises with every change. */

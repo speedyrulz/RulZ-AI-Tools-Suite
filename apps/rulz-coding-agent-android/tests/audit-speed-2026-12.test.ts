@@ -143,6 +143,26 @@ describe('the connection', () => {
     l.disconnect()
   })
 
+  it('gets half a minute more while the computer takes a picture of the page', async () => {
+    const l = connected()
+    void l.invoke('run:screenshot', 'C:\\p', 'phone').catch(() => undefined)
+    void l.check()
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(Socket.all).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(Socket.all).toHaveLength(2)
+    // Not when the owner comes back to the app: a dead connection is given up as soon as for any big answer.
+    last().welcome()
+    void l.invoke('run:screenshot', 'C:\\p', 'phone').catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(5_000)
+    void l.check(RESUME_CHECK_TIMEOUT_MS)
+    await vi.advanceTimersByTimeAsync(14_900)
+    expect(Socket.all).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(Socket.all).toHaveLength(3)
+    l.disconnect()
+  })
+
   it('gets no such time for a file, and less when the owner comes back', async () => {
     const l = connected()
     void l.invoke('files:read', 'C:\\p', 'a.ts').catch(() => undefined)

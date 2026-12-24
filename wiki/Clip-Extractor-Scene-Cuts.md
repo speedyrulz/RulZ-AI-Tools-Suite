@@ -24,6 +24,7 @@ The result is kept, so the cuts are back at once the next time you open the vide
 - The results are stored per user in `%LOCALAPPDATA%\SimpleCut\scene-cuts`, beside the clip lists, not next to your videos.
 - They are not used when the video file has changed since (another size or date); press X to read it again.
 - Results for videos that have been gone for 90 days are removed.
+- Since 1.19.0 the read also notes how bright each frame is, for [Skip black and faded parts](Clip-Extractor-Clip-List#skip-black-and-silent-parts) in Fill with clips. Older results keep their cuts but don't have this; the Fill dialog offers to read the video once more.
 
 ## Using the cuts
 

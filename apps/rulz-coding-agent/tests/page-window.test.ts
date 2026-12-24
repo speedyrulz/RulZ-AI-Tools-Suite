@@ -27,6 +27,7 @@ const fake = vi.hoisted(() => ({
   windows: [] as { destroyed: boolean }[],
   /** The options each window was made with, and what capturePage gives. */
   windowOptions: [] as Record<string, unknown>[],
+  sizes: [] as (string | number)[][],
   capture: (): Promise<unknown> => Promise.reject(new Error('not asked for')),
   /** Each clearCache call: whether a window was open then. */
   cacheClears: [] as boolean[],
@@ -103,6 +104,12 @@ vi.mock('electron', async () => {
     destroy(): void {
       this.destroyed = true
     }
+    setMaximumSize(...size: number[]): void {
+      fake.sizes.push(['maximum', ...size])
+    }
+    setContentSize(...size: number[]): void {
+      fake.sizes.push(['page', ...size])
+    }
   }
   const record =
     (name: string) =>
@@ -139,6 +146,7 @@ describe('check_page window', () => {
   beforeEach(() => {
     fake.windows.length = 0
     fake.windowOptions.length = 0
+    fake.sizes.length = 0
     fake.capture = () => Promise.reject(new Error('not asked for'))
     fake.handlers.length = 0
     fake.loads.length = 0
@@ -188,8 +196,11 @@ describe('check_page window', () => {
     await checkPageInWindow(target, 0, undefined, [{ do: 'wait', seconds: 0 }], { screenshot: true })
     expect(fake.windowOptions[0]).toMatchObject({ show: false, width: 1280, height: 800 })
     expect(fake.windowOptions[0]).not.toHaveProperty('useContentSize')
+    expect(fake.sizes).toEqual([])
     await checkPageInWindow(target, 0, undefined, [], { size: { width: 390, height: 844 } })
     expect(fake.windowOptions[1]).toMatchObject({ show: false, width: 390, height: 844, useContentSize: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+    // The maximum first: without it Windows cuts the page off at the size of a small screen.
+    expect(fake.sizes).toEqual([['maximum', 780, 1688], ['page', 390, 844]])
   })
 
   it("the agent's screenshot is a PNG when that is small enough, the phone's picture a JPEG (a PNG only with see-through parts)", async () => {

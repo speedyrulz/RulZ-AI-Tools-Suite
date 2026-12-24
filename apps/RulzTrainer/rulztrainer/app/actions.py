@@ -308,7 +308,8 @@ def _copy_to_comfyui(folder: Path, files: list[Path], hooks: Hooks, how) -> tupl
     from settings that were read again after the copy."""
     from rulztrainer import comfycopy
 
-    settings = comfycopy.load_settings(_need(lambda: hooks.comfy_settings_path, "ComfyUI settings")() or "")
+    settings_file = _need(lambda: hooks.comfy_settings_path, "ComfyUI settings")() or ""
+    settings = comfycopy.load_settings(settings_file)
     target_folder = settings["comfy_loras"].strip()
     if not target_folder:
         raise ApiError(409, "comfyui_folder", "Set the ComfyUI LoRA folder first (Settings > ComfyUI).")
@@ -357,8 +358,30 @@ def _copy_to_comfyui(folder: Path, files: list[Path], hooks: Hooks, how) -> tupl
     except OSError as e:
         raise ApiError(500, "copy", f"Could not copy: {e}") from e
     copied = [t for r, t in results if r != "same"]
-    return ({"ok": True, "result": "copied" if copied else "same", "targets": [str(t) for _, t in results],
-             "copied": [str(t) for t in copied], "note": comfycopy.family_note(arch)}, target_folder)
+    answer = {"ok": True, "result": "copied" if copied else "same", "targets": [str(t) for _, t in results],
+              "copied": [str(t) for t in copied], "note": comfycopy.family_note(arch)}
+    card = _info_card(hooks, settings_file, files, [t for _, t in results])
+    if card is not None:
+        answer["card"] = card
+    return answer, target_folder
+
+
+def _info_card(hooks: Hooks, settings_file, sources: list[Path], targets: list[Path]) -> dict | None:
+    """The info card beside a finished copy (comfycard.py): {written, note}, None when it is switched off and there
+    is nothing to say. Never fails the copy."""
+    from rulztrainer import comfycopy
+
+    try:
+        from rulztrainer import comfycard
+
+        if not comfycopy.card_enabled(settings_file):
+            note = comfycard.stale_note(targets)
+            return {"written": False, "note": note} if note else None
+        tester = getattr(hooks, "tester", None)
+        root = tester.tests_root(None) if tester is not None else None
+        return comfycard.write_card(sources, targets, comfycard.picks_path(root))
+    except Exception as e:  # noqa: BLE001
+        return {"written": False, "note": f"The info card could not be written: {e}"}
 
 
 def studio_service(hooks: Hooks):

@@ -45,7 +45,7 @@ def notify_get(hooks: Hooks) -> dict:
 
     saved = _notify_saved(hooks)
     channels = [{"id": c["id"], "kind": c["kind"], "url_masked": notify.mask(c["url"]), "has_url": bool(c["url"]),
-                 "enabled": c["enabled"], "events": c["events"], "pictures": c["pictures"]}
+                 "enabled": c["enabled"], "events": c["events"], "send_pictures": c["send_pictures"], "link": c["link"]}
                 for c in saved["channels"]]
     errors = {}
     if hooks.notifier is not None:
@@ -282,8 +282,10 @@ def _comfy_path(hooks: Hooks):
 def comfy_get(hooks: Hooks) -> dict:
     from rulztrainer import comfycopy
 
-    s = comfycopy.load_settings(_comfy_path(hooks))
-    return {"folder": str(s["comfy_loras"]), "subfolders": bool(s["comfy_subfolders"]), "available": True}
+    path = _comfy_path(hooks)
+    s = comfycopy.load_settings(path)
+    return {"folder": str(s["comfy_loras"]), "subfolders": bool(s["comfy_subfolders"]),
+            "card": comfycopy.card_enabled(path), "available": True}
 
 
 def comfy_put(hooks: Hooks, body) -> dict:
@@ -292,13 +294,15 @@ def comfy_put(hooks: Hooks, body) -> dict:
 
     path = _comfy_path(hooks)
     if not isinstance(body, dict) or not isinstance(body.get("folder"), str) \
-            or not isinstance(body.get("subfolders"), bool) or len(body["folder"]) > 1024 or "\x00" in body["folder"]:
-        raise bad('Send {"folder": text, "subfolders": true or false}.')
+            or not isinstance(body.get("subfolders"), bool) or len(body["folder"]) > 1024 or "\x00" in body["folder"] \
+            or not isinstance(body.get("card", True), bool):
+        raise bad('Send {"folder": text, "subfolders": true or false}, "card": true or false if it changes.')
     folder = body["folder"].strip()
     if folder and not Path(folder).is_dir():
         raise ApiError(400, "bad_request", f"Not a folder: {folder}. Nothing was saved.")
     try:
-        comfycopy.save_settings(path, {"comfy_loras": folder, "comfy_subfolders": body["subfolders"]})
+        comfycopy.save_settings(path, {"comfy_loras": folder, "comfy_subfolders": body["subfolders"],
+                                       **({"comfy_card": body["card"]} if "card" in body else {})})
     except OSError as e:
         raise ApiError(500, "save", f"Could not save the settings: {e}") from e
     return {"ok": True, "message": "ComfyUI LoRA folder saved"}

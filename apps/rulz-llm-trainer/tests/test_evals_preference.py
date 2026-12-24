@@ -176,6 +176,76 @@ def test_no_scored_pair_was_trained_on(model_dir, tmp_path, tiny_tokenizer, with
     assert f["held_out"] == info["held_out"] and f["unmatched"] == 3 and f["trained"] == len(build.train)
 
 
+@pytest.mark.parametrize("with_ids", [True, False])
+@pytest.mark.parametrize("rule", ["all", "new"])
+def test_a_continued_run_scores_no_pair_an_earlier_run_trained(model_dir, tmp_path, with_ids, rule):
+    """The next export has other requests only, and the pairs of both. What the first run trained is left out, whether
+    or not the new run has the row; what it held out is scored."""
+    from rulzllm.data import build_dataset, history
+
+    def request(i, *, text=None, tools=None):
+        meta = {"id": f"req-{i}", "action": "rewrite"} if with_ids else {}
+        row = {"messages": [{"role": "user", "content": text or f"Rewrite scene {i}."},
+                            {"role": "assistant", "content": f"Scene {i}, rewritten."}], "meta": meta}
+        return {**row, "tools": tools} if tools else row
+
+    def pair(i, **over):
+        return {"prompt": [{"role": "user", "content": f"Rewrite scene {i}."}], "chosen": f"Scene {i}, better.",
+                "rejected": "No.", "meta": {"id": f"req-{i}"} if with_ids else {}, **over}
+
+    def build(name, rows, h=None):
+        path = write_pairs(tmp_path / name, rows)
+        cfg = make_cfg(tmp_path / "job", model_dir, path, data={"held_out": {"every": 3}},
+                       start={"run": "run-a", "data": rule} if h is not None else {})
+        from rulzllm.prepare import load_tokenizer
+        return cfg, build_dataset(cfg.data, load_tokenizer(cfg.model), max_tokens=1024, history=h,
+                                  only_new=h is not None and rule == "new")
+
+    _, first = build("a.jsonl", [request(i) for i in range(12)])
+    old = history.History()
+    for r in first.rows["rows"]:
+        old.add({"train": "trained", "held_out": "held_out"}[r[7]], content=r[2], asked=r[3], id=r[4], session=r[5])
+    trained = {i for i, r in enumerate(first.rows["rows"]) if r[7] == "train"}
+    cfg, second = build("b.jsonl", [request(i) for i in range(6, 20)], old)
+    pairs, _ = pref.read_pairs(write_pairs(tmp_path / "pairs.jsonl", [pair(i) for i in range(24)]))
+    scored, counts = pref.split_by_training(pairs, cfg, second)
+    now = {i for i, r in enumerate(second.rows["rows"], 6) if r[7] != "held_out"}
+    got = {pairs.index(p) for p in scored}
+    assert got == set(range(24)) - trained - now and set(range(12)) - trained <= got
+    assert counts["trained"] == len(trained | now) and trained - now  # (some are only the first run's)
+    # the request is told by either: its id, or its prompt with the tools
+    if with_ids:
+        i = min(trained - now)
+        edited, _ = pref.read_pairs(write_pairs(tmp_path / "e.jsonl", [
+            pair(i, prompt="Another wording."), pair(i, meta={"id": "other"}),
+            pair(i, prompt="Another wording.", meta={"id": "other"})]))
+        assert pref.split_by_training(edited, cfg, second)[0] == edited[2:]
+
+
+def test_a_continued_run_never_guesses_about_pairs(model_dir, tmp_path, tiny_tokenizer):
+    """Without the split no pair of a continued run is scored, wherever its file is: an earlier run may have trained on
+    it. With a history that is not known in full they are scored, and the log says what that means."""
+    from rulzllm.data import build_dataset, history
+    from rulzllm.model import inject_lora
+
+    export = write_export(tmp_path / "export")
+    own = write_pairs(tmp_path / "own.jsonl", [pair_row(i) for i in range(100, 103)])
+    loaded = load_tiny(model_dir)
+    lora = inject_lora(loaded.model, lora_cfg(rank=4, alpha=8.0), loaded.info)
+    cfg = make_cfg(tmp_path / "job", model_dir, export, eval={"pairs": [str(own)]}, start={"run": "run-a"})
+
+    def prepared(build):
+        ev = evals.Evaluator(cfg, tmp_path / "job", model=loaded.model, info=loaded.info, lora=lora,
+                             tokenizer=loaded.tokenizer, device=CPU, max_tokens=1024, build=build)
+        return ev, " ".join(ev.prepare())
+
+    ev, notes = prepared(None)
+    assert not ev.has_pairs and "an earlier run may have trained on it" in notes
+    build = build_dataset(cfg.data, tiny_tokenizer, max_tokens=1024, history=history.History(unknown=True))
+    ev, notes = prepared(build)
+    assert ev.pair_info["scored"] == 3 and "not fully known" in notes
+
+
 def test_pairs_beside_a_source_are_not_scored_without_the_split_and_files_of_their_own_are(model_dir, tmp_path):
     from rulzllm.model import inject_lora
 
@@ -332,3 +402,26 @@ def test_a_pair_whose_prompt_was_trained_on_with_another_answer_is_left_out(mode
     tooled = dict(other_answer(in_train[1] if len(in_train) > 1 else in_train[0]), tools=[{"type": "function"}])
     got2, _ = pref.read_pairs(write_pairs(tmp_path / "tooled.jsonl", [tooled]))
     assert pref.split_by_training(got2, cfg, build)[1] == {"trained": 0, "held_out": 0, "unmatched": 1}
+
+
+def test_a_left_out_row_no_run_trained_does_not_hide_its_pair(model_dir, tmp_path, tiny_tokenizer):
+    """A continued run leaves out a group that stood on both sides: whether its pair was trained is the history's."""
+    from rulzllm.data import build_dataset, formats, history, sample_id
+
+    path = write_pairs(tmp_path / "a.jsonl", [
+        {"messages": [{"role": "user", "content": f"Rewrite scene {i}."}, {"role": "assistant", "content": f"No. {i}"}],
+         "meta": {"id": f"req-{i}", "action": "rewrite"}} for i in range(6)])
+    cfg = make_cfg(tmp_path / "job", model_dir, path, start={"run": "run-a"})
+    build = build_dataset(cfg.data, tiny_tokenizer, max_tokens=1024, history=history.History())
+    pairs, _ = pref.read_pairs(write_pairs(tmp_path / "pairs.jsonl", [
+        {"prompt": [{"role": "user", "content": "Rewrite scene 0."}], "chosen": "a", "rejected": "b",
+         "meta": {"id": "req-0"}}]))
+    row = next(r for r in build.rows["rows"] if r[4] == "req-0")
+    src = formats.read_source(str(path), "auto")
+    sid = sample_id(src.name, src.rows[0].index, src.rows[0].content_hash)
+    build.train = [s for s in build.train if s.sample_id != sid]
+    build.held_out = [s for s in build.held_out if s.sample_id != sid]
+    row[7] = "left_out"
+    assert pref.split_by_training(pairs, cfg, build)[1]["trained"] == 0
+    build.history.add("trained", id="req-0")
+    assert pref.split_by_training(pairs, cfg, build)[1]["trained"] == 1

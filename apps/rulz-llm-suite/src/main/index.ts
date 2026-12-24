@@ -1,3 +1,5 @@
+// First: a preview process (preview/entry.ts) branches off here, before anything of the app.
+import { isPreviewProcess } from './preview/entry'
 import { promises as fs } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
@@ -100,6 +102,7 @@ import { GuidedRuns } from './guided/runs'
 import { SceneBusy } from './guided/scenes'
 import { GuidedStore, guidedSceneFiles, guidedWorkOf } from './guided/store'
 import { GateIpc, isCloudTarget, watchGateOwner, type GateOwnerEvents } from './gateIpc'
+import { PreviewHost } from './preview/host'
 import { writeTextAtomic } from './util/jsonFile'
 
 const MiB = 1024 * 1024
@@ -107,8 +110,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // A second copy only hands over to the first (second-instance shows its window). It must not run
 // main(): its startup cleanup would kill the first copy's models.
-const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
-if (!isPrimaryInstance) app.quit()
+const isPrimaryInstance = !isPreviewProcess && app.requestSingleInstanceLock(backgroundLockData())
+if (!isPrimaryInstance && !isPreviewProcess) app.quit()
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -1747,6 +1750,17 @@ async function main(): Promise<void> {
   handle('presets:save', (p) => settings.savePreset(p))
   handle('presets:delete', (id) => settings.deletePreset(id))
 
+  // HTML and SVG previews, each in a separate process (preview/child.ts). Not for the phone or the API.
+  const preview = new PreviewHost({
+    mainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null),
+    tell: (id, news) => broadcast('preview:news', { id, news }),
+    exe: process.execPath,
+    appPath: process.defaultApp ? app.getAppPath() : undefined,
+    tempDir: app.getPath('temp')
+  })
+  handleFrom('preview:open', (sender, id, page) => preview.open(sender, id, page))
+  void preview.cleanLeftovers()
+
   // ---- Lifecycle ----
   /** Answered once per quit: rentals keep costing money after the app is gone. False = do not quit. */
   let rentalsSettled = false
@@ -1833,6 +1847,8 @@ async function main(): Promise<void> {
     void datasets.flush()
   })
   mainWindow.on('show', destroyTray)
+  mainWindow.on('hide', () => preview.close())
+  mainWindow.on('closed', () => preview.close())
   mainWindow.on('focus', () => hardware.poke())
   hardware.start()
   void remote.load().catch((err) => console.error('Could not read the vast.ai state:', remote.scrub(err)))
@@ -1911,6 +1927,7 @@ async function main(): Promise<void> {
       return
     }
     destroyTray()
+    preview.dispose()
     novel.dispose()
     void phone.access.dispose()
     hardware.stop()

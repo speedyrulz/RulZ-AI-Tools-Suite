@@ -17,7 +17,7 @@ import stat
 import threading
 import time
 
-from . import fsops, headers, scan, workflows
+from . import fsops, headers, scan, workflows, wslhost
 from .config import INBOX_KIND, Root
 from .fileops import OpFailed
 
@@ -201,6 +201,8 @@ def check_path(lib, path: str, must_exist: bool = True) -> str:
             raise ValueError(why)
         if any(seg.lower() == fsops.HOLDING_NAME for seg in form.split(os.sep)):
             raise ValueError('A holding folder cannot be the inbox.')
+        if headers.under_backup(form):  # 0.16.0
+            raise ValueError('A backup folder cannot be the inbox.')
     if must_exist and not os.path.isdir(path):
         raise ValueError('That folder does not exist: %s' % path)
     override = lib._holding_override('win')
@@ -778,7 +780,7 @@ def ref_folder(name, directory):
     except (fsops.OpError, ValueError):  # ValueError: UnicodeEncodeError too
         return None
     subs = parts[:-1]
-    if any(p.lower() in headers.SKIP_DIRS or p.lower().startswith('.venv') for p in subs):
+    if any(p.lower() in headers.SKIP_DIRS or p.lower().startswith('.venv') or headers.in_backup(p) for p in subs):
         return None
     return ([directory] if directory in workflows.MODEL_DIRS else []) + subs
 
@@ -1065,6 +1067,12 @@ def plan(lib, items) -> tuple:
         drive = ntpath.splitdrive(lib._inbox_root_obj.path)[0] or 'its drive'
         warnings.append('The originals go to the holding folder after each copy is verified: the space in Downloads '
                         '(%s) is freed only when the holding folder is emptied.' % drive)
+    onto_wsl = [e['info'] for e in entries if lib._onto_wsl_disk(e['info'])]
+    if onto_wsl:
+        short = wslhost.shortfall(sum(int(f['size'] or 0) for info in onto_wsl for f in info['files']),
+                                  lib._wsl_host(), 'these folders are')
+        if short:
+            warnings.append(short)
     answer = {'items': out, 'included': len(entries), 'refused': len(out) - len(entries), 'total_bytes': total,
               'warnings': warnings, 'fingerprint': fingerprint(entries)}
     return answer, entries

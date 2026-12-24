@@ -219,6 +219,28 @@ def test_preview_lists_what_goes_up_with_sizes_choices_after_and_cost(app):
     no_secret(p)
 
 
+def test_a_preview_warns_when_the_instance_is_too_old_for_ignored_areas(app):
+    """A dataset with painted photos to an instance whose Trainer does not know them: it would train the painted parts
+    without a word. Nothing is said without masks, for a Trainer that knows them, or for a new rental."""
+    app.offer(100)
+    here, rent = {"kind": "instance", "id": 1}, {"kind": "rent", "offer_id": 100}
+    machine = app.w.machines["1"]
+
+    def warned(target, knows):
+        machine.ignore_masks = knows
+        app.w.fleet.add_instance(1)
+        app.w.tick()
+        return [t for t in preview(app, target)["warnings"] if "ignored areas" in t]
+
+    assert warned(here, False) == []  # (no masks in the dataset)
+    ds = Path(app.w.dataset())
+    (ds / "ignore_masks").mkdir()
+    (ds / "ignore_masks" / "a.png.mask").write_bytes(b"mask")
+    said = warned(here, False)
+    assert len(said) == 1 and "too old" in said[0] and "update" in said[0]
+    assert warned(rent, False) == [] and warned(None, False) == [] and warned(here, True) == []
+
+
 def test_a_seeds_run_set_and_a_stale_draft_are_refused(app):
     app.draft.run_as = {"mode": "seeds", "seeds": "1 2"}
     r = app.client.post("/api/v1/sends/preview", json={"id": "d1", "rev": 3})

@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   remoteEnabled: false,
   remotePort: 7420,
   remoteToken: '',
+  remoteStayAwake: false,
   keepThinkingOpen: false,
   reRecording: false,
   modelRental: false,
