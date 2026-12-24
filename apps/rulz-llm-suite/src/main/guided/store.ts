@@ -51,7 +51,7 @@ import {
 } from '@shared/guidedScene'
 import type { NovelOutline } from '@shared/novel'
 import { parseTrainingFile, serializeTrainingFile, type GuidedTrainingFile } from './trainingEntries'
-import { assertAppPath, decodeBytes, readBytes, realInside, sha256, writeBytesAtomic } from '../novel/files'
+import { assertAppPath, decodeBytes, readBytes, realInside, retryTransient, sha256, writeBytesAtomic } from '../novel/files'
 import type { GuidedSceneRef } from '../novel/store'
 
 /** Where the file lives, relative to the project folder. */
@@ -757,7 +757,7 @@ export class SceneTx {
     await assertScenePath(this.root, from)
     await assertScenePath(this.root, to)
     if (await this.exists(`versions/${versionId}.md`)) throw new Error('That version is already stored.')
-    await fs.rename(from, to)
+    await retryTransient(() => fs.rename(from, to))
   }
 
   /** Removes one file of the scene folder (a .part with no text, a decided change). */
@@ -765,7 +765,7 @@ export class SceneTx {
     if (!GUIDED_TRASH_PATH.test(`${sceneFolderPath(this.ref.sceneId)}/${rel}`)) throw new Error('That is not a guided scene file.')
     const path = join(this.dir, ...rel.split('/'))
     await assertScenePath(this.root, path)
-    await fs.rm(path, { force: true })
+    await retryTransient(() => fs.rm(path, { force: true }))
   }
 
   /** A new, empty versions/<id>.part (a draft starts; 11.3). The job appends to it outside the chain (appendPart). */
@@ -864,7 +864,7 @@ export class SceneTx {
     const to = join(this.dir, name)
     await assertScenePath(this.root, from)
     await assertScenePath(this.root, to)
-    await fs.rename(from, to)
+    await retryTransient(() => fs.rename(from, to))
     const kept = (await namesIn(this.root, this.dir)).filter((n) => DAMAGED_FILE.test(n)).sort()
     for (const old of kept.slice(0, Math.max(0, kept.length - GUIDED_SCENE_LIMITS.damagedBackups))) await this.remove(old)
     return name

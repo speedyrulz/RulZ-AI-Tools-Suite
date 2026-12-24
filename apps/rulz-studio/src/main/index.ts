@@ -366,6 +366,8 @@ async function main(): Promise<void> {
   const localLoras = createLocalLoras({ servers: () => servers.list(), modelLibraryIndexPath: modelLibraryIndexPath(appData) })
   const handoff = createHandoff({
     library: lib,
+    libraryDir: () => settings.get().libraryDir,
+    openPath: (p) => shell.openPath(p),
     openExternal: async (url) => {
       if (isAllowedExternal(url, serverUrls())) await shell.openExternal(url)
     },

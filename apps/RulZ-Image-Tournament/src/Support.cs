@@ -390,6 +390,7 @@ namespace RulZ.ImageTournament
                 keptAs = MoveAside(path, now);
                 return SavedStateKind.Damaged;
             }
+            saved.SetResults(ResultsFile.Read(Path.GetDirectoryName(path), saved.ResultsNumber, saved.Id, saved.MatchesPlayed));
             return saved.HasMatch ? SavedStateKind.Resumable : SavedStateKind.Finished;
         }
 
@@ -914,7 +915,7 @@ namespace RulZ.ImageTournament
     // The modern Explorer-style folder picker (FolderBrowserDialog in .NET Framework is the old tree view).
     static class FolderPicker
     {
-        const uint FOS_PICKFOLDERS = 0x20, FOS_FORCEFILESYSTEM = 0x40;
+        const uint FOS_NOCHANGEDIR = 0x8, FOS_PICKFOLDERS = 0x20, FOS_FORCEFILESYSTEM = 0x40;
         const uint SIGDN_FILESYSPATH = 0x80058000;
         const int ERROR_CANCELLED = unchecked((int)0x800704C7);
 
@@ -927,7 +928,7 @@ namespace RulZ.ImageTournament
             {
                 uint options;
                 dialog.GetOptions(out options);
-                dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+                dialog.SetOptions(options | FOS_NOCHANGEDIR | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
                 dialog.SetTitle(title);
                 if (!string.IsNullOrEmpty(initialFolder) && Directory.Exists(initialFolder))
                 {
