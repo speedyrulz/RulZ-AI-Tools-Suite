@@ -423,3 +423,40 @@ def test_the_variant_of_the_previous_person_does_not_stay(env, saved):
         await wait_for(lambda: h.state.folders == [a], what='anna')
         assert variant.value is None
     env(scenario)
+
+
+def test_a_trigger_with_combining_marks_is_a_word():
+    # accents typed as two characters (NFD), and Devanagari vowel signs and virama
+    for word in ('Zoe\u0308', 'Jose\u0301 Luis', '\u092a\u094d\u0930\u093f\u092f\u093e', 'q\u0303a'):
+        assert not readiness.trigger_problem(word), word
+    for word in ('\u0301anna', 'anna \u0301', 'anna2\u0301'):  # a mark with no letter before it
+        assert readiness.trigger_problem(word), word
+
+
+def test_a_person_saved_without_a_trigger_is_filled_in_not_doubled(home):
+    first = people.remember(who(['/d/photos'], trigger=''))
+    assert people.remember(who(['/d/photos'], trigger='photos')) == first
+    data = people.read()[0]
+    assert len(data) == 1 and data[first]['trigger'] == 'photos' and data[first]['name'] == 'photos'
+    assert people.remember(who(['/d/photos'], trigger='bea')) != first and len(people.read()[0]) == 2
+    renamed = people.remember(who(['/d/x'], trigger=''))
+    people.rename(renamed, 'Anna B')
+    assert people.remember(who(['/d/x'])) == renamed and people.read()[0][renamed]['name'] == 'Anna B'
+    unnamed = people.remember(who(['/d/y'], trigger=''))
+    assert people.remember(who(['/d/y'])) == unnamed and people.read()[0][unnamed]['name'] == 'anna'
+
+
+def test_picking_a_person_without_a_trigger_and_recommending_keeps_one_entry(env):
+    a = photos(env.tmp, 'anna', 2)
+    people.remember(who([str(a)], trigger=''))
+
+    async def scenario(h):
+        ids = await listed(h, 1)
+        select(h).set_value(ids[str(a)])
+        await wait_for(lambda: h.state.folders == [a], what='the scan')
+        assert trigger_box(h).value == 'anna'  # the scan fills it from the folder
+        press(h, 'Recommend settings')
+        await wait_for(lambda: any(e['trigger'] == 'anna' for e in people.read()[0].values()), what='the save')
+        await settle()
+        assert list(people.read()[0]) == [ids[str(a)]] and select(h).value == ids[str(a)]
+    env(scenario)

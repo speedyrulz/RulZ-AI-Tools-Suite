@@ -135,11 +135,18 @@ def dismiss(key: str) -> None:
     store.change(edit)
 
 
-def dismiss_job(race_job: str) -> None:
-    """A race of this name was queued anew: older unqueued second seeds of it are not offered again."""
+def same_race(job: str, folders: list, other_job: str, other_folders: list) -> bool:
+    """The same job name on the same datasets. Two people with one trigger word get the same job name."""
+    return job == other_job and race.same_folders(folders, other_folders)
+
+
+def dismiss_job(race_job: str, folders: list) -> None:
+    """A race of this name and these datasets was queued anew: older unqueued second seeds of it are not offered
+    again."""
     def edit(data):
         for e in data.values():
-            if e.get('race_job') == race_job and not all(s['queued'] for s in e['seeds'].values()):
+            if same_race(race_job, folders, e.get('race_job'), e['folders']) \
+                    and not all(s['queued'] for s in e['seeds'].values()):
                 e['dismissed'] = True
 
     store.change(edit)
@@ -167,7 +174,7 @@ def seed_config(path: Path, model: str, rows: list, seed: int, folders: list, sh
 
 def pending_seconds() -> dict:
     """The second seeds still to queue, read back: {entry key: (entry, seed 1, seed 2, the saved config of seed 2)},
-    the newest per race. Reads files."""
+    the newest per race name and datasets. Reads files."""
     found: dict[str, tuple] = {}
     for key, e in sorted(load().items(), key=lambda item: -item[1]['time']):
         job = e.get('race_job')
@@ -176,8 +183,8 @@ def pending_seconds() -> dict:
             continue
         done = [s for s, v in e['seeds'].items() if v['queued']]
         waiting = [s for s, v in e['seeds'].items() if not v['queued']]
-        if e.get('dismissed') or len(done) != 1 or len(waiting) != 1 or any(f[0]['race_job'] == job
-                                                                            for f in found.values()):
+        if e.get('dismissed') or len(done) != 1 or len(waiting) != 1 or any(
+                same_race(job, e['folders'], f[0]['race_job'], f[0]['folders']) for f in found.values()):
             continue
         cfg = seed_config(Path(e['config2']), e['model'], e['rows'], int(waiting[0]), e['folders'],
                           e.get('config2_sha', ''))

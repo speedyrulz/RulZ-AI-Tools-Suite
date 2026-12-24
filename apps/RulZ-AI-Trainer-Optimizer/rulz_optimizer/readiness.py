@@ -8,6 +8,7 @@ nothing is invented here, and nothing here blocks anything.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -57,8 +58,15 @@ class Report:
 
 
 def trigger_problem(trigger: str) -> bool:
-    """Digits, or characters that are no letter, space, hyphen or apostrophe."""
-    return any(not (c.isalpha() or c in _PLAIN) for c in trigger)
+    """Digits, or characters that are no letter (with its marks), space, hyphen or apostrophe."""
+    letter = False  # the last character was a letter, or a mark on one (accents, vowel signs)
+    for c in unicodedata.normalize("NFC", trigger):
+        if letter and unicodedata.category(c).startswith("M"):
+            continue
+        letter = c.isalpha()
+        if not (letter or c in _PLAIN):
+            return True
+    return False
 
 
 def cleaned_trigger(trigger: str) -> str:

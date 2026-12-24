@@ -138,8 +138,7 @@ def test_race_save_writes_the_race_config_and_the_second_seed_copy(env):
         assert second['race_configs'] == first['race_configs']
         text = export_file(h, JOB).read_text(encoding='utf-8')
         assert 'Race of learning_rate: current, lr2e-5, lr1e-4, twin' in text
-        await wait_for(lambda: any(t.startswith('Saved ') for t in h.labels('recommend')), what='the status')
-        assert 'Second-seed copy: Saved ' in ' '.join(h.labels('recommend'))
+        await wait_for(lambda: 'Second-seed copy: Saved ' in ' '.join(h.labels('recommend')), what='the status')
     env(scenario)
 
 
