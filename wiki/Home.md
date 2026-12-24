@@ -12,7 +12,8 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 <details>
 <summary>What changed in recent launcher versions</summary>
 
-- **1.55.6**: only corrects the same kind of note for RulZ Image Grid and RulZ Pose and Body Match; the launcher works as before.
+- **1.55.6**: only corrects notes in the source code on what a settings backup leaves out for RulZ Image Grid and RulZ Pose and Body Match; the launcher works as before.
+- **1.55.5**: only repairs a script that makes screenshots; the launcher works as before.
 - **1.55.2**: only corrects a note in the source code on what a settings backup leaves out; the launcher works as before.
 - **1.55.0**: the **Updates** list also shows what each release brings for apps installed from source, such as RulZ AI
   Trainer.
