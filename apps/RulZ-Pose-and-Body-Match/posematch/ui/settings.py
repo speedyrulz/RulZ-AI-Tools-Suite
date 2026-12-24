@@ -17,8 +17,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from posematch.library.view import FACING_GROUPS
-from posematch.query_options import FACINGS, PARTS
+from posematch.option_names import FACING_GROUPS, FACINGS, PARTS
 
 SETTINGS_NAME = "settings.json"
 THEMES = ("dark", "light")

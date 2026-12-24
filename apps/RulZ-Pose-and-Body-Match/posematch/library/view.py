@@ -6,9 +6,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .rank import RankedEntry
+from posematch.option_names import FACING_GROUPS
 
-FACING_GROUPS: tuple[str, ...] = ("front", "three_quarter", "profile", "back")
+from .rank import RankedEntry
 
 
 def facing_group(yaw_deg: float | None) -> str | None:

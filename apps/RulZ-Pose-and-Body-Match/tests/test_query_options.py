@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -207,3 +210,11 @@ def test_without_both_shoulders_nothing_can_be_left_out():
     assert effective_ignored(person, frozenset({"head"})) == frozenset()
     assert not can_ignore(person, frozenset(), "head")
     assert adjust_query(person, QueryOptions(ignored=frozenset({"head"}))) is person
+
+
+def test_the_settings_file_is_read_without_numpy():
+    # The launcher reads the settings with a Python that has none of the app's packages.
+    code = ("import sys; sys.modules['numpy'] = None; sys.modules['PySide6'] = None; "
+            "from posematch.ui import settings; print(settings.Settings().facing_wanted)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[1])
+    assert done.returncode == 0, done.stderr
