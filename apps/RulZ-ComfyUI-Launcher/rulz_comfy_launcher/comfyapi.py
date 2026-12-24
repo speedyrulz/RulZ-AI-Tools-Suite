@@ -5,6 +5,7 @@ memory the server's PyTorch holds. ``StatusPoller`` asks every watched server ea
 interval without ever blocking the window (Qt network replies are asynchronous), and
 notices a server that stopped answering, so a stuck server is not mistaken for an idle one.
 ``QueueReading`` is one extra look at one server's queue, right before it is stopped.
+``StatusPoller.read_jobs`` reads the finished jobs (see jobs.py), apart from the status rounds.
 """
 from __future__ import annotations
 
@@ -16,8 +17,19 @@ from typing import Callable
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
+from .jobs import HISTORY_LIMIT, JOBS_LIMIT, UNFILTERED_LIMIT, parse_history, parse_jobs, server_time
+
 _GIB = 1024 ** 3
 _DOT = chr(0xB7)
+
+_NEWEST = "sort_by=created_at&sort_order=desc"
+# The ways to ask for the finished jobs, the newest ComfyUI first.
+_JOB_WAYS = (
+    (f"/api/jobs?status=completed,failed,cancelled&{_NEWEST}&limit={JOBS_LIMIT}", parse_jobs),
+    (f"/api/jobs?{_NEWEST}&limit={UNFILTERED_LIMIT}", parse_jobs),   # it does not know a status (HTTP 400)
+    (f"/history?max_items={HISTORY_LIMIT}", parse_history),          # it has no /api/jobs
+)
+_HISTORY_WAY = len(_JOB_WAYS) - 1
 
 
 @dataclass(frozen=True)
@@ -206,6 +218,8 @@ class _Watch:
         self.responding = True
         self.fails = 0
         self.full_queue = False                        # /prompt does not give the queue's size: read /queue
+        self.jobs_reply: QNetworkReply | None = None   # apart from ``replies``: not part of a round
+        self.jobs_way = 0                              # which of _JOB_WAYS this server answers
 
     @property
     def in_flight(self) -> bool:
@@ -227,14 +241,18 @@ class StatusPoller(QObject):
     status = Signal(str, object)
     responding = Signal(str, bool)
     round_failed = Signal(str)
+    # (profile_id, list of jobs.Job or None when the read failed, the server's time in ms or None): the
+    # answer to ``read_jobs``.
+    jobs = Signal(str, object, object)
 
     _PATHS = {"queue": "/prompt", "stats": "/system_stats"}
     _FULL_QUEUE = "/queue"
 
     def __init__(self, interval_ms: int = 5000, timeout_ms: int = 3000, fail_limit: int = 3,
-                 parent: QObject | None = None):
+                 parent: QObject | None = None, jobs_timeout_ms: int = 10000):
         super().__init__(parent)
         self._timeout_ms = int(timeout_ms)
+        self._jobs_timeout_ms = int(jobs_timeout_ms)
         self._fail_limit = max(1, int(fail_limit))
         self._watches: dict[str, _Watch] = {}
         self._nam = QNetworkAccessManager(self)
@@ -279,6 +297,42 @@ class StatusPoller(QObject):
         """One fresh look at the queue of the server at ``url``, apart from the rounds (see QueueReading)."""
         return QueueReading(self._nam, url, done, timeout_ms, self)
 
+    # -- finished jobs -----------------------------------------------------
+    def read_jobs(self, profile_id: str) -> bool:
+        """Ask a watched server for its finished jobs; ``jobs`` answers. False when it is not watched or a
+        read is out already. A failed or slow one never counts as a missed status round."""
+        w = self._watches.get(profile_id)
+        if w is None or w.jobs_reply is not None:
+            return False
+        self._get_jobs(w, w.jobs_way)
+        return True
+
+    def _get_jobs(self, w: _Watch, way: int) -> None:
+        reply = _send(self._nam, w.url, _JOB_WAYS[way][0], self._jobs_timeout_ms)
+        w.jobs_reply = reply
+        reply.finished.connect(lambda: self._on_jobs(w, way, reply))
+
+    def _on_jobs(self, w: _Watch, way: int, reply: QNetworkReply) -> None:
+        if self._watches.get(w.profile_id) is not w or w.jobs_reply is not reply:
+            reply.deleteLater()    # unwatched (or re-watched) meanwhile: drop it
+            return
+        w.jobs_reply = None
+        code = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        parsed = None
+        if reply.error() == QNetworkReply.NetworkError.NoError and (code is None or int(code) == 200):
+            parsed = _JOB_WAYS[way][1](_loads(reply.readAll().data()))
+        server_ms = server_time(reply.rawHeader("Date").data())
+        reply.deleteLater()
+        if way < _HISTORY_WAY and code in (404, 405):
+            self._get_jobs(w, _HISTORY_WAY)
+            return
+        if way == 0 and code == 400:
+            self._get_jobs(w, 1)
+            return
+        if parsed is not None:
+            w.jobs_way = way
+        self.jobs.emit(w.profile_id, parsed, server_ms)
+
     # -- polling -----------------------------------------------------------
     def poll_now(self) -> None:
         for pid in list(self._watches):
@@ -299,6 +353,9 @@ class StatusPoller(QObject):
 
     def _abort(self, w: _Watch) -> None:
         replies, w.replies = list(w.replies.values()), {}
+        if w.jobs_reply is not None:
+            replies.append(w.jobs_reply)
+            w.jobs_reply = None
         for r in replies:
             r.finished.disconnect()    # an aborted reply still emits finished: nobody should hear it
             r.abort()

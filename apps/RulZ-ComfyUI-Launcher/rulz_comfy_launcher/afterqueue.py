@@ -68,6 +68,21 @@ class BusyTracker:
         return max(0.0, self._clock() - server.answered_at) if server is not None else 0.0
 
 
+def count_reading(item, busy: bool | None, now: float) -> None:
+    """Take one reading (None: it failed) into ``item``'s ``idle_count`` and ``idle_since``."""
+    if busy is not False:
+        item.idle_count = 0
+        return
+    if item.idle_count == 0:
+        item.idle_since = now
+    item.idle_count += 1
+
+
+def queue_done(item, now: float) -> bool:
+    """The queue counts as done: enough idle readings in a row, far enough apart."""
+    return item.idle_count >= DONE_READINGS and now - item.idle_since >= DONE_SECONDS
+
+
 @dataclass(eq=False)   # compared by identity: a new request is never mistaken for the one it replaced
 class Deferred:
     """One stop or restart that waits until a server's queue is done."""
@@ -119,15 +134,9 @@ class AfterQueue:
         item = self._items.get(server_id)
         if item is None:
             return False
-        if busy is not False:
-            item.idle_count = 0
-            return False
-        if item.idle_count == 0:
-            item.idle_since = self._clock()
-        item.idle_count += 1
+        count_reading(item, busy, self._clock())
         return self.due(server_id)
 
     def due(self, server_id: str) -> bool:
         item = self._items.get(server_id)
-        return (item is not None and item.idle_count >= DONE_READINGS
-                and self._clock() - item.idle_since >= DONE_SECONDS)
+        return item is not None and queue_done(item, self._clock())
