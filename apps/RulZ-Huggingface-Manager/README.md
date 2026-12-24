@@ -300,6 +300,24 @@ straight from Hugging Face at datacenter speed, and keeps going if you close the
 
 </details>
 
+### Save files from the instance
+
+Before you end a rental, tick files and folders on the instance and save them to a model, dataset or bucket of yours.
+The instance uploads them itself, also when you close the app. The app never ends an instance.
+
+<details>
+<summary>How saving works</summary>
+
+- The card says **saved** only when every file was compared with its copy on the Hub.
+- It lists what was **NOT saved**: links to folders, unfinished files, keys and logins, files with a Hugging Face token
+  in them, and files that were made in the ticked folders meanwhile.
+- A different file of the same name is replaced only when you tick **Replace**, and a public place asks for an extra tick
+  each time.
+- Your token goes to the instance for this (in memory only): set an **upload token** in Settings that can write to
+  little, and that one goes instead.
+
+</details>
+
 ### Command prompt on the instance
 
 Run commands on the attached instance from the vast.ai page and watch their output. **Leaving the page or closing the

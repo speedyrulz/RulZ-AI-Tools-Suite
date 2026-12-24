@@ -38,6 +38,9 @@ class Settings:
     vast_recent_dests: list[str] = field(default_factory=list)
     vast_layout: str = 'keep'
     vast_cache_dest: str = ''  # the user's own folder for the cache layout, when the last one went there
+    # Save from the instance: a token that can write to little, used there instead of ``token`` when set
+    vast_upload_token: str = ''
+    vast_upload_target: dict = field(default_factory=dict)  # the last one: {"kind": ..., "repo": ..., "folder": ...}
 
     def effective_download_dir(self) -> Path:
         return Path(self.download_dir).expanduser() if self.download_dir else default_download_dir()
