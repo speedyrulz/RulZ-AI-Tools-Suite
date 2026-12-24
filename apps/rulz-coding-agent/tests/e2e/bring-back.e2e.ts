@@ -39,6 +39,8 @@ const send = async (text: string, tasks: number): Promise<void> => {
 }
 const back = () => page.getByRole('button', { name: 'Bring it back' })
 const undo = async (): Promise<void> => {
+  // The files are back a moment before the tasks are: count only when the last "Bring it back" is done.
+  await expect.poll(() => page.locator('button[aria-busy="true"]').count(), { timeout: 15_000 }).toBe(0)
   const before = (await undone()).filter(Boolean).length
   await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Undo', exact: true }).click()
@@ -193,8 +195,11 @@ it('a question keeps the button; deleting an undone request says first that its 
   expect(await warning.innerText()).not.toContain('neither')
   await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
   await expect.poll(async () => (await state())!.undos!.length).toBe(1)
-  await back().click()
-  await expect.poll(has, { timeout: 15_000 }).toEqual([true, false])
+  // While git still lets go of the deleted work the button says to wait, and is pressed again.
+  await expect.poll(async () => {
+    if (!has()[0] && (await back().count())) await back().click()
+    return has()
+  }, { timeout: 15_000, interval: 500 }).toEqual([true, false])
   await expect.poll(() => back().count()).toBe(0)
 })
 
