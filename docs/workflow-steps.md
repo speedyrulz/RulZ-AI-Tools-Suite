@@ -122,8 +122,8 @@ The work of the window's loops moves into `rulz/batch.py` without Qt: `crop_one`
 | `cleanUp` `light` | Color 20, JPEG 20, detail 0 |
 | `cleanUp` `strong` | Color 50, JPEG 50, detail 25 |
 
-The clean-up is always the "Balanced" one, which needs no card. The command reads none of the window's saved settings. The type of a file
-stays what it was; what the app cannot read is left out with the reason.
+The clean-up is always the "Balanced" one, which needs no card. The command reads none of the window's saved settings. A TIFF comes out as
+`.png` and a `.jpe` or `.jfif` file as `.jpg`; other types stay what they were. What the app cannot read is left out with the reason.
 
 ## Caption: `caption`
 
