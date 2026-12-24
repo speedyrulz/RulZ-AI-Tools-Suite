@@ -46,6 +46,7 @@ from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnam
 from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
+from rulztrainer import notify_media
 from rulztrainer import awake as rulz_awake  # Windows' "do not sleep" while this PC works
 from rulztrainer import gpubusy as rulz_gpubusy  # "a GPU of this run is already in use" (a warning only)
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
@@ -313,12 +314,41 @@ def notifier():
     return NOTIFIER
 
 
-def notify_post(event: dict) -> None:
-    """Send an event to the channels that want it. Never raises: a broken channel must not touch a run or the queue."""
+def notify_post(event: dict, **media) -> None:
+    """Send an event to the channels that want it. Never raises: a broken channel must not touch a run or the queue.
+    media: the picture and link of a run's end (run_media, fleet_media), when a channel asks for them."""
     try:
-        notifier().post(event)
+        notifier().post(event, **media)
     except Exception as e:  # noqa: BLE001
         print(f"[notify] {type(e).__name__}", flush=True)
+
+
+def run_media(event: dict, job_dir, status: dict | None, started: float | None = None) -> dict:
+    """What the message about a run of this PC that ended may carry besides its words; {} unless a channel ticked
+    pictures or a link. Never raises."""
+    try:
+        return notify_media.local_media(notify_settings(), SETTINGS_FILE, event, job_dir, status, started)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
+        return {}
+
+
+def fleet_media(event: dict) -> dict:
+    """run_media for a vast.ai run: the picture is from the files downloaded so far. Never raises."""
+    try:
+        return notify_media.fleet_media(notify_settings(), SETTINGS_FILE, event, fleet)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
+        return {}
+
+
+def tailnet_url(url: str) -> None:
+    """Keep this WebUI's Tailscale address where a message's link is made from (the Fleet daemon reads it too);
+    "" takes it back. Never raises."""
+    try:
+        notify_media.set_address(SETTINGS_FILE, url)
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] the Tailscale address was not saved ({type(e).__name__}): messages get no link", flush=True)
 
 
 def _after_queue_save(action: str, command: str) -> None:
@@ -1903,7 +1933,8 @@ def _queue_tick_locked() -> None:
     if done is not None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
     if ended is not None:
-        notify_post(ended)
+        media = run_media(ended, ended_run[0], ended_run[3], ended_run[1]) if ended_run is not None else {}
+        notify_post(ended, **media)
         if ended_run is not None and VAST_INSTANCE is None:  # the launcher's note (never raises; nothing without a launcher folder)
             rulz_jobnotes.post_local_end(ended, ended_run[0], ended_run[1], ended_run[2], ended_run[3])
     slow_notify()
@@ -20302,7 +20333,7 @@ def fleet_notify() -> None:
     if _FLEET_READER is None:
         _FLEET_READER = rulz_notify.FleetEventReader(fleet().home)
     for event in _FLEET_READER.poll():
-        notify_post(event)
+        notify_post(event, **fleet_media(event))
 
 
 def fleet_job_notes() -> None:
@@ -20322,6 +20353,13 @@ NOTIFY_URL_HINTS = {"ntfy": "https://ntfy.sh/your-topic (or the address of your 
                     "webhook": "https://... (it gets a JSON message: title, text and event)"}
 
 
+NOTIFY_PICTURES_HINT = ("Adds a small copy of one picture from the run to the finished, failed and stopped messages. "
+                        "The picture leaves this PC: anyone who knows a public ntfy topic can see it, ntfy.sh keeps it "
+                        "for a few hours and Discord keeps it.")
+NOTIFY_LINK_HINT = ("Adds a link that opens the run over Tailscale (start the WebUI with --tailscale). The address "
+                    "holds the names of this PC and of your tailnet.")
+
+
 async def open_notify_dialog(local: bool = False) -> None:
     """Notifications: one card per channel (service, URL, on or off, which events), a test button, Save. Only for a
     page opened on this PC: the URLs are secrets, and a test send reaches any address this PC can reach."""
@@ -20336,8 +20374,8 @@ async def open_notify_dialog(local: bool = False) -> None:
     with ui.dialog() as dlg, ui.card().classes("w-[46rem] max-w-full gap-3"):
         ui.label("Notifications").classes("rz-setting-title")
         hint("Get a message when a run finishes, fails or is stopped, when a vast.ai run needs you, or when the queue "
-             "is empty. Job names, steps and instance numbers are sent to the service you choose. Nothing is sent "
-             "until you add a channel.")
+             "is empty. Job names, steps and instance numbers are sent to the service you choose; pictures and a link "
+             "only when you tick them on a channel. Nothing is sent until you add a channel.")
         holder = ui.column().classes("w-full gap-2")
 
         def draw():
@@ -20363,6 +20401,12 @@ async def open_notify_dialog(local: bool = False) -> None:
                     .classes("w-full")
                 hint(f"Saved: {rulz_notify.mask(ch['_saved'])}. The URL is a secret: keep it to yourself."
                      if ch.get("_saved") else "The URL is a secret: keep it to yourself.")
+                ui.checkbox("Send pictures", value=ch["send_pictures"],
+                            on_change=lambda e, c=ch: c.update(send_pictures=bool(e.value)))
+                hint(NOTIFY_PICTURES_HINT)
+                ui.checkbox("Link to the run", value=ch["link"],
+                            on_change=lambda e, c=ch: c.update(link=bool(e.value)))
+                hint(NOTIFY_LINK_HINT)
                 for title, labels in (("On this PC", rulz_notify.LOCAL_KINDS), ("On vast.ai", rulz_notify.FLEET_KINDS),
                                       ("Spend on vast.ai", rulz_notify.SPEND_KINDS)):
                     ui.label(title).classes("text-sm font-medium")
@@ -28918,8 +28962,10 @@ keep `adamw8bit`.
    *Queue* section reorders, removes, pauses and resumes the waiting runs. Kill pauses the queue when runs are waiting.
    Stop saves after the current step and goes on to the next run. Keep the WebUI open to start the next run.
    The Queue section's **Notifications** button sends a message (ntfy, Discord or a webhook) when a run finishes, fails
-   or is stopped, when a vast.ai run needs you, or when the queue is empty: only job names, steps and instance numbers
-   leave this PC, and nothing is sent until you add a channel. **When the queue is empty** can sleep, hibernate or
+   or is stopped, when a vast.ai run needs you, or when the queue is empty: job names, steps and instance numbers leave
+   this PC, and nothing is sent until you add a channel. A channel can also tick **Send pictures** (a small copy of one
+   picture from the run with its finished, failed and stopped messages) and **Link to the run** (opens it over
+   Tailscale); both are off until you tick them. **When the queue is empty** can sleep, hibernate or
    shut down the PC, or run a command, once, after a 60 s countdown you can cancel (not while anything still runs; a
    vast.ai download is waited for). On Windows, *Keep this PC awake while it works* (same section, on by default) stops
    the PC going to sleep by itself during runs, tests and vast.ai work; the screen can still turn off.
@@ -30272,11 +30318,13 @@ if __name__ in {"__main__", "__mp_main__"}:
             raise SystemExit(f"[tailscale] {e}") from e
         print(f"Tailscale: open {url} on any of your Tailscale devices (tailnet only)")
         TAILSCALE_URLS[:] = [url]
+        tailnet_url(url)
         parked = threading.Event()
 
         def park():
             if not parked.is_set():  # once, whichever way the WebUI ends
                 parked.set()
+                tailnet_url("")  # first: a closing console window allows only seconds
                 tailscale_park(port)
 
         app.on_shutdown(park)

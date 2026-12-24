@@ -540,11 +540,31 @@ New in 4.15.0. The *Notifications* button in the Monitor's *Queue* section opens
 Discord webhook or a generic JSON webhook), paste its URL and pick what it should tell you: a run on this PC finished,
 failed or was stopped, the queue ran empty, or something happened on a vast.ai instance (a run finished, failed or was
 lost, a run could not be started, an instance went down, a watch you set went off, a send needs you). *Send a test*
-checks the channel. Only job names, steps and instance numbers are sent, to the service you choose; no folder paths, no
-settings, no pictures. Nothing is sent until you add a channel. The channels are saved in `.rulz_settings.json` in the
+checks the channel. Job names, steps and instance numbers are sent, to the service you choose; no folder paths and no
+settings, and pictures only when you tick them (below). Nothing is sent until you add a channel. The channels are saved in `.rulz_settings.json` in the
 app folder (kept out of git): the URLs are secrets, so do not share that file. Vast.ai events are also sent while only
 `scripts/vast/rulz_fleet.py daemon` is running. A run the out-of-memory recovery started again is not reported as
 failed, and events from before you added the first channel are not sent late.
+
+*Pictures and a link:* each channel has two boxes, **Send pictures** and **Link to the run**, both off. They add to the
+finished, failed and stopped messages of runs on this PC and of vast.ai runs (a stopped vast.ai run is told as
+finished). Other messages stay text.
+
+- The picture is the best probe render of the run (the winner's in a race), else the newest sample picture of the run
+  that ended (an earlier run's samples in the same job folder are not sent). In an image-edit run a sample of a prompt
+  comes before an edit sample; without sample prompts it is an edit of one of your training pictures that is sent. It is
+  a small JPEG copy (at most 1024 pixels on its longest side and 1 MB) with its metadata removed; the original is never
+  sent. A run with no still picture gives the text alone. So does a picture the service refuses or that cannot be
+  uploaded, and the dialog then shows why under *Last problem*.
+- The link opens the run's **Pictures** page in the new UI over Tailscale, so start the WebUI with `--tailscale`
+  (`run_webui_tailscale.bat`). Without it the message has no link. Tap the notification (ntfy) or the link (Discord,
+  webhook).
+- **Privacy:** a picture of a face leaves your PC. Anyone who knows a public ntfy topic can read it; ntfy.sh keeps the
+  file for a few hours and Discord keeps it. A generic webhook gets the picture inside its JSON (`picture`:
+  `filename`, `mime`, `base64`; `link`). The link holds the names of your PC and of your tailnet.
+- A vast.ai picture comes from the files downloaded so far (every 5 minutes, and after the run ends), so it can be a
+  little old, and there is none when probe and sample downloads are off.
+- The old *Send pictures* box did nothing. A tick you made there is not carried over: tick the new box.
 
 *Launcher notifications:* when a run ends (done or failed, here or on a vast.ai instance the Fleet follows; not one you
 stopped, not one under a minute), the app also leaves a small job note, with no error text and no path, that the RulZ AI

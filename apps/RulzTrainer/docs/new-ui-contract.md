@@ -752,8 +752,20 @@ Model card are phase 4.
   No notification address is in it. `pc.windows` is true when keeping awake does anything here (Windows, not a
   vast.ai instance): the "This PC" card shows its keep-awake box only then.
 - Notifications, exactly as the classic dialog (`rulztrainer/notify.py`, `.rulz_settings.json` key `notify`), **local
-  only**: `GET /api/v1/settings/notify` (the full settings, addresses included), `PUT /api/v1/settings/notify`,
+  only**: `GET /api/v1/settings/notify` (the full settings, addresses masked), `PUT /api/v1/settings/notify`,
   `POST /api/v1/settings/notify/test` `{"channel"}`.
+  - A channel is `{"id", "kind", "url_masked", "has_url", "enabled", "events", "send_pictures", "link"}`; a save sends
+    `url` in place of the two address fields. `send_pictures` and `link` are off unless sent as `true`. The former
+    `pictures` key is ignored and not carried over: its box did nothing, so a tick there must not start uploads.
+  - They add a picture (`rulztrainer/notify_media.py`) and a link to the finished, failed and stopped messages only:
+    `run_finished`, `run_failed`, `run_stopped`, `fleet_run_done`, `fleet_run_failed`. The link is
+    `<tailscale_url>/app/runs/<id>/pictures` (`local:<token>` or `fleet:<key>`); `tailscale_url` is a top-level key of
+    `.rulz_settings.json`, a list of `{"url", "pid", "created"}`: a WebUI that serves over Tailscale adds its row and
+    takes it out when it stops. A row whose process no longer runs is not used, so a killed WebUI leaves no link.
+  - The picture is from the run that ended only: files older than its start are not sent, nor what an earlier run's
+    `status.json` names.
+  - The generic webhook's JSON may then hold `picture` `{"filename", "mime", "base64"}` and `link`, beside `title`,
+    `text` and `event`. It never holds a local path. Without them every request is as before.
 - When the queue ends, **local only**: `PUT /api/v1/settings/after` `{"action", "command"}`,
   `POST /api/v1/settings/after/cancel`.
   - While only a download from vast.ai is in the way, the countdown is held (the action stays chosen) and a full one
