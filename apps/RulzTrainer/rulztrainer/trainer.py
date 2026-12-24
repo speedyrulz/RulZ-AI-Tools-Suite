@@ -1339,8 +1339,10 @@ def load_train_state(path) -> dict:
                 "it was not loaded.") from exc
         if isinstance(exc, (PermissionError, MemoryError, torch.OutOfMemoryError)):  # (nothing is wrong with the file)
             raise
-        if not _weights_only_refused(exc):
-            raise ValueError(f"{pt} could not be read: it is damaged or incomplete ({type(exc).__name__}: {exc}). "
+        empty = pt.stat().st_size == 0  # (PyTorch 2.16 refuses an empty file as an unsafe one)
+        if empty or not _weights_only_refused(exc):
+            why = "the file is empty" if empty else f"{type(exc).__name__}: {exc}"
+            raise ValueError(f"{pt} could not be read: it is damaged or incomplete ({why}). "
                              "Resume from an earlier state_ folder.") from exc
         found = re.search(r"Unsupported global: GLOBAL (\S+)", str(exc))
         reason = f"it holds {found.group(1)}" if found else type(exc).__name__
