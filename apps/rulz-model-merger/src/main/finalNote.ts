@@ -3,6 +3,7 @@
 import type { CombineJob } from '@shared/combine'
 import type { ExtractJob } from '@shared/extract'
 import type { GridJob } from '@shared/grid'
+import { resumedAtOf } from '@shared/gridFinish'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
 import type { QuantJob, QuantMeasureJob, QuantVerifyJob } from '@shared/quant'
@@ -51,12 +52,14 @@ function endOf(entry: FinalEntry): Array<string | number> {
 }
 
 /** The note for a job in its final state, or null when it writes none: a cancelled job, a job still going. done is done
- *  and error is failed. Seconds run from createdAt to finishedAt; where is vast for a measuring run on a rental. */
+ *  and error is failed. Seconds run from createdAt (a sweep whose missing images were made later: from resumedAt) to
+ *  finishedAt; where is vast for a measuring run on a rental. */
 export function jobNoteFor(entry: FinalEntry): JobNote | null {
   const { job } = entry
   if (job.status !== 'done' && job.status !== 'error') return null
   const finished = typeof job.finishedAt === 'number' && job.finishedAt > 0 ? job.finishedAt : undefined
-  const seconds = finished !== undefined && typeof job.createdAt === 'number' && finished >= job.createdAt ? (finished - job.createdAt) / 1000 : undefined
+  const started = (entry.kind === 'grid' && resumedAtOf(entry.job)) || job.createdAt
+  const seconds = finished !== undefined && typeof started === 'number' && finished >= started ? (finished - started) / 1000 : undefined
   // Without an end time an old sweep that was only starred would pass for a new one.
   if (entry.kind === 'grid' && finished === undefined) return null
   const cells = entry.kind === 'grid' ? entry.job.cells : null

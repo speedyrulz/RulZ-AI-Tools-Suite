@@ -19,6 +19,8 @@ interface DatasetStore {
   start: () => Promise<void>
   stop: (now: boolean) => Promise<void>
   mark: (itemId: string, patch: { verdict?: DatasetVerdict; edited?: string | null }) => Promise<void>
+  /** Rejects those of the outputs that are still undecided, with an Undo. */
+  rejectMany: (itemIds: string[]) => Promise<void>
   retry: (itemIds: string[]) => Promise<void>
   remove: (id: string) => Promise<void>
 }
@@ -99,6 +101,20 @@ export const useDataset = create<DatasetStore>((set, get) => ({
   mark: async (itemId, patch) => {
     const id = get().run?.id
     if (id) await invoke('dataset:mark', id, itemId, patch).catch(fail('Could not save'))
+  },
+  rejectMany: async (itemIds) => {
+    const id = get().run?.id
+    if (!id) return
+    try {
+      const changed = await invoke('dataset:markMany', id, itemIds, null, 'reject')
+      if (!changed.length) return
+      toast.success(`Rejected ${changed.length.toLocaleString()} output${changed.length === 1 ? '' : 's'}.`, {
+        // The run it was done in, also when another one is open by now.
+        action: { label: 'Undo', onClick: () => void invoke('dataset:markMany', id, changed, 'reject', null).catch(fail('Could not undo')) }
+      })
+    } catch (e) {
+      fail('Could not save')(e)
+    }
   },
   retry: async (itemIds) => {
     const id = get().run?.id

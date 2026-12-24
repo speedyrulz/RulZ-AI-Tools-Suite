@@ -15,18 +15,17 @@ _APP = None
 
 
 # -- B1: unreadable config that cannot be moved aside is never overwritten ----
-def test_b1_save_does_not_overwrite_unreadable_config(tmp_path):
+def test_b1_save_does_not_overwrite_a_damaged_config(tmp_path):
     path = tmp_path / "config.json"
-    path.write_text('{"profiles": []}', encoding="utf-8")
+    path.write_text('{"profiles": ', encoding="utf-8")
     store = ConfigStore(path)
-    with mock.patch.object(type(path), "read_text", side_effect=PermissionError("locked")), \
-            mock.patch.object(model.os, "replace", side_effect=PermissionError("locked")):
+    with mock.patch.object(model.os, "replace", side_effect=PermissionError("locked")):
         store.load()
     assert "not be saved" in store.load_error
     with mock.patch.object(model.os, "replace", side_effect=PermissionError("locked")):
         with pytest.raises(OSError, match="not overwritten"):
             store.save()
-    assert path.read_text(encoding="utf-8") == '{"profiles": []}'
+    assert path.read_text(encoding="utf-8") == '{"profiles": '
     # Once the file can be set aside, saving works and the old file is kept.
     store.save()
     assert json.loads(path.read_text(encoding="utf-8"))["profiles"]
