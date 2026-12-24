@@ -1752,6 +1752,8 @@ def usable_notes(found: Any, point: Any) -> list[str]:
                        key=lambda p: getattr(p, f"{name}_clarity"), default=None)
         if value is not None and sharpest is not None:
             top = getattr(sharpest, f"{name}_clarity")
+            if value >= top:
+                continue
             notes.append(f"Note: {name} sharpness at this step is {value:.3g}; the highest in this run is {top:.3g}, "
                          f"at step {sharpest.step}.")
     return notes

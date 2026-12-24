@@ -54,6 +54,7 @@ apps/RulZ-AI-Trainer-Optimizer/
     lineage.py                   # which run a next config came from (exports.jsonl) and the before/after comparison
     estimate.py                  # training time and vast.ai cost from the user's earlier runs
     races.py                     # what each race compared and what its two seeds said (races.json)
+    heldout.py                   # the trainer's held-out photo results (region_sweep*.jsonl)
     marks.py                     # the user's own Good / OK / Bad mark per run (marks.json)
     flaws.py                     # the flaws the user ticked per run, and whether they looked at it (flaws.json)
     jsonstore.py                 # safe reading and writing of the app's small JSON files
@@ -503,6 +504,13 @@ def get(key) -> dict | None                      # OSError when the file cannot 
 def change(key, ticks=None, reviewed=None, job='', folder='', seen=None) -> None   # only what is given changes
 def change_later(...) -> Future; def after_saves(fn, *args)   # one worker, in click order
 def looked_at(entry, run) -> bool                # false once the run finished or trained further after the look
+
+# heldout.py   (region_sweep.jsonl; in a race region_sweep.race<i>.jsonl, by each row's config)
+def growing_gap(rows) -> dict | None             # the trainer's rule (runreport.growing_gap): of the region whose gap grew
+    # most, rise >= 15 and end >= 15 points. first and late rows are never judged. runs.Run.sweeps holds the rows
+def peak(rows) -> tuple[int, float] | None       # where the held-out subject was learned best
+# diagnose.usable_step(run): the best combined probe that step_problems(run, point) does not rule out (copy, body, prompt);
+# checks_made(point): what was measured. shorter_run(...): Proposal.unticked; hidden when changes_schedule(ticked keys)
 
 # marks.py   (settings.config_dir()/marks.json: {key: {mark, folder, job, started, time}})
 MARKS = ('good', 'ok', 'bad'); MARKS_NAME = "marks.json"; FOLDER_PREFIX = "folder:"; RUN_TIME_SEP = "@"
