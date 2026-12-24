@@ -284,13 +284,15 @@ class EngineHost(QObject):
             self._load_slot = (token, library, self._generation, self.engine_id, self.has_joint_conf)
             self._score_cond.notify_all()
 
-    def score(self, token: Any, refset: Any, query: Any, weights: Any, allow_mirror: bool = True) -> None:
-        """Rank ``refset`` against ``query``. Latest only. Emits ranked."""
+    def score(self, token: Any, refset: Any, query: Any, weights: Any, allow_mirror: bool = True,
+              everyone: bool = False) -> None:
+        """Rank ``refset`` against ``query``, with ``everyone`` by the best person of each file.
+        Latest only. Emits ranked."""
         if self._closed:
             return
         self._current["rank"] = token
         with self._score_cond:
-            self._score_slot = (token, refset, query, weights, allow_mirror, self._generation)
+            self._score_slot = (token, refset, query, weights, allow_mirror, everyone, self._generation)
             self._score_cond.notify_all()
 
     # -- public: shutdown ---------------------------------------------------------------------
@@ -570,10 +572,11 @@ class EngineHost(QObject):
             except Exception as exc:  # noqa: BLE001
                 self._post("refs", token, generation, "references_failed", HostError.from_exception(exc))
         elif score is not None:
-            token, refset, query, weights, allow_mirror, generation = score
+            token, refset, query, weights, allow_mirror, everyone, generation = score
             try:
                 result = rank_references(
-                    refset, query, weights=weights, allow_mirror=allow_mirror, last=self._last_comparison)
+                    refset, query, weights=weights, allow_mirror=allow_mirror, last=self._last_comparison,
+                    everyone=everyone)
                 self._post("rank", token, generation, "ranked", result)
             except Exception as exc:  # noqa: BLE001
                 self._post("rank", token, generation, "rank_failed", HostError.from_exception(exc))
