@@ -4,6 +4,8 @@ import type { HistoryEntry } from '@shared/history'
 import { call } from '../../lib/api'
 import { MIX_RERUN_TEXT, entryDate, entryKindLabel, entryOutput, entryReadable, entryStatus, entrySummary, isMixBuild } from '../../lib/history'
 import { useHistory } from '../../stores/history'
+import { FinishMissingButton } from '../grid/FinishMissing'
+import { TryLoraButton } from '../tryLora/TryLora'
 import { Badge, Button, StatusChip } from '../ui'
 
 interface RowProps {
@@ -80,12 +82,14 @@ function ReadableRow({ entry, onDeleteGrid }: RowProps) {
             Re-run
           </Button>
         )}
+        {(entry.kind === 'loraMerge' || entry.kind === 'extract') && <TryLoraButton entry={entry} />}
         {entry.kind === 'grid' ? (
           <>
             <Button size="sm" disabled={running} onClick={() => void openInResults(entry.job.id)}>
               <Images size={14} />
               Open in Results
             </Button>
+            <FinishMissingButton job={entry.job} />
             <Button size="sm" onClick={() => void call('grid:openFolder', entry.job.id)}>
               <FolderOpen size={14} />
               Open folder

@@ -1,4 +1,5 @@
 // Builds the ComfyUI API-format prompt for a merge recipe. Pure; ids are stable strings so output is deterministic.
+// A change to the graph of the same recipe must raise CELLS_BUILT_ALIKE_SINCE in grid/finish.ts: sweeps are built from it too.
 import { MAX_LORAS, type LoraEntry, type MergeRecipe } from '@shared/merge'
 import type { ServerCapabilities } from '@shared/types'
 

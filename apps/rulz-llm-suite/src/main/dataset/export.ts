@@ -3,7 +3,7 @@
 // a failed export leaves nothing behind.
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { datasetRows, type DatasetRun } from '@shared/dataset'
+import { datasetRows, droppedText, type DatasetRun } from '@shared/dataset'
 import { prepareNewFolder } from '../chat/export'
 import { LineSink } from '../novel/records'
 import { scrub, scrubbedLine } from '../re/traces'
@@ -20,9 +20,10 @@ export async function exportDatasetRun(
   outDir: string,
   opts: { undecided: boolean; forbid: readonly string[]; appVersion: string; modelName: (id: string) => string; now?: () => Date }
 ): Promise<DatasetExportOutcome> {
-  const rows = datasetRows(run, { undecided: opts.undecided })
+  const rows = datasetRows(run, { undecided: opts.undecided }, scrub)
   if (!rows.train.length && !rows.pairs.length) {
-    throw new Error(opts.undecided ? 'Nothing to export: no finished output is kept or undecided.' : 'Nothing to export yet: keep some outputs first (or export the undecided ones too).')
+    const why = opts.undecided ? 'Nothing to export: no usable output is kept or undecided.' : 'Nothing to export yet: keep some outputs first (or export the undecided ones too).'
+    throw new Error([why, droppedText(rows.dropped)].filter(Boolean).join(' '))
   }
   const target = await prepareNewFolder(outDir, opts.forbid)
   const tag = Math.random().toString(16).slice(2, 10)
