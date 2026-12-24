@@ -59,7 +59,8 @@ SENT_CONFIG = ""  # a local config for start, base64: rulz_remote.py writes it i
 CHECK_TIMEOUT = 300.0  # seconds the config check may take (the trainer's modules import torch)
 START_SETTLE = 2.0  # seconds start waits to see whether the trainer died at once
 # status.json's per-step series and big lists: summed up instead of shown (job --full has them)
-STATUS_SERIES = ("losses", "samples", "checkpoints", "scores", "probe_summary", "held_out", "excluded", "trim", "encode")
+STATUS_SERIES = ("losses", "samples", "checkpoints", "scores", "probe_summary", "held_out", "held_loss", "excluded", "trim",
+                 "encode")
 SERIES_POINTS = 150  # the loss series sent with a snapshot, for rulz_fleet.py's small charts
 SERIES_PROBES = 60  # and the score summaries sent with it
 # update: where the newest RulZ Music Trainer comes from, and what it keeps on the instance

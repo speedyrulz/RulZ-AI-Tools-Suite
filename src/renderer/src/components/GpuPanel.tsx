@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { GPU_EVERY_MS, memoryText } from '@shared/running'
+import { GPU_EVERY_MS, memoryText, workLine } from '@shared/running'
 import type { GpuStatus } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { useApps } from '../stores/apps'
@@ -84,9 +84,25 @@ export function GpuPanel({ onClose }: { onClose: () => void }) {
         })}
         <div>
           <div className="text-xs font-medium tracking-wide text-faint uppercase">GPU apps running</div>
-          <p className="mt-1 text-muted">
-            {heavy.length ? heavy.map((v) => v.app.name).join(', ') : "None of the suite's GPU apps are running."}
-          </p>
+          {heavy.length ? (
+            <ul className="mt-1 space-y-1">
+              {heavy.map((v) => {
+                const line = workLine(v)
+                return (
+                  <li key={v.app.id} className="flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-text">{v.app.name}</span>
+                    {line && (
+                      <span className="min-w-0 truncate text-muted" title={line}>
+                        {line}
+                      </span>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <p className="mt-1 text-muted">None of the suite's GPU apps are running.</p>
+          )}
           <p className="mt-1 text-xs text-faint">Windows does not say how much memory each app uses, so only the card's total is shown.</p>
         </div>
       </div>

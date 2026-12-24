@@ -451,7 +451,8 @@ def test_tiny_vision_text_model_keeps_vision_bf16():
     assert isinstance(model.visual.blocks[0].attn.proj, torch.nn.Linear)
     assert model.visual.blocks[0].attn.proj.weight.dtype == torch.bfloat16
     assert isinstance(model.language_model.layers[0].self_attn.q_proj, Q.QuantLinear)
-    assert model.visual.rotary_pos_emb.inv_freq.device.type == "cpu"
+    vis = model.visual  # (rotary_emb in a newer transformers)
+    assert (vis.rotary_emb if hasattr(vis, "rotary_emb") else vis.rotary_pos_emb).inv_freq.device.type == "cpu"
     assert model.language_model.rotary_emb.inv_freq.device.type == "cpu"
     assert model.visual.patch_embed.proj.weight.dtype == torch.bfloat16
     assert not any(t.device.type == "meta" for _, t in (*model.named_parameters(), *model.named_buffers()))

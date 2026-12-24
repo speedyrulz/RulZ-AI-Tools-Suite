@@ -282,7 +282,7 @@ export async function checkPageInWindow(
    * filter (seen in Electron 44: a worker's fetch of a file: address is never asked about), so it could read any file here.
    * Shared workers are switched off in the window (they are not among the page's own targets), the others held as they start.
    */
-  const holdWorkers = !!opts.allowFile && !onServer(target)
+  const holdWorkers = (!!opts.allowFile || !!target.practiceFolder) && !onServer(target)
   /** Every worker, in the page and its frames, is held at its start and never let go; a frame is let go at once. */
   const HOLD = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }
   const onAttached = (p: { sessionId?: string; targetInfo?: { type?: string } }): void => {
@@ -548,6 +548,11 @@ export async function checkPageInWindow(
       paintWhenInitiallyHidden: true,
       webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, ...(holdWorkers ? { disableBlinkFeatures: 'SharedWorker' } : {}) }
     })
+    if (opts.size) {
+      // Windows cuts a window off at the screen's size (a small laptop's is lower than a phone's page) unless its maximum is larger.
+      win.setMaximumSize(opts.size.width * 2, opts.size.height * 2)
+      win.setContentSize(opts.size.width, opts.size.height)
+    }
     wc = win.webContents
     wc.setAudioMuted(true)
     // WebRTC is refused in the page; this keeps its traffic off direct UDP as well.

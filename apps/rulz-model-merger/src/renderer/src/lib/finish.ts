@@ -1,6 +1,6 @@
 // Pure helpers for "Finish missing images" (no React, no IPC): when it is offered, what the dialog says and when its button works.
 import type { GridJob } from '@shared/grid'
-import type { GridFinishPlan } from '@shared/gridFinish'
+import type { GridFinishConfirm, GridFinishPlan } from '@shared/gridFinish'
 import type { ScoreEntry } from '@shared/scores'
 import { cellAt, durationText, imageKey, medianCellSeconds } from './grid'
 
@@ -26,7 +26,7 @@ export function finishIntro(job: GridJob, missing: number): string {
 }
 
 /** The ticks that still belong to a point of the plan: a new text has a new code, so an old yes never counts for it. */
-export function keepTicks(ticks: string[], plan: GridFinishPlan | null): string[] {
+export function keepTicks(ticks: string[], plan: { confirms: GridFinishConfirm[] } | null): string[] {
   return ticks.filter((t) => plan?.confirms.some((c) => c.code === t))
 }
 

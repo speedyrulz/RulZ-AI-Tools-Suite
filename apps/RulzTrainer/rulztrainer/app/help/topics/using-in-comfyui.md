@@ -24,4 +24,19 @@ ComfyUI supports MOSS-Image natively. Copy the `.safetensors` to `ComfyUI/models
 - A file with the same name and content is reported as already there.
 - A different file with the same name asks whether to replace it or keep both.
 
+## The info card
+
+Beside each copy the trainer writes two files:
+
+- `name.rulz.json`: the trigger word, strength, steps, CFG, any turbo or sample LoRA, and the companion LoRAs you tested with.
+- `name.preview.png`: one picture of what the LoRA was trained to make.
+
+The strength comes from your **Pick** in [Test LoRAs](topic:test-loras). Press **Download** or **Copy to ComfyUI** in the Pick panel to remember it. Without a pick the card says 1.0, not tested.
+
+The trigger word is left out, with a note, when a LoRA Isolation run read its class word from the captions. The run's log says which word to use.
+
+The card holds no folder paths, prompts or scores. The preview is a picture of your subject, often a real person. If your ComfyUI folder is shared or synced, the picture goes with it.
+
+The trainer only overwrites files it wrote itself. To switch the card off, untick **Write an info card beside each copy** where you set the ComfyUI folder.
+
 See also [Adapters](topic:adapters): not every adapter kind loads in every loader.

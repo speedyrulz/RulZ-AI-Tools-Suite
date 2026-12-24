@@ -604,9 +604,16 @@ export class ThumbCache {
 }
 
 /**
- * The runs read before, each read again only when its workflow.json or state.json changed. A run it hands out is shared:
- * nobody may change it. At most `most` runs are kept; the one used longest ago goes first, so that a list of more runs
- * than that does not empty the cache at every pass.
+ * How long after its last change a file may change again without its times showing it: Windows' clock moves in steps of up
+ * to 16 ms, and FAT keeps times to 2 s. Two saves of one size within a step look the same.
+ */
+export const SETTLED_AFTER_MS = 3000
+
+/**
+ * The runs read before, each read again only when its workflow.json or state.json changed. A run is kept only once both
+ * files have rested for SETTLED_AFTER_MS: until then a change might not show, so it is read each time. A run it hands
+ * out is shared: nobody may change it. At most `most` runs are kept; the one used longest ago goes first, so that a list
+ * of more runs than that does not empty the cache at every pass.
  */
 export class RunCache {
   private readonly kept = new Map<string, { key: string; run: LoadedRun }>()
@@ -614,14 +621,21 @@ export class RunCache {
   constructor(
     private readonly most = 500,
     /** Tests only: counts the reads. */
-    private readonly load: (folder: string) => Promise<LoadedRun | null> = loadRun
+    private readonly load: (folder: string) => Promise<LoadedRun | null> = loadRun,
+    /** Tests only: the clock the times of the files are compared with. */
+    private readonly now: () => number = Date.now
   ) {}
 
   async get(folder: string): Promise<LoadedRun | null> {
     const parts: string[] = []
+    // (taken before the files are looked at: whatever is saved after that gets a later time)
+    const asked = this.now()
+    let settled = true
     for (const name of ['workflow.json', 'state.json']) {
       const st = await stat(join(folder, name)).catch(() => null)
-      parts.push(st ? `${st.mtimeMs}:${st.size}` : '-')
+      // (ctime too: it also moves when a file is put back with an old mtime)
+      parts.push(st ? `${st.mtimeMs}:${st.ctimeMs}:${st.size}` : '-')
+      if (st && asked - Math.max(st.mtimeMs, st.ctimeMs) < SETTLED_AFTER_MS) settled = false
     }
     const key = parts.join(' ')
     const was = this.kept.get(folder)
@@ -632,8 +646,8 @@ export class RunCache {
       return was.run
     }
     const run = await this.load(folder)
-    // (it may only have been held for a moment: read again the next time; a run that is gone or damaged keeps nothing)
-    if (!run || run.damaged) {
+    // (it may only have been held for a moment: read again the next time; a run that is gone, damaged or just changed keeps nothing)
+    if (!run || run.damaged || !settled) {
       this.kept.delete(folder)
       return run
     }

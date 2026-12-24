@@ -7,8 +7,8 @@ import { createServerFacts, workflowNeed, type ModelIndex, type ServerFacts, typ
 import type { SnapshotStore } from './store'
 
 export interface WorkflowRunner {
-  /** The job of these settings; the same one every time for the same job id. Throws one plain sentence. */
-  build(settings: JobSettings, jobId: string): BuiltWorkflow
+  /** The job of these settings; the same one every time for the same job id. `pickId`: see buildWorkflow. Throws one plain sentence. */
+  build(settings: JobSettings, jobId: string, pickId?: string): BuiltWorkflow
   /** The node classes the server lacks. Throws when the server does not answer. */
   missing(server: ServerHandle, graph: ApiGraph): Promise<string[]>
   /** The memory the job's models take there, and whether Studio can know it. */
@@ -28,10 +28,10 @@ export function createWorkflowRunner(store: SnapshotStore, facts: ServerFacts = 
   /** The queue asks for every waiting job at every look: the answer stays while the job and the server's lists do. */
   const needs = new WeakMap<ApiGraph, Map<string, { info: object; index: ModelIndex | undefined; at: number; need: WorkflowNeed }>>()
   return {
-    build(settings, jobId) {
+    build(settings, jobId, pickId) {
       const w = settings.workflow
       if (!w) throw new Error('This job has lost its workflow. Run it again from the Workflows page.')
-      return buildWorkflow(store.read(w.snapshot), w.values, jobId)
+      return buildWorkflow(store.read(w.snapshot), w.values, jobId, pickId)
     },
     missing: (server, graph) => facts.missing(server, graph),
     async need(server, graph, sizeOf) {

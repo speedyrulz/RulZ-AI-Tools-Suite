@@ -13,7 +13,12 @@ While fixed length is on, the video area shows two views side by side:
 - **Left: the normal view.** The frame at the playhead, with playback, stepping and the crop box as usual.
 - **Right: the last frame of the clip** as it is selected now, with its time and frame number in the corner. You see where the clip ends without moving the playhead.
 
-The right view follows the clip box when you move it and the length when you change it. It shows the same rotation, flip, colour match, distortion repair and crop box as the left view. The crop box can only be changed in the left view. On video with slow seeks (typically 4K), the right view shows the keyframe before that frame while you drag the clip box, and the exact frame when you let go.
+About the right view:
+
+- It follows the clip box when you move it, and the length when you change it.
+- It shows the same rotation, flip, colour match, distortion repair and crop box as the left view.
+- The crop box can only be changed in the left view.
+- On video with slow seeks (typically 4K), it shows the keyframe before that frame while you drag the clip box, and the exact frame when you let go.
 
 Turning fixed length off brings back the single view.
 
@@ -25,6 +30,10 @@ Type the length in either box:
 - **Frames** (for example `107`).
 
 The other box updates to match. **Whichever you typed last is the one that is exported exactly** (a video model changes this, see below). A length longer than the video is clamped to the video, for that video only: the next video you open gets your length back.
+
+## Keep it for the next video
+
+Turn on **Settings > Keep crop and length for the next video** and Fixed length is on again when the next video opens, with your length and model. The crop is carried too. It is off by default. See [Crop, Rotate and Flip](Clip-Extractor-Crop-Rotate-and-Flip#keep-the-crop-for-the-next-video).
 
 ## Frames for a video model
 
@@ -66,12 +75,12 @@ A row of buttons appears that mirrors the playback buttons, but moves the **sele
 
 | Button | Key | Effect |
 | --- | --- | --- |
-| Start | Ctrl+Home | Move clip to the start of the video |
+| ⏮ | Ctrl+Home | Move clip to the start of the video |
 | ◀K | Ctrl+Shift+Left | Clip start to the previous keyframe |
 | ◀ | Ctrl+Left | Move back one frame |
 | ▶ | Ctrl+Right | Move forward one frame |
 | K▶ | Ctrl+Shift+Right | Clip start to the next keyframe |
-| End | Ctrl+End | Move clip to the end of the video |
+| ⏭ | Ctrl+End | Move clip to the end of the video |
 | Start at playhead | I | Clip starts at the frame you are looking at |
 | Next clip | N | Clip starts on the first frame the current clip does *not* include |
 | Playhead to clip start | Home | Jump the playhead back to the clip start |

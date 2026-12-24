@@ -1,34 +1,43 @@
+import { Film } from 'lucide-react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cellAt, gridDims } from '../../lib/grid'
+import { cellClip } from '../../lib/clips'
 import { cn } from '../../lib/format'
 import { rowCardText } from '../../lib/twoGpu'
 import { cellTitle, columnLabel, pageRows, rowLabel, slotOf, starredCells, yRowLabel } from '../../lib/results'
 import { useFavourites, useResults } from '../../stores/results'
 import { CellImage, StarButton } from './parts'
+import { LikenessLine } from './LikenessLine'
 import { ScoreLine } from './ScoreLine'
 
 /** One cell: the picture opens large, the A/B button picks it for comparing, the star saves it as a favourite. */
-function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: string }) {
+function Tile({ job, cell }: { job: GridJob; cell: GridCellRef }) {
   const selection = useResults((s) => s.selection)
   const toggleSelect = useResults((s) => s.toggleSelect)
   const setOpen = useResults((s) => s.setOpen)
   const slot = slotOf(selection, cell)
   const done = cellAt(job, cell.col, cell.row)?.status === 'done'
   const title = cellTitle(job, cell)
+  const clip = cellClip(job, cell) !== null
   return (
     <div className={cn('relative rounded-lg border bg-panel-2 p-1.5', slot ? 'border-accent' : 'border-border')}>
-      {label && <p className="mb-1 truncate pr-16 text-xs text-muted">{label}</p>}
       <button
         type="button"
         disabled={!done}
-        aria-label={`Open ${title} full size`}
+        aria-label={`Open ${title} full size${clip ? ', with its video clip' : ''}`}
         title="Click to open full size. Ctrl+click picks it for comparing."
         onClick={(e) => (e.ctrlKey || e.metaKey ? toggleSelect(cell) : setOpen(cell))}
-        className="block w-full rounded-md text-left disabled:cursor-default"
+        className="relative block w-full rounded-md text-left disabled:cursor-default"
       >
         <CellImage job={job} cell={cell} />
+        {clip && (
+          <span title="Has a video clip. It plays in full size." className="absolute right-1.5 bottom-1.5 inline-flex size-6 items-center justify-center rounded-md border border-border bg-panel/90 text-muted">
+            <Film size={14} />
+          </span>
+        )}
       </button>
       <ScoreLine job={job} cell={cell} />
+      <LikenessLine job={job} cell={cell} />
       <div className="absolute top-2.5 right-2.5 left-2.5 flex items-start justify-between">
         <button
           type="button"
@@ -67,7 +76,9 @@ export function ResultsGrid({ job, starredOnly, page = 0 }: { job: GridJob; star
       <ul className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
         {stars.map((c) => (
           <li key={`${c.col}/${c.row}`}>
-            <Tile job={job} cell={c} label={[cellTitle(job, c), rowCardText(job, c.row)].filter(Boolean).join(' · ')} />
+            {/* Above the tile, whose buttons would cover it, and never cut off: names of LoRA files differ only at the end (the epoch). */}
+            <p className="mb-1 text-xs break-words text-muted">{[cellTitle(job, c), rowCardText(job, c.row)].filter(Boolean).join(' · ')}</p>
+            <Tile job={job} cell={c} />
           </li>
         ))}
       </ul>
@@ -87,7 +98,7 @@ export function ResultsGrid({ job, starredOnly, page = 0 }: { job: GridJob; star
           <tr>
             <th />
             {Array.from({ length: cols }, (_, c) => (
-              <th key={c} scope="col" className="px-1 pb-1 text-left align-bottom font-medium tabular-nums">
+              <th key={c} scope="col" className="px-1 pb-1 text-left align-bottom font-medium break-words tabular-nums">
                 {columnLabel(job, c)}
               </th>
             ))}

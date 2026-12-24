@@ -211,7 +211,8 @@ def scan(folders: list[Path], *, caption_ext: str = '.txt') -> DatasetScan:
                     to_read.append(path)
             for path, (data, exc) in zip(to_read, pool.map(lambda p: _read_image(p, caption_ext), to_read)):
                 if exc is not None:
-                    warnings.append(f'{path}: {exc}')
+                    # a file name that is not UTF-8 (Linux) would lose the page's whole update
+                    warnings.append(f'{path}: {exc}'.encode('utf-8', 'replace').decode('utf-8'))
                     continue
                 width, height, caption, contrast, ahash = data
                 images.append(ImageInfo(path, width, height, width * height / 1_000_000, caption))

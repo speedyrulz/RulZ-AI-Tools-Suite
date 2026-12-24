@@ -392,7 +392,7 @@ body.rz-new .rz-search-btn { display: none !important; }
   }
   body.rz-new.rz-search-open .rz-rail-search { display: block !important; }
   body.rz-new .rz-rail-search .rz-kbd { display: none; }
-  body.rz-new .rz-main { margin-left: 0; padding: 64px 14px 76px; }
+  body.rz-new .rz-main { max-width: 100%; margin-left: 0; padding: 64px 14px 76px; }
   body.rz-new.rz-search-open .rz-main { padding-top: 128px; }
   body.rz-new .rz-page-head h1 { font-size: 28px; }
   body.rz-new .rz-detail { width: 100vw; border-radius: 0; }

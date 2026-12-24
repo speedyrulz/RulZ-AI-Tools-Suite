@@ -44,6 +44,20 @@ Free some space and click **Resume**.
 
 </details>
 
+## Time left and notifications
+
+Since 1.21.0. A folder scan or re-check shows a progress bar and about how long is left. A website search shows the pages
+read and the pictures checked and waiting, and gets the bar and the time once all its pages are read. The browser tab's
+title shows the percentage, *Paused* or *Done*.
+
+- The time is an estimate from the pace so far: it needs about 10 seconds and 5 pictures.
+- Tick **Notify me when a search ends or pauses by itself** (off by default) for a notification when a search finishes,
+  fails, or is paused because the model stopped or the disk is full. Queued searches count too. Your own **Pause** and
+  **Cancel**, and tests, give none.
+- The browser asks for permission the first time. The page must stay open, and it only notifies you while you are doing
+  something else. A search you are not watching can be reported up to a minute late.
+- No notification? See [Troubleshooting](Image-Crawler-Troubleshooting#no-notification-when-a-search-ends).
+
 ## Matches
 
 ![Progress and matches in light mode](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-image-crawler/screenshots/03-light-mode.png)

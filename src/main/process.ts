@@ -174,6 +174,36 @@ export function parseTreeRows(out: string): ProcLink[] | null {
   return rows.length ? rows : null
 }
 
+/** One process of the PC with its file name ("RulZ Studio.exe"), whoever it belongs to. */
+export interface NamedProc extends ProcLink {
+  name: string
+}
+
+/** As TREE_LIST_SCRIPT, with the file name as the last value (a name may hold a comma). */
+const NAMED_LIST_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; foreach ($r in (Get-CimInstance Win32_Process)) { '{0},{1},{2},{3}' -f $r.ProcessId, $r.ParentProcessId, " +
+  "$(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }), $r.Name }"
+
+/** The rows of NAMED_LIST_SCRIPT's output; null when there are none or a line is not one of ours (then nothing is known). */
+export function parseNamedRows(out: string): NamedProc[] | null {
+  const rows: NamedProc[] = []
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    const m = /^(\d+),(\d+),(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z)?,(.+)$/.exec(line)
+    if (!m) return null
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), created: m[3] ?? '', name: m[4] })
+  }
+  return rows.length ? rows : null
+}
+
+/** Every process of this PC with its file name; null when they could not be listed. */
+export async function listEveryProcess(): Promise<NamedProc[] | null> {
+  if (process.platform !== 'win32') return null
+  const out = await powershell(NAMED_LIST_SCRIPT, TREE_LIST_TIMEOUT_MS)
+  return out === null ? null : parseNamedRows(out)
+}
+
 /** Every process of this PC; null when they could not be listed (also when WMI fails). */
 export function listTreeRows(): Promise<ProcLink[] | null> {
   return new Promise((resolve) => {
@@ -541,11 +571,13 @@ export async function signalTray(mutex: string, event: string): Promise<TraySign
   return 'error'
 }
 
-/** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
-export function localGet(port: number, path: string, timeoutMs: number): Promise<{ status: number; body: string } | null> {
+type LocalAnswer = { status: number; body: string } | 'refused' | 'silent'
+
+/** One GET on this PC: the answer, or whether nothing listens there ('refused') or nothing came in time ('silent'). */
+function getOnce(port: number, path: string, timeoutMs: number): Promise<LocalAnswer> {
   return new Promise((resolve) => {
     let settled = false
-    const done = (v: { status: number; body: string } | null): void => {
+    const done = (v: LocalAnswer): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -566,16 +598,31 @@ export function localGet(port: number, path: string, timeoutMs: number): Promise
     })
     const timer = setTimeout(() => {
       req.destroy()
-      done(null)
+      done('silent')
     }, timeoutMs)
-    req.on('error', () => done(null))
+    req.on('error', (e: NodeJS.ErrnoException) => done(e.code === 'ECONNREFUSED' ? 'refused' : 'silent'))
   })
+}
+
+/** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
+export async function localGet(port: number, path: string, timeoutMs: number): Promise<{ status: number; body: string } | null> {
+  const r = await getOnce(port, path, timeoutMs)
+  return typeof r === 'string' ? null : r
 }
 
 /** What GET /_rulz/status of a browser app on this PC's port answers; null when nothing answers within the time. */
 export async function statusPage(port: number): Promise<StatusAnswer | null> {
   const r = await localGet(port, '/_rulz/status', PROBE_TIMEOUT_MS)
   return r ? readStatusAnswer(r.status, r.body) : null
+}
+
+/** How long the question about running work waits: a busy app answers late. */
+const WORK_TIMEOUT_MS = 5000
+
+/** The same page asked about running work, where "nothing listens" and "no answer in time" mean different things. */
+export async function workPage(port: number): Promise<StatusAnswer | 'refused' | 'silent'> {
+  const r = await getOnce(port, '/_rulz/status', WORK_TIMEOUT_MS)
+  return typeof r === 'string' ? r : readStatusAnswer(r.status, r.body)
 }
 
 /** nvidia-smi's cards, or why there are none: not installed ("No NVIDIA GPU found") or its short error. */

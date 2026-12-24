@@ -369,6 +369,9 @@ class AceStepAcousticStage(Stage):
         if wave.shape[0] == 1:
             wave = wave.expand(2, -1)
         wave = wave[:, : int(s.cache_max_seconds * SAMPLE_RATE)]
+        if wave.shape[-1] < SAMPLE_RATE // int(LATENT_RATE):  # the VAE cannot encode less than one frame
+            raise ValueError(f"{item.get('audio_path') or 'the song'} is too short to train on (under 0.04 seconds): "
+                             "remove it from the dataset")
         if s.loudness_lufs is not None:
             from ...prep.loudness import match_loudness
 
@@ -701,7 +704,8 @@ class AceStepAcousticStage(Stage):
             attention_mask=batch["attention_mask"].to(dtype),
             encoder_hidden_states=batch["encoder_hidden_states"].to(dtype),
             encoder_attention_mask=batch["encoder_attention_mask"].to(dtype),
-            context_latents=batch["context_latents"].to(dtype))
+            context_latents=batch["context_latents"].to(dtype),
+            use_cache=False)  # as in training; in eval mode it would keep every layer's keys and values
         return out[0].float()
 
     def reference_timesteps(self, n: int, gen: torch.Generator) -> torch.Tensor:
