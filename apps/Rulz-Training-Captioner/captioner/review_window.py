@@ -28,7 +28,7 @@ WORD_CHARS = 40           # caption boxes need the room, and a label can't wrap 
 
 HINT = ("Struck out: removed. Underlined: added.\n"
         "K: keep and next.  R: revert, again to undo that.  E: edit.  Left / Right or Page Up / Page Down: "
-        "previous / next.  Ctrl+Enter in the box: save and next.  Esc: leave the box, or close.")
+        "previous / next.  Ctrl+Enter in the box: save and next.  Esc: leave the box, or close.  Mouse wheel: zoom.")
 
 _WORDS = re.compile(r"\w+(?:['’]\w+)*|[^\w\s]")
 
