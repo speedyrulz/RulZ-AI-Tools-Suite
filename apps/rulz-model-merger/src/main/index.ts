@@ -7,7 +7,7 @@ import type { ExtractJob } from '@shared/extract'
 import type { GridJob, GridTwoGpuState } from '@shared/grid'
 import type { ScoreJobState } from '@shared/scores'
 import type { HistoryEntry } from '@shared/history'
-import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
+import type { LoraBlockTableProgress, LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantRentals, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
@@ -23,6 +23,7 @@ import { ExtractService } from './extract/service'
 import { finalNoter } from './finalNote'
 import { ownFoldersOf } from './grid/inputs'
 import { keepAwake } from './keepAwake'
+import { BlindStore } from './grid/blindStore'
 import { GridService } from './grid/service'
 import { ScoreService } from './grid/scores'
 import { HistoryStore } from './history/store'
@@ -49,6 +50,7 @@ import { QueueStore } from './queue/store'
 import { pythonOf } from './server/launch'
 import { runPreflight } from './server/preflight'
 import { SettingsStore } from './settings'
+import { TestSetService } from './testSets/service'
 import { pythonEnv } from './win/env'
 import { killProcessTree, sendCtrlC, startHostedProcess } from './win/processHost'
 import { queryProcess } from './win/processInfo'
@@ -81,12 +83,15 @@ let diff!: DiffService
 let quant!: QuantService
 let grids!: GridService
 let scores!: ScoreService
+let blind!: BlindStore
 let lpips!: LpipsService
 let history!: HistoryStore
 /** The job queue (queue.json): runs the jobs added with "Add to queue" one after another, through the services above. */
 let queue!: QueueService
 /** Cloud keys, encrypted with Electron safeStorage in <userData>/keys.json. Values never leave the main process. */
 let keyStore!: KeyStore
+/** The Sweep page's saved test sets (<userData>/test-sets.json). */
+let testSets!: TestSetService
 /** history.json writes still in progress (awaited before the app quits). */
 const pendingHistoryWrites = new Set<Promise<void>>()
 /** Mix saves handed over while a window unloaded (awaited before the app quits); a failed one is shown in a dialog. */
@@ -294,6 +299,8 @@ function registerIpc(): void {
   handle('loraMerge:jobs', () => loraMerge.jobs())
   handle('loraMerge:rankTable', (req) => loraMerge.rankTable(req))
   handle('loraMerge:rankTableCancel', () => loraMerge.cancelRankTable())
+  handle('loraMerge:blockTable', (req) => loraMerge.blockTable(req))
+  handle('loraMerge:blockTableCancel', () => loraMerge.cancelBlockTable())
   handle('loraMerge:list', () => loraMerge.list())
   handle('extract:models', (kind) => extract.models(kind))
   handle('extract:inspect', (req) => extract.inspect(req))
@@ -365,6 +372,12 @@ function registerIpc(): void {
   handle('grid:loadTemplate', (path) => grids.loadTemplate(path))
   handle('grid:start', (req) => grids.start(req))
   handle('grid:cancel', (id) => grids.cancel(id))
+  handle('grid:finishPlan', (id) => grids.finishPlan(id))
+  handle('grid:finish', (id, confirmed) => grids.finishMissing(id, confirmed))
+  handle('grid:zoom', (id, changes) => grids.zoom(id, changes))
+  handle('grid:addPlan', (id, changes) => grids.addPlan(id, changes))
+  handle('grid:addTo', (id, changes, confirmed) => grids.addTo(id, changes, confirmed))
+  handle('grid:filesChanged', (id) => grids.filesChanged(id))
   handle('grid:checkTwoGpus', (req, secondIndex) => grids.checkTwoGpus(req, secondIndex))
   handle('grid:cancelStart', () => grids.cancelStart())
   handle('grid:twoGpuState', () => grids.twoGpuState())
@@ -377,6 +390,10 @@ function registerIpc(): void {
   handle('grid:delete', (id) => grids.delete(id))
   handle('grid:setFavourites', (id, cells) => grids.setFavourites(id, cells))
   handle('grid:listModelFiles', () => grids.listModelFiles())
+  handle('grid:blind', (id) => blind.load(id))
+  handle('grid:blindVote', (id, vote) => blind.vote(id, vote))
+  handle('grid:blindUndo', (id, left, right) => blind.undo(id, left, right))
+  handle('grid:blindClear', (id) => blind.clear(id))
   handle('grid:scores', (id) => scores.scores(id))
   handle('grid:scoreStart', (id, reference, rerender) => scores.start(id, reference, rerender))
   handle('grid:scoreCancel', (id) => scores.cancel(id))
@@ -393,6 +410,12 @@ function registerIpc(): void {
   handle('queue:retry', (id) => queue.retry(id))
   handle('queue:clearFinished', () => queue.clearFinished())
   handle('queue:setStopOnFailure', (value) => queue.setStopOnFailure(value))
+  handle('testSets:list', () => testSets.list())
+  handle('testSets:open', (id) => testSets.open(id))
+  handle('testSets:save', (name, content) => testSets.save(name, content))
+  handle('testSets:update', (id, content) => testSets.update(id, content))
+  handle('testSets:rename', (id, name) => testSets.rename(id, name))
+  handle('testSets:delete', (id) => testSets.delete(id))
   handle('history:list', async () => {
     const entries: HistoryEntry[] = [...(await history.list())]
     for (const job of await grids.list()) if (job.status !== 'running') entries.push({ kind: 'grid', job })
@@ -535,6 +558,7 @@ async function main(): Promise<void> {
     objectInfoCache
   })
   history = new HistoryStore({ dir: app.getPath('userData') })
+  testSets = new TestSetService(join(app.getPath('userData'), 'test-sets.json'))
   const FINAL = ['done', 'error', 'cancelled']
   /** A note for the launcher when a job first reaches a final status (not for its later edits). */
   const noteFinal = finalNoter()
@@ -576,6 +600,7 @@ async function main(): Promise<void> {
     recordFinal({ kind: 'loraMerge', job })
   })
   loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
+  loraMerge.on('blockTableProgress', (p: LoraBlockTableProgress) => broadcast('loraMerge:blockTableProgress', p))
 
   // Extract, Compare models and Combine each read whole models on the CPU: only one of the three runs at a time.
   extract = new ExtractService({
@@ -705,6 +730,7 @@ async function main(): Promise<void> {
     if (job.status !== 'running' && !quitting) noteFinal({ kind: 'grid', job })
   })
   grids.on('twoGpuState', (state: GridTwoGpuState | null) => broadcast('grid:twoGpuState', state))
+  blind = new BlindStore(join(app.getPath('userData'), 'grids'), (id) => grids.getJob(id))
   scores = new ScoreService({
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
@@ -806,7 +832,7 @@ async function main(): Promise<void> {
       grids.close()
       // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
       await Promise.all([ownServer.dispose(), secondServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()]).catch(() => undefined)
-      await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved])
+      await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved, testSets.whenIdle(), blind.whenIdle()])
       // Last: a rented machine that is being stopped above still needs the PC awake.
       awake.release()
     })

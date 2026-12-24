@@ -6,18 +6,23 @@ trains, with a player for each, and exports LoRAs that load in ComfyUI.
 It trains **ACE-Step 1.5** (songs with lyrics) and **Stable Audio 3** (instrumental music and sound effects) on
 your GPU or on GPUs rented from vast.ai.
 
+It also trains [YuE2](#yue2-0200) (**non-commercial licence**) and [HeartMuLa](#heartmula-0210), so far checked on tiny
+test models only. MiniMax-Music3 is planned.
+
 <details>
 <summary>Everything it does</summary>
 
-It trains ACE-Step 1.5 (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and Stable Audio 3 (Small music,
-Small sound effects and Medium) with LoRA or DoRA, or fully fine-tunes either one. It writes the lyrics, captions, BPM and key a dataset is
-missing, splits songs into vocal and instrumental stems, finds near-duplicate songs, scores probe songs while it
-trains, lets you compare checkpoints by ear (blind if you like) and races settings against each other. It trains on
-this PC's GPU or on GPUs rented from vast.ai, with a Fleet tab that queues runs and races over several of them, and
-a run on vast.ai can render its sample and probe songs on this PC's GPUs while the rented GPU keeps training. It can
-send you a text message when work ends, watch numbers on rented GPUs, keep track of what vast.ai costs, and put this
-PC to sleep or shut it down once all work is done. It also trains [YuE2](#yue2-0200) and [HeartMuLa](#heartmula-0210),
-so far checked on tiny test models only. MiniMax-Music3 is planned.
+- **Models:** ACE-Step 1.5 (2B and XL, MIT weights) with LoRA, LoKr or DoRA, and Stable Audio 3 (Small music, Small sound
+  effects and Medium) with LoRA or DoRA. It can also fully fine-tune either one.
+- **Prepares the songs:** writes the lyrics, captions, BPM and key a dataset is missing, splits songs into vocal and
+  instrumental stems, and finds near-duplicate songs.
+- **Trains and listens:** scores probe songs while it trains, lets you compare checkpoints by ear (blind if you like) and
+  races settings against each other.
+- **Rented GPUs:** trains on this PC's GPU or on GPUs rented from vast.ai, with a Fleet tab that queues runs and races
+  over several of them. A run on vast.ai can render its sample and probe songs on this PC's GPUs while the rented GPU
+  keeps training.
+- **Watches the work:** sends you a text message when work ends, watches numbers on rented GPUs, keeps track of what
+  vast.ai costs, and puts this PC to sleep or shuts it down once all work is done.
 
 </details>
 
@@ -25,16 +30,25 @@ so far checked on tiny test models only. MiniMax-Music3 is planned.
 
 ## What you need
 
-Windows or Linux, Python 3.10 to 3.12 and an NVIDIA GPU (16 GB is plenty for ACE-Step 1.5 2B), plus room for the model download and songs you have the rights to.
+- **Windows or Linux**, Python 3.10 to 3.12 and an NVIDIA GPU. 16 GB is plenty for ACE-Step 1.5 2B.
+- **Songs you have the rights to train on:** your own work, music licensed to you for this, or public-domain recordings.
+- **Disk space:** about 4 GB for setup (CUDA PyTorch and libraries), plus the model the first run downloads into the
+  Hugging Face cache:
+
+| Model | First download |
+| --- | --- |
+| ACE-Step 1.5 | about 11 GB (the XL model alone is a 20 GB download) |
+| Stable Audio 3 Small | about 3.5 GB |
+| Stable Audio 3 Medium | about 10.5 GB |
+| YuE2 | about 8 GB |
+| HeartMuLa | about 24.5 GB |
+| Lyrics and captions (optional) | the transcriber and the captioner about 22 GB each, Whisper about 3 GB |
 
 <details>
-<summary>More details</summary>
+<summary>How much GPU memory it uses</summary>
 
-- Windows or Linux, Python 3.10 to 3.12 and an NVIDIA GPU. A 16 GB card has room for ACE-Step 1.5 2B: on an
-  RTX 5090, whole songs of 3 to 4 minutes trained in about 5 GB and 30 second crops in about 6.5 GB.
-- About 4 GB for setup (CUDA PyTorch and libraries), plus the model the first run downloads into the Hugging Face
-  cache: about 11 GB for ACE-Step 1.5, 3.5 GB for Stable Audio 3 Small, 10.5 GB for Medium.
-- Songs you have the rights to train on: your own work, music licensed to you for this, or public-domain recordings.
+A 16 GB card has room for ACE-Step 1.5 2B. On an RTX 5090, whole songs of 3 to 4 minutes trained in about 5 GB and
+30 second crops in about 6.5 GB.
 
 </details>
 
@@ -42,11 +56,8 @@ Windows or Linux, Python 3.10 to 3.12 and an NVIDIA GPU (16 GB is plenty for ACE
 
 Install it from the launcher, pick your song folder in the Wizard, let **Prepare** fill in what's missing, then press **Start** and listen on the Monitor.
 
-<details>
-<summary>Show the steps</summary>
-
-1. Install it from the launcher, under **Training**, and launch it. An icon appears in the system tray (notification area) and the WebUI opens in your
-   browser at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both can run at once).
+1. Install it from the launcher, under **Training**, and launch it. An icon appears in the system tray (notification
+   area) and the WebUI opens in your browser at `http://localhost:7880`.
 2. **Wizard:** choose your song folder. It counts the songs and their lyrics and captions, reads your GPU, and fills
    in the Train page with starting settings.
 3. **Dataset:** press **Prepare missing only** to have lyrics, captions, BPM and key written for the songs that lack
@@ -56,17 +67,33 @@ Install it from the launcher, pick your song folder in the Wizard, let **Prepare
 5. **Monitor:** follow the loss and listen to the samples as they arrive. **Stop** ends early after saving a
    checkpoint and exporting the LoRA.
 
-Right-click the tray icon for **Open in browser**, **Open log** and **Quit**. **Quit** asks first while a job is running, because it ends that job. The log is `logs\webui.log`. To run the WebUI in a console window as before, turn on **Show console window** in the launcher or start it with `run_webui.bat --console`.
+<details>
+<summary>Tray icon, console window and log</summary>
 
-The WebUI has eight tabs: **Wizard**, **Dataset**, **Train**, **Monitor**, **Compare**, **Rent GPUs**, **Fleet** and
-**Settings**. Rent GPUs and Fleet are the vast.ai tabs; they are hidden when the WebUI runs on a vast.ai
-instance itself. **Settings** holds the look (dark or light), the output folder,
-a default dataset folder, the Hugging Face cache folder, the host and port (read only; set them with `--host` and
-`--port` when starting the WebUI, or give the port as the first argument of `run_webui.bat`) and the notification channels. The
-Stable Audio 3 licence is accepted in a dialog the first time you pick Stable Audio 3 on the Train page. The Wizard
-only offers the **Style LoRA** goal; Voice, Instrument and Remix LoRA say "Coming later". The app keeps its own state
-in `.webui_settings.json`, `.webui_notify.json`, `.webui_job.json`, `.webui_form.json` and `.webui_presets.json` in its
-folder (`RULZMUSIC_APP_DIR` moves it).
+- Right-click the tray icon for **Open in browser**, **Open log** and **Quit**.
+- **Quit** asks first while a job is running, because it ends that job.
+- The log is `logs\webui.log`.
+- To run the WebUI in a console window as before, turn on **Show console window** in the launcher or start it with
+  `run_webui.bat --console`.
+- RulZ AI Trainer uses port 7870, so both can run at once.
+
+</details>
+
+<details>
+<summary>The tabs</summary>
+
+The WebUI has nine tabs: **Wizard**, **Dataset**, **Train**, **Monitor**, **Compare**, **Try it**, **Rent GPUs**,
+**Fleet** and **Settings**.
+
+- **Rent GPUs** and **Fleet** are the vast.ai tabs; they are hidden when the WebUI runs on a vast.ai instance itself.
+- **Settings** holds the look (dark or light), the output folder, a default dataset folder, the Hugging Face cache folder,
+  the host and port, and the notification channels.
+- The host and port are read only there: set them with `--host` and `--port` when starting the WebUI, or give the port as
+  the first argument of `run_webui.bat`.
+- The **Stable Audio 3 licence** is accepted in a dialog the first time you pick Stable Audio 3 on the Train page.
+- The **Wizard** only offers the **Style LoRA** goal; Voice, Instrument and Remix LoRA say "Coming later".
+- The app keeps its own state in `.webui_settings.json`, `.webui_notify.json`, `.webui_job.json`, `.webui_form.json`,
+  `.webui_presets.json`, `.webui_queue.json` and `.webui_after_queue.json` in its folder (`RULZMUSIC_APP_DIR` moves it).
 
 </details>
 
@@ -74,20 +101,22 @@ folder (`RULZMUSIC_APP_DIR` moves it).
 
 One audio file per song, with a caption file and a lyrics file next to it. The app can write the missing ones for you.
 
-<details>
-<summary>More details</summary>
-
-One audio file per song (WAV, FLAC, MP3, OGG, M4A, AAC or Opus), with ACE-Step's sidecar files next to it:
-
 | File | What it holds |
 | --- | --- |
 | `song.caption.txt` | A description of the sound: genre, instruments, mood, tempo |
 | `song.lyrics.txt` | The lyrics with section tags such as `[Verse]` and `[Chorus]`; `[Instrumental]` or an empty file for none |
-| `song.json` | Optional: caption, bpm, keyscale, time signature, language, a custom tag |
+| `song.json` | Optional: caption, lyrics, bpm, keyscale, time signature, language, a custom tag |
 
-Subfolders are scanned too, and `song.lyrics` is read when `song.lyrics.txt` is missing. A caption file that is not empty,
-or any lyrics file (even an empty one), wins over the same field in `song.json`. Files and folders whose names start with a dot are skipped. The encoded copy of the songs is kept in `.rulz_cache`
-inside the folder and is made again when a song or its sidecars change.
+<details>
+<summary>More details</summary>
+
+- **Audio files:** WAV, FLAC, MP3, OGG, M4A, AAC or Opus. The files next to them are ACE-Step's sidecar files.
+- **Subfolders** are scanned too. Files and folders whose names start with a dot are skipped.
+- `song.lyrics` is read when `song.lyrics.txt` is missing.
+- **Which text wins:** a caption file that is not empty, or any lyrics file (even an empty one), wins over the same field
+  in `song.json`.
+- **The cache:** the encoded copy of the songs is kept in `.rulz_cache` inside the folder and is made again when a song or
+  its sidecars change.
 
 </details>
 
@@ -95,42 +124,48 @@ inside the folder and is made again when a song or its sidecars change.
 
 The **Prepare** card fills in what each song is missing: lyrics, language, a caption, BPM and key.
 
+- **Your own text is never replaced.** Where a song already has a caption, lyrics or a JSON value, the prepared text waits
+  next to yours with **Accept** and **Dismiss**.
+- **Check the text:** text from a model is marked **Read through** until you save the song or press **Looks right**.
+- **lrclib is off by default** because it sends each song's artist and title to that public service.
+- **Large downloads:** the transcriber and the captioner are about 22 GB each, Whisper about 3 GB, the first time they
+  are used.
+
 <details>
-<summary>More details</summary>
+<summary>What is written, and the buttons</summary>
 
-The **Prepare** card on the Dataset page fills in what each song is missing:
+| Field | Where it comes from |
+| --- | --- |
+| **Lyrics** with section tags | ACE-Step's own transcriber (the default) or Whisper large-v3. With the lrclib switch on, published lyrics from lrclib.net are used when they match the transcript |
+| **Language** | The transcriber |
+| **Caption** | ACE-Step's captioner |
+| **BPM** | A beat tracker (Beat This) |
+| **Key** | The song's harmony |
+| **Duration** | The file |
 
-- **Lyrics** with section tags, from ACE-Step's own transcriber (the default) or Whisper large-v3. With the lrclib
-  switch on, published lyrics from lrclib.net are used when they match the transcript; it is off by default because
-  it sends each song's artist and title to that public service.
-- **Language** from the transcriber, a **caption** from ACE-Step's captioner, **BPM** from a beat tracker (Beat This),
-  the **key** from the song's harmony, and the **duration**.
+- **Prepare all** does every song again (a field you dismissed stays dismissed while the song's audio is unchanged).
+- **Prepare missing only** does just the gaps, and **Prepare this song** one opened song. **Stop** ends the job.
+- **Save rights** stores where the music comes from (Own work, Licensed, Public domain or Other).
+- The **Encode** card turns the songs into the training cache (with a size estimate) before a run.
 
-**Prepare all** does every song again (a field you dismissed stays dismissed while the song's audio is unchanged), **Prepare missing only** just the gaps, and **Prepare this song** one opened
-song; **Stop** ends the job. **Save rights** stores where the music comes from (Own work, Licensed, Public domain or
-Other). The **Encode** card turns the songs into the training cache (with a size estimate) before a run.
+</details>
 
-Your own text is never replaced: where a song already has a caption, lyrics or a JSON value, the prepared text waits
-next to yours with **Accept** and **Dismiss**. Text from a model is marked **Read through** until you save the song or
-press **Looks right**.
+<details>
+<summary>Models, memory and accuracy</summary>
 
-The models download the first time (the transcriber and the captioner about 22 GB each, Whisper about 3 GB) and load
-one at a time; cards under 24 GB load them in 4 bit (about 10 GB in use). Preparation and training share the GPU, so
-the WebUI runs one job at a time.
-
-On 20 English benchmark songs, ACE-Step's transcriber missed 26.3% of the words and Whisper large-v3 28.4%, so ACE-Step
-is the default; it also writes the section tags and the language itself. Whisper is about four times faster.
+- The models load one at a time; cards under 24 GB load them in 4 bit (about 10 GB in use).
+- Preparation and training share the GPU, so the WebUI runs one job at a time.
+- On 20 English benchmark songs, ACE-Step's transcriber missed 26.3% of the words and Whisper large-v3 28.4%, so ACE-Step
+  is the default; it also writes the section tags and the language itself. Whisper is about four times faster.
 
 </details>
 
 ### Stems, duplicates and loudness
 
-Optional extras, all off by default: split songs into vocal and instrumental tracks, and find songs that are near-copies of each other.
+Optional extras, all off by default: split songs into vocal and instrumental tracks, and find songs that are near-copies of each other. Nothing is deleted.
 
 <details>
 <summary>More details</summary>
-
-Three more Prepare options, all off by default:
 
 - **Stems (vocals and instrumental):** HTDemucs (Meta's Demucs v4, MIT) writes a vocal and an instrumental stem of each
   song into `.rulz_stems` inside the folder (about 340 MB of models the first time; about 7 s a song on an RTX 5090).
@@ -139,8 +174,10 @@ Three more Prepare options, all off by default:
   song), so it stays off.
 - **Find duplicates:** compares every song with every other one using LAION's CLAP music-and-speech model (about
   780 MB) and lists pairs that sound almost the same under **Possible duplicates**, with two players and **Not the
-  same song**. Nothing is deleted. On the 20 benchmark songs it found all 80 altered copies (re-encoded, cut, quieter
-  or an excerpt) and flagged 1 of 270 comparisons of different songs.
+  same song**.
+- **How well it finds them:** on the 20 benchmark songs it found all 80 altered copies (re-encoded, cut, quieter or an
+  excerpt) and flagged 1 of 270 comparisons of different songs.
+- **Loudness** is a Train page setting: see **Loudness target** under [Settings worth knowing](#settings-worth-knowing).
 
 </details>
 
@@ -205,9 +242,14 @@ Checked so far with tests on the CPU only, not yet on Windows, on a GPU, on a re
 ### Health check (0.18.0)
 
 The **Health check** card on the Dataset page looks for songs that would train badly, on the CPU, without changing
-anything: files that do not decode, very short or silent songs, clipping, long silences, very quiet files, low sample
-rates, fake stereo, missing captions or lyrics, broken sidecars, and captions or lyrics shared by several songs. A
-second check only reads songs that changed, and the wizard says what the last check found.
+anything. It finds:
+
+- files that do not decode and broken sidecars;
+- very short or silent songs, long silences, clipping and very quiet files;
+- low sample rates and fake stereo;
+- missing captions or lyrics, and captions or lyrics shared by several songs.
+
+A second check only reads songs that changed, and the wizard says what the last check found.
 
 Since 0.24.11 it also flags captions and lyrics that are too long for the family chosen on the Train page: ACE-Step 1.5
 reads 256 tokens of the prompt (caption, BPM, key and length) and 512 of the lyrics, Stable Audio 3 reads 256 of the
@@ -219,7 +261,7 @@ estimate and says so; the trigger word counts too. The trainer logs a warning wh
 The settings that matter most: crop length, rank and learning rate, model variant, adapter type and base precision. The Wizard picks starting values for you.
 
 <details>
-<summary>More details</summary>
+<summary>Crops, rank, batch size, samples and variant</summary>
 
 - **Crop length:** 30 seconds per step is about twice as fast as whole songs. The wizard picks 30 s on cards under
   24 GB and whole songs on bigger ones.
@@ -227,8 +269,14 @@ The settings that matter most: crop length, rank and learning rate, model varian
 - **Batch size is always 1** (ACE-Step's model does not mask padding); use **Gradient accumulation** for a larger
   effective batch.
 - **Samples:** a set at the start (the model before training), every N steps and at the end.
-- **Variant:** train on **base** (recommended) or **sft**, of the 2B model or of **XL** (about 4B parameters, a 20 GB
-  download). Turbo is for fast generation, not for training.
+- **Variant:** train on **base** (recommended) or **sft**, of the 2B model or of **XL** (a decoder of about 4B parameters,
+  5B with its encoders; a 20 GB download). Turbo is for fast generation, not for training.
+
+</details>
+
+<details>
+<summary>Adapter, base weights, stems and loudness</summary>
+
 - **Adapter:** **LoRA** or **LoKr**, with **DoRA** optional on either. All load in ComfyUI; the PEFT folder is written
   for plain LoRA only. A LoKr wants a higher learning rate: start around 1e-3 (measured on 2B: 1e-4 barely changed
   the output, 1e-2 drifted away from the training songs).
@@ -237,35 +285,52 @@ The settings that matter most: crop length, rank and learning rate, model varian
 - **Train on:** full songs, or **Instrumental stems** for an instrumental LoRA (run Prepare with Stems first).
 - **Loudness target (LUFS):** empty leaves the songs as they are; a value such as -14 brings each song to that loudness
   before encoding. The files are not changed.
-- **Other Train page settings:** **Scheduler** (`constant`, `cosine` or `linear`), **Warm-up steps**, **Caption dropout**,
-  **Seed**, **Save every (steps)** (0 turns off the regular saves; a checkpoint is still saved at the end, at each probe set
-  of an adapter run with probes (not a full fine-tune), and when you stop the run) and a **Gradient checkpointing** switch. **Add prompt**
-  adds your own sample prompts (a name of up to 64 letters, digits, dots, dashes or underscores that starts with a letter or digit, a caption and
-  lyrics); with **Probes and scores** on
-  they are probed and scored too, otherwise they render as plain samples. **Config (read-only)** shows the YAML the run will use.
 - **Weight average (EMA decay, 0.19.0):** 0 (off) trains as before. A value such as 0.999 keeps a running average of
   the adapter weights; the samples, probes, checkpoints and the final export use the average, which is often smoother
   than the last step's weights. LoRA and LoKr only, not a full fine-tune. Not yet measured on real songs.
-- **Run on:** the **This PC** / **vast.ai** switch at the bottom of the Wizard and Train page. With **vast.ai** chosen, the
-  Wizard's **Create run** becomes **Send to vast.ai**; on the Train page **Start training** becomes **Send to
-  vast.ai** and **Add to the fleet queue** appears.
+
+</details>
+
+<details>
+<summary>Other Train page settings</summary>
+
+| Setting | What it does |
+| --- | --- |
+| **Scheduler** | `constant`, `cosine` or `linear` |
+| **Warm-up steps** | The learning rate rises over this many steps |
+| **Caption dropout** | The share of steps that train without the caption |
+| **Seed** | 0 or above |
+| **Save every (steps)** | 0 turns off the regular saves. A checkpoint is still saved at the end, when you stop the run, and at each probe set of an adapter run with probes (not a full fine-tune) |
+| **Gradient checkpointing** | A switch |
+| **Add prompt** | Adds your own sample prompts: a name, a caption and lyrics. The name has up to 64 letters, digits, dots, dashes or underscores and starts with a letter or digit. With **Probes and scores** on they are probed and scored too, otherwise they render as plain samples |
+| **Config (read-only)** | Shows the YAML the run will use |
+
+- **Run on:** the **This PC** / **vast.ai** switch at the bottom of the Wizard and Train page.
+- With **vast.ai** chosen, the Wizard's **Create run** becomes **Send to vast.ai**. On the Train page **Start training**
+  becomes **Send to vast.ai** and **Add to the fleet queue** appears.
 
 </details>
 
 ### Section crops (0.19.0)
 
-With 30 s crops, each crop is normally paired with the lyrics of the whole song, so the model hears a chorus while
-reading lyrics that start with the first verse. **Section crops** (ACE-Step 1.5, off by default) pairs each crop with
-the lines sung in it:
+**Section crops** (ACE-Step 1.5, off by default) pairs each 30 s crop with only the lyric lines sung in it. Whether it
+trains better LoRAs has not been measured yet.
 
-1. Tick **Time lyric lines** on the Prepare card. Whisper transcribes each song with timestamps and the song's own
-   lyrics are matched to it line by line (the lyrics are not changed). A song whose transcript matches fewer than half
-   of its lines gets no timings. They are made again when the lyrics or the song change, and a run on vast.ai takes
-   them along.
-2. Turn on **Section crops** on the Train page. Each crop then starts at a section (`[Verse]`, `[Chorus]` and so on)
-   with that section's lyrics. Songs without timings, and songs no longer than one crop, train as before.
+1. Tick **Time lyric lines** on the Prepare card.
+2. Turn on **Section crops** on the Train page. Turning it on or off encodes the songs again.
 
-Turning it on or off encodes the songs again. Whether it trains better LoRAs has not been measured yet.
+<details>
+<summary>How it works</summary>
+
+- **Why:** normally each crop is paired with the lyrics of the whole song, so the model hears a chorus while reading
+  lyrics that start with the first verse.
+- **Timing the lines:** Whisper transcribes each song with timestamps and the song's own lyrics are matched to it line by
+  line (the lyrics are not changed). A song whose transcript matches fewer than half of its lines gets no timings.
+- **Kept:** the timings are made again when the lyrics or the song change, and a run on vast.ai takes them along.
+- **Training:** each crop then starts at a section (`[Verse]`, `[Chorus]` and so on) with that section's lyrics. Songs
+  without timings, and songs no longer than one crop, train as before.
+
+</details>
 
 ## Continue a run (0.25.0)
 
@@ -355,26 +420,49 @@ Checked so far with tests on the CPU only, not yet on a GPU or on Windows.
 
 While it trains, the app renders a fixed set of test songs and scores them, so you can see whether the LoRA is learning your style.
 
+There is no automatic best checkpoint: compare by ear on the **Compare** page. A step is worth keeping when drift rises
+clearly above its spread and nothing is flagged.
+
 <details>
-<summary>More details</summary>
+<summary>The probe songs</summary>
 
-With **Probes and scores** on (the default), every sample step renders a fixed set of probe songs at 4 seeds and
-scores them: the first training song's caption with and without vocals, a neutral caption, and each held-out song's
-own caption and lyrics. One song in eight is held out of training automatically (6 songs or more); the **Held out**
-tick on the Dataset page changes the pick. Songs in a possible-duplicate pair (from the duplicate report; with no report
-nothing is excluded) are never picked automatically; if the one-in-eight rule picks none, the eligible song with the
-smallest hash is held out, and at least one song always stays for training. The Train page also has **Seeds**, a **Neutral caption**, a **Score device** (`auto` or `cpu`) and a tick
-for each score.
+With **Probes and scores** on (the default), every sample step renders a fixed set of probe songs at 4 seeds and scores
+them:
 
-Each render gets a style score (CLAP: how close it sounds to the training and held-out songs), a memorization check
-(does a 10 s stretch of its melody, in any key, or its sung words match a training song), lyric accuracy (Whisper,
-change since step 0) and Audiobox Aesthetics scores. The Monitor's **Scores** card shows each step's numbers with
-their spread over seeds, a drift chart and the step's renders with players.
+- the first training song's caption with and without vocals;
+- a neutral caption;
+- each held-out song's own caption and lyrics.
 
-There is no automatic best checkpoint: on a rented RTX 5090, style similarity on the in-style and held-out probes moved
-less with training than between seeds. The measurable sign of a LoRA learning the style was the neutral probe drifting
-toward the training songs. Compare by ear on the **Compare** page: a step is worth keeping when drift rises clearly
-above its spread and nothing is flagged. A probe set added about 55 s per sample step and peaked at 9.5 GB of GPU memory.
+**Held-out songs**
+
+- One song in eight is held out of training automatically (6 songs or more); the **Held out** tick on the Dataset page
+  changes the pick.
+- Songs in a possible-duplicate pair (from the duplicate report; with no report nothing is excluded) are never picked
+  automatically.
+- If the one-in-eight rule picks none, the eligible song with the smallest hash is held out, and at least one song always
+  stays for training.
+
+The Train page also has **Seeds** (at most 64), a **Neutral caption**, a **Score device** (`auto` or `cpu`) and a tick for
+each score.
+
+</details>
+
+<details>
+<summary>The scores and what they tell</summary>
+
+| Score | What it says |
+| --- | --- |
+| Style (CLAP) | How close it sounds to the training and held-out songs |
+| Memorization check | Does a 10 s stretch of its melody, in any key, or its sung words match a training song |
+| Lyric accuracy | Whisper's reading of the vocals, as a change since step 0 |
+| Audiobox Aesthetics | Sound quality scores |
+
+- **On the Monitor:** the **Scores** card shows each step's numbers with their spread over seeds, a drift chart and the
+  step's renders with players.
+- **Measured on a rented RTX 5090:** style similarity on the in-style and held-out probes moved less with training than
+  between seeds. The measurable sign of a LoRA learning the style was the neutral probe drifting toward the training
+  songs.
+- **Cost:** a probe set added about 55 s per sample step and peaked at 9.5 GB of GPU memory.
 
 </details>
 
@@ -383,19 +471,34 @@ above its spread and nothing is flagged. A probe set added about 55 s per sample
 Play two test renders side by side (blind if you like), vote, and keep the checkpoint you like best.
 
 <details>
-<summary>More details</summary>
+<summary>How comparing works</summary>
 
 The **Compare** page plays two probe renders of the same probe and seed side by side: two steps of one run, or the same
 step of two runs. One play button and seek bar drive both, **A** / **B** (or **F**) picks which one you hear, and both
 play at the same loudness. **Blind mode** hides which is which until you vote (keys 1, 2, 3); the **Votes** panel
 tallies blind votes per run and step.
 
-Every scored step keeps a checkpoint (about 66 MB). **Keep this one** exports that step's LoRA next to the run as
-`<run name>-chosen.safetensors`. For ACE-Step a plain LoRA also gets `<run name>-chosen_peft/` (LoKr and DoRA have only
-the single file). Stable Audio 3 writes no PEFT folder: it writes the ComfyUI file, `<run name>-chosen_sa3.safetensors`,
-the Notice and the licence copy, for LoRA and DoRA alike. These are the same files as the run's own export. The step's checkpoint must be on this PC: for a vast.ai run, download the
-checkpoints first; for Stable Audio 3 the base model must also be in this PC's Hugging Face cache. The **Keep this
-one** buttons sit in the **Votes** panel, outside blind mode.
+</details>
+
+<details>
+<summary>What Keep this one writes</summary>
+
+Every scored step keeps a checkpoint (about 66 MB). **Keep this one** exports that step's LoRA next to the run, the same
+files as the run's own export:
+
+| LoRA | Files |
+| --- | --- |
+| ACE-Step LoRA | `<run name>-chosen.safetensors` and `<run name>-chosen_peft/` |
+| ACE-Step LoKr and DoRA | Only the single file |
+| Stable Audio 3, LoRA and DoRA alike | The ComfyUI file, `<run name>-chosen_sa3.safetensors`, the Notice and the licence copy; no PEFT folder |
+| HeartMuLa | `<run name>-chosen.safetensors` and `<run name>-chosen_peft/` |
+| YuE2 | Only the single file |
+
+ACE-Step and Stable Audio 3 also get the ComfyUI workflow, `<run name>-chosen.workflow.json`.
+
+- **For a vast.ai run** the step's checkpoint must be on this PC: download the checkpoints first.
+- **For Stable Audio 3** the base model must also be in this PC's Hugging Face cache.
+- The **Keep this one** buttons sit in the **Votes** panel, outside blind mode.
 
 </details>
 
@@ -426,23 +529,39 @@ say who was who. The votes also count in that panel. A song whose render file is
 
 ## Try it (0.19.0)
 
-The **Try it** page renders a run's LoRA from your own prompts without a training run: pick a run and a checkpoint,
-write up to four prompts (caption and lyrics) and press **Render**. Each prompt is rendered without the LoRA first and
-then at each strength, all with the same seed, so the only difference is the LoRA. **Strength sweep** fills in 0.5,
-0.75, 1 and 1.25: a LoRA that sounds best below 1 was trained too hard, one that needs more than 1 too little.
-It is a GPU job like training. For a full fine-tune, use one of its extracted LoRAs as a
-[LoRA file](#try-a-lora-file-0310). Not yet run with real models.
+The **Try it** page renders a run's LoRA from your own prompts without a training run. It is a GPU job like training. For a
+full fine-tune, use one of its extracted LoRAs as a [LoRA file](#try-a-lora-file-0310). Not yet run with real models.
 
-**ComfyUI workflow at X** (ACE-Step 1.5 and Stable Audio 3; one button per prompt and strength) writes a workflow for
-what you heard: that checkpoint, strength, prompt, seed, length, sampler steps and guidance. A checkpoint that is not the
-run's final one is exported first as `<name>-step<step>.safetensors`; copy the LoRA the message names into
-`ComfyUI/models/loras`. ComfyUI runs its own sampler, so the song is close, not identical, and ACE-Step's node gets the
-first training song's BPM, key and time signature. Checked on the CPU only, not yet loaded into ComfyUI.
+1. Pick a run and a checkpoint.
+2. Write up to four prompts (caption and lyrics).
+3. Press **Render**.
+
+<details>
+<summary>Strengths and workflow</summary>
+
+- Each prompt is rendered without the LoRA first and then at each strength, all with the same seed, so the only
+  difference is the LoRA.
+- **Strength sweep** fills in 0.5, 0.75, 1 and 1.25: a LoRA that sounds best below 1 was trained too hard, one that needs
+  more than 1 too little.
+- **ComfyUI workflow at X** (ACE-Step 1.5 and Stable Audio 3; one button per prompt and strength) writes a workflow for
+  what you heard: that checkpoint, strength, prompt, seed, length, sampler steps and guidance.
+- A checkpoint that is not the run's final one is exported first as `<name>-step<step>.safetensors`; copy the LoRA the
+  message names into `ComfyUI/models/loras`.
+- ComfyUI runs its own sampler, so the song is close, not identical, and ACE-Step's node gets the first training song's BPM,
+  key and time signature. Checked on the CPU only, not yet loaded into ComfyUI.
+
+</details>
 
 ### Try a LoRA file (0.31.0)
 
 Choose **LoRA files** at the top of the Try it page, then paste the path of a `.safetensors` file or pick one under **From
 your runs**. The page says what the file is, or why it cannot be used. The model and its variant come from the file.
+
+**What does not work:** ACE-Step DoRA, YuE2 and HeartMuLa files (use the run's checkpoint) and files from other tools.
+Tested on the CPU only, with tiny stand-in models.
+
+<details>
+<summary>What works, and two files at once</summary>
 
 - **What works:** files this app made for ACE-Step 1.5 (LoRA, LoKr) and Stable Audio 3 (LoRA, DoRA), also the LoRAs
   extracted from a full fine-tune. Stable Audio 3 needs `<name>_sa3.safetensors`; choosing `<name>.safetensors` uses the
@@ -453,17 +572,30 @@ your runs**. The page says what the file is, or why it cannot be used. The model
   that do not fit the model completely.
 - Only real safetensors files are read, checked by their contents, and nothing in a file is ever run.
 
-The songs go to `_lora_files/tryit` in the output folder. Tested on the CPU only, with tiny stand-in models.
+The songs go to `_lora_files/tryit` in the output folder.
+
+</details>
 
 ### Publish to Hugging Face (0.19.0)
 
-The **Publish to Hugging Face** card at the bottom of the Try it page uploads one of a run's LoRAs to a model
-repository on your Hugging Face account (signed in with `HF_TOKEN` or `hf auth login`): the LoRA, its ComfyUI
-workflow, Stable Audio 3's licence files when it has them, and a model card with the base model, the settings, the
-custom tag and the rights you recorded. **Preview** shows the card and the files first; nothing is uploaded before you
-confirm. A new repository is private unless you turn **Private** off. Your songs, captions, lyrics and local paths are
-never uploaded; sample renders only when you tick them. A run whose rights are unknown is refused. Checked with tests
-only: nothing has been uploaded to Hugging Face yet.
+The **Publish to Hugging Face** card at the bottom of the Try it page uploads one of a run's LoRAs to a model repository
+on your Hugging Face account (signed in with `HF_TOKEN` or `hf auth login`).
+
+- **Preview** shows the card and the files first; nothing is uploaded before you confirm.
+- **A new repository is private** unless you turn **Private** off.
+- **Never uploaded:** your songs, captions, lyrics and local paths. The caption and lyrics in the ComfyUI workflow are
+  emptied in the uploaded copy; your own copy does not change.
+- **Sample renders** go up only when you tick them.
+- A run whose rights are unknown is refused.
+- **Not checked yet:** tests only, nothing has been uploaded to Hugging Face yet.
+
+<details>
+<summary>What is uploaded</summary>
+
+The LoRA, its ComfyUI workflow, Stable Audio 3's licence files when it has them, and a model card with the base model, the
+settings, the custom tag and the rights you recorded.
+
+</details>
 
 ## Races
 
@@ -472,34 +604,40 @@ Train the same songs 2 to 4 times with one setting changed and compare the resul
 <details>
 <summary>More details</summary>
 
-The **Race** group on the Train page trains the same dataset 2 to 4 times with one setting changed (LoRA rank, learning
-rate, crop length, timestep mode, steps, or the adapter: LoRA against LoKr for ACE-Step, LoRA against DoRA (rows) for Stable Audio 3, with a learning
-rate per value such as
-`lokr@1e-3`), one run after another, each with the same probes, seeds and held-out songs.
-With rank, alpha follows it so the LoRA's strength stays the same. The Monitor follows the current run; **Stop** ends it
-and cancels the rest. Compare the runs on the Compare page.
+The **Race** group on the Train page changes one setting:
+
+- LoRA rank (alpha follows it, so the LoRA's strength stays the same), learning rate, crop length, timestep mode or steps;
+- the weight average (EMA decay);
+- the adapter: LoRA against LoKr for ACE-Step, LoRA against DoRA (rows) for Stable Audio 3. Only here each value can have
+  its own learning rate, such as `lokr@1e-3`.
+
+The runs train one after another, each with the same probes, seeds and held-out songs. The Monitor follows the current
+run; **Stop** ends it and cancels the rest. Compare the runs on the Compare page.
 
 </details>
 
 ## Stable Audio 3
 
-The second model: instrumental music and sound effects from a caption, no lyrics. Its licence is free below US$1M a year after registering.
-
-<details>
-<summary>More details</summary>
-
-Choose **Stable Audio 3** at the top of the Train page or in the wizard. It makes instrumental music and sound effects
-from a caption; lyrics are not used, so there are no lyric probes or scores.
+The second model: instrumental music and sound effects from a caption, no lyrics. Choose **Stable Audio 3** at the top of
+the Train page or in the wizard.
 
 - **Licence:** the weights are under the Stability AI Community License (free for research, non-commercial use and
-  commercial use below US$1M a year after
-  [registering with Stability](https://stability.ai/community-license)); the text encoder is under the Gemma Terms
-  of Use. The app shows a summary with links the first time and downloads nothing until you accept. A LoRA you share
-  must travel with the Notice file and licence copy the app writes next to it, and say "Powered by Stability AI".
+  commercial use below US$1M a year after [registering with Stability](https://stability.ai/community-license)); the text
+  encoder is under the Gemma Terms of Use. The app shows a summary with links the first time and downloads nothing until
+  you accept.
+- **A LoRA you share** must travel with the Notice file and licence copy the app writes next to it, and say "Powered by
+  Stability AI".
+
+<details>
+<summary>Variants, training and measurements</summary>
+
+- **No lyrics:** they are not used, so there are no lyric probes or scores.
 - **Variants:** Small music and Small sound effects (about 0.6B parameters, up to 120.7 s) and Medium (about 2.3B, up
   to 380.4 s). **Adapter:** LoRA (rank 16) or DoRA.
 - **Training** follows Stability's own LoRA training (its timestep sampling, 10% of steps without the caption, its
-  masks, AdamW without clipping), on whole songs up to the variant's length in the example config. The WebUI starts at 30 s crops, and the Wizard picks whole songs only when the card reports 23.5 GiB or more (so 24 GB cards count).
+  masks, AdamW without clipping).
+- **Crop length:** the example config trains on whole songs up to the variant's length. The WebUI starts at 30 s crops,
+  and the Wizard picks whole songs only when the card reports 23.5 GiB or more (so 24 GB cards count).
 - **Measured on a rented RTX 5090:** the model, text encoder, audio codec and training loss match Stability's code
   exactly on the real weights of all three variants. Small trained whole songs in about 2.2 GB; a Medium run on whole
   songs with probes peaked at 10.1 GB. A 16 GB card has not been tried.
@@ -510,33 +648,49 @@ from a caption; lyrics are not used, so there are no lyric probes or scores.
 
 ## YuE2 (0.20.0)
 
-Choose **YuE2** at the top of the Train page (the wizard offers ACE-Step 1.5 and Stable Audio 3 only). YuE2-3B makes
-songs with vocals from a caption and lyrics in two stages: one expert writes the song as codec tokens, a second turns
-them into 48 kHz audio. One LoRA trains both (rank 16, 60 s crops by default).
+YuE2-3B makes songs with vocals from a caption and lyrics. Choose **YuE2** at the top of the Train page (the wizard offers
+ACE-Step 1.5 and Stable Audio 3 only).
 
-- **Licence:** the weights are under CC BY-NC 4.0: a LoRA trained on them, and the songs made with it, may not be used
-  commercially. Choosing YuE2 shows this and asks you to confirm; nothing is downloaded before that. The first run
-  downloads about 8 GB.
-- **Training:** batch size 1, no caption dropout. Songs need captions and lyrics.
+- **Licence:** the weights are under CC BY-NC 4.0: a LoRA trained on them, and the songs made with it, **may not be used
+  commercially**. Choosing YuE2 shows this and asks you to confirm; nothing is downloaded before that.
+- **Songs need captions and lyrics.**
+- **Download:** the first run downloads about 8 GB.
+- **Not checked yet:** YuE2 has only been run on a tiny model in the tests, not on the real weights, and its LoRA has not
+  been loaded in ComfyUI.
+
+<details>
+<summary>How it trains and what it writes</summary>
+
+- **Two stages:** one expert writes the song as codec tokens, a second turns them into 48 kHz audio. One LoRA trains both
+  (rank 16, 60 s crops by default).
+- **Training:** batch size 1, no caption dropout.
+- **MERT**, the model that reads the songs for training, is pinned to one reviewed revision.
 - **Exports:** `<name>.safetensors` with ComfyUI's YuE2 key names. Keep this one and Try it work as for the other
   families; **Render on this PC** does not support YuE2 yet.
-- **Not checked yet:** YuE2 has only been run on a tiny model in the tests, not on the real weights, and its LoRA has
-  not been loaded in ComfyUI.
+
+</details>
 
 ## HeartMuLa (0.21.0)
 
-Choose **HeartMuLa** at the top of the Train page. HeartMuLa-oss-3B makes songs with vocals from style tags and
-lyrics, frame by frame (HeartCodec's 8 codebooks at 12.5 frames a second). One LoRA trains its backbone and its
-codebook decoder (rank 16, 120 s from the start of each song by default).
+HeartMuLa-oss-3B makes songs with vocals from style tags and lyrics. Choose **HeartMuLa** at the top of the Train page.
 
-- **Licence:** Apache-2.0. The first run downloads about 24.5 GB.
+- **Licence:** Apache-2.0.
+- **Download:** the first run downloads about 24.5 GB.
+- **No ComfyUI:** ComfyUI has no built-in HeartMuLa nodes.
+- **Not checked yet:** only run on a tiny model in the tests, not on the real weights.
+
+<details>
+<summary>How it trains and what it writes</summary>
+
+- **The model** writes a song frame by frame (HeartCodec's 8 codebooks at 12.5 frames a second). One LoRA trains its
+  backbone and its codebook decoder (rank 16, 120 s from the start of each song by default).
 - **Training:** HeartMuLa published no training code, so the app trains on what its generation code reads: the
   caption as tags, the lyrics, then the song's codec tokens. Every crop starts at the song start; 10% of steps train
   without the prompt so guidance keeps working.
-- **Exports:** `<name>.safetensors` and a `<name>_peft/` folder (HeartMuLa has no LoRA format of its own and ComfyUI
-  has no built-in HeartMuLa nodes). Keep this one and Try it work; **Render on this PC** does not support HeartMuLa
-  yet.
-- **Not checked yet:** only run on a tiny model in the tests, not on the real weights.
+- **Exports:** `<name>.safetensors` and a `<name>_peft/` folder (HeartMuLa has no LoRA format of its own). Keep this one
+  and Try it work; **Render on this PC** does not support HeartMuLa yet.
+
+</details>
 
 ## The LoRA
 
@@ -545,54 +699,85 @@ What each run saves: a `.safetensors` file for ComfyUI, plus a format for the mo
 <details>
 <summary>More details</summary>
 
-Each ACE-Step run writes `<name>.safetensors`, which loads with ComfyUI's LoRA loader on ACE-Step 1.5, and
-`<name>_peft/`, a PEFT adapter folder for ACE-Step's own tools. A Stable Audio 3 run writes `<name>.safetensors` for
-ComfyUI, `<name>_sa3.safetensors` for Stability's own code, `<name>.NOTICE.txt` and `<name>.LICENSE.md`. In ComfyUI,
-Stable Audio 3 DoRA files load exactly on the base model they were trained on and closely on the tuned models. All
-record the base model, the training settings and the dataset's rights.
+| Run | Files |
+| --- | --- |
+| ACE-Step | `<name>.safetensors`, which loads with ComfyUI's LoRA loader on ACE-Step 1.5, and for a plain LoRA `<name>_peft/`, a PEFT adapter folder for ACE-Step's own tools |
+| Stable Audio 3 | `<name>.safetensors` for ComfyUI, `<name>_sa3.safetensors` for Stability's own code, `<name>.NOTICE.txt` and `<name>.LICENSE.md` |
+| YuE2 and HeartMuLa | See [YuE2](#yue2-0200) and [HeartMuLa](#heartmula-0210) |
 
-Since 0.18.0 every exported LoRA (the run's own, each kept checkpoint and each **Keep this one**) also gets
-`<name>.workflow.json`: a ComfyUI workflow with the base model, the LoRA at strength 1 and a first prompt from your
-samples or your first song. Drag it into ComfyUI; a note in it lists the model files it expects. These workflows have
-not yet been run in ComfyUI itself.
+- In ComfyUI, Stable Audio 3 DoRA files load exactly on the base model they were trained on and closely on the tuned
+  models.
+- All record the base model, the training settings and the dataset's rights.
+
+**ComfyUI workflow (0.18.0)**
+
+- Every exported ACE-Step 1.5 and Stable Audio 3 LoRA (the run's own, each kept checkpoint and each **Keep this one**)
+  also gets `<name>.workflow.json`. YuE2 and HeartMuLa have none.
+- It holds the base model, the LoRA at strength 1 and a first prompt from your samples or your first song that is not held
+  out.
+- Drag it into ComfyUI; a note in it lists the model files it expects.
+- These workflows have not yet been run in ComfyUI itself.
 
 </details>
 
 ## Full fine-tune
 
-Instead of a LoRA, train the model's own weights, a window of layers at a time so it fits your card.
+Instead of a LoRA, train the model's own weights, a window of layers at a time so it fits your card. It works for ACE-Step
+1.5 and Stable Audio 3.
+
+- **There are no checkpoint folders.** A save writes the weight change as a delta file of several GB.
+- **It cannot be resumed exactly:** to continue, press **Continue** on the run's Monitor page or pick a saved
+  delta. That starts with a fresh optimizer.
+- **Not better by default:** in one short comparison it did about as much as a rank-64 LoRA.
+- **Not yet run on a GPU:** ACE-Step XL and Stable Audio 3 Medium (several windows).
 
 <details>
-<summary>More details</summary>
+<summary>Settings</summary>
 
-Instead of a LoRA, the **Full fine-tune** card on the Train page (or `finetune: {enabled: true}` in a config) trains the
-model's own Linear weights: the decoder's attention for ACE-Step 1.5 (bf16 or int8 base), the DiT's Linear layers for
-Stable Audio 3. The weights train **a window of layers at a time**:
+The **Full fine-tune** card on the Train page (or `finetune: {enabled: true}` in a config) trains the model's own Linear
+weights: the decoder's attention for ACE-Step 1.5 (bf16 or int8 base), the DiT's Linear layers for Stable Audio 3.
 
-- **Window size** is Auto by default: the GPU memory free after the model loads, less a reserve. When everything fits
-  one window nothing rotates; otherwise each window trains **Steps per window** steps (at least 25), and the next one
-  comes up with a fresh optimizer while the learning-rate schedule goes on.
-- Turning it on sets lr 1e-5 and Adafactor (both can be changed; 1e-5 is not yet measured for music). **Anchor** pulls
-  the weights a little toward the original after each step.
-- LoRA rank, LoKr, DoRA and races are switched off, and there are no checkpoint folders. A save writes
-  `finetune-delta.safetensors` (the weight change, several GB) and one LoRA per **extract rank** (default 64) through
-  the usual ComfyUI and official exports. A final save is named `<name>-ft-r<rank>`, an intermediate one
-  `<name>-ft-step<NNNNNN>-r<rank>`; ACE-Step writes `.safetensors` plus a `_peft` folder, Stable Audio 3 the ComfyUI
-  file, the `_sa3.safetensors` file, the Notice and the licence copy. **Reserve (GB)**
-  sets the memory kept for activations and sample renders, **Optimizer** is Adafactor (lowest memory) or AdamW, and
-  **Keep the delta file** can be switched off. To continue a run, press **Continue** on its Monitor page or pick a saved
-  delta (a fresh optimizer, not an exact resume).
+- **Window size** is Auto by default: the GPU memory free after the model loads, less a reserve. **Reserve (GB)** sets the
+  memory kept for activations and sample renders.
+- **Rotation:** when everything fits one window nothing rotates; otherwise each window trains **Steps per window** steps
+  (at least 25), and the next one comes up with a fresh optimizer while the learning-rate schedule goes on.
+- **Learning rate:** turning it on sets lr 1e-5 and Adafactor (both can be changed; 1e-5 is not yet measured for music).
+- **Optimizer** is Adafactor (lowest memory) or AdamW.
+- **Anchor** pulls the weights a little toward the original after each step.
+- **Switched off:** LoRA rank, LoKr, DoRA and races.
+
+</details>
+
+<details>
+<summary>Files it writes</summary>
+
+- **A save** writes `finetune-delta.safetensors` and one LoRA per **extract rank** (default 64) through the usual ComfyUI
+  and official exports. **Keep the delta file** can be switched off.
+- **Names:** a final save is named `<name>-ft-r<rank>`, an intermediate one `<name>-ft-step<NNNNNN>-r<rank>`.
+- **Formats:** ACE-Step writes `.safetensors` plus a `_peft` folder, Stable Audio 3 the ComfyUI file, the
+  `_sa3.safetensors` file, the Notice and the licence copy.
+- **Continuing:** press **Continue** on the run's Monitor page or pick a saved delta (a fresh optimizer, not an exact
+  resume).
 - **Extract a LoRA from a delta** (Train page, or `python -m rulzmusic.extract_finetune <delta> --rank 32 64`) makes
   other ranks without loading the model.
 - On vast.ai the delta is its own download kind (**Fine-tune delta**, off unless chosen); the extracted LoRAs come
   with the exported LoRA.
 
-Measured on a rented RTX 5090, 30 s clips, batch 1: ACE-Step 1.5 base (2B) trains 604M weights in one window of
-6.75 GiB at about 0.45 s per step (1.2 GB delta, int8 base the same); Stable Audio 3 Small trains 459M weights in one
-window of 5.1 GiB at about 0.36 s per step (0.9 GB delta). A forced 3-window run rotated on schedule, and extracted
-files matched ComfyUI's key map on every layer. In one short comparison (ACE-Step 2B, 10 songs, 200 steps) the
-fine-tune and a rank-64 LoRA moved the renders toward held-out songs by about as much, so do not assume either is
-better. Not yet run on a GPU: ACE-Step XL and Stable Audio 3 Medium (several windows).
+</details>
+
+<details>
+<summary>Measurements</summary>
+
+On a rented RTX 5090, 30 s clips, batch 1:
+
+| Model | Weights trained | Window | Speed | Delta |
+| --- | --- | --- | --- | --- |
+| ACE-Step 1.5 base (2B); int8 base the same | 604M | one of 6.75 GiB | about 0.45 s per step | 1.2 GB |
+| Stable Audio 3 Small | 459M | one of 5.1 GiB | about 0.36 s per step | 0.9 GB |
+
+- A forced 3-window run rotated on schedule, and extracted files matched ComfyUI's key map on every layer.
+- In one short comparison (ACE-Step 2B, 10 songs, 200 steps) the fine-tune and a rank-64 LoRA moved the renders toward
+  held-out songs by about as much, so do not assume either is better.
 
 </details>
 
@@ -600,68 +785,120 @@ better. Not yet run on a GPU: ACE-Step XL and Stable Audio 3 Medium (several win
 
 Train on a GPU rented from vast.ai: this PC keeps the songs and results, the rented GPU only trains.
 
-<details>
-<summary>More details</summary>
+**You need**
 
-The app can train on a GPU rented from [vast.ai](https://vast.ai). The PC keeps the dataset, the settings and the
-results; the instance only trains, reached over ssh. You need a vast.ai account with credit, its API key stored with
-`vastai set api-key <key>` (the Rent GPUs page shows how), and this PC's ssh key on the account (the app offers to add
-it).
+- a vast.ai account with credit;
+- its API key stored with `vastai set api-key <key>` (the Rent GPUs page shows how);
+- this PC's ssh key on the account (the app offers to add it);
+- for Stable Audio 3, an `HF_TOKEN` in your vast.ai account's environment variables.
+
+**What keeps costing money**
+
+- Instances bill while idle, and a stopped one still bills for its disk until you destroy it.
+- *Leave it running*, and a rent from the Rent GPUs page without a run, have no timer that stops the machine.
+- An instance you start by hand and then leave idle keeps billing until you stop it, as long as the app is open.
+- If the app says the instance cannot stop itself, keep this PC on until the run is done.
+- The stop timer cannot see other work of yours on the machine (a terminal, Jupyter): leave the app open while you do
+  that.
+
+<details>
+<summary>Renting and sending a run</summary>
+
+The app rents a GPU from [vast.ai](https://vast.ai) and reaches it over ssh. The PC keeps the dataset, the settings and the
+results.
 
 - **Rent GPUs** lists offers with their price, rents from a confirmed click after reading the price again (it refuses a
-  rise above 0.5%), and starts, stops or destroys this app's own instances. Instances bill while idle; a stopped one
-  still bills for its disk.
-- **Send to vast.ai** on the Train page or in the wizard sends one run to an instance you pick or a new rental. The
-  dialog shows what goes up (the dataset with its stems; the encode cache stays here), the settings that change, what
-  happens after the run (stop the instance, destroy it, or leave it running, always after every result is downloaded)
-  and the cost; a safety stop on the instance tries to stop it after idle minutes (default 60, 10 to 1440; shown for Stop and
-  Destroy), and if the instance cannot stop itself the app warns you to keep this PC on until the run is done.
-  Pick **vast.ai** in the **This PC** / **vast.ai** switch first: that turns **Start training** into **Send to vast.ai**. A Stable Audio 3 send carries
-  your licence acceptance, and the instance downloads the weights with the `HF_TOKEN` from your vast.ai account's
-  environment variables.
-- **A machine this PC never reaches stops itself** (0.23.0). A machine rented with stop or destroy carries a timer in
-  its own start-up: when this PC does not connect within the idle minutes of the dialog (never less than 30), because
-  it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once the Music
-  Trainer is installed there, the safety stop above takes over. The timer runs again each time such a machine is started
-  later, for as long as this PC does not connect; **Keep running** switches it off for good. While the app is open and
-  sees the machine, that counts as connected: one you start by hand and then leave idle keeps billing until you stop
-  it. The timer never stops a machine on which a RulZ trainer is working (a run, a race, dataset preparation, Try it), and it
-  never destroys one: the disk of a stopped machine still bills until you destroy it. Other work of yours there (a
-  terminal, Jupyter) it cannot see: leave the app open while you do that. *Leave it running* and a rent from the Rent
-  GPUs page without a run have no timer, and the dialogs say so. They also say when the timer cannot be added to your own
-  vast.ai template, and when a stopped machine you start has none. On a machine RulZ AI Trainer rented, this app
-  switches nothing on or off: that app's own timer stays, and knows that this PC is there while this app works on it.
-- **An interrupted instance** (a lost bid or a host reboot) that comes back with no run going fails the send, which
-  says what **Retry** does: before the run started it goes on from the failed step; after it, it never trains again.
-  Saved checkpoints stay on the instance's disk until you destroy it (**Download files** on the Fleet tab).
+  rise above 0.5%), and starts, stops or destroys this app's own instances.
+- **Send to vast.ai** on the Train page or in the wizard sends one run to an instance you pick or a new rental. Pick
+  **vast.ai** in the **This PC** / **vast.ai** switch first: that turns **Start training** into **Send to vast.ai**. One
+  send per instance at a time.
+- **The dialog shows** what goes up (the dataset with its stems; the encode cache stays here), the settings that change,
+  the cost, and what happens after the run: stop the instance, destroy it, or leave it running, always after every result
+  is downloaded.
+- **Safety stop:** the instance tries to stop itself after idle minutes (default 60, 10 to 1440; shown for Stop and
+  Destroy).
+- **Stable Audio 3:** a send carries your licence acceptance, and the instance downloads the weights with your account's
+  `HF_TOKEN`.
+- **An interrupted instance** (a lost bid or a host reboot) that comes back with no run going fails the send, which says
+  what **Retry** does: before the run started it goes on from the failed step; after it, it never trains again. Saved
+  checkpoints stay on the instance's disk until you destroy it (**Download files** on the Fleet tab).
 - **Install:** an instance without the Music Trainer gets it after a confirm (into `/workspace/RulzMusicTrainer`, with
   its own Python environment, about 10 minutes).
 - **Results:** the run shows on the Monitor and Compare pages while it trains; logs, samples and the exported LoRA
   download into `<output folder>/<run name>/`. **Stop** on the Monitor stops that run on the instance and keeps its
   export.
-- **With RulZ AI Trainer on the same account:** the apps keep their state apart and never take each other's instances
-  (this app's rentals are labelled `rulz-music-...`; RulZ AI Trainer 4.12.2 and newer skip them). On a RulZ AI Trainer
-  instance the Music Trainer installs beside it, always leaves it running, never relabels it, and does not start a run
-  while RulZ AI Trainer trains there.
-- **Races on vast.ai:** Send to vast.ai with the Race group filled sends the whole race to one instance (its runs one
-  after another). On the Fleet tab a race can also be split: each run on its own instance, at the same time. The
-  Monitor shows the race with its runs and a **Stop the whole race** button; Compare groups its runs. A race counts as
-  finished only when every run is downloaded, so an after-run stop or destroy never comes between runs.
-- One send per instance at a time.
-- **Spend** (Rent GPUs page): what vast.ai costs, recorded from the account reads the page already makes (billed
-  charges at most every 15 minutes, Refresh at most once a minute). Today, 7 and 30 days for the whole account; tables
-  per instance and per run for this app's own rentals only (an instance shared with RulZ AI Trainer is listed once and
-  marked). A **daily budget** and a **credit alert** send a notification; both are about the whole account. Nothing
-  is recorded while the WebUI is closed.
-- **Models from a Hugging Face bucket:** a template made with `MODEL_BUCKET=<namespace/name>` syncs that bucket into
-  `/workspace/RulzMusicTrainer/models/bucket` in the background on first boot. A private bucket needs `HF_TOKEN` in
-  the account's environment variables. A run uses the files only when its model folders point there, and such a run
-  keeps its sample and probe sets on the instance.
-- **Checked on rented RTX 5090s:** in 0.8 on one set up by RulZ AI Trainer's template (the install beside RulZ AI
-  Trainer, an ACE-Step run, an instrumental-stems run stopped from the Monitor, a Stable Audio 3 Small run); in 0.9 on
-  two from this app's own template (first boot, the Fleet tab, a split race, a whole race, Stop the whole race, a run
-  report, Remove into the Recycle Bin). Not yet tried: renting from the app, the after-run stop or destroy, and Update
-  and Reboot from the Fleet tab.
+
+</details>
+
+<details>
+<summary>A machine this PC never reaches stops itself (0.23.0)</summary>
+
+A machine rented with stop or destroy carries a timer in its own start-up.
+
+- **When it stops:** this PC does not connect within the idle minutes of the dialog (never less than 30), because it went
+  off or lost its connection right after the rent. The machine then stops itself and the send says so.
+- **After the install:** once the Music Trainer is installed there, the safety stop above takes over.
+- **Later starts:** the timer runs again each time such a machine is started later, for as long as this PC does not
+  connect; **Keep running** switches it off for good.
+- **What counts as connected:** the app is open and sees the machine.
+- **What it never does:** it never stops a machine on which a RulZ trainer is working (a run, a race, dataset
+  preparation, Try it), and it never destroys one.
+- **What the dialogs say:** when there is no timer, when it cannot be added to your own vast.ai template, and when a
+  stopped machine you start has none.
+- **Machines RulZ AI Trainer rented:** this app switches nothing on or off there. That app's own timer stays, and knows
+  that this PC is there while this app works on it.
+
+</details>
+
+<details>
+<summary>Races, and RulZ AI Trainer on the same account</summary>
+
+**Races on vast.ai**
+
+- Send to vast.ai with the Race group filled sends the whole race to one instance (its runs one after another). On the
+  Fleet tab a race can also be split: each run on its own instance, at the same time.
+- The Monitor shows the race with its runs and a **Stop the whole race** button; Compare groups its runs.
+- A race counts as finished only when every run is downloaded, so an after-run stop or destroy never comes between runs.
+
+**With RulZ AI Trainer on the same account**
+
+- The apps keep their state apart and never take each other's instances (this app's rentals are labelled
+  `rulz-music-...`; RulZ AI Trainer 4.12.2 and newer skip them).
+- On a RulZ AI Trainer instance the Music Trainer installs beside it, always leaves it running, never relabels it, and
+  does not start a run while RulZ AI Trainer trains there.
+
+</details>
+
+<details>
+<summary>Spend, and models from a Hugging Face bucket</summary>
+
+**Spend** (Rent GPUs page): what vast.ai costs.
+
+- It is recorded from the account reads the page already makes (billed charges at most every 15 minutes, Refresh at most
+  once a minute). Nothing is recorded while the WebUI is closed.
+- It shows today, 7 and 30 days for the whole account, and tables per instance and per run for this app's own rentals only
+  (an instance shared with RulZ AI Trainer is listed once and marked).
+- A **daily budget** and a **credit alert** send a notification; both are about the whole account.
+
+**Models from a Hugging Face bucket**
+
+- A template made with `MODEL_BUCKET=<namespace/name>` syncs that bucket into `/workspace/RulzMusicTrainer/models/bucket`
+  in the background on first boot. A private bucket needs `HF_TOKEN` in the account's environment variables.
+- A run uses the files only when its model folders point there, and such a run keeps its sample and probe sets on the
+  instance.
+
+</details>
+
+<details>
+<summary>What has been checked</summary>
+
+All on rented RTX 5090s:
+
+- **In 0.8**, on one set up by RulZ AI Trainer's template: the install beside RulZ AI Trainer, an ACE-Step run, an
+  instrumental-stems run stopped from the Monitor, a Stable Audio 3 Small run.
+- **In 0.9**, on two from this app's own template: first boot, the Fleet tab, a split race, a whole race, Stop the whole
+  race, a run report, Remove into the Recycle Bin.
+- **Not yet tried:** renting from the app, the after-run stop or destroy, and Update and Reboot from the Fleet tab.
 
 </details>
 
@@ -682,8 +919,12 @@ Mark a vast.ai machine as a favorite or ignore it. The lists are shared with eve
 
 All your rented instances in one place, with a queue that hands out runs and races to them.
 
+- The tab never rents, starts, stops or destroys an instance.
+- **Remove and delete files** moves a past run's files on this PC to the Recycle Bin.
+- **Watches fire** only while this WebUI or the Fleet daemon looks at the fleet.
+
 <details>
-<summary>More details</summary>
+<summary>Instances, queue, past runs and downloads</summary>
 
 - **Instances:** every instance with this app, found from your account or joined by a send, with its GPU, price, disk,
   version and run (step, loss, latest scores). **Open WebUI** (through vast.ai's portal), **Update and restart its
@@ -694,17 +935,24 @@ All your rented instances in one place, with a queue that hands out runs and rac
 - **Past runs:** cost, state and last scores; **Download files**, **Open folder**, **Run report**, **Compare**,
   **Forget this run** and **Remove and delete files** (to the Recycle Bin, only from the output folder, never on a
   network drive; nothing on the instance is touched).
-- **Automatic downloads** per kind (logs, samples, exported LoRA, checkpoints), also per run.
-- **Watches and events:** an event when a number crosses a value: loss, step, peak VRAM, the last probe set's style
-  drift, held-out similarity, lyric WER change, audio quality (PQ) or memorization flags, or free disk and GPU
-  temperature, use or memory; optionally for a job name pattern or one instance, once per run or every time. A score
-  not produced yet never fires. Lists the watches and the last 20 events. Watches fire only while this WebUI or the
-  Fleet daemon looks at the fleet.
+- **Automatic downloads** follow a rule per kind (Logs and settings, Samples, Exported LoRA, Checkpoints, Fine-tune
+  delta), also per run: **Never**, **When the run ends** or **While it runs**.
 - **Other controls:** **Find instances**, **Look now**, **Open downloads folder**, **Pause queue**, **Clear queue** and
-  **Stop the run** (stops the run, not the instance). Downloads follow a rule per kind (Logs and settings, Samples,
-  Exported LoRA, Checkpoints, Fine-tune delta): **Never**, **When the run ends** or **While it runs**. Watches can
-  also use the average loss, the total steps and the estimated seconds left.
-- The tab never rents, starts, stops or destroys an instance.
+  **Stop the run** (stops the run, not the instance).
+
+</details>
+
+<details>
+<summary>Watches and events</summary>
+
+A watch makes an event when a number crosses a value.
+
+- **From the run:** loss, average loss, step, total steps, the estimated seconds left, peak VRAM.
+- **From the last probe set:** style drift, held-out similarity, lyric WER change, audio quality (PQ) or memorization
+  flags. A score not produced yet never fires.
+- **From the machine:** free disk and GPU temperature, use or memory.
+- **Optional:** for a job name pattern or one instance, once per run or every time.
+- The section lists the watches and the last 20 events.
 
 </details>
 
@@ -713,12 +961,15 @@ All your rented instances in one place, with a queue that hands out runs and rac
 A picture and a PDF that sum up a finished run: settings, loss, scores and spectrograms.
 
 <details>
-<summary>More details</summary>
+<summary>What is in the report</summary>
 
-**Run report** on the Fleet tab, or `python -m rulzmusic.runreport <run folder>`, writes a picture and a PDF into the
-run's `report/` folder: the settings that differ from the defaults, the loss, the probe scores, spectrograms, the
-exports and the rights note; the PDF adds every score per probe and seed, the dataset and its captions, the held-out
-songs and the log's warnings. A race's report puts its runs side by side without picking a winner.
+**Run report** on the Fleet tab, or `python -m rulzmusic.runreport <run folder>`, writes both into the run's `report/`
+folder.
+
+- **Both:** the settings that differ from the defaults, the loss, the probe scores, spectrograms, the exports and the
+  rights note.
+- **The PDF adds** every score per probe and seed, the dataset and its captions, the held-out songs and the log's warnings.
+- **A race's report** puts its runs side by side without picking a winner.
 
 </details>
 
@@ -726,19 +977,22 @@ songs and the log's warnings. A race's report puts its runs side by side without
 
 Lets your own GPUs render the sample and test songs of a run on vast.ai, so the rented GPU keeps training.
 
+- This PC and the instance must run the same version: update the instance from the Fleet tab after updating the app.
+- It uses this PC's GPUs from when you turn the switch on until you turn it off or close the WebUI.
+- YuE2 and HeartMuLa are not supported yet.
+
 <details>
-<summary>More details</summary>
+<summary>How it works</summary>
 
-Sample songs and likeness probes take the rented GPU away from training while they render. **Render on this PC**, on
-each instance's card on the Fleet tab, hands those sets to this PC's GPUs instead, so the instance keeps training.
+Sample songs and likeness probes take the rented GPU away from training while they render. **Render on this PC**, on each
+instance's card on the Fleet tab, hands those sets to this PC's GPUs instead.
 
-- Pick one or several GPUs (remembered by UUID) and turn the switch on; that is what lets the helper use them, until
-  you turn it off or close the WebUI. Several GPUs split each set between them.
-- The helper downloads the same model into this PC's Hugging Face cache the first time and checks itself against the
-  instance's step-0 songs before the instance sends anything: the typical song must sound within 0.02 of the
-  instance's (CLAP distance) and the furthest within 0.08. Two different cards never render exactly alike (an RTX
-  5060 Ti and an RTX 5090 measured 0.001 to 0.020 apart, against 0.18 for a different seed). This PC and the
-  instance must run the same version: update the instance from the Fleet tab after updating the app.
+- **GPUs:** pick one or several (remembered by UUID) and turn the switch on. Several GPUs split each set between them.
+- **Self-check:** the helper downloads the same model into this PC's Hugging Face cache the first time and checks itself
+  against the instance's step-0 songs before the instance sends anything. The typical song must sound within 0.02 of the
+  instance's (CLAP distance) and the furthest within 0.08.
+- **Why not exact:** two different cards never render exactly alike (an RTX 5060 Ti and an RTX 5090 measured 0.001 to
+  0.020 apart, against 0.18 for a different seed).
 - A set goes to this PC only if this PC renders it before the next one is due. An RTX 5060 Ti needs about 3 minutes
   for the default probe set, so it helps when probe sets come every 400 steps or more; with sets closer together the
   instance keeps rendering them itself.
@@ -747,11 +1001,18 @@ each instance's card on the Fleet tab, hands those sets to this PC's GPUs instea
   does can stop or slow down training.
 - Runs on their own model files (`dit_dir`, `vae_dir`, `text_encoder_dir`, `model_dir`) and runs with
   `remote_render: off`, and full fine-tune runs, keep every set on the instance. Each score row says where its song was rendered.
-- Checked on a rented RTX 5090 with the helper on the instance's own GPU (probe sets handed over and back in about 44 s
-  each while training went on). On a Windows PC with an RTX 5060 Ti the switch, GPU picker, helper, model download and
-  self-check work; a set actually rendered there, and several GPUs at once, are not yet checked. Songs rendered on
-  this PC can score slightly differently in style similarity (up to 0.0075), which can show in the style drift of
-  those sets.
+
+</details>
+
+<details>
+<summary>What has been checked</summary>
+
+- **On a rented RTX 5090** with the helper on the instance's own GPU: probe sets were handed over and back in about 44 s
+  each while training went on.
+- **On a Windows PC with an RTX 5060 Ti:** the switch, GPU picker, helper, model download and self-check work.
+- **Not yet checked:** a set actually rendered there, and several GPUs at once.
+- Songs rendered on this PC can score slightly differently in style similarity (up to 0.0075), which can show in the style
+  drift of those sets.
 
 </details>
 
@@ -759,29 +1020,59 @@ each instance's card on the Fleet tab, hands those sets to this PC's GPUs instea
 
 Get a text message when runs finish or fail, and let the PC sleep or shut down when all the work is done.
 
+- **Channel URLs are private:** anyone who knows an ntfy topic can read its messages.
+- An address with a user name and password in it (`https://user:password@...`) is refused.
+- **Rented instances are not stopped** when this PC sleeps or shuts down. Use a send's after-run stop or destroy for those.
+- Both can be set only from a browser on this computer.
+
 <details>
-<summary>More details</summary>
+<summary>Notifications</summary>
 
-**Notifications** (Settings, only from a browser on this computer) send short text messages to ntfy, a Discord
-webhook or a JSON webhook: runs on this PC finished, failed or stopped (one message per race), everything finished, a
-power countdown started, vast.ai runs done, failed or lost, an instance down, a watch that fired, a send that needs
-you, the daily budget and the credit alert. Each channel has a **Type** (ntfy, Discord webhook or Generic JSON webhook), a **URL** (starting `http://` or
-`https://`), an **Enabled** switch and tick boxes for the events, grouped as This PC, Fleet and Spend; use **Add
-channel**, **Send a test**, **Remove** and **Update channels**. A new channel starts with the main events ticked
-(finished, failed, all done, countdown, vast.ai run done or lost, watch, budget, credit low). Channel URLs are private: shown only by their last 4 characters and never
-logged. Messages carry run names, steps and instance numbers, never folder paths.
+**Notifications** (Settings) send short text messages to ntfy, a Discord webhook or a JSON webhook.
 
-**When all work is done** (Monitor, only from a browser on this computer) puts this PC to sleep, hibernates it, shuts
-it down or runs your command once nothing is left: no run, race, encode, preparation, Try it render or Compare export here, no vast.ai run training
-or waiting in the Fleet queue, no run waiting in this PC's run queue (unless it is paused), no send or instance stop or destroy in progress, no download running or due, and Render
-on this PC idle. Anything it cannot read counts as not done. Arm it while work runs; when all is done it checks that it
-stays done for 90 seconds, then counts down 60 seconds with **Cancel**. New work pauses it (it stays armed); a sleep of
-the PC restarts the countdown. It acts once, then goes back to Do nothing. Rented instances are not stopped by it: the
-card and the messages say how many are still rented and their cost per hour. `RULZMUSIC_POWER_DRY_RUN=1` only logs
-what it would do.
+| Group | Events |
+| --- | --- |
+| This PC | Runs finished, failed or stopped (one message per race), everything finished, a power countdown started |
+| Fleet | vast.ai runs done, failed or lost, an instance down, a watch that fired, a send that needs you |
+| Spend | The daily budget and the credit alert |
 
-Checked with tests and in a browser on a test copy (dry run, a real account read for Spend). Not yet checked: a message
-to a real ntfy topic, a watch firing on a real run, an actual sleep or shutdown, a bucket sync on a real instance.
+- **Each channel has** a **Type** (ntfy, Discord webhook or Generic JSON webhook), a **URL** (starting `http://` or
+  `https://`), an **Enabled** switch and tick boxes for the events.
+- **Buttons:** **Add channel**, **Send a test**, **Remove** and **Update channels**.
+- **A new channel** starts with the main events ticked (finished, failed, all done, countdown, vast.ai run done or lost,
+  watch, budget, credit low).
+- **Privacy:** channel URLs are shown only by their last 4 characters and never logged. Messages carry run names, steps and
+  instance numbers, never folder paths.
+
+</details>
+
+<details>
+<summary>When all work is done</summary>
+
+This card on the Monitor puts this PC to sleep, hibernates it, shuts it down or runs your command once nothing is left:
+
+- **here:** no run, race, encode, preparation, Try it render or Compare export, no run waiting in the run queue (unless it
+  is paused), and Render on this PC idle;
+- **on vast.ai:** no run training or waiting in the Fleet queue, no send or instance stop or destroy in progress, no
+  download running or due.
+
+Anything it cannot read counts as not done.
+
+1. Arm it while work runs.
+2. When all is done it checks that it stays done for 90 seconds, then counts down 60 seconds with **Cancel**. New work
+   pauses it (it stays armed); a sleep of the PC restarts the countdown.
+3. It acts once, then goes back to Do nothing.
+
+The card and the messages say how many instances are still rented and their cost per hour. `RULZMUSIC_POWER_DRY_RUN=1` only
+logs what it would do.
+
+</details>
+
+<details>
+<summary>What has been checked</summary>
+
+With tests and in a browser on a test copy (dry run, a real account read for Spend). Not yet checked: a message to a real
+ntfy topic, a watch firing on a real run, an actual sleep or shutdown, a bucket sync on a real instance.
 
 </details>
 
@@ -797,19 +1088,82 @@ python -m rulzmusic.extract_finetune <delta> --rank 32 64
 python -m rulzmusic.runreport <run folder>
 ```
 
-More options: `python -m rulzmusic.train <config> --check` only checks the config and prints one JSON line (nothing is
-created); `--job-dir <folder>` makes the run report to a run folder, as the WebUI does. `python -m rulzmusic.export_checkpoint
-<run folder> --step <n> [--name <name>]` exports one checkpoint's LoRA, `python -m rulzmusic.race <race folder>` runs a
-written race, `python -m rulzmusic.runreport <folder> --pdf` (or `--png`) writes one format only, and
-`python -m rulzmusic.extract_finetune` also takes `--out`, `--config` and `--name`. `python webui.py --open` opens the
-browser; a `--host` that is not this PC prints a warning, since anyone who can reach the port can start runs.
+- **Careful:** `python webui.py --host <address>` with an address that is not this PC lets anyone who can reach the port
+  start runs. The app prints a warning.
+- **Other names for this PC** (a reverse proxy, a hosts-file name) are refused unless you list them in the environment
+  variable `RULZ_MUSIC_ALLOWED_HOSTS`, comma separated. **Careful:** `*` turns that check off, so any web page in your
+  browser could reach the app (DNS rebinding).
 
-`configs/acestep15-example.yaml` lists the settings; `configs/stableaudio3-example.yaml` does the same for Stable Audio 3
-(it downloads nothing until you set `license_accepted: true` after accepting both licences). The `*-finetune-example.yaml`
-files are the same runs as full fine-tunes.
+<details>
+<summary>More commands and options</summary>
+
+| Command | What it does |
+| --- | --- |
+| `python -m rulzmusic.train <config> --check` | Only checks the config and prints one JSON line (nothing is created) |
+| `python -m rulzmusic.train <config> --job-dir <folder>` | Makes the run report to a run folder, as the WebUI does |
+| `python -m rulzmusic.export_checkpoint <run folder> --step <n> [--name <name>]` | Exports one checkpoint's LoRA |
+| `python -m rulzmusic.race <race folder>` | Runs a written race |
+| `python -m rulzmusic.runreport <folder> --pdf` (or `--png`) | Writes one format only |
+| `python -m rulzmusic.extract_finetune <delta>` | Also takes `--out`, `--config` and `--name` |
+| `python -m rulzmusic.publish <run> <lora file> <user/name>` | Uploads a LoRA to Hugging Face at once; add `--dry-run <folder>` to only write what would go up |
+| `python webui.py --open` | Opens the browser |
+| `./run_webui.sh [port] [host]` | Starts the WebUI on Linux |
+
+The [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-music-trainer/README.md#command-line) lists every option, also those of `rulzmusic.prepare`.
+
+</details>
+
+<details>
+<summary>Example configs</summary>
+
+- `configs/acestep15-example.yaml` lists the settings.
+- `configs/stableaudio3-example.yaml` does the same for Stable Audio 3 (it downloads nothing until you set
+  `license_accepted: true` after accepting both licences).
+- `configs/yue2-example.yaml` and `configs/heartmula-example.yaml` are for YuE2 and HeartMuLa.
+- The `*-finetune-example.yaml` files are the same runs as full fine-tunes.
+- A run whose name cannot be a file name is refused before it starts.
+
+</details>
+
+### Continue an interrupted run
+
+For a run on this PC, press **Continue** on the Monitor (see [Continue a run](#continue-a-run-0250)). From the command line,
+a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
+
+1. Copy the run's `config.yaml` from its run folder.
+2. Add a line at the top level that names the newest complete checkpoint folder (it holds a `state.json`), for example
+   `resume_from: D:/runs/my-style/checkpoints/checkpoint-002000`.
+3. Run `python -m rulzmusic.train <your copy> --job-dir <run folder>`. If you had stopped the run, first delete the file
+   `STOP` from its folder, or it stops again at once.
+
+<details>
+<summary>Good to know</summary>
+
+- It trains on up to `steps`, counted from the start of the first run. Raise `steps` to train a finished run for longer.
+- Keep the model and adapter settings as they were: a checkpoint that does not fit them is refused.
+- The final LoRA replaces an earlier one of the same name in the same output folder.
+- A full fine-tune continues from its saved delta instead, with **Continue** too (see [Full fine-tune](#full-fine-tune)).
+
+</details>
 
 ## Recent versions
 
+- **0.31.1:** **Safer sharing, and mistakes are caught before a run starts.** From an audit:
+  - **Publish to Hugging Face** no longer uploads the caption and lyrics that the ComfyUI workflow contains. The uploaded
+    copy has them emptied; your own file keeps them. If you published a LoRA with an earlier version, look at the
+    `.workflow.json` in that repository.
+  - A run stops at once, with a clear message, on settings that failed late before or went unnoticed: a name that cannot be
+    a file name, a negative seed or learning rate, numbers that are not numbers, a delta or checkpoint that is missing. A
+    damaged one is named in the message.
+  - The sample prompts are read once, before training starts, so a change in the song folder cannot end a run.
+  - Captions that start like an answer ("This is ...") are kept, and an unknown BPM or a wrong number in a song's JSON file
+    no longer breaks the Dataset page or the health check. A caption written as a list there is read as plain words. A seed typed into the **Seeds** count no longer freezes the Train page.
+  - Notifications refuse an address with a password in it, and one that has moved is no longer reported as sent.
+  - Render on this PC starts again after its helper was cut off, and the installers repair a `venv` that has no pip.
+  - **YuE2 can prepare songs again:** since 8 December 2026 it stopped with "property 'inv_freq' ... has no setter",
+    because the MERT model's code had changed. It now uses one reviewed revision of that code, so if you trained YuE2
+    before, MERT may download again.
+  - The README page in the app shows its pictures, and this guide and the README are shorter to read: details are in boxes.
 - **0.31.0:** **Try any LoRA file.** The Try it page also renders with a LoRA file this app made, not only with a run's
   checkpoint, and can combine two files, with one strength changing and the other fixed. It works for ACE-Step 1.5 (LoRA,
   LoKr) and Stable Audio 3 (LoRA, DoRA), also with LoRAs extracted from a full fine-tune. See
@@ -882,6 +1236,9 @@ files are the same runs as full fine-tunes.
   less time with an adapter when enough GPU memory is free (measured on an RTX 3090). Lyric scoring takes half the system
   RAM between sample sets, and a render helper whose model failed to load gives its GPU memory back.
 
+<details>
+<summary>Older versions</summary>
+
 - **0.24.4:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
   while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.24.2:** **Faster, and fewer leftovers.** From an audit for repeated work:
@@ -949,11 +1306,20 @@ files are the same runs as full fine-tunes.
   - **Look:** charts, buttons and focus rings now follow the RulZ design guide.
   - **Change for command-line ACE-Step 1.5 runs:** a config without `timestep_mode` now trains with the model's own reference timesteps, as the WebUI always did. Set `timestep_mode: logit_normal` under `train:` to keep the old behaviour.
 - **0.16.0:** The launcher's **Stop** button (launcher 1.39.0) closes the app through its own tray icon, the same way as the tray's **Quit**.
-- **0.15.0:** **Quit stops the app properly.** Tray **Quit** now asks the app to shut down on its own first and waits for it (up to 10 seconds) before it falls back to ending it by force, so the app can close its connections and clean up. Then it ends anything the app started that is still running. Quit now also asks first while a **Compare export** or a **Fleet download** is running.
+- **0.15.0:** **Quit stops the app properly.**
+  - Tray **Quit** now asks the app to shut down on its own first and waits for it (up to 10 seconds) before it falls back to ending it by force, so the app can close its connections and clean up.
+  - Then it ends anything the app started that is still running.
+  - Quit now also asks first while a **Compare export** or a **Fleet download** is running.
 - **0.14.1:** The shared vast.ai machine lists (favorite and ignored machines) are safer when several RulZ apps save
   at once: an app that finds an old, abandoned lock no longer removes a lock another app has just taken, so a
   starred or ignored machine is not lost.
-- **0.14.0:** **Tray icon instead of a console window.** The app now runs with an icon in the system tray (notification area) instead of a console window on the taskbar. Right-click the icon for **Open in browser**, **Open log** and **Quit**; Quit asks first while a job is running (it ends that job), then stops the app and everything it started. Starting it a second time opens the browser instead of a second copy. Output goes to a log file in the app's `logs` folder. The launcher's **Show console window** switch (or `--console`) brings the console back. An install made before this version keeps the console until its next update.
+- **0.14.0:** **Tray icon instead of a console window.**
+  - The app now runs with an icon in the system tray (notification area) instead of a console window on the taskbar.
+  - Right-click the icon for **Open in browser**, **Open log** and **Quit**; Quit asks first while a job is running (it ends that job), then stops the app and everything it started.
+  - Starting it a second time opens the browser instead of a second copy.
+  - Output goes to a log file in the app's `logs` folder.
+  - The launcher's **Show console window** switch (or `--console`) brings the console back.
+  - An install made before this version keeps the console until its next update.
 - **0.13.1:** Nothing changes in use. The modules the Music Trainer shares with RulZ AI Trainer are in step with
   its 4.71.0 again: the four it does not use yet were copied again, and the three it has changed for audio models
   were checked against what changed there. The test that guards these copies passes again.
@@ -967,10 +1333,6 @@ files are the same runs as full fine-tunes.
   extraction from the saved delta (also without the model) and a Fine-tune delta download kind on vast.ai.
 
 - **0.11.1:** a send to vast.ai that is refused shows its reason instead of only "The send could not be made."
-
-
-<details>
-<summary>Older versions</summary>
 
 - **0.11.0:** notifications (ntfy, Discord, JSON webhook), Fleet watches on probe scores, the Spend panel, the "When
   all work is done" action, and models from a Hugging Face bucket on an instance's first boot.

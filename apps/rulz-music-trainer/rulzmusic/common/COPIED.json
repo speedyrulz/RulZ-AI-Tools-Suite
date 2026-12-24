@@ -30,7 +30,7 @@
   {
     "file": "rulzmusic/common/machine.py",
     "source": "apps/RulzTrainer/rulztrainer/machine.py",
-    "source_version": "5.2.3",
+    "source_version": "5.7.0",
     "status": "adapted",
     "source_sha256": "59c1a8bacb6885c604c74ee9ca349caee907ad042830535ded11dc2763c7d296"
   },
@@ -72,21 +72,21 @@
   {
     "file": "rulzmusic/common/optimizers/hull.py",
     "source": "apps/RulzTrainer/rulztrainer/optimizers/hull.py",
-    "source_version": "5.0.1",
+    "source_version": "5.7.0",
     "status": "same",
     "source_sha256": "b4d03defff2a15b68b7ee57c2d3628ba0693f0ead2b8ea151b9a91954870769f"
   },
   {
     "file": "rulzmusic/common/quant.py",
     "source": "apps/RulzTrainer/rulztrainer/quant.py",
-    "source_version": "5.0.1",
+    "source_version": "5.7.0",
     "status": "adapted",
     "source_sha256": "34ea66e1926d20e40a77f3c35e2e792d1b8ab529d15fa612f38a8ccda8a16f97"
   },
   {
     "file": "rulzmusic/common/finetune.py",
     "source": "apps/RulzTrainer/rulztrainer/finetune.py",
-    "source_version": "5.0.1",
+    "source_version": "5.7.0",
     "status": "adapted",
     "source_sha256": "b538b9ab7192694a5957619025b3ba5948747720efae2fb367fecd77c551b0f6"
   }

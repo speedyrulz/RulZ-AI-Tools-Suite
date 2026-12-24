@@ -41,7 +41,7 @@ export function messageWithPick(m: ChatMessage, index: number, alt: TokenAlt): C
   if (content === null) return null
   const picked = tokens[index]
   const others = [{ t: picked.t, p: picked.p }, ...(picked.alts ?? []).filter((a) => a.t !== alt.t)].sort((a, b) => b.p - a.p)
-  const { originalContent: _o, rating: _r, stats: _s, error: _e, interrupted: _i, ...rest } = m
+  const { originalContent: _o, originalIncomplete: _c, rating: _r, stats: _s, error: _e, interrupted: _i, ...rest } = m
   return { ...rest, content, tokenProbs: [...tokens.slice(0, index), { t: alt.t, p: alt.p, alts: others }] }
 }
 
