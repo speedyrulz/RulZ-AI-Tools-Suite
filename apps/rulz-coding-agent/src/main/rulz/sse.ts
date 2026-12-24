@@ -84,6 +84,8 @@ export interface ChunkInfo {
  * Anthropic-style thinking_delta; inline <think> tags stay in the content for splitThink.
  */
 export function interpretChunk(json: unknown): ChunkInfo {
+  // Valid JSON that is no chunk (`data: null`) says nothing.
+  if (!json || typeof json !== 'object') return {}
   const j = json as {
     type?: string
     delta?: { type?: string; text?: string; thinking?: string }
@@ -92,7 +94,7 @@ export function interpretChunk(json: unknown): ChunkInfo {
         content?: string | null
         reasoning_content?: string | null
         reasoning?: string | null
-        tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]
+        tool_calls?: ({ index?: number; id?: string; function?: { name?: string; arguments?: string } } | null)[]
       }
       finish_reason?: string | null
     }[]
@@ -118,12 +120,9 @@ export function interpretChunk(json: unknown): ChunkInfo {
   const reasoning = choice?.delta?.reasoning_content || choice?.delta?.reasoning
   if (reasoning) out.reasoning = reasoning
   if (choice?.delta?.tool_calls?.length) {
-    out.toolCalls = choice.delta.tool_calls.map((t, i) => ({
-      index: t.index ?? i,
-      id: t.id,
-      name: t.function?.name,
-      arguments: t.function?.arguments
-    }))
+    // An empty (null) entry is left out; the others keep their place.
+    const calls = choice.delta.tool_calls.flatMap((t, i) => (t ? [{ index: t.index ?? i, id: t.id, name: t.function?.name, arguments: t.function?.arguments }] : []))
+    if (calls.length) out.toolCalls = calls
   }
   if (choice?.finish_reason) out.finishReason = choice.finish_reason
   if (j.timings?.prompt_n !== undefined) {

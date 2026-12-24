@@ -109,6 +109,27 @@ def frame_of(size, faces=None, pose=None) -> dict:
             "hips": hips, "shoulders": shoulders, "below": None if share is None else round(below, 3)}
 
 
+def read_frame(path, expect: str, face_scorer=None, body_scorer=None) -> dict | None:
+    """One saved render's frame (frame_of) from the scorers that are there: the face scorer's boxes (the ones its
+    score was just taken from, when it scored this render) and the body scorer's pose landmarks. A headshot needs the
+    face alone. None when neither scorer gives anything. Raises when the picture or a scorer does."""
+    from .facesim import image_size
+
+    size = image_size(path)
+    faces = pose = None
+    if face_scorer is not None and hasattr(face_scorer, "boxes"):
+        faces = face_scorer.boxes(path)
+    source = getattr(body_scorer, "pose", body_scorer)  # the anchored scorers keep the pose model
+    if (expect != "headshot" or faces is None) and hasattr(source, "landmarks"):
+        found = source.landmarks(path)
+        if found is not None:
+            scale = max(size) / 1536.0 if max(size) > 1536 else 1.0  # landmarks are found on a 1536 thumbnail
+            pose = (found[0] * scale, found[1])
+    if faces is None and pose is None:
+        return None
+    return frame_of(size, faces, pose)
+
+
 def keeps(expect: str, frame: dict | None):
     """Does a render keep what its prompt expects? True / False, or None when there is nothing to check (no
     expectation) or the frame cannot be told. A second person of comparable size never keeps a one-person prompt."""
