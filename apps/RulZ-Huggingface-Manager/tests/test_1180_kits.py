@@ -110,9 +110,12 @@ def test_unreadable_kits_are_skipped_but_stay_in_the_file():
     reload()
     assert kits.list_kits() == []
     kits.save(kit('mine'))
-    kits.save(kit('future'))  # the name of the newer version's kit: that one is not replaced
-    assert kits.delete('mine') and kits.delete('future')
-    assert not kits.delete('half')
+    # The name of the newer version's kit: that one is not replaced, and there are never two of one name.
+    with pytest.raises(ValueError, match='cannot read'):
+        kits.save(kit(' Future '))
+    with pytest.raises(ValueError, match='cannot read'):
+        kits.rename('mine', 'FUTURE')
+    assert kits.delete('mine') and not kits.delete('future') and not kits.delete('half')
     kits.rename_ref('model', 'u/a', 'u/z')
     assert on_disk() == UNREADABLE
 
@@ -139,16 +142,13 @@ def test_a_failed_save_raises_and_leaves_the_list(monkeypatch, change):
 
 
 def test_rename_ref_changes_only_that_kind_and_id():
-    override = {'kind': 'model', 'repo_id': 'u/a', 'path': 'f', 'dest': 'loras/f'}
-    kits.save(kit(sources=[vast.Source('model', 'u/a'), vast.Source('dataset', 'u/a'), vast.Source('model', 'u/ab')],
-                  overrides=[override]))
+    kits.save(kit(sources=[vast.Source('model', 'u/a'), vast.Source('dataset', 'u/a'), vast.Source('model', 'u/ab')]))
     before = config.get().vast_kits
     kits.rename_ref('model', 'u/a', 'u/new')
     assert before[0]['sources'][0]['repo_id'] == 'u/a'  # replaced as new dicts
     reload()
     loaded = kits.get('Comfy')
     assert [s.repo_id for s in loaded.sources] == ['u/new', 'u/a', 'u/ab']
-    assert loaded.overrides == [{**override, 'repo_id': 'u/new'}]
 
 
 def test_rename_ref_writes_nothing_when_no_kit_has_the_repo(monkeypatch):
