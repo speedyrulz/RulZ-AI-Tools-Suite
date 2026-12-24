@@ -722,7 +722,23 @@ describe('closing', () => {
     await js(`addEventListener('pagehide', () => { while (true) alert('no') }); setTimeout(() => { ${code} }, 0); 0`)
     await pause(300)
     const seen = (): Promise<{ problem?: string; memory: number }> => h.run(() => ({ problem: (globalThis as unknown as G).__p.state().problem, memory: Math.round(process.memoryUsage.rss() / 1e6) }))
-    if (!code.includes('alert')) expect((await until('the reason', seen, (s) => !!s.problem, 45_000)).problem).toMatch(/without end/)
+    if (code.startsWith('new Worker')) {
+      // On Windows the app takes a worker's messages in as fast as they come, so there is no pile and nothing to stop:
+      // then it has to stay quick and small all the while, with a worker that really is busy.
+      const busy = (): Promise<number> => h.run(({ app }) => Math.max(...app.getAppMetrics().filter((m) => m.type === 'Tab').map((m) => m.cpu.cumulativeCPUUsage ?? 0)))
+      const [from, before] = [Date.now(), await busy()]
+      let now = await seen()
+      while (!now.problem && Date.now() - from < 20_000) {
+        const asked = Date.now()
+        now = await seen()
+        if (now.problem) break
+        // Where they do pile up, the pile may grow until the app stops the page: that is the other way to end.
+        if (Date.now() - from > 12_000) expect({ slow: Date.now() - asked > 2000, big: now.memory > 700 }).toEqual({ slow: false, big: false })
+        await pause(100)
+      }
+      if (now.problem) expect(now.problem).toMatch(/without end/)
+      else expect((await busy()) - before).toBeGreaterThan(5)
+    } else if (!code.includes('alert')) expect((await until('the reason', seen, (s) => !!s.problem, 45_000)).problem).toMatch(/without end/)
     expect(await closeTime('close')).toBeLessThan(5000)
   })
 
