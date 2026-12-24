@@ -63,6 +63,7 @@ static partial class WindowTests
         var bad = new List<string>();
         void Is(bool ok, string what) { if (!ok) bad.Add(what); }
         Is(w.columnsBox.Value == s.Columns && w.columnsBox.Box.Text == s.Columns.ToString(), "columns");
+        Is(w.keepCheck.IsChecked == s.KeepPlaces, "keep rows and columns");
         Is(w.paddingBox.Value == s.Padding, "padding");
         Is(w.captionFontBox.Value == s.CaptionFont && w.labelFontBox.Value == s.LabelFont, "text sizes");
         Is(w.captionLinesBox.Value == s.CaptionLines, "lines of text");
@@ -72,8 +73,8 @@ static partial class WindowTests
         Is(MainWindow.Backgrounds[w.bgCombo.SelectedIndex].Color == s.Background && w.textColorCombo.SelectedIndex == s.TextColorMode, "colours");
         // On a screen with high scaling a tile can already show its sharp copy.
         var sharp = Get<Dictionary<int, BitmapSource>>(w, "sharp");
-        Is(tiles.Count == cells.Count && thumbs.Count == cells.Count && cells.Select((c, i) => thumbs.TryGetValue(c.Id, out var t)
-            && tiles[i].Source == (sharp.TryGetValue(c.Id, out var b) ? b : t)).All(x => x), "tiles");
+        Is(tiles.Count == cells.Count && thumbs.Count == cells.Count(c => !c.IsEmpty) && cells.Select((c, i) => c.IsEmpty ? tiles[i].Source == null
+            : thumbs.TryGetValue(c.Id, out var t) && tiles[i].Source == (sharp.TryGetValue(c.Id, out var b) ? b : t)).All(x => x), "tiles");
         wrong = string.Join(", ", bad);
         return bad.Count == 0;
     }
@@ -356,7 +357,7 @@ static partial class WindowTests
         ContextMenu Menu() => (ContextMenu)Call(w, "TileMenu", cells[0]);
         string[] Drawn() => Get<string[]>(Get<Canvas>(w, "canvas").Children.OfType<CaptionLayer>().Single(), "texts");
 
-        Check(Headers(Menu()).SequenceEqual(new[] { "Edit text", "Remove from grid", "Show in File Explorer" }), "a tile's menu: " + string.Join(", ", Headers(Menu())));
+        Check(Headers(Menu()).SequenceEqual(new[] { "Edit text", "Remove from grid", "Remove and leave a gap", "Show in File Explorer" }), "a tile's menu: " + string.Join(", ", Headers(Menu())));
 
         // Through the menu and its dialog, the way a click would.
         string prompt = null, asked = null;
