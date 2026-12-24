@@ -11,10 +11,14 @@ picture not on disk or outside <test_dir>.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import math
+import os
 import sys
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import safenames
@@ -500,8 +504,9 @@ def _build_grid_pages(
     cell: int = 256,
     max_cols: int = DEFAULT_MAX_COLS,
     max_rows: int = DEFAULT_MAX_ROWS,
-) -> list:
-    """Build all paginated PIL grid images (at most max_cols columns and max_rows rows per page)."""
+) -> tuple[int, Iterator]:
+    """(how many pages, the paginated PIL grid images, at most max_cols columns and max_rows rows each). A page is
+    built when the iterator reaches it, so a caller that drops each one holds one page's pixels, not every page's."""
     cell = int(cell)
     if cell <= 0:
         raise ValueError("cell size must be positive")
@@ -516,23 +521,33 @@ def _build_grid_pages(
     row_chunks = _paginate_slices(rows, max_rows)
     col_chunks = _paginate_slices(cols, max_cols)
 
-    pages = []
-    for r_chunk in row_chunks:
-        for c_chunk in col_chunks:
-            pages.append(
-                _build_grid_page(
-                    test_dir,
-                    spec,
-                    results,
-                    r_chunk,
-                    c_chunk,
-                    cells,
-                    columns,
-                    winner,
-                    cell=cell,
-                )
-            )
-    return pages
+    pages = (
+        _build_grid_page(test_dir, spec, results, r_chunk, c_chunk, cells, columns, winner, cell=cell)
+        for r_chunk in row_chunks
+        for c_chunk in col_chunks
+    )
+    return len(row_chunks) * len(col_chunks), pages
+
+
+def _aside(path: Path) -> Path:
+    """A temporary name beside path, this writer's own. It starts with "_new-", which neither the "grid*.jpg" glob nor
+    the served export names match, so a half-written export is never taken for one."""
+    return path.with_name(f"_new-{os.getpid()}-{uuid.uuid4().hex[:8]}-{path.name}.tmp")
+
+
+@contextlib.contextmanager
+def _whole(path: Path):
+    """Yields a temporary name beside path, which becomes path when the block ends and is removed when it fails
+    (atomic.writing's way, without its PyTorch import)."""
+    from .history import _replace
+
+    tmp = _aside(path)
+    try:
+        yield tmp
+        _replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def export_grid_pages(
@@ -544,26 +559,31 @@ def export_grid_pages(
     data: tuple[dict, dict] | None = None,
     out_dir: str | Path | None = None,
 ) -> list[Path]:
-    """Write grid.jpg (if 1 page) or grid_01.jpg, grid_02.jpg, ... after removing stale grid*.jpg files. data and
-    out_dir: see _load_test; the folder written to (<test_dir>/export by default)."""
+    """Write grid.jpg (if 1 page) or grid_01.jpg, grid_02.jpg, ..., replacing all stale grid*.jpg files once every new
+    page is written (a failure before that leaves the old ones). data and out_dir: see _load_test; the folder written
+    to (<test_dir>/export by default)."""
+    # (not atomic's: atomic loads PyTorch, which an export does not need)
+    from .history import _replace
+
     root, spec, results = _load_test(test_dir, data)
-    pages = _build_grid_pages(root, spec, results, cell=cell, max_cols=max_cols, max_rows=max_rows)
+    n_pages, pages = _build_grid_pages(root, spec, results, cell=cell, max_cols=max_cols, max_rows=max_rows)
     export_dir = Path(out_dir) if out_dir is not None else root / "export"
     export_dir.mkdir(parents=True, exist_ok=True)
-    for stale in export_dir.glob("grid*.jpg"):
-        if stale.is_file():
-            stale.unlink()
-
-    if len(pages) == 1:
-        out = export_dir / "grid.jpg"
-        pages[0].save(out, format="JPEG", quality=95, subsampling=0)
-        return [out]
-
-    paths: list[Path] = []
-    for idx, im in enumerate(pages, start=1):
-        out = export_dir / f"grid_{idx:02d}.jpg"
-        im.save(out, format="JPEG", quality=95, subsampling=0)
-        paths.append(out)
+    names = ["grid.jpg"] if n_pages == 1 else [f"grid_{idx:02d}.jpg" for idx in range(1, n_pages + 1)]
+    paths = [export_dir / name for name in names]
+    temps = [_aside(path) for path in paths]
+    try:
+        for tmp in temps:
+            next(pages).save(tmp, format="JPEG", quality=95, subsampling=0)  # (no name keeps the page)
+        for stale in export_dir.glob("grid*.jpg"):
+            if stale.is_file():
+                stale.unlink()
+        for tmp, path in zip(temps, paths):
+            _replace(tmp, path)
+    finally:
+        for tmp in temps:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
     return paths
 
 
@@ -841,7 +861,7 @@ def export_pdf(
     out_path = (Path(out_dir) if out_dir is not None else root / "export") / "report.pdf"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    grid_pages = _build_grid_pages(root, spec, results, cell=cell, max_cols=max_cols, max_rows=max_rows)
+    n_grid_pages, grid_pages = _build_grid_pages(root, spec, results, cell=cell, max_cols=max_cols, max_rows=max_rows)
     table_chunks = _paginate_slices(cols, PDF_TABLE_ROWS_PER_PAGE)
 
     table_cols = [
@@ -897,7 +917,7 @@ def export_pdf(
                     color=R.INK,
                 )
 
-    with PdfPages(out_path) as pdf:
+    with _whole(out_path) as tmp, PdfPages(tmp) as pdf:  # (a failure part way keeps the old report, not a torn one)
         page_num = 1
 
         # Page 1: Cover header, winner summary, prompt key and first page of column table
@@ -975,8 +995,8 @@ def export_pdf(
             plt.close(t_page.fig)
 
         # Paginated grid pages matching export_grid_pages
-        n_grid_pages = len(grid_pages)
-        for g_idx, grid_im in enumerate(grid_pages, start=1):
+        for g_idx in range(1, n_grid_pages + 1):
+            grid_im = next(grid_pages)  # built here, one at a time
             page_num += 1
             hdr_title = "Grid" if n_grid_pages == 1 else f"Grid ({g_idx}/{n_grid_pages})"
             card_title = (
@@ -997,6 +1017,7 @@ def export_pdf(
                 spine.set_visible(False)
             pdf.savefig(g_page.fig, facecolor=R.SURFACE)
             plt.close(g_page.fig)
+            del grid_im, ax, g_page  # before the next page is built
 
         meta = pdf.infodict()
         meta["Title"] = f"LoRA test report: {test_name}"

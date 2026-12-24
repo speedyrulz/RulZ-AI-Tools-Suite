@@ -7,6 +7,7 @@ or int8 / int8_convrot / nvfp4) is applied when the model is built.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import threading
@@ -24,11 +25,41 @@ HERE = Path(__file__).resolve().parent
 FLOAT8 = {getattr(torch, n) for n in ("float8_e4m3fn", "float8_e5m2") if hasattr(torch, n)}
 
 
-def read_state(path: str | Path, dtype=torch.bfloat16) -> dict[str, torch.Tensor | Q.QuantWeight]:
+class LazyWeight:
+    """A float weight still in its file: `read()` makes the plain CPU tensor of `shape` and `dtype` it stands for.
+    install_state resolves each one as it installs its Linear, so an fp8 / fp16 / fp32 checkpoint never stands in RAM
+    whole in `dtype` beside the quantized layers. Only for loaders that ask for it (read_state's `lazy`)."""
+
+    def __init__(self, shape, dtype, read):
+        self.shape, self.dtype, self._read = torch.Size(shape), dtype, read
+
+    @property
+    def ndim(self) -> int:
+        return len(self.shape)
+
+    def is_floating_point(self) -> bool:
+        return self.dtype.is_floating_point
+
+    def resolve(self) -> torch.Tensor:
+        return self._read()
+
+
+def _plain_tensor(t: torch.Tensor, scale: torch.Tensor | None, dtype) -> torch.Tensor:
+    if scale is not None:  # scaled fp8: per-tensor or per-row scale
+        t = t.to(torch.float32) * scale.to(torch.float32)
+    if t.dtype in FLOAT8:
+        t = t.to(torch.float32)
+    return t.to(dtype) if t.is_floating_point() else t
+
+
+def read_state(path: str | Path, dtype=torch.bfloat16, lazy=None) -> dict[str, torch.Tensor | Q.QuantWeight]:
     """Read a safetensors file. Quantized ComfyUI layers come back as QuantWeight; floats as `dtype` on CPU.
 
     ComfyUI's scaled fp8 (a `weight_scale` next to an fp8 `weight`, with or without a `comfy_quant` of format
-    float8_*) is dequantized here: weight x scale, as a plain tensor."""
+    float8_*) is dequantized here: weight x scale, as a plain tensor.
+
+    lazy: a test on the key; a 2-D float `weight` it accepts that has to be converted comes back as a LazyWeight, which
+    holds the file's memory-mapped tensor (no copy) until install_state resolves it. None: every tensor is read."""
     state: dict = {}
     quant_meta: dict[str, dict] = {}
     with safe_open(str(path), "pt") as f:
@@ -46,13 +77,13 @@ def read_state(path: str | Path, dtype=torch.bfloat16) -> dict[str, torch.Tensor
                 s2 = f.get_tensor(f"{base}.weight_scale_2") if f"{base}.weight_scale_2" in keys else None
                 state[k] = Q.quant_weight_from_comfy(quant_meta[base], t, f.get_tensor(f"{base}.weight_scale"), s2)
                 continue
-            if base is not None and f"{base}.weight_scale" in keys:  # scaled fp8: per-tensor or per-row scale
-                t = t.to(torch.float32) * f.get_tensor(f"{base}.weight_scale").to(torch.float32)
-            if t.dtype in FLOAT8:
-                t = t.to(torch.float32)
-            if t.is_floating_point():
-                t = t.to(dtype)
-            state[k] = t
+            scaled = base is not None and f"{base}.weight_scale" in keys
+            scale = f.get_tensor(f"{base}.weight_scale") if scaled else None
+            if (lazy is not None and base is not None and t.ndim == 2 and t.is_floating_point()
+                    and (scaled or t.dtype != dtype) and lazy(k)):
+                state[k] = LazyWeight(t.shape, dtype, functools.partial(_plain_tensor, t, scale, dtype))
+                continue
+            state[k] = _plain_tensor(t, scale, dtype)
     return state
 
 
@@ -128,7 +159,8 @@ def install_state(model: nn.Module, state: dict, quant: str, dtype=torch.bfloat1
     keep the unquantized weights alive next to the quantized ones (a shallow copy here kept a bf16 Krea 2 whole beside
     its int8 layers, about 39 GB of RAM). work_device: a CUDA device quantizes (and dequantizes) each layer there, one
     layer at a time, seconds where the CPU's Hadamard matmuls took minutes; the result comes back to the CPU unless
-    keep_on_work_device (the model will live on that GPU). None: on the CPU, as before.
+    keep_on_work_device (the model will live on that GPU). None: on the CPU, as before. A LazyWeight is read from its
+    file when its layer's turn comes.
     """
     work = torch.device(work_device) if work_device is not None else None
     if work is not None and work.type != "cuda":
@@ -156,6 +188,8 @@ def install_state(model: nn.Module, state: dict, quant: str, dtype=torch.bfloat1
         if wkey not in state:
             continue
         w = state.pop(wkey)
+        if isinstance(w, LazyWeight):
+            w = w.resolve()
         b = state.pop(bkey, None)
         handled.add(name)
         converted = False  # a quantized layer merged: install gave it the format below already (quantized once)
@@ -191,6 +225,8 @@ def install_state(model: nn.Module, state: dict, quant: str, dtype=torch.bfloat1
     for k, v in list(state.items()):
         if isinstance(v, Q.QuantWeight):
             state[k] = v.dequantize(dtype)
+        elif isinstance(v, LazyWeight):
+            state[k] = v.resolve()
     missing, unexpected = model.load_state_dict(state, strict=False, assign=True)
     missing = [k for k in missing if k.rpartition(".")[0] not in handled and not k.endswith(ignore_missing)]
     if missing or unexpected:

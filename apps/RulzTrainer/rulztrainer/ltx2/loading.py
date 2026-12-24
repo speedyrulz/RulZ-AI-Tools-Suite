@@ -469,7 +469,7 @@ def decode_video(vae, latents: torch.Tensor) -> torch.Tensor:
     lat = latents if latents.ndim == 5 else latents.unsqueeze(2)
     lat = _denormalize(v, lat.to(dev))
     out = v.decode(lat.to(dtype), None, return_dict=False)[0]  # [1, 3, F, H, W]
-    return out[0].transpose(0, 1).float().clamp(-1, 1)
+    return out[0].transpose(0, 1).float().clamp_(-1, 1)  # (in place: `out` is this call's own)
 
 
 @torch.no_grad()
