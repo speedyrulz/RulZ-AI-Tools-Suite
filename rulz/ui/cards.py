@@ -13,6 +13,7 @@ CARD_W, CARD_H, PAD = 220, 250, 10
 PIC_W, PIC_H = CARD_W - 10 - 2 * PAD, CARD_H - 10 - 2 * PAD - 44  # a card's picture area (see CardDelegate.paint)
 SHORT = {"color": "Noise", "jpeg": "JPEG", "detail": "Detail"}
 MARK_H, MARK_GAP = 18, 4
+BOX_TIP = "Crop box: set by hand in Auto crop, which crops this picture to it. Save all does not crop."
 
 
 class CardDelegate(QStyledItemDelegate):
@@ -104,6 +105,8 @@ class CardDelegate(QStyledItemDelegate):
         marks = [("Changed", True)] if it.state == CHANGED else []
         if self.win.showing.is_small(it):
             marks.append(("Small", True))
+        if it.box is not None:
+            marks.append(("Crop box", False))
         alike = self.win.showing.alike_text(it)
         return marks + [(alike, False)] if alike else marks
 
@@ -146,7 +149,8 @@ class CardDelegate(QStyledItemDelegate):
         it = index.data(ITEM_ROLE)
         if e.type() != QEvent.ToolTip or it is None:
             return super().helpEvent(e, view, option, index)
-        parts = [index.data(Qt.ToolTipRole) or "", *([it.why] if it.why else []), *self.win.showing.tips(it)]
+        parts = [index.data(Qt.ToolTipRole) or "", *([it.why] if it.why else []), *([BOX_TIP] if it.box else []),
+                 *self.win.showing.tips(it)]
         QToolTip.showText(e.globalPos(), "\n\n".join(parts), view, option.rect)  # gone when the mouse leaves this card
         return True
 

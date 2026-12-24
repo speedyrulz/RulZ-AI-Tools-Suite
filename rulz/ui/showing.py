@@ -80,7 +80,8 @@ class Showing(QWidget):
         for value, label in FILTERS:
             self.box.addItem(label, value)
         self.box.setToolTip("Show only some of the pictures. The others stay in the list, and Save all saves them "
-                            "too.\nCould not open: also pictures whose files were not found.")
+                            "too.\nOwn settings: pictures with their own values, painted areas or a crop box set by "
+                            "hand.\nCould not open: also pictures whose files were not found.")
         # activated, not currentIndexChanged: choosing the same filter again applies it again
         self.box.activated.connect(lambda _: self.choose(self.box.currentData()))
         self.target_box = _Choice()
@@ -215,7 +216,7 @@ class Showing(QWidget):
         text = (f"Selected {plural(len(rows), 'picture')}: all but the largest of each group. They can still be "
                 "different pictures, so look before you remove them. Removing never deletes files")
         edited = sum(1 for row in rows if self.win.items[row].edited)
-        text += f", but the own settings and painted areas of {edited} of them would go." if edited else "."
+        text += f", but the own settings, painted areas and crop boxes of {edited} of them would go." if edited else "."
         self.win.statusBar().showMessage(text, 15000)
 
     # ---- what happens to the list ----------------------------------------------------------------------------

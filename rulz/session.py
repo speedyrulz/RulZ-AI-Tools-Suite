@@ -1,5 +1,6 @@
-"""The list the app remembers: session.json in the app's data folder, with each picture's path, own values and painted
-shadow areas. Paths and settings only, never pixels. No window code here (rulz/ui/remember.py has that).
+"""The list the app remembers: session.json in the app's data folder, with each picture's path, own values, painted
+shadow areas and crop box set by hand. Paths and settings only, never pixels. No window code here (rulz/ui/remember.py
+has that).
 
 What matters most, in this order: the user's work is never lost or overwritten, a bad file never keeps the app from
 starting, and no picture file is ever touched. So a file that can't be used is kept: a damaged one under another name,
@@ -19,9 +20,11 @@ from typing import Callable, Iterable
 
 from . import config, imageio
 from .filters import ADJUSTMENTS
+from .handbox import HandBox
 from .shadows import DEFAULT_BLEND, DEFAULT_STRENGTH, ShadowEdit
 
-FORMAT = 1  # goes up whenever a later release adds to the file: an older app then leaves it alone
+# Goes up whenever a later release adds to the file: an older app then leaves it alone. 2 (0.17.0) added "crop".
+FORMAT = 2
 FILE_NAME, LOCK_NAME = "session.json", "session.lock"
 MAX_BYTES = 512 * 2 ** 20  # far more than any real list; a bigger file isn't read into memory
 READ_TRIES, READ_WAIT = 5, 0.1  # a virus scanner or a backup can hold the file for a moment
@@ -42,6 +45,7 @@ class Entry:
     stamp: tuple[int, int] | None = None  # the file's (size, time changed in ns) when it was last looked at
     custom: tuple[tuple[str, int], ...] = ()  # own values
     shadow: ShadowEdit | None = None
+    box: HandBox | None = None  # crop box set by hand
 
 
 @dataclass
@@ -151,7 +155,11 @@ def _entry(d) -> tuple[Entry, bool]:
             shadow = _shadow(shadow)
         except (_Bad, TypeError, ValueError, OverflowError):
             shadow, damaged = None, True
-    return Entry(path, key, stamp, tuple(values), shadow), damaged
+    box = d.get("crop")
+    if box is not None:
+        box = HandBox.from_dict(box)
+        damaged = damaged or box is None
+    return Entry(path, key, stamp, tuple(values), shadow, box), damaged
 
 
 def parse(data: bytes) -> Loaded:
@@ -161,7 +169,7 @@ def parse(data: bytes) -> Loaded:
         version = doc["format"] if isinstance(doc, dict) else None
         if type(version) is int and version > FORMAT:
             return Loaded(NEWER, writable=False)
-        if type(version) is not int or version != FORMAT or not isinstance(doc.get("pictures"), list):
+        if type(version) is not int or version < 1 or not isinstance(doc.get("pictures"), list):
             return Loaded(DAMAGED)
         out = Loaded(LOADED)
         seen = set()
@@ -321,6 +329,8 @@ class Writer:
                 d["stamp"] = list(e.stamp)
             if e.custom:
                 d["custom"] = dict(e.custom)
+            if e.box is not None:
+                d["crop"] = e.box.to_dict()
             line = json.dumps(d)
             if e.shadow is not None and e.shadow != _UNPAINTED:
                 old = self._shadows.get(e.key)

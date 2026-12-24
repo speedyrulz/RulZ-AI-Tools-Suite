@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 from .. import batch, checks, config, imageio
 from ..ai_jpeg import Cancelled
 from ..filters import ADJUSTMENTS, BEST, process_cached
+from ..handbox import HandBox
 from ..session import file_stamp, plain_key
 from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask  # noqa: F401 - the tests read MASK_MAX_SIDE here
 
@@ -56,6 +57,8 @@ class ImageItem:
     thumb: np.ndarray | None = None  # small 8-bit copy of the original
     custom: dict[str, int] = field(default_factory=dict)  # own values; missing = follow global
     shadow: ShadowEdit | None = None  # painted shadow areas to lift (this picture only)
+    box: HandBox | None = None  # the crop box set by hand in Auto crop (this picture only)
+    box_dropped: bool = False  # it had one, for another size of the picture: Auto crop says so once
     preview: object = None  # QPixmap of the processed thumbnail
     preview_key: tuple | None = None
     error: str | None = None
@@ -79,8 +82,16 @@ class ImageItem:
 
     @property
     def edited(self) -> bool:
-        """It has work of the user's in it: own values or painted areas."""
-        return bool(self.custom) or (self.shadow is not None and bool(self.shadow.strokes))
+        """It has work of the user's in it: own values, painted areas or a crop box set by hand."""
+        return bool(self.custom) or (self.shadow is not None and bool(self.shadow.strokes)) or self.box is not None
+
+    def drop_misfit(self) -> bool:
+        """Let the crop box go when the picture has another size than the box was made on: it would cut out something
+        else. Whether it went."""
+        if self.box is None or self.size is None or self.box.fits(self.size[::-1]):
+            return False
+        self.box, self.box_dropped = None, True
+        return True
 
     def value(self, key: str, globals_: dict[str, int]) -> int:
         return self.custom.get(key, globals_[key])

@@ -13,7 +13,7 @@ import numpy as np
 from rulz import ai_jpeg, ai_mask, batch, imageio
 from rulz.batch import FindSettings
 from rulz.crop import CropSettings
-from rulz.handbox import MIN_SIDE, HandBox, drag, draw, hit, nudge, outside_shape, snapped
+from rulz.handbox import MIN_SIDE, HandBox, drag, draw, hit, nudge, outside_shape, snapped, still_whole, whole_axes
 
 HANDLES = ("n", "s", "e", "w", "ne", "nw", "se", "sw", "move")
 CLEAN = {"color": 40, "jpeg": 30, "detail": 20}
@@ -161,6 +161,38 @@ class RandomTests(unittest.TestCase):
                        size, multiple)
 
 
+class WholeAxisTests(unittest.TestCase):
+    """A found box takes a whole axis that is no multiple when a smaller one would cut into what was found."""
+
+    SIZE = (100, 400)
+    FOUND = (64, 0, 192, 100)
+
+    def test_which_axes(self):
+        self.assertEqual(whole_axes(self.FOUND, self.SIZE, 64), "y")
+        self.assertEqual(whole_axes(self.FOUND, self.SIZE, 50), "")  # a multiple anyway
+        self.assertEqual(whole_axes((0, 0, 400, 100), self.SIZE, 64), "xy")
+        self.assertEqual(whole_axes(self.FOUND, self.SIZE, 1), "")
+
+    def test_it_stays_until_it_is_touched(self):
+        for handle, dx, dy, want in (("e", 64, 0, (64, 0, 256, 100)), ("move", 10, 10, (74, 0, 202, 100)),
+                                     ("ne", 64, 0, (64, 0, 256, 100)), ("s", 0, 9, self.FOUND),
+                                     ("s", 0, -20, (64, 0, 192, 64)), ("n", 0, 20, (64, 36, 192, 100))):
+            with self.subTest(handle=handle, dy=dy):
+                got = drag(self.FOUND, handle, dx, dy, self.SIZE, 64, "y")
+                self.assertEqual(got, want)
+                self.assertEqual(still_whole(got, self.SIZE, "y"), "y" if want[3] - want[1] == 100 else "")
+        self.assertEqual(nudge(self.FOUND, "e", 1, 0, self.SIZE, 64, "y"), (64, 0, 256, 100))
+
+    def test_kept_with_the_box(self):
+        b = HandBox(self.FOUND, self.SIZE, "y")
+        self.assertEqual(HandBox.from_dict(json.loads(json.dumps(b.to_dict()))), b)
+        self.assertEqual(b.area(64), self.FOUND)
+        self.assertEqual(HandBox(self.FOUND, self.SIZE).area(64), (64, 18, 192, 82))
+        self.assertNotIn("whole", HandBox(self.FOUND, self.SIZE).to_dict())
+        for bad in ("x", "yx", 1, None, ["y"]):  # the box doesn't take the whole width
+            self.assertIsNone(HandBox.from_dict({**b.to_dict(), "whole": bad}), bad)
+
+
 class CropOneTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -200,9 +232,14 @@ class CropOneTests(unittest.TestCase):
                                        cleanup=CLEAN, found=batch.Found.of(mask, [1.0], (80, 120))))
         self.assertEqual(by_hand.read_bytes(), found.read_bytes())
 
+    def test_a_whole_axis_is_cropped_whole(self):
+        self.crop = CropSettings(divisible_by=64)
+        self.assertTrue(self.run_one(self.tmp / "out.png", HandBox((0, 0, 64, 80), (80, 120), "y")))
+        self.assertEqual(cv2.imread(str(self.tmp / "out.png")).shape[:2], (80, 64))
+
     def test_another_size_is_refused_and_nothing_written(self):
         dst = self.tmp / "out.png"
-        with self.assertRaisesRegex(ValueError, "another size"):
+        with self.assertRaisesRegex(batch.BoxMisfit, "another size"):
             self.run_one(dst, HandBox((0, 0, 20, 20), (120, 80)))
         self.assertEqual(list(self.tmp.iterdir()), [self.src])
 
