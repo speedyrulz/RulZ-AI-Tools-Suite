@@ -10,7 +10,7 @@ from pathlib import Path
 from .datadir import DB_NAME
 from .lock import DataLock
 from .store import SourceError, connect, count_members, file_key, get_library_id, transaction
-from .thumbs import thumb_name, thumbs_dir
+from .thumbs import OWN_NAME, thumb_name, thumbs_dir
 
 
 @dataclass
@@ -47,7 +47,8 @@ class ClearResult:
 
 
 def clear_analyses(data_dir: str | Path) -> ClearResult:
-    """Delete every saved analysis (with the people of every engine) and every thumbnail.
+    """Delete every saved analysis (with the people of every engine) and every thumbnail
+    (only files with a name the app makes).
 
     Libraries, sources, `files` and `source_files` rows and `engines` stay, so Analyse can build the
     results again; no image file is touched. Takes the data folder lock for the whole run (a held
@@ -76,7 +77,10 @@ def clear_analyses(data_dir: str | Path) -> ClearResult:
             ):
                 try:
                     with os.scandir(folder) as entries:
-                        doomed = [e.path for e in entries if e.is_file(follow_symlinks=False)]
+                        doomed = [
+                            e.path for e in entries
+                            if OWN_NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False)
+                        ]
                 except OSError:
                     doomed = []
                     result.thumbnails_failed += 1
@@ -123,11 +127,14 @@ def _prune(conn: sqlite3.Connection, data_dir: Path) -> PruneResult:
             )
         }
     folder = thumbs_dir(data_dir)
+    if os.path.islink(folder) or os.path.isjunction(folder):
+        return result  # not the app's own folder: nothing behind a link is deleted
     try:
         with os.scandir(folder) as entries:
             doomed = [
                 e.path for e in entries
-                if e.name not in keep and e.is_file(follow_symlinks=False)
+                if OWN_NAME.fullmatch(e.name) and e.name not in keep
+                and e.is_file(follow_symlinks=False)
             ]
     except (FileNotFoundError, NotADirectoryError):
         doomed = []  # no thumbnails folder: nothing to delete
@@ -149,7 +156,10 @@ def _prune(conn: sqlite3.Connection, data_dir: Path) -> PruneResult:
 
 def prune(data_dir: str | Path) -> PruneResult:
     """Delete files that no source references any more (with their analyses and people) and
-    every thumbnail that does not belong to a current analysis. Takes the data folder lock."""
+    every thumbnail that does not belong to a current analysis. Takes the data folder lock. With no
+    database yet, returns zero counts and creates nothing."""
+    if not (Path(data_dir) / DB_NAME).is_file():
+        return PruneResult()
     with DataLock(data_dir):
         conn = connect(data_dir)
         try:
