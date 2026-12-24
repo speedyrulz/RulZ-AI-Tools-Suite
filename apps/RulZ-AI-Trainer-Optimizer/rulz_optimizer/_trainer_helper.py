@@ -9,13 +9,16 @@
     python _trainer_helper.py datacheck-run <trainer_root> <folder> [--resolutions 0.5,1.0]
 
 Prints one line for the caller and exits 0 (fine) or 1 (refused). The trainer's code does every read and write, so the
-formats stay owned by the trainer. The two comfy-* commands print exactly one JSON object and never load a TrainConfig.
+formats stay owned by the trainer. `queue` prints one JSON object once the config is valid ({"ok", "job", "renamed_from",
+"id", "message"}): a job name that is taken gets the trainer's next free one, as its own Add to queue does. The two
+comfy-* commands print exactly one JSON object and never load a TrainConfig.
 `history` prints exactly one JSON object too and only READS: the run history and the blind-compare votes, through
 history.history_dir / list_runs / rescore and votes.load / latest_blind (nothing that imports, saves or labels runs),
 plus the status.json of each run folder's newest record (its run id: the alias; every path tried is listed).
 The two datacheck-* commands print one JSON object too (datacheck-run first prints PROGRESS <fraction> <text> lines):
 the trainer's own dataset check of a folder (datacheck.load_report reads, datacheck.run_check runs it on the CPU).
 """
+import contextlib
 import importlib
 import json
 import os
@@ -566,6 +569,84 @@ def datacheck_run(argv):
     return _emit({"ok": True, "report": _trim_report(report)})
 
 
+def _running_job(root):
+    """The folder name of the run the trainer's WebUI has going now (<root>/.webui_job.json), else "". It counts only
+    while its pid is alive with that start time; without psutil that cannot be told and the name counts."""
+    try:
+        data = json.loads((root / ".webui_job.json").read_text(encoding="utf-8"))
+        name = Path(str(data["job_dir"])).name
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    try:
+        import psutil
+    except ImportError:
+        return name
+    try:
+        alive = abs(psutil.Process(int(data["pid"])).create_time() - float(data["create_time"])) <= 1.0
+    except Exception:  # noqa: BLE001 - no such process, or no usable pid / start time
+        return ""
+    return name if alive else ""
+
+
+def _has_run_files(folder):
+    """Does a job folder hold LoRAs or training states? (For a trainer without settle_job_name.)"""
+    try:
+        return any(p.name.startswith("state_") if p.is_dir() else p.name.lower().endswith(".safetensors")
+                   for p in folder.iterdir())
+    except OSError:
+        return False
+
+
+def _settle_name(root, cfg, taken):
+    """Give cfg a job name a queued run may use. ((old name, why) or None, the refusal or "")."""
+    try:
+        runplan = importlib.import_module("rulztrainer.runplan")
+    except Exception:  # noqa: BLE001
+        runplan = None
+    name = cfg.job_name
+    if callable(getattr(runplan, "settle_job_name", None)):
+        renamed = runplan.settle_job_name(cfg, taken, taken)
+        if runplan.name_in(cfg.job_name, taken):  # only a run that carries on its own training state keeps its name
+            return None, (f"Not queued: '{cfg.job_name}' is already running or queued, and this run carries on its "
+                          "training state. Queue it after that run is done.")
+        return renamed, ""
+    output = root / str(getattr(cfg, "output_dir", "") or "output")
+    folder, resume = output / str(name), str(getattr(cfg, "resume_state", "") or "")
+    if os.path.normcase(str(name)) in {os.path.normcase(n) for n in taken}:
+        return None, f"Not queued: '{name}' is already running or queued. Pick another job name."
+    if callable(getattr(runplan, "job_name_taken", None)):  # its own rule for a folder with an earlier run's output
+        used = runplan.job_name_taken(name, output, resume, taken) is not None
+    else:  # a run may carry on from a state in its own folder
+        used = bool(name) and _has_run_files(folder) and not (resume and folder.resolve() in (root / resume).resolve().parents)
+    if used:
+        return None, f"Not queued: '{name}' already has an earlier run's files. Pick another job name."
+    return None, ""
+
+
+def queue_run(root, cfg, label):
+    """Add the run to the trainer's queue under a name that will not stop it (see _settle_name)."""
+    from rulztrainer.train_queue import TrainQueue
+
+    os.chdir(root)  # the config's output_dir is relative to the trainer
+    path = root / "output" / "_queue.json"
+    queue = TrainQueue(path)
+    # the queue's own lock: no other add, and no start of a waiting run, between reading the names and adding
+    with getattr(queue, "lock", None) or contextlib.nullcontext():
+        snapshot = getattr(queue, "snapshot", None)
+        taken = {str(e.get("job") or "") for e in snapshot()["waiting"]} if callable(snapshot) else set()
+        taken.add(_running_job(root))
+        taken.discard("")
+        renamed, refusal = _settle_name(root, cfg, taken)
+        if refusal:
+            return _emit({"ok": False, "message": refusal})
+        entry = queue.add(cfg.to_dict(), label)
+    message = f"Queued {entry['job']} (id {entry['id']}) in {path}"
+    if renamed:
+        message += f"\nIt is named '{entry['job']}' because '{renamed[0]}' {renamed[1]}."
+    return _emit({"ok": True, "job": entry["job"], "renamed_from": renamed[0] if renamed else None,
+                  "id": entry["id"], "message": message})
+
+
 def main(argv):
     if len(argv) >= 4 and argv[1] == "datacheck-report":
         return datacheck_report(argv)
@@ -600,12 +681,10 @@ def main(argv):
         print(f"Valid: {cfg.job_name or '(no job name)'} on {getattr(cfg, 'model_arch', '?')}")
         return 0
     if command == "queue":
-        from rulztrainer.train_queue import TrainQueue
-
-        queue = TrainQueue(root / "output" / "_queue.json")
-        entry = queue.add(cfg.to_dict(), argv[4] if len(argv) > 4 else "")
-        print(f"Queued {entry['job']} (id {entry['id']}) in {root / 'output' / '_queue.json'}")
-        return 0
+        try:
+            return queue_run(root.resolve(), cfg, argv[4] if len(argv) > 4 else "")
+        except Exception as e:  # noqa: BLE001
+            return _emit({"ok": False, "message": f"Not queued: {type(e).__name__}: {e}"})
     print(f"Unknown command {command}")
     return 1
 

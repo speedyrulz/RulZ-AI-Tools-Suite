@@ -63,13 +63,15 @@ Open **Context that will be sent** to read it before you ask. It is plain Markdo
 - the model's knowledge: summary, facts, the base recipe, how to evaluate, known flaws and fixes, open questions, each
   with its confidence and sources
 - optional: the dataset summary (counts, captions, median size, aspect ratios, near-duplicate and small-image counts,
-  trigger word, warnings)
+  warnings)
 - optional: the recommendation (goals, steps, the settings table, warnings)
 - optional: the run analysis (job name, model, whether it finished, a few key settings, the likeness table, the
   detected findings and the fixes you proposed)
 - your question
 
-Your images and captions are not sent. Folder paths are not sent either: where a warning names a file, only the file name is kept.
+Your images and captions are not sent. Folder paths are not sent either: a count such as "1 folder" stands in, and where a
+warning names a file, only the file name is kept. Since 0.40.1 `<trigger>` also replaces your trigger word and the names of
+your dataset folders, in prompts and job names too. Your question is sent as you type it, so leave names out of it.
 
 The text goes to the AI service behind the tool you chose, the same as anything else you type into that tool. Don't
 ask if you wouldn't use that tool for it.

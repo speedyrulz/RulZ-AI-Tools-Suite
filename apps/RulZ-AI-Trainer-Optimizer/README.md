@@ -95,7 +95,7 @@ After you press **Recommend settings**, the Export panel writes a RulZ AI Traine
 | --- | --- |
 | **Save YAML** | Writes `<export folder>/<job>.yaml`. Load it in the trainer WebUI with *Config file* -> Load. The default folder is the trainer's `configs` folder. If that file already exists, Save asks before replacing it (the default job name repeats, and a config you made by hand may sit there). |
 | **Validate** | Loads the file with the trainer's own `TrainConfig.load(...).validate()`, run with the trainer's own Python. |
-| **Queue locally** | Validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own `TrainQueue`. **The queue only advances while the RulZ AI Trainer WebUI is running**, so open it with *Open RulZ AI Trainer*. |
+| **Queue locally** | Validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own `TrainQueue`. A job name that is waiting, running or already has a run's files gets the next free name (`<job>_001`), and the message says so; a trainer older than 4.140.0 refuses it instead. **The queue only advances while the RulZ AI Trainer WebUI is running**, so open it with *Open RulZ AI Trainer*. |
 | **Queue on vast.ai** | Runs the trainer's `scripts/vast/rulz_fleet.py queue add` with your dataset folders as `--push`, so the dataset is copied to the instance and the config's paths point at the copy. If the config names other local files, the app lists them and asks before uploading them. The run starts on the first idle instance, but only while something is watching: the WebUI's Fleet tab, or `python scripts/vast/rulz_fleet.py daemon`. The instances the fleet knows are listed under the buttons. |
 | **Open RulZ AI Trainer** | Starts `run_webui.bat` / `run_webui.sh` unless the WebUI already answers on port 7870. |
 
@@ -154,7 +154,8 @@ differ (40 rows at most). The verdict says **Better** or **Worse** when the best
 or more (more when the probes disagree with each other by more than that), **Too close to call** below that, and says
 so when a run has too few probes or the two scores are on different scales. A run that is still going is compared as it
 is so far. If the parent's folder cannot be found, the section says which job it was made from and asks you to add its
-folder under **Find runs**. A run with no log line shows no section. If the log cannot be written, the export still
+folder under **Find runs**. A run with no log line shows no section. A job name used
+twice is told apart by the time, the model and the changed settings; when these do not fit, a line says so. If the log cannot be written, the export still
 succeeds and a small line says so. To see both runs' likeness on one chart, open them on RulZ AI Trainer's Previous Runs
 page.
 
@@ -266,8 +267,9 @@ and how long it took:
 | Antigravity | `agy -p "<instruction>" --mode plan --output-format text` |
 
 Setup: install the CLI and sign in once (`claude`, `codex login`, `grok` or `agy` in a terminal). If a CLI is missing,
-not signed in or out of quota, the tab says so. The AI sees only the context file: no file paths outside your dataset
-and run (warnings about unreadable files keep the file name only), no personal details. Preview it under *Context that will be sent*. The AI's answer is advice, not an order.
+not signed in or out of quota, the tab says so. The AI sees only the context file. Local folder and file paths are left
+out (a count such as "1 folder" stands in), and `<trigger>` replaces your trigger word and the names of your dataset
+folders, also inside prompts and job names. Your question is sent as you type it. Preview it under *Context that will be sent*. The AI's answer is advice, not an order.
 
 ## Where the knowledge comes from, and how far to trust it
 

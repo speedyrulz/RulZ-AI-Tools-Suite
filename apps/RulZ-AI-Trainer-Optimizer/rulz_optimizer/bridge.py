@@ -135,13 +135,41 @@ def validate(inst: TrainerInstall, cfg_path: Path) -> tuple[bool, str]:
     return False, explain_missing(inst, text) or f"Validation failed (exit {code})."
 
 
-def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> tuple[bool, str]:
+class QueueResult(tuple):
+    """(ok, message) of a queue call. .job: the name the run was queued under (another than asked for when that one
+    was taken), None when not known."""
+
+    def __new__(cls, ok: bool, message: str, job: str | None = None):
+        self = super().__new__(cls, (ok, message))
+        self.job = job
+        return self
+
+
+def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> QueueResult:
     """Validate, then TrainQueue(output/_queue.json).add(config, label) through the trainer's own code."""
     code, text = _run([str(inst.python), str(HELPER), "queue", str(inst.root), str(cfg_path), label],
                       inst.root, QUEUE_TIMEOUT)
+    answer, job = _json_line(text), None
+    if answer:
+        text = str(answer.get("message") or "")
+        job = str(answer["job"]) if answer.get("job") else None
     if code == 0:
-        return True, f"{text}\n{WEBUI_NOTE}"
-    return False, explain_missing(inst, text) or f"Queueing failed (exit {code})."
+        return QueueResult(True, f"{text}\n{WEBUI_NOTE}", job)
+    return QueueResult(False, explain_missing(inst, text) or f"Queueing failed (exit {code}).")
+
+
+def _json_line(text: str) -> dict | None:
+    """The last line of a helper's output that is a JSON object with "ok", else None."""
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and "ok" in data:
+                return data
+    return None
 
 
 def comfy_name(job: str, step: int | None, kind: str) -> str:
@@ -160,15 +188,9 @@ def _comfy_json(inst: TrainerInstall, args: list[str]) -> dict:
 
 def _last_answer(inst: TrainerInstall, text: str) -> dict:
     """The last line of a helper's output that is a JSON object with "ok" (explained), else a "no usable answer" one."""
-    for line in reversed(text.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                data = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(data, dict) and "ok" in data:
-                return _explained(inst, data)
+    data = _json_line(text)
+    if data:
+        return _explained(inst, data)
     tail = text.strip().splitlines()[-1] if text.strip() else ""
     return _explained(inst, {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")})
 
@@ -464,27 +486,29 @@ def needs_upload_ok(text: str) -> str | None:
 
 
 def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path],
-               upload_files: bool = False) -> tuple[bool, str]:
+               upload_files: bool = False) -> QueueResult:
     script = inst.root / "scripts" / "vast" / "rulz_fleet.py"
     if not script.is_file():
-        return False, f"{script} not found: this RulZ AI Trainer has no vast.ai fleet tool."
+        return QueueResult(False, f"{script} not found: this RulZ AI Trainer has no vast.ai fleet tool.")
     code, text = _run(fleet_command(inst, cfg_path, job, datasets, upload_files), inst.root, VAST_TIMEOUT)
     if code == 0:
-        return True, f"{_summary(text)}\n{VAST_NOTE}"
+        names = _queued_names(text)
+        new = names[0] if len(names) == 1 else None
+        summary = f"Queued on vast.ai: {', '.join(names)}." if names else text or "Queued on vast.ai."
+        if new and new != job:
+            summary += f"\nIt is named '{new}' because '{job}' was taken."
+        return QueueResult(True, f"{summary}\n{VAST_NOTE}", new)
     reason = FLEET_EXIT.get(code, f"failed (exit {code})")
-    return False, f"vast.ai queue {reason}: {text}".strip()
+    return QueueResult(False, f"vast.ai queue {reason}: {text}".strip())
 
 
-def _summary(text: str) -> str:
-    """The fleet tool prints JSON; show which runs it queued, else the raw text."""
+def _queued_names(text: str) -> list[str]:
+    """The job names the fleet tool says it queued (queued[].job of the JSON it prints), [] when it cannot be read."""
     try:  # the first object only: the list of sent files may follow it
         data = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
-        queued = ", ".join(str(q.get("job")) for q in data.get("queued", []))
-        if queued:
-            return f"Queued on vast.ai: {queued}."
-    except (ValueError, AttributeError):
-        pass
-    return text or "Queued on vast.ai."
+        return [str(q["job"]) for q in data.get("queued", []) if q.get("job")]
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return []
 
 
 def _dph(value) -> float | None:
