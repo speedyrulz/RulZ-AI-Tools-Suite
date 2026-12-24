@@ -897,7 +897,7 @@ const imageTournament: AppSpec = {
       secrets: []
     }
   ],
-  notIncluded: 'The delete-permanently choice, the last folder, the window place and the saved tournament are not in a backup.'
+  notIncluded: 'The delete-permanently choice, which UI opens (old or new), the page size of the new UI, the last folder, the window place and the saved tournament are not in a backup.'
 }
 
 // ---------- RulZ Image Grid ----------

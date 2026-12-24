@@ -13,6 +13,7 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 <summary>What changed in recent launcher versions</summary>
 
 - **1.55.3**: **Settings backup** names the **Save copy** folder of RulZ Pose and Body Match correctly.
+- **1.55.2**: only corrects a note in the source code on what a settings backup leaves out; the launcher works as before.
 - **1.55.0**: the **Updates** list also shows what each release brings for apps installed from source, such as RulZ AI
   Trainer.
 - **1.54.10**: fixes from a check of the whole launcher: it also starts when the Documents folder can't be reached, a window

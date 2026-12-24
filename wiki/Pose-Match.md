@@ -16,6 +16,9 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.3.9**: after a graphics driver reset or another CUDA failure, the next image or **Analyse** starts the engine
+again. Before, every image failed until you pressed **Unload** or restarted the app.
+
 **0.3.8**: fixes from an audit.
 
 - **Library**
