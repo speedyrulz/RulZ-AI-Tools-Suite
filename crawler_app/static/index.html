@@ -341,6 +341,10 @@
         </div>
       </div>
       <div class="hint web-only" style="margin-bottom:12px">One pattern per line. * matches anything. Leave empty to follow every link on the site.</div>
+      <div class="field web-only">
+        <div class="check" style="margin-top:0"><input id="loadMore" type="checkbox" aria-describedby="loadMoreHint"><label for="loadMore" style="margin:0;color:inherit;font-size:inherit">Press Load more and collect while scrolling</label></div>
+        <div id="loadMoreHint" class="hint"></div>
+      </div>
       <div class="field">
         <div class="check" style="margin-top:0"><input id="skipSaved" type="checkbox" aria-describedby="skipSavedHint"><label for="skipSaved" style="margin:0;color:inherit;font-size:inherit">Skip pictures already saved by past searches</label></div>
         <div id="skipSavedHint" class="hint">Whatever the earlier search was for. A larger copy than the saved one is still checked.</div>
@@ -713,12 +717,12 @@
     ["images_blocked", "pictures skipped (robots.txt)"],
     ["links_filtered", "links skipped (your link patterns)"],
     ["near_misses", "near-misses kept"], ["seen_before", "seen before, skipped"], ["next_pages", "next pages followed"],
-    ["already_saved", "already saved earlier, skipped"],
+    ["already_saved", "already saved earlier, skipped"], ["load_more_clicks", "Load more presses"],
   ];
   // Shown only when non-zero.
   const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "near_duplicates", "skipped",
                                   "originals", "too_small_mp", "pages_blocked", "images_blocked", "links_filtered",
-                                  "near_misses", "seen_before", "next_pages", "already_saved"]);
+                                  "near_misses", "seen_before", "next_pages", "already_saved", "load_more_clicks"]);
   const FINAL = new Set(["done", "cancelled", "failed"]);
   const STATUS_TEXT = { starting: "Starting", running: "Running", paused: "Paused", done: "Done",
                         cancelled: "Cancelled", failed: "Failed" };
@@ -730,6 +734,9 @@
   const MAX_PROBLEMS = 100;
   // The "Test on 20 pictures" on screen (1.21.0): {id, tags, cards: sha256 -> its card}; null for a search.
   let testRun = null;
+  let setupLocked = false;  // a search is shown in step 3 and steps 1 and 2 are off, until enableSetup()
+  // The user's own tick on Press Load more (1.22.0): kept while a saved sign-in makes the box show as off.
+  let loadMoreWanted = false;
 
   function sourceMode() {
     return document.querySelector('input[name="source"]:checked').value;
@@ -1095,6 +1102,7 @@
         tick("originals", opts.prefer_originals);
         tick("stayInPath", opts.stay_in_path);
         $("followNext").checked = !!opts.follow_next;  // not tick(): a search from before 1.18.0 ran without it
+        loadMoreWanted = !!opts.load_more;  // the same: not there before 1.22.0
         tick("robots", opts.respect_robots);
         $("followInclude").value = (opts.follow_include || []).join("\n");
         $("followExclude").value = (opts.follow_exclude || []).join("\n");
@@ -1105,6 +1113,7 @@
     }
     applySourceMode();
     renumberRows();
+    paintLoadMore();
     checkSignin();
   }
 
@@ -1170,6 +1179,7 @@
     if (!folderMode) {  // folder scans ignore link patterns
       const lines = (id) => $(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       body.follow_next = $("followNext").checked;
+      body.load_more = !body.use_signin && $("loadMore").checked;  // never with a saved sign-in
       body.follow_include = lines("followInclude");
       body.follow_exclude = lines("followExclude");
       for (const [list, box] of [[body.follow_include, "Only follow links containing"],
@@ -1290,6 +1300,7 @@
     // search: its answer is ignored from now on.
     rows.forEach(stopWaitingForGeneration);
     $("setup").querySelectorAll("input:not(#notifyChk), textarea, button, select").forEach(e => e.disabled = true);
+    setupLocked = true;  // a sign-in check that answers late must not turn Load more back on
     renderStats({});
     $("progress").scrollIntoView({ behavior: "smooth", block: "start" });
     if (!testRun) setTimeout(loadHistory, 1500);  // the new run's folder now exists
@@ -1656,6 +1667,8 @@
     $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = false);
     renumberRows();  // Add another description stays off at 8
     paintNotify();   // off where this browser cannot notify
+    setupLocked = false;
+    paintLoadMore();  // off with a saved sign-in
   }
   $("newBtn").addEventListener("click", () => {
     enableSetup();
@@ -2614,6 +2627,7 @@
     show($("signinControls"), false);
     show($("signinLocalOnly"), true);
     show($("signinUse"), false);
+    paintLoadMore();
     $("signinCount").textContent = "";
     if (signinPoll) { clearInterval(signinPoll); signinPoll = null; }
   }
@@ -2622,7 +2636,11 @@
   async function checkSignin() {
     const seq = ++checkSeq, url = $("url").value.trim();
     const box = $("signinUse");
-    if (!signinsAllowed || sourceMode() === "folder" || !url) { show(box, false); delete box.dataset.url; restoredUse = null; return; }
+    if (!signinsAllowed || sourceMode() === "folder" || !url) {
+      show(box, false); delete box.dataset.url; restoredUse = null;
+      paintLoadMore();
+      return;
+    }
     try {
       const r = await api(`/api/signins/check?url=${encodeURIComponent(url)}`);
       if (seq !== checkSeq) return;
@@ -2640,6 +2658,7 @@
       else if (e.status === 422) { show(box, false); box.dataset.url = url; delete box.dataset.failed; }  // no sign-in can exist here
       else { show(box, false); delete box.dataset.url; box.dataset.failed = url; }  // asked again at Start
     }
+    paintLoadMore();
   }
   function scheduleCheck() {
     clearTimeout(checkTimer);
@@ -2689,6 +2708,21 @@
     return sourceMode() !== "folder" && !box.classList.contains("hidden") && $("useSignin").checked
       && box.dataset.url === $("url").value.trim();
   }
+
+  // Press Load more is never used with a saved sign-in: while that box is ticked on screen, this one is off and unticked.
+  function paintLoadMore() {
+    const signedIn = !$("signinUse").classList.contains("hidden") && $("useSignin").checked;
+    const box = $("loadMore");
+    box.disabled = setupLocked || signedIn;
+    box.checked = !signedIn && loadMoreWanted;
+    $("loadMoreHint").textContent = signedIn
+      ? "Off while \u201cUse my saved sign-in\u201d is ticked: nothing is ever pressed with a saved sign-in."
+      : "For pages that show more pictures when a button such as \u201cLoad more\u201d is pressed (English labels only). " +
+        "Slower. Not used with a saved sign-in.";
+  }
+  $("loadMore").addEventListener("change", () => { loadMoreWanted = $("loadMore").checked; });
+  $("useSignin").addEventListener("change", paintLoadMore);
+  paintLoadMore();
 
   function paintSigninState(s) {
     const box = $("signinState");

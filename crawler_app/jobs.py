@@ -25,6 +25,7 @@ import asyncio
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.request
@@ -45,6 +46,9 @@ SERVER_KV_TYPE = "q8_0"
 VISION_SIDE = 46  # llama-server's own largest picture for this model: 46 x 46 tokens (1472 px)
 VRAM_MB = 11800  # about 11.5 GB with these flags
 LOAD_WAIT_S = 900  # the longest wait for the model to load
+# llama-server's port; the odd one after each stays held by the search that uses it. Below the ports Windows (from
+# 49152) and Linux (from 32768) hand out by themselves, so no other program is given one by chance.
+SERVER_PORTS = range(23200, 25200, 2)
 
 READABLE = frozenset({".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".webp", ".tif", ".tiff"})  # the Image Preparer's
 MAX_PAGES, MAX_DEPTH = 200, 3
@@ -188,13 +192,45 @@ class _Judged:
         return out
 
 
+def _hold(port: int) -> socket.socket:
+    """A socket that has `port` of this PC for itself alone until it is closed. OSError when any program has it."""
+    s = socket.socket()
+    try:
+        if sys.platform == "win32":  # there, others could share the port without this
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        s.bind(("127.0.0.1", port))
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
+def _server_port() -> tuple[int, socket.socket | None]:
+    """A free port for llama-server, and the socket that keeps every other search off it while it is open. The port
+    itself has to be let go before llama-server can take it, and a second search that finds it free in that moment ends
+    up on it too: one model then judges the pictures of both, because any server there says that the model is ready. So
+    a search first takes the port after it, keeps that as long as it has the model, and only then looks at the port."""
+    for port in SERVER_PORTS:
+        try:
+            held = _hold(port + 1)
+        except OSError:
+            continue
+        try:
+            _hold(port).close()
+        except OSError:
+            held.close()
+            continue
+        return port, held
+    return rj.free_port(), None  # none of them can be used on this PC
+
+
 class _ModelServer:
     """llama-server on a free port of this PC, started by this command with the flags of the app's own script. It is in
     the command's job object, so it ends with the command, also when that is ended by force."""
 
     def __init__(self, program: str, path: list[str]):
         self.program, self.path = program, path
-        self.port = rj.free_port()
+        self.port, self._held = _server_port()  # held as long as this object is, also over a second start
         self.url = f"http://127.0.0.1:{self.port}"
         self.proc = None
 
