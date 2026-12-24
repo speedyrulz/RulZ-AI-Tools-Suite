@@ -1916,7 +1916,7 @@ steps at the clean end, where sigma is below 0.5 and faces and fine detail are r
   - Unmeasured here: race `loss_type: band` against `mse` (it is a race setting). It works with region weights,
     loss weighting and every model.
 - **Signal correction noise** (`signal_correction_noise`, experimental, after AI-Toolkit's
-  `do_signal_correction_noise`; since 5.19.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
+  `do_signal_correction_noise`; since 5.21.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
   the training noise: `noise - k x0`, with `k = scale (1 - sigma) / (1 - sigma + scale sigma)`. The noised input and the
   target both use it, so the model learns to push harder toward the picture.
   - `k` is 0 at pure noise, and the picture's share of the input never turns negative.
@@ -7639,6 +7639,13 @@ Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word al
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
 caption), the base model's unconditional input.
+
+Caption embedding noise (`cep_gamma`, since 5.20.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
+noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption
+in Pre-training Data Makes Better Diffusion Models", NeurIPS 2024). As in OneTrainer (PR 1235), the value is the noise's
+standard deviation in percent of each token's own RMS, and 2 is the suggested start. Samples, probes, region sweeps and
+the caption cache stay clean, padding gets no noise, and the noise has a generator of its own, so timesteps and latent
+noise are the same at any value. It can vary per configuration in a race. Not yet measured on a real run here.
 
 The tab and button names here are the classic UI's (at `/classic`). In the new UI datasets are on the
 **Datasets** page.

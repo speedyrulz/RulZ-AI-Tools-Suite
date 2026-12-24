@@ -3,7 +3,7 @@
 RACE_KEYS: what a race configuration (a race_configs row) may change, by group; ALLOWED: all of them;
 NAME_PATTERN: a row name (re.fullmatch)."""
 
-TRAINER_VERSION = '5.19.0'
+TRAINER_VERSION = '5.21.0'
 
 RACE_KEYS = {'LR & optimizer': ('learning_rate',
                     'optimizer',
@@ -148,6 +148,7 @@ RACE_KEYS = {'LR & optimizer': ('learning_rate',
                         'dora'),
  'LoRA start': ('lora_init', 'eva_batches', 'eva_tau', 'eva_whiten'),
  'Data & augmentation': ('caption_dropout',
+                         'cep_gamma',
                          'flip_augment',
                          'crop_augment',
                          'crop_augment_weight',
@@ -188,6 +189,7 @@ ALLOWED = ('adam_beta1',
  'body_loss_weight',
  'boft_stages',
  'caption_dropout',
+ 'cep_gamma',
  'clean_share',
  'combined_lokr_lr_ratio',
  'content_power',
