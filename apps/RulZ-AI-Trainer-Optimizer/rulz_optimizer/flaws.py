@@ -72,7 +72,7 @@ def get(key: str) -> dict | None:
         try:
             text = flaws_path().read_text(encoding='utf-8')
             return _store._parse(text).get(str(key))
-        except (FileNotFoundError, ValueError):
+        except (FileNotFoundError, ValueError, RecursionError):
             return None
         except PermissionError:  # on Windows a virus scanner can hold the file for a moment
             if attempt == jsonstore.READ_TRIES - 1:
