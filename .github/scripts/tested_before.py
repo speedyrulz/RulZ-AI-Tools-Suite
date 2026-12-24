@@ -42,6 +42,7 @@ DEPENDS = {
     "RulZ-Image-Preparer": ["apps/RulzTrainer/rulztrainer/datacheck.py"],
     "rulz-music-trainer": ["apps/RulzTrainer"],
     "rulz-llm-suite": ["apps/rulz-writer-android/src/shared"],
+    "rulz-llm-trainer": ["apps/rulz-llm-suite/src/shared/tools.ts"],
     "rulz-studio-android": ["apps/rulz-studio/src"],
 }
 SIDE_KEYS = {
