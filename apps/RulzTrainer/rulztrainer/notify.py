@@ -1,11 +1,13 @@
 """Notifications: a run finishing, failing or being stopped, Fleet (vast.ai) events and the queue running empty can
-send a message to ntfy, a Discord webhook or a generic JSON webhook.
+send a message to ntfy, a Discord webhook or a generic JSON webhook. A channel that ticks them also gets a small
+picture and a link with the end of a run (notify_media.py); with neither, a request holds the words alone.
 
 Standard library only (scripts/vast/ import it too). The settings live in the app root's .rulz_settings.json under the
 "notify" key; every other key of that file is kept when this module writes. A channel's URL is a secret: it is
 never printed or logged in full (mask())."""
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
@@ -54,6 +56,8 @@ DEFAULTS = {"channels": [], "fleet_cursor_owner": ""}
 RETRIES = 2  # after the first try
 _settings_lock = threading.RLock()  # held while the settings file is read, changed and written
 DISCORD_LIMIT = 1900  # Discord refuses a message over 2000 characters
+PICTURE_TIMEOUT = 30  # an upload of up to 1 MB needs longer than a line of text
+RETRY_AFTER_CAP = 30.0  # the longest wait a service's Retry-After gets
 
 
 # ---- secrets
@@ -85,7 +89,7 @@ def _redact(text: str, url: str) -> str:
 
 def new_channel(kind: str = "ntfy") -> dict:
     return {"id": uuid.uuid4().hex[:8], "kind": kind if kind in CHANNEL_KINDS else "ntfy", "url": "",
-            "enabled": True, "events": list(DEFAULT_EVENTS), "pictures": False}
+            "enabled": True, "events": list(DEFAULT_EVENTS), "send_pictures": False, "link": False}
 
 
 def _clean_channel(raw) -> dict | None:
@@ -96,7 +100,9 @@ def _clean_channel(raw) -> dict | None:
     events = [e for e in events if e in EVENT_LABELS] if isinstance(events, list) else list(DEFAULT_EVENTS)
     return {"id": str(raw.get("id") or uuid.uuid4().hex[:8]), "kind": kind, "url": str(raw.get("url") or "").strip(),
             "enabled": bool(raw.get("enabled", True)), "events": list(dict.fromkeys(events)),
-            "pictures": bool(raw.get("pictures", False))}
+            # only a real true turns them on. The old "pictures" key did nothing and is dropped, never read: a tick made
+            # while it did nothing must not start uploads
+            "send_pictures": raw.get("send_pictures") is True, "link": raw.get("link") is True}
 
 
 def normalize(data) -> dict:
@@ -255,40 +261,77 @@ def _ascii(text: str) -> str:
     return text.encode("ascii", "replace").decode("ascii")
 
 
-def _request(channel: dict, title: str, text: str, event: dict | None) -> urllib.request.Request:
+def _header(text: str) -> str:
+    """A line for a request header: one line, and RFC 2047 (ntfy decodes it) when it is not plain ASCII."""
+    line = " ".join(str(text).split())
+    if line.isascii():
+        return line
+    return "=?UTF-8?B?" + base64.b64encode(line.encode("utf-8", "replace")).decode("ascii") + "?="
+
+
+def _multipart(payload: dict, picture: tuple) -> tuple[bytes, str]:
+    """Discord's upload: the message as payload_json and the file as files[0]. -> (body, content type)."""
+    name, data, mime = picture
+    mark = "rulz-" + uuid.uuid4().hex
+    head = (f'--{mark}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
+            "Content-Type: application/json\r\n\r\n"
+            f'{json.dumps(payload)}\r\n--{mark}\r\nContent-Disposition: form-data; name="files[0]"; '
+            f'filename="{name}"\r\nContent-Type: {mime}\r\n\r\n')
+    return head.encode("utf-8") + data + f"\r\n--{mark}--\r\n".encode("ascii"), f"multipart/form-data; boundary={mark}"
+
+
+def _request(channel: dict, title: str, text: str, event: dict | None, picture: tuple | None = None,
+             link: str = "") -> urllib.request.Request:
+    """The request for one message. picture: (file name, bytes, mime type); with neither it nor a link the request is
+    the words alone."""
     url, kind = channel["url"], channel["kind"]
     if kind == "ntfy":
+        click = {"Click": link} if link else {}
+        if picture:  # the file is the body (PUT), so the words travel in headers
+            name, data, mime = picture
+            return urllib.request.Request(url, data=data, method="PUT",
+                                          headers={"Filename": name, "Title": _header(title), "Message": _header(text),
+                                                   "Content-Type": mime, **click})
         return urllib.request.Request(url, data=text.encode("utf-8"), method="POST",
-                                      headers={"Title": _ascii(title), "Content-Type": "text/plain; charset=utf-8"})
+                                      headers={"Title": _ascii(title), "Content-Type": "text/plain; charset=utf-8",
+                                               **click})
     if kind == "discord":
-        body = {"content": f"**{title}**\n{text}"[:DISCORD_LIMIT]}
+        content = f"**{title}**\n{text}"
+        more = f"\n<{link}>" if link else ""  # (<...>: no preview card for a page Discord cannot reach)
+        body = {"content": content[:DISCORD_LIMIT - len(more)] + more}
+        if picture:
+            data, content_type = _multipart({**body, "attachments": [{"id": 0, "filename": picture[0]}]}, picture)
+            return urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": content_type})
     else:
         body = {"title": title, "text": text, "event": event or {}}
+        if picture:
+            name, data, mime = picture
+            body["picture"] = {"filename": name, "mime": mime, "base64": base64.b64encode(data).decode("ascii")}
+        if link:
+            body["link"] = link
     return urllib.request.Request(url, data=json.dumps(body, default=str).encode("utf-8"), method="POST",
                                   headers={"Content-Type": "application/json"})
 
 
-def send(channel: dict, title: str, text: str, picture=None, opener: Callable = urllib.request.urlopen,
-         timeout: float = 10, event: dict | None = None, sleep: Callable = time.sleep) -> tuple[bool, str]:
-    """Post one message to a channel. Retries twice on a network error, never raises, returns (ok, error text).
-    The error text never holds the URL. Pictures are not sent yet (picture is accepted and ignored)."""
-    url = str(channel.get("url") or "").strip()
-    if not url:
-        return False, "This channel has no URL."
+def _retry_after(answer) -> float | None:
+    """The seconds a service asked to be left alone (Retry-After), at most RETRY_AFTER_CAP; None when it did not say."""
     try:
-        scheme = urlsplit(url).scheme
-    except ValueError:  # (http://[half: no address)
-        return False, "This is not a URL that can be read."
-    if scheme not in ("http", "https"):
-        return False, "The URL must start with http:// or https://."
-    channel = {**channel, "url": url, "kind": channel.get("kind") if channel.get("kind") in CHANNEL_KINDS else "ntfy"}
+        return min(max(float(answer.headers.get("Retry-After")), 0.0), RETRY_AFTER_CAP)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _attempts(build: Callable, url: str, opener: Callable, timeout: float, sleep: Callable) -> tuple[bool, str]:
+    """One request, tried again on a network error, a busy answer (429) or a server error."""
     last = ""
     for attempt in range(RETRIES + 1):
+        wait = None
         try:
-            req = _request(channel, title, text, event)
+            req = build()
             resp = opener(req, timeout=timeout)
             try:
                 status = int(getattr(resp, "status", None) or getattr(resp, "code", None) or 200)
+                wait = _retry_after(resp) if status >= 400 else None
             finally:
                 with contextlib.suppress(Exception):
                     resp.close()
@@ -301,13 +344,57 @@ def send(channel: dict, title: str, text: str, picture=None, opener: Callable = 
             last = f"The service answered HTTP {e.code}."
             if e.code < 500 and e.code != 429:
                 return False, last
+            wait = _retry_after(e)
         except Exception as e:  # noqa: BLE001  (never raises)
             reason = getattr(e, "reason", None) or str(e) or type(e).__name__
             last = _redact(f"{type(e).__name__}: {reason}", url)
         if attempt < RETRIES:
             with contextlib.suppress(Exception):
-                sleep(0.5 * (attempt + 1))
+                sleep(0.5 * (attempt + 1) if wait is None else wait)
     return False, last
+
+
+def send(channel: dict, title: str, text: str, picture=None, opener: Callable = urllib.request.urlopen,
+         timeout: float = 10, event: dict | None = None, sleep: Callable = time.sleep,
+         link: str = "") -> tuple[bool, str]:
+    """Post one message to a channel. Retries twice on a network error, never raises, returns (ok, error text).
+    The error text never holds the URL. picture: (file name, bytes, mime type) to send with it; when the service
+    refuses it or it cannot be uploaded, the words go without it, and (True, why) says so."""
+    url = str(channel.get("url") or "").strip()
+    if not url:
+        return False, "This channel has no URL."
+    try:
+        scheme = urlsplit(url).scheme
+    except ValueError:  # (http://[half: no address)
+        return False, "This is not a URL that can be read."
+    if scheme not in ("http", "https"):
+        return False, "The URL must start with http:// or https://."
+    channel = {**channel, "url": url, "kind": channel.get("kind") if channel.get("kind") in CHANNEL_KINDS else "ntfy"}
+    lost = ""
+    if picture:
+        ok, err = _attempts(lambda: _request(channel, title, text, event, picture, link), url, opener,
+                            max(timeout, PICTURE_TIMEOUT), sleep)
+        if ok:
+            return True, ""
+        lost = f"The message went without its picture. {err}"
+    ok, err = _attempts(lambda: _request(channel, title, text, event, None, link), url, opener, timeout, sleep)
+    return ok, lost if ok else err
+
+
+def _once(load: Callable) -> Callable:
+    """load() at most once, shared by the threads of one message; None when it fails."""
+    lock, box = threading.Lock(), []
+
+    def get():
+        with lock:
+            if not box:
+                try:
+                    box.append(load())
+                except Exception:  # noqa: BLE001  (a picture that cannot be made: the words go alone)
+                    box.append(None)
+            return box[0]
+
+    return get
 
 
 class Notifier:
@@ -332,17 +419,22 @@ class Notifier:
         return any(c.get("enabled") and any(e.startswith("fleet_") for e in c.get("events", []))
                    for c in self.get_settings().get("channels", []))
 
-    def _deliver(self, channel: dict, title: str, text: str, event: dict) -> tuple[bool, str]:
-        ok, err = send(channel, title, text, opener=self.opener, event=event, sleep=self.sleep)
+    def _deliver(self, channel: dict, title: str, text: str, event: dict, picture: Callable | None = None,
+                 link: str = "") -> tuple[bool, str]:
+        ok, err = send(channel, title, text, picture() if picture else None, opener=self.opener, event=event,
+                       sleep=self.sleep, link=link)
         with self._lock:
-            if ok:
+            if ok and not err:
                 self._errors.pop(channel["id"], None)
             else:
                 self._errors[channel["id"]] = err
         return ok, err
 
-    def post(self, event: dict) -> list[str]:
-        """Send an event to every channel that wants it. Returns the ids it went to. Never raises."""
+    def post(self, event: dict, picture: Callable | None = None, link: str = "") -> list[str]:
+        """Send an event to every channel that wants it. Returns the ids it went to. Never raises. picture() makes the
+        (file name, bytes, mime type) for the channels that send pictures: called in the send thread, and not at all
+        when none does. link goes to the channels that ask for it. Neither is put into the event, which the generic
+        webhook sends as it is."""
         try:
             targets = self.channels_for(event)
             if not targets:
@@ -350,15 +442,17 @@ class Notifier:
             title, text = message(event)
         except Exception:  # noqa: BLE001
             return []
+        shared = _once(picture) if picture else None
         for ch in targets:
+            args = (ch, title, text, event, shared if ch.get("send_pictures") else None,
+                    link if ch.get("link") else "")
             if self.threaded:
-                t = threading.Thread(target=self._deliver, args=(ch, title, text, event), daemon=True,
-                                     name="rulz-notify")
+                t = threading.Thread(target=self._deliver, args=args, daemon=True, name="rulz-notify")
                 with self._lock:
                     self._threads = [x for x in self._threads if x.is_alive()] + [t]
                 t.start()
             else:
-                self._deliver(ch, title, text, event)
+                self._deliver(*args)
         return [c["id"] for c in targets]
 
     def send_test(self, channel: dict) -> tuple[bool, str]:

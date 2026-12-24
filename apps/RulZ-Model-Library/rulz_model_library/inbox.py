@@ -17,7 +17,7 @@ import stat
 import threading
 import time
 
-from . import fsops, headers, scan, workflows
+from . import fsops, headers, scan, workflows, wslhost
 from .config import INBOX_KIND, Root
 from .fileops import OpFailed
 
@@ -1065,6 +1065,12 @@ def plan(lib, items) -> tuple:
         drive = ntpath.splitdrive(lib._inbox_root_obj.path)[0] or 'its drive'
         warnings.append('The originals go to the holding folder after each copy is verified: the space in Downloads '
                         '(%s) is freed only when the holding folder is emptied.' % drive)
+    onto_wsl = [e['info'] for e in entries if lib._onto_wsl_disk(e['info'])]
+    if onto_wsl:
+        short = wslhost.shortfall(sum(int(f['size'] or 0) for info in onto_wsl for f in info['files']),
+                                  lib._wsl_host(), 'these folders are')
+        if short:
+            warnings.append(short)
     answer = {'items': out, 'included': len(entries), 'refused': len(out) - len(entries), 'total_bytes': total,
               'warnings': warnings, 'fingerprint': fingerprint(entries)}
     return answer, entries

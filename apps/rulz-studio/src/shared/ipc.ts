@@ -11,6 +11,7 @@ import type { NotificationPage, NotificationsApi } from './notifications'
 import type { PhonePairing, PhoneStatus } from './phone'
 import type { RentalApi, RentalState } from './rental'
 import type { SendArrival } from './sendTo'
+import type { ExtendTestsApi } from './testExtend'
 import type { WildcardList } from './wildcards'
 import type { WorkflowsApi } from './workflows'
 import type {
@@ -40,6 +41,13 @@ import type {
   TestSpec,
   TestStatus
 } from './types'
+
+/** Jobs to queue again with their own settings and seeds, on this card ('both': either own card, never a rental). */
+export interface RetryRequest {
+  /** 1 to TEST_MAX_CELLS ids, each once. */
+  jobIds: string[]
+  gpu: GpuChoice
+}
 
 export interface StudioApi {
   servers: {
@@ -86,6 +94,9 @@ export interface StudioApi {
     cancel(jobId: string): Promise<void>
     cancelBatch(batchId: string): Promise<void>
     cancelAll(): Promise<void>
+    /** Queues failed or cancelled jobs again, each in the place of the old one. Refused as a whole, in plain words, when
+     *  one of them cannot be. Window only. */
+    retry(req: RetryRequest): Promise<{ jobIds: string[] }>
     /** The user's own click: ComfyUI unloads the models it keeps, so a job that waits for RAM can start. */
     freeMemory(jobId: string): Promise<void>
     /** Removes finished, failed and cancelled jobs from the list. */
@@ -116,7 +127,8 @@ export interface StudioApi {
     /** Opens the item's server page in the browser and shows the picture in Explorer to drop on it. */
     openInComfy(id: string): Promise<void>
   }
-  tests: {
+  /** With "Extend" and "Fill the gaps" (src/shared/testExtend.ts); those two are window only. */
+  tests: ExtendTestsApi & {
     /** Checks, expands and queues a test (at most TEST_MAX_CELLS pictures; the page asks above TEST_CONFIRM_CELLS).
      *  Throws with a plain message when the spec is invalid (unknown LoRA index, variant, empty axis...).
      *  With a person, the pictures are scored when they are done, and the grid is drawn after that. */

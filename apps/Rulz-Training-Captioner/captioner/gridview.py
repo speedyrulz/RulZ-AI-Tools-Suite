@@ -1,11 +1,11 @@
 """Thumbnail grid with an inline editable caption box under every image."""
-from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QModelIndex, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QListView, QPlainTextEdit, QStyle,
                                QStyledItemDelegate)
 
 from . import theme
-from .model import BUSY, ERROR, QUEUED, IsVideoRole, ReviewRole, StatusRole, UnsavedRole
+from .model import BUSY, ERROR, QUEUED, CheckedRole, IsVideoRole, ReviewRole, StatusRole, UnsavedRole
 
 PAD = 8
 NAME_H = 18
@@ -138,6 +138,16 @@ class CardDelegate(QStyledItemDelegate):
             p.drawText(br, Qt.AlignCenter, "!")
             bf.setBold(False)
             p.setFont(bf)
+
+        # "marked as checked": a tick in the lower right corner (the shape says it, the card's tooltip in words)
+        if index.data(CheckedRole):
+            c = theme.colors()
+            br = QRect(tr.right() - 21, tr.bottom() - 21, 18, 18)
+            p.setPen(QPen(QColor(c["BORDER_STRONG"]), 1))
+            p.setBrush(QColor(c["CARD"]))
+            p.drawRoundedRect(br, 4, 4)
+            p.setPen(QPen(QColor(c["TEXT"]), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPolyline([br.topLeft() + QPoint(4, 9), br.topLeft() + QPoint(7, 12), br.topLeft() + QPoint(13, 5)])
 
         # filename
         nr = QRect(tr.left(), tr.bottom() + 2, self.thumb, self.name_h)

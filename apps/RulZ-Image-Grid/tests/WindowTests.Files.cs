@@ -495,7 +495,7 @@ static partial class WindowTests
     {
         string bad = Path.Combine(dir, "bad.rulzgrid"), newer = Path.Combine(dir, "newer.rulzgrid");
         File.WriteAllText(bad, "{ \"format\": 1, \"settings\": ");
-        File.WriteAllText(newer, "{ \"format\": 2 }");
+        File.WriteAllText(newer, "{ \"format\": 4 }");
         var w = WithImages(Pictures(Path.Combine(dir, "bad")));
         w.colLabelsBox.Text = "x";
         int asked = 0;
@@ -544,6 +544,8 @@ static partial class WindowTests
             w.FitNow();
             var show = ((ContextMenu)Call(w, "TileMenu", Cells(w)[2])).Items.OfType<MenuItem>().Single(i => (string)i.Header == "Show in File Explorer");
             Check(!show.IsEnabled, "Show in File Explorer is off for them");
+            var mark = ((ContextMenu)Call(w, "TileMenu", Cells(w)[2])).Items.OfType<MenuItem>().Single(i => (string)i.Header == MarkItem);
+            Check(!mark.IsEnabled && ((string)mark.ToolTip).Contains("on the network"), "and so is marking a detail, with the reason: " + mark.ToolTip);
             var items = (List<ImageItem>)Call(w, "ItemsToDraw");
             Check(!ExportWindow.IsSourceImage(Path.Combine(folder, "out.png"), items) && ExportWindow.IsSourceImage(pictures[0], items), "an export target is compared with the others only");
             var ex = new ExportWindow(w, Now(w).ForExport(items.Count), items) { ShowActivated = false };
@@ -729,11 +731,11 @@ static partial class WindowTests
     {
         var w = ShowWindow();
         string On() => string.Join(", ", w.GridMenu().Items.OfType<MenuItem>().Where(i => i.IsEnabled).Select(i => (string)i.Header));
-        Check(On() == "Open grid…", "an empty grid can only be opened: " + On());
+        Check(On() == "Paste, Open grid…", "an empty grid can only be pasted in or opened: " + On());
         var pictures = Pictures(Path.Combine(dir, "menu"));
         w.AddFiles(pictures);
         Loaded(w);
-        Check(On() == "Undo: adding 4 images, Save grid, Save grid as…, Open grid…", "with images it can be saved: " + On());
+        Check(On() == "Undo: adding 4 images, Copy grid, Paste, Save grid, Save grid as…, Open grid…", "with images it can be copied and saved: " + On());
         string path = Path.Combine(dir, "menu.rulzgrid");
         MainWindow.PickSaveFile = (o, now) => path;
         Click(w.GridMenu(), "Save grid");

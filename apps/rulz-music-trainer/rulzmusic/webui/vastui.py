@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib
+import math
 import os  # MT: check VAST_INSTANCE / CONTAINER_ID
 import sys
 import threading
@@ -24,6 +25,8 @@ import time
 from pathlib import Path
 
 from nicegui import background_tasks, run, ui
+
+from ..estimate import time_text
 
 VAST_DIR = Path(__file__).resolve().parents[2] / "scripts" / "vast"  # MT: webui/ is two levels below the app root
 if str(VAST_DIR) not in sys.path:  # MT: import music_identity from scripts/vast
@@ -707,9 +710,12 @@ def upload_text(nbytes, mbps=ASSUMED_UPLOAD_MBPS) -> str:
     return f"{size_text(nbytes)} to send: about {duration_text(s)} at {mbps:g} Mbit/s (your connection's real speed decides)."
 
 
-def cost_lines(credit, burn_per_hour, add_per_hour, run_hours=None) -> list[tuple[str, str]]:
+def cost_lines(credit, burn_per_hour, add_per_hour, run_hours=None, run_per_hour=None,
+               not_known: str = "") -> list[tuple[str, str]]:
     """The send dialog's cost block as (label, text) rows: the instance's price, the credit, how long it lasts with
-    this instance on top of what already bills, and the run's estimated cost when its time is known."""
+    this instance on top of what already bills, and the run's estimated cost when its time is known. `run_per_hour`:
+    what the instance bills during the run, when that is not `add_per_hour` (one that is running adds nothing).
+    `not_known`: the parts of the run that `run_hours` leaves out because their time is not known."""
     rows = []
     add = num(add_per_hour) or 0.0
     rows.append(("Instance", per_hour(add) if add > 0 else "already billing"))
@@ -720,8 +726,13 @@ def cost_lines(credit, burn_per_hour, add_per_hour, run_hours=None) -> list[tupl
             now = f" (now {hours_text(before)})" if before is not None and add > 0 else ""
             rows.append(("Credit lasts", f"about {hours_text(after)} with this instance{now}"))
     rh = num(run_hours)
-    if rh is not None and rh > 0 and add > 0:
-        rows.append(("Estimated run cost", f"about {price(rh * add)} for {hours_text(rh)} of GPU time"))
+    rate = num(run_per_hour) or add
+    if rh is not None and rh > 0 and rate > 0:
+        cost = math.ceil(round(rh * rate * 100, 6)) / 100  # whole cents, never less than it is
+        rows.append(("Estimated run cost", f"{'more than' if not_known else 'about'} {price(cost)} for "
+                                           f"{time_text(rh * 3600)} of GPU time"
+                     + ("" if add > 0 else ", part of what already bills")
+                     + (f"; not known yet: {not_known}" if not_known else "")))
     return rows
 
 
@@ -1682,7 +1693,7 @@ class MarketView:
 class VastUI:
     """Everything one page has of this: the credit chip, the Rent GPUs tab, the Run on control, the rent and send
     dialogs, the sends card. `kit` holds the page's own helpers (see webui.build_page): card, hint, eta_text,
-    while_connected, goto, current_tab, resume_queue, root, version, step_seconds."""
+    while_connected, goto, current_tab, resume_queue, root, version, run_estimate."""
 
     def __init__(self, kit, services: Services = SERVICES, watch: AccountWatch = WATCH):
         self.kit = kit
@@ -2905,6 +2916,7 @@ class SendDialog:
         self.bucket_info = {"token": None, "buckets": [], "loaded": False}
         self.after = "stop"
         self.after_touched = False
+        self.guess_gpu, self.guess = None, None  # the GPU the run's time was asked for, and the estimate once it is there
         self.idle = 60
         self.idle_touched = False
         self.boot_key = None  # what boot_info was asked for: ("rent", template key) | ("start", instance id) | None
@@ -3496,6 +3508,43 @@ class SendDialog:
             return gpu or 0.0
         return max(0.0, (gpu or 0.0) - (disk or 0.0)) if _is_stopped(t["row"]) else 0.0
 
+    def target_gpu(self) -> dict | None:
+        """The chosen machine's GPU: {"name", "gb", "count"}."""
+        if self.target is None:
+            return None
+        o = self.target["pick"]["offer"] if self.target["kind"] == "rent" else self.target["row"]
+        return {"name": _get(o, "gpu_name") or "", "gb": (num(_get(o, "gpu_ram_mb")) or 0) / 1024 or None,
+                "count": int(num(_get(o, "num_gpus")) or 1)}
+
+    def ask_estimate(self) -> None:
+        """Look up the time of the run for the chosen GPU, once for each choice (it reads the disk)."""
+        gpu, fn = self.target_gpu(), getattr(self.kit, "run_estimate", None)
+        if gpu != self.guess_gpu and callable(fn):
+            self.guess_gpu, self.guess = gpu, None
+            if gpu is not None:
+                background_tasks.create(self.load_estimate(fn, gpu), name="vast run estimate")
+
+    async def load_estimate(self, fn, gpu: dict) -> None:
+        race = [r["config"] for r in self.race["runs"]] if self.race else None
+        try:
+            guess = await run.io_bound(fn, self.config, gpu, race)
+        except Exception:  # noqa: BLE001  (only a hint: the send goes on without it)
+            return
+        if self.live() and self.guess_gpu == gpu:
+            self.guess = guess
+            self.refresh()
+
+    def time_lines(self) -> list[tuple[str, str]]:
+        """The estimate's rows of the cost block, with what it covers."""
+        if self.guess is None:
+            return []
+        rows = [("Estimated time", self.guess.text())]
+        if self.guess.parts:
+            rows.append(("Not included", self.guess.not_included(rented=True) + ". The instance bills for them too."))
+        if self.guess_gpu["count"] > 1:
+            rows.append(("GPUs", f"the run uses 1 of the {self.guess_gpu['count']}; the price is for all of them"))
+        return rows
+
     def button_text(self) -> str:
         t = self.target
         if t is None:
@@ -3523,19 +3572,13 @@ class SendDialog:
             self.estimate.text = upload_text(up, mbps) if up else ""
         credit = (snap.get("account") or {}).get("credit")
         burn = ((snap.get("account") or {}).get("burn") or {}).get("per_hour") or 0.0
-        run_hours = None
-        step_fn = getattr(self.kit, "step_seconds", None)
-        if step_fn:
-            try:
-                seconds = step_fn(self.config)
-                train_block = self.config.get("train") if isinstance(self.config.get("train"), dict) else {}  # MT:
-                steps = num(train_block.get("steps") if "steps" in train_block else self.config.get("steps"))  # MT:
-                run_hours = seconds * steps / 3600 if seconds and steps else None
-            except Exception:  # noqa: BLE001
-                run_hours = None
+        self.ask_estimate()
+        guess = self.guess
+        rows = cost_lines(credit, burn, self.extra_per_hour(), guess and guess.seconds / 3600, self.prices()[0],
+                          guess.missing_text() if guess else "")
         self.cost_box.clear()
         with self.cost_box:
-            for k, v in cost_lines(credit, burn, self.extra_per_hour(), run_hours):
+            for k, v in rows + self.time_lines():
                 ui.label(k).classes("k")
                 ui.label(v).classes("v")
         self.reasons.clear()

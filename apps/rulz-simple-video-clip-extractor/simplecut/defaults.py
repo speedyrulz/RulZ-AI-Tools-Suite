@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import math
 import os
 
 from PySide6.QtCore import QRectF, QSettings, Qt
@@ -76,9 +77,10 @@ def parse_aspect(text: str) -> float | None:
         a, b = float(a), float(b)
         if a <= 0 or b <= 0:
             raise ValueError("Aspect must be positive")
-        return a / b
-    v = float(t)
-    if v <= 0:
+        v = a / b
+    else:
+        v = float(t)
+    if not (math.isfinite(v) and v > 0):
         raise ValueError("Aspect must be positive")
     return v
 
@@ -169,9 +171,10 @@ def load_ui_defaults() -> UiDefaults:
     d.custom_aspect = st.value("defaults/custom_aspect", "", type=str)
     d.fixed_seconds = st.value("defaults/fixed_seconds", d.fixed_seconds, type=float)
     d.fixed_frames = st.value("defaults/fixed_frames", d.fixed_frames, type=int)
-    if not d.fixed_seconds >= 0.01:   # (also catches NaN) a zero-length clip box
+    # (the ranges of the length boxes; the first also catches NaN and a zero-length clip box)
+    if not 0.01 <= d.fixed_seconds <= 1_000_000:
         d.fixed_seconds = BUILTIN_FIXED_SECONDS
-    if d.fixed_frames < 1:
+    if not 1 <= d.fixed_frames <= 10_000_000:
         d.fixed_frames = BUILTIN_FIXED_FRAMES
     d.fixed_unit = st.value("defaults/fixed_unit", d.fixed_unit, type=str)
     if d.fixed_unit not in ("seconds", "frames"):
@@ -218,14 +221,28 @@ def save_frame_model(key: str, frames: int, custom_fps: str):
     st.setValue("frame_model/custom_fps", custom_fps)
 
 
+def _load_switch(key: str) -> bool:
+    """A switch that is off until it is turned on."""
+    # (read as text: with type=bool any damaged value but "false" and "0" would read as on)
+    return settings().value(key, "", type=str).lower() == "true"
+
+
 def load_keep_setup() -> bool:
     """Settings > Keep crop and length for the next video."""
-    # (read as text: with type=bool any damaged value but "false" and "0" would read as on)
-    return settings().value("keep_setup", "", type=str).lower() == "true"
+    return _load_switch("keep_setup")
 
 
 def save_keep_setup(on: bool):
     settings().setValue("keep_setup", bool(on))
+
+
+def load_loop() -> bool:
+    """The Loop button beside the play controls."""
+    return _load_switch("loop")
+
+
+def save_loop(on: bool):
+    settings().setValue("loop", bool(on))
 
 
 # ------------------------------------------------------------------ widgets

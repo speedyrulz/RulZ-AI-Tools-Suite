@@ -31,7 +31,8 @@ interface Channel {
   has_url: boolean
   enabled: boolean
   events: string[]
-  pictures: boolean
+  send_pictures: boolean
+  link: boolean
   url?: string
 }
 
@@ -71,6 +72,9 @@ function Card(props: { title: string; icon: keyof typeof I; note?: string; child
   )
 }
 
+const PICTURES_HINT = 'Adds a small copy of one picture from the run to the finished, failed and stopped messages. The picture leaves this PC: anyone who knows a public ntfy topic can see it, ntfy.sh keeps it for a few hours and Discord keeps it.'
+const LINK_HINT = 'Adds a link that opens the run over Tailscale (start the WebUI with --tailscale). The address holds the names of this PC and of your tailnet.'
+
 function NotifyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const [data, setData] = useState<NotifyData | null>(null)
   const [channels, setChannels] = useState<Channel[]>([])
@@ -81,8 +85,8 @@ function NotifyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =
   }, [])
   const patch = (i: number, p: Partial<Channel>) => setChannels((l) => l.map((c, n) => (n === i ? { ...c, ...p } : c)))
   const toggleEvent = (i: number, ev: string) => setChannels((l) => l.map((c, n) => (n === i ? { ...c, events: c.events.includes(ev) ? c.events.filter((x) => x !== ev) : [...c.events, ev] } : c)))
-  const add = () => setChannels((l) => [...l, { id: `new${Date.now()}`, kind: 'ntfy', url_masked: '', has_url: false, enabled: true, events: data?.defaults ?? [], pictures: false, url: '' }])
-  const payload = (c: Channel) => ({ id: c.id.startsWith('new') ? undefined : c.id, kind: c.kind, url: c.url ?? '', enabled: c.enabled, events: c.events, pictures: c.pictures })
+  const add = () => setChannels((l) => [...l, { id: `new${Date.now()}`, kind: 'ntfy', url_masked: '', has_url: false, enabled: true, events: data?.defaults ?? [], send_pictures: false, link: false, url: '' }])
+  const payload = (c: Channel) => ({ id: c.id.startsWith('new') ? undefined : c.id, kind: c.kind, url: c.url ?? '', enabled: c.enabled, events: c.events, send_pictures: c.send_pictures, link: c.link })
   const save = async () => {
     setBusy(true)
     try {
@@ -133,10 +137,17 @@ function NotifyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =
               </div>
               <div className="st-ch__row">
                 <div className="rz-check"><CheckBox checked={c.enabled} onChange={() => patch(i, { enabled: !c.enabled })} label="On" /><span className="rz-check__label">On</span></div>
-                <div className="rz-check"><CheckBox checked={c.pictures} onChange={() => patch(i, { pictures: !c.pictures })} label="Send pictures" /><span className="rz-check__label">Send pictures</span></div>
                 <span className="grow" />
                 <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || (!c.url && !c.has_url)} onClick={() => test(c)}><I.Send className="rz-icon" aria-hidden />Send a test</button>
                 <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => setChannels((l) => l.filter((_, n) => n !== i))}><I.Trash className="rz-icon" aria-hidden />Remove</button>
+              </div>
+              <div className="rz-check">
+                <CheckBox checked={c.send_pictures} onChange={() => patch(i, { send_pictures: !c.send_pictures })} label="Send pictures" />
+                <span><span className="rz-check__label">Send pictures</span><span className="rz-check__hint">{PICTURES_HINT}</span></span>
+              </div>
+              <div className="rz-check">
+                <CheckBox checked={c.link} onChange={() => patch(i, { link: !c.link })} label="Link to the run" />
+                <span><span className="rz-check__label">Link to the run</span><span className="rz-check__hint">{LINK_HINT}</span></span>
               </div>
               {data.errors[c.id] && <p className="st-err"><I.Warn className="rz-icon" aria-hidden />Last problem: {data.errors[c.id]}</p>}
               <details className="st-ev">
@@ -399,6 +410,7 @@ export function SettingsPage() {
         {comfy?.available && (
           <Card title="ComfyUI" icon="Folder" note="Where Copy to ComfyUI puts a finished LoRA.">
             <p className="cv-sum">{comfy.folder ? `${comfy.folder}${comfy.subfolders ? ' (each model family in its own subfolder)' : ''}` : 'No folder is set yet.'}</p>
+            <p className="cv-hint">{comfy.card === false ? 'No info card is written beside a copy.' : 'Each copy gets an info card: trigger word, strength, steps, CFG and a preview picture.'}</p>
             <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setComfyEdit(true)}><I.Pencil className="rz-icon" aria-hidden />Edit the folder</button>
           </Card>
         )}
