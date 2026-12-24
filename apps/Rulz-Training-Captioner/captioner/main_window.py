@@ -1,3 +1,4 @@
+import html
 import os
 import subprocess
 import threading
@@ -19,6 +20,7 @@ from . import (backend, check, config, edits, export, folder_settings, ignore_ui
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .compare_dialog import CompareDialog
+from .eta import Eta
 from .export_dialog import ExportDialog
 from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
@@ -27,23 +29,26 @@ from .restore_dialog import RestoreDialog
 from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
-from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, caption_clashes,
+from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, WriteFailed, caption_clashes,
                     _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
                     write_caption)
 from .settings_dialog import SettingsDialog
 from .terms_panel import TermsPanel
 from .vast_dialog import VastDialog
 from .vast_engine import VastEngine
+from .wheel import guard_combo
 
 MANAGED_KEYS = ("llama_server", "model", "mmproj", "gpus", "gpu_mode", "tensor_split", "ctx_size", "ngl",
                 "slots_per_server", "extra_args", "base_port", "disable_thinking", "thinking_budget")
 SEARCH_DELAY_MS = 200
 IN_USE = ("{} in use by another open window of this app: go on there. If you see no other window, the app is still closing "
           "or left a process behind: try again in a moment, or end that process.")
+OLD_CAPTION_KEPT = ". The file may be empty or cut short now: Restore points has the old caption"
 MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all asks again next time."
 BIG_SELECTION = 500   # more selected images than this are put back by hand after a new filter (see _refilter)
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
+ETA_TICK_MS = 5000    # during a run the time left is worked out again this often, also when no caption arrives
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
            ("review", "Needs review"), ("failed", "Failed")]
 REVISE_TIP = ("The model is shown each image's caption as well as the image, and corrects it: what is wrong for the "
@@ -111,6 +116,7 @@ class MainWindow(QMainWindow):
         self.job_started = False  # the engine took the job: its end is _on_finished (else the server start's end)
         self.job_wrote = 0  # captions the job changed
         self._last_run = None  # restore.Info of the run "Review last run" shows
+        self._unlogged_run = 0  # when a run without a restore point ended: an older one is not "the last run" then
         self._review_new = 0  # captions the run that just ended changed: "Review changes (12)"
         self._put_point = self._put_group = None  # of the review window that is open (see put)
         self._row_keys = (None, 0, {})  # see _row_of
@@ -118,6 +124,13 @@ class MainWindow(QMainWindow):
         self._points_bridge = PointsBridge()
         self._points_bridge.found.connect(self._points_found)
         self.job_note = None  # what the job note needs, set by _begin_job (None: no note for this end)
+        # time left of the run that is going (eta.py)
+        self._eta = Eta()
+        self._eta_counts = (0, 0)  # (done, total) as the engine last reported them
+        self._eta_fed = 0  # captions really made, what the speed is taken from
+        self.progress_line = ""  # the run's line in the status bar, "" while no run reports
+        self._eta_timer = QTimer(self, interval=ETA_TICK_MS)
+        self._eta_timer.timeout.connect(self._tick_eta)
 
         self.grid = ImageGrid()
         self.grid.setModel(self.proxy)
@@ -162,7 +175,7 @@ class MainWindow(QMainWindow):
         self.vast_job_run = None  # the vast.ai run whose results the window takes now
         self.vast.progress.connect(self._on_progress)
         self.vast.finished.connect(self._on_finished)
-        self.vast.status.connect(lambda m: self.statusBar().showMessage(m))
+        self.vast.status.connect(self._on_vast_status)
         self.vast.log.connect(self._log)
         self.bridge.log.connect(self._log)
         self.bridge.ready.connect(self._servers_ready)
@@ -278,6 +291,7 @@ class MainWindow(QMainWindow):
         w = self.prompt_widget = QWidget()
         v = QVBoxLayout(w)
         self.prompt_combo = QComboBox()
+        guard_combo(self.prompt_combo)  # another entry replaces the prompt being typed
         self.prompt_combo.currentIndexChanged.connect(self._prompt_selected)
         self._sections = []  # (label, the old look's text, the new look's)
         v.addWidget(self._section("SAVED PROMPTS", "Saved prompts"))
@@ -385,6 +399,8 @@ class MainWindow(QMainWindow):
         self.grid.card.set_look(new)
         self._update_stats()
         self._update_review()
+        if self._eta_timer.isActive():  # the new status bar starts empty
+            self._tick_eta()
 
     def switch_look(self, new, save=True):
         """Switch between the old and the new look, live: the list, the selection, the filter, the prompt, a caption
@@ -461,6 +477,12 @@ class MainWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, "Save prompt", "Name:", text=self.prompt_combo.currentText())
         name = name.strip()
         if not ok or not name:
+            return
+        # the prompt that is selected may be saved over, as with Save; another one only after a question
+        i = self.prompt_combo.currentIndex()
+        current = self.prompts[i]["name"] if 0 <= i < len(self.prompts) else None
+        if name != current and any(p["name"] == name for p in self.prompts) and QMessageBox.question(
+                self, "Save prompt", f"Replace the saved prompt '{name}'?") != QMessageBox.Yes:
             return
         entry = {"name": name, "system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip()}
         for i, p in enumerate(self.prompts):
@@ -710,24 +732,63 @@ class MainWindow(QMainWindow):
         self.a_send.setToolTip(why or f"Opens {folder} in RulZ AI Trainer. The launcher asks first; nothing is moved "
                                       "or copied.")
 
-    def _save_open_editors(self):
+    def _save_open_editors(self, failed=None):
         """Save what is typed in the open caption boxes and the preview, as an export does. False when a save failed:
-        nothing is sent then, and the box that failed stays open with its text."""
+        nothing is sent then, and the box that failed stays open with its text. It stops at the first failure, or with
+        a `failed` list (quitting) tries every box and adds the images whose text could not be saved to it."""
         before = self._save_errors
         w = self._preview
         if w is not None:
             try:
                 if not w.save_typed() or self._save_errors != before:
-                    return False
+                    if failed is None:
+                        return False
+                    failed.append(w.path)
             except RuntimeError:  # the window is already deleted
                 self._preview = None
         for ed in self.grid.viewport().findChildren(CaptionEditor):
             if not ed.isHidden():
+                before, path = self._save_errors, self.grid.indexAt(ed.geometry().center()).data(PathRole)
                 self.grid.commitData(ed)
                 if self._save_errors != before:
-                    return False
+                    if failed is None:
+                        return False
+                    failed.append(path)
+                    continue
                 self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
-        return True
+        return not failed
+
+    def _save_kept(self, paths=None):
+        """Try again to save the typed captions whose save failed before (their box said the text is kept), of these
+        images or of all. Returns the images whose text still can't be saved."""
+        left = []
+        for row, it in enumerate(self.model.items):
+            typed = it.get("unsaved")
+            if typed is None or (paths is not None and it["path"] not in paths):
+                continue
+            if it.get("clash"):  # the file holds a caption found only after this was typed: the user decides
+                left.append(it["path"])
+                continue
+            try:
+                self.model.setData(self.model.index(row), typed)
+            except RuntimeError as e:
+                self._log(f"{e}\nThe caption you typed for it: {typed}")
+                left.append(it["path"])
+                if "unsaved" not in it:  # the file could be read again and its caption is shown now
+                    it["unsaved"], it["clash"] = typed, True
+        return left
+
+    def _may_drop_typed(self, title, ask, paths=None):
+        """True when no typed caption is lost by going on: all are saved now, or the user gives them up."""
+        left = self._save_kept(paths)
+        if not left:
+            return True
+        return self._ask_drop(title, ask, left)
+
+    def _ask_drop(self, title, ask, left):
+        names = "\n".join(os.path.basename(p) for p in left[:5]) + ("\n…" if len(left) > 5 else "")
+        return QMessageBox.question(self, title, f"{len(left)} caption(s) you typed could not be saved:\n\n{names}"
+                                    f"\n\n{ask}") == QMessageBox.Yes
 
     def send_folder_to_trainer(self):
         """File > Send folder to RulZ AI Trainer: the folder the listed images lie in. The Trainer reads the whole
@@ -742,6 +803,8 @@ class MainWindow(QMainWindow):
             return False
         self._send_checking = True
         self.statusBar().showMessage("Looking at the folder…")
+        # with a trigger word set, the captions of images that are not in the list are read too: they go along
+        listed = self.model.known_keys() if self._any_trigger() else None
 
         def run():
             # What is found goes back as it is: the list may change while the folder is looked at, so what is not in
@@ -752,13 +815,20 @@ class MainWindow(QMainWindow):
                     found.append(os.path.normcase(os.path.normpath(p)))
             except Exception:  # noqa: BLE001
                 unreadable.append(folder)
-            self._send_bridge.scanned.emit((folder, found, unreadable))
+            others = {}  # path -> caption of an image outside the list
+            for p in found if listed is not None else ():
+                if p not in listed:
+                    try:
+                        others[p] = read_caption(p)[0]
+                    except OSError:
+                        pass  # it can't be counted; the Trainer has its own word about such a file
+            self._send_bridge.scanned.emit((folder, found, unreadable, others))
         threading.Thread(target=run, daemon=True).start()
         return True
 
     def _send_scanned(self, result):
         self._send_checking = False
-        folder, found, unreadable = result
+        folder, found, unreadable, others = result
         if self._closing:
             return
         again, _ = self._send_folder()
@@ -779,6 +849,11 @@ class MainWindow(QMainWindow):
             lines.append(f"{bare:,} listed image(s) have no caption.")
         if unreadable:
             lines.append(f"{len(unreadable):,} folder(s) inside it could not be read.")
+        n = self._captions_with_trigger(others, known)
+        if n:
+            lines.append(f"{n:,} caption{' starts' if n == 1 else 's start'} with the trigger word. The Trainer adds "
+                         "the trigger word itself, so it would be there twice. To leave it out, use File ▸ Export "
+                         "dataset… instead and tick \"Leave the trigger word out (RulZ Trainer adds it)\".")
         if lines and QMessageBox.question(
                 self, "Send to RulZ AI Trainer",
                 f"RulZ AI Trainer reads the whole folder {folder}, not only the list.\n\n" + "\n".join(lines)
@@ -786,6 +861,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Not sent", 4000)
             return
         self._send_to_trainer(folder)
+
+    def _captions_with_trigger(self, others, known):
+        """How many captions of the folder about to be sent start with their image's trigger word: those of the list
+        and those of `others` ({path: caption}) that are still not in it. 0, at no cost, with no trigger set."""
+        if not self._any_trigger():
+            return 0
+        trigger_of = self._trigger_of()
+        captions = [(it["path"], it["caption"]) for it in self.model.items]
+        captions += [(p, c) for p, c in others.items() if p not in known]
+        return sum(export.starts_with_trigger(c, trigger_of(p)) for p, c in captions)
 
     def _send_to_trainer(self, folder):
         """Ask the launcher to open `folder` in RulZ AI Trainer: it asks the user first, and nothing is moved or
@@ -824,6 +909,8 @@ class MainWindow(QMainWindow):
             if not self._save_open_editors():  # Qt drops an open box with its card, unsaved
                 self.statusBar().showMessage("Nothing was removed: a caption could not be saved", 8000)
                 return
+            if not self._may_drop_typed("Remove images", "Remove the image(s) and drop that text?", gone):
+                return
             rows = [self.model.index_of[p] for p in gone if p in self.model.index_of]
             # don't spend GPU time on images that are off the list
             if self.job_engine.active:
@@ -840,6 +927,8 @@ class MainWindow(QMainWindow):
         if (self.model.items or self.adding) and QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") == QMessageBox.Yes:
             if not self._save_open_editors():  # the text typed there would go with the list
                 self.statusBar().showMessage("The list was not cleared: a caption could not be saved", 8000)
+                return
+            if not self._may_drop_typed("Clear list", "Clear the list and drop that text?"):
                 return
             self.add_gen += 1  # images still being scanned are dropped too
             self._no_job_note()
@@ -885,11 +974,17 @@ class MainWindow(QMainWindow):
             except RuntimeError:  # already deleted
                 pass
         w = PreviewWindow(self.model, self.proxy, idx.row(), on_error=self._save_failed, parent=self,
-                          settings=self.current_settings)
+                          settings=self.current_settings, token_hint=self._token_hint)
         w.setAttribute(Qt.WA_DeleteOnClose)
         w.set_look(theme.NEW)
         self._preview = w
         w.show()
+
+    def _token_hint(self, path, text):
+        """The preview's line under the caption: how long `text` is for what is trained, "" with no limit set."""
+        row = self.model.index_of.get(path)
+        note = "" if row is None else self.model.token_note(row, text)
+        return f"Length: {note} (estimate)" if note else ""
 
     def _preview_path(self, path):
         """The preview of this image, or a message when it is not shown any more (never another image)."""
@@ -1004,7 +1099,7 @@ class MainWindow(QMainWindow):
         # with the caption each new text was planned from: one that changes during the loop (a job's
         # caption arriving while the progress dialog lets events in) is not written over
         items = self.model.items
-        todo = [(items[r]["path"], text, items[r]["caption"]) for r, text in changes]
+        todo = [(items[r]["path"], text, items[r]["caption"], items[r]["has_file"]) for r, text in changes]
         go, point = self._open_point(restore.EDIT, label, len(todo), changes=[
             (items[r]["path"], items[r]["caption"], items[r]["has_file"], tidy(text), True) for r, text in changes])
         if not go:
@@ -1017,7 +1112,7 @@ class MainWindow(QMainWindow):
         try:
             if len(todo) > PROGRESS_FROM:
                 progress = self._saving_box(len(todo), label)
-            for n, (path, text, planned_from) in enumerate(todo):
+            for n, (path, text, planned_from, had_file) in enumerate(todo):
                 if progress and n % PROGRESS_EVERY == 0:
                     progress.setValue(n)
                 row = self.model.index_of.get(path)
@@ -1044,9 +1139,13 @@ class MainWindow(QMainWindow):
                     else:
                         skip(path)  # it was so already
                 except (RuntimeError, UnicodeEncodeError) as e:  # the second: a character no file can hold
-                    skip(path)
-                    failed.append(str(e))
-                    self._log(str(e))
+                    why = str(e)
+                    if isinstance(e, WriteFailed):
+                        why += self._write_failed(point, path, planned_from, had_file)
+                    else:  # nothing was written
+                        skip(path)
+                    failed.append(why)
+                    self._log(why)
         finally:
             if point:
                 point.close()
@@ -1158,6 +1257,18 @@ class MainWindow(QMainWindow):
         box.deleteLater()
         return box.clickedButton() is go, None
 
+    @staticmethod
+    def _write_failed(point, path, before, had_file):
+        """Writing the caption of `path` failed after `before` was logged to `point` (None: there is none). The write may
+        have emptied the file or cut it short, so the logged line is only taken off when the file still holds `before`.
+        Returns what to add to the error: where the old caption is, or ""."""
+        if point is None:
+            return ""
+        if restore.holds(path, before, had_file):
+            point.skip(path)
+            return ""
+        return OLD_CAPTION_KEPT
+
     def _open_job_point(self, kind, label, rows, run_id=None):
         """The restore point of a job that is about to begin. Returns the job's rows as they are now, or None when the
         job must not begin."""
@@ -1189,6 +1300,7 @@ class MainWindow(QMainWindow):
             self._points_gen += 1  # newer than what a look that is still going will find
             self._last_run = point.info if point is not None else None
             self._review_new = point.count if point is not None else 0
+            self._unlogged_run = time.time() if point is None else 0
 
     def _look_for_points(self, prune=False):
         """Find the newest run that can be reviewed (after a start, or when points were deleted), and with `prune`
@@ -1215,6 +1327,8 @@ class MainWindow(QMainWindow):
         gen, info = result
         if gen != self._points_gen:
             return
+        if info is not None and info.created <= self._unlogged_run:
+            info = None  # older than the last run, which has no restore point
         if info is None or self._last_run is None or info.id != self._last_run.id:
             self._review_new = 0  # that run's point was deleted
         self._last_run = info
@@ -1275,7 +1389,8 @@ class MainWindow(QMainWindow):
     def put(self, path, text, has_file, expect, expect_file, label):
         """Make `text` the caption of `path` (has_file=False: take its caption file away), but only while the caption is
         still `expect`. Returns "" when done, else why not. All that one review window writes is one undo step (a step
-        for each would push the run out of what can be undone) and one restore point, until put_done()."""
+        for each would push the run out of what can be undone), until put_done(). It is one restore point too, but a
+        caption changed a second time starts a new one."""
         why = self._put_refused()
         if why:
             return why
@@ -1285,20 +1400,34 @@ class MainWindow(QMainWindow):
             if not go:
                 return "Nothing was changed, because the restore point can't be saved"
             self._put_point, self._put_group = point, self.model.history.group(label)
+        elif self._put_point is not None and self._put_point.holds_change(path):
+            # A second change of the same caption: load() joins the lines of one point, so should this write cut the
+            # file, the caption it holds now would be hidden behind the older one. It gets a point of its own.
+            go, point = self._open_point(restore.RESTORE, label, 0)
+            if not go:
+                return "Nothing was changed, because the restore point can't be saved"
+            if self._put_point is not None:
+                self._put_point.close()
+            self._put_point = point
         if self._put_point is not None:
             try:
                 self._put_point.log([(path, expect, expect_file, text, bool(has_file or tidy(text)))])
             except OSError as e:
                 return f"Nothing was changed, because the restore point can't be written ({e.strerror or e})"
-        why = self._put_one(path, text, has_file, expect, expect_file, self._put_group)
-        if why and self._put_point is not None:
+        why, tried = self._put_one(path, text, has_file, expect, expect_file, self._put_group)
+        if tried:
+            kept = self._write_failed(self._put_point, path, expect, expect_file)
+            why += kept
+            if kept:  # trying again logs what is left of the file: in this point that would hide the old caption
+                self.put_done()
+        elif why and self._put_point is not None:
             self._put_point.skip(path)
         self.model.stats_changed.emit()
         self._update_undo()
         return why
 
     def put_done(self):
-        """The window that used put() is closed."""
+        """The window that used put() is closed (or its next put() is to start a new restore point)."""
         point, self._put_point, self._put_group = self._put_point, None, None
         if point is not None:
             point.close()
@@ -1325,9 +1454,11 @@ class MainWindow(QMainWindow):
             for n, (path, *change) in enumerate(items):
                 if progress and n % PROGRESS_EVERY == 0:
                     progress.setValue(n)
-                why = self._put_one(path, *change, group)
+                why, tried = self._put_one(path, *change, group)
                 if why:
-                    if point:
+                    if tried:
+                        why += self._write_failed(point, path, *change[2:])
+                    elif point:
                         point.skip(path)
                     problems.append(why)
                     self._log(why)
@@ -1353,21 +1484,26 @@ class MainWindow(QMainWindow):
         return "Nothing was changed: other captions are being saved" if self.writing else ""
 
     def _put_one(self, path, text, has_file, expect, expect_file, group):
+        """Returns ("" when done, else why not; whether it failed while writing, not before)."""
         row = self._row_of(path)
         if row is not None:
-            return self.model.put_back(row, text, has_file, expect, expect_file, group)
+            why = self.model.check_put_back(row, expect, expect_file)
+            if why:
+                return why, False
+            why = self.model.put_back(row, text, has_file, expect, expect_file, group, checked=True)
+            return why, bool(why)
         # not in the list: straight to its file, when that still holds `expect` (as the "before" of a change: SAME)
         name = os.path.basename(caption_path(path))
         state = restore.state(restore.Change(path, expect, expect_file, text, has_file))[0]
         if state != restore.SAME:
             return f"{name} was left as it is: " + {
                 restore.GONE: "its image is no longer there",
-                restore.UNREADABLE: "it couldn't be read"}.get(state, "its caption was changed since")
+                restore.UNREADABLE: "it couldn't be read"}.get(state, "its caption was changed since"), False
         try:
             restore.put_file(path, text, has_file)
         except OSError as e:
-            return f"{name} couldn't be written: {e}"
-        return ""
+            return f"{name} couldn't be written: {e}", True
+        return "", False
 
     def _row_of(self, path):
         """The row of the image, also when the list has its path in another case (one file on Windows), or None."""
@@ -1377,13 +1513,19 @@ class MainWindow(QMainWindow):
         if self._row_keys[0] is not index or self._row_keys[1] != len(index):  # the list changed since
             self._row_keys = (index, len(index), {os.path.normcase(p): p for p in index})
         return index.get(self._row_keys[2].get(os.path.normcase(path)))
+
     def _apply_review_options(self):
         self.model.set_review_options(check.flag_words(self.s["flag_words"]),
                                       [c for c in self.s["review_skip"].split(",") if c],
                                       self.suffix.text(), self.prefix.text(), self.trigger.text().strip(),
                                       check.flag_words(self.s["required_words"]),
                                       check.flag_words(self.s["banned_words"]),
-                                      folders=self.s.get("folder_settings") or {})
+                                      folders=self.s.get("folder_settings") or {}, limit=self.s["token_limit"])
+        if self._preview is not None:
+            try:
+                self._preview.refresh_token_hint()
+            except RuntimeError:  # the window is already deleted
+                self._preview = None
 
     # ------------------------------------------------------------------ settings / servers
     def current_settings(self):
@@ -1548,6 +1690,7 @@ class MainWindow(QMainWindow):
         self._reset_queued()
         self.progress.setVisible(False)
         self.a_stop.setEnabled(False)
+        self._new_eta()
         self._update_undo()  # after Stop: undo is off while Stop is on
 
     # ------------------------------------------------------------------ captioning
@@ -1608,6 +1751,7 @@ class MainWindow(QMainWindow):
         self.failures = self.warnings = 0
         self.job_group, self.job_saved = self.model.history.group(label), set()
         self.job_engine = engine
+        self._new_eta()
         # for the job note (docs/job-notes-contract.md): when it began, how much work, which folder, which run
         self.job_note = {"start": time.time(), "total": len(rows), "stopped": False, "id": uuid.uuid4().hex,
                          "title": self._job_title([self.model.items[r]["path"] for r in rows])}
@@ -1719,8 +1863,12 @@ class MainWindow(QMainWindow):
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
-        dlg = RecaptionDialog(len(rows), self.prompts, s["max_tokens"], self)
+        # a caption that is only too long is a good one: replaced only when its box is ticked
+        long = {r for r in rows if self.model.only_too_long(r)}
+        dlg = RecaptionDialog(len(rows) - len(long), self.prompts, s["max_tokens"], self, too_long=len(long))
         choice = dlg.choice() if dlg.exec() else None
+        if not dlg.include_too_long:
+            rows = [r for r in rows if r not in long]
         dlg.deleteLater()
         if choice is None or self._busy():
             return
@@ -1811,13 +1959,26 @@ class MainWindow(QMainWindow):
         items = [self.model.items[r] for r in rows]
         dlg = CompareDialog([it["path"] for it in items], rows, [it["caption"] for it in items], self.prompts,
                             (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()),
-                            self._compare_endpoints, self._apply_changes, s, self)
+                            self._compare_endpoints, self._save_compared, s, self)
         dlg.cut_saved = self._compare_cut_off
         if clips:
             dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
             self.statusBar().showMessage(f"Compare prompts left out {clips} clip(s): it works on images only", 6000)
         dlg.exec()
         dlg.deleteLater()
+
+    def _save_compared(self, changes, label):
+        """_apply_changes for Compare prompts. Its window closes after saving, so a caption that was not saved goes
+        into the log, as one of a job does."""
+        paths = [(self.model.items[r]["path"], text) for r, text in changes]
+        result = self._apply_changes(changes, label)
+        if result is None:  # cancelled: the window stays open and has them still
+            return None
+        for path, text in paths:
+            row = self.model.index_of.get(path)
+            if row is None or self.model.items[row]["caption"] != tidy(text):
+                self._log(f"Compare prompts: caption of {os.path.basename(path)} not saved: {text}")
+        return result
 
     def _compare_cut_off(self, path, text):
         """Compare prompts saved a caption that hit the token limit: warn and mark it, as a job does."""
@@ -1845,7 +2006,7 @@ class MainWindow(QMainWindow):
         dlg = ExportDialog(self._export_items(), self._selected_paths(), self.s.get("trainer_dir") or "",
                            self.s.get("export") or {},
                            self._save_export_state, self._save_trainer_dir, selected_only, self._busy(),
-                           parent=self)
+                           parent=self, trigger_of=self._trigger_of())
         dlg.send_to = self._send_to_trainer  # Send to RulZ AI Trainer after the export (only when the launcher is there)
         dlg.live = self._export_live
         dlg.fresh = self._export_items
@@ -1857,7 +2018,25 @@ class MainWindow(QMainWindow):
     def _export_items(self):
         self._commit_open_editors()
         self.model.recheck()  # the check trails captions by a moment: flag what is true now
-        return [(it["path"], it["caption"], bool(it.get("issues"))) for it in self.model.items]
+        return [(it["path"], it["caption"], export.flagged(it.get("issues"))) for it in self.model.items]
+
+    def _trigger_of(self):
+        """trigger_of(path): the trigger word of that image as it is set when asked (its folder may have its own)."""
+        cache, seen = {}, [None]
+
+        def trigger_of(path):
+            table = self.s.get("folder_settings") or {}
+            if table is not seen[0]:  # changed while the Export dialog was open
+                cache.clear()
+                seen[0] = table
+            own = folder_settings.for_image(path, table, cache)
+            return own.get("trigger", self.trigger.text().strip())
+        return trigger_of
+
+    def _any_trigger(self):
+        """True when a trigger word is set, in the main settings or for a folder."""
+        return bool(self.trigger.text().strip()) or any(
+            folder_settings.overrides(e).get("trigger") for e in (self.s.get("folder_settings") or {}).values())
 
     def _selected_paths(self):
         return {self.model.items[r]["path"] for r in self._selected_rows()}
@@ -1890,7 +2069,7 @@ class MainWindow(QMainWindow):
         workers = sum(e["slots"] for e in eps)
         self._log(f"Captioning {len(paths)} image(s) with {workers} worker(s) on {len(eps)} endpoint(s)")
         self.engine.start(paths, eps, system, user, s)
-        if not self.engine.active:  # no endpoints: nothing ran
+        if not eps:  # nothing ran. (Not engine.active: a very short job may be over already, its signals still to come)
             self._on_finished()
             return
         self.job_started = True
@@ -1959,11 +2138,12 @@ class MainWindow(QMainWindow):
         """Save a job's caption `text` with write(), after what the file holds now went into the job's restore point.
         Raises RuntimeError when it is not saved, also when that can't be logged: nothing is written then."""
         text = tidy(text)
-        # a caption that comes back as it was has nothing to restore or review (undo doesn't count it either)
+        # A caption that comes back as it was has nothing to restore or review (undo doesn't count it either). It is
+        # logged all the same until it is written: its file is written anew, and that can fail half way too.
         changes = not (had_file and tidy(before) == text)
         logged = made = False
         try:
-            if changes and not self.job_no_point:
+            if not self.job_no_point:
                 try:
                     if self.job_point is None:  # a caption outside a job begun here: never written unlogged
                         remote = self.job_engine is self.vast
@@ -1980,11 +2160,17 @@ class MainWindow(QMainWindow):
             try:
                 write()
             except (RuntimeError, OSError, UnicodeEncodeError) as e:
-                if logged:
+                kept = ""
+                if logged and isinstance(e, (WriteFailed, OSError)):
+                    kept = self._write_failed(self.job_point, path, before, had_file)
+                    self.job_wrote += bool(kept)  # the run did change the file: Review shows it too
+                elif logged:  # nothing was written
                     self.job_point.skip(path)
-                if isinstance(e, UnicodeEncodeError):  # a character no file can hold: nothing was written
+                if isinstance(e, UnicodeEncodeError):  # a character no file can hold
                     self.model.set_status(path, ERROR)
-                raise RuntimeError(str(e)) from None
+                raise RuntimeError(f"{e}{kept}") from None
+            if logged and not changes:
+                self.job_point.skip(path)
             self.job_wrote += changes
         finally:
             if made and not self.a_stop.isEnabled():  # no job runs whose end would close it
@@ -2025,7 +2211,56 @@ class MainWindow(QMainWindow):
     def _on_progress(self, done, total):
         self.progress.setRange(0, total)
         self.progress.setValue(done)
-        self.statusBar().showMessage(f"Captioning {done}/{total}")
+        self._eta_counts = (done, total)
+        self._feed_eta()
+        if not self._eta_timer.isActive() and self.a_stop.isEnabled():
+            self._eta_timer.start()
+        self._show_progress()
+
+    def _new_eta(self):
+        """A job begins or has ended: nothing measured so far counts any more."""
+        self._eta_timer.stop()
+        self._eta.start(0)
+        self._eta_counts, self._eta_fed, self.progress_line = (0, 0), 0, ""
+
+    def _feed_eta(self):
+        """Hand the engine's counts to the estimate. An image removed during the job is counted as done without being
+        captioned (or still will be): it is taken out of both numbers, or the speed would jump."""
+        done, total = self._eta_counts
+        skips = getattr(self.job_engine, "skips", None)  # vast.ai captions removed images all the same
+        skipped, waiting = skips() if skips else (0, 0)
+        # never down: the engine may have skipped more by now than the count being handled says
+        self._eta_fed = max(self._eta_fed, done - skipped)
+        self._eta.total = total - skipped - waiting
+        self._eta.update(self._eta_fed)
+
+    def eta_text(self):
+        """"12 a minute, about 38 min left", or "" when it can't be told (or the job is being stopped)."""
+        if getattr(self.job_engine, "stopping", False):
+            return ""
+        return self._eta.text(self._eta_fed)
+
+    def _show_progress(self):
+        done, total = self._eta_counts
+        where = " on vast.ai" if self.job_engine is self.vast else ""
+        left = self.eta_text()
+        self.progress_line = f"Captioning{where} {done}/{total}" + (f", {left}" if left else "")
+        self.statusBar().showMessage(self.progress_line)
+
+    def _tick_eta(self):
+        """The estimate moves on while no caption arrives. Only the run's own line, or an empty status bar, is written
+        over: another message stays."""
+        if not self.a_stop.isEnabled():
+            return self._eta_timer.stop()
+        if self.statusBar().currentMessage() in ("", self.progress_line):
+            self._feed_eta()
+            self._show_progress()
+
+    def _on_vast_status(self, msg):
+        if msg.startswith("Captioning on vast.ai ") and self._eta_counts[1]:  # the count, which has a time left to it
+            self._show_progress()
+        else:
+            self.statusBar().showMessage(msg)
 
     def _on_finished(self):
         # late signal of the previous job, after the next one started (or while that one waits for the model)
@@ -2049,10 +2284,15 @@ class MainWindow(QMainWindow):
         self._post_job_note(reason)  # before the box below: it stays open until you are back at the PC
         if reason:
             self._log(reason.replace("\n\n", " "))
+            # part of it can come from the rented machine: never shown as HTML, which could load a file or a share
+            if "<" in reason:
+                reason = "<p>" + html.escape(reason).replace("\n", "<br>") + "</p>"
             QMessageBox.warning(self, "Caption on vast.ai" if remote else "Captioning stopped", reason)
 
     def closeEvent(self, e):
-        if self.engine.active and QMessageBox.question(self, "Quit", "Captioning is in progress. Quit anyway?") != QMessageBox.Yes:
+        # also while the model still loads for a job that waits for it
+        if (self.engine.active or self.pending_job) and QMessageBox.question(
+                self, "Quit", "Captioning is in progress. Quit anyway?") != QMessageBox.Yes:
             e.ignore()
             return
         if self.vast.active:
@@ -2064,6 +2304,10 @@ class MainWindow(QMainWindow):
                     "destroyed instead (nothing of yours is on it yet).") != QMessageBox.Yes:
                 e.ignore()
                 return
+        if not self._typed_done():  # before anything is stopped
+            e.ignore()
+            return
+        if self.vast.active:
             self.vast.abandon()
         self._closing = True  # what other apps hand over is not shown any more
         for t in (self._recv_timer, self._recv_drain):
@@ -2087,10 +2331,34 @@ class MainWindow(QMainWindow):
                 self.put_done()
         e.accept()
 
+    def _typed_done(self):
+        """Before quitting: save every typed caption. False when one can't be saved and the user wants to stay."""
+        failed = []
+        self._save_open_editors(failed)
+        left = self._save_kept()
+        left += [p for p in dict.fromkeys(failed) if p and p not in left]
+        if not failed and not left:
+            return True
+        if not self._ask_drop("Quit", "Quit without that text?", left):
+            return False
+        for path in left:
+            self.model.forget_unsaved(path)
+        docs = [ed.document() for ed in self.grid.viewport().findChildren(CaptionEditor)]
+        try:
+            docs += [self._preview.edit.document()] if self._preview is not None else []
+        except RuntimeError:  # the window is already deleted
+            pass
+        for doc in docs:  # or closing them would try to save, and warn, again
+            doc.setModified(False)
+        return True
+
     # ------------------------------------------------------------------ Caption on vast.ai
     def caption_on_vast(self):
         if self._busy():
             self.statusBar().showMessage("A captioning job is running: wait for it or stop it first", 4000)
+            return
+        if missing := vast.missing_ssh():  # before anything is rented
+            QMessageBox.warning(self, "Caption on vast.ai", missing)
             return
         self._commit_open_editors()
         self._apply_search()
@@ -2271,6 +2539,7 @@ class MainWindow(QMainWindow):
         self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
         self.snapshots = {}
         self.job_engine = self.vast
+        self._new_eta()
         self.run_managed = False
         self.a_stop.setEnabled(True)
         self._update_undo()

@@ -1,8 +1,8 @@
 """Two small dialogs of the prompt dock: the placeholder preview, and the options of Re-caption flagged."""
 import os
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit,
-                               QSpinBox, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
+                               QPlainTextEdit, QSpinBox, QVBoxLayout)
 
 CURRENT = "Current prompt"
 
@@ -40,17 +40,27 @@ class PreviewDialog(QDialog):
 
 class RecaptionDialog(QDialog):
     """Options of Re-caption flagged: which prompt (the one in the dock, or a saved one) and the token limit.
-    Nothing here is saved to the settings: the answers are for this one run."""
+    Nothing here is saved to the settings: the answers are for this one run.
 
-    def __init__(self, count, prompts, max_tokens, parent=None):
+    `count` images are flagged for something other than their length; `too_long` are flagged only for being too
+    long, and are re-captioned only when their box is ticked (see include_too_long)."""
+
+    def __init__(self, count, prompts, max_tokens, parent=None, too_long=0):
         super().__init__(parent)
         self.setWindowTitle("Re-caption flagged")
         self.setMinimumWidth(420)
         self.prompts = prompts
         lay = QVBoxLayout(self)
-        head = QLabel(f"Re-caption {count:,} flagged image{'' if count == 1 else 's'}")
-        head.setStyleSheet("font-weight: 600;")
-        lay.addWidget(head)
+        self.count, self.too_long = count, too_long
+        self.head = QLabel()
+        self.head.setStyleSheet("font-weight: 600;")
+        lay.addWidget(self.head)
+        self.long_box = None
+        if too_long > 0:
+            self.long_box = QCheckBox(f"Also re-caption {too_long:,} that {'is' if too_long == 1 else 'are'} "
+                                      "only too long")
+            self.long_box.setChecked(count == 0)  # nothing else to do: that is what was asked for
+            lay.addWidget(self.long_box)
         note = QLabel("Their captions are replaced by new ones. Ctrl+Z in the main window takes the run back.")
         note.setWordWrap(True)
         lay.addWidget(note)
@@ -73,6 +83,19 @@ class RecaptionDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         lay.addWidget(self.buttons)
+        if self.long_box is not None:
+            self.long_box.toggled.connect(self._update_head)
+        self._update_head()
+
+    def _update_head(self, *_):
+        n = self.count + (self.too_long if self.include_too_long else 0)
+        self.head.setText(f"Re-caption {n:,} flagged image{'' if n == 1 else 's'}")
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(n > 0)
+
+    @property
+    def include_too_long(self):
+        """True when the images that are only too long are to be re-captioned as well."""
+        return self.long_box is not None and self.long_box.isChecked()
 
     def choice(self):
         """(saved prompt as {name, system, user}, or None for the current prompt, max new tokens)."""

@@ -21,6 +21,7 @@ from .store import MEMBERS_SQL, STATUSES, connect, get_library_id, save_analysis
 from .thumbs import write_thumbnail_bytes
 
 MAX_CONSECUTIVE_ENGINE_ERRORS = 5
+_THUMBNAIL_TRIES = 3
 
 
 class ProgressStatus(str):
@@ -46,6 +47,7 @@ class IndexSummary:
     missing_sources: list[str] = field(default_factory=list)
     incomplete_sources: list[tuple[str, str]] = field(default_factory=list)
     unusable_names: list[str] = field(default_factory=list)  # files skipped: the name cannot be saved
+    thumbnails_failed: int = 0  # thumbnails that could not be written (the analysis was saved)
     to_do: int = 0  # images this run set out to analyse
     stopped: bool = False  # ended early on should_stop(); run index again to resume
     seconds: float = 0.0
@@ -92,7 +94,7 @@ def index_library(
             conn = connect(data_dir)
             try:
                 library_id = get_library_id(conn, library_name)
-                scan = scan_library(conn, library_id)
+                scan = scan_library(conn, library_id, data_dir)
                 summary.missing_sources = scan.missing
                 summary.incomplete_sources = scan.incomplete
                 summary.unusable_names = scan.unusable_names
@@ -151,7 +153,7 @@ def _run(
             return
         status, n_people, error, failures, exc = _analyse_one(
             conn, data_dir, runner, m, failures, todo[done][2] if done < total else None,
-            should_stop,
+            should_stop, summary,
         )
         summary.analysed[status] += 1
         if on_progress is not None:
@@ -162,12 +164,31 @@ def _run(
             raise exc
 
 
+def _write_thumbnail(
+    data_dir: Path, key: str, size: int, mtime_ns: int, data: bytes, summary: IndexSummary | None
+) -> None:
+    """Write a thumbnail; a failure is counted and does not stop the run, because a thumbnail is
+    optional. On Windows another program can hold the file for a moment: that is tried again."""
+    for left in reversed(range(_THUMBNAIL_TRIES)):
+        try:
+            write_thumbnail_bytes(data_dir, key, size, mtime_ns, data)
+            return
+        except OSError as exc:
+            if left and isinstance(exc, PermissionError):
+                time.sleep(0.1)
+                continue
+            if summary is not None:
+                summary.thumbnails_failed += 1
+            return
+
+
 def _analyse_one(
     conn: sqlite3.Connection, data_dir: Path, runner, m: tuple[int, str, str], failures: int,
     next_path: str | None = None, should_stop: Callable[[], bool] | None = None,
+    summary: IndexSummary | None = None,
 ) -> tuple[str, int, str | None, int, BaseException | None]:
     """Analyse and save one file. Returns (status, people found, error text, new consecutive
-    failure count, the exception if the status is engine_error).
+    failure count, the exception if the engine failed).
 
     The runner reads the image, makes the thumbnail and runs the engine. Load errors and
     NotEnoughVramError propagate: nothing is recorded for the image. `next_path` is the file that
@@ -206,19 +227,24 @@ def _analyse_one(
         if result is None:  # outside the except block, which would keep the failed try's image
             result = runner.analyse_file(path, thumbnail=True)
     except ImageReadError as exc:
+        if exc.temporary:
+            # Saved as engine_error, so the next run tries it again. The engine did not fail, so it
+            # does not count towards the errors in a row that stop the run.
+            return (*save("engine_error", str(exc), size, mtime_ns, None, None,
+                          time.perf_counter() - t0, []), failures, None)
         return (*save("unreadable", str(exc), size, mtime_ns, None, None,
                       time.perf_counter() - t0, []), failures, None)
     except EngineAnalyseError as exc:
         error = f"{exc.type_name}: {exc.message}"
         if exc.thumbnail_jpeg is not None:
-            write_thumbnail_bytes(data_dir, key, size, mtime_ns, exc.thumbnail_jpeg)
+            _write_thumbnail(data_dir, key, size, mtime_ns, exc.thumbnail_jpeg, summary)
         out = save("engine_error", error, size, mtime_ns, exc.width, exc.height,
                    time.perf_counter() - t0, [])
         # The in-process runner's original exception is the more useful one to raise.
         return (*out, failures + 1, exc.__cause__ or exc)
     people = sort_by_prominence(result.people, result.width, result.height)
     if result.thumbnail_jpeg is not None:
-        write_thumbnail_bytes(data_dir, key, size, mtime_ns, result.thumbnail_jpeg)
+        _write_thumbnail(data_dir, key, size, mtime_ns, result.thumbnail_jpeg, summary)
     out = save("ok" if people else "no_person", None, size, mtime_ns, result.width,
                result.height, result.analyse_s, people)
     return (*out, 0, None)
