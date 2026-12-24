@@ -27,6 +27,8 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
   Double-click the text under a picture to write something else there.
 - **Layout:** choose the number of columns, the spacing, the text sizes, the background (including transparent)
   and the text color. These options come back at the next start.
+- **Pictures of different shapes:** **Row height** can make each row only as high as its own pictures, and **Crop to
+  shape** shows every picture in the same shape.
 - **Export:** save the grid as a PNG or JPG at any size from 1% to 200% of full resolution, with the exact size in
   pixels shown before you save, and a preview.
 - **Dark or light:** black and red, or white and red, like the other RulZ apps.
@@ -59,6 +61,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.13.0** | Rows that are only as high as their own pictures, and **Crop to shape**. |
 | **1.12.0** | **Arrange** > **Text from generation settings…** writes the seed, steps, model and more under each picture. |
 | **1.11.0** | **Arrange** > **By numbers in the names…** lines pictures up by what changes in their file names, such as the training step. |
 | **1.10.0** | Paste copied files and pictures (Ctrl+V), and copy the finished grid to paste in another app (Ctrl+C). |
@@ -71,6 +74,16 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 <details>
 <summary>Every version in detail</summary>
+
+**1.13.0**
+
+- **Row height:** **Fit each row** makes each row only as high as its own pictures, which removes the empty space above
+  wide ones. **Same for every row** is the default.
+- **Crop to shape** (1:1, 4:5, 3:4, 2:3, 3:2, 4:3, 16:9 or 9:16) shows the middle of each picture, in the editor and the
+  export. Your files aren't changed.
+- **Grids look as before** until you change these. Both can be undone, come back at the next start and are saved in
+  grid files.
+- **A grid saved with 1.13.0 or newer** needs 1.13.0 or newer to open. Older grid files still open.
 
 **1.12.0**
 

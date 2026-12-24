@@ -164,6 +164,12 @@ namespace RulZImageGrid
             p.Children.Add(Ui.Row("Background", W.bgCombo));
             p.Children.Add(Ui.Row("Text color", W.textColorCombo));
             p.Children.Add(W.upscaleCheck);
+            p.Children.Add(Ui.Row("Row height", W.rowHeightCombo));
+            AutomationProperties.SetName(W.rowHeightCombo, "Row height");
+            W.rowHeightCombo.ToolTip = "Fit each row removes the empty space above wide images.";
+            p.Children.Add(Ui.Row("Crop to shape", W.cropCombo));
+            AutomationProperties.SetName(W.cropCombo, "Crop to shape");
+            W.cropCombo.ToolTip = "Shows the middle of each image in this shape. The files are not changed.";
 
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);
@@ -212,7 +218,7 @@ namespace RulZImageGrid
             }
             infoText.Text =
                 $"{info.Count} image{(info.Count == 1 ? "" : "s")}{(info.Gaps == 0 ? "" : $", {info.Gaps} empty slot{(info.Gaps == 1 ? "" : "s")}")} · {info.Cols} × {info.Rows} grid\n" +
-                $"Tile: {info.CellW:0} × {info.CellH:0} px\n" +
+                $"Tile: {info.Tiles("0")}\n" +
                 $"Full-size output: {Math.Round(info.SavedW):N0} × {Math.Round(info.SavedH):N0} px";
         }
 

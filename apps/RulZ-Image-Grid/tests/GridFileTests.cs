@@ -33,6 +33,8 @@ static class GridFileTests
         RoundTrip(dir);
         OtherCultures(dir);
         Damaged();
+        ShapeOptions();
+        BeforeShapeOptions();
         NewerFormat();
         Writing(dir);
         WhereImagesAre();
@@ -180,7 +182,7 @@ static class GridFileTests
         Check(!System.Text.RegularExpressions.Regex.IsMatch(hidden, @"(?<!\\)\\u[dD][89a-fA-F]"), "and the reader gets none: " + hidden);
         Check(GridFile.HideHalves(@"""\uD83D\uDE00 \\ud800""") == @"""\uD83D\uDE00 \\ud800""", "whole pairs and written-out numbers are left alone");
         json = GridFile.Compose(new GridState(cells, new GridSettings()), path);
-        Check(json.IndexOf('\0') < 0 && json.StartsWith("{\n  \"format\": 1,"), "the format comes first");
+        Check(json.IndexOf('\0') < 0 && json.StartsWith("{\n  \"format\": 2,"), "the format comes first");
     }
 
     // A comma as the decimal separator, or another calendar, changes nothing in the file.
@@ -213,7 +215,7 @@ static class GridFileTests
         Check(Refusal(() => Parse("\uFEFF" + Good())) == null, "a mark at the start, as some editors add, is no problem");
         Check(Refusal(() => Parse(Good().Replace("\"padding\"", "\"later\": { \"x\": [1, null] },\n \"padding\"").Replace("{ \"relative\"", "{ \"crop\": 5, \"relative\"").Replace("\"cells\"", "\"more\": 1, \"cells\""))) == null, "what this version doesn't know is ignored");
 
-        foreach (var text in new[] { "", " ", "null", "1", "\"x\"", "[]", "{}", "{", "not json", "\0\0\0", "{ \"format\": 1 }", "{ \"format\": \"1\" }", "{ \"format\": null }", "{ \"format\": 0 }",
+        foreach (var text in new[] { "", " ", "null", "1", "\"x\"", "[]", "{}", "{", "not json", "\0\0\0", "{ \"format\": 1 }", "{ \"format\": 2 }", "{ \"format\": \"1\" }", "{ \"format\": null }", "{ \"format\": 0 }",
                      "{ \"format\": -1 }", "{ \"format\": 1.5 }", "{ \"format\": true }", "{ \"format\": {} }", new string('[', 5000), "{ \"format\": 1, \"x\": " + new string('[', 5000) + new string(']', 5000) + " }" })
         {
             string said = Refusal(() => Parse(text));
@@ -229,7 +231,7 @@ static class GridFileTests
         Check(Refused(Refusal(() => GridFile.Parse(Enumerable.Range(0, 5000).Select(i => (byte)(i * 7)).ToArray()))), "so is any other file");
 
         // A member of the wrong kind, out of its limits, or missing.
-        foreach (var name in new[] { "columns", "keepRowsAndColumns", "padding", "background", "textColor", "enlarge", "showText", "textSize", "textLines", "showColumnLabels", "showRowLabels",
+        foreach (var name in new[] { "columns", "keepRowsAndColumns", "padding", "background", "textColor", "enlarge", "rowHeight", "crop", "showText", "textSize", "textLines", "showColumnLabels", "showRowLabels",
                      "labelSize", "sizesByHand", "columnLabels", "rowLabels" })
         {
             string line = whole.Split('\n').Single(l => l.TrimStart().StartsWith("\"" + name + "\":"));
@@ -261,10 +263,78 @@ static class GridFileTests
         Check(Refused(Refusal(() => Parse(Good(GoodCell.Replace("\"orientation\": 1", "\"later\": \"\\/Date(1)\\/\", \"orientation\": 1"))))), "text the reader makes a date of is refused");
     }
 
+    // Row height and crop, new in format 2: written by name, and any other name is refused.
+    static void ShapeOptions()
+    {
+        var names = new[] { "off", "1:1", "4:5", "3:4", "2:3", "3:2", "4:3", "16:9", "9:16" };
+        for (int i = 0; i < names.Length; i++)
+            foreach (bool fit in new[] { false, true })
+            {
+                string json = GridFile.Compose(new GridState(new Cell[0], new GridSettings { FitRows = fit, CropShape = i }), @"C:\g\x.rulzgrid");
+                Check(json.Contains("\"rowHeight\": \"" + (fit ? "fit" : "same") + "\"") && json.Contains("\"crop\": \"" + names[i] + "\""), $"{names[i]} is written by its name");
+                var back = Parse(json).Settings;
+                Check(back.FitRows == fit && back.CropShape == i, $"{names[i]} comes back ({back.CropShape}, {back.FitRows})");
+            }
+        foreach (var (name, was, words) in new[] { ("rowHeight", "same", "row heights"), ("crop", "off", "shapes") })
+            foreach (var bad in new[] { "", "Fit", "OFF", "1:2", "1", " fit", "4:5 " })
+            {
+                string said = Refusal(() => Parse(Good().Replace($"\"{name}\": \"{was}\"", $"\"{name}\": \"{bad}\"")));
+                Check(Refused(said) && said.Contains("damaged") && said.Contains(name) && said.Contains(words), $"{name} \"{bad}\" is damaged: {said}");
+            }
+    }
+
+    // A file as 1.9.0 to 1.11.0 write it.
+    const string Format1 = @"{
+  ""format"": 1,
+  ""app"": ""RulZ Image Grid 1.11.0"",
+  ""settings"": {
+    ""columns"": 2,
+    ""keepRowsAndColumns"": false,
+    ""padding"": 31,
+    ""background"": ""#2B2B2B"",
+    ""textColor"": ""white"",
+    ""enlarge"": false,
+    ""showText"": true,
+    ""textSize"": 18,
+    ""textLines"": 2,
+    ""showColumnLabels"": true,
+    ""showRowLabels"": false,
+    ""labelSize"": 40,
+    ""sizesByHand"": true
+  },
+  ""columnLabels"": [""Left"", ""Right""],
+  ""rowLabels"": [],
+  ""cells"": [
+    { ""relative"": ""a.png"", ""full"": ""C:\\g\\a.png"", ""width"": 40, ""height"": 30, ""orientation"": 1 },
+    null,
+    { ""relative"": ""b.jpg"", ""full"": ""C:\\g\\b.jpg"", ""width"": 30, ""height"": 40, ""orientation"": 6, ""text"": ""My text"" }
+  ]
+}
+";
+
+    static void BeforeShapeOptions()
+    {
+        SavedGrid old = null;
+        string said = Refusal(() => old = Parse(Format1.Replace("\r", "")));
+        Check(said == null, "a grid file from before 1.13.0 opens: " + said);
+        if (old == null) return;
+        var want = new GridSettings
+        {
+            Columns = 2, Padding = 31, Background = Color.FromRgb(0x2B, 0x2B, 0x2B), TextColorMode = 2, Upscale = false, CaptionFont = 18, CaptionLines = 2,
+            ShowRowLabels = false, LabelFont = 40, ColLabels = new List<string> { "Left", "Right" }, UserSized = true,
+        };
+        Check(old.Settings.SameAs(want) && !old.Settings.FitRows && old.Settings.CropShape == 0, "with its options, all rows the same and no crop");
+        Check(old.Cells.Count == 3 && old.Cells[1].IsGap && old.Cells[2].Text == "My text" && old.Cells[2].Orientation == 6, "and its images");
+        // The options are all that is new, so the same grid saved now is that text with them in it.
+        string now = GridFile.Compose(new GridState(new[] { At(@"C:\g\a.png"), Cell.Gap(), At(@"C:\g\b.jpg", "My text", 30, 40, 6) }, want), @"C:\g\x.rulzgrid");
+        string Plain(string json) => string.Join("\n", json.Replace("\r", "").Split('\n').Where(l => !l.StartsWith("  \"format\"") && !l.StartsWith("  \"app\"") && !l.Contains("\"rowHeight\"") && !l.Contains("\"crop\"")));
+        Check(Plain(now) == Plain(Format1), "saved again it differs only in the two new options:\n" + now);
+    }
+
     // A newer file is refused by its number alone, whatever else is in it.
     static void NewerFormat()
     {
-        foreach (var text in new[] { "{ \"format\": 2 }", "{ \"format\": 2, \"cells\": \"another kind\" }", Good().Replace("\"format\": 1", "\"format\": 99"), "{ \"cells\": 5, \"format\": 3000000000 }", "{ \"format\": 1.5e300 }" })
+        foreach (var text in new[] { "{ \"format\": 3 }", "{ \"format\": 3, \"cells\": \"another kind\" }", Good().Replace("\"format\": 2", "\"format\": 99"), "{ \"cells\": 5, \"format\": 3000000000 }", "{ \"format\": 1.5e300 }" })
         {
             string said = Refusal(() => Parse(text));
             Check(Refused(said) && said.Contains("Update RulZ Image Grid to open this"), "a newer format asks for an update: " + said);
@@ -524,7 +594,7 @@ static class GridFileTests
     // A file's options are not the user's until they are changed.
     static void OwnOptions()
     {
-        var file = new GridSettings { Columns = 7, Padding = 99, CaptionFont = 50, LabelFont = 60, UserSized = true, Upscale = !new GridSettings().Upscale, Background = Colors.Black, TextColorMode = 2 };
+        var file = new GridSettings { Columns = 7, Padding = 99, CaptionFont = 50, LabelFont = 60, UserSized = true, Upscale = !new GridSettings().Upscale, Background = Colors.Black, TextColorMode = 2, FitRows = true, CropShape = 3 };
         var usual = new GridSettings { Columns = 4, CaptionLines = 2 };
         Check(LayoutOptions.Own(file, file, usual).SameAs(usual), "nothing of a file is remembered");
         var now = file.Clone();
@@ -532,6 +602,10 @@ static class GridFileTests
         now.Transparent = true;
         var own = LayoutOptions.Own(now, file, usual);
         Check(own.Columns == 5 && own.Transparent && !own.UserSized && own.Upscale == usual.Upscale && own.TextColorMode == usual.TextColorMode && own.CaptionLines == 2, "only what was changed after opening it");
+        now.FitRows = false;
+        now.CropShape = 5;
+        own = LayoutOptions.Own(now, file, new GridSettings { FitRows = true, CropShape = 1 });
+        Check(!own.FitRows && own.CropShape == 5, "row height and crop as well");
         now.Padding = 11;
         own = LayoutOptions.Own(now, file, usual);
         Check(own.UserSized && own.Padding == 11 && own.LabelFont == 60, "the sizes go together");

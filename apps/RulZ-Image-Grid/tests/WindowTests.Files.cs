@@ -495,7 +495,7 @@ static partial class WindowTests
     {
         string bad = Path.Combine(dir, "bad.rulzgrid"), newer = Path.Combine(dir, "newer.rulzgrid");
         File.WriteAllText(bad, "{ \"format\": 1, \"settings\": ");
-        File.WriteAllText(newer, "{ \"format\": 2 }");
+        File.WriteAllText(newer, "{ \"format\": 3 }");
         var w = WithImages(Pictures(Path.Combine(dir, "bad")));
         w.colLabelsBox.Text = "x";
         int asked = 0;

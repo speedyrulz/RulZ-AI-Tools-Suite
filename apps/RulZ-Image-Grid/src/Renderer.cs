@@ -93,11 +93,10 @@ namespace RulZImageGrid
                     var it = items[i];
                     if (it.IsEmpty) continue;
                     number[i] = ++images;
-                    double width = Layout.ImageRect(i, it.PixelW, it.PixelH).Width * scale;
-                    int target = Math.Max(1, (int)Math.Ceiling(width));
+                    int width = WidthToLoad(Layout, i, it, scale);
                     // The file can't give more pixels than the image has, so a full-size preview is always enough.
-                    if (useThumbs && it.Thumb != null && it.Thumb.PixelWidth >= Math.Min(target, it.PixelW)) continue;
-                    jobs.Add(new LoadAhead.Job(i, it, LoadWidth(width, it)));
+                    if (useThumbs && it.Thumb != null && it.Thumb.PixelWidth >= width) continue;
+                    jobs.Add(new LoadAhead.Job(i, it, width < it.PixelW ? width : 0));
                 }
             }
 
@@ -169,7 +168,7 @@ namespace RulZImageGrid
                 using (var dc = tile.RenderOpen())
                 {
                     dc.PushTransform(Zoom(top));
-                    dc.DrawImage(bmp, Layout.ImageRect(i, it.PixelW, it.PixelH));
+                    foreach (var part in Layout.Parts(i, it.PixelW, it.PixelH)) dc.DrawImage(part.From(bmp), part.At);
                     if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Caption, s.CaptionFont, textBrush);
                 }
                 rtb.Render(tile);
@@ -271,7 +270,8 @@ namespace RulZImageGrid
         /// True when drawing in bands gives exactly the picture that drawing it whole does: every image goes in pixel for
         /// pixel, at the size it is loaded in. Where WPF has to resize one (a smaller image enlarged to fill its tile, a
         /// scale that gives sizes with a fraction), its rounding depends on how far down the bitmap the tile is, and a
-        /// band would change some pixels by a few levels.
+        /// band would change some pixels by a few levels. A cropped image counts as one of those: where the crop ends inside
+        /// a pixel of the loaded copy, it is resized a little too.
         /// </summary>
         internal static bool CanDrawInBands(GridLayout layout, IList<ImageItem> items, double scale)
         {
@@ -279,10 +279,10 @@ namespace RulZImageGrid
             {
                 var it = items[i];
                 if (it.IsEmpty) continue;
+                if (!layout.Parts(i, it.PixelW, it.PixelH).All(p => p.IsWhole)) return false;
                 var r = layout.ImageRect(i, it.PixelW, it.PixelH);
                 double w = r.Width * scale, h = r.Height * scale;
-                int loadedW = LoadWidth(w, it);
-                if (loadedW == 0) loadedW = it.PixelW;
+                int loadedW = WidthToLoad(layout, i, it, scale);
                 long lines = (long)it.PixelH * loadedW;
                 if (lines % it.PixelW != 0) return false; // WPF cuts the height off to whole lines, the tile rounds it
                 if (Math.Abs(w - loadedW) > 1e-6 || Math.Abs(h - lines / it.PixelW) > 1e-6) return false;
@@ -290,12 +290,12 @@ namespace RulZImageGrid
             return true;
         }
 
-        /// <summary>The width to load an image in that is drawn this wide; 0 for its full size.</summary>
-        static int LoadWidth(double drawnWidth, ImageItem it)
-        {
-            int target = Math.Max(1, (int)Math.Ceiling(drawnWidth));
-            return target < it.PixelW ? target : 0;
-        }
+        /// <summary>The width to load a tile's whole image in, so that every part of it that is drawn is sharp.</summary>
+        internal static int WidthToLoad(GridLayout layout, int i, ImageItem it, double scale) =>
+            layout.Parts(i, it.PixelW, it.PixelH).Max(p => p.WidthToLoad(p.At.Width * scale));
+
+        /// <summary>What an image of this size takes once it is loaded <paramref name="w"/> pixels wide.</summary>
+        internal static long BytesOf(int imageW, int imageH, double w) => (long)(w * w * imageH / Math.Max(1, imageW) * 4);
 
         /// <summary>
         /// Roughly the memory an export needs: the band (or the whole picture), the source images loaded ahead and the
@@ -304,9 +304,19 @@ namespace RulZImageGrid
         internal static double EstimateExportBytes(GridLayout layout, IList<ImageItem> items, double scale)
         {
             double w = Math.Max(1, layout.Width * scale), h = Math.Max(1, layout.Height * scale);
-            double lines = CanDrawInBands(layout, items, scale) ? Math.Min(h, Math.Max(layout.RowStride * scale, BandBytes / 4 / w)) : h;
-            double tile = layout.CellW * scale * layout.CellH * scale * 4;
-            return w * lines * 4 + Math.Min(items.Count(it => !it.IsEmpty) * tile, Painter.MaxDrawnBytes + 6 * tile);
+            double lines = CanDrawInBands(layout, items, scale) ? Math.Min(h, Math.Max(layout.HighestRow * scale, BandBytes / 4 / w)) : h;
+            double tile = layout.CellW * scale * layout.CellH * scale * 4, all = 0, biggest = tile;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                if (it.IsEmpty) continue;
+                double bytes = tile;
+                // An image is loaded whole, however little of it is shown.
+                if (layout.Parts(i, it.PixelW, it.PixelH).Any(p => !p.IsWhole)) bytes = BytesOf(it.PixelW, it.PixelH, WidthToLoad(layout, i, it, scale));
+                all += bytes;
+                biggest = Math.Max(biggest, bytes);
+            }
+            return w * lines * 4 + Math.Min(all, Painter.MaxDrawnBytes + 6 * biggest);
         }
 
         /// <summary>
@@ -490,8 +500,7 @@ namespace RulZImageGrid
                     Index = index;
                     Item = item;
                     Width = width;
-                    double w = width > 0 ? width : item.PixelW;
-                    Bytes = (long)(w * w * item.PixelH / Math.Max(1, item.PixelW) * 4);
+                    Bytes = BytesOf(item.PixelW, item.PixelH, width > 0 ? width : item.PixelW);
                 }
             }
 

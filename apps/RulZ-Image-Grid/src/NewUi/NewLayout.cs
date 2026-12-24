@@ -259,7 +259,7 @@ namespace RulZImageGrid
             else
             {
                 titleText.Text = $"{info.Count} image{(info.Count == 1 ? "" : "s")} in a {info.Cols} × {info.Rows} grid";
-                lineText.Text = (info.Gaps == 0 ? "" : $"{info.Gaps} empty slot{(info.Gaps == 1 ? "" : "s")} · ") + $"Tiles {info.CellW:N0} × {info.CellH:N0} px · saved image {Math.Round(info.SavedW):N0} × {Math.Round(info.SavedH):N0} px at 100%";
+                lineText.Text = (info.Gaps == 0 ? "" : $"{info.Gaps} empty slot{(info.Gaps == 1 ? "" : "s")} · ") + $"Tiles {info.Tiles("N0")} · saved image {Math.Round(info.SavedW):N0} × {Math.Round(info.SavedH):N0} px at 100%";
             }
             bool any = info != null;
             exportButton.IsEnabled = any;
@@ -398,7 +398,9 @@ namespace RulZImageGrid
             p.Children.Add(Setting("Background", W.bgCombo, "Transparent keeps see-through edges in a PNG; a JPG gets white."));
             p.Children.Add(Setting("Text colour", W.textColorCombo, "Auto picks dark text on a light background and light text on a dark one."));
             p.Children.Add(W.upscaleCheck);
-            p.Children.Add(Hint("Tiles are as big as the largest image; this enlarges the smaller ones to fill theirs.", 0, 34));
+            p.Children.Add(Hint("The largest image sets the size of the tiles; this enlarges the smaller ones to fill theirs.", 0, 34));
+            p.Children.Add(Setting("Row height", W.rowHeightCombo, "Fit each row removes the empty space above wide images."));
+            p.Children.Add(Setting("Crop to shape", W.cropCombo, "Shows the middle of each image in this shape. The files are not changed."));
 
             p.Children.Add(Ui.Section("File names"));
             p.Children.Add(W.captionsCheck);
@@ -434,6 +436,8 @@ namespace RulZImageGrid
             AutomationProperties.SetName(W.labelFontBox.Box, "Label size");
             AutomationProperties.SetName(W.bgCombo, "Background");
             AutomationProperties.SetName(W.textColorCombo, "Text colour");
+            AutomationProperties.SetName(W.rowHeightCombo, "Row height");
+            AutomationProperties.SetName(W.cropCombo, "Crop to shape");
 
             var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = p, Focusable = false };
             AutomationProperties.SetName(scroll, "Layout settings");
@@ -656,6 +660,9 @@ namespace RulZImageGrid
                 "Text from generation settings…", "Writes the seed, steps, CFG, sampler, scheduler, model and LoRAs under the images, as far as RulZ Studio, ComfyUI or Automatic1111 stored them. Settings that are the same in a whole row or column can become its label.",
                 "Sort A–Z", "Sorts by file name (img2 before img10) and closes the gaps.",
                 "Keep rows and columns", "In the Layout panel, and on for a grid from folders. Removing leaves a gap, dragging swaps two images, and dropped files fill the empty slots or start a new row.");
+            Group("Images of different shapes",
+                "Row height", "In the Layout panel. Fit each row makes every row only as high as its own images, which removes the empty space above wide ones.",
+                "Crop to shape", "In the Layout panel. Shows the middle of each image in the shape you choose, so all tiles look alike. The image files are not changed.");
             Group("Keys",
                 "Ctrl+O", "Add images.",
                 "Ctrl+C", "Copy the finished grid as one image, to paste in another app.",

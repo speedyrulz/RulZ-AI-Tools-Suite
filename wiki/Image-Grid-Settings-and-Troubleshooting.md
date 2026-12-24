@@ -10,7 +10,7 @@ The app also saves these by itself, in `%APPDATA%\RulZ Image Grid\settings.ini`:
 
 - your **Dark or Light** choice, which look you use (old or new) and the new look's page size;
 - columns (not those of a grid with **Keep rows and columns** on), background, text color, **Lines of text** and
-  **Enlarge smaller images to fill tiles**;
+  **Enlarge smaller images to fill tiles**, **Row height** and **Crop to shape**;
 - **Show file name under each image**, **Show column labels** and **Show row labels**;
 - padding, file name size and label size, but only if you set one of them by hand. **Auto-size text & padding** forgets
   them.
@@ -101,6 +101,9 @@ after you added it. Remove it from the grid and add it again.
 
 **Export won't save a .bmp or .webp file.** It saves PNG and JPG only. End the file name with `.png` or `.jpg`.
 
+**There's empty space above wide pictures.** Set **Row height** to **Fit each row**, or use **Crop to shape** (see
+[Pictures of different shapes](Image-Grid-Building-a-Grid#pictures-of-different-shapes)).
+
 **The text looks tiny on screen.** Sizes are in pixels of the full-size export, and the grid is shown scaled down
 to fit. Click **100%** next to the Zoom slider to see the real size, or try **Auto-size text & padding**.
 
@@ -114,7 +117,7 @@ too, untick **Show column labels** or **Show row labels**.
 **The background turned white.** JPG can't be transparent. Export as PNG to keep a transparent background.
 
 **Export says the image is too large, or saving fails.** Lower the **Scale** in the Export window, use fewer
-pictures, or take out the largest ones: every tile is as big as the widest and tallest picture.
+pictures, or take out the largest ones: tiles are sized for the widest and tallest picture.
 
 **The app doesn't start.** It needs .NET Framework 4.8, which Windows 10 (version 1903 and later) and Windows 11
 already have. On an older Windows 10, install it from Microsoft or let the launcher's prerequisite check guide you.

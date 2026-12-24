@@ -28,6 +28,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - **Save and open grids** (Ctrl+S): keep a grid in a `.rulzgrid` file and go on with it later.
 - **File names and labels**: a name (or a text of your own) under each image, and your own row and column labels.
 - **Layout**: columns, padding, text sizes, background (white, gray, black or transparent) and text color.
+- **Images of different shapes**: rows that are only as high as their own images, and *Crop to shape* to show every
+  image in one shape.
 - **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*.
 - **Export** (Ctrl+E): one PNG or JPG (with a quality setting) at 1–200% of full resolution, with a live preview and the
   exact size in pixels.
@@ -137,6 +139,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - A `.rulzgrid` file holds the layout options, labels, texts, empty slots and *where* the images are, not the images.
   They are looked for from the grid file's folder first, then by their full path, so you can move the file together with
   its images.
+- A grid saved with 1.13.0 or newer needs 1.13.0 or newer to open. Older grid files still open, and look as before.
 - The one exception is pasted pictures: saving copies them to a `<name> pictures` folder beside the grid file. Move that
   folder together with the file.
 - Images that aren't found say *File not found*. *Find missing images…* looks for them by file name in a folder you
@@ -165,6 +168,14 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - Tiles are as wide as the widest image and as tall as the tallest, so a 100% export never shrinks a picture: the largest
   keep their original resolution. Smaller ones are enlarged to fit their tile while **Enlarge smaller images to fill
   tiles** is on.
+- **Row height** is *Same for every row* (at first) or *Fit each row*: each row is only as high as its own images (and
+  texts), which removes the empty space above wide images. A row of empty slots is as high as the highest row,
+  and a row with a label is at least as high as the label.
+- **Crop to shape** is *Off* (at first), *1:1*, *4:5*, *3:4*, *2:3*, *3:2*, *4:3*, *16:9* or *9:16*. It shows the middle
+  of each image in that shape, in the editor and the export alike; the files are never changed. Tile sizes then go by
+  the cropped images.
+- Both can be undone, are remembered for the next start and are saved in grid files. Grids look as before until you
+  change them.
 
 </details>
 
@@ -185,7 +196,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - **The file name decides the format**, so `grid.png` is always a real PNG. Only PNG and JPG names are accepted.
 - **Your images are safe**: the grid won't save over one of its own source images.
 - **Images moved or deleted** after you added them are listed before anything is saved.
-- **An image cropped, turned on its side or replaced by one of another shape** after you added it stops the save with a message naming it.
+- **An image cropped, turned on its side or replaced by one of another shape** in another program after you added it stops the save with a message naming it.
   Remove it from the grid and add it again.
 - **A folder you can't write to** is reported before the image is drawn.
 - **Copy** puts the image on the clipboard at the scale you set, up to 40 megapixels.
@@ -195,8 +206,9 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 <summary>How much memory saving needs</summary>
 
 - Images are drawn in one at a time, so they are never all in memory at once.
-- When they all go in at the exact size they are loaded in (images of one size at 100% or 50%, for example), the picture
-  is drawn a few rows at a time while it is saved, so it is never in memory as a whole either.
+- When they all go in whole and at the exact size they are loaded in (images of one size at 100% or 50%, for example),
+  the picture is drawn a few rows at a time while it is saved, so it is never in memory as a whole either.
+  An image that *Crop to shape* cuts doesn't go in whole.
 - Otherwise saving needs memory for the finished picture plus a few source images.
 - The memory shown in the Export window takes this into account.
 
@@ -241,7 +253,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, undo, grid files, copy and paste, arranging by file names, reading generation settings, and the main window shown off screen). The release workflow does this.
+  background threads, undo, grid files, copy and paste, arranging by file names, reading generation settings, row heights and crop, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -264,6 +276,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/SettingsPlan.cs` | Which settings differ, which can be labels, and what goes under each image |
 | `src/SettingsTextWindow.cs` | The *Text from generation settings* window |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
+| `src/PictureParts.cs` | The shapes of *Crop to shape*, and which part of an image a tile shows |
 | `src/Cells.cs` | The grid's cells, a whole grid as one undo step, which file it is in, and the layout options kept between starts |
 | `src/MainWindow.GridFile.cs` | Saving and opening a grid, asking before changes are lost, and *Find missing images* |
 | `src/GridFile.cs` | The `.rulzgrid` format (JSON): writes it, checks all of it when reading, and finds its images |
@@ -286,6 +299,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/ClipboardTests.cs`, `tests/WindowTests.Clipboard.cs` | Tests for copy and paste and the pasted pictures |
 | `tests/NamePartsTests.cs`, `tests/WindowTests.Numbers.cs` | Tests for arranging by numbers in the names |
 | `tests/GenerationTests.cs`, `tests/GenerationGraphs.cs`, `tests/WindowTests.SettingsText.cs` | Tests for text from generation settings |
+| `tests/FitTests.cs`, `tests/FitTests.Pixels.cs`, `tests/WindowTests.Fit.cs` | Tests for *Row height* and *Crop to shape* |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |

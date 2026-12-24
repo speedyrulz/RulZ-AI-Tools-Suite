@@ -11,7 +11,8 @@ Export makes a picture. To keep the grid itself and change it later, use
 ## Size
 
 - **Full resolution (100%)** is the size where no picture is shrunk (each tile is as wide as the widest picture and
-  as tall as the tallest), so the largest pictures keep their original resolution.
+  as tall as the tallest), so the largest pictures keep their original resolution. With
+  [Crop to shape](Image-Grid-Building-a-Grid#pictures-of-different-shapes), it's the cropped pictures that count.
 - **Scale (% of original)** goes from 1% to 200%. The slider covers 1% to 100%; to go higher, type the number
   (up to 200; anything higher counts as 200, and the box changes to say so) in the box next to it.
 - The **100%**, **75%**, **50%**, **25%** and **10%** buttons jump straight to those sizes.
@@ -23,9 +24,9 @@ Export makes a picture. To keep the grid itself and change it later, use
 <summary>What decides the memory</summary>
 
 - Your pictures are drawn in one at a time, so they're never all in memory at once.
-- If none of them is enlarged and the scale gives each one a whole number of pixels (pictures of the same size at 100% or
+- If none of them is cropped or enlarged and the scale gives each one a whole number of pixels (pictures of the same size at 100% or
   50%, for example), the finished image is also made a few rows at a time, which needs far less memory.
-- Otherwise (smaller pictures enlarged to fill their tiles, a scale above 100%, or one that gives a fraction of a pixel)
+- Otherwise (pictures cut by **Crop to shape**, smaller pictures enlarged to fill their tiles, a scale above 100%, or one that gives a fraction of a pixel)
   the whole finished image has to fit in memory.
 
 </details>
@@ -46,7 +47,7 @@ The preview shows the result and its real size; **Save…** (or Enter) writes it
 - **You can't save over one of the grid's own pictures.** Pick another name.
 - **Every picture must still be there.** Any that were moved, renamed or deleted are listed before anything is saved. Put
   them back (or reconnect the drive), use **Grid** > **Find missing images…**, or remove them from the grid, and try again.
-- **A picture cropped, turned on its side or replaced by one of another shape** after you added it stops the save with a message naming it.
+- **A picture cropped, turned on its side or replaced by one of another shape** in another program after you added it stops the save with a message naming it.
   Remove it from the grid and add it again.
 
 <details>

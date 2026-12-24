@@ -36,6 +36,8 @@ namespace RulZImageGrid
         public bool Transparent;
         public int TextColorMode; // 0 auto, 1 black, 2 white, 3 gray
         public bool Upscale = true;
+        public bool FitRows; // each row is as high as its own highest image, instead of all rows the same
+        public int CropShape; // which of CropShapes.All the images are cropped to; 0 off
         /// <summary>
         /// Keep rows and columns: an image stays in its slot whatever happens to the others, so it can't end up under
         /// another label. The grid then always has whole rows, with empty slots where there is no image.
@@ -563,9 +565,20 @@ namespace RulZImageGrid
     public class GridLayout
     {
         public int Cols, Rows, Count, CaptionLines = 1;
-        public double P, CellW, CellH, CaptionGap, CaptionH, LabelGap, LabelLineH, ColHeaderH, RowHeaderW;
+        /// <summary>
+        /// Every image is fitted in a box of <see cref="CellW"/> x <see cref="CellH"/>. That is how big the tiles are when
+        /// all rows have the same height; otherwise a row can be lower (<see cref="RowHeight"/>), but never higher.
+        /// </summary>
+        public double CellW, CellH;
+        public double P, CaptionGap, LabelGap, LabelLineH, ColHeaderH, RowHeaderW;
         public double X0, Y0, Width, Height;
         public bool Upscale;
+        int cropShape;
+        double captionH;
+
+        // Only when each row has its own height, null otherwise: where the rows start below Y0, how high their pictures are
+        // and how high their texts. They have one row more than the grid: the one that a drop below the last row starts.
+        double[] starts, heights, captions;
 
         public static GridLayout Compute(GridSettings s, IList<ImageItem> items) =>
             Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList(), i => items[i].Caption);
@@ -573,7 +586,7 @@ namespace RulZImageGrid
         public static GridLayout Compute(GridSettings s, IList<Cell> cells) =>
             Compute(s, cells.Select(c => c.IsEmpty ? new Size(0, 0) : new Size(c.Image.PixelW, c.Image.PixelH)).ToList(), i => cells[i].Caption);
 
-        /// <param name="sizes">The size of each image; 0 x 0 for an empty slot.</param>
+        /// <param name="sizes">The size of each whole image, which a crop is taken from here; 0 x 0 for an empty slot.</param>
         /// <param name="caption">The text under each image, asked for only when it can take more than one line.</param>
         public static GridLayout Compute(GridSettings s, IList<Size> sizes, Func<int, string> caption = null)
         {
@@ -583,24 +596,36 @@ namespace RulZImageGrid
             L.Rows = Math.Max(1, (int)Math.Ceiling(L.Count / (double)L.Cols));
             L.P = Math.Max(0, s.Padding);
             L.Upscale = s.Upscale;
-            bool any = sizes.Any(z => z.Width > 0 && z.Height > 0);
-            L.CellW = any ? Math.Round(sizes.Max(z => z.Width)) : 400;
-            L.CellH = any ? Math.Round(sizes.Max(z => z.Height)) : 300;
+            L.cropShape = CropShapes.Known(s.CropShape);
+            var shown = L.cropShape == 0 ? sizes : sizes.Select(z => L.Shown(z.Width, z.Height)).ToList();
+            bool any = shown.Any(z => z.Width > 0 && z.Height > 0);
+            L.CellW = any ? Math.Round(shown.Max(z => z.Width)) : 400;
+            L.CellH = any ? Math.Round(shown.Max(z => z.Height)) : 300;
 
+            double lineH = 0;
+            bool measure = false; // one line needs no measuring
             if (s.ShowCaptions)
             {
                 L.CaptionGap = Math.Round(s.CaptionFont * 0.3);
                 L.CaptionLines = Math.Max(1, Math.Min(Limits.CaptionLines, s.CaptionLines));
-                double textH = TextMetrics.LineHeight(s.CaptionFont, false);
-                // The same for every row, and no more than the longest text needs. One line needs no measuring.
-                if (L.CaptionLines > 1 && caption != null)
-                    for (int i = 0; i < sizes.Count; i++)
-                        textH = Math.Max(textH, TextMetrics.CaptionHeight(caption(i), s.CaptionFont, L.CellW, L.CaptionLines));
-                L.CaptionH = L.CaptionGap + Math.Ceiling(textH);
+                lineH = TextMetrics.LineHeight(s.CaptionFont, false);
+                measure = L.CaptionLines > 1 && caption != null;
             }
-
+            // The room for the texts under some of the images: no more than the longest one needs.
+            double TextRoom(int from, int to)
+            {
+                if (!s.ShowCaptions) return 0;
+                double textH = lineH;
+                if (measure)
+                    for (int i = from; i < to; i++)
+                        textH = Math.Max(textH, TextMetrics.CaptionHeight(caption(i), s.CaptionFont, L.CellW, L.CaptionLines));
+                return L.CaptionGap + Math.Ceiling(textH);
+            }
             L.LabelGap = Math.Max(L.P, Math.Round(s.LabelFont * 0.4));
             L.LabelLineH = Math.Ceiling(TextMetrics.LineHeight(s.LabelFont, true));
+            if (s.FitRows) L.FitRows(shown, TextRoom, r => s.ShowRowLabels && s.RowLabel(r).Length > 0);
+            else L.captionH = TextRoom(0, sizes.Count);
+
             if (s.ShowColLabels)
                 L.ColHeaderH = L.LabelLineH + L.LabelGap;
             if (s.ShowRowLabels)
@@ -618,41 +643,135 @@ namespace RulZImageGrid
             L.X0 = L.P + L.RowHeaderW;
             L.Y0 = L.P + L.ColHeaderH;
             L.Width = L.X0 + L.Cols * L.CellW + (L.Cols - 1) * L.P + L.P;
-            L.Height = L.Y0 + L.Rows * (L.CellH + L.CaptionH) + (L.Rows - 1) * L.P + L.P;
+            // Where a next row would start is one padding below the last one: the bottom edge.
+            L.Height = s.FitRows ? L.RowY(L.Rows) : L.Y0 + L.Rows * (L.CellH + L.CaptionH) + (L.Rows - 1) * L.P + L.P;
             return L;
         }
 
-        public double RowStride => CellH + CaptionH + P;
+        /// <summary>Gives every row the height of its own images and texts, and at least that of its label if it has one.</summary>
+        void FitRows(IList<Size> shown, Func<int, int, double> textRoom, Func<int, bool> hasLabel)
+        {
+            starts = new double[Rows + 1];
+            heights = new double[Rows + 1];
+            captions = new double[Rows + 1];
+            for (int r = 0; r < Rows; r++)
+            {
+                int from = r * Cols, to = Math.Min(Count, from + Cols);
+                for (int i = from; i < to; i++)
+                    if (shown[i].Width > 0 && shown[i].Height > 0) heights[r] = Math.Max(heights[r], Fitted(shown[i]).Height);
+                captions[r] = textRoom(from, to);
+            }
+            captions[Rows] = textRoom(0, 0);
+            double highest = heights.Max();
+            if (highest == 0) highest = CellH; // no images at all
+            for (int r = 0; r <= Rows; r++)
+            {
+                if (heights[r] == 0) heights[r] = highest; // only empty slots
+                // Labels beside very low images would be drawn over each other. Not for the editor's placeholders: they aren't
+                // exported, so the rows would differ. And never higher than without the option.
+                if (r < Rows && hasLabel(r)) heights[r] = Math.Max(heights[r], Math.Min(CellH, LabelLineH));
+                if (r > 0) starts[r] = starts[r - 1] + heights[r - 1] + captions[r - 1] + P;
+            }
+        }
+
+        /// <summary>The size of the part of an image that is shown.</summary>
+        Size Shown(double w, double h)
+        {
+            if (cropShape == 0 || w <= 0 || h <= 0) return new Size(w, h);
+            var area = CropShapes.Area((int)w, (int)h, cropShape);
+            return new Size(area.Width, area.Height);
+        }
+
+        /// <summary>How big something of this size is drawn in the box that every image is fitted in.</summary>
+        Size Fitted(Size shown)
+        {
+            double sc = Math.Min(CellW / shown.Width, CellH / shown.Height);
+            if (!Upscale) sc = Math.Min(sc, 1);
+            return new Size(Math.Max(1, Math.Round(shown.Width * sc)), Math.Max(1, Math.Round(shown.Height * sc)));
+        }
+
+        /// <summary>Every row has a height of its own.</summary>
+        public bool RowsDiffer => starts != null;
+
+        // There is no such number when the rows differ. Asking for it then is a mistake that must show, not a tile in the wrong place.
+        double ForAllRows(double value) => starts == null ? value : throw new InvalidOperationException("Each row has its own height: use RowY, RowHeight and CaptionHeight.");
+
+        /// <summary>The room for the text under every image, when all rows have the same height. <see cref="CaptionHeight"/> always works.</summary>
+        public double CaptionH => ForAllRows(captionH);
+        /// <summary>From one row to the next, when all rows have the same height. <see cref="RowY"/> always works.</summary>
+        public double RowStride => ForAllRows(CellH + captionH + P);
+
         public double ColX(int c) => X0 + c * (CellW + P);
-        public double RowY(int r) => Y0 + r * RowStride;
 
-        public Rect CellRect(int i) => new Rect(ColX(i % Cols), RowY(i / Cols), CellW, CellH);
+        /// <summary>Where a row starts; also of rows past the last one, which are as high as a row of empty slots.</summary>
+        public double RowY(int r) => Y0 + (starts == null ? r * RowStride : r <= Rows ? starts[r] : starts[Rows] + (r - Rows) * RowStep(Rows));
 
-        public Rect CaptionRect(int i) =>
-            new Rect(ColX(i % Cols), RowY(i / Cols) + CellH + CaptionGap, CellW, Math.Max(1, CaptionH - CaptionGap));
+        /// <summary>The height of the pictures in a row: the tiles without their text.</summary>
+        public double RowHeight(int r) => starts == null ? CellH : heights[Math.Min(r, Rows)];
 
-        /// <summary>Image fitted inside its cell, centred horizontally and sitting on the caption; the whole cell for an empty slot.</summary>
+        /// <summary>The room for the text under a row's images, with the gap above it.</summary>
+        public double CaptionHeight(int r) => starts == null ? captionH : captions[Math.Min(r, Rows)];
+
+        double RowStep(int r) => RowHeight(r) + CaptionHeight(r) + P;
+
+        /// <summary>The most that one row takes, with its text and the padding under it.</summary>
+        public double HighestRow => starts == null ? RowStride : Enumerable.Range(0, Rows).Max(r => RowStep(r));
+
+        /// <summary>The height of the lowest row's pictures; the highest row's is always <see cref="CellH"/>.</summary>
+        public double LowestRowHeight => starts == null ? CellH : heights.Min();
+
+        /// <summary>The row that starts at this distance below the first one's start, or last before it: -1 above the first one, and at most the one below the last.</summary>
+        int RowAt(double y)
+        {
+            if (starts == null) return (int)Math.Floor(y / RowStride);
+            int at = Array.BinarySearch(starts, y); // asked for with every move of a drag, over thousands of rows
+            return at >= 0 ? at : ~at - 1;
+        }
+
+        public Rect CellRect(int i) => new Rect(ColX(i % Cols), RowY(i / Cols), CellW, RowHeight(i / Cols));
+
+        /// <summary>A whole slot: the tile with its text.</summary>
+        public Rect SlotRect(int i)
+        {
+            var r = CellRect(i);
+            r.Height += CaptionHeight(i / Cols);
+            return r;
+        }
+
+        public Rect CaptionRect(int i)
+        {
+            int r = i / Cols;
+            return new Rect(ColX(i % Cols), RowY(r) + RowHeight(r) + CaptionGap, CellW, Math.Max(1, CaptionHeight(r) - CaptionGap));
+        }
+
+        /// <summary>
+        /// Where the shown part of an image goes: fitted inside its cell, centred horizontally and sitting on the caption; the
+        /// whole cell for an empty slot.
+        /// </summary>
+        /// <param name="w">The size of the whole image: the crop is taken from it here.</param>
         public Rect ImageRect(int i, double w, double h)
         {
             var cell = CellRect(i);
             if (w <= 0 || h <= 0) return cell;
-            double sc = Math.Min(CellW / w, CellH / h);
-            if (!Upscale) sc = Math.Min(sc, 1);
-            double iw = Math.Max(1, Math.Round(w * sc)), ih = Math.Max(1, Math.Round(h * sc));
-            return new Rect(cell.X + Math.Round((CellW - iw) / 2), cell.Y + (CellH - ih), iw, ih);
+            var fit = Fitted(Shown(w, h));
+            return new Rect(cell.X + Math.Round((CellW - fit.Width) / 2), cell.Y + (cell.Height - fit.Height), fit.Width, fit.Height);
         }
 
+        /// <summary>The pieces of the picture in a slot, for an image of this size: always one so far, and none in an empty slot.</summary>
+        public PicturePart[] Parts(int i, int w, int h) => w <= 0 || h <= 0 ? new PicturePart[0]
+            : new[] { new PicturePart(ImageRect(i, w, h), CropShapes.Area(w, h, cropShape), w, h) };
+
         public Rect ColHeaderRect(int c) => new Rect(ColX(c), P, CellW, LabelLineH);
-        public Rect RowHeaderRect(int r) => new Rect(P, RowY(r), Math.Max(1, RowHeaderW - LabelGap), CellH);
+        public Rect RowHeaderRect(int r) => new Rect(P, RowY(r), Math.Max(1, RowHeaderW - LabelGap), RowHeight(r));
 
         /// <summary>Index of the tile (which can be an empty slot) under the point, or -1.</summary>
         public int HitTest(Point p)
         {
             if (p.X < X0 || p.Y < Y0) return -1;
             int c = (int)Math.Floor((p.X - X0) / (CellW + P));
-            int r = (int)Math.Floor((p.Y - Y0) / RowStride);
+            int r = RowAt(p.Y - Y0);
             if (c < 0 || c >= Cols || r < 0) return -1;
-            if (p.X > ColX(c) + CellW || p.Y > RowY(r) + CellH + CaptionH) return -1;
+            if (p.X > ColX(c) + CellW || p.Y > RowY(r) + RowHeight(r) + CaptionHeight(r)) return -1;
             int i = r * Cols + c;
             return i < Count ? i : -1;
         }
@@ -660,15 +779,17 @@ namespace RulZImageGrid
         /// <summary>Index of the tile whose text is under the point, or -1.</summary>
         public int CaptionAt(Point p)
         {
-            int i = CaptionH > 0 ? HitTest(p) : -1;
-            return i >= 0 && p.Y > RowY(i / Cols) + CellH ? i : -1;
+            int i = HitTest(p);
+            if (i < 0) return -1;
+            int r = i / Cols;
+            return CaptionHeight(r) > 0 && p.Y > RowY(r) + RowHeight(r) ? i : -1;
         }
 
         /// <summary>Nearest grid slot to the point, clamped to [0, maxIndex].</summary>
         public int DropIndex(Point p, int maxIndex)
         {
             int c = (int)Math.Floor((p.X - X0 + P / 2) / (CellW + P));
-            int r = (int)Math.Floor((p.Y - Y0 + P / 2) / RowStride);
+            int r = RowAt(p.Y - Y0 + P / 2); // half of the padding above a row belongs to it
             c = Math.Max(0, Math.Min(Cols - 1, c));
             r = Math.Max(0, r);
             return Math.Max(0, Math.Min(maxIndex, r * Cols + c));

@@ -216,6 +216,8 @@ A grid file ends in `.rulzgrid`. It holds the layout options, row and column lab
 **Keep rows and columns**, and **where your pictures are**. It does **not** hold the pictures themselves, so keep them.
 You can move the grid file **together with its pictures** (the whole folder, for example) and it still finds them.
 
+A grid saved with 1.13.0 or newer needs 1.13.0 or newer to open. Older grid files still open, and look as before.
+
 [Pasted pictures](#copy-and-paste) are copied when you save, to a folder beside the grid file named after it:
 `my grid pictures` for `my grid.rulzgrid`. **Move the folder together with the grid file.**
 **Save grid as…** later on keeps using that first folder, so don't delete it with the first grid file.
@@ -263,9 +265,25 @@ screen load a sharper copy in the background, so they may look soft for a moment
 | Padding (px) | The space between pictures and around the edge (0 to 5000). | 20, then set by **Auto-size** (below) when you add the first pictures, unless you set the padding or a text size yourself |
 | Background | White, Light gray, Dark gray, Black, or Transparent (PNG). Transparent shows as a checkerboard in the editor. | White |
 | Text color | **Auto** picks black or white to stand out on the background, or choose Black, White or Gray. | Auto |
-| Enlarge smaller images to fill tiles | Tiles are as wide as the widest picture and as tall as the tallest. On: smaller pictures are enlarged to fit the tile, keeping their shape. Off: they stay at their own size. Either way a picture sits centered at the bottom of its tile, on its label. | On |
+| Enlarge smaller images to fill tiles | Tiles are as wide as the widest picture and as tall as the tallest (rows can be lower with **Fit each row**). On: smaller pictures are enlarged to fit the tile, keeping their shape. Off: they stay at their own size. Either way a picture sits centered at the bottom of its tile, on its label. | On |
+| Row height | **Same for every row**, or **Fit each row** (see [below](#pictures-of-different-shapes)). | Same for every row |
+| Crop to shape | **Off**, 1:1, 4:5, 3:4, 2:3, 3:2, 4:3, 16:9 or 9:16 (see [below](#pictures-of-different-shapes)). | Off |
 
 Type a number in a box, click its small arrows, or press the Up and Down arrow keys.
+
+### Pictures of different shapes
+
+With wide and tall pictures in one grid, every tile is big enough for both, which leaves empty space. Two options help.
+Grids look as before until you change them.
+
+- **Row height** > **Fit each row** makes each row only as high as its own pictures (and the text under them). This
+  removes the empty space above wide pictures. All columns keep the same width, and a row of empty slots is as high as
+  the highest row, and a row with a label is at least as high as the label.
+- **Crop to shape** shows the **middle** of each picture in the shape you pick (width:height), so all tiles look alike.
+  It works the same in the editor and in the saved picture, and **your files are never changed**. Pick **Off** to see the
+  whole pictures again.
+
+Both can be undone, come back at the next start and are saved in grid files.
 
 ### File names
 
@@ -298,7 +316,7 @@ set, so later grids get sizes of their own again.
 ### Output
 
 Shows how many pictures (and empty slots) there are and the grid's columns × rows, then the tile size and the size of
-the saved image at 100%, in pixels.
+the saved image at 100%, in pixels. When rows differ in height, the tile size gives their lowest and highest height.
 
 > Sizes (padding and text) are in pixels of the **exported** image at 100%. On screen you usually see the grid
 > scaled down, so the text may look smaller than it will be in the file.
