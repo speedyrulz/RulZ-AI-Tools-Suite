@@ -492,6 +492,7 @@ def test_a_safety_record_that_isnt_rulzs_own_doesnt_make_the_backup_useless(lib,
         lib.x("INSERT INTO recycle_guards(guard_path, original_path) VALUES(?,?)", row)
     path = backup.create(dest).path
     backup.stage_restore(path)
+    lib.close()  # Windows moves no file that is open
     assert backup.finish_restore().status == "done"
     db = Database()
     assert [tuple(r) for r in db.q("SELECT guard_path, original_path FROM recycle_guards")] == [good]
