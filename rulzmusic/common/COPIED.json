@@ -30,9 +30,9 @@
   {
     "file": "rulzmusic/common/machine.py",
     "source": "apps/RulzTrainer/rulztrainer/machine.py",
-    "source_version": "4.9.0",
+    "source_version": "5.2.3",
     "status": "adapted",
-    "source_sha256": "ab6d3ebfe50a3973981d2f5a02c592f03643195c5819d1d80263d00d3586a496"
+    "source_sha256": "59c1a8bacb6885c604c74ee9ca349caee907ad042830535ded11dc2763c7d296"
   },
   {
     "file": "rulzmusic/common/lora.py",
