@@ -10,6 +10,7 @@ import type {
   ProjectState,
   PromptAnswer,
   ReadOnlyMode,
+  ReviewProgress,
   RunEvent,
   RunState,
   TaskRecord,
@@ -29,6 +30,8 @@ interface WorkspaceState {
   timeline: TimelineItem[]
   tasks: TaskRecord[]
   running: boolean
+  /** The second look going on (not a task: `running` stays false). */
+  reviewing: ReviewProgress | null
   status: AgentStatus
   prompt: PendingPrompt | null
   /** Notes waiting for the running task's next step. */
@@ -84,6 +87,11 @@ interface WorkspaceState {
   check: () => Promise<void>
   /** "Fix these": a task that fixes the problems the check task `taskId` found. */
   fixCheck: (taskId: string) => Promise<void>
+  /** "Second look": the model reads the task's changes again; the report is kept with the task. */
+  secondLook: (taskId: string) => Promise<void>
+  stopReview: () => void
+  /** "Fix these" under a second look's report. */
+  fixReview: (taskId: string) => Promise<void>
   /** "This changed on purpose" on a saved-checks notice: retires the checks it found broken. */
   changedOnPurpose: (taskId: string) => Promise<void>
   setMemory: (text: string) => Promise<boolean>
@@ -99,6 +107,7 @@ const CLOSED = {
   timeline: [],
   tasks: [],
   running: false,
+  reviewing: null,
   prompt: null,
   notes: [],
   run: null,
@@ -121,6 +130,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       timeline: state.timeline,
       tasks: state.tasks,
       running: state.running,
+      reviewing: state.reviewing ?? null,
       prompt: state.prompt,
       notes: state.notes ?? [],
       runCommand: state.runCommand,
@@ -276,6 +286,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       case 'notes':
         set({ notes: e.notes })
         break
+      case 'review':
+        set({ reviewing: e.review })
+        break
       case 'plan':
         set((s) => ({ tasks: updateTask(s.tasks, e.taskId, (t) => ({ ...t, plan: e.plan })) }))
         break
@@ -315,6 +328,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     timeline: [],
     tasks: [],
     running: false,
+    reviewing: null,
     status: { phase: 'idle' },
     prompt: null,
     notes: [],
@@ -544,6 +558,31 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
+    secondLook: async (taskId) => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('review:start', project.path, taskId)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    stopReview: () => {
+      const project = get().project
+      if (project) void invoke('review:stop', project.path).catch((e) => toast.error(errorMessage(e)))
+    },
+
+    fixReview: async (taskId) => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('review:fix', project.path, taskId)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
     changedOnPurpose: async (taskId) => {
       const project = get().project
       if (!project) return
@@ -582,6 +621,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     selectTask: (selectedTaskId) => set({ selectedTaskId })
   }
 })
+
+/** Why a button that needs an idle project is off during a second look. */
+export const REVIEW_WAIT = 'Wait for the second look to finish, or press its Stop button.'
+
+/** True while a task or a second look runs: nothing else can start in the project. */
+export const useBusy = (): boolean => useWorkspace((s) => s.running || !!s.reviewing)
 
 /** The task the side panel shows. */
 export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskRecord | undefined {

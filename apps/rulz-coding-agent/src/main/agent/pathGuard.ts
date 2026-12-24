@@ -28,7 +28,7 @@ export function toRel(root: string, abs: string): string {
 }
 
 /** Nearest part of `abs` that exists, resolved through links. */
-async function realExisting(abs: string): Promise<string> {
+export async function realExisting(abs: string): Promise<string> {
   let cur = abs
   const rest: string[] = []
   for (;;) {
