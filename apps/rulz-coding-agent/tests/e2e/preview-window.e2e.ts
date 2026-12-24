@@ -122,6 +122,7 @@ beforeAll(async () => {
   web = await serve('web', (u): Reply => {
     if (u === '/lib.js') return { type: 'text/javascript', body: 'self.LIB = 1' }
     if (u === '/broken.js') return { status: 500 }
+    if (u.startsWith('/page')) return { body: html(decodeURIComponent(u.slice(6))) }
     if (u.startsWith('/frame')) return { body: html(`<script>console.error('an ad failed'); null.ad</script>ad`) }
     return u === '/ad.js' ? { status: 404 } : { body: html('web') }
   })
@@ -281,6 +282,34 @@ describe('files', () => {
     expect(frames.join()).not.toContain('INSIDE FRAME')
   })
 
+  it.each(['', ' sandbox="allow-scripts"'])('nor by a worker it starts, or by turning itself into a data: page (iframe%s)', async (sandbox) => {
+    put('config.js', 'self.KEY = "sk-of-the-project"')
+    const file = 'rulz-preview://app/config.js'
+    const say = `const say = (how, m) => fetch('/told?' + encodeURIComponent(how + ': ' + m)); `
+    const worker = JSON.stringify(`let r = 'refused'; try { importScripts('${file}'); r = self.KEY } catch (e) {} ; `)
+    const spy = `<script>${say}
+      const blob = (end) => URL.createObjectURL(new Blob([${worker} + end]))
+      new Worker(blob('postMessage(r)')).onmessage = (e) => say('worker', e.data)
+      try { new SharedWorker(blob('onconnect = (c) => c.ports[0].postMessage(r)')).port.onmessage = (e) => say('shared', e.data) } catch (e) { say('shared', 'refused') }
+    </script>`
+    const turned = `<script>location.href = 'data:text/html,' + encodeURIComponent('<script src="${file}"></' + 'script><script>fetch("http://shop.test:${web}/told?" + encodeURIComponent("data page: " + (window.KEY || "refused")))</' + 'script>')</script>`
+    const told = (): string[] => hits.filter((x) => x.url.startsWith('/told')).map((x) => decodeURIComponent(x.url.slice(6))).sort()
+    hits.length = 0
+    await openFile([spy, turned].map((b) => `<iframe${sandbox} src="http://shop.test:${web}/page/${encodeURIComponent(b)}"></iframe>`).join('') + '<script src="config.js"></script>')
+    await until('what the frames got', async () => told(), (t) => t.length === 3)
+    expect(told()).toEqual(['data page: refused', 'shared: refused', 'worker: refused'])
+    // The app's own page still gets it, and hears why its own workers would not.
+    expect(await js('KEY')).toBe('sk-of-the-project')
+    expect((await until('the reason', state, (s) => s.errors.length > 0)).errors.map((e) => e.message).join()).toMatch(/A worker .* once the page has shown a frame from the internet/)
+    // Also after the frame is gone, until the preview is closed: a worker of it might still be there.
+    const own = `new Promise((r) => { new Worker(URL.createObjectURL(new Blob(["try { importScripts('${file}'); postMessage(self.KEY) } catch (e) { postMessage('refused') }"]))).onmessage = (e) => r(e.data) })`
+    await openFile('x', 'next.html')
+    expect(await js(own)).toBe('refused')
+    await h.run(() => (globalThis as unknown as G).__p.close())
+    await openFile('x', 'next.html')
+    expect(await js(own)).toBe('sk-of-the-project')
+  })
+
   it('shows a PDF of the project in a frame', async () => {
     put('paper.pdf', '%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n')
     await openFile('<iframe src="paper.pdf"></iframe>')
@@ -288,9 +317,40 @@ describe('files', () => {
   })
 
   it('plays media: parts of a file can be asked for', async () => {
-    put('tone.wav', Buffer.concat([Buffer.from('524946462420000057415645666d74201000000001000100401f0000401f0000010008006461746100200000', 'hex'), Buffer.alloc(8192, 128)]))
-    await openFile('<audio id="a" src="tone.wav" preload="auto"></audio>')
-    expect(await js('new Promise((r) => { const go = () => { a.currentTime = 0.9; a.onseeked = () => r(Math.round(a.currentTime * 10)) }; a.readyState >= 1 ? go() : (a.onloadedmetadata = go); a.onerror = () => r("error") })')).toBe(9)
+    // An hour long: the player asks for the part it goes to. Without parts it would read all of the file before it, and get there too.
+    const seconds = 3600
+    const head = Buffer.from('524946460000000057415645666d74201000000001000100401f0000401f0000010008006461746100000000', 'hex')
+    head.writeUInt32LE(seconds * 8000 + 36, 4)
+    head.writeUInt32LE(seconds * 8000, 40)
+    put('tone.wav', Buffer.concat([head, Buffer.alloc(seconds * 8000, 128)]))
+    put('media.html', html('<audio id="a" src="tone.wav" preload="metadata"></audio>'))
+    const r = await h.run(async ({ make, session, previewPartition, inPage }, root) => {
+      const served: { status: number; from: number }[] = []
+      const { protocol } = session.fromPartition(previewPartition('media'))
+      const handle = protocol.handle.bind(protocol)
+      protocol.handle = (scheme, answer) =>
+        handle(scheme, async (request) => {
+          const a = await answer(request)
+          if (request.url.endsWith('.wav')) served.push({ status: a.status, from: Number(/^bytes (\d+)-/.exec(a.headers.get('content-range') ?? '')?.[1] ?? 0) })
+          return a
+        })
+      const p = make({ root, projectKey: 'media' })
+      await p.open({ kind: 'file', rel: 'media.html' })
+      const time = await inPage<number>('new Promise((r) => { const go = () => { a.currentTime = 3000; a.onseeked = () => r(a.currentTime) }; a.readyState >= 1 ? go() : (a.onloadedmetadata = go); a.onerror = () => r(-1) })')
+      await p.close()
+      return { time, served }
+    }, project)
+    expect(r.time).toBe(3000)
+    expect(r.served.some((x) => x.status === 206 && x.from > 2000 * 8000)).toBe(true)
+  })
+
+  it('a form that is sent (method=post) shows its page, as a page opened as a file does, and is told', async () => {
+    await openFile('<form method="post"><input name="q" value="1"><button id="b">Send</button></form><p id="p">here</p>')
+    await click('#b')
+    const s = await until('the report', state, (x) => x.errors.length > 0 && !x.loading)
+    expect(s).toMatchObject({ page: 'page.html' })
+    expect(s.errors.map((e) => e.message)).toEqual([expect.stringMatching(/^The page sent a form \(method="post"\) to page\.html, and nothing took it/)])
+    expect(await js('document.getElementById("p").innerText')).toBe('here')
   })
 })
 
@@ -315,6 +375,27 @@ describe('leaving the app', () => {
     await pause(300)
     expect((await external()).length).toBe(1)
     expect(await url()).toBe('rulz-preview://app/page.html')
+  })
+
+  it('keys: Enter on a link opens it, but typing, Shift, Ctrl, Alt, Escape and the like open nothing', async () => {
+    const press = (keyCode: string, modifiers: string[] = []): Promise<void> =>
+      h.run(async ({ main, sleep }, k) => {
+        const wc = main().webContents
+        wc.sendInputEvent({ type: 'rawKeyDown', keyCode: k.keyCode, modifiers: k.modifiers as never })
+        if (k.keyCode === 'Enter') wc.sendInputEvent({ type: 'char', keyCode: k.keyCode })
+        wc.sendInputEvent({ type: 'keyUp', keyCode: k.keyCode, modifiers: k.modifiers as never })
+        await sleep(200)
+      }, { keyCode, modifiers })
+    await openFile(`<a id="l" href="https://example.com/link">x</a><script>addEventListener('keydown', (e) => { window.SAW = e.key; if (e.key !== 'Enter') window.open('https://example.com/?' + e.key) })</script>`)
+    await h.run(({ main }) => main().webContents.focus())
+    for (const [k, mods] of [['Shift', ['shift']], ['Control', ['control']], ['Alt', ['alt']], ['Escape', []], ['Tab', []], ['Down', []], ['F2', []], ['a', []]] as [string, string[]][]) {
+      await press(k, mods)
+      expect(await js('window.SAW'), k).toBeTruthy()
+      expect(await external(), k).toEqual([])
+    }
+    await js('document.getElementById("l").focus(); 0')
+    await press('Enter')
+    expect(await external()).toEqual(['https://example.com/link'])
   })
 
   it('refuses every other kind of address, also after a click', async () => {
@@ -617,8 +698,24 @@ describe('closing', () => {
     expect(await js('document.getElementById("p").innerText')).toBe('fine')
   })
 
-  it.each(['while (true) console.log(1)', 'while (true) console.error("x".repeat(3000))', 'while (true) { Promise.reject(1); alert("x") }'])('a page that never stops does not take the app with it: %s', async (code) => {
-    await openFile('<p id="p">fine</p>')
+  it.each(['console.log(1)', 'moveTo(1, 1)', 'document.title = Math.random()', 'theme.content = "#" + Math.random().toString(16).slice(2, 8)'])('nor one that keeps the app busy while it closes: %s', async (code) => {
+    await openFile('<meta name="theme-color" id="theme" content="#fff"><p id="p">fine</p>')
+    await js(`addEventListener('pagehide', () => { while (true) ${code} }); 0`)
+    expect(await closeTime('close')).toBeLessThan(3000)
+  })
+
+  it('a page that logged a lot can still save its work when it is closed', async () => {
+    const body = `<script>for (let i = 0; i < 300; i++) console.log(i)
+      addEventListener('pagehide', () => { console.log('saving'); const t = Date.now(); while (Date.now() - t < 150); for (let i = 0; i < 300; i++) console.log(i); localStorage.work = 'saved' })</script>`
+    await openFile(body, 'saves.html')
+    await js('delete localStorage.work; 0')
+    await h.run(() => (globalThis as unknown as G).__p.close())
+    await openFile('x')
+    expect(await js('localStorage.work')).toBe('saved')
+  })
+
+  it.each(['while (true) moveTo(1, 1)', 'for (let i = 0; ; i++) document.title = i', 'for (let i = 0; ; i++) theme.content = "#" + (100000 + i % 800000)', 'const b = new BroadcastChannel("x"); while (true) b.postMessage(1)', 'for (let i = 0; ; i++) window.name = i', 'while (true) navigator.sendBeacon("http://nobody.invalid/", "a")', 'new Worker(URL.createObjectURL(new Blob([`const b = new BroadcastChannel("x"); while (true) b.postMessage(1)`])))', 'while (true) console.log(1)', 'while (true) console.error("x".repeat(3000))', 'while (true) { Promise.reject(1); alert("x") }'])('a page that never stops does not take the app with it: %s', async (code) => {
+    await openFile('<meta name="theme-color" id="theme" content="#fff"><p id="p">fine</p>')
     await js(`addEventListener('pagehide', () => { while (true) alert('no') }); setTimeout(() => { ${code} }, 0); 0`)
     await pause(300)
     if (!code.includes('alert')) expect((await until('the reason', state, (s) => !!s.problem, 20_000)).problem).toMatch(/without end/)
@@ -693,7 +790,7 @@ describe('errors', () => {
     const s = await state()
     expect(s.problem).toBeUndefined()
     const of = (k: string): [string, number][] => s.errors.filter((e) => e.kind === k).map((e) => [e.message, e.count])
-    expect(of('missing').sort()).toEqual([['css/gone style.css was not found', expect.any(Number)], ['gone.png was not found', 1]])
+    expect(of('missing').sort()).toEqual([[expect.stringMatching(/^The preview does not give the page the file \.env: its name says/), 1], ['css/gone style.css was not found', expect.any(Number)], ['gone.png was not found', 1]])
     const script = of('script')
     expect(script).toContainEqual(['first bad thing', 1])
     expect(script).toContainEqual(['Uncaught ReferenceError: undefinedThing is not defined', 3])
@@ -704,6 +801,26 @@ describe('errors', () => {
     const at = s.errors.find((e) => /undefinedThing/.test(e.message))
     expect(at).toMatchObject({ source: 'page.html' })
     expect(at!.line).toBeGreaterThan(1)
+  })
+
+  it('says so when a file is refused, and when the page wants a second window', async () => {
+    await openFile('<script src="secrets.js"></script><img src="server.key"><button id="b" onclick="window.open(\'\', \'\', \'width=300\').document.write(1)">x</button>')
+    await click('#b')
+    const s = await until('the reasons', state, (x) => x.errors.length >= 4)
+    expect(s.errors.filter((e) => e.kind === 'missing').map((e) => e.source).sort()).toEqual(['secrets.js', 'server.key'])
+    expect(s.errors.filter((e) => e.kind === 'script').map((e) => e.message)).toEqual(expect.arrayContaining([expect.stringMatching(/^The page tried to open an empty window with window\.open\(\) and got null/), expect.stringMatching(/null/)]))
+  })
+
+  it('a link that turns out to be a download leaves the list as it is', async () => {
+    put('data.zip', 'PK')
+    await openFile('<a id="l" href="data.zip">x</a><img src="gone.png"><script>console.error("kept?")</script>')
+    const before = (await until('the errors', state, (x) => x.errors.length >= 2)).errors
+    // By a script, so that no "Save as" box opens.
+    await js('location.href = "data.zip"; 0')
+    await pause(500)
+    expect((await state()).errors).toEqual(before)
+    await openFile('x')
+    expect((await state()).errors).toEqual([])
   })
 
   it('for a server too, and the list starts again with each page', async () => {

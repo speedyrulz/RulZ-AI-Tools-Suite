@@ -14,7 +14,9 @@ const fake = vi.hoisted(() => ({
   /** The next window's guard with this name throws. */
   breaks: '',
   /** Whether win.close() closes, or the page never answers. */
-  closes: true
+  closes: true,
+  /** Seconds of processor time the page has used. */
+  cpu: (): number => 0
 }))
 
 vi.mock('electron', async () => {
@@ -25,7 +27,8 @@ vi.mock('electron', async () => {
     openHandler: unknown
     debugger = { attach: (): void => undefined, sendCommand: async (): Promise<void> => undefined }
     navigationHistory = { clear: (): void => undefined }
-    mainFrame = { executeJavaScript: (): Promise<unknown> => (this.answers ? Promise.resolve(1) : new Promise(() => undefined)) }
+    mainFrame = { framesInSubtree: [{ osProcessId: 7 }], executeJavaScript: (): Promise<unknown> => (this.answers ? Promise.resolve(1) : new Promise(() => undefined)) }
+    loadURL = async (url: string): Promise<void> => void this.loads.push(url)
     setWebRTCIPHandlingPolicy(p: string): void {
       if (fake.breaks === 'webrtc') throw new Error('not here')
       this.policy = p
@@ -101,7 +104,7 @@ vi.mock('electron', async () => {
     }
     fake.sessions.set(name, { emitter, handlers })
     return Object.assign(emitter, {
-      webRequest: { onBeforeRequest: set('onBeforeRequest'), onCompleted: set('onCompleted'), onErrorOccurred: set('onErrorOccurred') },
+      webRequest: { onBeforeRequest: set('onBeforeRequest'), onBeforeSendHeaders: set('onBeforeSendHeaders'), onCompleted: set('onCompleted'), onErrorOccurred: set('onErrorOccurred') },
       protocol: { isProtocolHandled: () => false, handle: set('handle'), unhandle: () => undefined },
       setPermissionRequestHandler: set('request'),
       setPermissionCheckHandler: set('check'),
@@ -113,7 +116,7 @@ vi.mock('electron', async () => {
       flushStorageData: () => undefined
     })
   }
-  return { BrowserWindow, session: { fromPartition }, protocol: { registerSchemesAsPrivileged: () => undefined } }
+  return { app: { getAppMetrics: () => [{ pid: 7, cpu: { cumulativeCPUUsage: fake.cpu() } }] }, BrowserWindow, session: { fromPartition }, protocol: { registerSchemesAsPrivileged: () => undefined } }
 })
 
 const root = mkdtempSync(join(tmpdir(), 'rulz-preview-window-'))
@@ -132,6 +135,7 @@ beforeEach(() => {
   fake.windows.length = 0
   fake.breaks = ''
   fake.closes = true
+  fake.cpu = () => 0
   states.length = 0
 })
 
@@ -142,7 +146,7 @@ it('opens no file of the project when its address was not registered at the star
 })
 
 describe('guards', () => {
-  it.each(['onBeforeRequest', 'handle', 'request', 'check', 'device', 'screen', 'pairing', 'webrtc', 'windows'])('opens no page when "%s" can not be put on', async (name) => {
+  it.each(['onBeforeRequest', 'onBeforeSendHeaders', 'handle', 'request', 'check', 'device', 'screen', 'pairing', 'webrtc', 'windows'])('opens no page when "%s" can not be put on', async (name) => {
     fake.breaks = name
     const p = make()
     await expect(p.open(page)).rejects.toThrow('The preview could not be opened safely (not here), so the page was not opened. You can open it in your browser instead.')
@@ -210,6 +214,30 @@ describe('guards', () => {
     await p.close()
   })
 
+  it('gives a request without its own mark no file once a frame from the internet was there', async () => {
+    const p = make()
+    await p.open(page)
+    const { handlers } = ses()
+    const headers = (url: string): Record<string, string> => {
+      const cb = vi.fn()
+      handlers.onBeforeSendHeaders({ url, requestHeaders: { a: 'b' } }, cb)
+      return (cb.mock.calls[0][0] as { requestHeaders: Record<string, string> }).requestHeaders
+    }
+    const get = async (h: Record<string, string>): Promise<number> => ((await handlers.handle({ url: 'rulz-preview://app/index.html', method: 'HEAD', headers: new Headers(h) })) as Response).status
+    const mark = headers('rulz-preview://app/index.html')
+    // The mark stays here.
+    expect(headers('https://example.com/')).toEqual({ a: 'b' })
+    expect([await get(mark), await get({})]).toEqual([200, 200])
+    last().webContents.emit('did-start-navigation', { url: 'https://example.com/', isMainFrame: false })
+    expect([await get(mark), await get({}), await get({ 'x-rulz-preview': 'x' })]).toEqual([200, 403, 403])
+    await p.open(page)
+    expect(await get({})).toBe(403)
+    await p.close()
+    await p.open(page)
+    expect(await get({})).toBe(200)
+    await p.close()
+  })
+
   it('refuses every request once the window is closed: a worker may still run', async () => {
     const p = make()
     await p.open(page)
@@ -271,6 +299,37 @@ describe('the window', () => {
     expect([first.isOpen, second.isOpen]).toEqual([false, true])
     expect(fake.windows.map((w) => w.destroyed)).toEqual([true, false])
     await second.close()
+  })
+
+  it('ends a page that leaves this process no time, but not one that is idle or busy with itself', async () => {
+    const block = (ms: number): void => {
+      const end = Date.now() + ms
+      while (Date.now() < end);
+    }
+    const starve = async (ms: number): Promise<string | undefined> => {
+      const p = make()
+      await p.open(page)
+      for (let i = 0; i < 3; i++) {
+        block(ms)
+        await new Promise((r) => setTimeout(r, 0))
+      }
+      await new Promise((r) => setTimeout(r, 20))
+      const { problem } = p.state()
+      await p.close()
+      return problem
+    }
+    // This app was busy itself.
+    expect(await starve(1300)).toBeUndefined()
+    fake.cpu = () => Date.now() / 1000
+    expect(await starve(1300)).toMatch(/kept the preview busy without end/)
+    // Late, but nothing piles up: a busy computer.
+    expect(await starve(500)).toBeUndefined()
+    // A game that uses its own process fully.
+    const p = make()
+    await p.open(page)
+    await new Promise((r) => setTimeout(r, 1200))
+    expect(p.state().problem).toBeUndefined()
+    await p.close()
   })
 
   it('ends a page that is stuck before it loads another', async () => {

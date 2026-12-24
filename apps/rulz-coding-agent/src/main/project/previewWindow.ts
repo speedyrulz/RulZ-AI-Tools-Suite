@@ -2,7 +2,8 @@
 // collects the page's errors. The page is written by an AI and may be hostile. previewPolicy.ts has the rules it is held
 // to; this file puts them on a session of the project's own before any page is opened. When one can't be put on, no
 // page is opened.
-import { BrowserWindow, protocol, session as electronSession } from 'electron'
+import { app as electronApp, BrowserWindow, protocol, session as electronSession } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import type { ReadableStream } from 'node:stream/web'
 import { isBackgroundMode } from '../backgroundMode'
@@ -13,23 +14,28 @@ import {
   fileApp,
   fileHeaders,
   findProjectFile,
+  formProblem,
   isAppUrl,
   isFrameUrl,
-  isOwnerInput,
+  isStranger,
   mayRequest,
   openFound,
+  ownerInput,
   plainLine,
   plainText,
+  POPUP_PROBLEM,
   PREVIEW_SCHEME,
   PreviewError,
   previewPartition,
   previewTitle,
   ProblemList,
   rangeOf,
+  refusedProblem,
   requestProblem,
   scriptProblem,
   serverApp,
   shownUrl,
+  STRANGERS_PROBLEM,
   type PreviewApp,
   type PreviewProblem,
   type PreviewTarget
@@ -48,8 +54,14 @@ const LOAD_WAIT_MS = 10_000
 /** Changes are told at most this often: a page can log errors without end. */
 const TELL_EVERY_MS = 100
 const MAX_DIALOG_TEXT = 4_000
-/** A page that logs more lines than this within two seconds is ended: every line passes through this process. */
-const MAX_LOG_LINES = 10_000
+/** A page that makes more happen than this within two seconds is ended: all of it passes through this process. */
+const MAX_EVENTS = 10_000
+/** How often it is checked that this process still gets its turn, how late that may be, and what is much too late. */
+const BEAT_MS = 250
+const LATE_MS = 150
+const VERY_LATE_MS = 1_000
+/** This process grows by more than this (bytes) when messages of a page pile up in it. */
+const PILE = 30_000_000
 
 /**
  * Parts of the web the page does without (Chromium's names): files and folders of the computer, a window that floats
@@ -103,10 +115,14 @@ const reasonOf = (e: unknown): string => plainLine(e instanceof Error ? e.messag
 interface Holder {
   root: string
   app: PreviewApp | null
+  /** A frame from the internet has been in the window. */
+  strangers: boolean
   close(): Promise<void>
   mayLoad(d: Electron.OnBeforeRequestListenerDetails): boolean
   addProblem(p: Omit<PreviewProblem, 'count'> | null): void
   mayWriteClipboard(url: string): boolean
+  /** The page made something happen that is not an event of its window. */
+  busy(): void
   onDownload(e: Electron.Event, item: Electron.DownloadItem): void
 }
 
@@ -114,7 +130,11 @@ interface Guarded {
   ses: Electron.Session
   /** The preview that uses the session now. Without one every request is refused: a worker can outlive its window. */
   holder: Holder | null
+  /** Put on every request that mayLoad() let through. A worker's requests never pass it, and no page can see this. */
+  stamp: string
 }
+
+const STAMP_HEADER = 'x-rulz-preview'
 
 /** The guarded session of each project opened since the app started. The guards stay on for good. */
 const sessions = new Map<string, Guarded>()
@@ -123,13 +143,23 @@ const answer = (status: number, text = ''): Response =>
   new Response(text, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; sandbox", 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' } })
 
 /** Serves one file of the project (see previewPolicy.ts for why pages in the project don't use file: addresses). */
-async function serveFile(holder: Holder | null, request: Request): Promise<Response> {
+async function serveFile({ holder, stamp }: Guarded, request: Request): Promise<Response> {
   const app = holder?.app
   if (!holder || app?.kind !== 'file') return answer(403)
-  if (request.method !== 'GET' && request.method !== 'HEAD') return answer(405)
+  // Without the stamp it is a worker that asks, and nothing says whose.
+  if (holder.strangers && request.headers.get(STAMP_HEADER) !== stamp) {
+    holder.addProblem(STRANGERS_PROBLEM)
+    return answer(403, 'The preview does not open this file.')
+  }
+  // A form that is sent shows the page it is sent to, as in a browser that has the page open as a file.
+  if (!['GET', 'HEAD', 'POST'].includes(request.method)) return answer(405)
+  if (request.method === 'POST') holder.addProblem(formProblem(request.url, app))
   try {
     const found = await findProjectFile(holder.root, request.url)
-    if (found.kind === 'refused') return answer(403, 'The preview does not open this file.')
+    if (found.kind === 'refused') {
+      holder.addProblem(refusedProblem(request.url, app))
+      return answer(403, 'The preview does not open this file.')
+    }
     if (found.kind === 'missing') {
       holder.addProblem(requestProblem({ url: request.url, status: 404 }, app))
       return answer(404, `There is no "${shownUrl(request.url, app)}" in your project.`)
@@ -144,7 +174,7 @@ async function serveFile(holder: Holder | null, request: Request): Promise<Respo
       const { start, end } = range ?? { start: 0, end: size - 1 }
       headers['Content-Length'] = String(end - start + 1)
       if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`
-      if (request.method === 'GET' && size > 0) body = Readable.toWeb(file.createReadStream({ start, end })) as ReadableStream
+      if (request.method !== 'HEAD' && size > 0) body = Readable.toWeb(file.createReadStream({ start, end })) as ReadableStream
       return new Response(body as unknown as ConstructorParameters<typeof Response>[0], { status: range ? 206 : 200, headers })
     } finally {
       // The stream closes the file itself.
@@ -161,7 +191,7 @@ function guardedSession(partition: string): Guarded {
   const known = sessions.get(partition)
   if (known) return known
   const ses = electronSession.fromPartition(partition)
-  const g: Guarded = { ses, holder: null }
+  const g: Guarded = { ses, holder: null, stamp: randomUUID() }
 
   ses.webRequest.onBeforeRequest((d, callback) => {
     let ok = false
@@ -172,6 +202,7 @@ function guardedSession(partition: string): Guarded {
     }
     callback({ cancel: !ok })
   })
+  ses.webRequest.onBeforeSendHeaders((d, callback) => callback({ requestHeaders: d.url.startsWith(`${PREVIEW_SCHEME}:`) ? { ...d.requestHeaders, [STAMP_HEADER]: g.stamp } : d.requestHeaders }))
   // A project file's problems are told where it is served, which also sees what workers ask for.
   const fromServer = (r: { url: string; status?: number; error?: string }): void => {
     const app = g.holder?.app
@@ -183,11 +214,14 @@ function guardedSession(partition: string): Guarded {
     if (d.resourceType !== 'mainFrame') fromServer({ url: d.url, error: d.error })
   })
   if (ses.protocol.isProtocolHandled(PREVIEW_SCHEME)) ses.protocol.unhandle(PREVIEW_SCHEME)
-  ses.protocol.handle(PREVIEW_SCHEME, (request) => serveFile(g.holder, request))
+  ses.protocol.handle(PREVIEW_SCHEME, (request) => serveFile(g, request))
 
   // Camera, microphone, location, notifications, devices, screen, full screen ...: all refused. Only copying to the
   // clipboard right after a click stays, or every "Copy" button would look broken.
-  const mayUse = (permission: string, url: string): boolean => permission === 'clipboard-sanitized-write' && !!g.holder?.mayWriteClipboard(url)
+  const mayUse = (permission: string, url: string): boolean => {
+    g.holder?.busy()
+    return permission === 'clipboard-sanitized-write' && !!g.holder?.mayWriteClipboard(url)
+  }
   ses.setPermissionRequestHandler((_wc, permission, callback, details) => callback(mayUse(permission, details.requestingUrl)))
   ses.setPermissionCheckHandler((_wc, permission, origin) => mayUse(permission, origin))
   ses.setDevicePermissionHandler(() => false)
@@ -224,7 +258,7 @@ export class PreviewWindow {
   private turn = 0
   private closes = 0
   /** Set from the moment the window is closing until it is gone. */
-  private closing: { done: Promise<void>; finish: () => void; timer: ReturnType<typeof setTimeout> } | null = null
+  private closing: { done: Promise<void>; finish: () => void; timer: ReturnType<typeof setTimeout>; until: number } | null = null
 
   private loading = false
   private problem: string | undefined
@@ -239,8 +273,10 @@ export class PreviewWindow {
   /** We end the page's process ourselves: not a crash to tell about. */
   private ending = false
 
-  /** Console lines of the page in the last two seconds. */
-  private lines = { since: 0, count: 0 }
+  /** What the page made happen in the last two seconds. */
+  private events = { since: 0, count: 0 }
+  /** Checks that the page leaves this process some time. `late`: how things stood at the last beat, when that was late. */
+  private beat: { timer: ReturnType<typeof setInterval>; at: number; late: { ms: number; cpu: number; memory: number } | null } | null = null
   /** Why we ended the page, said instead of "crashed". */
   private stoppedFor: string | null = null
 
@@ -256,10 +292,15 @@ export class PreviewWindow {
     this.holder = {
       root: deps.root,
       app: null,
+      strangers: false,
       close: () => this.close(),
-      mayLoad: (d) => this.mayLoad(d),
+      mayLoad: (d) => {
+        this.holder.busy()
+        return this.mayLoad(d)
+      },
       addProblem: (p) => p && this.problems.add(p) && this.tell(),
       mayWriteClipboard: (url) => !!this.app && isAppUrl(url, this.app) && this.clicks.recent(),
+      busy: () => void (this.win && this.busy(this.win.webContents)),
       onDownload: (e, item) => this.onDownload(e, item)
     }
   }
@@ -466,19 +507,72 @@ export class PreviewWindow {
   }
 
   /**
-   * A script that logs in an endless loop would keep this whole app busy with its lines (timers wouldn't even run), so
-   * the page is ended. While the window closes there is no patience at all.
+   * A script that logs, moves the window or sets its title in an endless loop would keep this whole app busy with it, and
+   * fill its memory (timers wouldn't even run), so the page is ended. While the window closes, the time limit of
+   * beginClose() is kept here too, for when its timer does not get its turn.
    */
-  private logged(wc: Electron.WebContents): void {
+  private busy(wc: Electron.WebContents): void {
     const now = Date.now()
-    if (now - this.lines.since > 2_000) this.lines = { since: now, count: 0 }
-    const limit = this.closing ? 200 : MAX_LOG_LINES
-    if (++this.lines.count < limit) return
-    this.lines.count = -Infinity // once is enough
+    if (now - this.events.since > 2_000) this.events = { since: now, count: 0 }
+    if (++this.events.count < MAX_EVENTS && !(this.closing && now > this.closing.until)) return
+    this.events.count = -Infinity // once is enough
+    this.stop(wc)
+  }
+
+  private stop(wc: Electron.WebContents): void {
     if (!this.closing) {
-      this.stoppedFor = 'The page wrote error messages or log lines without end, so the preview stopped it. Press F5 to open it again.'
+      this.stoppedFor = 'The page kept the preview busy without end (with error messages or log lines, for example), so the preview stopped it. Press F5 to open it again.'
     }
     this.endProcess(wc)
+  }
+
+  /**
+   * Not everything a page can send without end is an event (messages between its workers, window.name ...). So the page is
+   * also ended when this process gets its turn late twice in a row while the page's own processes are busy, and its
+   * memory fills up or it is very late. Late alone may only mean a busy computer.
+   */
+  private watch(wc: Electron.WebContents): void {
+    const timer = setInterval(() => {
+      const beat = this.beat
+      if (!beat || wc.isDestroyed()) return
+      const now = Date.now()
+      const passed = now - beat.at
+      const ms = passed - BEAT_MS
+      const before = beat.late
+      const cpu = ms > LATE_MS ? this.cpuOf(wc) : null
+      beat.at = now
+      beat.late = cpu === null ? null : { ms, cpu, memory: process.memoryUsage.rss() }
+      if (!before || !beat.late || beat.late.cpu - before.cpu < passed / 2 / 1000) return
+      if (beat.late.memory - before.memory < PILE && Math.min(ms, before.ms) < VERY_LATE_MS) return
+      beat.late = null
+      this.stop(wc)
+    }, BEAT_MS)
+    this.beat = { timer, at: Date.now(), late: null }
+  }
+
+  private endWatch(): void {
+    if (this.beat) clearInterval(this.beat.timer)
+    this.beat = null
+  }
+
+  /** Processor time (seconds) the page's processes have used: its own, and those of its frames from elsewhere. */
+  private cpuOf(wc: Electron.WebContents): number | null {
+    try {
+      const pids = new Set(wc.mainFrame.framesInSubtree.map((f) => f.osProcessId))
+      return electronApp.getAppMetrics().reduce((sum, m) => sum + (pids.has(m.pid) ? (m.cpu.cumulativeCPUUsage ?? 0) : 0), 0)
+    } catch {
+      return null // a frame just went
+    }
+  }
+
+  /** Counts every event the page causes, also the ones nobody listens to: they all take this process's time. */
+  private countEvents(wc: Electron.WebContents): void {
+    const emit = wc.emit
+    wc.emit = (name: string | symbol, ...args: unknown[]): boolean => {
+      // The owner's mouse and keys are not the page's doing.
+      if (name !== 'input-event' && !(typeof name === 'string' && name.startsWith('before-'))) this.busy(wc)
+      return (emit as (name: string | symbol, ...args: unknown[]) => boolean).call(wc, name, ...args)
+    }
   }
 
   private mayLoad(d: Electron.OnBeforeRequestListenerDetails): boolean {
@@ -492,7 +586,7 @@ export class PreviewWindow {
     } catch {
       return d.initiatorOrigin === app.origin
     }
-    return mayRequest({ url: d.url, resourceType: d.resourceType, initiatorOrigin: d.initiatorOrigin, frames }, app)
+    return mayRequest({ url: d.url, resourceType: d.resourceType, initiatorOrigin: d.initiatorOrigin, frames, strangers: this.holder.strangers }, app)
   }
 
   /** A link that leads out of the app: to the owner's browser after a click, otherwise nowhere. */
@@ -547,6 +641,7 @@ export class PreviewWindow {
       this.listen(win)
       return win
     } catch (e) {
+      this.endWatch()
       win.destroy()
       throw e
     }
@@ -560,10 +655,17 @@ export class PreviewWindow {
     if (this.background) wc.setAudioMuted(true)
 
     wc.setWindowOpenHandler(({ url, postBody }) => {
-      if (!this.app || !isAppUrl(url, this.app)) this.leave(url)
+      if (url === '' || url === 'about:blank') this.holder.addProblem(POPUP_PROBLEM)
+      else if (!this.app || !isAppUrl(url, this.app)) this.leave(url)
       else if (!postBody) setImmediate(() => this.isOpen && wc.loadURL(url).catch(() => undefined))
       return { action: 'deny' }
     })
+    // Before anything of the frame's page is there. Not undone when the frame goes: a worker of it may take a moment to.
+    const meet = (d: { url: string; isMainFrame: boolean }): void => {
+      if (!d.isMainFrame && this.app && isStranger(d.url, this.app)) this.holder.strangers = true
+    }
+    wc.on('did-start-navigation', meet)
+    wc.on('did-redirect-navigation', meet)
     wc.on('will-frame-navigate', (e) => {
       if (this.app && (e.isMainFrame ? isAppUrl(e.url, this.app) : isFrameUrl(e.url, this.app))) return
       e.preventDefault()
@@ -585,8 +687,11 @@ export class PreviewWindow {
     wc.on('select-client-certificate', (e, _url, _list, callback) => (e.preventDefault(), (callback as (c?: Electron.Certificate) => void)()))
     wc.on('select-bluetooth-device', (e, _devices, callback) => (e.preventDefault(), callback('')))
     wc.on('input-event', (_e, input) => {
-      if (isOwnerInput(input)) this.clicks.saw()
+      const seen = ownerInput(input)
+      if (seen) this.clicks.saw(seen)
     })
+    this.countEvents(wc)
+    this.watch(wc)
     this.takeOverDialogs(wc)
   }
 
@@ -604,9 +709,7 @@ export class PreviewWindow {
     })
     wc.on('did-start-navigation', (d) => {
       if (!d.isMainFrame || d.isSameDocument || !this.app || !isAppUrl(d.url, this.app)) return
-      this.problems.clear()
-      this.problem = undefined
-      this.tell()
+      this.problems.begin()
     })
     wc.on('did-navigate', (_e, url) => {
       if (!this.app || !isAppUrl(url, this.app)) return
@@ -616,8 +719,8 @@ export class PreviewWindow {
       this.messageUrl = null
       this.clicks.forget()
       this.pageUrl = url
-      // What the page before this one logged while this one was on its way.
-      this.problems.clear('script')
+      this.problem = undefined
+      this.problems.arrive()
       this.tell()
     })
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
@@ -659,7 +762,6 @@ export class PreviewWindow {
     })
     wc.on('did-start-navigation', answering)
     wc.on('console-message', (e) => {
-      this.logged(wc)
       if (e.level !== 'error' || !this.app) return
       let frameUrl: string | undefined
       try {
@@ -698,7 +800,9 @@ export class PreviewWindow {
       this.endProcess(win.webContents)
       win.destroy()
     }, CLOSE_LIMIT_MS)
-    this.closing = { done, finish, timer }
+    this.closing = { done, finish, timer, until: Date.now() + CLOSE_LIMIT_MS }
+    // What the page did before says nothing about how it closes.
+    this.events = { since: Date.now(), count: 0 }
     this.dismissDialog()
     return this.closing
   }
@@ -708,6 +812,7 @@ export class PreviewWindow {
     if (this.win !== win) return
     const closing = this.closing
     if (closing) clearTimeout(closing.timer)
+    this.endWatch()
     this.dismissDialog()
     this.win = null
     this.closing = null
@@ -717,6 +822,7 @@ export class PreviewWindow {
     this.setApp(null)
     this.loading = false
     this.saving = false
+    this.holder.strangers = false
     this.arrived = false
     this.messageUrl = null
     this.pageUrl = ''

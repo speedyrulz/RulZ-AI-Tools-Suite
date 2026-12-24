@@ -13,15 +13,17 @@ import {
   findProjectFile,
   isAppUrl,
   isFrameUrl,
-  isOwnerInput,
   isPrivatePath,
+  isStranger,
   mayRequest,
+  ownerInput,
   plainLine,
   plainText,
   previewPartition,
   previewTitle,
   ProblemList,
   rangeOf,
+  refusedProblem,
   requestProblem,
   scriptProblem,
   serverApp,
@@ -76,26 +78,49 @@ describe('clicks', () => {
     let now = 0
     const gate = new ClickGate(() => now)
     expect(gate.take()).toBe(false)
-    gate.saw()
+    gate.saw('click')
     now = 4000
     expect(gate.recent()).toBe(true)
     expect(gate.take()).toBe(true)
     expect(gate.take()).toBe(false)
-    gate.saw()
+    gate.saw('click')
     now = 10_000
     expect(gate.take()).toBe(false)
     // A file may take longer to make.
     expect(gate.takeForFile()).toBe(true)
     expect(gate.takeForFile()).toBe(false)
-    gate.saw()
+    gate.saw('click')
     gate.forget()
     expect([gate.take(), gate.takeForFile(), gate.recent()]).toEqual([false, false, false])
   })
 
+  it('another key allows copying and saving, but does not lead out, nor make an old click new', () => {
+    let now = 0
+    const gate = new ClickGate(() => now)
+    gate.saw('key')
+    expect([gate.recent(), gate.take(), gate.takeForFile()]).toEqual([true, false, true])
+    gate.saw('click')
+    now = 6000
+    gate.saw('key')
+    expect(gate.take()).toBe(false)
+  })
+
   it('moving the mouse, scrolling or holding a key is not a click', () => {
-    for (const type of ['mouseMove', 'mouseEnter', 'mouseWheel', 'keyUp', 'char', 'mouseDown']) expect(isOwnerInput({ type }), type).toBe(false)
-    expect(isOwnerInput({ type: 'rawKeyDown', modifiers: ['isAutoRepeat'] })).toBe(false)
-    for (const type of ['mouseUp', 'rawKeyDown', 'gestureTap']) expect(isOwnerInput({ type }), type).toBe(true)
+    for (const type of ['mouseMove', 'mouseEnter', 'mouseWheel', 'keyUp', 'char', 'mouseDown']) expect(ownerInput({ type, key: 'a' }), type).toBeNull()
+    expect(ownerInput({ type: 'rawKeyDown', key: 'Enter', modifiers: ['isAutoRepeat'] })).toBeNull()
+    for (const type of ['mouseUp', 'gestureTap', 'touchEnd']) expect(ownerInput({ type }), type).toBe('click')
+  })
+
+  it('Enter and Space are a click, characters a key, and keys with another use nothing', () => {
+    const key = (key: string, ...modifiers: string[]): unknown => ownerInput({ type: 'rawKeyDown', key, modifiers })
+    for (const k of ['Enter', ' ']) expect(key(k), k).toBe('click')
+    expect(key('Enter', 'shift')).toBe('click')
+    for (const k of ['a', 'É', '漢', '😀', '0']) expect(key(k), k).toBe('key')
+    expect([key('s', 'control'), key('Enter', 'control'), key('c', 'meta')]).toEqual(['key', 'key', 'key'])
+    for (const k of ['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'Escape', 'Tab', 'CapsLock', 'ArrowDown', 'PageDown', 'F5', 'F11', 'PrintScreen', 'Dead', 'Unidentified', '']) expect(key(k), k).toBeNull()
+    // Zoom and reload are the window's own.
+    for (const k of ['+', '-', '=', '0', 'r', 'R']) expect(key(k, 'control'), k).toBeNull()
+    expect(ownerInput({ type: 'rawKeyDown' })).toBeNull()
   })
 })
 
@@ -117,6 +142,16 @@ describe('mayRequest', () => {
     expect(may('rulz-preview://app/a.js', 'subFrame')).toBe(false)
     expect(may('rulz-preview://app/a.MJS?x', 'object')).toBe(false)
     expect(may('rulz-preview://app/a.html', 'subFrame')).toBe(true)
+  })
+
+  it('no project files for a page without an origin once a frame from the internet was there', () => {
+    const own = { initiatorOrigin: 'null', frames: ['data:text/html,x', 'rulz-preview://app/'] }
+    expect(may('rulz-preview://app/a.js', 'script', own)).toBe(true)
+    expect(may('rulz-preview://app/a.js', 'script', { ...own, strangers: true })).toBe(false)
+    expect(may('rulz-preview://app/a.js', 'script', { initiatorOrigin: 'rulz-preview://app', frames: ['rulz-preview://app/'], strangers: true })).toBe(true)
+    for (const u of ['https://example.com/', 'HTTP://localhost:9/']) expect(isStranger(u, FILE), u).toBe(true)
+    for (const u of ['rulz-preview://app/x', 'data:text/html,x', 'about:srcdoc']) expect(isStranger(u, FILE), u).toBe(false)
+    expect([isStranger('http://localhost:5173/x', SERVER), isStranger('http://localhost:5174/', SERVER)]).toEqual([false, true])
   })
 
   it('the internet for the page\'s parts, but never as the page itself', () => {
@@ -174,8 +209,8 @@ describe('project files', () => {
   })
 
   it('knows private names from names that only sound like them', () => {
-    for (const p of ['password-generator/index.html', 'forgot-password.html', 'tokens.css', 'js/token.js', 'id_card.png', 'node_modules/x/dist/x.js', 'src/environment.js', 'secret-santa/index.html', 'js/secret-santa.js', 'top-secret.html', 'img/secret.png']) expect(isPrivatePath(p), p).toBe(false)
-    for (const p of ['passwords.txt', 'token.json', 'my-token', 'secret.js', 'my-secrets.mjs', 'secrets/config.js', 'credentials.js', 'client_secret.json', '.npmrc', 'data.sqlite', 'node_modules/.env', 'a/.ssh/config', 'id_rsa.js', 'key.PEM', '.env.local', '.env ']) expect(isPrivatePath(p), p).toBe(true)
+    for (const p of ['password-generator/index.html', 'forgot-password.html', 'tokens.css', 'js/token.js', 'id_card.png', 'node_modules/x/dist/x.js', 'src/environment.js', 'secret-santa/index.html', 'js/secret-santa.js', 'top-secret.html', 'img/secret.png', 'tokens/colors.js', 'js/tokens.js', 'secret-keyboard.js']) expect(isPrivatePath(p), p).toBe(false)
+    for (const p of ['passwords.txt', 'token.json', 'my-token', 'secret.js', 'my-secrets.mjs', 'secrets/config.js', 'credentials.js', 'secret_key.js', 'js/secretKey.js', 'apiSecret.js', 'apiToken.js', 'api-tokens.mjs', 'secret-config.js', 'client_secret.json', '.npmrc', 'data.sqlite', 'node_modules/.env', 'a/.ssh/config', 'id_rsa.js', 'key.PEM', '.env.local', '.env ']) expect(isPrivatePath(p), p).toBe(true)
   })
 
   it('follows links inside the project only (skipped when this system does not let a test make one)', async ({ skip }) => {
@@ -264,14 +299,38 @@ describe('errors', () => {
     for (const r of [{ url: 'http://localhost:5173/', status: 200 }, { url: 'http://localhost:5173/favicon.ico', status: 404 }, { url: 'http://localhost:5174/x', status: 500 }, { url: 'https://fonts.example.com/x', status: 404 }, { url: 'https://fonts.example.com/x', error: 'net::ERR_NAME_NOT_RESOLVED' }, { url: 'http://localhost:5173/x', error: 'net::ERR_ABORTED' }, { url: 'http://localhost:5173/x', error: 'net::ERR_BLOCKED_BY_CLIENT' }]) expect(requestProblem(r, SERVER), JSON.stringify(r)).toBeNull()
   })
 
+  it('says why a file is refused', () => {
+    expect(refusedProblem('rulz-preview://app/js/secrets.js?v=1', FILE)).toEqual({ kind: 'missing', message: expect.stringMatching(/ the file js\/secrets\.js: its name says that it may hold keys or passwords\. .* another name\.$/), source: 'js/secrets.js' })
+    expect(refusedProblem('rulz-preview://app/linked/x.js', FILE).message).toMatch(/linked\/x\.js: it is outside the project folder/)
+  })
+
+  it('starts again only when the next page arrives, with what is missing for that one', () => {
+    const list = new ProblemList()
+    const messages = (): string[] => list.list().map((p) => p.message)
+    list.add({ kind: 'script', message: 'old' })
+    list.add({ kind: 'missing', message: 'gone.png' })
+    list.begin()
+    expect(messages()).toEqual(['old', 'gone.png'])
+    // That one never came; another one does.
+    list.add({ kind: 'missing', message: 'the download' })
+    list.begin()
+    list.add({ kind: 'script', message: 'still old' })
+    list.add({ kind: 'missing', message: 'next.html' })
+    expect(messages()).toEqual(['old', 'gone.png', 'the download', 'still old', 'next.html'])
+    list.arrive()
+    expect(messages()).toEqual(['next.html'])
+    list.add({ kind: 'script', message: 'new' })
+    expect(messages()).toEqual(['next.html', 'new'])
+  })
+
   it('counts the same one, and stops at a limit', () => {
     const list = new ProblemList()
     for (let i = 0; i < 3; i++) list.add({ kind: 'script', message: 'a\u0007b', source: 'x.js', line: 2 })
     list.add({ kind: 'missing', message: 'x'.repeat(9999) })
     expect(list.list()[0]).toEqual({ kind: 'script', message: 'a b', source: 'x.js', line: 2, count: 3 })
     expect(list.list()[1].message).toHaveLength(500)
-    list.clear('script')
-    expect(list.list().map((p) => p.kind)).toEqual(['missing'])
+    list.clear()
+    expect(list.list()).toEqual([])
     for (let i = 0; i < 500; i++) list.add({ kind: 'script', message: `e${i}` })
     expect(list.list()).toHaveLength(50)
     expect(list.add({ kind: 'script', message: 'one more' })).toBe(false)

@@ -154,38 +154,45 @@ export const isFrameUrl = (url: string, app: PreviewApp): boolean => isAppUrl(ur
 const CLICK_COUNTS_MS = 5_000
 const FILE_CLICK_COUNTS_MS = 30_000
 
+/** 'click': a click, a tap, or Enter or Space, which press a button. 'key': another key that does something in a page. */
+export type OwnerInput = 'click' | 'key'
+
 /**
  * The owner's clicks, as the window itself sees them (a script can't make one). Each click opens at most one address
- * outside the preview, so a page can't open a hundred tabs.
+ * outside the preview, so a page can't open a hundred tabs. Other keys count for copying and saving (Ctrl+S) only:
+ * typing in a page is no reason to leave it.
  */
 export class ClickGate {
   private last = -Infinity
+  private lastClick = -Infinity
   private used = true
   private usedForFile = true
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  saw(): void {
+  saw(input: OwnerInput): void {
     this.last = this.now()
-    this.used = false
     this.usedForFile = false
+    if (input !== 'click') return
+    this.lastClick = this.last
+    this.used = false
   }
 
   /** Another page is shown: a click on the one before it says nothing about this one. */
   forget(): void {
-    this.last = -Infinity
+    this.last = this.lastClick = -Infinity
     this.used = true
     this.usedForFile = true
   }
 
-  /** There was a click just now. */
+  /** There was a click (or key) just now. */
   recent(ms = CLICK_COUNTS_MS): boolean {
     return this.now() - this.last <= ms
   }
 
   /** Uses up the click. */
   take(): boolean {
-    if (this.used || !this.recent()) return false
+    if (this.used || this.now() - this.lastClick > CLICK_COUNTS_MS) return false
     this.used = true
     return true
   }
@@ -198,10 +205,18 @@ export class ClickGate {
   }
 }
 
-/** A click, a tap or a key press, but not a moved mouse, a held key or a shortcut key alone. */
-export function isOwnerInput(input: { type: string; modifiers?: readonly string[] }): boolean {
-  if (input.type === 'rawKeyDown' || input.type === 'keyDown') return !input.modifiers?.some((m) => m.toLowerCase() === 'isautorepeat')
-  return input.type === 'mouseUp' || input.type === 'gestureTap' || input.type === 'touchEnd'
+/**
+ * What an input event of the window stands for. Null for a moved mouse, a held key, and every key that is not a character
+ * or Enter: Shift, Ctrl or Alt alone, Escape, Tab, arrows ... are pressed for other reasons, as are our own shortcuts.
+ */
+export function ownerInput(input: { type: string; key?: string; modifiers?: readonly string[] }): OwnerInput | null {
+  if (input.type !== 'rawKeyDown' && input.type !== 'keyDown') return input.type === 'mouseUp' || input.type === 'gestureTap' || input.type === 'touchEnd' ? 'click' : null
+  const held = new Set(input.modifiers?.map((m) => m.toLowerCase()))
+  const key = input.key ?? ''
+  if (held.has('isautorepeat') || (key !== 'Enter' && [...key].length !== 1)) return null
+  const shortcut = ['control', 'ctrl', 'alt', 'meta', 'command', 'cmd'].some((m) => held.has(m))
+  if (key === 'Enter' || key === ' ') return shortcut ? 'key' : 'click'
+  return shortcut && /^[-+=0r]$/i.test(key) ? null : 'key'
 }
 
 // ------------------------------------------------------------------------------------------------------------ requests
@@ -213,12 +228,20 @@ export interface PreviewRequest {
   initiatorOrigin?: string
   /** The addresses of the asking frame and the frames around it. */
   frames?: readonly string[]
+  /** A frame from the internet has been in the window (see isStranger). */
+  strangers?: boolean
 }
+
+/**
+ * A frame that shows a page from elsewhere. Once there was one, whoever can't be told from it gets no project files: it
+ * can start a worker, whose requests say nothing about who asks, or turn itself into a data: page without an origin.
+ */
+export const isStranger = (url: string, app: PreviewApp): boolean => /^https?:/i.test(url) && !isAppUrl(url, app)
 
 /**
  * Whether a request may go out. The internet is open, as in the owner's browser. The project's files are only for the
  * app's own pages: not for a page on a server, and not for a frame from the internet inside the app.
- * (A worker's requests for project files never come by here; findProjectFile checks every one of them.)
+ * (A worker's requests for project files never come by here: see serveFile in previewWindow.ts.)
  */
 export function mayRequest(r: PreviewRequest, app: PreviewApp): boolean {
   const scheme = parse(r.url)?.protocol
@@ -228,7 +251,7 @@ export function mayRequest(r: PreviewRequest, app: PreviewApp): boolean {
     if (app.kind !== 'file' || !isAppUrl(r.url, app)) return false
     // A script is run, never shown: the page around a frame could read its text there.
     if (/^(subFrame|object)$/.test(r.resourceType) && /^[mc]?js$/.test(extOf(parse(r.url)!.pathname))) return false
-    if (r.initiatorOrigin && r.initiatorOrigin !== 'null' && r.initiatorOrigin !== PREVIEW_ORIGIN) return false
+    if (r.initiatorOrigin && r.initiatorOrigin !== PREVIEW_ORIGIN && (r.initiatorOrigin !== 'null' || r.strangers)) return false
     return !r.frames?.some((f) => /^https?:/i.test(f))
   }
   return isPdfViewer(r.url) || ['http:', 'https:', 'ws:', 'wss:', 'data:', 'blob:', 'about:'].includes(scheme)
@@ -243,8 +266,8 @@ const DEVICE = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2
 /** Files a web page is made of. */
 const WEB_FILE = /\.(html?|xhtml|css|m?js|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|mp3|mp4|webm|ogg|wav)$/i
 
-/** A script or folder that is called just that ("secrets.js", "client_secret.js"), unlike "secret-santa.js". */
-const JUST_SECRET = /^(.*[-_.])?(secrets?|credentials?)(\.[mc]?js)?$/i
+/** A script or folder that is called just that ("secrets.js", "client_secret.js", "secret_key.js", "apiToken.js"), unlike "secret-santa.js". */
+const JUST_SECRET = /^(.*[-_.])?((api[-_]?)?(secrets?|credentials?)([-_]?(keys?|config))?|api[-_]?tokens?)(\.[mc]?js)?$/i
 
 /**
  * The path (from the project folder, forward slashes) holds a name that is kept from every page: keys, .env, .git ...
@@ -421,22 +444,42 @@ export function shownUrl(url: string, app: PreviewApp): string {
 
 /** The page's problems since it was loaded: the same one is counted, not listed twice, and there is a limit. */
 export class ProblemList {
-  private readonly items = new Map<string, PreviewProblem>()
+  private items = new Map<string, PreviewProblem>()
+  /** What was added since another page is on its way. It may never arrive: a link to a download leaves the page as it is. */
+  private next: Map<string, PreviewProblem> | null = null
+
+  /** Another page is on its way. */
+  begin(): void {
+    this.next = new Map()
+  }
+
+  /** It is there. Its missing files stay, but not what the page before it logged in the meantime. */
+  arrive(): void {
+    this.items = this.next ?? new Map()
+    this.next = null
+    for (const [key, p] of this.items) if (p.kind === 'script') this.items.delete(key)
+  }
 
   /** False when nothing was added (the list is full). */
   add(p: Omit<PreviewProblem, 'count'>): boolean {
+    if (this.next) this.addTo(this.next, p)
+    return this.addTo(this.items, p)
+  }
+
+  private addTo(items: Map<string, PreviewProblem>, p: Omit<PreviewProblem, 'count'>): boolean {
     const message = plainLine(p.message, MAX_MESSAGE) || 'An error without a message'
     const source = p.source ? plainLine(p.source, MAX_SOURCE) : undefined
     const key = JSON.stringify([p.kind, message, source, p.line])
-    const same = this.items.get(key)
+    const same = items.get(key)
     if (same) same.count++
-    else if (this.items.size >= MAX_PROBLEMS) return false
-    else this.items.set(key, { kind: p.kind, message, ...(source ? { source } : {}), ...(p.line ? { line: p.line } : {}), count: 1 })
+    else if (items.size >= MAX_PROBLEMS) return false
+    else items.set(key, { kind: p.kind, message, ...(source ? { source } : {}), ...(p.line ? { line: p.line } : {}), count: 1 })
     return true
   }
 
-  clear(kind?: PreviewProblem['kind']): void {
-    for (const [key, p] of this.items) if (!kind || p.kind === kind) this.items.delete(key)
+  clear(): void {
+    this.items.clear()
+    this.next = null
   }
 
   list(): PreviewProblem[] {
@@ -462,7 +505,7 @@ export function scriptProblem(line: ConsoleLine, app: PreviewApp): Omit<PreviewP
   const at = { source: line.sourceId ? shownUrl(line.sourceId, app) : undefined, line: line.lineNumber || undefined }
   // Failed requests are counted from the requests themselves, which tell the app's own from the internet's.
   if (/^Failed to load resource:/.test(message)) return null
-  // The same for a file that isn't there: the answer is a plain sentence, not a script or a style sheet.
+  // The same for a file that isn't there or is refused: the answer is a plain sentence, not a script or a style sheet.
   if (/^Refused to (apply style|execute script) from 'rulz-preview:[^']*' because its MIME type \('text\/plain'\)/.test(message)) return null
   // Our own policy at work: said as what it means, or the model would go looking for a policy in the project.
   const ours = message.includes(`"${FILE_PAGE_POLICY}"`) || /^Fetch API cannot load rulz-preview:/.test(message)
@@ -476,6 +519,33 @@ export function scriptProblem(line: ConsoleLine, app: PreviewApp): Omit<PreviewP
   const about = /^(?:Access to .*? at|WebSocket connection to|EventSource's response|Fetch API cannot load) '?([a-z]+:\/\/[^\s']+)/i.exec(message)?.[1]
   if (about && !isAppRequest(about, app)) return null
   return { kind: 'script', message, ...at }
+}
+
+/** A project file the page asked for and does not get. Without this the page would just not work, and nobody told why. */
+export function refusedProblem(url: string, app: PreviewApp): Omit<PreviewProblem, 'count'> {
+  const what = shownUrl(url, app)
+  const why = isPrivatePath(what)
+    ? 'its name says that it may hold keys or passwords. A page is no place for those: anyone who opens it can read them. If there are none in it, give the file another name.'
+    : 'it is outside the project folder, or its name can not be used on Windows.'
+  return { kind: 'missing', message: `The preview does not give the page the file ${what}: ${why}`, source: what }
+}
+
+/** Said once, whatever was asked for: a frame from the internet may be the one that asks. */
+export const STRANGERS_PROBLEM: Omit<PreviewProblem, 'count'> = {
+  kind: 'missing',
+  message: 'A worker (or a sandboxed frame) asked for a file of the project and did not get it: the preview gives them none once the page has shown a frame from the internet, which could read them that way. Take one of the two out, then close the preview and open it again.'
+}
+
+/** A form that is sent to a page opened as a file. */
+export const formProblem = (url: string, app: PreviewApp): Omit<PreviewProblem, 'count'> => {
+  const what = shownUrl(url, app) || '/'
+  return { kind: 'missing', message: `The page sent a form (method="post") to ${what}, and nothing took it: a page that is opened as a file has no server. Handle the form in the page's script, or give the app a local server.`, source: what }
+}
+
+/** window.open() without an address, to write into. */
+export const POPUP_PROBLEM: Omit<PreviewProblem, 'count'> = {
+  kind: 'script',
+  message: 'The page tried to open an empty window with window.open() and got null: the preview has no second window. This works in a browser. To see it work here, show it in the page itself.'
 }
 
 /** Asked for by the browser itself, not by the page. */
