@@ -419,9 +419,12 @@ describe('the main process', () => {
     const own = join(project, 'bin', process.platform === 'win32' ? 'git.exe' : 'git')
     await fs.writeFile(own, '')
     await ask('projects:open', project)
-    vi.stubEnv('PATH', join(project, 'bin'))
-    cleanups.push(() => vi.stubEnv('PATH', path))
-    const path = process.env.PATH!
+    // The app also looks in the folders Git for Windows is installed in.
+    for (const [name, value] of [['PATH', join(project, 'bin')], ...['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'LOCALAPPDATA'].map((n) => [n, join(dir, 'none')])]) {
+      const before = process.env[name]
+      vi.stubEnv(name, value)
+      cleanups.push(() => vi.stubEnv(name, before))
+    }
     el.state.sent.length = 0
     await ask('task:start', project, 'Build a shop')
     const ended = (): any => el.state.sent.map((s) => s.payload).find((p) => p?.type === 'task-end' || p?.event?.type === 'task-end')

@@ -511,9 +511,20 @@ function withoutLastCdUp(command: string): string | null {
 
 /** `curl.exe` where a command starts, and not as a file's name: `-o curl.exe` stays as it is. */
 const DOWNLOADER_EXE = /((?:^|[;|&({\n]|\$[\w:]+[^\S\n]*=)[^\S\n]*['"]?(?:curl|wget|certutil|bitsadmin))\.exe(?=['"]?\s)/gi
-/** A download saved as a script: `-o setup.py`, `-O https://…/setup.py`, `-OutFile x.js`, `> x.sh`. */
-const SAVES_SCRIPT =
-  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n;|]{0,2000}?(?:\s(?:-[a-z]{0,8}o|--output(?:-document)?|--remote-name|-outf\w*)[\s:=]\s*|>\s*)['"]?[^\s'";|]{0,1000}\.(?:pyw?|[cm]?js|sh|rb|pl|php|lua)\b/i
+/** A download saved to a file: `-o setup.py`, `-O https://…/setup.py`, `-OutFile x.js`, `> x.sh`. */
+const SAVED_TO =
+  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n;|]{0,500}?(?:\s(?:-[a-z]{0,8}o|--output(?:-document)?|--remote-name|-outf\w*)[\s:=]\s*|>\s*)['"]?([^\s'";|&]{1,1000})/gi
+/** What a program that runs scripts is given, up to the end of its statement. */
+const RUNS_FILE = /\b(?:node|deno|bun|tsx|ts-node|python[\d.]*|pyw?|bash|sh|zsh|wsl|ruby|perl|php|lua|rscript)(?:\.exe)?["']?\s([^\n;|&]*)/gi
+
+/** Whether a downloaded file is run in the same command: `curl.exe https://… -o setup.py; python setup.py`. */
+function runsSavedDownload(command: string): boolean {
+  const saved = new Map<string, number>()
+  for (const m of command.matchAll(SAVED_TO)) for (const n of namesIn(m[1])) if (!saved.has(n)) saved.set(n, m.index + m[0].length)
+  if (!saved.size) return false
+  for (const m of command.matchAll(RUNS_FILE)) if (namesIn(m[1]).some((n) => (saved.get(n) ?? Infinity) <= m.index)) return true
+  return false
+}
 
 /** Code that is put together, decoded or downloaded while it runs: what it does can't be checked first. */
 const HIDDEN: Rule[] = [
@@ -556,9 +567,8 @@ const HIDDEN: Rule[] = [
     reason: 'This downloads a program or script from the internet.'
   },
   {
-    // `curl.exe https://… -o setup.py; python setup.py`: a script for another program, saved to a file.
     code: true,
-    test: (c) => SAVES_SCRIPT.test(c),
+    test: runsSavedDownload,
     reason: 'This downloads a program or script from the internet.'
   }
 ]
