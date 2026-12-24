@@ -215,6 +215,9 @@ browser. Files that would be overwritten are flagged before you confirm.
   the Hub's list (name and size): a download that left files out says so instead of "Saved". On Windows, names that
   Windows cannot store as they are (ending in a dot or a space, or containing `< > : " | ? *`) are refused before
   anything is downloaded.
+- Before a download starts the app compares what is still missing with the free space on that drive (for a browser zip,
+  a bucket sync to this computer or a copy from a bucket to a repo as well) and asks when it will not fit: **Cancel** or
+  **Download anyway**.
 
 </details>
 
@@ -297,6 +300,24 @@ straight from Hugging Face at datacenter speed, and keeps going if you close the
 
 </details>
 
+### Save files from the instance
+
+Before you end a rental, tick files and folders on the instance and save them to a model, dataset or bucket of yours.
+The instance uploads them itself, also when you close the app. The app never ends an instance.
+
+<details>
+<summary>How saving works</summary>
+
+- The card says **saved** only when every file was compared with its copy on the Hub.
+- It lists what was **NOT saved**: links to folders, unfinished files, keys and logins, files with a Hugging Face token
+  in them, and files that were made in the ticked folders meanwhile.
+- A different file of the same name is replaced only when you tick **Replace**, and a public place asks for an extra tick
+  each time.
+- Your token goes to the instance for this (in memory only): set an **upload token** in Settings that can write to
+  little, and that one goes instead.
+
+</details>
+
 ### Command prompt on the instance
 
 Run commands on the attached instance from the vast.ai page and watch their output. **Leaving the page or closing the
@@ -351,6 +372,10 @@ The card's two helper files, `card.json` and `civitai.txt`, are never uploaded:
 
 - **Activity panel**: uploads, downloads and moves run in the background with progress; the panel lists every
   job with its result, errors in plain language, and an **Open folder** button for downloads.
+- **Windows notifications and no sleep**: with the tray icon, a Windows notification says when a transfer failed, or
+  finished after 30 seconds or more, also with every browser tab closed. While files transfer, Windows does not go to
+  sleep by itself (the screen may still turn off; a transfer that runs on a vast.ai instance does not keep this PC
+  awake). Both are on, with a switch each in Settings. Not under WSL or Linux, and no notifications with `--console`.
 - **Dark or light**: the RulZ look, black and red (the default) or white and red. The first start asks which one you
   want; switch any time with the sun / moon button at the top right or under Settings ▸ Appearance & behaviour.
 
@@ -420,6 +445,9 @@ rulz_hf_manager/
   remote_agent.py    the instance's side (standard library only, piped over ssh on every call)
   depcheck.py        checks the installed libraries against requirements.txt at the start
   jobs.py            background jobs with progress
+  space.py           how much disk space a download still needs
+  alerts.py          "a transfer ended" alerts, shown by the tray icon
+  power.py           keeps Windows awake while files transfer
   platform_utils.py  Windows / WSL / Linux helpers
   hostcheck.py       refuses requests addressed to any name but this computer's (DNS rebinding)
   ui/                NiceGUI pages: dashboard, browser, vast.ai, settings, pickers, dialogs

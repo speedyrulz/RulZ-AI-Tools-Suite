@@ -11,6 +11,7 @@ undo methods); file browsing, saving images, guides and video playback are left 
 from __future__ import annotations
 
 import copy
+import os
 import traceback
 
 import numpy as np
@@ -35,6 +36,23 @@ from .ui.viewer import ImageView, to_qimage
 DRAFT_SIDE = 900
 LAST_KEY = "repair/last"          # JSON of the most recently saved adjustments
 TITLE = "Distortion repair"
+
+
+MAX_PRESET_BYTES = 4 << 20        # (a preset is a few KB; "All files" also offers videos of many GB)
+
+
+def _stored_int(s, key: str, default: int) -> int:
+    """A stored whole number, or the default when the settings are damaged or hand-edited."""
+    try:
+        return int(s.value(key, default))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _stored_color(s, key: str, default: str) -> QColor:
+    v = s.value(key, default)
+    c = QColor(v) if isinstance(v, str) else QColor()
+    return c if c.isValid() else QColor(default)
 
 
 class _Signals(QObject):
@@ -182,11 +200,11 @@ class AdjustmentsWindow(QDialog):
         self.status_timer = QTimer(self, singleShot=True)
         self.status_timer.timeout.connect(lambda: self.status.setText(self.note))
         s = self.settings
-        self.line_color_v = QColor(s.value("repair/colors/vertical", "#ed030f"))
-        self.line_color_h = QColor(s.value("repair/colors/horizontal", "#ffffff"))
-        self.grid_color = QColor(s.value("repair/colors/grid", "#ed030f"))
-        self.horizon_color = QColor(s.value("repair/colors/horizon", "#ffffff"))
-        self.tilt_color = QColor(s.value("repair/colors/tilt", "#ffffff"))
+        self.line_color_v = _stored_color(s, "repair/colors/vertical", "#ed030f")
+        self.line_color_h = _stored_color(s, "repair/colors/horizontal", "#ffffff")
+        self.grid_color = _stored_color(s, "repair/colors/grid", "#ed030f")
+        self.horizon_color = _stored_color(s, "repair/colors/horizon", "#ffffff")
+        self.tilt_color = _stored_color(s, "repair/colors/tilt", "#ffffff")
 
         self._build_ui()
         self.dock.load()
@@ -297,7 +315,7 @@ class AdjustmentsWindow(QDialog):
         self.panes = {
             "perspective": PerspectivePane(self.line_color_v, self.line_color_h),
             "horizon": HorizonPane(self.horizon_color),
-            "crop": CropPane(int(self.settings.value("repair/crop_opacity", 40)),
+            "crop": CropPane(min(max(_stored_int(self.settings, "repair/crop_opacity", 40), 0), 100),
                              self.settings.value("repair/crop_grid", True, type=bool)),
             "warp": WarpPane(self.grid_color),
             "tiltshift": TiltShiftPane(self.tilt_color),
@@ -434,8 +452,13 @@ class AdjustmentsWindow(QDialog):
         if not path:
             return
         try:
-            with open(path, encoding="utf-8") as f:
+            if os.path.getsize(path) > MAX_PRESET_BYTES:
+                raise ValueError("not a distortion repair settings file")
+            with open(path, encoding="utf-8-sig") as f:   # (-sig: Notepad and PowerShell can add a byte order mark)
                 c = from_json(f.read())
+        except UnicodeDecodeError:
+            QMessageBox.warning(self, TITLE, f"Could not load\n{path}\n\nnot a distortion repair settings file")
+            return
         except (OSError, ValueError) as e:
             QMessageBox.warning(self, TITLE, f"Could not load\n{path}\n\n{e}")
             return
@@ -449,10 +472,16 @@ class AdjustmentsWindow(QDialog):
                                               + "distortion-repair.json", "Distortion repair settings (*.json)")
         if not path:
             return
+        tmp = f"{path}.{os.getpid()}.tmp"
         try:
-            with open(path, "w", encoding="utf-8") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 f.write(to_json(self.c))
+            os.replace(tmp, path)   # (a write that fails must not cost the file it replaces)
         except OSError as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
             QMessageBox.warning(self, TITLE, f"Could not write\n{path}\n\n{e}")
             return
         self.settings.setValue("repair/preset_dir", path.rsplit("/", 1)[0])

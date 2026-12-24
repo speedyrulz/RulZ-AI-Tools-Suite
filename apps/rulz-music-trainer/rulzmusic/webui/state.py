@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import estimate
 from . import formstore
 from . import settings as settings_mod
 from .jobs import EncodeJob, JobManager, PrepJob, RaceJob, TryJob
@@ -131,6 +132,13 @@ class AppState:
 
     def output_root(self) -> Path:
         return self.settings.effective_output_dir()
+
+    def run_estimate(self, config: dict[str, Any], gpu: dict[str, Any] | None,
+                     race: list[dict[str, Any]] | None = None) -> estimate.Estimate:
+        """How long the run with this config takes on `gpu` ({"name", "gb"}), or a race with the configs `race`. Earlier
+        runs are looked for in the output folder and in the one `config` names. Reads the disk: call it from a worker
+        thread."""
+        return estimate.for_page(race or [config], gpu, [self.output_root(), Path(config["output_dir"]).parent])
 
 
 def active_run(st: AppState) -> tuple[Path | None, bool]:

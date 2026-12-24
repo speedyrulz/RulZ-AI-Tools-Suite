@@ -31,6 +31,11 @@ can ask an AI assistant on your PC for a second opinion.
 
 - **Confidence:** the chip is a word such as Confirmed or Guess, never a code.
 - **Scan:** the dataset folders are scanned recursively; hidden folders are skipped.
+- **Saved people:** pressing *Recommend settings* saves the person (folders, trigger word, model and goals) in
+  `people.json` beside `settings.json`. Pick them later to clear the page, fill it for them and scan their folders again.
+  You can rename or delete an entry; that never touches your photos. The list stays on this PC and is not sent to Ask AI.
+- **Ready to train?** after a scan sums up every check on the page: *Fix first*, *Worth a look* or *Nothing found*. It
+  names each check that was not run, is running or is out of date. It blocks nothing.
 - **Caption checks** after a scan warn about captions that lack the trigger word, are very short or very long, or
   describe fixed traits such as hair or eye colour, with a *Show files* list of the file names.
 - **Time and cost:** under *Queue locally* and *Queue on vast.ai* a line says how long the run will train (and, on
@@ -122,7 +127,7 @@ After you press **Recommend settings**, the Export panel writes a RulZ AI Traine
 | --- | --- |
 | **Save YAML** | Writes `<export folder>/<job>.yaml`. Load it in the trainer WebUI with *Config file* -> Load. The default folder is the trainer's `configs` folder. If that file already exists, Save asks before replacing it (the default job name repeats, and a config you made by hand may sit there). |
 | **Validate** | Loads the file with the trainer's own `TrainConfig.load(...).validate()`, run with the trainer's own Python. |
-| **Queue locally** | Validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own `TrainQueue`. **The queue only advances while the RulZ AI Trainer WebUI is running**, so open it with *Open RulZ AI Trainer*. |
+| **Queue locally** | Validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own `TrainQueue`. A job name that is waiting, running or already has a run's files gets the next free name (`<job>_001`), and the message says so; a trainer older than 4.140.0 refuses it instead. **The queue only advances while the RulZ AI Trainer WebUI is running**, so open it with *Open RulZ AI Trainer*. |
 | **Queue on vast.ai** | Runs the trainer's `scripts/vast/rulz_fleet.py queue add` with your dataset folders as `--push`, so the dataset is copied to the instance and the config's paths point at the copy. If the config names other local files, the app lists them and asks before uploading them. The run starts on the first idle instance, but only while something is watching: the WebUI's Fleet tab, or `python scripts/vast/rulz_fleet.py daemon`. The instances the fleet knows are listed under the buttons. |
 | **Open RulZ AI Trainer** | Starts `run_webui.bat` / `run_webui.sh` unless the WebUI already answers on port 7870. |
 
@@ -161,12 +166,22 @@ trainer's Fleet page, else `~/.rulz_vast/runs`, one folder per instance) and any
 - a line chart of face, body and combined likeness against step,
 - the best checkpoint for each, with the probe images saved near that step (click one to enlarge) and
   **Copy to ComfyUI** (see below),
+- the **best usable step**: the highest combined score with no copied photo, no lost body and a passed prompt check. When
+  it is not the best scoring step, it says why, and what went wrong later. **Copy usable step to ComfyUI** copies its
+  checkpoint. A check the trainer did not make is named, never counted as passed. Overfit scores and sharpness are notes
+  only. A run that held photos out also shows where learning on them peaked,
 - the run's **samples**: pick a step, newest first; the best checkpoint's step is marked,
-- what the numbers show (for example peaked early, lost framing, collapsed learning rate),
-- a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...),
+- what the numbers show (for example peaked early, lost framing, collapsed learning rate). `memorized` also uses the
+  held-out photos: when the gap to them grew 15 points or more, it names the region (face, hair, clothes ...).
+  **Photos behind this** lists the training photos it copied (see below),
+- a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...). The ticks are saved to
+  `flaws.json` beside `settings.json` as you click and come back when you open the run again. Tick **I have looked at
+  this run** when you are done: only then does a flaw you did not tick count as not there. If the run trains on after
+  that, the box is empty again,
 - proposed fixes with their confidence, each with a checkbox, and **Export the next config** for the ticked ones. When
   two fixes change the same setting, the second is shown indented under the first as an alternative, unticked;
-  ticking one unticks the other. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`),
+  ticking one unticks the other. When the run went wrong after its best usable step, a shorter run is offered too,
+  unticked, unless a ticked fix already changes the learning rate or schedule. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`),
 - **Did the fix work?** for a run whose config was exported from this tab (see below),
 - a **Live check** for a run that is not finished (see below),
 - **Your mark** (Good, OK or Bad) in the run's header, with **Clear**: your own verdict on the run. A click saves at once
@@ -174,6 +189,22 @@ trainer's Fleet page, else `~/.rulz_vast/runs`, one folder per instance) and any
   If the mark cannot be saved, a small line says why and the old mark stays.
 
 ![Samples of one step, with the best checkpoint's step marked](docs/screenshots/07-samples.png)
+
+<details>
+<summary>Photos behind this</summary>
+
+Under a `memorized` finding, the photos the probes above the copy limit came closest to, each with the steps, whether the
+trainer listed it as a near-duplicate, and its per-image loss result when the run has one.
+
+- **Where the picture comes from:** only folders you scanned, saved or gave. If the run's folder is not among them, or the
+  run was made elsewhere, the page says why there is no picture and asks for the folder. That answer is kept in
+  `photo_folders.json` beside `settings.json`.
+- **Folder names that say nothing**, such as `images` or `10_woman`, are never matched by name, so another person's photo is
+  not shown.
+- **Not read:** network and device paths (`\\server\share`).
+- Nothing in your folders is changed, and no picture is sent anywhere.
+
+</details>
 
 <details>
 <summary>Copy to ComfyUI</summary>
@@ -201,7 +232,8 @@ the run it was made from: **Better**, **Worse** or **Too close to call**.
 **The log.** Every time you save, validate or queue a next config from the Runs tab, the app adds one line to
 `exports.jsonl`, beside `settings.json`: the new job name, the run it was made from, the fixes you ticked and the config
 file. If the log cannot be written, the export still succeeds and a small line says so. A run with no log line shows no
-section.
+section. A job name used twice is told apart by the time, the model and the changed settings; when these do not fit, a
+line says so.
 
 **The parent run** is the folder in the log, else a folder you found under **Find runs** with that name. If it cannot be
 found, the section says which job it was made from and asks you to add its folder under **Find runs**.
@@ -210,6 +242,9 @@ found, the section says which job it was made from and asks you to add its folde
 
 - a verdict,
 - a Before / After / Change table for face, body, combined likeness and the best step,
+- each flaw as **Gone**, **Still there**, **New**, **Not reviewed** or **Cannot be judged**, with where that comes from
+  (your ticks or the numbers), and your mark of both runs. A flaw found by a score is only called gone when the new run
+  measured the same score,
 - the fixes applied in words, and the settings that differ (40 rows at most).
 
 **The verdict** says **Better** or **Worse** when the best combined likeness moved by 4 points or more (more when the
@@ -307,6 +342,27 @@ pressing **Recommend settings** again starts clean.
 
 </details>
 
+### Hints from your runs of other people
+
+Under **Your runs**, the app also looks at runs of the same model you marked **Good** or **Bad** for *other* people. It shows a
+value when Good runs of at least 2 other people used it, and a larger share of people in Good runs than in Bad ones. It
+always gives the counts. These are your marks only, no proof of cause, and nothing changes unless you click.
+
+**Use this recipe** copies the settings of one of those runs, after a dialog that names the run, with **Undo**. The
+exported YAML says the values come from a run of another person, without that run's name.
+
+<details>
+<summary>How people are told apart</summary>
+
+- By trigger word and dataset folder names. Each person counts once, however many runs they have.
+- A placeholder trigger such as `ohwx`, or a folder such as `images`, names nobody. Two people who share one stay two, also
+  in **Your runs**.
+- A run trained on several people at once is not used, and the section says how many were left out, as it does for marked
+  runs without saved settings.
+- Learning rate is compared only among runs with the same optimizer, rank and alpha only within the same LoRA type.
+
+</details>
+
 ## Race a disputed setting
 
 Where the sources disagree about a setting (rated **Disputed**) and give a concrete value for the other side, the row
@@ -326,14 +382,23 @@ needs likeness probes (face and/or body references).
 **The cost.** Every row trains all the steps (nothing is dropped early), so the dialog shows rows x steps and the time and
 cost for that.
 
-**Seeds.** One race is one seed, which is weak evidence: tick **Also save a second-seed copy** to get the same race on seed
-1234 (or 42), and trust a row only when it is ahead on both.
+**Seeds.** One race is one seed, which is weak evidence, so tick **Also run the second seed**: both seeds (42 and 1234) are
+saved or queued, and steps, time and cost cover both. If only the first could be queued, **Queue seed 2 only** adds the
+other one later; it is still there after a restart, for 14 days.
 
 **Saving and queueing.** Save, Validate and Queue work as on the page, and RulZ AI Trainer checks the race before it is
 queued.
 
 **The result.** On the Runs tab a race run gets a **Race verdict** card: each row's mean, its gap to `current`, the ruler,
 and ahead / behind / too close to call; it never names a winner when the gap is too small.
+
+**Both seeds.** When both seeds are found, a **Both seeds** card gives one answer per row: ahead or behind only when both
+seeds agree, else too close to call or *seeds disagree*. It is preliminary until both runs trained to the end. The two runs
+must use the same person's folders and the same settings.
+
+**Using it.** The result is kept in `races.json` beside `settings.json` (it stays on this PC), and the raced setting on the
+Recommend tab shows it: *Your race on this person (2 seeds): ...*. With a winner for the same person, **Use this side** sets
+only the settings that side changes, after RulZ AI Trainer checked the config, and **Undo** takes it back.
 
 **Sides that cannot race in one run** (the dialog says why):
 
@@ -400,8 +465,8 @@ not signed in or out of quota, the tab says so.
 that will be sent*.
 
 - Folder paths are left out: a dataset folder is sent as "(local folder)", and a file in a warning by its name only.
-- The trigger word and the run's job name are sent as they are, so they give away a name you used in them. An empty
-  trigger box takes the trigger from the first dataset folder's name.
+- `<trigger>` replaces your trigger word and the names of your dataset folders, also inside prompts and job names.
+- Your question is sent as you type it, so leave names out of it.
 
 The AI's answer is advice, not an order.
 

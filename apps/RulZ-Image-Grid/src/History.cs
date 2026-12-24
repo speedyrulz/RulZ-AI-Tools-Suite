@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace RulZImageGrid
 {
@@ -27,6 +28,20 @@ namespace RulZImageGrid
 
         /// <summary>The grid as last recorded, undone or redone.</summary>
         public GridState Current { get; private set; }
+
+        /// <summary>Every grid there is a way back to, and the one now.</summary>
+        public IEnumerable<GridState> States => undo.Concat(redo).Select(s => s.State).Concat(new[] { Current });
+
+        /// <summary>
+        /// Puts another grid in the place of each one, for what is no change to the user: it makes no step, and the steps
+        /// there are stay as they are.
+        /// </summary>
+        public void Replace(Func<GridState, GridState> other)
+        {
+            foreach (var steps in new[] { undo, redo })
+                for (int i = 0; i < steps.Count; i++) steps[i] = new Step { State = other(steps[i].State), What = steps[i].What };
+            Current = other(Current);
+        }
 
         /// <summary>What the next undo takes back; null when there is nothing to undo.</summary>
         public string UndoName => undo.Count == 0 ? null : undo[undo.Count - 1].What;

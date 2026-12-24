@@ -1,4 +1,5 @@
-"""Settings: look, the output folder, the llama.cpp folder (and what was found there), LLM Suite's models folder."""
+"""Settings: look, the output folder, keeping the PC awake, the llama.cpp folder (and what was found there), LLM
+Suite's models folder."""
 from __future__ import annotations
 
 import dataclasses
@@ -38,6 +39,11 @@ def build() -> None:
             output = folder_input("Output folder", cfg.output_dir, title="Choose the output folder",
                                   hint=f"Run folders go here. Empty: {settings_mod.app_dir() / 'output'}")
 
+        with card("Jobs", "coffee"):
+            awake = ui.switch("Keep the PC awake while a job runs", value=cfg.keep_awake != "off")
+            ui.label("Windows only, for jobs started after you save. The screen may still turn off; closing a laptop "
+                     "lid or choosing Sleep still puts the PC to sleep.").classes("rz-hint")
+
         with card("GGUF export", "inventory_2", "The GGUF adapter is made with llama.cpp's convert_lora_to_gguf.py."):
             llama = folder_input("llama.cpp folder", cfg.llama_cpp_dir, title="Choose the llama.cpp folder",
                                  hint=f"Empty: {settings_mod.app_dir() / 'llama.cpp'} (made by the installer), then "
@@ -69,7 +75,8 @@ def build() -> None:
             new = dataclasses.replace(cfg, output_dir=(output.value or "").strip(),
                                       llama_cpp_dir=(llama.value or "").strip(),
                                       models_dir=(models.value or "").strip(),
-                                      theme="light" if look.light else "dark")
+                                      theme="light" if look.light else "dark",
+                                      keep_awake="on" if awake.value else "off")
             try:
                 settings_mod.save(new)  # (updates the live settings, `cfg`, after the write)
             except OSError as e:

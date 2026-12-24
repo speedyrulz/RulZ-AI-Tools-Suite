@@ -18,7 +18,7 @@
 
 No Python needed.
 
-1. Download `RulZ-Simple-Video-Clip-Extractor-v*-win64.zip` from the [latest release](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases).
+1. Download `RulZ-Simple-Video-Clip-Extractor-v*-win64.zip` from the [newest release named `clip-extractor-v...`](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases?q=clip-extractor-v). The release marked *Latest* is the launcher, not this app.
 2. Unzip it anywhere.
 3. Run `RulZ Clip Extractor.exe`. Keep the `_internal` folder next to it; the app needs it.
 
