@@ -147,13 +147,13 @@ def test_a_model_that_finds_them_is_a_go(tmp_path, source, model, capsys):
 
 def test_flagging_everything_or_nothing_is_a_no_go(tmp_path, source, model, capsys):
     target = tmp_path / "test"
-    kit.prepare(source, target, 20)
+    kit.prepare(source, target, 40)
     assert _run(target, _server(model, lambda c: [(c, "all of it")])) == 1
     out = capsys.readouterr().out
-    assert "wrongly flagged: 10 of 10" in out and "NO-GO" in out
+    assert "wrongly flagged: 20 of 20" in out and "NO-GO" in out
     assert _run(target, _server(model, lambda c: [])) == 1
     out = capsys.readouterr().out
-    assert "found: 0 of 10" in out and "Missed: 10 (0 of them" in out and "NO-GO" in out
+    assert "found: 0 of 20" in out and "Missed: 20 (0 of them" in out and "NO-GO" in out
 
 
 def test_failures_and_a_dead_server_are_no_verdict(tmp_path, source, model, capsys):
@@ -181,7 +181,24 @@ def test_the_limits_are_6_and_2_of_10(found, false, go):
     assert verdict is go and f"found: {found} of 30" in lines[0] and f"{false} of 30" in lines[2]
 
 
-def test_only_the_planted_words_count_and_unread_answers_help_nobody():
+@pytest.mark.parametrize("unread,go", [(6, True), (7, False), (29, False)])
+def test_false_alarms_cannot_hide_among_answers_that_cannot_be_read(unread, go):
+    got = {f"w{i}": Finding((("blue", "x"),)) for i in range(30)}
+    got.update({f"g{i}": None if i < unread else Finding() for i in range(30)})
+    lines, verdict = kit.judge(_rows(30, 30), got, {})
+    assert verdict is go and lines[-1].startswith("GO" if go else f"NO-GO: {unread} of 60 answers")
+
+
+@pytest.mark.parametrize("planted,good", [(1, 59), (19, 41), (41, 19)])
+def test_a_small_test_gives_no_verdict(planted, good):
+    rows = _rows(planted, good)
+    got = {path: Finding((("blue", "x"),)) if swap else Finding() for path, _, swap in rows}
+    lines, verdict = kit.judge(rows, got, {})
+    assert verdict is None and lines[-1].startswith("NOT COMPLETE: this needs at least 20")
+
+
+def test_only_the_planted_words_count_and_unread_answers_help_nobody(monkeypatch):
+    monkeypatch.setattr(kit, "LEAST", 1)
     rows = _rows(4, 4)
     got = {"w0": Finding((("a blue car", "x"),)), "w1": Finding((("car", "x"),)), "w2": None, "w3": Finding(),
            "g0": None, "g1": None, "g2": None, "g3": Finding((("red", "x"),))}

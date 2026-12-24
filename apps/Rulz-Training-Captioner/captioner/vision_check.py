@@ -98,12 +98,19 @@ def format_refused(status, text):
     return status in (400, 422) and bool(_FORMAT_WORDS.search(text or ""))
 
 
+_LATIN = "[0-9A-Za-z\u00c0-\u024f]"
+
+
 def places(text, caption):
-    """Where `text` stands in `caption`, case and spaces aside: a list of (start, end)."""
+    """Where `text` stands in `caption` as whole words ("dog" is in "dogs", "red" is not in "covered"), case and
+    spaces aside: a list of (start, end)."""
     words = text.split()
     if not words:
         return []
-    return [m.span() for m in re.finditer(r"\s+".join(map(re.escape, words)), caption, re.I)]
+    # letters of languages written without spaces have no word ends to go by
+    before = rf"(?<!{_LATIN})" if re.match(_LATIN, words[0]) else ""
+    after = rf"(?:(?:e?s)?(?!{_LATIN}))" if re.match(_LATIN, words[-1][-1]) else ""
+    return [m.span() for m in re.finditer(before + r"\s+".join(map(re.escape, words)) + after, caption, re.I)]
 
 
 def _once(pairs):

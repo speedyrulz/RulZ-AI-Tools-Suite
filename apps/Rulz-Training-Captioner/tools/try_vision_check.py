@@ -30,6 +30,8 @@ from captioner.model import read_caption  # noqa: E402
 
 COUNT = 60                            # images, half of them with a wrong detail
 FIND, FALSE = 6, 2                    # of 10: find at least, wrongly flag at most
+LEAST = 20                            # of each kind (wrong detail, good caption): fewer say too little
+UNREAD = 1                            # of 10: answers that can't be read, at most
 LIST, RESULTS = "wrong-details.txt", "results.txt"
 
 # what a word is swapped for, by kind: the kinds take turns, so not every wrong detail is a colour
@@ -230,6 +232,12 @@ def judge(rows, got, failed):
             lines += ["", title + ":"] + ["    " + note for note in notes[key]]
     if notes["failed"] or not planted or not answered:
         return lines + ["", "NOT COMPLETE: run it again before you decide."], None
+    if planted < LEAST or count["good"] < LEAST:
+        return lines + ["", f"NOT COMPLETE: this needs at least {LEAST} captions with a wrong detail and {LEAST} good "
+                            f"ones, and has {planted} and {count['good']}."], None
+    if len(notes["unread"]) * 10 > len(rows) * UNREAD:  # else false alarms could hide among them
+        return lines + ["", f"NO-GO: {len(notes['unread'])} of {len(rows)} answers couldn't be read (allowed: {UNREAD} "
+                            "of 10)."], False
     go = count["found"] * 10 >= planted * FIND and count["false"] * 10 <= answered * FALSE
     return lines + ["", "GO" if go else "NO-GO"], go
 
@@ -268,7 +276,7 @@ def main(argv=None):
     p = sub.add_parser("prepare", help="copy images and propose wrong details")
     p.add_argument("source", help="folder with images and good captions (only read)")
     p.add_argument("target", help="new folder for the copies")
-    p.add_argument("--count", type=int, default=COUNT, help=f"images to copy, half get a wrong detail ({COUNT})")
+    p.add_argument("--count", type=int, default=COUNT, help=f"images to copy, half get a wrong detail ({COUNT}; at least {2 * LEAST} for a verdict)")
     p.add_argument("--seed", type=int, default=1, help="another number picks other images")
     r = sub.add_parser("run", help="have the running server check the copies")
     r.add_argument("folder", help="the folder made with prepare")

@@ -402,3 +402,11 @@ def test_the_pretend_server_answers_in_its_own_words_and_nothing_is_called_fine(
     j = Check().check(captions, pretend("a", slots=2, CUT="p1", FAIL="p2"))
     assert sorted(p for p, _, f in j.found if f is None) == [captions[i][0] for i in (0, 1, 3)]
     assert [p for p, _ in j.failed] == [captions[2][0]]
+
+
+@pytest.mark.parametrize("text,caption,found", [
+    ("red", "a covered bench", []), ("an", "a man and a pan", []), ("dog", "two dogs run", [(4, 8)]),
+    ("red  Dress", "a red dress.", [(2, 11)]), ("\u7ea2\u8272", "\u4e00\u53ea\u7ea2\u8272\u7684\u72d7", [(2, 4)]),
+    ("caf\u00e9", "a caf\u00e9, at noon", [(2, 6)]), ("(red)", "a (red) hat", [(2, 7)])])
+def test_a_detail_is_found_as_whole_words(text, caption, found):
+    assert vc.places(text, caption) == found

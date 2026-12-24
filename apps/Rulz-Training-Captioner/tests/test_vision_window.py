@@ -270,6 +270,7 @@ def test_the_captions_are_taken_when_the_model_is_ready(loading, monkeypatch):
     w._servers_ready([m.ep()])
     wait(lambda: w.check_run is None)
     assert len(m.raw) == 1 and "green dress" in m.users[0] and w.model.finding(0) == Finding()
+    assert "Not checked: 1 had no saved caption any more" in w.statusBar().currentMessage()
 
 
 def test_nothing_left_to_check_ends_the_job(loading, monkeypatch):
@@ -594,3 +595,15 @@ def test_the_card_names_the_doubt_before_the_length(window):
     w.model.set_finding(w.model.items[0]["path"], text, RED)
     w.model.recheck()
     assert "vision" in codes(w.model) and codes(w.model) == [c for c in check.CODES if c in codes(w.model)]
+
+
+def test_a_second_check_says_what_was_marked_as_checked(window, model, choose):
+    w = window([DRESS, "a cat"], model(lambda n, user: WRONG if "red dress" in user else FINE))
+    choose(skip=False)
+    run(w)
+    assert "1 has a detail that may not match (Needs review)" in w.statusBar().currentMessage()
+    w.model.recheck()
+    w.model.mark_checked([0])
+    run(w)
+    w.model.recheck()
+    assert "(you marked it as checked)" in w.statusBar().currentMessage() and w.model.review == 0

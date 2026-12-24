@@ -372,6 +372,11 @@ class NotesArea(QScrollArea):
         # at the full width, scroll bar or not: when it fits in there is no bar, and when it doesn't the height is fixed
         self.setFixedHeight(min(NOTES_HEIGHT, max(1, self.body.layout().totalHeightForWidth(max(60, self.width())))))
 
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+            QTimer.singleShot(0, self, self.fit)
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         if e.size().width() != e.oldSize().width():
