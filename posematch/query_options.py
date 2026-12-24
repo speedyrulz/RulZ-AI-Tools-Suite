@@ -12,28 +12,16 @@ from dataclasses import dataclass
 import numpy as np
 
 from posematch.contract import JOINT_INDEX, Person
+from posematch.option_names import FACINGS, PARTS
 from posematch.scoring import facing_of, params
 from posematch.scoring.frame import UPPER, own_torso_mode, torso_frame, visible_mask
 
-PARTS: tuple[str, ...] = ("arms", "legs", "head")
 # The joints that stop counting when a part is ignored. Shoulders and hips always stay: they
 # give the torso frame, and with it the facing.
 PART_JOINTS: dict[str, tuple[str, ...]] = {
     "arms": ("left_elbow", "right_elbow", "left_wrist", "right_wrist"),
     "legs": ("left_knee", "right_knee", "left_ankle", "right_ankle"),
     "head": ("nose", "left_eye", "right_eye", "left_ear", "right_ear"),
-}
-# The facings to choose from, as yaw in degrees the way facing_of measures it: 0 toward the
-# camera, +90 toward the image's right.
-FACINGS: dict[str, float] = {
-    "front": 0.0,
-    "three_quarter_left": -45.0,
-    "three_quarter_right": 45.0,
-    "profile_left": -90.0,
-    "profile_right": 90.0,
-    "back_three_quarter_left": -135.0,
-    "back_three_quarter_right": 135.0,
-    "back": 180.0,
 }
 
 _SEGMENTS = (
