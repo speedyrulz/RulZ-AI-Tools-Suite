@@ -17,6 +17,7 @@ interface Opts {
   staleObeysCtrlC?: boolean
   /** taskkill of a leftover server ends it. */
   staleObeysKill?: boolean
+  beforeStart?: (baseDir: string) => Promise<void>
   /** Runs before each answer of Windows' process table (the n-th query, from 1): lets a test change the table. */
   beforeQuery?: (pid: number, n: number, table: FakeProcessTable) => void
 }
@@ -58,6 +59,7 @@ function harness(opts: Opts = {}) {
       return true
     },
     files,
+    beforeStart: opts.beforeStart,
     readyTimeoutMs: opts.readyTimeoutMs
   })
   const states: ServerState[] = []
@@ -111,6 +113,24 @@ describe('OwnServer start', () => {
     expect(h.server.logTail()).toContain('starting')
     expect(h.server.record()).toEqual({ baseDir: BASE, pid: 42 })
     await expect(h.server.start(8289)).rejects.toThrow()
+  })
+
+  it('tidies up once a leftover server is gone and before its own process runs; a failure there does not stop the start', async () => {
+    const seen: unknown[] = []
+    const h = harness({
+      probe: () => ({ argv: OUR_ARGV }),
+      beforeStart: async (base) => {
+        seen.push([base, h.table.procs.has(777), h.procs.length])
+        throw new Error('locked')
+      }
+    })
+    h.leftover()
+    const p = h.server.start(PORT)
+    await tick(1000)
+    h.boot()
+    await tick(600)
+    expect((await p).status).toBe('running')
+    expect(seen).toEqual([[BASE, false, 0]])
   })
 
   it('writes server.json with the real pid and the creation date Windows reports for it', async () => {
