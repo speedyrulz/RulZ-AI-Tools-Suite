@@ -44,7 +44,8 @@ class Events:
 
 
 class Report:
-    """What hub.py knows of a Job. Changes go out a few times a second at most; the last one always does."""
+    """What hub.py knows of a Job. Changes go out a few times a second at most; the last one always does, and the first
+    finished file at once: a cancel says whether files stay."""
 
     def __init__(self, events: Events, mark: str) -> None:
         self.events, self.mark = events, mark
@@ -52,6 +53,7 @@ class Report:
         self.message: str | None = None
         self.detail: str | None = None
         self.written_bytes = self.files_done = 0
+        self.told_of_files = False
         self.changed, self.lock = threading.Event(), threading.Lock()
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -63,6 +65,12 @@ class Report:
         if detail is not None:
             self.detail = detail
         self.changed.set()
+        if self.files_done and not self.told_of_files:
+            self.told_of_files = True
+            self.flush()
+
+    def writing(self, paths: list[str]) -> None:
+        self.events.send('writing', paths=paths)  # at once: this process can be killed as soon as the files are there
 
     def _loop(self) -> None:
         while True:

@@ -4,12 +4,13 @@ The functions only do the sums (and look at what is already on disk, so call the
 
 from __future__ import annotations
 
+import os
 import stat
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .hub import Entry, download_groups, human_size, local_target
+from .hub import Entry, download_groups, human_size, local_target, long_path
 from .platform_utils import Room
 
 __all__ = ['MARGIN', 'Need', 'Room', 'browser_need', 'bucket_need', 'describe', 'planned_need', 'repo_need', 'short',
@@ -26,7 +27,7 @@ class Need(NamedTuple):
 
 def _size_on_disk(path: Path) -> int | None:
     try:
-        st = path.stat()
+        st = os.stat(long_path(path))
     except OSError:
         return None
     return st.st_size if stat.S_ISREG(st.st_mode) else None
@@ -53,7 +54,9 @@ def repo_need(files: Iterable[Entry], local_dir: Path) -> Need:
 
 def bucket_need(files: Iterable[Entry], local_dir: Path) -> Need:
     """A bucket download fetches everything again. A group of files is written beside the old copies before it takes
-    their place (see ``BucketFS.download``), so room for the group with the most same-size bytes is counted as well."""
+    their place (see ``BucketFS.download``), so room for the group with the most same-size bytes is counted as well.
+    A linked file is written on the drive it points to, but counted here: links are rare, and a full drive only makes
+    the download fail."""
     new = kept = unknown = spare = 0
     for group in download_groups(list(files)):
         more, there, unsized = _split(group, local_dir)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import html
 import logging
 import posixpath
 import time
@@ -122,10 +121,11 @@ def in_client(client: Client, fn: Callable[[], Any]) -> None:
 
 def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             success: str | Callable[[Job], str] | None = None,
-            after: Callable[[Job], Any] | None = None, limited: bool = True, stoppable: bool = False,
-            dropped: Callable[[], Any] | None = None) -> Job:
+            after: Callable[[Job], Any] | None = None, after_cancel: Callable[[Job], Any] | None = None,
+            limited: bool = True, stoppable: bool = False, dropped: Callable[[], Any] | None = None) -> Job:
     """Submit a background job and notify the current tab when it finishes (not when it is cancelled: its card says
-    so). ``stoppable`` and ``dropped``: see ``JobManager.submit``."""
+    so). ``after_cancel`` is called in the tab when a cancelled job may have changed something. ``stoppable`` and
+    ``dropped``: see ``JobManager.submit``."""
     client = ui.context.client
     ui.notify(f'Started: {title}', type='ongoing', timeout=2500)
 
@@ -140,7 +140,11 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
     def failed(job: Job) -> None:
         in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
 
-    return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, limited=limited,
+    def cancelled(job: Job) -> None:
+        if after_cancel:
+            in_client(client, lambda: after_cancel(job))
+
+    return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, on_cancel=cancelled, limited=limited,
                           stoppable=stoppable, dropped=dropped)
 
 
@@ -483,9 +487,10 @@ def _job_list(refs: dict | None = None) -> None:
                 ui.label(job.title).classes('text-sm font-medium flex-1 ellipsis')
                 ref['time'] = ui.label(_job_time(job)).classes('text-xs rulz-muted')
                 if job.can_cancel:
-                    name = html.escape(f'Cancel {job.title}', quote=True)
-                    ui.button('Cancel', on_click=lambda j=job: manager.cancel(j), color=None) \
-                        .props(f'flat dense no-caps size=sm aria-label="{name}"').classes('rz-icon-btn')
+                    button = ui.button('Cancel', on_click=lambda j=job: manager.cancel(j), color=None) \
+                        .props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                    # Set, not put in the text above, which is parsed: a title can hold quotes and backslashes.
+                    button.props['aria-label'] = f'Cancel {job.title}'
                 elif job.status == 'running' and job.cancelling:
                     ui.label('Cancelling...').classes('text-xs rulz-muted')
             if job.status == 'running':

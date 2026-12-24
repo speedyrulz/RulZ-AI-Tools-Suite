@@ -1132,7 +1132,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             return
         what = spec('upload', pairs=pairs, message=message, create_pr=create_pr)
         run_job(f'Upload {len(pairs)} file(s) to {repo_id}', lambda job: transfers.run(what, job), stoppable=True,
-                icon='upload', success=f'Uploaded {len(pairs)} file(s) to {repo_id}', after=after_change)
+                icon='upload', success=f'Uploaded {len(pairs)} file(s) to {repo_id}', after=after_change,
+                after_cancel=after_change)
 
     async def upload_from_browser() -> None:
         tmp = Path(tempfile.mkdtemp(prefix='rulz-hf-up-'))
@@ -1226,7 +1227,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             finally:
                 clear()
         run_job(f'Upload {len(pairs)} file(s) to {repo_id}', work, icon='upload', stoppable=True, dropped=clear,
-                success=f'Uploaded {len(pairs)} file(s)', after=after_change)
+                success=f'Uploaded {len(pairs)} file(s)', after=after_change, after_cancel=after_change)
 
     # ======================================================================== sync
     async def sync_dialog(direction: str = 'up') -> None:
@@ -1374,7 +1375,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     clear()
                 return local_dir if down else None
             run_download(page_client, (need_bytes, volume), f'Sync {repo_id}', work, icon='sync', stoppable=not down,
-                         dropped=clear, success='Sync finished', after=after_change)
+                         dropped=clear, success='Sync finished', after=after_change, after_cancel=after_change)
         preview_btn.on_click(do_preview)
         run_btn.on_click(do_run)
         try:
@@ -1460,7 +1461,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             return
         what = spec('push', local_dir=local_dir, dest=dest, message=message, mirror=mirror_v, create_pr=create_pr)
         run_job(f'Push {local_dir.name or local_dir} to {repo_id}', lambda job: transfers.run(what, job),
-                stoppable=True, icon='upload', success='Folder pushed', after=after_change)
+                stoppable=True, icon='upload', success='Folder pushed', after=after_change, after_cancel=after_change)
 
     # ======================================================================== download
     async def start_download(entries: list[hub.Entry], via_browser: bool) -> None:

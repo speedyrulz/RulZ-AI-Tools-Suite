@@ -64,10 +64,13 @@ def make(op: str, kind: str, repo_id: str, revision: str | None, **args: Any) ->
         raise TypeError(f'{op} takes {sorted(_ARGS[op])}, not {sorted(args)}')
     if 'entries' in args:  # (raw is no more than a mark: None is a folder the Hub does not have yet)
         args['entries'] = [{**{k: getattr(e, k) for k in _ENTRY}, 'raw': e.raw is not None} for e in args['entries']]
+    # Never made a full path here: '' would become the app's own folder, and a Mirror push of that deletes repo files.
+    if 'local_dir' in args and not Path(args['local_dir']).is_absolute():
+        raise ValueError(f'Push needs the full path of a local folder, not "{args["local_dir"]}".')
     if 'pairs' in args:
         args['pairs'] = [[str(Path(src).absolute()), dest] for src, dest in args['pairs']]
     for name in {'target', 'local_dir', 'plan_file'} & set(args):  # the child runs in another folder
-        args[name] = str(Path(args[name]).absolute())
+        args[name] = str(args[name] if name == 'local_dir' else Path(args[name]).absolute())
     return {'v': VERSION, 'op': op, 'kind': kind, 'repo_id': repo_id, 'revision': revision, 'args': args}
 
 
@@ -141,7 +144,7 @@ def in_child(spec: dict, job: Job, tmp: Path | None = None) -> Any:
     try:
         with _lock:
             if _closing or job.cancelling:
-                raise JobCancelled
+                raise JobCancelled(changed=False)
         clean = False
         child = _Child(spec, job, tmp, hub.current_token())
         with _lock:
@@ -155,7 +158,7 @@ def in_child(spec: dict, job: Job, tmp: Path | None = None) -> Any:
         with _lock:
             _children.discard(child)
         if folder:
-            _leave(folder, job.mark, None if clean else job.started or time.time())
+            _leave(folder, job.unfinished, None if clean else job.started or time.time())
 
 
 execute: Callable[[dict, Any, Path | None], Any] = in_child  # tests put ``perform`` here
@@ -173,12 +176,14 @@ def _enter(folder: Path) -> None:
         _folders[str(folder)] = _folders.get(str(folder), 0) + 1
 
 
-def _leave(folder: Path, mark: str, cut_off_since: float | None) -> None:
-    """A download ended. When it was cut off or failed, remove its unfinished files. A bucket's carry the job's mark.
-    The library's own (in .cache/huggingface) do not say whose they are: the last download in the folder removes them,
-    and only those written since the cut-off one began, as another program could have some there."""
+def _leave(folder: Path, unfinished: list[str], cut_off_since: float | None) -> None:
+    """A download ended. When it was cut off or failed, remove its unfinished files. For a bucket the child said which
+    they are (behind a link they are in another folder). The library's own (in .cache/huggingface) do not say whose they
+    are: the last download in the folder removes them, and only those written since the cut-off one began, as another
+    program could have some there."""
     if cut_off_since is not None:
-        _remove(folder, lambda name: name.endswith(hub.part_suffix(mark)))
+        for path in unfinished:
+            _unlink(path)
     with _folders_lock:  # held while files go: a new download into the folder waits
         key = str(folder)
         _folders[key] -= 1
@@ -190,17 +195,20 @@ def _leave(folder: Path, mark: str, cut_off_since: float | None) -> None:
         since = _leftovers.pop(key, None)
         if since is not None:
             notes = folder / '.cache' / 'huggingface' / 'download'
-            _remove(notes, lambda name: name.endswith('.incomplete'), since - 60)
+            for root, _dirs, files in os.walk(hub.long_path(notes, 0)):  # (it may hold longer paths than its own)
+                for name in files:
+                    if name.endswith('.incomplete'):
+                        _unlink(os.path.join(root, name), since - 60)
 
 
-def _remove(folder: Path, ours: Callable[[str], bool], since: float = 0.0) -> None:
-    for root, _dirs, files in os.walk(folder):
-        for path in [os.path.join(root, name) for name in files if ours(name)]:
-            try:
-                if os.stat(path).st_mtime >= since:
-                    os.unlink(path)
-            except OSError as e:
-                log.info('Unfinished file not removed: %s', e)
+def _unlink(path: str, since: float = 0.0) -> None:
+    try:
+        if os.stat(path).st_mtime >= since:
+            os.unlink(path)
+    except FileNotFoundError:
+        pass  # in its place already, or never begun
+    except OSError as e:
+        log.info('Unfinished file not removed: %s', e)
 
 
 # ---------------------------------------------------------------- the child process, seen from here
@@ -210,11 +218,16 @@ _children: set[_Child] = set()
 _closing = False
 
 
+def _is_secret(token: str | None) -> bool:
+    """Whether to look for ``token`` in other texts. One typed wrong in Settings ("hf_", "x") is in half of them."""
+    return token is not None and len(token) >= 16
+
+
 def _environment(token: str | None) -> dict[str, str]:
     """This process's own, without any token: the child works with the one on its stdin or with none."""
     private = {'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HF_OIDC_RESOURCE', 'HF_OIDC_ID_TOKEN', 'VAST_API_KEY',
                'RULZ_TRAY_TOKEN'}
-    env = {k: v for k, v in os.environ.items() if k.upper() not in private and (not token or token not in v)}
+    env = {k: v for k, v in os.environ.items() if k.upper() not in private and not (_is_secret(token) and token in v)}
     return {**env, 'HF_HUB_DISABLE_IMPLICIT_TOKEN': '1', 'PYTHONIOENCODING': 'utf-8:backslashreplace'}
 
 
@@ -289,7 +302,7 @@ class _Child:
             log.info('Transfer %s: %s', self.job.id, text)
 
     def _safe(self, text: str) -> str:
-        return alerts.without_tokens(text.replace(self.token, 'hf_...') if self.token else text)
+        return alerts.without_tokens(text.replace(self.token, 'hf_...') if _is_secret(self.token) else text)
 
     def wait(self) -> Any:
         from .jobs import JobCancelled
@@ -325,6 +338,8 @@ class _Child:
                     deadline = None
             elif kind == 'state':
                 self._apply(event)
+            elif kind == 'writing':
+                self.job.writing(event['paths'])
             elif kind == 'saving':
                 saving = event['saving']
             elif kind in ('done', 'error'):
@@ -337,7 +352,8 @@ class _Child:
             result = final['result']
             return (Path(result[0]), result[1]) if result else None
         if asked:
-            raise JobCancelled(cancelled_text(self.spec, saving, self.job.files_done))
+            raise JobCancelled(cancelled_text(self.spec, saving, self.job.files_done),
+                               changed=bool(saving or self.job.files_done))
         if final:
             raise hub.FriendlyError(self._safe(final['text']))
         if late:
@@ -365,8 +381,8 @@ class _Child:
         self.job.set(state['progress'], state['message'], state['detail'])
 
 
-def stop_all(limit: float = 6.0) -> None:
-    """At app shutdown (the tray waits 10 s): no transfer starts any more, and those running end. Blocks."""
+def stop_all(limit: float) -> None:
+    """At app shutdown (see ``JobManager.close``): no transfer starts any more, and those running end. Blocks."""
     global _closing
     with _lock:
         _closing = True
