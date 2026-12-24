@@ -58,6 +58,27 @@ apps' own source in `apps/`.
 
 </details>
 
+## Who runs the tests
+
+GitHub's own runners come first. When more than 5 workflow runs are waiting, the *Apps* workflow sends up to two test
+jobs at a time to the owner's own Windows runners. It keeps releases, builds and pull requests from forks on GitHub's.
+
+<details>
+<summary>More details</summary>
+
+- Only the tests of RulZ AI Trainer, Music Trainer and LLM Trainer can go there. They run on the CPU, with a Python, home
+  folder and temp folder of their own.
+- `.github/scripts/pick_runners.py` picks them in the *plan* job, which itself waits for one of GitHub's runners.
+- Repository variables (*Settings > Secrets and variables > Actions > Variables*): `LOCAL_RUNNERS` = `off` stops it, and
+  `LOCAL_RUNNERS_QUEUE` sets how many waiting runs are still fine.
+- The workflow cannot see whether those PCs are on. If a job waits for one that is off, cancel the run and re-run its failed
+  jobs: a re-run always uses GitHub's runners.
+- A fork can change the workflow in its own pull request, so the repository must require approval for all outside
+  contributors (*Settings > Actions > General*). Read a fork's changes to `.github` before approving its run.
+- The PC needs the labels `self-hosted`, `Windows` and `X64`, plus Git and PowerShell 7 (`pwsh`).
+
+</details>
+
 ## Releasing an app
 
 Raise the version in the app's source and merge it. GitHub Actions (`.github/workflows/auto-tag.yml`) tags the merge

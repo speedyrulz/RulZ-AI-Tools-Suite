@@ -62,11 +62,12 @@ def fetch_jobs(repo: str, run_id: int) -> list[dict]:
 
 
 def shards_passed(jobs: list[dict], shards: int) -> bool:
-    """True only when jobs named 'trainer-tests (1)' .. '(N)' all exist and each concluded success."""
+    """True only when jobs named 'trainer-tests (1)' .. '(N)' all exist and each concluded success on one of GitHub's
+    runners: a release does not rest on a shard that ran on the owner's own PC (pick_runners.py)."""
     by_name = {j.get("name"): j for j in jobs}
     for n in range(1, shards + 1):
         job = by_name.get(f"{JOB_NAME} ({n})")
-        if not job or job.get("conclusion") != "success":
+        if not job or job.get("conclusion") != "success" or "self-hosted" in (job.get("labels") or []):
             return False
     return True
 
