@@ -112,7 +112,7 @@ def state_of(status: dict | None, running: bool) -> str:
 def _int(value) -> int | None:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -232,6 +232,23 @@ class Run:
         return None
 
 
+def clean_shape(st: dict) -> dict:
+    """A status whose `race` and `probes` have the types their readers expect: a status.json copied from elsewhere or
+    damaged can hold anything there. The same object when nothing is wrong (these can be large); never changed in
+    place (jobs.read_status may share it)."""
+    fixed = {}
+    race, probes = st.get("race"), st.get("probes")
+    if race is not None and not isinstance(race, dict):
+        fixed["race"] = {}
+    elif race and race.get("names") is not None and not isinstance(race["names"], list):
+        fixed["race"] = {k: v for k, v in race.items() if k != "names"}
+    if probes is not None and not isinstance(probes, list):
+        fixed["probes"] = []
+    elif probes and not all(isinstance(p, dict) for p in probes):
+        fixed["probes"] = [p for p in probes if isinstance(p, dict)]
+    return {**st, **fixed} if fixed else st
+
+
 class FolderRun(Run):
     """A run whose files are in a folder on this computer. The folder stays inside this object."""
 
@@ -264,7 +281,7 @@ class FolderRun(Run):
 
     def status(self) -> dict | None:
         st = jobs.read_status(self._folder) if self._folder is not None else None
-        return st if isinstance(st, dict) else None
+        return clean_shape(st) if isinstance(st, dict) else None
 
     def log_tail(self, n: int = 80) -> list[str]:
         f = contained(self._folder, LOG_NAME) if self._folder is not None else None

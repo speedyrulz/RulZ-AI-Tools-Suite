@@ -1,7 +1,7 @@
 // "Zoom in": why the button or Start is off, and what the dialog says.
 import type { GridCellRef, GridJob } from '@shared/grid'
-import { axisLabel, gridCellPrompt, gridCellSeed, gridPageCount, gridRowKind, gridRowParts, isFileAxis } from '@shared/grid'
-import { ZOOM_FILES, zoomRequest, type Zoom } from '@shared/zoom'
+import { axisLabel, gridCellPrompt, gridCellSeed, gridPageCount, gridRowKind, gridRowParts, gridYLabel } from '@shared/grid'
+import { zoomFilesProblem, zoomRequest, type Zoom } from '@shared/zoom'
 import { axisLabelShort, axisYLabelShort, promptHeader } from './grid'
 
 export const ZOOM_RUNNING = 'A sweep is running. Wait for it to finish or cancel it first.'
@@ -15,7 +15,8 @@ const running = (grids: GridJob[]): boolean => grids.some((g) => g.status === 'r
 
 /** Why Zoom in is off, or null. `picks` follows the rule of Save this mix; `noImage`: the full size view of a cell without one. */
 export function zoomOffReason(grids: GridJob[], job: GridJob, picks: GridCellRef[], noImage = false): string | null {
-  if (isFileAxis(job.request.axis.kind)) return ZOOM_FILES
+  const files = zoomFilesProblem(job.request.axis.kind)
+  if (files) return files
   if (running(grids)) return ZOOM_RUNNING
   if (picks.length !== 1) return ZOOM_PICK
   if (noImage) return ZOOM_NO_IMAGE
@@ -34,7 +35,7 @@ export function zoomPickedText(job: GridJob, cell: GridCellRef): string {
   const { axis, axisY, recipe } = job.request
   const x = axisLabel(axis, recipe, axis.values[cell.col])
   if (!axisY) return x
-  return `${x} and ${axisLabel(axisY, recipe, axisY.values[gridRowParts(job.request, cell.row).yi])}`
+  return `${x} and ${gridYLabel(job.request, gridRowParts(job.request, cell.row).yi)}`
 }
 
 /** The values of the new sweep, one line per setting. */

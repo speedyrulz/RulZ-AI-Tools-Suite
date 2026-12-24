@@ -4,8 +4,9 @@ import { sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { z } from 'zod'
 import { adapterBaseMatch, adapterChoices, clampScale } from '@shared/adapters'
-import { isCloudModelId } from '@shared/cloud'
+import { isCloudModelId, isLocalModel } from '@shared/cloud'
 import { draftFiles, fileName } from '@shared/draft'
+import { MAX_RULE_NAME, matchesModelPattern, type ModelNameRule } from '@shared/modelRules'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type AdapterEntry, type DraftKind, type LoadAdapter, type LoadConfig, type ModelEntry, type ModelSampling } from '@shared/types'
 
 /**
@@ -51,18 +52,51 @@ export function resolveModel(allModels: ModelEntry[], requested: string | undefi
   )
 }
 
+/** Whether any model, of whatever kind, goes by exactly this id, name or file name (in any letter case). */
+function isModelName(library: ModelEntry[], name: string): boolean {
+  const strip = (s: string): string => s.toLowerCase().replace(/\.gguf$/, '')
+  const q = strip(name)
+  return library.some((m) => strip(m.id) === q || strip(m.name) === q || strip(m.path.split(/[\\/]/).pop() ?? '') === q)
+}
+
+/**
+ * The first model rule that applies to a requested name. Never for an OpenRouter id or the exact name of a model in
+ * `library`, and never to a model that is not on this PC. A rule without a usable model is skipped.
+ */
+function ruleFor(
+  models: ModelEntry[],
+  requested: string,
+  readyModelIds: string[],
+  rules: readonly ModelNameRule[],
+  library: ModelEntry[]
+): { model: ModelEntry; rule: ModelNameRule } | undefined {
+  const name = requested.trim()
+  if (!rules.length || !name || name.length > MAX_RULE_NAME || isCloudModelId(name) || isModelName(library, name)) return undefined
+  for (const rule of rules) {
+    if (!matchesModelPattern(rule.pattern, name) || (rule.onlyIfLoaded && !readyModelIds.includes(rule.modelId))) continue
+    const model = models.find((m) => m.id === rule.modelId && isLocalModel(m))
+    if (model) return { model, rule }
+  }
+  return undefined
+}
+
 /**
  * The model a request is answered with. A named model is looked up in the library; with no name,
  * or (when `fallback` is on) a name the library doesn't have, the single loaded model is used,
- * then the default model. `fallback` is true when a named model was replaced.
+ * then the default model. `fallback` is true when a named model was replaced. The user's model rules come after exact
+ * names and before partial ones; `rule` is the one that chose the model. `library`: every model there is, also those left
+ * out of `models` (a rental that is not loaded), so a rule never answers for one of them.
  */
 export function pickModel(
   models: ModelEntry[],
   requested: string | undefined,
   readyModelIds: string[],
-  settings: { defaultModelId: string; unknownModelFallback: boolean }
-): { model: ModelEntry; fallback: boolean } | undefined {
+  settings: { defaultModelId: string; unknownModelFallback: boolean; modelMap?: ModelNameRule[] },
+  library: ModelEntry[] = models
+): { model: ModelEntry; fallback: boolean; rule?: ModelNameRule } | undefined {
   if (requested) {
+    const ruled = ruleFor(models, requested, readyModelIds, settings.modelMap ?? [], library)
+    if (ruled) return { model: ruled.model, fallback: false, rule: ruled.rule }
     const named = resolveModel(models, requested)
     if (named) return { model: named, fallback: false }
     if (!settings.unknownModelFallback) return undefined
