@@ -603,7 +603,11 @@ def main(argv):
         from rulztrainer.train_queue import TrainQueue
 
         queue = TrainQueue(root / "output" / "_queue.json")
-        entry = queue.add(cfg.to_dict(), argv[4] if len(argv) > 4 else "")
+        try:
+            entry = queue.add(cfg.to_dict(), argv[4] if len(argv) > 4 else "")
+        except Exception as e:  # noqa: BLE001
+            print(f"Could not add the run to the queue: {type(e).__name__}: {e}")
+            return 1
         print(f"Queued {entry['job']} (id {entry['id']}) in {root / 'output' / '_queue.json'}")
         return 0
     print(f"Unknown command {command}")

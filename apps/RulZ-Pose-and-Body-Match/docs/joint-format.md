@@ -62,3 +62,23 @@ of it.
   `has_joint_conf` to `score_pair` and `facing_of`. Left out, both assume the engine gives
   confidences, and every back view from an engine without them gets the "facing uncertain"
   mark.
+
+## The pose skeleton picture
+
+[posematch/skeleton.py](../posematch/skeleton.py) draws one person as the OpenPose picture that
+ControlNet reads, from `joints2d` and `conf`:
+
+- The picture is RGB on black, the size of the upright (EXIF-turned) picture that `joints2d` belongs
+  to. The library saves that size as `width` and `height` with each analysis.
+- 18 points in OpenPose order: nose, neck, right shoulder, elbow, wrist, left shoulder, elbow, wrist,
+  right hip, knee, ankle, left hip, knee, ankle, right eye, left eye, right ear, left ear.
+- The neck is not a stored joint. It is the middle of the two shoulders, drawn when both are there.
+- A joint is left out, with its limbs, when its confidence is below `CONF_THRESHOLD`, a coordinate is
+  not finite, or it is more than half a pixel outside the outer pixel centres.
+- 17 limbs as filled ellipses at 60% of their colour, then the joints as filled circles in full
+  colour. Order, colours and shapes are those of ControlNet's OpenPose annotator.
+- Joint radius and limb half-width are 4 pixels at a shorter side of 512, scaled with that side and
+  never under 2.
+- The flipped skeleton is that of `mirror_person` (x becomes `width - 1 - x`, left and right change
+  places), so the person's own right side keeps the same colours. It is painted unmirrored and then
+  turned over, so it matches a mirrored copy of the picture to the pixel.
