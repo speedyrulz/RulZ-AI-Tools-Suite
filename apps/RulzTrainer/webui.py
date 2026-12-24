@@ -328,6 +328,15 @@ def _after_queue_save(action: str, command: str) -> None:
 AFTER_QUEUE = rulz_power.AfterQueue(save=_after_queue_save)  # the one-shot "when the queue is empty" action
 
 
+def _queue_waiting() -> int:
+    """How many runs wait in the queue. A queue file that cannot be read counts as one: runs may be waiting in it, so
+    nothing may put this PC to sleep or stop the instance on it."""
+    try:
+        return len(QUEUE.snapshot(strict=True)["waiting"])
+    except (OSError, ValueError):
+        return 1
+
+
 def pc_downloads() -> int:
     """The downloads from vast.ai going now (0 when that cannot be read)."""
     try:
@@ -378,8 +387,9 @@ def pc_work(waiting: int, remote: dict | None = None) -> list[str]:
 
 
 def after_queue_blockers(remote: dict | None = None) -> list[str]:
-    """Why the after-queue action must not run now: pc_work with every waiting run, those of a paused queue too."""
-    return pc_work(len(QUEUE.snapshot()["waiting"]), remote)
+    """Why the after-queue action must not run now: pc_work with every waiting run, those of a paused queue too, and
+    a queue file that cannot be read (_queue_waiting)."""
+    return pc_work(_queue_waiting(), remote)
 
 
 AWAKE = rulz_awake.Awake()  # used by queue_loop's thread only: Windows' request belongs to the thread that made it
@@ -651,11 +661,23 @@ def load_probe_presets() -> list[dict]:
     """The probe prompt presets saved on the Train tab: [{"name", "kind" (face / body), "template", "expect"}] (a
     file that is missing or cannot be read: none)."""
     try:
-        data = json.loads(PROBE_PRESETS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return load_probe_presets_strict()
+    except ValueError:
         return []
+
+
+def load_probe_presets_strict() -> list[dict]:
+    """load_probe_presets for a change that is saved back: ValueError when the file is there but cannot be read (saving
+    then would lose the other presets)."""
+    try:
+        data = storage.read_json(PROBE_PRESETS_FILE, [])
+        if not isinstance(data, list):
+            raise ValueError("not a list")
+    except (OSError, ValueError):
+        raise ValueError(f"The probe presets file {PROBE_PRESETS_FILE.name} cannot be read, so it was not changed. Try "
+                         "again; if it stays like this, repair or delete the file.") from None
     out = []
-    for p in data if isinstance(data, list) else []:
+    for p in data:
         if isinstance(p, dict) and p.get("kind") in ("face", "body") and str(p.get("name") or "").strip() \
                 and str(p.get("template") or "").strip():
             out.append({"name": str(p["name"]).strip(), "kind": p["kind"], "template": str(p["template"]),
@@ -1886,10 +1908,16 @@ def _queue_tick_locked() -> None:
                 held.append(lt_live_test() is not None or sf_holder_text() is not None)
             return held[0]
 
-        done = QUEUE.advance(running or other_holds(), _start_queued)
+        aside = QUEUE.moved_aside
+        try:
+            done = QUEUE.advance(running or other_holds(), _start_queued)
+        except OSError as e:  # the queue file is held by another program: a run's end is still told below
+            done = None
+            print(f"[queue] The queue file could not be read or written: {e}", flush=True)
         try:  # the queue-empty message and the after-queue countdown must never stop the queue itself
-            empty = not _running() and not QUEUE.snapshot()["waiting"] and not other_holds()
-            became_empty = empty and _queue_empty["was"] is False
+            empty = not _running() and not _queue_waiting() and not other_holds()
+            # (a damaged queue file just moved aside held runs: that is no queue that ran empty)
+            became_empty = empty and _queue_empty["was"] is False and QUEUE.moved_aside == aside
             if not empty and AFTER_QUEUE.counting():
                 AFTER_QUEUE.cancel("Cancelled: a run or test started")
             _queue_empty["was"] = empty
@@ -1945,14 +1973,12 @@ def autostop_tick() -> tuple[bool, str] | None:
     if not AUTOSTOP.armed:
         return None  # (looking for a test reads files: only while it matters)
     testing = lt_live_test() is not None or scoreruns.holder(sf_root()) is not None
-    return AUTOSTOP.tick(_running(), len(QUEUE.snapshot()["waiting"]), testing=testing)
+    return AUTOSTOP.tick(_running(), _queue_waiting(), testing=testing)
 
 
 def queue_loop() -> None:
     reattach_job()
-    if QUEUE.on_startup(_running()):
-        print("[queue] runs are waiting and nothing runs: the queue is paused until you Resume it (Monitor)",
-              flush=True)
+    started = False
     if VAST_INSTANCE is None:
         saved = rulz_power.load(SETTINGS_FILE)
         AFTER_QUEUE.configure(saved["action"], saved["command"])
@@ -1962,6 +1988,11 @@ def queue_loop() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"[gpu] {type(e).__name__}: {e}", flush=True)
         try:
+            if not started:  # before the first tick, which would start a waiting run; tried again when it fails
+                if QUEUE.on_startup(_running()):
+                    print("[queue] runs are waiting and nothing runs: the queue is paused until you Resume it (Monitor)",
+                          flush=True)
+                started = True
             queue_tick()
         except Exception as e:  # noqa: BLE001  (a bad tick must not end the queue)
             print(f"[queue] {e}", flush=True)
@@ -11072,15 +11103,16 @@ def build_dataset_tab(f: Form):
                         .props("dense outlined autogrow").classes("w-full px-2 pb-2 text-xs")
 
     # ---------------------------------------------------------------- look consistency filter
-    def look_load(path: str):
+    def look_load(path: str) -> tuple[dict, int]:
+        """The saved scores per kind and how many pictures were moved out. Runs in a thread: open_dataset applies it."""
+        by_kind = {}
         for kind in lookfilter.KINDS:
-            st = look.by_kind[kind] = look.fresh()
+            st = by_kind[kind] = look.fresh()
             data = lookfilter.load_scores(path, kind)
             if data:
                 st.update(baselines=[b for b in data["baselines"] if Path(b).is_file()], scores=data["scores"],
                           cutoff=data.get("cutoff"), median=data.get("median"))
-        look.shared.update(all=False, progress="")
-        look["excluded"] = len(lookfilter.excluded_images(path))
+        return by_kind, len(lookfilter.excluded_images(path))
 
     async def look_set_kind(kind: str):
         look.kind = kind
@@ -11252,10 +11284,6 @@ def build_dataset_tab(f: Form):
                   type="warning" if errors else "positive", multi_line=True)
 
     # ---------------------------------------------------------------- check dataset
-    def chk_load(path: str):
-        chk["report"] = load_dataset_check(path)
-        chk["keep"] = {}
-
     def chk_status():
         frac, text = chk["progress"]
         chk_btn.enabled = not chk["busy"]
@@ -11376,6 +11404,8 @@ def build_dataset_tab(f: Form):
         names = [n for g in groups for n in g["files"]]
         if names:
             made = await run.io_bound(make_thumbs, [root / n for n in names], root)
+            if chk["report"] is not rep:  # another dataset or report meanwhile: that one draws itself
+                return
             thumbs = dict(zip(names, made))
         faces, framing, res = rep["faces"], rep["framing"], rep["resolution"]
         with chk_body:
@@ -11491,8 +11521,9 @@ def build_dataset_tab(f: Form):
             edit_pairs_label.classes(remove="rz-warn")
         await render()
         await look_render()
-        if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
-            chk["report"]["stale"] = await run.io_bound(dataset_check_is_stale, chk["report"], state["open"], cdir)
+        rep = chk["report"]  # (held: another dataset opened during the await clears chk["report"])
+        if rep:  # uploads and moves change the folder: the report may be out of date now
+            rep["stale"] = await run.io_bound(dataset_check_is_stale, rep, state["open"], cdir)
         await chk_render()
 
     async def page(delta: int):
@@ -11563,6 +11594,12 @@ def build_dataset_tab(f: Form):
 
     async def open_dataset(path: str):
         state.update(open=path, page=0, images=[], opened=state["opened"] + 1)
+        mine = state["opened"]
+        chk.update(report=None, keep={})  # the last dataset's report and its Move button go before this one loads
+        chk_body.clear()
+        look.by_kind.update({k: look.fresh() for k in lookfilter.KINDS})
+        look.shared.update(all=False, progress="", excluded=0)
+        look_status()
         ed_title.text = Path(path).name or path
         ed_path.text = path
         state["sync"] = True
@@ -11577,8 +11614,13 @@ def build_dataset_tab(f: Form):
         drop.update()
         editor.visible = True
         await run.io_bound(clean_upload_parts, path)
-        await run.io_bound(look_load, path)
-        await run.io_bound(chk_load, path)
+        by_kind, excluded = await run.io_bound(look_load, path)
+        report = await run.io_bound(load_dataset_check, path)
+        if state["opened"] != mine or state["open"] != path:  # another one was opened, or this one closed, meanwhile
+            return
+        look.by_kind.update(by_kind)
+        look["excluded"] = excluded
+        chk.update(report=report, keep={})
         await refresh()
         await refresh_cards()
 
@@ -19257,8 +19299,12 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None, is_visible
                 ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
                 ui.button("Remove", on_click=lambda: dlg.submit(True)).props("unelevated color=negative")
         if await dlg:
-            history.hide_folders(removed_run_folders(picked, history.list_runs()))
-            history.delete_runs([r["id"] for r in picked])
+            try:
+                history.check_hidden_lists(history.history_dir())
+                history.hide_folders(removed_run_folders(picked, history.list_runs()))
+                history.delete_runs([r["id"] for r in picked])
+            except history.HiddenHeld as e:
+                ui.notify(str(e), type="warning")
             reload(True)
 
     async def trim_run():
@@ -26316,7 +26362,11 @@ def build_page(local: bool = True):
                             got = " ".join(str(got or "").split())
                             if not got:
                                 return
-                            presets = load_probe_presets()
+                            try:
+                                presets = load_probe_presets_strict()
+                            except ValueError as e:
+                                ui.notify(str(e), type="negative")
+                                return
                             replaced = any(p["kind"] == key and p["name"] == got for p in presets)
                             presets = [p for p in presets if not (p["kind"] == key and p["name"] == got)]
                             presets.append({"name": got, "kind": key, "template": template,
@@ -29299,7 +29349,8 @@ In the Wizard, *Character / person* then asks how much of the person the likenes
 | Body focus | 1.5 / 3 | 30% / 70% | face + bust | both |
 | Body only | 1 / 3 | 0 / 100% | none | body only (no face references) |
 
-The curriculum is on for the three in the middle. The wizard also recommends the adapter (a LoRA for every model),
+The curriculum is on for the three in the middle. The wizard also recommends the adapter (OFT for a character on
+Krea 2, LoKr at factor 4 for a character on Ideogram 4, else a LoRA),
 block swap for a card the model does not fit, LoRA Isolation, the look warm-up and how many checkpoints to keep.
 Measured on a small test set (120 steps, same seeds): region-weighted loss gave the best face likeness (+2 points
 over baseline), LoRA+ at ratio 4 a small gain (ratio 16 on a 2e-4 lr was unstable), `identity` timesteps were
@@ -30320,7 +30371,7 @@ if __name__ in {"__main__", "__mp_main__"}:
             build_page(local=is_local_viewer(request))
 
     # the new UI beside the classic page: /app/ (web/dist) and /api/v1/ (rulztrainer/app/api.py), with their own
-    # token, Host and Origin checks; the classic routes are left as they are
+    # token, Host and Origin checks; mount also puts the Host check on the classic routes (security.ClassicGuard)
     from rulztrainer.app.api import mount as mount_new_ui
 
     mount_new_ui(app, new_ui_hooks(), tailscale_url=url if a.tailscale else None, classic="/classic")

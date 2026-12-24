@@ -7,6 +7,8 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
   base: '/app/',
   plugins: [react(), tailwindcss()],
+  // keep the MIT notices of React and the other libraries in the shipped files (this Vite strips them otherwise)
+  esbuild: { legalComments: 'inline' },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

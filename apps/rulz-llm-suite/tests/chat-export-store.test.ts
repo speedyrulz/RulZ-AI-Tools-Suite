@@ -74,3 +74,50 @@ describe('regenerate keeps the reply it removes', () => {
     expect(again.pendingReplaced?.replies.map((r) => r.id)).toEqual(['a1'])
   })
 })
+
+describe('restoreReply', () => {
+  const versioned = (): ChatMessage => msg('b', 'assistant', 'The second answer.', { createdAt: 20, stats: { stopReason: 'stop' }, replacedReplies: [{ id: 'a', content: 'The first answer.', createdAt: 10 }] })
+  const saves = (): Conversation[] => h.invoke.mock.calls.filter((c) => c[0] === 'conversations:save').map((c) => c[1] as Conversation)
+  beforeEach(() => {
+    h.invoke.mockImplementation(async (_channel: string, c?: Conversation) => ({ id: c?.id, title: 't', folder: null, pinned: false, updatedAt: 1, messageCount: 2, modelId: null }))
+    useChat.setState({ generation: null, autoLoadingModelId: null, poolChats: [] })
+  })
+
+  it('makes the version the reply of the chat and saves it, with the other one kept', async () => {
+    useChat.setState({ current: chat('v1', [msg('u', 'user', 'q'), versioned()]) })
+    useChat.getState().restoreReply('b', 'a')
+    const expected = { id: 'a', role: 'assistant', content: 'The first answer.', createdAt: 10, replacedReplies: [{ id: 'b', content: 'The second answer.', stats: { stopReason: 'stop' }, createdAt: 20 }] }
+    expect(useChat.getState().current?.messages[1]).toStrictEqual(expected)
+    await vi.waitFor(() => expect(saves().at(-1)?.messages[1]).toStrictEqual(expected), { timeout: 3000 })
+    // Deleting the restored reply and Undo brings it back with its versions.
+    useChat.getState().deleteMessage('a')
+    expect(useChat.getState().current?.messages.map((m) => m.id)).toEqual(['u'])
+    ;(h.toast.mock.calls.at(-1)![1] as { action: { onClick: () => void } }).action.onClick()
+    expect(useChat.getState().current?.messages[1]).toStrictEqual(expected)
+    // A branch takes the versions along, and swapping there leaves this chat alone.
+    await useChat.getState().branchFrom('a')
+    const branched = useChat.getState().current!
+    expect(branched.id).not.toBe('v1')
+    useChat.getState().restoreReply(branched.messages[1].id, 'b')
+    expect(useChat.getState().current?.messages[1]).toMatchObject({ content: 'The second answer.', replacedReplies: [{ content: 'The first answer.' }] })
+    expect(expected.content).toBe('The first answer.')
+  })
+
+  it('refuses while a reply runs or a model loads, in a chat of a batch run, in a practice chat, and for a reply that is not the last or calls tools', () => {
+    const refused = (c: Conversation, state: Record<string, unknown> = {}): void => {
+      useChat.setState({ current: c, generation: null, autoLoadingModelId: null, poolChats: [], ...state })
+      useChat.getState().restoreReply('b', 'a')
+      expect(useChat.getState().current).toBe(c)
+    }
+    const c = chat('v2', [msg('u', 'user', 'q'), versioned()])
+    refused(c, { generation: { requestId: 'r', conversationId: 'other', messageId: 'x', promptProgress: null } })
+    refused(c, { autoLoadingModelId: 'm' })
+    refused(c, { poolChats: ['v2'] })
+    refused({ ...c, re: { target: 'x', practice: { taskId: 't' } } } as unknown as Conversation)
+    refused(chat('v3', [msg('u', 'user', 'q'), versioned(), msg('u2', 'user', 'next')]))
+    refused(chat('v4', [msg('u', 'user', 'q'), { ...versioned(), toolCalls: [{ id: 't', name: 'n', arguments: '{}', status: 'done' }] }]))
+    useChat.setState({ generation: null, autoLoadingModelId: null, poolChats: [], current: c })
+    useChat.getState().restoreReply('b', 'gone')
+    expect(useChat.getState().current).toBe(c)
+  })
+})
