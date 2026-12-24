@@ -56,8 +56,8 @@ class OldFrame:
             ed.addSeparator() if a is None else ed.addAction(a)
         ed.aboutToShow.connect(w._update_undo)  # the count in "Undo captioning (12)" grows during a job
         c = m.addMenu("&Captions")
-        for a in (w.a_cap_all, w.a_cap_sel, w.a_recap, w.a_stop, None, w.a_review, w.a_restore, None, w.a_compare,
-                  w.a_folders):
+        for a in (w.a_cap_all, w.a_cap_sel, w.a_recap, w.a_stop, None, w.a_vision, w.a_review, w.a_restore, None,
+                  w.a_compare, w.a_folders):
             c.addSeparator() if a is None else c.addAction(a)
         c.setToolTipsVisible(True)  # the entries say why they are off
         sv = m.addMenu("&Server")

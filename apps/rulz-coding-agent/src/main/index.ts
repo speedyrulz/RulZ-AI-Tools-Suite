@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { app, BrowserWindow, dialog, nativeTheme, powerSaveBlocker, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, Notification, powerSaveBlocker, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
 import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
@@ -17,6 +17,7 @@ import { QueueRunner, queueRefusesSettings, type SleepBlocker } from './agent/qu
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
+import { Attention } from './attention'
 import { nativeDecoder } from './project/nativeImages'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
@@ -925,7 +926,26 @@ async function main(): Promise<void> {
   }))
     .then((gone) => codingStore.markFoldersGone(gone))
     .catch((e) => console.error('[coding] clean-up:', e))
+  // ---- "Tell me when you need me" (a notification and a flashing taskbar button) ----
+  const attention = new Attention({
+    window: () => mainWindow,
+    supported: () => Notification.isSupported(),
+    create: (options) => new Notification(options),
+    enabled: () => settings.get().notifyWhenNeeded,
+    background: () => isBackgroundMode(),
+    closing: () => shuttingDown
+  })
+  onBroadcast((channel, payload) => {
+    // broadcast() calls its listeners one after another: a throw here must not reach the others or the agent.
+    try {
+      attention.onBroadcast(channel, payload)
+    } catch (err) {
+      console.error('[attention]', err)
+    }
+  })
+
   mainWindow = createWindow(settings.get().theme, () => shuttingDown)
+  mainWindow.on('focus', () => attention.dismiss())
   // Back from RulZ LLM Suite, where the owner may just have started the server or loaded a model: shown at once.
   mainWindow.on('focus', () => modelPoll.now())
   // Quitting can take a few seconds after the window is gone (see before-quit): nothing may use it then.

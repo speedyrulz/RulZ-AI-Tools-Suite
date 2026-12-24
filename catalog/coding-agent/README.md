@@ -51,6 +51,8 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
     cut).
   - Hover a message to **Copy** it, **Edit** or **Run again** your latest request (its file changes are undone
     first), or **Delete** a request or a reply.
+  - **Remember this** on one of your own messages opens **Notes** with its text added at the end, for you to trim and
+    save.
   - Text you typed but didn't send stays with its project when another one is opened, until the app closes (0.35.0).
   - If a question comes while you are typing, the first `Enter` only tells you to read it; a second `Enter` sends your
     text as the answer (0.35.0).
@@ -80,12 +82,15 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   </details>
 
 - **Undo last task** puts the project back exactly as it was before the last task (press again to go further back).
+  A task that changed nothing, such as **Check my app**, is passed over (this needs Git for Windows; the phone's Undo
+  still takes the very last task).
   Without [Git for Windows](https://git-scm.com), what the agent's commands change can't be undone.
 - **History** lists the project's latest 60 tasks, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
 - **Check my app** runs your app, tries it out and tells you in plain words what works and what is broken, without
-  changing any file (the agent isn't even given the tools that write or delete files).
+  changing any file (the agent isn't even given the tools that write or delete files,
+  nor your tool servers). Edit its request to say what to look at, and it stays a check.
 
   <details>
   <summary>What it tries, and what it can't see</summary>
@@ -152,6 +157,11 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 
   </details>
 
+- **Tell me when you need me** (in Settings, on by default): when the agent needs your OK, has a question, is stuck or is
+  done while you are in another window, Windows shows a notification and the taskbar button flashes. A queue, batch run or
+  practice run tells you once, at its end or when a problem stops it, not after every task; what you stopped yourself says
+  nothing. The notification names the project and never shows code or commands; clicking it only brings the window up.
+  Windows shows notifications for the installed app; started with `run.bat`, you may only see the flashing button.
 - **Extra tools**: tool servers you set up in RulZ LLM Suite (its MCP page, saved in its `mcp.json`), such as
   [REA](https://www.npmjs.com/package/rea-agents) for reverse engineering, work here too with nothing to set up
   twice. Settings lists them and can start them; otherwise they start the first time the agent needs one. Ask for

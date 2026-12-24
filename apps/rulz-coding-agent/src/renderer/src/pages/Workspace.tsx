@@ -98,7 +98,10 @@ function TopBar() {
   const memory = useWorkspace((s) => s.memory)
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
   const setCodingOpen = useApp((s) => s.setCodingOpen)
-  const [confirmUndo, setConfirmUndo] = useState(false)
+  // The task the confirmation names: that one is undone, even if the list changes while it is open.
+  const [confirmUndo, setConfirmUndo] = useState<{ id: string; title: string } | null>(null)
+  // Undoing it would then take newer work with it.
+  const undoStale = useWorkspace((s) => !!confirmUndo && undoableTask(s.tasks)?.id !== confirmUndo.id)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
   const [checksOpen, setChecksOpen] = useState(false)
@@ -160,7 +163,7 @@ function TopBar() {
       </Tooltip>
       <Tooltip content={undoTask ? `Put the project back to how it was before “${undoTask.title}”` : 'Nothing to undo yet'}>
         <span>
-          <Button className="h-9.5 px-3 text-sm" aria-label="Undo last task" disabled={!undoTask || running} onClick={() => setConfirmUndo(true)}>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Undo last task" disabled={!undoTask || running} onClick={() => undoTask && setConfirmUndo(undoTask)}>
             <Undo2 size={15} /> {label('Undo last task')}
           </Button>
         </span>
@@ -227,17 +230,18 @@ function TopBar() {
         <Settings size={17} />
       </IconButton>
       <Dialog
-        open={confirmUndo}
-        onOpenChange={setConfirmUndo}
+        open={!!confirmUndo}
+        onOpenChange={(open) => !open && setConfirmUndo(null)}
         title="Undo the last task?"
         footer={
           <>
-            <Button onClick={() => setConfirmUndo(false)}>Cancel</Button>
+            <Button onClick={() => setConfirmUndo(null)}>Cancel</Button>
             <Button
               variant="primary"
+              disabled={running || undoStale}
               onClick={() => {
-                setConfirmUndo(false)
-                void undo()
+                setConfirmUndo(null)
+                if (confirmUndo) void undo(confirmUndo.id)
               }}
             >
               <Undo2 size={14} /> Undo
@@ -246,9 +250,10 @@ function TopBar() {
         }
       >
         <p className="px-5 py-4 text-sm text-muted">
-          This puts your project back to exactly how it was before <b className="text-text">“{undoTask?.title}”</b>. Everything that task added or
+          This puts your project back to exactly how it was before <b className="text-text">“{confirmUndo?.title}”</b>. Everything that task added or
           changed will be removed.
         </p>
+        {undoStale && <p className="px-5 pb-4 text-sm text-warn">Your project has changed since you opened this. Close this box and try again.</p>}
       </Dialog>
     </header>
   )
@@ -326,6 +331,8 @@ function Conversation() {
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const [editing, setEditing] = useState<string | null>(null)
+  /** The message being added to "Things to always remember". */
+  const [remember, setRemember] = useState<string | null>(null)
   /**
    * How many of the oldest messages are not on the page yet. Laying out hundreds at once freezes the window for a second
    * or more, so a project opens at its newest ones, and the earlier ones are added while the owner scrolls up. It only
@@ -387,49 +394,60 @@ function Conversation() {
     running && status.phase === 'thinking' && last?.kind === 'assistant' && !!(last.reasoning || splitThink(last.text).reasoning)
 
   return (
-    <div
-      ref={ref}
-      className="min-h-0 flex-1 overflow-y-auto"
-      onScroll={(e) => {
-        const el = e.currentTarget
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-        if (hidden > 0 && !anchor.current && el.scrollTop < EARLIER_MARGIN) showEarlier(EARLIER_STEP)
-      }}
-      onPointerDown={(e) => {
-        // The scroll bar is about to be dragged: adding messages meanwhile would pull the page away under the pointer.
-        const el = e.currentTarget
-        if (hidden > 0 && e.target === el && e.nativeEvent.offsetX >= el.clientWidth) showEarlier(Infinity)
-      }}
-    >
-      <div className="mx-auto max-w-3xl space-y-5 px-6 py-6">
-        {(hidden ? timeline.slice(Math.min(hidden, timeline.length - 1)) : timeline).map((item) => {
-          if (item.kind === 'user') {
-            if (editing === item.id) return <EditRequest key={item.id} item={item} onClose={() => setEditing(null)} />
-            return <UserItem key={item.id} item={item} onEdit={setEditing} />
-          }
-          if (item.kind === 'assistant') {
-            const streaming = running && item.id === last?.id
-            return <AssistantItem key={item.id} item={item} streaming={streaming} thinking={streaming && status.phase === 'thinking'} />
-          }
-          return <NoticeItem key={item.id} item={item} running={running} />
-        })}
-        {running && status.phase !== 'idle' && !thoughtsShown && (
-          <div className="flex items-center gap-2.5 pl-9 text-[13px] text-muted">
-            {status.phase === 'waiting' ? (
-              <span className="size-2 rounded-full bg-warn" />
-            ) : (
-              <LoaderCircle size={15} className="animate-spin text-accent" />
-            )}
-            {status.text}
-          </div>
-        )}
+    <>
+      <div
+        ref={ref}
+        className="min-h-0 flex-1 overflow-y-auto"
+        onScroll={(e) => {
+          const el = e.currentTarget
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+          if (hidden > 0 && !anchor.current && el.scrollTop < EARLIER_MARGIN) showEarlier(EARLIER_STEP)
+        }}
+        onPointerDown={(e) => {
+          // The scroll bar is about to be dragged: adding messages meanwhile would pull the page away under the pointer.
+          const el = e.currentTarget
+          if (hidden > 0 && e.target === el && e.nativeEvent.offsetX >= el.clientWidth) showEarlier(Infinity)
+        }}
+      >
+        <div className="mx-auto max-w-3xl space-y-5 px-6 py-6">
+          {(hidden ? timeline.slice(Math.min(hidden, timeline.length - 1)) : timeline).map((item) => {
+            if (item.kind === 'user') {
+              if (editing === item.id) return <EditRequest key={item.id} item={item} onClose={() => setEditing(null)} />
+              return <UserItem key={item.id} item={item} onEdit={setEditing} onRemember={setRemember} />
+            }
+            if (item.kind === 'assistant') {
+              const streaming = running && item.id === last?.id
+              return <AssistantItem key={item.id} item={item} streaming={streaming} thinking={streaming && status.phase === 'thinking'} />
+            }
+            return <NoticeItem key={item.id} item={item} running={running} />
+          })}
+          {running && status.phase !== 'idle' && !thoughtsShown && (
+            <div className="flex items-center gap-2.5 pl-9 text-[13px] text-muted">
+              {status.phase === 'waiting' ? (
+                <span className="size-2 rounded-full bg-warn" />
+              ) : (
+                <LoaderCircle size={15} className="animate-spin text-accent" />
+              )}
+              {status.text}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+      <NotesDialog open={remember !== null} onOpenChange={(open) => !open && setRemember(null)} add={remember ?? ''} />
+    </>
   )
 }
 
 /** A request or a note. Memoised, like the replies: streamed text must not re-render the whole conversation. */
-const UserItem = memo(function UserItem({ item, onEdit }: { item: Extract<TimelineItem, { kind: 'user' }>; onEdit: (id: string) => void }) {
+const UserItem = memo(function UserItem({
+  item,
+  onEdit,
+  onRemember
+}: {
+  item: Extract<TimelineItem, { kind: 'user' }>
+  onEdit: (id: string) => void
+  onRemember: (text: string) => void
+}) {
   return (
     <div className="group flex flex-col items-end gap-1" data-task-request={item.taskId}>
       {item.note && (
@@ -446,7 +464,7 @@ const UserItem = memo(function UserItem({ item, onEdit }: { item: Extract<Timeli
         </div>
       ) : null}
       <div className="max-w-[85%] rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-[14px] whitespace-pre-wrap">{item.text}</div>
-      <MessageActions item={item} copyText={item.text} onEdit={() => onEdit(item.id)} />
+      <MessageActions item={item} copyText={item.text} onEdit={() => onEdit(item.id)} onRemember={item.text.trim() ? () => onRemember(item.text) : undefined} />
     </div>
   )
 })
@@ -518,7 +536,7 @@ const AssistantItem = memo(function AssistantItem({
  * Copy, Delete, and (on the latest request) Edit and Run again. A Delete that can't be used says
  * why when clicked, rather than being greyed out with no reason.
  */
-function MessageActions({ item, copyText, onEdit }: { item: TimelineItem; copyText: string; onEdit?: () => void }) {
+function MessageActions({ item, copyText, onEdit, onRemember }: { item: TimelineItem; copyText: string; onEdit?: () => void; onRemember?: () => void }) {
   const deleteItem = useWorkspace((s) => s.deleteItem)
   const redo = useWorkspace((s) => s.redo)
   const [copied, setCopied] = useState(false)
@@ -547,6 +565,11 @@ function MessageActions({ item, copyText, onEdit }: { item: TimelineItem; copyTe
       {copyText && (
         <IconButton label={copied ? 'Copied' : 'Copy'} onClick={copy}>
           {copied ? <Check size={13} /> : <Copy size={13} />}
+        </IconButton>
+      )}
+      {onRemember && (
+        <IconButton label="Remember this" onClick={onRemember}>
+          <NotebookPen size={13} />
         </IconButton>
       )}
       {canRedo && onEdit && item.kind === 'user' && (
