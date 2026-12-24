@@ -33,6 +33,7 @@ import { pythonOf } from '../server/launch'
 import { applyInputNames, stageInputs, type OwnFolders } from './inputs'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { ConnectionLost, openOutcomeSocket, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
+import { freshScores } from './scoreFresh'
 import { buildScoreSpec, parseScoreLine, type ScoreSummary } from './scoreScripts'
 import pythonScript from './score_images.py?raw'
 import { NEWER_TEXT, ScoreStore } from './scoreStore'
@@ -190,7 +191,7 @@ export class ScoreService extends EventEmitter {
       // The page stays usable; scoring is off with this reason.
       return { entries: [], pureA: null, blocked: (e as Error).message, setupProblem: this.setupProblem(), sweepServerVersion: null }
     }
-    const entries = read.file ? Object.values(read.file.entries) : []
+    const entries = read.file ? Object.values(read.file.entries).map((e) => freshScores(job, e)) : []
     let pureA: PureARender | null = null
     const render = read.file?.pureARender
     if (render && rendersFit(job, render) && (await this.filesExist(job.id, render.files))) pureA = render

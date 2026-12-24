@@ -32,11 +32,13 @@ found before you crop.
 5. **Adjust the crop settings.** The dashed box moves straight away. If you change the words or the
    **Finding it** settings, click **Preview** again (a Preview still running stops after the picture it's on,
    so you can start the new one straight away).
-6. Click **Crop…**, pick a folder, and every picture is cropped and saved there with the same file name and
-   format. Your originals are never changed: names follow the same rules as
+6. Click **Crop…**, pick a folder, and every picture is cropped and saved there with the same file name. Your
+   originals are never changed: names follow the same rules as
    [Save all](Image-Preparer-Comparing-and-Saving#saving), so `_prepared` is added rather than write over any
-   picture in the list (selected or not), and the app asks *Replace files?* before writing over other files.
-   Pictures where nothing was found are skipped, and the first 10 of them listed, when it's done.
+   picture in the list (selected or not), and the app asks *Replace files?* before writing over other files. The type follows
+   [File types](Image-Preparer-Comparing-and-Saving#file-formats), and each picture's
+   [caption](Image-Preparer-Comparing-and-Saving#captions) is copied with it. Pictures where nothing was found
+   are skipped, and the first 10 of them listed, when it's done; their captions are not copied.
 
 **Close** (or Esc) closes the screen straight away, even while a Preview is running or the AI is still
 loading, and frees the graphics memory the AI used as soon as that finishes.
@@ -70,6 +72,12 @@ selected. The note under the tick box shows the global values and how many pictu
 | **Measured against** | What the percentage is of. **The final crop** (default): what was found sits inside a border that's that share of the output. **The found area**: a share of the found area's size. **The whole picture**: a share of the picture's size. |
 | **Shape limit** | Never crop narrower or wider than this shape (default 2:3 / 3:2). A crop that would be too tall is made wider; one that would be too wide is made taller. It only ever grows, and stays inside the picture. The choices are **Off**, 1:1, 4:5 / 5:4, 3:4 / 4:3, 2:3 / 3:2 and 9:16 / 16:9. |
 | **Divisible by** | Grows the crop so its width and height are multiples of this number, for example 8, 16 or 64 for training (1 to 1024, default 1). 1 turns it off. If the picture is too small to grow that far, the largest multiple that still covers what was found is used; if none does, that side keeps the picture's full size and **is not a multiple**. The line under the preview shows the crop size. |
+
+### Saving
+
+| Setting | What it does |
+| --- | --- |
+| **File types** | **Training-ready** (the default) saves TIFF as PNG and `.jpe` and `.jfif` as `.jpg`. **Keep each picture's type** changes none. It is the same setting as beside **Save all…** on the main screen. |
 
 Everything on this screen is remembered for next time.
 
