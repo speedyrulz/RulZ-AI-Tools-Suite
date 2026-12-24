@@ -27,18 +27,6 @@ import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { Badge, Button, Sheet, Spinner } from './ui'
 
-/** The bible entry the Bible tab opens by itself when it is shown (a waiting text of an entry was opened from the list). */
-let wantedEntry: string | null = null
-export const requestEntry = (id: string): void => {
-  wantedEntry = id
-}
-/** Takes the entry asked for (once). */
-export function takeWantedEntry(): string | null {
-  const id = wantedEntry
-  wantedEntry = null
-  return id
-}
-
 /**
  * Opens the project and the scene or entry a waiting text belongs to, and goes there (as a search result does). When the
  * project or the file can't be opened the owner is told and stays where they are; a project opened only for this is closed again.
@@ -63,7 +51,7 @@ async function openText(d: WaitingDraft): Promise<boolean> {
   if (!(await editor.getState().open(d.folder, d.path))) return giveUp(editor.getState().loadError || 'It could not be opened. Settle the text that is open first.')
   useUi.getState().go('workspace')
   if (entryId) {
-    requestEntry(entryId)
+    useUi.getState().requestEntry(entryId)
     useUi.getState().setTab('bible')
   } else {
     useUi.getState().setScene(scene!.id)

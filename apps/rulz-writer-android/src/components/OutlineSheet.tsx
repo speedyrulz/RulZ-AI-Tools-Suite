@@ -1,10 +1,11 @@
-import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, ListPlus, Plus, Share2, Smartphone, Sparkles, Trash2, Undo2 } from 'lucide-react'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, FolderInput, ListPlus, Plus, Search, Share2, Smartphone, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import type { NovelChapter, NovelOutline, NovelScene, SceneStatus } from '@shared/novel'
+import type { NovelChapter, NovelScene, SceneStatus } from '@shared/novel'
 import { findChapter, findScene } from '@shared/novelOutline'
-import { scenePath, SCENE_STATUSES, addChapterOps, addSceneOps, chapterEdit, moveChapterOps, moveSceneOps, renameChapterEdit, renameSceneEdit, sceneEdit, setBeatsEdit, setStatusOps, statusLabel, type OutlineEdit } from '../lib/outlineOps'
+import { scenePath, SCENE_STATUSES, addChapterOps, addSceneOps, chapterEdit, moveChapterOps, moveProblem, moveSceneOps, renameChapterEdit, renameSceneEdit, sceneEdit, setBeatsEdit, setStatusOps, statusLabel, type OutlineEdit } from '../lib/outlineOps'
 import { cn, formatNumber } from '../lib/format'
+import { filterOutline, type FilteredChapter } from '../lib/outlineFilter'
 import { needsComputerLine } from '../lib/waiting'
 import { startPlanChapters, startPlanScenes, startSummarizeChapter, startSummarizeScene } from '../stores/actions'
 import { useHasUnsent } from '../stores/draftSync'
@@ -12,6 +13,7 @@ import { useManuscriptExport } from '../stores/manuscriptExport'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { ExportSheet } from './ExportSheet'
+import { MoveSceneSheet } from './MoveSceneSheet'
 import { WhyOff } from './NeedsComputer'
 import { Badge, Button, Field, IconButton, Input, Select, Sheet, Textarea } from './ui'
 
@@ -29,6 +31,8 @@ type Ask =
   | { kind: 'delete-scene'; id: string }
   | { kind: 'delete-chapter'; id: string }
   | null
+
+const FILTERED = 'Clear the filter to move up or down.'
 
 let asked = 0
 
@@ -62,7 +66,7 @@ const statusTone = (s: SceneStatus): 'neutral' | 'warn' | 'ok' | 'accent' => (s 
  * rows, and they are not drawn again for every key.
  */
 const ChapterList = memo(function ChapterList({
-  outline,
+  chapters,
   words,
   folder,
   sceneId,
@@ -71,7 +75,7 @@ const ChapterList = memo(function ChapterList({
   onMenu,
   onAsk
 }: {
-  outline: NovelOutline
+  chapters: FilteredChapter[]
   words: Record<string, number>
   folder: string
   sceneId: string | null
@@ -80,12 +84,12 @@ const ChapterList = memo(function ChapterList({
   onMenu: (menu: Menu) => void
   onAsk: (ask: Ask) => void
 }) {
-  return outline.chapters.map((chapter, ci) => (
+  return chapters.map(({ chapter, number, scenes }) => (
     <section key={chapter.id} className="rounded-2xl border border-border bg-panel p-1.5">
       <div className="flex items-center">
         <button className="min-w-0 flex-1 rounded-xl px-3 py-2.5 text-left active:bg-hover disabled:pointer-events-none" disabled={fromCopy} onClick={() => onMenu({ kind: 'chapter', id: chapter.id })}>
           <div className="truncate text-[16px] font-medium">
-            {ci + 1}. {chapter.title}
+            {number}. {chapter.title}
           </div>
           {(chapter.act || chapter.summary) && <div className="truncate text-[12.5px] text-faint">{[chapter.act, chapter.summary].filter(Boolean).join(' · ')}</div>}
         </button>
@@ -93,9 +97,9 @@ const ChapterList = memo(function ChapterList({
           <Ellipsis size={18} />
         </IconButton>
       </div>
-      {chapter.scenes.map((scene) => (
+      {scenes.map((scene) => (
         <div key={scene.id} className={cn('flex items-center rounded-xl', scene.id === sceneId && 'bg-accent-soft')}>
-          <button className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left active:bg-hover" onClick={() => onPick(scene.id)}>
+          <button aria-current={scene.id === sceneId ? 'true' : undefined} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left active:bg-hover" onClick={() => onPick(scene.id)}>
             <ChevronRight size={15} className="shrink-0 text-faint" />
             <span className="min-w-0 flex-1 truncate text-[15px]">{scene.title}</span>
             <UnsentMark folder={folder} path={scenePath(scene)} />
@@ -116,6 +120,17 @@ const ChapterList = memo(function ChapterList({
   ))
 })
 
+/**
+ * Puts the current scene in the middle of the sheet. A ref of the sheet's content, so it runs once each time the sheet
+ * appears and never moves the list under the finger later.
+ */
+function showCurrent(content: HTMLDivElement | null): void {
+  const row = content?.querySelector<HTMLElement>('[aria-current="true"]')
+  const box = content?.parentElement
+  if (!row || !box) return
+  box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - (box.clientHeight - row.offsetHeight) / 2
+}
+
 /** The chapters and scenes of the open project: pick a scene to write, and change the outline. */
 export function OutlineSheet() {
   const open = useUi((s) => s.outlineOpen)
@@ -130,6 +145,30 @@ export function OutlineSheet() {
   const [menu, setMenu] = useState<Menu>(null)
   const [ask, setAsk] = useState<Ask>(null)
   const [trashOpen, setTrashOpen] = useState(false)
+  /** The scene being moved to another chapter. */
+  const [moving, setMoving] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState<SceneStatus | ''>('')
+  // The field answers at once; a long list follows.
+  const wanted = useDeferredValue(query)
+  const list = useMemo(() => (state ? filterOutline(state.outline, wanted, status) : null), [state, wanted, status])
+  const filtering = query.trim() !== '' || status !== ''
+  const content = useRef<HTMLDivElement | null>(null)
+  const attach = useCallback((node: HTMLDivElement | null) => {
+    content.current = node
+    showCurrent(node)
+  }, [])
+  /** A changed filter starts its list at the top. */
+  const toTop = (): void => {
+    const box = content.current?.parentElement
+    if (box) box.scrollTop = 0
+  }
+  // The filter does not outlive the sheet, or the project.
+  const folder = state?.folder
+  useEffect(() => {
+    setQuery('')
+    setStatus('')
+  }, [open, folder])
   // One edit at a time: a second tap or Enter while the first is in flight would send the same change again.
   const sending = useRef(false)
   const pick = useCallback(
@@ -139,7 +178,7 @@ export function OutlineSheet() {
     },
     [setScene, setOpen]
   )
-  if (!state) return null
+  if (!state || !list) return null
   const { outline } = state
 
   const run = async (ops: OutlineEdit['ops'] | null): Promise<boolean> => (ops ? patch(ops) : false)
@@ -224,8 +263,39 @@ export function OutlineSheet() {
         title="Chapters and scenes"
         description={state.project.title}
       >
-        <div className="space-y-4 px-3 pb-6">
-          <div className="flex flex-wrap gap-2 px-1">
+        <div ref={attach} className="space-y-3 px-3 pb-6">
+          {outline.chapters.length > 0 && (
+            // Stays at the top: the sheet opens further down, at the current scene.
+            <div className="sticky top-0 z-10 -mx-3 bg-panel px-3 pb-2">
+              <div className="flex gap-2">
+                <div className="relative min-w-0 flex-1">
+                  <Search size={16} className="pointer-events-none absolute top-3.5 left-3 text-faint" aria-hidden />
+                  <Input aria-label="Find a scene" placeholder="Find a scene" enterKeyHint="search" className="pr-10 pl-9" value={query} onChange={(e) => (setQuery(e.target.value), toTop())} />
+                  {query && (
+                    <IconButton label="Clear the text" className="absolute top-0 right-0" onClick={() => (setQuery(''), toTop())}>
+                      <X size={16} />
+                    </IconButton>
+                  )}
+                </div>
+                <div className="w-32 shrink-0">
+                  <Select aria-label="Status" value={status} onChange={(e) => (setStatus(e.target.value as SceneStatus | ''), toTop())}>
+                    <option value="">All scenes</option>
+                    {SCENE_STATUSES.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+              {filtering && (
+                <p className="px-1 pt-1.5 text-[12.5px] text-faint" role="status">
+                  {formatNumber(list.shown)} of {formatNumber(list.total)} scenes
+                </p>
+              )}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2 px-1">
             <Button size="sm" disabled={fromCopy} onClick={() => setAsk({ kind: 'new-chapter', value: '' })}>
               <Plus size={15} /> Chapter
             </Button>
@@ -243,7 +313,8 @@ export function OutlineSheet() {
           {fromCopy && <WhyOff className="px-2">{needsComputerLine('outline')}</WhyOff>}
           {state.blocked && <p className="rounded-lg border border-danger-border bg-danger-bg p-3 text-[14px] text-danger-text">The computer couldn’t read this project’s files ({state.blocked}). It is read-only until that is fixed there.</p>}
           {outline.chapters.length === 0 && <p className="px-2 py-8 text-center text-[14px] text-faint">No chapters yet. Add one, or plan them with the AI.</p>}
-          <ChapterList outline={outline} words={state.words} folder={state.folder} sceneId={sceneId} fromCopy={fromCopy} onPick={pick} onMenu={setMenu} onAsk={setAsk} />
+          {filtering && list.chapters.length === 0 && outline.chapters.length > 0 && <p className="px-2 py-8 text-center text-[14px] text-faint">No scene matches. Try other words or another status.</p>}
+          <ChapterList chapters={list.chapters} words={state.words} folder={state.folder} sceneId={sceneId} fromCopy={fromCopy} onPick={pick} onMenu={setMenu} onAsk={setAsk} />
           {state.missing.length > 0 && <p className="px-2 text-[12.5px] text-warn">Missing on the computer: {state.missing.join(', ')}.</p>}
           {state.orphans.length > 0 && <p className="px-2 text-[12.5px] text-faint">Not in the outline: {state.orphans.join(', ')}. Add them on the computer.</p>}
         </div>
@@ -265,12 +336,17 @@ export function OutlineSheet() {
             <div className="grid grid-cols-2 gap-2">
               <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-scene', key: ++asked, id: menuScene.id, value: menuScene.title, before: menuScene.title }))}>Rename</Button>
               <Button onClick={() => (setMenu(null), setAsk({ kind: 'beats', key: ++asked, id: menuScene.id, value: menuScene.beats, before: menuScene.beats }))}>Edit beats</Button>
-              <Button disabled={!moveSceneOps(outline, menuScene.id, -1)} onClick={() => void run(moveSceneOps(outline, menuScene.id, -1))}>
+              <Button disabled={filtering || !moveSceneOps(outline, menuScene.id, -1)} onClick={() => void run(moveSceneOps(outline, menuScene.id, -1))}>
                 <ArrowUp size={16} /> Move up
               </Button>
-              <Button disabled={!moveSceneOps(outline, menuScene.id, 1)} onClick={() => void run(moveSceneOps(outline, menuScene.id, 1))}>
+              <Button disabled={filtering || !moveSceneOps(outline, menuScene.id, 1)} onClick={() => void run(moveSceneOps(outline, menuScene.id, 1))}>
                 <ArrowDown size={16} /> Move down
               </Button>
+              <Button className="col-span-2" disabled={!!moveProblem(outline, menuScene.id)} onClick={() => (setMenu(null), setMoving(menuScene.id))}>
+                <FolderInput size={16} /> Move to chapter
+              </Button>
+              {moveProblem(outline, menuScene.id) && <p className="col-span-2 text-[12.5px] text-faint">{moveProblem(outline, menuScene.id)}</p>}
+              {filtering && <p className="col-span-2 text-[12.5px] text-faint">{FILTERED}</p>}
               <Button onClick={() => (setMenu(null), void startSummarizeScene(menuScene.id))}>
                 <Sparkles size={16} /> Summarize
               </Button>
@@ -291,12 +367,13 @@ export function OutlineSheet() {
               <Button onClick={() => (setMenu(null), setAsk({ kind: 'new-scene', chapterId: menuChapter.id, value: '' }))}>
                 <Plus size={16} /> Add a scene
               </Button>
-              <Button disabled={!moveChapterOps(outline, menuChapter.id, -1)} onClick={() => void run(moveChapterOps(outline, menuChapter.id, -1))}>
+              <Button disabled={filtering || !moveChapterOps(outline, menuChapter.id, -1)} onClick={() => void run(moveChapterOps(outline, menuChapter.id, -1))}>
                 <ArrowUp size={16} /> Move up
               </Button>
-              <Button disabled={!moveChapterOps(outline, menuChapter.id, 1)} onClick={() => void run(moveChapterOps(outline, menuChapter.id, 1))}>
+              <Button disabled={filtering || !moveChapterOps(outline, menuChapter.id, 1)} onClick={() => void run(moveChapterOps(outline, menuChapter.id, 1))}>
                 <ArrowDown size={16} /> Move down
               </Button>
+              {filtering && <p className="col-span-2 text-[12.5px] text-faint">{FILTERED}</p>}
               <Button onClick={() => (setMenu(null), void startSummarizeChapter(menuChapter.id))}>
                 <Sparkles size={16} /> Summarize
               </Button>
@@ -311,6 +388,7 @@ export function OutlineSheet() {
         )}
       </Sheet>
 
+      <MoveSceneSheet sceneId={moving} onClose={() => setMoving(null)} />
       <AskSheet ask={ask} setAsk={setAsk} onSubmit={() => void submit()} onUseMine={() => void useMine()} sceneTitle={(id) => sceneOf(id)?.title ?? 'this scene'} chapterTitle={(id) => chapterOf(id)?.title ?? 'this chapter'} sceneCount={(id) => chapterOf(id)?.scenes.length ?? 0} />
       <TrashSheet open={trashOpen} onOpenChange={setTrashOpen} />
       <ExportSheet />

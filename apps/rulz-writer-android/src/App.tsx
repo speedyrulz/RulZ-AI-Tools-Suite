@@ -23,7 +23,8 @@ import { listenForGuidedChanges, useGuided } from './stores/guided'
 import { useGoals } from './stores/goals'
 import { useChapterCheck } from './stores/chapterCheck'
 import { useInterview } from './stores/interview'
-import { anyJobRunning, useJobs } from './stores/jobs'
+import { useJobs } from './stores/jobs'
+import { useJobWatch, watchBusy } from './stores/jobWatch'
 import { useLink } from './stores/link'
 import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
@@ -63,6 +64,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     void useAdventure.getState().load()
     void useAdventure.getState().refresh()
     void afterConnect(async () => {
+      // First: the screens below forget the finished jobs they are shown.
+      void useJobWatch.getState().checkGuided()
       const project = useProject.getState().state
       if (!project) return
       if (useUi.getState().tab === 'guided') void useGuided.getState().refresh()
@@ -71,9 +74,9 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   })
   let active = true
   const updateBackoff = (): void => {
-    link.backgroundIdle = !active && !anyJobRunning(useJobs.getState().jobs)
+    link.backgroundIdle = !active && !watchBusy()
   }
-  useJobs.subscribe(updateBackoff)
+  useJobWatch.subscribe(updateBackoff)
   const setActive = (now: boolean): void => {
     active = now
     updateBackoff()
