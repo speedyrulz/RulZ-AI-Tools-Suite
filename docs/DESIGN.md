@@ -23,7 +23,7 @@ with the code that depends on it.
 4. **Ask an AI**: sends the knowledge for the chosen model, the dataset summary, the recommendation and/or the run
    analysis to Claude Code, Codex, Grok Build or Antigravity (the user's choice), read-only, and shows the answer.
 
-No torch, no GPU. Dependencies: `nicegui>=4.0,<5`, `pyyaml`, `pillow`. Python 3.11+ (NiceGUI 4 needs it).
+No torch, no GPU. Dependencies: `nicegui>=4.0,<5`, `pyyaml`, `pillow>=13.0.0` and, on Windows, `pystray` for the tray icon. Python 3.11+ (NiceGUI 4 needs it).
 
 ## Layout
 
@@ -41,6 +41,8 @@ apps/RulZ-AI-Trainer-Optimizer/
     __main__.py  main.py         # NiceGUI app, port search from 8775, /api/rulz-ping; reads the knowledge ahead
     hostcheck.py                 # Host header check (DNS rebinding) while listening on loopback
     settings.py                  # app settings (see "Settings")
+    depcheck.py                  # do the installed libraries match requirements.txt (the start files ask it)
+    thumbs.py                    # small copies of probe and sample images for the grids
     knowledge.py                 # load + validate the knowledge base
     dataset_scan.py              # scan dataset folders
     caption_check.py             # warnings about caption files (no trigger, too short or long, fixed traits)
@@ -69,6 +71,8 @@ apps/RulZ-AI-Trainer-Optimizer/
     static/                      # icon.png, logo-dark.png, logo-light.png (served by the app)
     ui/ __init__.py  theme.py  common.py  recommend_page.py  runs_page.py  advisor_page.py  knowledge_page.py
         settings_page.py
+        new/frame.py  new/icons.py  new/style.py   # the new look (preview): rail, icons, stylesheet
+        design/tokens.json  design/SOURCE.md       # the suite's design tokens and where they come from
   tools/snapshot_trainer_keys.py # regenerates trainer_keys.py from apps/RulzTrainer/rulztrainer/config.py and
                                  # race_keys.py from its race.py (read as text: it imports torch); --race-only
                                  # writes race_keys.py alone
@@ -288,7 +292,7 @@ def load_yaml(text: str)                       # yaml.safe_load with the fast C 
     @property image_count: int
     def captions_ok(...) -> bool             # >= 80% captioned, counted as the model reads captions
 def scan(folders: list[Path], *, caption_ext: str = ".txt") -> DatasetScan
-    # images: .png .jpg .jpeg .webp .bmp; videos: .mp4 .mov .mkv .webm; recursive (os.walk) over every sub-folder,
+    # images: .png .jpg .jpeg .webp .bmp and .avif (where Pillow can read it); videos: .mp4 .mov .mkv .webm .avi .m4v; recursive (os.walk) over every sub-folder,
     # skipping hidden folders and files (a leading dot) and excluded_by_look; PIL only. A JPEG is decoded at reduced size
     # for its hash, and the size and hash of a file with the same path, mtime and byte count are remembered for the
     # process (KEEP_MEASURED), so a second scan decodes only new images; captions are read every time
@@ -436,8 +440,9 @@ def available() -> dict[str, Path | None]        # shutil.which per CLI (claude,
     # 30 s while PATH stays the same (ask() looks for itself); forget_available() makes it look again
 def build_context(k, model_id, *, scan=None, rec=None, run=None, findings=None, proposals=None, question="") -> str
     # Markdown: the model's knowledge (summary, facts, base, flaws, open questions with confidence), dataset summary,
-    # recommendation table, run analysis. The user's own data goes without local paths (folders as a count) and with
-    # <trigger> for the trigger word and the dataset folder names (_Private); knowledge and question as they are
+    # recommendation table, run analysis. The user's own data goes without folder paths (a folder is "(local folder)", a
+    # file keeps its name) and with <trigger> for the trigger word and the dataset folder names (_Private); knowledge
+    # and question as they are
 def ask(provider: str, context: str, question: str, model: str | None = None, timeout: int = 600) -> AdvisorResult
     # writes context to a fresh temp folder as advisor_context.md and runs the CLI there, read-only:
     #   claude: claude -p "<instruction>" --permission-mode plan --output-format text [--model m]
@@ -692,7 +697,8 @@ def framing_view(report, knowledge) -> FramingView
 `settings.json` in `%APPDATA%/RulZ-AI-Trainer-Optimizer/` (Windows) or `~/.config/rulz-ai-trainer-optimizer/`:
 `trainer_dir`, `advisor` (`claude|codex|grok|agy|none`), `advisor_model` per provider, `export_dir` (default
 `<trainer_dir>/configs` when known, else `~/Documents/RulZ AI Trainer Optimizer`), `run_roots` (extra folders),
-`last` (last model, folders, goals). Written atomically (a unique temporary file in the same folder, then
+`last` (last model, folders, goals), `dark_mode` (`dark|light`), `look_chosen`, `host`, `port`, `ui` (written only when
+it is `new`) and `recent_runs` (the new look's rail; written only when there are any). Written atomically (a unique temporary file in the same folder, then
 `os.replace`). A damaged or unreadable file is kept aside (`settings.json.broken-<time>` / `.unread-<time>`: renamed,
 else copied); when that fails too the file is left untouched, `settings.save()` returns `False` instead of writing
 (`True` when written) and `settings.is_protected()` is true.

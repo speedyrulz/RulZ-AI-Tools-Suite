@@ -161,7 +161,9 @@ def _other_variant(model, chosen_path: str | None, base: dict) -> dict | None:
         return None
     # the trainer reads transformer_file only with model_source files
     named = (base.get('model_source') == 'files' and base.get('transformer_file')) or base.get('model_path')
-    explicit = next((p for p, v in variants.items() if v.get('id') == base.get('zimage_variant')), None)
+    explicit = None
+    if model.id == 'zimage':  # the trainer ignores the setting for every other model
+        explicit = next((p for p, v in variants.items() if v.get('id') == base.get('zimage_variant')), None)
     if model.id == 'zimage' and not explicit and named:  # the trainer's rule: turbo in the name, but not de-turbo
         last = re.split(r'[\\/]', str(named).strip().rstrip('\\/'))[-1].lower()
         turbo = 'turbo' in last and not re.search(r'de[-_ ]?turbo', last)
