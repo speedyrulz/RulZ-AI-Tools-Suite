@@ -588,9 +588,8 @@ class UndoMixin:
         args = (step_id, lo, hi)
         if op != "U":  # every column's value must be there (an update's columns were read per change)
             marks = ",".join("?" * len(cols))
-            have = self.one(f"SELECT COUNT(*) FROM {run.replace(' WHERE ', ' JOIN undo_values v ON '
-                                                                 'v.change_id=c.id WHERE ', 1)} "
-                            f"AND v.col IN ({marks})", (*args, *cols))[0]
+            joined = run.replace(" WHERE ", " JOIN undo_values v ON v.change_id=c.id WHERE ", 1)
+            have = self.one(f"SELECT COUNT(*) FROM {joined} AND v.col IN ({marks})", (*args, *cols))[0]
             if have != n * len(cols):
                 raise _Slow()
 

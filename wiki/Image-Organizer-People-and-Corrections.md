@@ -18,12 +18,12 @@ Tick the small circle on any tile (or `Ctrl`+click, or `Shift`+click for a range
 | **Hide / Unhide** | Remove people you don't care about from the page (tick **Show hidden people** to see them). Their photos still show on **Photos**, and you can still search for them. |
 | **Ungroup** | Dissolve wrong groups. Their faces become unassigned, their names are removed, and they won't be regrouped together automatically. |
 
-Right-click a person for **Open**, **Rename...** (or **Add a name...**), **Merge with...** (pick the other person from a list; it asks before merging and says which name is kept; `Ctrl+Z` undoes a merge, see [[Undo|Image-Organizer-Undo]]), **Show photos in timeline** (named people only), **Hide / Unhide** and **Ungroup...**. With several people selected, right-click offers **Merge *n* people** (for example *Merge 3 people*) and **Hide / unhide**.
+Right-click a person for **Open**, **Rename...** (or **Add a name...**), **Merge with...** (pick the other person from a list; it asks before merging and says which name is kept; `Ctrl+Z` undoes a merge, see [[Undo|Image-Organizer-Undo]]), **Show photos in timeline** (named people only), the [[exports|Image-Organizer-Exports-and-Sidecars]], **Hide / Unhide** and **Ungroup...**. With several people selected, right-click offers **Merge *n* people** (for example *Merge 3 people*) and **Hide / unhide**.
 
 ## A person's page
 ![A person's photos](images/image-organizer/person-photos.jpg)
 
-The buttons at the top are **Rename**, **Merge with...**, **Hide / Unhide** and a **More** menu with **Show in timeline** and **Ungroup this person...**. The back arrow (or clicking **People** in the sidebar again) returns to all people.
+The buttons at the top are **Rename**, **Merge with...**, **Export** (a training set, a family tree for named people, or XMP sidecars; see [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars]]), **Hide / Unhide** and a **More** menu with **Show in timeline** and **Ungroup this person...**. The back arrow (or clicking **People** in the sidebar again) returns to all people.
 
 It has these tabs:
 

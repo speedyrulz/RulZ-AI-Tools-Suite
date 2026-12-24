@@ -542,13 +542,11 @@ def resolve_model(cfg_model, revision: str | None = None):
 def load_tokenizer(cfg_model, src=None):
     """The tokenizer of model.path at model.revision (a hub repo: only its small metadata files, at the pinned
     snapshot; never the weights), or of an already resolved Source (resolve_model)."""
-    from transformers import AutoTokenizer
-
-    from rulzllm.source import resolve_source
+    from rulzllm.source import resolve_source, tokenizer_of
 
     if src is None:
         src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
-    return AutoTokenizer.from_pretrained(src.path)
+    return tokenizer_of(src.path)
 
 
 def build_data(cfg, job: Path | None, *, write: bool = True, src=None):
@@ -1044,8 +1042,13 @@ class Trainer:
         if not build.train:
             raise TrainError("no training samples: every sample was refused or held out (data.held_out.ids), nothing "
                              "to train")
+        unmatched = prepare.unmatched_ids(build.report)
+        if unmatched:
+            log.warning(unmatched)
         if not build.held_out:
-            note = "no held-out samples (data.held_out.every 0 and no ids): no held-out loss is measured"
+            why = "no ids" if not self.cfg.data.held_out.ids else "no ids that match a sample"
+            note = f"no held-out samples (data.held_out.every {self.cfg.data.held_out.every} and {why}): no held-out " \
+                   f"loss is measured"
             log.info(note)
             st.update(held_out_note=note)
         self.total = total_steps(lambda e: len(self.plan(e)), epochs=float(self.cfg.train.epochs or 0),
@@ -3118,6 +3121,7 @@ def check(config_path, job_dir=None) -> dict:
 
     try:
         cfg = rcfg.load(config_path)
+        evals.check_files(cfg)  # as run() does first
         build = build_data(cfg, Path(job_dir or cfg.output_dir), write=False)
         summ = prepare.summary(build)
         if build.report.get("cache"):
@@ -3126,7 +3130,7 @@ def check(config_path, job_dir=None) -> dict:
         out = {"ok": True, "name": cfg.name, "model": cfg.model.path, "base_format": cfg.model.base_format,
                "job_dir": str(job_dir or cfg.output_dir), "epochs": cfg.train.epochs, "max_steps": cfg.train.max_steps,
                "tokens_per_step": cfg.train.tokens_per_step, "training_hash": rcfg.training_hash(cfg),
-               "warnings": [warning] if warning else []}
+               "warnings": [w for w in (warning, prepare.unmatched_ids(build.report)) if w]}
         if not build.train:
             return {**out, "ok": False, "error": "no training samples: every sample was refused or held out",
                     "steps": 0, "data": summ}
@@ -3140,7 +3144,8 @@ def check(config_path, job_dir=None) -> dict:
 
         steps = total_steps(plan_len, epochs=float(cfg.train.epochs or 0), max_steps=cfg.train.max_steps)
         return {**out, "steps": steps, "steps_per_epoch": plan_len(0), "data": summ}
-    except (rcfg.ConfigError, DataError, LoadError, OSError, ValueError, yaml.YAMLError) as e:
+    except (rcfg.ConfigError, DataError, LoadError, evals.ProbeFileError, evals.PairsError, OSError, ValueError,
+            yaml.YAMLError) as e:
         return {"ok": False, "error": str(e) or type(e).__name__}
     except Exception as e:  # noqa: BLE001  (--check always answers with one JSON line)
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
@@ -3399,8 +3404,12 @@ def fit_check_main(config_path: Path, *, job_dir=None, out_path: Path | None = N
         except OSError:
             pass
         return 1
-    _write_json(out_path, answer)
-    print(json.dumps(answer))
+    print(json.dumps(answer), flush=True)
+    try:  # after the print: a path that cannot be written must not cost the measurement
+        _write_json(out_path, answer)
+    except OSError as e:
+        print(f"fit check: could not write {out_path}: {e}", file=sys.stderr)
+        return 1
     return 0
 
 
