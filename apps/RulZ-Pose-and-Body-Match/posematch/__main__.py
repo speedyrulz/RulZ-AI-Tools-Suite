@@ -194,13 +194,15 @@ def _describe(summary: IndexSummary) -> list[str]:
         lines.append(f"warning: source is missing, its files were kept as they were: {path}")
     for path, problem in summary.incomplete_sources:
         lines.append(
-            f"warning: source could not be listed completely, its files were kept as they were: "
-            f"{path} ({problem})"
+            f"warning: source could not be listed completely, the images that were found "
+            f"were added, and files no longer seen were kept: {path} ({problem})"
         )
     if summary.not_listed:
         lines.append(f"{summary.not_listed} files were skipped because they could not be reached")
     for path in summary.unusable_names:
         lines.append(f"warning: skipped, its name has a character that cannot be saved; rename it: {path}")
+    if summary.thumbnails_failed:
+        lines.append(f"warning: {summary.thumbnails_failed} thumbnails could not be written")
     load = "not loaded" if summary.model_load_s is None else f"{summary.model_load_s:.2f} s"
     lines.append(f"time: {summary.seconds:.1f} s; model load: {load}")
     return lines
@@ -343,12 +345,12 @@ def _write_json(path: str, payload: dict) -> None:
 
 
 def _cmd_rank(data_dir: Path, args: argparse.Namespace) -> int:
-    if not (math.isfinite(args.pose_weight) and math.isfinite(args.facing_weight)
+    if not (math.isfinite(args.pose_weight + args.facing_weight)
             and args.pose_weight >= 0 and args.facing_weight >= 0
             and args.pose_weight + args.facing_weight > 0):
         return _error(
-            "--pose-weight and --facing-weight must be finite numbers that are not negative, "
-            "and not both zero", 2,
+            "--pose-weight and --facing-weight must be finite numbers of a sensible size that are "
+            "not negative, and not both zero", 2,
         )
     if args.top < 1:
         return _error("--top must be at least 1", 2)
@@ -429,8 +431,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             except (ValueError, OSError):
                 pass
     args = build_parser().parse_args(argv)  # argparse exits with 2 on bad arguments
+    if args.data_dir is not None and not args.data_dir.strip():
+        # An unset variable in a script: neither the default folder nor the current one is meant.
+        return _error("--data-dir is empty", 2)
     try:
-        data_dir = Path(args.data_dir) if args.data_dir else datadir.default_data_dir()
+        data_dir = Path(args.data_dir) if args.data_dir is not None else datadir.default_data_dir()
         if args.command == "library":
             if args.library_command == "add":
                 return _cmd_add(data_dir, args)

@@ -63,8 +63,8 @@ class HostError:
             return cls(
                 "load_failed", "The engine could not be loaded",
                 "The pose engine did not start, so nothing can be analysed. Check that its model "
-                f"files are installed ({_setup_step()} if they are not), then restart the app "
-                f"or choose the engine again. ({exc.message})", detail,
+                f"files are installed ({_setup_step()} if they are not), then choose the "
+                f"image again or press Analyse. ({exc.message})", detail,
             )
         if isinstance(exc, EngineAnalyseError):
             return cls(

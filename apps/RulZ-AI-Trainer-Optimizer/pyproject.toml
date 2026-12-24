@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
     "nicegui>=4.0,<5",
     "pyyaml>=6",
-    "pillow>=10",
+    "pillow>=13.0.0",
     "pystray>=0.19; sys_platform == 'win32'",
 ]
 

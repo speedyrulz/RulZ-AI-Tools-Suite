@@ -789,10 +789,15 @@ def build(state: AppState) -> None:
         finally:
             find_btn.enable()
             spinner.set_visibility(False)
+        unnamed = [p for p in paths if not common.showable(p)]  # a page cannot hold such a path
+        paths = [p for p in paths if common.showable(p)]
         options = {str(p): f"{p.name}  ({p.parent})" for p in paths}
         run_select.set_options(options, value=None)
         run_select.set_visibility(True)
         found_label.set_text(f"{len(paths)} run folder(s) found." if paths else "No runs found in these folders.")
+        if unnamed:
+            ui.notify(f"{len(unnamed)} run folder(s) left out: the name or path is not valid UTF-8 text. Rename the folder: "
+                      + ", ".join(common.shown(p) for p in unnamed[:3]), type="warning")
 
     find_btn.on_click(find)
 
@@ -862,7 +867,8 @@ def build(state: AppState) -> None:
                 detail_box.clear()
                 drop_retheme()
                 with detail_box:
-                    common.banner(f"Could not read this run: {e}", "error", "info")
+                    common.banner(f"Could not read this run: {common.shown(e)}", "error", "info")
+                    common.secondary_button("Try again", "refresh", lambda: open_run(path_text))
             return
         state.run, state.findings, state.focus = run, findings, "run"
         head["changed"] = changed
@@ -880,8 +886,23 @@ def build(state: AppState) -> None:
         state.changed()
         state.goto("advisor")
 
-    run_select.on_value_change(lambda e: open_run(e.value))
-    state.open_run = open_run
+    picking = {"quiet": False}  # the picker follows a run opened elsewhere: its change must not open it again
+
+    def pick(e: Any) -> Any:
+        return None if picking["quiet"] else open_run(e.value)
+
+    async def open_from_elsewhere(path_text: str) -> None:
+        """Open a run from the rail's recent runs, with the picker on it (empty when it is not in the list), so that
+        picking the run that was open before is a change again."""
+        picking["quiet"] = True
+        try:
+            run_select.set_value(path_text if path_text in run_select.options else None)
+        finally:
+            picking["quiet"] = False
+        await open_run(path_text)
+
+    run_select.on_value_change(pick)
+    state.open_run = open_from_elsewhere
 
     def model_of(run: Any) -> str | None:
         return run.arch or run.config.get("model_arch")

@@ -8,7 +8,7 @@ import re
 from .knowledge import Fix, Knowledge
 from .recommend import Goals, apply_operation, recommend
 from .trainer_keys import DEFAULTS
-from .runs import OOM_LINE, ProbePoint, Run, recorded_best_point
+from .runs import OOM_LINE, ProbePoint, Run, _number, recorded_best_point
 
 # Normalized scores below 20 indicate little likeness.
 NO_LIKENESS = 20.0
@@ -186,7 +186,7 @@ def detect(run: Run) -> list[Finding]:
     optimizer = str(run.config.get('optimizer', '')).lower()
     if optimizer.startswith(('automagic', 'keel')) and run.lr_series and sum(v < COLLAPSED_LR for _, v in run.lr_series) > len(run.lr_series) / 2:
         add('lr_collapsed', 'Automagic learning rate was below 1e-5 for most logged steps.', {})
-    if any(not math.isfinite(v) or v > DIVERGED_LOSS for _, v in run.loss_series) or any(DIVERGED_LINE.search(line) and DIVERGED_NOTICE not in line for line in run.errors) or (run.status.get('skipped_steps') or 0) > 0:
+    if any(not math.isfinite(v) or v > DIVERGED_LOSS for _, v in run.loss_series) or any(DIVERGED_LINE.search(line) and DIVERGED_NOTICE not in line for line in run.errors) or (_number(run.status.get('skipped_steps')) or 0) > 0:
         add('nan_or_diverged', 'The log indicates a non-finite or divergent loss.', {}, 'bad')
     if any(OOM_LINE.search(line) for line in run.errors) or OOM_LINE.search(json.dumps(run.status, default=str)):
         add('out_of_memory', 'The log or the run status reports an out-of-memory error.', {}, 'bad')

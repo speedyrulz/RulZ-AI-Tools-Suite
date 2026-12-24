@@ -9,7 +9,8 @@ node, with all of its settings. Added in version **0.2.0**.
 
 ## Using it
 
-Select pictures, click **Auto crop…**, type what to crop to (a face, a dog) and click **Preview** to see what was found before you crop.
+Select pictures, click **Auto crop…**, type what to crop to (a face, a dog) and click **Preview** to see what was
+found before you crop.
 
 <details>
 <summary>Show the steps</summary>
@@ -34,8 +35,8 @@ Select pictures, click **Auto crop…**, type what to crop to (a face, a dog) an
 6. Click **Crop…**, pick a folder, and every picture is cropped and saved there with the same file name and
    format. Your originals are never changed: names follow the same rules as
    [Save all](Image-Preparer-Comparing-and-Saving#saving), so `_prepared` is added rather than write over any
-   picture in the list (selected or not), and the app asks *Replace files?* before writing over other files. Pictures where
-   nothing was found are skipped and listed when it's done.
+   picture in the list (selected or not), and the app asks *Replace files?* before writing over other files.
+   Pictures where nothing was found are skipped, and the first 10 of them listed, when it's done.
 
 **Close** (or Esc) closes the screen straight away, even while a Preview is running or the AI is still
 loading, and frees the graphics memory the AI used as soon as that finishes.
@@ -68,13 +69,17 @@ selected. The note under the tick box shows the global values and how many pictu
 | **All sides** / **Top**, **Bottom**, **Left**, **Right** | How much room to leave around what was found, as a percentage (0 to 100%, default 10%). |
 | **Measured against** | What the percentage is of. **The final crop** (default): what was found sits inside a border that's that share of the output. **The found area**: a share of the found area's size. **The whole picture**: a share of the picture's size. |
 | **Shape limit** | Never crop narrower or wider than this shape (default 2:3 / 3:2). A crop that would be too tall is made wider; one that would be too wide is made taller. It only ever grows, and stays inside the picture. The choices are **Off**, 1:1, 4:5 / 5:4, 3:4 / 4:3, 2:3 / 3:2 and 9:16 / 16:9. |
-| **Divisible by** | Grows the crop so its width and height are multiples of this number, for example 8, 16 or 64 for training (1 to 1024, default 1). 1 turns it off. |
+| **Divisible by** | Grows the crop so its width and height are multiples of this number, for example 8, 16 or 64 for training (1 to 1024, default 1). 1 turns it off. If the picture is too small to grow that far, the largest multiple that still covers what was found is used; if none does, that side keeps the picture's full size and **is not a multiple**. The line under the preview shows the crop size. |
 
 Everything on this screen is remembered for next time.
 
 ## Setting it up
 
-The first time, the app offers to install what Auto crop needs: PyTorch for your GPU and the SAM 3.1 model (1.7 GB).
+The first time, the app offers to install what Auto crop needs: PyTorch for your GPU (about 3 GB,
+shared with Best quality) and the SAM 3.1 model (1.7 GB).
+
+Auto crop works best on an NVIDIA graphics card (GeForce 20-series or newer) and uses about 2 GB of its memory.
+Without one it still works, but much more slowly.
 
 <details>
 <summary>More details</summary>
@@ -87,13 +92,11 @@ The first time you click **Auto crop…**, a window called **Set up Auto crop** 
 | **Transformers and TorchVision**, which run SAM 3.1 | about 100 MB | The app's own `.venv` folder |
 | **The SAM 3.1 model** from [huggingface.co/unsloth/sam3.1](https://huggingface.co/unsloth/sam3.1) | 1.7 GB | `%LOCALAPPDATA%\RulZ\Image Preparer\models\sam3.1` |
 
-Click **Set up**. No Hugging Face account or sign-in is needed. When the download is done, the app checks the
-model file's size and checksum, so a broken download is never used. If something fails, click **Try again**; it
-only does the parts that are still missing. **Cancel**, Esc or closing the window stops the setup straight away,
-including a download in progress. See [Troubleshooting](Image-Preparer-Troubleshooting#auto-crop-problems).
+Click **Set up**. No Hugging Face account or sign-in is needed. When the download is done, the app checks
+the size and checksum of every model file, so a broken download is never used.
 
-Auto crop works best on an NVIDIA graphics card (GeForce 20-series or newer) and uses about 2 GB of its memory.
-Without one it still works, but much more slowly.
+If something fails, click **Try again**; it only does the parts that are still missing. **Cancel**, Esc or closing
+the window stops the setup straight away, including a download in progress. See [Troubleshooting](Image-Preparer-Troubleshooting#auto-crop-problems).
 
 SAM 3.1 is by Meta under the SAM License, which comes with the model download.
 

@@ -18,7 +18,7 @@ from posematch.library.store import is_supported
 
 from . import inputs, theme
 from .handover import handover_dir, to_qimage
-from .widgets import Button, DropZone, Label, SectionHeader
+from .widgets import Button, DropZone, SectionHeader, WrappedLabel
 
 # Which joints a line joins (drawing only; the joint names come from the shared contract).
 _EDGE_NAMES = (
@@ -267,6 +267,16 @@ class ImageView(QWidget):
                 p.drawEllipse(point, 2.5, 2.5)
 
 
+def _why_unusable(path: str) -> str:
+    """Why a dropped or chosen path is not used. (A folder can be named x.png.)"""
+    if os.path.isdir(path):
+        return "That is a folder. Drop one image here; add folders under Library."
+    if is_supported(path) and not os.path.isfile(path):
+        return f"{os.path.basename(path)} could not be found."
+    kinds = ", ".join(e.lstrip(".").upper() for e in SUPPORTED_EXTENSIONS)
+    return f"That file is not a supported image. Use one of: {kinds}."
+
+
 class InputPanel(QFrame):
     """Drop, browse or paste an image. ``input_chosen(path)`` says which file to analyse."""
 
@@ -304,8 +314,7 @@ class InputPanel(QFrame):
         self.drop_zone.body.addWidget(self.image_view, 1)
         col.addWidget(self.drop_zone, 1)
 
-        self.status = Label("", "ui", "muted")
-        self.status.setWordWrap(True)
+        self.status = WrappedLabel("", "ui", "muted")
         col.addWidget(self.status)
 
         self.browse_button.clicked.connect(self.browse)
@@ -374,8 +383,7 @@ class InputPanel(QFrame):
     def _on_dropped(self, files: list[str]) -> None:
         usable = [f for f in files if os.path.isfile(f) and is_supported(f)]
         if not usable:
-            kinds = ", ".join(e.lstrip(".").upper() for e in SUPPORTED_EXTENSIONS)
-            self.set_status(f"That file is not a supported image. Use one of: {kinds}.", "error")
+            self.set_status(_why_unusable(files[0]) if files else "There is no file to use.", "error")
             return
         self.use_path(usable[0])
         if len(files) > 1:
@@ -386,7 +394,7 @@ class InputPanel(QFrame):
         photo must not freeze the window). The analysis needs only the file, not the preview."""
         path = str(path)
         if not os.path.isfile(path) or not is_supported(path):
-            self.set_status("That file is not a supported image.", "error")
+            self.set_status(_why_unusable(path), "error")
             return
         if self._in_handover_folder(path):
             # A flipped copy the app made for dragging out: it is evicted and deleted later, so
