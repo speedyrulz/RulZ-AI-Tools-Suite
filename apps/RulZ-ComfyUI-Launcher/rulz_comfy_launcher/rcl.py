@@ -28,6 +28,7 @@ EXIT_REFUSED = 4
 EXIT_UNAVAILABLE = 5
 EXIT_WAIT_FAILED = 6
 EXIT_WAIT_TIMEOUT = 7
+EXIT_INTERRUPTED = 130    # Ctrl+C, the usual number for it
 
 REPLY_TIMEOUT = 30.0      # the launcher's RAM check before a start can take a few seconds
 CONNECT_TIMEOUT = 3.0     # a pipe that is there but busy
@@ -51,6 +52,7 @@ EPILOG = """exit codes:
      for rcl
   6  --wait: the configuration failed or stopped
   7  --wait: still not running when the time was up
+  130  stopped with Ctrl+C; a start that was already sent goes on in the launcher
 
 --status prints a JSON list: name, id, state, port, url, status, responding, checked.
 """
@@ -349,3 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     except RclError as exc:
         _say(exc.message, error=True)
         return exc.code
+    except KeyboardInterrupt:
+        _say("Interrupted. If the start was already sent, it goes on in the launcher." if data["cmd"] == "start"
+             else "Interrupted.", error=True)
+        return EXIT_INTERRUPTED
