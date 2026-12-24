@@ -59,6 +59,9 @@ const plain = (name: string): string => {
 
 const BLOCKED_NAMES = new Set(['.env', '.ssh', '.aws', '.gnupg', '.git', '.npmrc', '.netrc'])
 
+/** More names of key and secret files, as in Save to GitHub's own list. */
+const BLOCKED_FILES = /\.(env|jks|keystore|ppk|p8|kdbx|tfvars)$|\.tfstate(\.|$)|^service-account.*\.json$|^\.(envrc|dev\.vars|pypirc|yarnrc\.yml)$/
+
 /** The exact sensitive names (.ssh, .aws, .env.local, ...), without the word rules ("token", "secret", ...). */
 const isSensitiveFolderName = (name: string): boolean => {
   const n = plain(name)
@@ -72,6 +75,7 @@ export function isBlockedName(name: string): boolean {
     BLOCKED_NAMES.has(n) ||
     n.startsWith('.env.') ||
     /\.(pem|key|pfx|p12)$/.test(n) ||
+    BLOCKED_FILES.test(n) ||
     n.startsWith('id_') ||
     /secret|credential|token|password/.test(n)
   )

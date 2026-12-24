@@ -71,7 +71,8 @@ describe('keeping the computer awake', () => {
   it('is looked at with every broadcast, after a settings change and at the start, and wanted for each kind of work', () => {
     const index = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8').replaceAll('\r\n', '\n')
     expect(index).toContain('onBroadcast(() => awake.sync())')
-    expect(index).toMatch(/awake\.sync\(\)\n    return next\n/)
+    // Saving settings is a broadcast of its own.
+    expect(index).toMatch(/broadcast\('settings:changed', next\)\n    return next\n/)
     expect(index).toMatch(/void phone\.start\(\)\n  awake\.sync\(\)/)
     // isRunning stays true while a task waits for the owner's answer.
     expect(index).toContain('return !!session?.isRunning || batch.active || coding.active || (s.remoteEnabled && s.remoteStayAwake)')

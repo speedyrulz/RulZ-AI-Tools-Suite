@@ -640,7 +640,9 @@ current job (the canonical row, never twice). `Row`:
 "after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
 "job", "label", "added", "position" (0 first), "steps", "model", "adapter"}`. `After` (only to a browser on this PC,
 null otherwise, as the classic page shows it only there): `{"action": "nothing|sleep|hibernate|shutdown|command",
-"counting": bool, "seconds_left": int|null, "notice": "<last notice>"}`. `Autostop` (vast.ai instance only, else null):
+"counting": bool, "held": bool, "seconds_left": int|null, "notice": "<last notice>"}` (`counting`: a countdown runs or
+waits; `held`: it waits for a download from vast.ai, `seconds_left` is null then, and a full countdown starts when the
+download ends). `Autostop` (vast.ai instance only, else null):
 the Monitor's autostop box (`armed`, `seconds_left`, `can_stop`, the box's text).
 
 `rev` changes when anything in the answer except the live job's progress changes; the live job's progress comes from
@@ -746,12 +748,27 @@ Model card are phase 4.
 ### Settings (`/app/settings`)
 
 - `GET /api/v1/settings`: `{"local": bool, "history": {"folder", "missing", "moving"}, "notify": {"configured": bool,
-  "channels": n} , "after": After | null, "autostop": Autostop | null}`. No notification address is in it.
+  "channels": n} , "after": After | null, "autostop": Autostop | null, "pc": {"keep_awake": bool, "windows": bool}}`.
+  No notification address is in it. `pc.windows` is true when the settings under `pc` do anything here (Windows, not a
+  vast.ai instance): the page shows its "This PC" card only then.
 - Notifications, exactly as the classic dialog (`rulztrainer/notify.py`, `.rulz_settings.json` key `notify`), **local
   only**: `GET /api/v1/settings/notify` (the full settings, addresses included), `PUT /api/v1/settings/notify`,
   `POST /api/v1/settings/notify/test` `{"channel"}`.
 - When the queue ends, **local only**: `PUT /api/v1/settings/after` `{"action", "command"}`,
   `POST /api/v1/settings/after/cancel`.
+  - While only a download from vast.ai is in the way, the countdown is held (the action stays chosen) and a full one
+    starts when the download ends. Runs, sends, LoRA tests and rendering that are still going when it ends call the
+    action off.
+- This PC (`rulztrainer/awake.py`, `.rulz_settings.json` key `pc`, the classic Monitor's Queue section), **local only**:
+  `PUT /api/v1/settings/pc` `{"keep_awake": bool}` → `{"ok": true, "keep_awake": bool, "windows": bool}`; anything
+  else answers 400 `bad_request`, a vast.ai instance 409 `state`.
+  - `{"pc": {"keep_awake": true}}` is the default, also for a missing or broken value; other keys of the file, and
+    under `pc`, are kept.
+  - While it is on, the WebUI asks Windows not to go to sleep by itself (the display may) while a run is going, a queue
+    that is not paused has waiting runs, a LoRA test or scoring runs, a Render on this PC helper is switched on (idle or
+    not), the Fleet has active runs, or waiting runs in a queue that is not paused, a send is going, waiting or running
+    (not an interrupted one), a download from vast.ai is going, or the after-queue countdown is on (running or held). `rulztrainer.train` holds a request of its own for its run, so a
+    run that outlives the WebUI is covered. The request is dropped before the after-queue action.
 - The save folder of the Previous Runs (`history.plan_save_folder` / `apply_save_folder`): `PUT
   /api/v1/settings/history` `{"folder", "mode"}`, answered with the plan first as the classic does. Only the native
   folder dialog is local-only; a typed path is not.
@@ -810,8 +827,8 @@ Where the server differs from or adds to the text above:
   null, no files); `trim`, `report` and `comfyui` answer 409 for it.
 - **Local-only routes** (registered in `security.LOCAL_ONLY_ROUTES`, a proxied request gets 403 `local_only`):
   `GET|PUT /settings/notify`, `POST /settings/notify/test`, `PUT /settings/after`, `POST /settings/after/cancel`,
-  `POST /settings/pick-folder`. A notification address is never sent back: `GET` shows `url_masked` and `has_url`, and
-  a save with an empty `url` keeps the saved one.
+  `PUT /settings/pc`, `POST /settings/pick-folder`. A notification address is never sent back: `GET` shows
+  `url_masked` and `has_url`, and a save with an empty `url` keeps the saved one.
 - **Queue move**: `POST /queue/{entry}/move {"to": n}` (position, 0 first) uses the new `TrainQueue.move_to`.
 - **Per-run cache**: the server keeps the last 8 run ids' topic values (`live.RUN_CACHE_KEEP`); a ninth drops the
   oldest.

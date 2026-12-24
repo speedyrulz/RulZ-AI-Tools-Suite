@@ -321,7 +321,7 @@ def saved_dark() -> bool:
 
 
 def save_look(light: bool) -> None:
-    current = settings.load()
+    current = settings.load(strict=True)  # OSError: a locked file must not be replaced by the defaults
     current.theme = "light" if light else "dark"
     settings.save(current)
     app.config.dark = not light  # pages opened from now on start in this look (no flash of the other one)
@@ -370,10 +370,13 @@ class PageLook:
 
     def set(self, light: bool, save: bool = True) -> None:
         self.dark.set_value(not light)
-        if save:
-            save_look(light)
         for fn in self._listeners:
             fn(light)
+        if save:
+            try:
+                save_look(light)
+            except OSError as e:
+                ui.notify(f"The look could not be saved: {e}", type="negative", multi_line=True)
 
     def toggle(self) -> None:
         self.set(not self.light)

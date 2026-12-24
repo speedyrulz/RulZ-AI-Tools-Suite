@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from ..prep import textlength
 from ..prep.store import atomic_write, dataset_lock
 from ..runsettings import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
 from . import prep
@@ -243,6 +244,22 @@ def health_long_seconds(form: dict | None) -> float:
         from ..families.acestep15.settings import AceStepSettings
         return float(AceStepSettings.cache_max_seconds)
     return 0.0
+
+
+def health_text_check(form: dict | None, hf_cache_dir: str = ""):
+    """The health check's test for captions and lyrics too long for the chosen family, with the Train page's settings;
+    None for a family without a known limit (YuE2, HeartMuLa)."""
+    form = form or {}
+    family = str(form.get("family") or "acestep15")
+    if family not in textlength.FAMILIES:
+        return None
+    try:
+        max_seconds = float(form.get("max_seconds") or 30.0)
+    except (TypeError, ValueError):
+        max_seconds = 30.0
+    return textlength.TextCheck(family, variant=str(form.get("variant") or ""), hf_cache_dir=hf_cache_dir,
+                                audio_source=str(form.get("audio_source") or "mix"),
+                                section_crops=bool(form.get("section_crops")), max_seconds=max_seconds)
 
 
 def meta_path(audio: Path) -> Path:

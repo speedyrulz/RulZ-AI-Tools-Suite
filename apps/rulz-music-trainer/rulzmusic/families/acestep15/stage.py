@@ -25,11 +25,12 @@ from ...core.config import setting
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
+from ...prep.textlength import warn_if_cut
 from . import finetune as ace_finetune
 from .settings import (  # noqa: F401 - also read from here
     custom_caption, DEFAULT_TARGETS, AUDIO_SOURCES, VARIANTS, TRAIN_VARIANTS, ADAPTERS, BASE_PRECISIONS, SAMPLE_RATE,
     AUDIO_RULE, LATENT_RATE, LATENT_CHANNELS, TEXT_TOKENS, LYRIC_TOKENS, WEIGHT_SUFFIXES, DEFAULT_DIT_INSTRUCTION,
-    SFT_GEN_PROMPT, AceStepFiles, AceStepSettings)
+    SFT_GEN_PROMPT, AceStepFiles, AceStepSettings, build_metas_str, build_text_prompt)
 
 log = logging.getLogger("rulzmusic")
 
@@ -64,23 +65,6 @@ def fingerprint(files: Iterable[str | Path], variant: str, hashed: Iterable[str 
         content = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
         digest.update(f"{path.name}={content};".encode("utf-8"))
     return digest.hexdigest()[:12]
-
-
-def build_metas_str(bpm: Any, timesignature: Any, keyscale: Any, duration: Any) -> str:
-    """The metadata block of the prompt (ACE-Step's preprocess_utils.build_metas_str, MIT)."""
-    return (
-        f"- bpm: {bpm if bpm else 'N/A'}\n"
-        f"- timesignature: {timesignature if timesignature else 'N/A'}\n"
-        f"- keyscale: {keyscale if keyscale else 'N/A'}\n"
-        f"- duration: {duration} seconds\n"
-    )
-
-
-def build_text_prompt(caption: str, bpm: Any = None, timesignature: Any = "", keyscale: Any = "",
-                      duration: Any = 0, custom_tag: str = "", tag_position: str = "prepend") -> str:
-    """The text the text encoder reads (ACE-Step's preprocess_text.build_text_prompt, MIT)."""
-    metas = build_metas_str(bpm, timesignature, keyscale, duration)
-    return SFT_GEN_PROMPT.format(DEFAULT_DIT_INSTRUCTION, custom_caption(caption, custom_tag, tag_position), metas)
 
 
 def build_context_latents(silence_latent: torch.Tensor, length: int, dtype: torch.dtype) -> torch.Tensor:
@@ -379,12 +363,14 @@ class AceStepAcousticStage(Stage):
             latents = self.get_codec().encode(wave.unsqueeze(0))  # [1, T, 64]
             length = latents.shape[1]
             tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
+            song = item.get("song_name") or Path(str(item.get("audio_path") or "a song")).name
             text_hidden, text_mask = self._encode_text(tokenizer, text_encoder, self.text_prompt(item, duration),
-                                                       device, dtype)
+                                                       device, dtype, what=f"the caption prompt of {song}")
             cond = self._condition(device, dtype)
 
-            def encode(lyrics: str) -> tuple[torch.Tensor, torch.Tensor]:
-                lyric_hidden, lyric_mask = self._encode_lyrics(tokenizer, text_encoder, lyrics, device, dtype)
+            def encode(lyrics: str, what: str = "") -> tuple[torch.Tensor, torch.Tensor]:
+                lyric_hidden, lyric_mask = self._encode_lyrics(tokenizer, text_encoder, lyrics, device, dtype,
+                                                               what=what)
                 refer = torch.zeros(1, 1, LATENT_CHANNELS, device=device, dtype=dtype)
                 return cond.encoder(
                     text_hidden_states=text_hidden, text_attention_mask=text_mask,
@@ -392,9 +378,12 @@ class AceStepAcousticStage(Stage):
                     refer_audio_acoustic_hidden_states_packed=refer,
                     refer_audio_order_mask=torch.zeros(1, device=device, dtype=torch.long))
 
-            enc_states, enc_mask = encode(item.get("lyrics") or "[Instrumental]")
             sections = self.section_windows(item, length)
-            segment_states = [encode(text) for _, text in sections]
+            # with section crops the crops use their own lines, so a cut in the whole lyrics is not one that matters
+            enc_states, enc_mask = encode(item.get("lyrics") or "[Instrumental]",
+                                          "" if sections else f"the lyrics of {song}")
+            segment_states = [encode(text, f"the lyrics of {song} (section crop at frame {start})")
+                              for start, text in sections]
             context = build_context_latents(self.silence_latent(), length, dtype)
         out = {
             "target_latents": latents.squeeze(0).float().cpu(),
@@ -464,19 +453,21 @@ class AceStepAcousticStage(Stage):
         return self._tokenizer, self._text_encoder
 
     @staticmethod
-    def _encode_text(tokenizer, text_encoder, prompt: str, device, dtype):
+    def _encode_text(tokenizer, text_encoder, prompt: str, device, dtype, what: str = ""):
         """Prompt -> [1, 256, text_dim] hidden states and mask, as ACE-Step's preprocess_text.encode_text (MIT)."""
         inputs = tokenizer(prompt, padding="max_length", max_length=TEXT_TOKENS, truncation=True,
                            return_tensors="pt")
+        warn_if_cut(log, tokenizer, prompt, inputs.attention_mask, TEXT_TOKENS, what)
         ids = inputs.input_ids.to(device)
         mask = inputs.attention_mask.to(device).to(dtype)
         return text_encoder(ids).last_hidden_state.to(dtype), mask
 
     @staticmethod
-    def _encode_lyrics(tokenizer, text_encoder, lyrics: str, device, dtype):
+    def _encode_lyrics(tokenizer, text_encoder, lyrics: str, device, dtype, what: str = ""):
         """Lyrics -> [1, 512, text_dim] token embeddings and mask, as preprocess_lyrics.encode_lyrics (MIT)."""
         inputs = tokenizer(lyrics, padding="max_length", max_length=LYRIC_TOKENS, truncation=True,
                            return_tensors="pt")
+        warn_if_cut(log, tokenizer, lyrics, inputs.attention_mask, LYRIC_TOKENS, what)
         ids = inputs.input_ids.to(device)
         mask = inputs.attention_mask.to(device).to(dtype)
         return text_encoder.embed_tokens(ids).to(dtype), mask
@@ -771,9 +762,12 @@ class AceStepAcousticStage(Stage):
                 missing = [k for k in dict.fromkeys(keys) if k not in found]
                 if missing:
                     tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
+                    names = {key: prompt.get("name") or "a prompt" for key, prompt in zip(keys, prompts)}
                     for key in missing:
-                        th, tm = self._encode_text(tokenizer, text_encoder, key[2], device, dtype)
-                        lh, lm = self._encode_lyrics(tokenizer, text_encoder, key[3], device, dtype)
+                        th, tm = self._encode_text(tokenizer, text_encoder, key[2], device, dtype,
+                                                   what=f"the caption of prompt {names[key]}")
+                        lh, lm = self._encode_lyrics(tokenizer, text_encoder, key[3], device, dtype,
+                                                     what=f"the lyrics of prompt {names[key]}")
                         found[key] = tuple(t.detach().cpu() for t in (th, tm, lh, lm))
                         self._prompt_encodings[key] = found[key]
                     del tokenizer, text_encoder

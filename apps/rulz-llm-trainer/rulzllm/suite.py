@@ -86,6 +86,28 @@ def model_name(entry: dict) -> str:
     return raw.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".gguf")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """LLM Suite never redirects, and urllib would send the API key along to whatever host an answer names."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _clean_url(url: str) -> str:
+    """The base URL with http:// put in front when it has no scheme; SuiteError for one that cannot be called."""
+    url = url.strip().rstrip("/")
+    if "://" not in url:
+        url = f"http://{url}"
+    try:
+        parts = urllib.parse.urlsplit(url)
+        ok = parts.scheme in ("http", "https") and bool(parts.hostname) and (parts.port is None or parts.port > 0)
+    except ValueError:
+        ok = False
+    if not ok:
+        raise SuiteError(f"{url} is not an address LLM Suite can be reached at; it looks like {DEFAULT_URL}")
+    return url
+
+
 class SuiteClient:
     """Calls LLM Suite's API. `opener` and `sleep` are for tests."""
 
@@ -94,7 +116,7 @@ class SuiteClient:
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic) -> None:
         found_url, found_key = suite_connection(appdata)
-        self.base_url = (base_url or found_url).rstrip("/")
+        self.base_url = _clean_url(base_url or found_url)
         # The key LLM Suite's own settings hold goes to LLM Suite's own address only, never to a URL given on the
         # command line (use --api-key for that).
         local = self.base_url == found_url.rstrip("/")
@@ -105,8 +127,8 @@ class SuiteClient:
         # A local LLM Suite is reached directly: urllib's default opener would send this call (and its Bearer key) to
         # the HTTP(S)_PROXY of the environment, which does not exempt 127.0.0.1 unless no_proxy says so.
         host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower()
-        self._opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                        if host in ("127.0.0.1", "localhost", "::1") else None)
+        direct = [urllib.request.ProxyHandler({})] if host in ("127.0.0.1", "localhost", "::1") else []
+        self._opener = urllib.request.build_opener(*direct, _NoRedirect)
 
     # ---------- transport ----------
 
@@ -122,12 +144,17 @@ class SuiteClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(self.base_url + path, data=data, method=method, headers=headers)
         try:
-            open_url = self._opener.open if self._opener is not None else urllib.request.urlopen
-            with open_url(req, timeout=timeout or self.timeout) as resp:
+            with self._opener.open(req, timeout=timeout or self.timeout) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
-            message = _error_message(e.read(), e.code)
-            if e.code == 401:
+            try:
+                answer = e.read()
+            except (OSError, http.client.HTTPException):  # cut off half way: the status says enough
+                answer = b""
+            message = _error_message(answer, e.code)
+            if e.code == 401 and not self.api_key:
+                message = "LLM Suite needs its API key at this address: give it with --api-key."
+            elif e.code == 401:
                 message = ("LLM Suite refused the API key. Set the same key in LLM Suite's API server settings "
                            "(it is read from its settings.json).")
             raise SuiteError(message, e.code) from None
@@ -143,9 +170,13 @@ class SuiteClient:
                 f"RulZ LLM Suite is not running or its API server is off (nothing answers at {self.base_url}: "
                 f"{reason}). Start LLM Suite and turn on its API server.") from None
         try:
-            return json.loads(raw.decode("utf-8")) if raw else {}
+            out = json.loads(raw.decode("utf-8")) if raw else {}
         except ValueError:
             raise SuiteError(f"LLM Suite answered {path} with something that is not JSON.") from None
+        if not isinstance(out, dict):  # every route used here answers with an object
+            raise SuiteError(f"{self.base_url} answered {path} with something LLM Suite never sends: is another "
+                             f"program using that port?")
+        return out
 
     def health(self) -> dict:
         return self.request("GET", "/health")
@@ -216,18 +247,20 @@ class SuiteClient:
         _check_poll(poll)
         job_id = self.start_set(label, per_family, families, seed)
         deadline = self.clock() + timeout
+        late = "Generating the task set took too long; it may still be running in LLM Suite."
         while True:
-            job = self.get_set(job_id)
+            job = self._poll(lambda: self.get_set(job_id), poll, deadline, late)
             if on_progress:
                 on_progress(job)
             if job.get("status") == "done":
                 set_id = str(job.get("setId") or "")
-                found = next((s for s in self.list_sets() if s.get("id") == set_id), None)
+                found = next((s for s in self._poll(self.list_sets, poll, deadline, late)
+                              if s.get("id") == set_id), None)
                 return found or {"id": set_id, "label": label}
             if job.get("status") == "error":
                 raise SuiteError(f"LLM Suite could not generate the task set: {job.get('error') or 'unknown error'}")
             if self.clock() >= deadline:
-                raise SuiteTimeout("Generating the task set took too long; it may still be running in LLM Suite.")
+                raise SuiteTimeout(late)
             self.sleep(poll)
 
     # ---------- batch runs ----------
@@ -285,21 +318,8 @@ class SuiteClient:
         Only this idempotent GET is retried, never a start."""
         _check_poll(poll)
         deadline = None if timeout is None else self.clock() + timeout
-        failures = 0
         while True:
-            try:
-                run = self.get_batch(ident)
-            except SuiteError as e:
-                if not _transient(e):
-                    raise
-                failures += 1
-                if failures >= POLL_FAILURES:
-                    raise
-                if deadline is not None and self.clock() >= deadline:
-                    raise SuiteTimeout(f"The run {ident} did not finish in time.") from None
-                self.sleep(min(POLL_RETRY_MAX_WAIT, poll * 2 ** (failures - 1)))
-                continue
-            failures = 0
+            run = self._poll(lambda: self.get_batch(ident), poll, deadline, f"The run {ident} did not finish in time.")
             if on_update:
                 on_update(run)
             if run.get("status") != "running":
@@ -307,6 +327,21 @@ class SuiteClient:
             if deadline is not None and self.clock() >= deadline:
                 raise SuiteTimeout(f"The run {ident} did not finish in time.")
             self.sleep(poll)
+
+
+    def _poll(self, get: Callable[[], Any], poll: float, deadline: float | None, late: str) -> Any:
+        """One GET, tried again while it fails for a moment (see wait_batch). `late`: what to say past the deadline."""
+        failures = 0
+        while True:
+            try:
+                return get()
+            except SuiteError as e:
+                failures += 1
+                if not _transient(e) or failures >= POLL_FAILURES:
+                    raise
+                if deadline is not None and self.clock() >= deadline:
+                    raise SuiteTimeout(late) from None
+                self.sleep(min(POLL_RETRY_MAX_WAIT, poll * 2 ** (failures - 1)))
 
 
 def _transient(e: SuiteError) -> bool:

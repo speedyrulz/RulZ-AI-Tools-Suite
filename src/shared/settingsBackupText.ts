@@ -61,7 +61,8 @@ export const SECTION_TITLE = 'Settings backup'
 export const SECTION_HINT = 'Saves the settings of your installed apps in one file. Keys are never included.'
 export const INCLUDED_TITLE = 'What is included'
 export const INCLUDED_LINES: readonly string[] = [
-  'Only settings: switches, numbers, names and folders that you can also change inside each app.',
+  'Settings: only switches, numbers, names and folders that you can also change inside each app.',
+  "A list of your installed apps with their versions, but not where they are installed. The launcher can't install from it yet.",
   'Never a key, token or password. Keys that are on this PC stay as they are.',
   'Never commands, models, outputs, chats or libraries.',
   'A restore never deletes anything. Settings you do not tick stay as they are, and the last restore can be undone.'
@@ -79,10 +80,21 @@ export function savedCount(apps: readonly SavedApp[]): number {
   return apps.filter((a) => !a.problem && a.fields > 0).length
 }
 
-export function savedHeadline(apps: readonly SavedApp[]): string {
+const installedApps = (n: number): string => `${n} installed ${plural(n, 'app', 'apps')}`
+
+/** `installs`: how many installed apps were noted. With no settings saved, the noted list is still a result. */
+export function savedHeadline(apps: readonly SavedApp[], installs = 0): string {
   const n = savedCount(apps)
-  if (n === 0) return 'No settings could be saved.'
+  if (n === 0) {
+    if (installs === 0) return 'No settings could be saved.'
+    return `Noted your ${installs === 1 ? 'installed app' : installedApps(installs)}. No settings were saved.`
+  }
   return `Saved the settings of ${n} ${plural(n, 'app', 'apps')}.`
+}
+
+/** The line about the list of installed apps; null when there is none, or when the headline has said it already. */
+export function notedLine(apps: readonly SavedApp[], installs: number): string | null {
+  return installs === 0 || savedCount(apps) === 0 ? null : `Also noted: ${installedApps(installs)}.`
 }
 
 /** One plain line for an app with a problem or with left-out values; null for one that went fine. */
@@ -106,8 +118,8 @@ export function savedLines(apps: readonly SavedApp[]): { appId: string; tone: St
 }
 
 /** A save answer as the page shows it: the lines, the file, the count. */
-export function savedView(a: Extract<BackupAnswer, { ok: true }>): { headline: string; file: string; lines: ReturnType<typeof savedLines> } {
-  return { headline: savedHeadline(a.apps), file: a.file, lines: savedLines(a.apps) }
+export function savedView(a: Extract<BackupAnswer, { ok: true }>): { headline: string; noted: string | null; file: string; lines: ReturnType<typeof savedLines> } {
+  return { headline: savedHeadline(a.apps, a.installs), noted: notedLine(a.apps, a.installs), file: a.file, lines: savedLines(a.apps) }
 }
 
 // ---------- The restore dialog ----------
@@ -210,6 +222,13 @@ export function appAria(view: Pick<RestoreAppView, 'name' | 'state'>): string {
 export function previewDescription(p: Pick<RestorePreview, 'fileName' | 'createdAt'>): string {
   const name = shortText(p.fileName, 80)
   return p.createdAt ? `${name}, saved ${dateText(p.createdAt)}` : name
+}
+
+/** What the restore dialog says about a backup that only has the list of apps; null for any other. */
+export function listOnlyText(p: Pick<RestorePreview, 'apps' | 'installs'>): string | null {
+  const n = p.installs.length
+  if (p.apps.length > 0 || n === 0) return null
+  return `This backup holds no settings, only a list of ${installedApps(n)}. There is nothing to restore, and the launcher can't install from the list yet.`
 }
 
 /** The quiet states go together at the end, one line each. */
