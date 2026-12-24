@@ -10,6 +10,7 @@ next to that field.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -308,6 +309,11 @@ def to_yaml(raw: dict) -> str:
     return yaml.safe_dump(raw, sort_keys=False, allow_unicode=True, default_flow_style=False)
 
 
+def _no_clipping(cfg) -> bool:
+    """Whether a run's gradient clipping is off in a way the form's number field cannot say (null or .inf)."""
+    return cfg.train.max_grad_norm is None or math.isinf(cfg.train.max_grad_norm)
+
+
 def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     """The reverse: a config dict (a run's config.yaml) -> form values, so an earlier run's settings can be reused. Keys
     the form has no field for are ignored. `output_root` is the folder above the run folder."""
@@ -331,7 +337,7 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     # a config from before the switch (or with the key left blank) gets the form's default; one that says false stays so
     if (raw.get("train") or {}).get("keep_best") is not None:
         form["keep_best"] = cfg.train.keep_best
-    if cfg.train.max_grad_norm is None:  # the field needs a number (see dropped_settings)
+    if _no_clipping(cfg):  # the field needs a number (see dropped_settings)
         form["max_grad_norm"] = _defaults().train.max_grad_norm
     m = cfg.memory
     form.update(vram_limit_gb=m.vram_limit_gb, tile_mlp=m.tile_mlp, activation_offload=m.activation_offload,
@@ -359,9 +365,9 @@ def dropped_settings(cfg: rcfg.RunConfig, *, llama_cpp_dir: str | None = None) -
     if used and (not llama_cpp_dir or Path(used) != Path(llama_cpp_dir)):
         out.append(f"Not carried over: its llama.cpp folder (export.llama_cpp_dir: {used}). The new run uses the one "
                    "from Settings.")
-    if cfg.train.max_grad_norm is None:
-        out.append("Not carried over: gradient clipping was off (train.max_grad_norm: null). The form has it at "
-                   f"{_defaults().train.max_grad_norm}.")
+    if _no_clipping(cfg):
+        out.append("Not carried over: gradient clipping was off (train.max_grad_norm: null or .inf). The form has it "
+                   f"at {_defaults().train.max_grad_norm}.")
     ids = [str(i) for i in cfg.data.held_out.ids or []]
     if _list(", ".join(ids)) != ids:
         out.append("Some held-out ids hold a comma, semicolon, line break or outer spaces: check them on the Data "
