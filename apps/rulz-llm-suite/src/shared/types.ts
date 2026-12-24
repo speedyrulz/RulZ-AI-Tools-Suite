@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 import type { CloudModelTag } from './cloud'
 import type { EngineBuildRecord } from './engineUpdate'
+import type { ModelNameRule } from './modelRules'
 import type { NinferCapacity, RemoteHost } from './remote'
 import type { WebToolSettings } from './web'
 import type { PythonToolSettings } from './python'
@@ -523,6 +524,8 @@ export interface ApiServerSettings {
    * Limit a reply's thinking so that part of its token limit is left for the answer (requestFixes.ts). Absent = on.
    */
   answerRoom?: boolean
+  /** Which local model answers a name that is no model's exact name; the first matching rule counts. Absent = none. */
+  modelMap?: ModelNameRule[]
 }
 
 export interface ApiServerStatus {

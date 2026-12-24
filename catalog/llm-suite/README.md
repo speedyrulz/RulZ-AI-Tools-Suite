@@ -331,6 +331,12 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   OpenRouter models ticked **Allow other apps** are listed as `openrouter/…` with `cloud: {provider, free}` (0.36.0); only
   chat completions, token counting and `/props` work with them, and their answers carry `x-rulz-cloud: 1`. Naming one that
   is not ticked answers 403 with code `cloud_not_allowed`; a used-up limit answers 402 with `cloud_limit`.
+  **Model rules** (0.100.0, Developer page) send names other programs ask for to a local model you choose, for example
+  `claude-haiku*` to a small one, with optional Coding or Reverse engineering load settings and **Only if already loaded**.
+  A model's exact name always wins, rules are tried from top to bottom, and no rule can reach OpenRouter or a rental.
+  A skipped rule (its model is not loaded or is gone) leaves the name to the usual matching, which
+  can pick a model loaded on a rental; send `X-RulZ-Rental: deny` to prevent that. A
+  load a rule asks for never unloads a model that is in use or reserved; the request gets 503 instead.
   Default port 1234 (pick another if LM Studio is running).
 - **Writing mode** (`Ctrl+7`) — write a novel with a local model. A project is a plain folder of Markdown files
   (default `Documents\RulZ Novels`, set in **Settings → Writing**), so Obsidian, VS Code or a sync client can open it
