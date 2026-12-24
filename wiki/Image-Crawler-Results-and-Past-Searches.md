@@ -180,6 +180,24 @@ Good to know:
   3.5 seconds with crop).
 - Exports can only be started on this PC itself.
 
+**Save a source record file** (since 1.20.0, off by default) also writes `dataset-sources.json` into the folder: the
+search, address and confidence of each picture, and what was left out and why. The addresses are web addresses, or file
+paths on your PC for a folder search, so leave it off if you share the dataset and they must not go with it.
+
+## One dataset from several searches
+
+Since 1.20.0. Under **Past searches**, tick two or more finished searches and press **Export selected as one dataset**.
+It works like the export above, with one trigger word for everything, and puts each picture in once: of identical,
+resized and re-compressed copies only the largest is used.
+
+- Every match of the searches goes in, whatever its confidence. Removed matches stay out.
+- If you removed a picture in one search and another still keeps it, the window says so. Tick **Leave such pictures
+  out** if you don't want it in the dataset either.
+- Older pictures may first have to be compared (**Preparing**). You can cancel that; the folder is only made once there is
+  something to put into it.
+- At the end the window says how many repeats were left out. **Pictures left out** lists them, with links.
+- The searches themselves are not changed.
+
 ## Run again, new images only
 
 Every search from 1.12.0 on remembers which pictures it looked at. **Run again, new images only** on a past search
