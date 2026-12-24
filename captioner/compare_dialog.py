@@ -68,7 +68,9 @@ class _PromptBox(QFrame):
 
 
 class CompareDialog(QDialog):
-    def __init__(self, paths, rows, current_captions, prompts, current_prompt, get_endpoints, apply, s, parent=None):
+    def __init__(self, paths, rows, current_captions, prompts, current_prompt, get_endpoints, apply, s, parent=None,
+                 second=""):
+        """`second`: the name of the second prompt set in the window. Compare does not use it, and says so."""
         super().__init__(parent)
         self.setWindowTitle("Compare prompts")
         self.setModal(True)
@@ -124,6 +126,12 @@ class CompareDialog(QDialog):
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
+        self.second_note = QLabel(f"Compare uses each prompt by itself. The second prompt ({second}) is not used here.")
+        self.second_note.setObjectName("hint")
+        self.second_note.setTextFormat(Qt.PlainText)
+        self.second_note.setWordWrap(True)
+        self.second_note.setVisible(bool(second))
+        lay.addWidget(self.second_note)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)

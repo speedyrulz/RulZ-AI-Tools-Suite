@@ -36,6 +36,9 @@ WIKI = "https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Training-Captione
 HELP = (
     ("Captioning", "Add images or folders, write a prompt on the left, then press Caption all. Each caption is saved "
                    "as a .txt file next to its image. A caption you type in a card is saved when you leave the box."),
+    ("Second prompt", "Every image is asked about twice and gets one caption: the second answer, or both on one line. "
+                      "Write {previous} in the second prompt where the first answer goes. Not for clips, Revise, "
+                      "vast.ai or Compare."),
     ("Filters", "The chips under the title show all images, those missing a caption, the captioned ones, the ones the "
                 "caption check flags for review, the ones that failed and the ones not marked as checked. Under Review "
                 "you can pick one problem. Search finds names and caption text; Sort changes the order, which Caption "
@@ -907,7 +910,7 @@ class NewFrame(QObject):
             self._selection_changed()
         self.undo.setEnabled(w.a_undo.isEnabled())
         self.redo.setEnabled(w.a_redo.isEnabled())
-        self.undo.setToolTip(f"{w.a_undo.text()} (Ctrl+Z)")
+        self.undo.setToolTip(f"{w.a_undo.text()} (Ctrl+Z)".replace("&&", "&"))
         self.redo.setToolTip(f"{w.a_redo.text()} (Ctrl+Y)")
         if self.side_name == "activity" and not self.side.isHidden():
             self.polls += 1  # the vast.ai runs are read from their files: every few seconds is enough

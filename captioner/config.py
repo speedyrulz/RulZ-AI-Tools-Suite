@@ -76,6 +76,8 @@ DEFAULT_SETTINGS = {
     "thumb_size": 180,
     "last_dir": "",
     "last_prompt": "Natural language",
+    "second_prompt": "",  # the saved prompt every image is also asked about (2.13.0), by name; "" = off
+    "second_mode": "refine",  # what is done with the two answers: one of SECOND_MODES
     "theme": "",  # "dark" or "light"; blank until the first-run "Choose your look" prompt is answered
     "ui": "old",  # "old" or "new": the new look is a preview (2.4.0); "old" is not written to the file
     "page_size": 90,  # the new look's page size in percent (75 to 110 in steps of 5); 90 is not written
@@ -133,6 +135,12 @@ DEFAULT_PROMPTS = [
 SET_KEYS = ("prefix", "suffix", "max_tokens", "temperature", "single_line", "max_image_side", "required_words")
 SET_RANGES = {"temperature": (0, 2), "max_tokens": (16, 8192), "max_image_side": (256, 4096)}  # as in Settings
 
+
+# "second_mode": the second answer is the caption, or both are joined with the named prompt's answer first
+SECOND_MODES = ("refine", "join_first", "join_second")
+# A job's own second prompt (backend.check_second). The window hands it to the engine for one run; in the file it
+# would make every run ask twice, so it is neither read nor written.
+NEVER_SAVED = ("second",)
 
 MISSING = object()  # _load(): there is no file
 BAD = object()      # _load(): the file can't be used (set aside, or protected)
@@ -247,6 +255,10 @@ def load_settings():
             _set_aside(SETTINGS_FILE, copy=True)
     elif saved is not MISSING and saved is not BAD:
         _set_aside(SETTINGS_FILE)  # valid JSON, but not settings (a list, null…)
+    for k in NEVER_SAVED:
+        s.pop(k, None)
+    if s["second_mode"] not in SECOND_MODES:
+        s["second_mode"] = DEFAULT_SETTINGS["second_mode"]
     if s["ui"] not in UI_LOOKS:
         s["ui"] = "old"
     s["page_size"] = clean_page_size(s["page_size"])
@@ -269,7 +281,7 @@ def clean_page_size(value):
 
 
 def save_settings(s):
-    data = dict(s)
+    data = {k: v for k, v in s.items() if k not in NEVER_SAVED}
     if data.get("ui") == "old":  # the defaults of the look switch are not written
         data.pop("ui")
     if data.get("page_size") == PAGE_DEFAULT:
