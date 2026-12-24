@@ -125,7 +125,7 @@ button in the top bar. Click the notification or the line to open the app's page
 | RulZ LLM Trainer (0.8.0) | A training run |
 | Rulz Training Captioner (2.1.0) | A captioning job, on this PC or on vast.ai |
 | RulZ Render (0.8.0) | The render queue running empty: one message, not one per picture |
-| RulZ Model Merger (0.20.0) | A merge, a LoRA merge, a quantize, a measuring run or a check |
+| RulZ Model Merger (0.20.0) | A merge, a LoRA merge, an extract, a combine, a quantize, a measuring run or a check |
 
 - Jobs under a minute and jobs you stopped yourself are not reported.
 - The launcher has to be running; its window can be closed while it sits in the tray. What ended while it was not running
