@@ -162,7 +162,7 @@ def ui(tmp_path, monkeypatch):
                         ("REMOTE_WORK_SECONDS", 0.0), ("_running", lambda: False), ("lt_live_test", lambda: None),
                         ("_RENDER_HELPERS", None), ("fleet", lambda: w.fleet)):
         monkeypatch.setattr(webui, name, value)
-    monkeypatch.setattr(webui.QUEUE, "snapshot", lambda: w.queue)
+    monkeypatch.setattr(webui.QUEUE, "snapshot", lambda strict=False: w.queue)
     monkeypatch.setattr(webui.scoreruns, "holder", lambda root: None)
     services = type("S", (), {"manager": w.sends})()
     monkeypatch.setattr(webui, "vastui", type("V", (), {"SERVICES": services})())

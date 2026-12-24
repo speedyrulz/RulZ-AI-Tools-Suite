@@ -25,7 +25,7 @@ def load_settings(path) -> dict:
     """The saved settings; a missing or broken file reads as the defaults."""
     out = dict(DEFAULTS)
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return out
     if not isinstance(data, dict):
@@ -40,36 +40,25 @@ def load_settings(path) -> dict:
 def card_enabled(path) -> bool:
     """Is the info card written beside a copy (comfycard.py)? On unless the settings file says false."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return True
     return not (isinstance(data, dict) and data.get("comfy_card") is False)
 
 
 def save_settings(path, data: dict) -> None:
-    """Write the settings whole or not at all (temporary file, then os.replace). Raises OSError on failure.
+    """Write the settings whole or not at all (notify.update_settings). Raises OSError on failure.
     Only this module's keys change: every other key in the file (notify, after_queue, ...) is kept; comfy_card too
     when data does not name it."""
-    path = Path(path)
-    try:
-        existing = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        existing = {}
-    payload = dict(existing) if isinstance(existing, dict) else {}
-    payload.update({
+    from .notify import update_settings  # here: RulZ AI Trainer Optimizer's tests load this module without the others
+
+    card = {"comfy_card": bool(data["comfy_card"])} if "comfy_card" in data else {}
+    update_settings(path, {
         "version": 1,
         "comfy_loras": str(data.get("comfy_loras") or ""),
         "comfy_subfolders": bool(data.get("comfy_subfolders", True)),
+        **card,
     })
-    if "comfy_card" in data:
-        payload["comfy_card"] = bool(data["comfy_card"])
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
 
 
 # ---- finding ComfyUI through the RulZ ComfyUI Launcher
