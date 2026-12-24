@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.57.0**, which warns you when a drive is short of space for an install or update.
+**Latest version: 1.58.0**, whose settings backup also lists your installed apps.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.58.0**: a settings backup also lists your installed apps with their versions.
 - **1.57.0**: warns you before an install, and when an update starts, that a drive may be too full.
 - **1.56.0**: says when an app closed right after starting, and offers a check and a repair.
 - **1.55.0**: the **Updates** list also shows what each release brings for apps installed from source, such as RulZ AI
