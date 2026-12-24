@@ -15,6 +15,7 @@ import {
 } from 'react'
 import { cn } from '../lib/format'
 import { radioTarget, tabbableRadio } from '../lib/radio'
+import { dialogOpened } from '../stores/dialogs'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
 
@@ -372,6 +373,12 @@ export function Tooltip({ content, children, side = 'top' }: { content: ReactNod
 
 export const TooltipProvider = TooltipPrimitive.Provider
 
+/** Goes inside the content of every dialog, which is only there while it is open. */
+export function DialogMark(): null {
+  useEffect(() => dialogOpened(), [])
+  return null
+}
+
 export function Dialog({
   open,
   onOpenChange,
@@ -390,6 +397,7 @@ export function Dialog({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel focus:outline-none">
+          <DialogMark />
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
             <DialogPrimitive.Title className="font-[family-name:var(--font-display)] text-lg font-semibold">{title}</DialogPrimitive.Title>
             <DialogPrimitive.Close className="rounded-md p-1 text-muted hover:bg-hover hover:text-text" aria-label="Close">

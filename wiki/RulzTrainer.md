@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.13.1 | Nothing changes in the app. Adds a plan and a developer script for trying SaladCloud; training there is not available yet. |
 | 5.13.0 | Security and stability fixes from an audit. |
 | 5.7.0 | Test your LoRA together with others. |
 | 5.6.0 | You are warned when a GPU is already in use. |
