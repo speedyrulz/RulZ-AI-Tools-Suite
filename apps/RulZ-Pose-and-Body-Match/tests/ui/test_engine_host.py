@@ -235,6 +235,7 @@ def test_search_answers_and_reports_status(qapp, tmp_path, make_host):
     host.search(1, image)
     pump(qapp, lambda: ev.of("input_ready"), what="the search")
     assert ev.tokens("input_ready") == [1]
+    pump(qapp, lambda: host.status == "loaded", what="the status")  # sent just after the answer
     statuses = [a[0] for a in ev.of("engine_status")]
     assert "loading" in statuses and "loaded" in statuses and statuses[-1] == "loaded"
     assert statuses.index("loading") < statuses.index("loaded")

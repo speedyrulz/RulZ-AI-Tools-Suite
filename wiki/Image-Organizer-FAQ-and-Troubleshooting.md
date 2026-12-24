@@ -18,7 +18,7 @@ No, not unless you ask. It never edits your photos and never deletes them for go
 - **[[XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]]:** small `.xmp` files next to your photos. Later it replaces only the ones it wrote itself.
 
 **Where is my data, and how do I reset it?**
-In `%LOCALAPPDATA%\RulZ Image Organizer` (Library page, **About** box, **Open**). Close the app and delete that folder to start fresh. Your photos are untouched.
+In `%LOCALAPPDATA%\RulZ Image Organizer` (Library page, **About** box, **Open**). Close the app and delete that folder to start fresh. Your photos are untouched. To keep your names, [[make a backup|Image-Organizer-Backup-and-Restore]] in another folder first.
 
 ## Installing
 
@@ -29,7 +29,7 @@ The app isn't code-signed (a certificate costs money). Click **More info**, then
 Make sure you unzipped the whole folder (don't run the .exe from inside the zip) and that you're on 64-bit Windows 10 or 11. Antivirus tools sometimes quarantine unsigned apps; allow the folder if so.
 
 **It says "RulZ couldn't open your library".**
-The library file may be damaged, or its drive may be full or read-only. Your photos are not affected.
+The library file may be damaged, or its drive may be full or read-only. Your photos are not affected. If RulZ can tell that the file is damaged, it offers **Restore from backup...** instead (see [below](#backup-and-restore)).
 
 1. Check the drive's free space.
 2. If you have a copy of `library.db`, put it back.
@@ -66,6 +66,12 @@ It couldn't be read (corrupt, or an unsupported format). Other photos are not af
 **I moved or renamed photos; did I lose my tags?**
 No, as long as they stay inside the same library folder: RulZ recognizes moved and renamed files and keeps their faces and names. A photo moved in Explorer into a different library folder is treated as a new photo. To move photos between library folders and keep their tags, use **Copy to folder...** on the Photos page with **Keep the originals where they are** unticked.
 
+**I moved a whole folder, or its drive letter changed.**
+Select the folder on the Library page and click **Find folder...**. Don't add it as a new folder. See [Library and Scanning](Image-Organizer-Library-and-Scanning#a-folder-moved).
+
+**RulZ says photos are missing.**
+Many files of one folder are gone, so the scan kept their names, albums and favourites. Choose **Find folder...** if the folder moved, **Remove them** to drop them for good, or **Not now**. Files that come back are picked up by a later scan. Only large losses are kept like this; smaller ones are removed as before. See [the exact limits](Image-Organizer-Library-and-Scanning#many-photos-are-missing).
+
 **I edited a photo (or rated it in Explorer); are its tags gone?**
 No. It is analyzed again, and your names and corrections move over to the same faces found in the same places. Boxes you drew stay unless the picture was rotated, mirrored or cropped. See [Library and Scanning](Image-Organizer-Library-and-Scanning#when-scanning-happens).
 
@@ -79,6 +85,23 @@ A scan or a regroup changed that person or face just before your change, so your
 A scan was running. RulZ waits for the current step to be saved, usually a second or two, and then closes by itself. The scan carries on next time.
 
 </details>
+
+## Backup and restore
+
+**Are my photos in the backup?**
+No. It has your names, albums, favourites, tags and face pictures. Keep a copy of your photos too. Thumbnails and the AI API key are not in it either.
+
+**RulZ says "Your library is damaged".**
+Click **Restore from backup...**, pick a backup and confirm with **Restore**. The damaged library is kept in a `before-restore-...` folder. With no backup, see [The library is damaged](Image-Organizer-Backup-and-Restore#the-library-is-damaged).
+
+**It refuses my backup as newer.**
+It was made by a newer version of RulZ. Update RulZ, then restore it.
+
+**What are the `before-restore-...` folders?**
+Your library as it was before a restore. RulZ never removes them, and they take space. Delete them yourself when you no longer need them.
+
+**After a restore, some `.xmp` sidecars are not updated.**
+Sidecars that RulZ rewrote after that backup are left alone, as if another program had changed them.
 
 ## People
 

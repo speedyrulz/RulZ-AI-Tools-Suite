@@ -32,7 +32,10 @@ These are small, fast models running on your own PC rather than large cloud mode
 | Head direction, search words | `rulz/attributes.py`, `rulz/search.py` |
 | Body pose | `rulz/body.py` |
 | Grouping | `rulz/clustering.py` |
-| Scanning, thumbnails | `rulz/scanner.py`, `rulz/imaging.py` |
+| Scanning, thumbnails, the guard for many missing files | `rulz/scanner.py`, `rulz/imaging.py` |
+| Find folder... (a folder that moved) | `rulz/relocate.py` |
+| Backup and restore | `rulz/backup.py` |
+| Thumbnails and face pictures after a restore | `rulz/rebuild.py` |
 | Reading videos | `rulz/video.py` |
 | Places | `rulz/places.py` |
 | Undo | `rulz/undo.py` |

@@ -201,6 +201,8 @@ def check_path(lib, path: str, must_exist: bool = True) -> str:
             raise ValueError(why)
         if any(seg.lower() == fsops.HOLDING_NAME for seg in form.split(os.sep)):
             raise ValueError('A holding folder cannot be the inbox.')
+        if headers.under_backup(form):  # 0.16.0
+            raise ValueError('A backup folder cannot be the inbox.')
     if must_exist and not os.path.isdir(path):
         raise ValueError('That folder does not exist: %s' % path)
     override = lib._holding_override('win')
@@ -778,7 +780,7 @@ def ref_folder(name, directory):
     except (fsops.OpError, ValueError):  # ValueError: UnicodeEncodeError too
         return None
     subs = parts[:-1]
-    if any(p.lower() in headers.SKIP_DIRS or p.lower().startswith('.venv') for p in subs):
+    if any(p.lower() in headers.SKIP_DIRS or p.lower().startswith('.venv') or headers.in_backup(p) for p in subs):
         return None
     return ([directory] if directory in workflows.MODEL_DIRS else []) + subs
 

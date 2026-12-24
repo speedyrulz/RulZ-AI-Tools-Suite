@@ -37,7 +37,7 @@ from .cropview import VideoView, carry_box, even, explains
 from .export import (FPS_PRESETS, ExportSettings, ExportJob, exact_lossless_ok, parse_fps,
                      make_export_job, default_output_path, unique_path, keeps_rotation_flag,
                      lossless_can_rotate, lossless_end_ok, lossless_start_ok, has_extra_frame, can_hide_frame,
-                     bad_name_chars, lacks_pts)
+                     bad_name_chars, lacks_pts, made_up_lag)
 from . import joins, theme
 from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, entry_settings,
                        _file_stamp, _remove as remove_partial, shared_repair, video_key,
@@ -45,12 +45,13 @@ from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_st
 from .dataset import DatasetItem, DatasetRun, caption, usable_prefix
 from .datasetdialog import DatasetDialog, NoteDialog
 from .filesrun import FilesRun
-from .fill import FillDialog, tile
+from .fill import SKIPS, FillDialog, Planner
 from .framegrid import MODELS, FrameModel, frames_that_fit, model, rate_text, same_rate, seconds, snap, snap_down, valid
 from .frames import (FramesItem, FramesRun, estimate_bytes, fmt_bytes, frame_count, unique_dir)
 from .colormatch import ColorMatchDialog, apply_tables, clean_temp, write_cube_1d
 from .scenes import (DEFAULT_SENSITIVITY, SENSITIVITY, SENSITIVITY_LABELS, SceneScanThread, SceneScores,
                      clean_scores, load_scores, scenes_between)
+from .skip import BLACK, SILENCE, Stretches, black_stretches, silent_stretches
 from .sound import H3_SECONDS, SoundItem, SoundRun
 from .waveform import (DEFAULT_SPAN, EMPTY, FAILED as WAVE_FAILED, IDLE, NO_SOUND, READY, Envelope,
                        WaveformReadThread, WaveformStrip, clean_envelopes, load_envelope)
@@ -706,14 +707,20 @@ class MainWindow(QMainWindow):
         self._scene_thread: SceneScanThread | None = None   # the open video's scan, while it runs
         self._scene_threads: list[SceneScanThread] = []     # every one still running, kept referenced
         self._scene_serial = 0   # numbers each scan: only _scene_thread's reports are taken
+        self._scene_error = ""   # why the open video's last scan failed
         sens = settings().value("scene_sensitivity", DEFAULT_SENSITIVITY, type=str)
         self.scene_sensitivity = sens if sens in SENSITIVITY else DEFAULT_SENSITIVITY
         # The sound strip under the timeline: the open video's envelope, read in the background
-        # like the scene cuts (but by itself, as soon as a video with sound opens).
+        # like the scene cuts (but by itself, as soon as a video with sound opens). What was read is kept here,
+        # shown or not: Fill with clips uses it too, and can ask for the read while the strip is hidden.
+        self.envelope: Envelope | None = None
         self.wave_shown = settings().value("show_waveform", True, type=bool)
         self._wave_thread: WaveformReadThread | None = None   # the open video's read, while it runs
         self._wave_threads: list[WaveformReadThread] = []     # every one still running, kept referenced
         self._wave_serial = 0   # numbers each read: only _wave_thread's reports are taken
+        self._wave_asked = False   # the Fill dialog wants it: hiding the strip doesn't stop it
+        self._fill_news = None     # called when what the open Fill dialog can use has changed
+        self._fill_known: dict[str, tuple[tuple, Stretches]] = {}   # by kind: _fill_gone() and what that is from
         self.clips: ClipList | None = None             # the open video's clip list
         # Every list opened this session, by video: a batch that is still exporting a video's
         # clips and the panel showing that video again work on the same entries.
@@ -3989,7 +3996,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- the sound strip
     def show_waveform(self, on: bool):
-        """View > Show sound waveform. Hidden, nothing is read."""
+        """View > Show sound waveform. Hidden, nothing is read (unless Fill with clips asks for it)."""
         self.wave_shown = on
         settings().setValue("show_waveform", on)
         if self.a_wave.isChecked() != on:
@@ -4007,19 +4014,23 @@ class MainWindow(QMainWindow):
         self._close_waveform()
         self._read_waveform()
 
-    def _read_waveform(self):
-        """Show the open video's sound if the strip is shown and it isn't there or being read yet."""
+    def _read_waveform(self, asked: bool = False):
+        """Read the open video's sound if the strip is shown (or Fill with clips has asked) and it isn't there or
+        being read yet. The strip has the state of it also while it is hidden."""
         info = self.info
-        if (info is None or not self.wave_shown or self._wave_thread is not None
-                or self.wave.state in (READY, NO_SOUND)):
+        if info is None or not (self.wave_shown or asked):
+            return
+        if self._wave_thread is not None:
+            self._wave_asked = self._wave_asked or asked
+            return
+        if self.wave.state in (READY, NO_SOUND):
             return
         if not info.has_audio:
             self.wave.set_state(NO_SOUND, "No sound in this video")
             return
-        env = load_envelope(info.path)
-        if env is not None:
-            self.wave.set_envelope(env)
+        if self._load_sound():
             return
+        self._wave_asked = asked
         self._wave_serial += 1
         t = WaveformReadThread(info.path, self._wave_serial)
         t.progress.connect(self._wave_progress)
@@ -4030,20 +4041,35 @@ class MainWindow(QMainWindow):
         self._wave_threads.append(t)   # (a QThread dropped while running crashes the app)
         self.wave.set_progress(0.0)
         t.start()
+        self._tell_fill()
+
+    def _load_sound(self) -> bool:
+        """The open video's sound as an earlier read stored it; False when there is none."""
+        env = load_envelope(self.info.path)
+        if env is not None:
+            self.envelope = env
+            self.wave.set_envelope(env)
+        return env is not None
 
     def _stop_waveform_read(self):
-        """Stop a read that is still going; shown again, the strip starts it over."""
+        """The strip was hidden: stop a read that is still going, unless it is not only for the strip. Shown again,
+        the strip starts it over."""
+        if self._wave_asked:
+            return
         for t in self._wave_threads:
             t.cancel()
         if self._wave_thread is not None:
             self._wave_thread = None
             self.wave.set_state(IDLE)
+            self._tell_fill()
 
     def _close_waveform(self):
         """Forget the sound on screen and stop a read that is still going."""
         for t in self._wave_threads:
             t.cancel()
         self._wave_thread = None
+        self._wave_asked = False
+        self.envelope = None
         self.wave.set_state(IDLE if self.info else EMPTY)
 
     def _current_wave_read(self, token: int) -> bool:
@@ -4052,22 +4078,28 @@ class MainWindow(QMainWindow):
     def _wave_progress(self, f: float, token: int):
         if self._current_wave_read(token):
             self.wave.set_progress(f)
+            self._tell_fill()
 
     def _wave_read(self, env: Envelope | None, token: int):
         if not self._current_wave_read(token):
             return
         self._wave_thread = None
+        self._wave_asked = False
+        self.envelope = env
         if env is None:
             self.wave.set_state(NO_SOUND, "No sound in this video")
         else:
             self.wave.set_envelope(env)
+        self._tell_fill()
 
     def _wave_failed(self, msg: str, token: int):
         if not self._current_wave_read(token):
             return
         self._wave_thread = None
+        self._wave_asked = False
         first = msg.strip().splitlines()[0] if msg.strip() else "unknown error"
         self.wave.set_state(WAVE_FAILED, f"The sound could not be read: {first[:120]}")
+        self._tell_fill()
 
     def _wave_thread_finished(self):
         self._wave_threads = [t for t in self._wave_threads if t.isRunning()]
@@ -4085,7 +4117,9 @@ class MainWindow(QMainWindow):
             t.cancel()
         self._scene_thread = None
         self._show_scene_progress(False)
+        self._scene_error = ""
         self.scene_scores = None
+        self._fill_known.clear()
         self._refresh_scenes()
 
     def _refresh_scenes(self):
@@ -4123,6 +4157,11 @@ class MainWindow(QMainWindow):
         if self.scene_scores is not None:
             self.status.showMessage(self._scene_summary() + " Change the sensitivity in the Scenes menu.", 6000)
             return
+        self._scan_scenes()
+
+    def _scan_scenes(self):
+        """Start reading the open video's pictures. Scene cuts that are known already stay until it is done."""
+        self._scene_error = ""
         self._scene_serial += 1
         t = SceneScanThread(self.info.path, self._scene_serial)
         t.progress.connect(self._scene_progress)
@@ -4133,6 +4172,19 @@ class MainWindow(QMainWindow):
         self._scene_threads.append(t)   # (a QThread dropped while running crashes the app)
         self._show_scene_progress(True)
         t.start()
+        self._tell_fill()
+
+    def _read_brightness(self):
+        """For Fill with clips: know how bright the open video's frames are, which scans before 1.19.0 did not
+        store. That takes a new scan, which finds the same cuts."""
+        if self._scene_thread is not None:
+            return
+        stored = load_scores(self.info.path)   # (as in find_scene_cuts)
+        if stored is not None and stored.has_brightness:
+            self.scene_scores = stored
+            self._refresh_scenes()
+        else:
+            self._scan_scenes()
 
     def _scene_summary(self) -> str:
         n = len(self.scene_cuts)
@@ -4150,6 +4202,7 @@ class MainWindow(QMainWindow):
     def _scene_progress(self, f: float, token: int):
         if self._current_scan(token):
             self.sc_progress.setValue(int(f * 1000))
+            self._tell_fill()
 
     def _scene_found(self, scores: SceneScores, token: int):
         if not self._current_scan(token):
@@ -4158,6 +4211,7 @@ class MainWindow(QMainWindow):
         self._show_scene_progress(False)
         self.scene_scores = scores
         self._refresh_scenes()
+        self._tell_fill()
         self.status.showMessage(self._scene_summary(), 8000)
 
     def _scene_failed(self, msg: str, token: int):
@@ -4166,7 +4220,9 @@ class MainWindow(QMainWindow):
         self._scene_thread = None
         self._show_scene_progress(False)
         last = msg.strip().splitlines()[0] if msg.strip() else "unknown error"
+        self._scene_error = last
         self.status.showMessage(f"The scene cuts could not be found: {last}", 10000)
+        self._tell_fill()
 
     def _scene_cancel(self):
         if self._scene_thread is not None:
@@ -4174,6 +4230,7 @@ class MainWindow(QMainWindow):
         self._scene_thread = None
         self._show_scene_progress(False)
         self.status.showMessage("Stopped finding scene cuts.", 4000)
+        self._tell_fill()
 
     def _scene_thread_finished(self):
         self._scene_threads = [t for t in self._scene_threads if t.isRunning()]
@@ -4319,15 +4376,19 @@ class MainWindow(QMainWindow):
                       self.mark_out if self.mark_out is not None else info.end_time)]
         else:
             return [(0, total)]
-        # A time on the grid is a whole number here but for a container's rounding (as in _video_frames). With
-        # a variable frame rate it can be anywhere between two: then the range's inside counts.
-        slack = min(0.0011 * info.fps, 0.25) + 1e-3
+        slack = self._grid_slack()
 
         def place(t: float) -> float:
             return (t - info.start_time) * info.fps
 
         return [(max(math.ceil(place(a) - slack), 0),
                  total if b >= info.end_time else min(math.floor(place(b) + slack), total)) for a, b in times]
+
+    def _grid_slack(self) -> float:
+        """How far (in frames) a frame's time can be from its place on the clip box's grid: there it is a whole
+        number but for a container's rounding (as in _video_frames). With a variable frame rate it can be anywhere
+        between two: then a range's inside counts."""
+        return min(0.0011 * self.info.fps, 0.25) + 1e-3
 
     def _fill_taken(self) -> set[int]:
         """The places on the frame grid where the clip list holds the very clip that Fill would make there.
@@ -4344,18 +4405,59 @@ class MainWindow(QMainWindow):
                     break
         return taken
 
-    def _fill_planner(self):
-        """plan(source, gap, limit) -> (places of the clips to add, how many are in the list already, how many
-        ranges are too short), for the video, length and list as they are now."""
+    def _fill_planner(self) -> Planner:
+        """Plans the clips for the video, length and list as they are now."""
         ranges = {key: self._fill_ranges(key) for key in ("scenes", "marks", "video")}
-        length, taken = self._fixed_nframes(), self._fill_taken()
+        return Planner(ranges, self._fixed_nframes(), self._fill_taken(), self._fill_gone())
 
-        def plan(source: str, gap: int, limit: int) -> tuple[list[int], int, int]:
-            starts = tile(ranges[source], length, gap, limit)
-            new = [i for i in starts if i not in taken]
-            return new, len(starts) - len(new), sum(1 for a, b in ranges[source] if b - a < length)
+    def _fill_gone(self) -> dict[str, Stretches]:
+        """What Fill can skip in the open video, by kind. Looked for once, when it is first ticked, and again only
+        when what it is found in has changed."""
+        info, scores, env, lag = self.info, self.scene_scores, self.envelope, made_up_lag(self.info)
+        grid = (info.start_time, info.fps, self._grid_slack(), 0.001 if self._ms_times() else 0.0)
+        finds = {}
+        if scores is not None and scores.has_brightness:
+            finds[BLACK] = (scores, functools.partial(black_stretches, scores, info.end_time))
+        if env is not None:
+            finds[SILENCE] = (env, functools.partial(silent_stretches, env, info.start_time, info.end_time, lag))
+        known = self._fill_known
+        for kind, (data, find) in finds.items():
+            made_from = (id(data), info.end_time, lag, grid)   # (`find` holds the data: no other one gets its id)
+            if kind not in known or known[kind][0] != made_from:
+                known[kind] = made_from, Stretches(find, *grid)
+        return {kind: known[kind][1] for kind in finds}
 
-        return plan
+    def _skip_state(self, kind: str) -> tuple[bool, str, bool]:
+        """(it can be skipped in the open video, else why not, whether reading the video or its sound helps)"""
+        if kind == BLACK:
+            if self.scene_scores is not None and self.scene_scores.has_brightness:
+                return True, "", False
+            if self._scene_thread is not None:
+                return False, f"Reading the video… {self.sc_progress.value() // 10} %", False
+            if self._scene_error:
+                return False, f"The video could not be read: {self._scene_error[:120]}", True
+            if self.scene_scores is not None:
+                return False, "The video has to be read once more: the last read didn't note its brightness", True
+            return False, "The video has to be read for this first", True
+        if not self.info.has_audio or self.wave.state == NO_SOUND:
+            return False, NO_SOUND_HERE, False
+        if self.envelope is not None:
+            return True, "", False
+        if self._wave_thread is not None or self.wave.state == WAVE_FAILED:
+            return False, self.wave.message, self._wave_thread is None
+        return False, "The sound has to be read for this first", True
+
+    def _read_for_fill(self, kind: str):
+        """A button of the Fill dialog. The read goes on when the dialog is closed."""
+        if kind == BLACK:
+            self._read_brightness()
+        else:
+            self._read_waveform(asked=True)
+        self._tell_fill()   # (also when there was nothing left to read)
+
+    def _tell_fill(self):
+        if self._fill_news is not None:
+            self._fill_news()
 
     def _fill_sources(self) -> list[tuple[str, str, bool, str]]:
         info = self.info
@@ -4387,19 +4489,51 @@ class MainWindow(QMainWindow):
             text = f"{self.fixed_frames} source frame{'s' if self.fixed_frames != 1 else ''} ({length})"
         else:
             text = f"{self.fixed_seconds:.2f} s"
-        plan = self._fill_planner()
+        if self.envelope is None and self.info.has_audio and self._wave_thread is None:
+            self._load_sound()   # (with the strip hidden nobody has looked for it yet)
+        plan, known = self._fill_planner(), (self.scene_scores, self.envelope)
 
-        def count(source: str, gap: int, limit: int) -> tuple[int, int]:
-            new, _already, short = plan(source, gap, limit)
+        def count(source: str, gap: int, limit: int, skip: frozenset = frozenset()) -> tuple[int, int]:
+            new, _already, short = plan(source, gap, limit, skip)
             return len(new), short
 
         clips, token = self.clips, self._video_token
-        dlg = FillDialog(self._fill_sources(), count, text, self)
-        accepted = dlg.exec() == QDialog.Accepted
-        source, gap, limit = dlg.choice()
+
+        def same_video() -> bool:   # (another one can be opened behind the dialog, which is not about it)
+            return self.clips is clips and self._video_token == token
+
+        def left_out(source: str, skip: frozenset) -> str:
+            return plan.left_out(source, skip)
+
+        def read(kind: str):
+            if same_video():
+                self._read_for_fill(kind)
+
+        def news():
+            nonlocal plan, known
+            if not same_video():
+                return
+            now = (self.scene_scores, self.envelope)
+            changed = any(a is not b for a, b in zip(now, known))
+            if changed:
+                plan, known = self._fill_planner(), now
+            dlg.set_sources(self._fill_sources())
+            for kind in SKIPS:
+                dlg.set_skip(kind, *self._skip_state(kind))
+            if changed:
+                dlg.recount()
+
+        dlg = FillDialog(self._fill_sources(), count, text, self, left_out, read)
+        self._fill_news = news
+        try:
+            news()
+            accepted = dlg.exec() == QDialog.Accepted
+        finally:
+            self._fill_news = None
+        (source, gap, limit), skip = dlg.choice(), dlg.skip()
         dlg.deleteLater()
-        if self.clips is not clips or self._video_token != token or self._opening:
-            return   # another video was opened behind the dialog, which was not about it
+        if not same_video() or self._opening:
+            return
         if not accepted:
             if turned_on:   # as it was before
                 self.b_fixed.setChecked(False)
@@ -4407,17 +4541,19 @@ class MainWindow(QMainWindow):
             return
         # (planned again: a keyframe scan that ended behind the dialog can have moved the cut times)
         info = self.info
-        new, already, short = self._fill_planner()(source, gap, limit)
+        plan = self._fill_planner()
+        new, already, short = plan(source, gap, limit, skip)
         clips.entries.extend(self._make_entry(*self._box_range(info.start_time + i * info.frame_duration))
                              for i in new)
         self._save_clips()
         self._refresh_clips()
-        msg = f"Added {len(new)} clip{'s' if len(new) != 1 else ''} to the clip list."
+        msg = f"Added {len(new)} clip{'s' if len(new) != 1 else ''} to the clip list{plan.left_out(source, skip)}."
         if already:
             msg += f" {already} already there."
         if short:
             what = "scene" if source == "scenes" else "range"
-            msg += f" {short} {what}{'s' if short != 1 else ''} left out (shorter than the clip length)."
+            why = "too short for a clip" if skip else "shorter than the clip length"
+            msg += f" {short} {what}{'s' if short != 1 else ''} left out ({why})."
         self.status.showMessage(msg, 8000)
 
     def goto_clip(self, entry: ClipEntry):
