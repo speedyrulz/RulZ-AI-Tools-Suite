@@ -721,7 +721,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
     did not load completely.
   - **Overnight:** Windows stays awake while a sweep, the queue or scoring runs, and the launcher gets a note when a sweep ends.
   - **Fixes:** a merge of fine-tunes no longer keeps the recipe of an earlier merge from its base model in the file, and
-    **Try again** works for a queued job the app could not read after an earlier start.
+    **Try again** works for a queued job the app could not read after an earlier start. GLoRA files are no longer refused as
+    having no layers.
 - **0.33.1:** Fixes from an audit.
   - **Rentals:** a rented machine that dies during a measurement is given up and destroyed (within minutes when vast.ai says it
     stopped, after about 30 minutes when it only does not answer), not at the time or spend cap. A model file whose download stopped early is refused before anything is built, uploaded or rented.

@@ -106,8 +106,8 @@ export interface LoraFileInfo {
   error: string | null
   sizeBytes: number | null
   tensorCount: number
-  /** "LoRA", "LoKr", "LoHa", "DoRA", "OFT", "BOFT", "Combined (OFT + LoRA + LoKr)" (the parts present), "mixed" or
-   *  "unknown", from the key suffixes (lora_up/down, lora_A/B, lokr_w1, hada_w1, dora_scale, oft_blocks) and, for the
+  /** "LoRA", "LoKr", "LoHa", "GLoRA", "DoRA", "OFT", "BOFT", "Combined (OFT + LoRA + LoKr)" (the parts present), "mixed" or
+   *  "unknown", from the key suffixes (lora_up/down, lora_A/B, lokr_w1, hada_w1, a1/b1, dora_scale, oft_blocks) and, for the
    *  RulZ AI Trainer's combined files, the rz_/rz2_ key prefixes. */
   format: string
   /** Rank of the first low-rank pair, null for LoKr, OFT, BOFT, combined files and unknown. */

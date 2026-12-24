@@ -203,7 +203,7 @@ export function isTextEncoderLoraKey(key: string): boolean {
   return TE_PREFIXES.some((p) => k.startsWith(p)) || TE_PATTERN.test(k)
 }
 
-type LoraFormat = 'LoRA' | 'LoKr' | 'LoHa' | 'OFT' | 'BOFT'
+type LoraFormat = 'LoRA' | 'LoKr' | 'LoHa' | 'GLoRA' | 'OFT' | 'BOFT'
 // Longest suffixes first. rank: the suffix names a down / A matrix (its smaller dimension is the rank). oft_blocks is
 // OFT (3-D, [blocks, b, b]) or BOFT (4-D, [m, blocks, b, b]); the loop below tells them apart by the shape.
 const LORA_SUFFIXES: Array<{ suffix: string; fmt: LoraFormat | 'DoRA' | null; rank?: boolean }> = [
@@ -237,6 +237,11 @@ const LORA_SUFFIXES: Array<{ suffix: string; fmt: LoraFormat | 'DoRA' | null; ra
   { suffix: '.hada_w2_b', fmt: 'LoHa' },
   { suffix: '.hada_t1', fmt: 'LoHa' },
   { suffix: '.hada_t2', fmt: 'LoHa' },
+  { suffix: '.a1.weight', fmt: 'GLoRA' },
+  { suffix: '.a2.weight', fmt: 'GLoRA' },
+  { suffix: '.b1.weight', fmt: 'GLoRA' },
+  { suffix: '.b2.weight', fmt: 'GLoRA' },
+  { suffix: '.set_weight', fmt: null },
   { suffix: '.dora_scale', fmt: 'DoRA' },
   { suffix: '.alpha', fmt: null },
   { suffix: '.diff_b', fmt: null },
