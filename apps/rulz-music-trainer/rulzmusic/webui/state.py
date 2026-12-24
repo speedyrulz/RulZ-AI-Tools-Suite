@@ -5,6 +5,7 @@ One person uses the WebUI at a time (it listens on this computer), so this is pr
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -13,9 +14,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import formstore
 from . import settings as settings_mod
 from .jobs import EncodeJob, JobManager, PrepJob, RaceJob, TryJob
 from .runconfig import form_defaults
+from .runqueue import RunQueue
 
 
 _GPU_PROBE = ("import json\n"
@@ -77,9 +80,13 @@ class AppState:
     race: RaceJob = field(default_factory=RaceJob)
     encoder: EncodeJob = field(default_factory=EncodeJob)
     tryit: TryJob = field(default_factory=TryJob)
+    queue: RunQueue = field(default_factory=RunQueue)  # the runs that wait for this PC's GPU (watchers.py advances it)
     prep_form: dict[str, Any] = field(default_factory=dict)  # the Dataset page's Prepare card
     form: dict[str, Any] = field(default_factory=dict)
     dataset_dir: str = ""
+    loaded_note: dict[str, Any] | None = None  # what was just loaded into the form, for the next Train page to say
+    keep_form: bool = True  # off when the remembered form cannot be read now: it is not written over
+    form_saved: str = ""  # what was last remembered
     monitor_job: str = ""  # the run folder the Monitor shows ("" = the current or last job)
     run_on: str = "pc"  # "pc" | "vast" (shared by the Train page and the Wizard)
     fleet_prefill: dict[str, Any] | None = None  # MT 0.9.0: the Train page's "Add to the fleet queue" (fleet_page.prefill_add)
@@ -94,7 +101,25 @@ class AppState:
         self.link_jobs()
         self.dataset_dir = self.dataset_dir or self.settings.dataset_dir
         if not self.form:
-            self.form = form_defaults(str(self.settings.effective_output_dir()), self.dataset_dir)
+            root = str(self.settings.effective_output_dir())
+            self.form = form_defaults(root, self.dataset_dir)
+            try:
+                self.form.update(formstore.read_form(root))  # as it was left
+            except OSError as e:
+                self.keep_form = False
+                settings_mod.warn(f"The saved Train page settings cannot be read: {e}")
+
+    def remember_form(self) -> None:
+        """Keep the Train page's form for the next start (cheap to call: written only when something changed)."""
+        data = formstore.remembered(self.form, str(self.output_root()))
+        text = json.dumps(data, default=str)
+        if not self.keep_form or text == self.form_saved:
+            return
+        self.form_saved = text
+        try:
+            formstore.write_form(data)
+        except (OSError, ValueError) as e:
+            logging.getLogger("rulzmusic").warning("could not remember the Train page's settings: %s", e)
 
     def link_jobs(self) -> None:
         """Training, preparation, races and encodes share the GPU: each refuses to start while another runs."""

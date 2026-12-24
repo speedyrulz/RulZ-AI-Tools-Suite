@@ -1542,12 +1542,12 @@ def _same(current, rec) -> bool:
     if isinstance(rec, (int, float)):
         try:
             return abs(float(current) - rec) <= 1e-6 * max(abs(float(current)), abs(rec), 1e-12)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return False
     if isinstance(rec, list):
         try:
             return sorted(float(x) for x in (current or [])) == sorted(float(x) for x in rec)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return False
     if isinstance(rec, str):
         if current is None:

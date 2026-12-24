@@ -4,6 +4,7 @@ import type { ProjectInfo } from '@shared/types'
 import { FolderPicker } from '../components/FolderPicker'
 import { LogoMark } from '../components/Logo'
 import { Button, IconButton, Input, TopBar } from '../components/ui'
+import { UpdateNotice } from '../components/UpdateNotice'
 import { toast } from 'sonner'
 import { errorMessage, invoke } from '../lib/api'
 import { relativeTime } from '../lib/format'
@@ -79,6 +80,7 @@ export function Projects() {
 
       <div className="px-safe pb-safe min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-lg space-y-5 px-4 py-5">
+          <UpdateNotice />
           {current && (
             <button className="flex w-full items-center gap-3 rounded-2xl border border-accent/50 bg-accent-soft/40 p-4 text-left active:bg-accent-soft" onClick={() => go('workspace')}>
               {running ? <LoaderCircle size={22} className="shrink-0 animate-spin text-accent" /> : <FolderOpen size={22} className="shrink-0 text-accent" />}

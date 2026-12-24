@@ -181,6 +181,11 @@ class WindowsInstance(QObject):
         return self._stop_requested
 
     @property
+    def ended_gently(self) -> bool:
+        """See ``Instance.ended_gently``."""
+        return self._stop_requested and self._stop_stage == 0 and self.exit_code not in (None, EXIT_NOT_STARTED)
+
+    @property
     def stop_timeout(self) -> int:
         return max(1, self._stop_timeout_ms // 1000)
 

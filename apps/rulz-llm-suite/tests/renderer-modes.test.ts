@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING } from '@shared/defaults'
 import type { AllModeDefaults, ModeDefaults } from '@shared/modes'
 import { RE_SYSTEM_PROMPT, reSampling } from '@shared/re'
-import type { AppSettings, Conversation, LoadConfig, ModelEntry } from '@shared/types'
+import type { AppSettings, Conversation, LoadConfig, LoadedInstance, ModelEntry, Preset } from '@shared/types'
 import { gateFake } from './helpers/gateFake'
 import {
   chatDefaultsFor,
@@ -12,8 +12,11 @@ import {
   deepEqual,
   followChatDefaults,
   isFollowable,
+  isUntouched,
+  modelOffer,
   modesFor,
   pickerScope,
+  projectDefaults,
   reloadOffer,
   samplingSave,
   scopeFromValue,
@@ -133,6 +136,55 @@ describe('chat defaults and following', () => {
       expect(isFollowable(c)).toBe(false)
       expect(followChatDefaults(c, base, next).conv).toBe(c)
     }
+  })
+})
+
+describe('project settings of a folder', () => {
+  const A = { sampling: { ...DEFAULT_SAMPLING, temperature: 0.2 }, systemPrompt: 'Be A.' }
+  const B = { sampling: DEFAULT_SAMPLING, systemPrompt: 'Be B.' }
+  const preset: Preset = { id: 'p', name: 'P', systemPrompt: 'Preset.', sampling: { ...DEFAULT_SAMPLING, topK: 9 }, updatedAt: 0 }
+
+  it('adds the instructions after the model or preset prompt', () => {
+    expect(projectDefaults(A, undefined, [preset])).toEqual({ ...A, presetId: null })
+    expect(projectDefaults(A, { instructions: ' Do it. ', ragFolders: ['r'] }, [])).toEqual({ ...A, systemPrompt: 'Be A.\n\nDo it.', presetId: null, ragFolders: ['r'] })
+    expect(projectDefaults({ ...A, systemPrompt: '' }, { instructions: 'Do it.' }, []).systemPrompt).toBe('Do it.')
+    expect(projectDefaults(A, { instructions: 'Do it.', presetId: 'p' }, [preset])).toEqual({ sampling: preset.sampling, systemPrompt: 'Preset.\n\nDo it.', presetId: 'p' })
+  })
+
+  it('falls back to the model for a deleted preset, and never adds the instructions twice', () => {
+    expect(projectDefaults(A, { instructions: 'Do it.', presetId: 'gone' }, [preset])).toEqual({ ...A, systemPrompt: 'Be A.\n\nDo it.', presetId: null })
+    const saved = { ...preset, systemPrompt: 'Preset.\n\nDo it.' }
+    expect(projectDefaults(A, { instructions: 'Do it.', presetId: 'p' }, [saved]).systemPrompt).toBe('Preset.\n\nDo it.')
+  })
+
+  it('a chat keeps following the model with the instructions on top', () => {
+    const p = { instructions: 'Do it.' }
+    const c = conv(projectDefaults(A, p, []))
+    const r = followChatDefaults(c, projectDefaults(A, p, []), projectDefaults(B, p, []))
+    expect(r.conv.systemPrompt).toBe('Be B.\n\nDo it.')
+    expect(r.followed).toEqual({ sampling: true, prompt: true })
+  })
+
+  it('knows an untouched chat', () => {
+    const d = projectDefaults(A, { instructions: 'Do it.', ragFolders: ['r'] }, [])
+    const c = conv(d)
+    expect(isUntouched(c, d)).toBe(true)
+    const changes: Partial<Conversation>[] = [{ systemPrompt: 'mine' }, { sampling: DEFAULT_SAMPLING }, { ragFolders: undefined }, { presetId: 'p' }, { re: { target: 'x' } as never }, { messages: [{ id: 'm' } as never] }]
+    for (const over of changes) expect(isUntouched({ ...c, ...over }, d)).toBe(false)
+    expect(isUntouched(conv(A), projectDefaults(A, undefined, []))).toBe(true)
+  })
+
+  it('offers the preferred model only when the chat would go to another one', () => {
+    const models = [{ id: 'X', name: 'X' }, { id: 'or', name: 'or', cloud: {} }] as unknown as ModelEntry[]
+    const ready = [{ modelId: 'X', status: 'ready' }] as unknown as LoadedInstance[]
+    const chat = { modelId: 'Y' }
+    expect(modelOffer(chat, { modelId: 'X' }, models, [], 'Y')?.action).toBe('load')
+    expect(modelOffer(chat, { modelId: 'X' }, models, ready, 'Y')?.action).toBe('use')
+    expect(modelOffer(chat, { modelId: 'or' }, models, [], 'Y')?.action).toBe('connect')
+    expect(modelOffer(chat, { modelId: 'X' }, models, [], 'X')).toBeNull()
+    expect(modelOffer({ modelId: 'X' }, { modelId: 'X' }, models, [], null)).toBeNull()
+    expect(modelOffer(chat, { modelId: 'gone' }, models, [], 'Y')).toBeNull()
+    expect(modelOffer(chat, undefined, models, [], 'Y')).toBeNull()
   })
 })
 

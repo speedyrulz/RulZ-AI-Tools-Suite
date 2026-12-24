@@ -18,6 +18,7 @@ import { formatSize } from '../../lib/loraMerge'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import { useExtract } from '../../stores/extract'
 import { copyText, useNow } from '../jobs'
+import { TryLoraButton } from '../tryLora/TryLora'
 import { CancelButton, Card, IconButton, StatusChip } from '../ui'
 
 function Result({ job }: { job: ExtractJob }) {
@@ -70,6 +71,7 @@ function Result({ job }: { job: ExtractJob }) {
             {verify.text}
           </p>
         ))}
+      <TryLoraButton entry={{ kind: 'extract', job }} />
     </div>
   )
 }

@@ -1,7 +1,8 @@
 # New UI overhaul plan: the "Rail" look
 
 Status: chosen by the owner on 2026-12-18. Phases 0 (4.129.2), 1 (4.130.0), 2 (4.131.0), 3 (4.132.0) and
-4 (4.133.0) and 5 (4.134.0, 4.135.0, 4.136.0) are done; phases 6 and 7 are not built yet.
+4 (4.133.0), 5 (4.134.0, 4.135.0, 4.136.0), 6 (4.143.0, 4.144.0, 4.145.0) and 7 (5.0.0) are done. This file is the
+plan and the record of how each phase was built.
 
 The owner's verdict on the new UI as of 4.129: hard to read, hard to find things, everything too small, too much
 text, and confusing for someone new. It is not ready to become the default (5.0.0). Three looks were mocked up on a
@@ -96,12 +97,15 @@ Goal: every value the Rail look needs exists as a token, in dark and light. No s
 **Done in 4.129.2.** What was built, where it differs from the list above:
 
 - The guide keeps its compact values (the launcher and the other apps read them), so the comfortable set has its own
-  names: `comfortable-bg`, `-rail`, `-panel`, `-panel-2`, `-hover`, `-border`, `-border-strong`, `-text`, `-body`,
-  `-muted`, `-faint`; type styles `comfortable-page-title` (34 px), `-section-title` (28), `-card-title` (24),
-  `-dialog-title` (22), `-number` (28), `-label` (18), `-nav` (17), `-body` (16), `-button` (16), `-hint` (15),
-  `-caption` and `-badge` (14), `-code` (14), `-kbd` (13); sizes `comfortable-control-sm` / `-md` / `-lg`
-  (40 / 48 / 58 px), `comfortable-icon-sm` / `-md` / `-lg` (16 / 20 / 24 px), `comfortable-radius-sm` to `-2xl`
-  (6 / 10 / 12 / 16 / 18 px), `rail-width` (256 px), `rail-width-collapsed` (72 px), `rail-row` (52 px).
+  names:
+  - `comfortable-bg`, `-rail`, `-panel`, `-panel-2`, `-hover`, `-border`, `-border-strong`, `-text`, `-body`,
+    `-muted`, `-faint`;
+  - type styles `comfortable-page-title` (34 px), `-section-title` (28), `-card-title` (24), `-dialog-title` (22),
+    `-number` (28), `-label` (18), `-nav` (17), `-body` (16), `-button` (16), `-hint` (15), `-caption` and `-badge`
+    (14), `-code` (14), `-kbd` (13);
+  - sizes `comfortable-control-sm` / `-md` / `-lg` (40 / 48 / 58 px), `comfortable-icon-sm` / `-md` / `-lg` (16 / 20 /
+    24 px), `comfortable-radius-sm` to `-2xl` (6 / 10 / 12 / 16 / 18 px), `rail-width` (256 px),
+    `rail-width-collapsed` (72 px), `rail-row` (52 px).
 - One attribute switches the density on: `data-density="comfortable"` on `<html>`. The rule is in the guide's
   component stylesheet (`guide/components.css` here) and points `--bg`, `--panel`, `--text`, `--control-md`,
   `--text-body` and the rest at the comfortable tokens, so existing rules follow without being rewritten. Phase 1 sets
@@ -143,7 +147,9 @@ them; their layouts come in later phases.
   stays.
 - Wiki: the RulzTrainer page that describes the new UI's layout, with new screenshots.
 
-Done in 4.130.0. What was decided while building it:
+Done in 4.130.0.
+
+<details><summary>What was decided while building it (4.130.0)</summary>
 
 - One set of elements serves all three widths: `Rail.tsx` renders the brand, the places, the running card, the
   meters, search and the foot once, and `styles.css` lays them out as the 256 px rail, the 72 px rail (700 to
@@ -156,10 +162,10 @@ Done in 4.130.0. What was decided while building it:
   title and card title use the next size down (a 24 px card title broke run names in the middle).
 - **Page rules name the window, and the page is now the window less the rail.** Each desktop-range rule was moved to
   the window width at which the page is as wide as before (`T + 72` px beside the narrow rail, `T + 256` px beside the
-  wide one): Train's narrower columns (page below 1,200 px) and its summary bar and sheet (page below 1,000 px, also in
-  `TrainPage.tsx`), Compare's two chart columns (below 1,400 px) and single column (below 768 px, also in
-  `ComparePage.tsx`), the LoRA tools' control grid, and the test results grid. Container queries were not used: a
-  container would capture the fixed overlays inside the page.
+  wide one): Train's narrower columns (page below 1,200 px) and its summary bar and sheet (page below 1,000 px, also
+  in `TrainPage.tsx`), Compare's two chart columns (below 1,400 px) and single column (below 768 px, also in
+  `ComparePage.tsx`), the LoRA tools' control grid, and the test results grid.
+  - Container queries were not used: a container would capture the fixed overlays inside the page.
 - Overlays that cover the page start at `--frame-top` / `--frame-left` (the Help panel, the Train summary sheet, the
   dataset sheet, the GPUs filters).
 - Two pages needed more than a moved rule, because the larger controls no longer fit beside the rail:
@@ -174,14 +180,17 @@ Done in 4.130.0. What was decided while building it:
 - Left as it is until its own phase: every page rule that names a size in pixels (the Runs table's 13 px text, the
   run page's tiles, most of Train's rows). Those pages now mix old small text with the new large controls.
 - The first-run guide, the GPUs page's note and two help topics said "top bar"; they now name the rail.
-- Tests: `rail.test.tsx` (26 tests) holds the frame's markup and the width rules. The old frame had no markup tests
-  of its own; the assertions that named it moved one for one: `helpUi.test.tsx` reads `Rail.tsx` for the phone's
-  Help topics button, `parityB.test.tsx` expects the GPUs page's new sentence, `trainInteract.test.tsx` checks the
-  summary bar at a 1,071 px window and the three columns at 1,072 px (it was 1,000 px), and the three Train test
-  files that relied on the test browser's 1,024 px window now set a 1,280 px one. `guideTokens.test.ts` now checks
-  that `index.html` sets the density, and that nothing else does.
+- Tests: `rail.test.tsx` (26 tests) holds the frame's markup and the width rules.
+  - The old frame had no markup tests of its own; the assertions that named it moved one for one: `helpUi.test.tsx`
+    reads `Rail.tsx` for the phone's Help topics button, `parityB.test.tsx` expects the GPUs page's new sentence,
+    `trainInteract.test.tsx` checks the summary bar at a 1,071 px window and the three columns at 1,072 px (it was
+    1,000 px), and the three Train test files that relied on the test browser's 1,024 px window now set a 1,280 px
+    one.
+  - `guideTokens.test.ts` now checks that `index.html` sets the density, and that nothing else does.
 - Screenshots: `docs/screenshots` held only classic UI pictures, so none had to be retaken; `08-new-ui-rail.png` is
   new and shows the rail beside the Runs list (made-up runs from `web/dev/mock-server.mjs`).
+
+</details>
 
 ## Phase 2: Train, Guided (board B1)
 
@@ -208,7 +217,9 @@ Done in 4.130.0. What was decided while building it:
   (values, blocked step, links) and the ticket's states (missing dataset, ready, checking, sending).
 - Contract: "The page (`/app/train`)" layout bullet and the Guided page notes. No API change.
 
-Done in 4.131.0. What was decided while building it:
+Done in 4.131.0.
+
+<details><summary>What was decided while building it (4.131.0)</summary>
 
 - `trainParts.ts` is the one place that turns the draft into the words of the path and of the ticket (a part's
   icon, tint, short name, value and state), so the two can never disagree. It reads the draft the page already
@@ -226,12 +237,13 @@ Done in 4.131.0. What was decided while building it:
   the help topics all use that name.
 - Three recommendations show, the rest are behind "Show N more". Drawings exist for the picture sizes, the crops,
   the rank, the steps, the learning rate and the batch size; any other recommendation is a card without one.
-- The ticket is a sheet below a 1,240 px window (the plan's number). In the column, its foot (status line, Start
-  and the three buttons) never leaves the window: the page measures where the column starts under the path and
-  caps the ticket's height by it. On a 864 px high window that leaves the ticket's top short until the page
-  scrolls past the path; in a window lower than 860 px the path's nodes are smaller. Measured: the foot fits whole at
-  1366 x 650; at 1280 x 600 the ticket itself scrolls 45 px to show the three lower buttons until the page has
-  scrolled past the path.
+- The ticket is a sheet below a 1,240 px window (the plan's number).
+  - In the column, its foot (status line, Start and the three buttons) never leaves the window: the page measures
+    where the column starts under the path and caps the ticket's height by it.
+  - On a 864 px high window that leaves the ticket's top short until the page scrolls past the path; in a window lower
+    than 860 px the path's nodes are smaller.
+  - Measured: the foot fits whole at 1366 x 650; at 1280 x 600 the ticket itself scrolls 45 px to show the three lower
+    buttons until the page has scrolled past the path.
 - The page's own text sizes moved to the type tokens (`train.css`, `trainHelpers.css`), so All settings reads at
   the new scale too; its layout (outline, cards, rows) is phase 3's.
 - The bar says "Ready" with "and N notes" when a run can start and only notes are left; it used to show the first
@@ -245,6 +257,8 @@ Done in 4.131.0. What was decided while building it:
 - Left for later: toasts still open over the ticket's foot at the bottom right (phase 6); a list value in a
   recommendation still reads "1 item".
 - Screenshot: `docs/screenshots/09-new-ui-guided.png` (a scratch dataset of made-up pictures).
+
+</details>
 
 ## Phase 3: Train, All settings (board B2)
 
@@ -269,7 +283,9 @@ Done in 4.131.0. What was decided while building it:
   contract updated to what is true.
 - Contract: the layout bullet of "The page (`/app/train`)" (outline becomes strip and tabs).
 
-Done in 4.132.0. What was decided while building it:
+Done in 4.132.0.
+
+<details><summary>What was decided while building it (4.132.0)</summary>
 
 - No "Show N more in this group". The settings list has no "basic" level (the levels are guided, all, experimental
   and config), and the big groups are already cut into a main block and named folded blocks (`cardBlocks.ts`,
@@ -282,11 +298,12 @@ Done in 4.132.0. What was decided while building it:
 - The hint is printed in every tile (the rows had it for screen readers and in the (i) tooltip only). It is what
   makes a tile readable without opening anything, and it is why an open group is longer than before.
 - The stepper's rule reads the settings list, not the control: the server's controls rarely give `min`, `max` or
-  `step`. A whole-number setting whose own value is 1 to 12 gets it; Rank (16) and Steps do not, and neither does
-  an "every N" whose own value is 0, where 0 means off. Where the control gives no `min`, the buttons stop at 1
-  (the server takes a batch size of 0 without a word), or at 0 where the setting's own text gives 0 a meaning or
-  the setting is on a short list of the page's own (Feather: 0 is hard edges, which its hint does not say).
-  Typing in the box is not limited.
+  `step`.
+  - A whole-number setting whose own value is 1 to 12 gets it; Rank (16) and Steps do not, and neither does an "every
+    N" whose own value is 0, where 0 means off.
+  - Where the control gives no `min`, the buttons stop at 1 (the server takes a batch size of 0 without a word), or at
+    0 where the setting's own text gives 0 a meaning or the setting is on a short list of the page's own (Feather: 0
+    is hard edges, which its hint does not say). Typing in the box is not limited.
 - The learning-rate "usual range" bar is left out (open question 1: no ranges exist in the data).
 - Drawn controls are used in the tiles of All settings only. Guided's cards, the extras, the race editor and a
   run's Settings view keep the plain control.
@@ -300,11 +317,12 @@ Done in 4.132.0. What was decided while building it:
 - The targets were measured and the contract now holds the numbers: a section with its groups closed fits one
   screen; an open group is at most about 2.6 screens at 1600 x 960 and 2.1 at 1920 x 1080. The old target of one
   screen for an open group is not met by 15 of 26 groups at 1600 x 960.
-- Found on the way and fixed: a jump from search to a setting in another section put the focus on it and then
-  scrolled the section back to its top, and on a phone moved the focus to the section's title. The section now
-  leaves the scroll and the focus alone when a setting was just found. And the screen-reader-only texts of the
-  settings were placed in the page, not in the settings column, which made the page taller than the window: a jump
-  could then scroll the whole frame up. The column is now their box (`.tp-main { position: relative }`).
+- Found on the way and fixed: a jump from search to a setting in another section put the focus on it and then scrolled
+  the section back to its top, and on a phone moved the focus to the section's title.
+  - The section now leaves the scroll and the focus alone when a setting was just found.
+  - And the screen-reader-only texts of the settings were placed in the page, not in the settings column, which made
+    the page taller than the window: a jump could then scroll the whole frame up. The column is now their box
+    (`.tp-main { position: relative }`).
 - New files: `allSettings.css` (the strip, tabs, tiles and drawn controls; the All settings rules moved out of
   `train.css`), `SettingArt.tsx` (the curves and the ramp; every stroke `currentColor` or a token).
 - Tests: `allSettings.test.tsx` (15 tests: the stepper's rule and floor, the drawings, where drawn controls are
@@ -313,6 +331,8 @@ Done in 4.132.0. What was decided while building it:
   describes the control, where a row's hint was read out only.
 - Left for later: the ticket's long sentences in the estimates and toasts over its foot (phase 6).
 - Screenshot: `docs/screenshots/10-new-ui-all-settings.png` (a scratch dataset of made-up pictures).
+
+</details>
 
 ## Phase 4: the run page (board B3) and the Runs list
 
@@ -329,7 +349,9 @@ Done in 4.132.0. What was decided while building it:
   a test for the overview band's states (setup, running, finished, failed).
 - Contract: the "Pages" notes of phase 2 (run page layout).
 
-Done in 4.133.0. What was decided while building it:
+Done in 4.133.0.
+
+<details><summary>What was decided while building it (4.133.0)</summary>
 
 - The pills are above the band, not under it as on the board. The band is the Overview's; the other six views show
   one progress line in its place. With the band above the pills, either it would take a third of every view (the
@@ -368,14 +390,15 @@ Done in 4.133.0. What was decided while building it:
 - Found on the way and fixed: a screen-reader-only text in the Overview was placed in the page, not in the view,
   and made the page taller than a phone's window (the same fault as in phase 3); the view is now its box. A menu
   item that is a button was 13 px while one that is a link was 16 px (`runs.css` won over the density's rule).
-- Contrast was measured this time (every text in the page against what is behind it, both themes, the Runs list
-  and the run's seven views): four places were under 4.5:1 and are fixed. The green badge's word ("Running") was
-  4.3:1 and the amber badge's ("Paused") 4.2:1 in the light theme; each now takes its text token (`--ok-text`,
-  `--warn-text`). The count on a pressed chip was white on a paler red patch (4.0:1) and now has a ring and no
-  patch. A race's dropped configuration was at 75% opacity (3.7:1 in the light theme) and is now quieter by its
-  colours and a dashed edge. The badges and the chip are parts of the guide (`guide/components.css` is a copy, so
-  the fix is in `styles.css`); they should go into the design guide. Text drawn inside a chart or on a picture is
-  not measured by this.
+- Contrast was measured this time (every text in the page against what is behind it, both themes, the Runs list and
+  the run's seven views): four places were under 4.5:1 and are fixed.
+  - The green badge's word ("Running") was 4.3:1 and the amber badge's ("Paused") 4.2:1 in the light theme; each now
+    takes its text token (`--ok-text`, `--warn-text`).
+  - The count on a pressed chip was white on a paler red patch (4.0:1) and now has a ring and no patch. A race's
+    dropped configuration was at 75% opacity (3.7:1 in the light theme) and is now quieter by its colours and a dashed
+    edge.
+  - The badges and the chip are parts of the guide (`guide/components.css` is a copy, so the fix is in `styles.css`);
+    they should go into the design guide. Text drawn inside a chart or on a picture is not measured by this.
 - `scripts/demo_runs.py serve` (the real server over made-up runs, tests, a made-up vast.ai) is the better test bed
   for pages the mock server does not know: the runs on an instance, Compare's experiment and scoring charts and
   the amber badge were seen there. Phase 5 uses it.
@@ -393,6 +416,8 @@ Done in 4.133.0. What was decided while building it:
   guide declares). No existing test changed, except that a test's hand-made chart colours gained the new text size.
 - Screenshots: `docs/screenshots/11-new-ui-run-page.png`, and `08-new-ui-rail.png` taken again because the Runs
   list beside the rail changed (the repo's mock server: made-up runs, coloured squares for pictures).
+
+</details>
 
 ## Phase 5: the other pages (restyle, same layout)
 
@@ -418,7 +443,9 @@ It ships as three:
 | 4.135.0 | Datasets, GPUs and vast.ai, Send, the folder browser | done |
 | 4.136.0 | Settings, dialogs, toasts, help, search, first run, the viewer; the small icon button becomes 40 px everywhere |done |
 
-Done in 4.134.0 (the Compare pages). What was decided while building it:
+Done in 4.134.0 (the Compare pages).
+
+<details><summary>What was decided while building it (4.134.0)</summary>
 
 - The fixed font sizes of `compare.css` (28) and `raceExtras.css` (4) are type tokens now: 11 to 12.5 px became the
   caption (14), 13 px the UI size (15), 14 px the body (16). `tests.css`, `extras.css` and `intruder.css` had none
@@ -451,7 +478,11 @@ Done in 4.134.0 (the Compare pages). What was decided while building it:
   page's styles moved (it shows nowhere at present, the phone's bar hides it), and the view's box kept a class
   with no rule.
 
-Done in 4.135.0 (Datasets, GPUs and vast.ai, Send, the folder browser). What was decided while building it:
+</details>
+
+Done in 4.135.0 (Datasets, GPUs and vast.ai, Send, the folder browser).
+
+<details><summary>What was decided while building it (4.135.0)</summary>
 
 - The fixed font sizes of `datasets.css` (16), `gpus.css` (22) and `pathBrowse.css` (6) are type tokens, by the
   same rule as 4.134.0, and the line heights that were written for the old sizes went with them. The three files
@@ -493,28 +524,36 @@ Done in 4.135.0 (Datasets, GPUs and vast.ai, Send, the folder browser). What was
   is 4.2:1 in the light theme. A greyed-out setting is an inactive control, so it stays; it is one to look at in
   phase 6 with the light theme.
 
-Done in 4.136.0 (Settings, dialogs, toasts, help, search, first run, the viewer). What was decided while building it:
+</details>
 
-- The last fixed font sizes are type tokens, by the same rule as 4.134.0: the Settings page's and the dialogs'
-  (`st-`, `md-` in `runs.css`, 8), the Help panel's, the search's and the first-run guide's (`help.css`, 11), the
-  block picker's (`blockPicker.css`, 3) and four in `styles.css` (below). `typeScale.test.ts` no longer has a list:
-  it reads every style sheet in `web/src`, so a new one is checked too. It also catches a size written inside the
-  `font` shorthand; the two that exist are drawn "!" marks of 14 and 15 px and are named in it.
-- A fault of the check itself, found here: it measured the page's body (`#rz-main`) or the open dialog, and so
-  never the rail, the phone's bars, a menu or the Help panel. Three texts outside the body were under 14 px and
-  had passed the checks of every release before this one: the names of the phone's bottom bar (11 px, older than
-  the overhaul), and in the collapsed rail the count on Runs and the percent in the ring (12 px each, from the
-  rail's release, 4.130.0). All three are the caption size now, and the "Ctrl K" hint (13 px in the guide's sheet)
-  with them. The check measures the whole window from here on; the final sweep
-  of this release ran that way over every page of phases 3 to 5.
+Done in 4.136.0 (Settings, dialogs, toasts, help, search, first run, the viewer).
+
+<details><summary>What was decided while building it (4.136.0)</summary>
+
+- The last fixed font sizes are type tokens, by the same rule as 4.134.0: the Settings page's and the dialogs' (`st-`,
+  `md-` in `runs.css`, 8), the Help panel's, the search's and the first-run guide's (`help.css`, 11), the block
+  picker's (`blockPicker.css`, 3) and four in `styles.css` (below).
+  - `typeScale.test.ts` no longer has a list: it reads every style sheet in `web/src`, so a new one is checked too. It
+    also catches a size written inside the `font` shorthand; the two that exist are drawn "!" marks of 14 and 15 px
+    and are named in it.
+- A fault of the check itself, found here: it measured the page's body (`#rz-main`) or the open dialog, and so never
+  the rail, the phone's bars, a menu or the Help panel.
+  - Three texts outside the body were under 14 px and had passed the checks of every release before this one: the
+    names of the phone's bottom bar (11 px, older than the overhaul), and in the collapsed rail the count on Runs and
+    the percent in the ring (12 px each, from the rail's release, 4.130.0).
+  - All three are the caption size now, and the "Ctrl K" hint (13 px in the guide's sheet) with them. The check
+    measures the whole window from here on; the final sweep of this release ran that way over every page of phases 3
+    to 5.
 - The bottom bar's names at 14 px: all five fit a 320 px phone on one line (the longest, "Compare", has 4 px to
   spare), with the letters 0.01em closer. The collapsed rail's ring is 56 px (48 before) so "100%" fits at 14 px.
 - The plan's line for this part, "the small icon button becomes 40 px everywhere": `.rz-iconbtn--sm` is the small
-  control height (28 px before). It is the button of a setting's (i), an instance's menu, the chart and picture
-  tools, the toasts' close and the small buttons of Compare, Datasets and Test LoRAs. A setting's (i) reaches 6 px
-  over what is around it instead of taking 12 px more room, so no label line and no tile changed height; on the
-  desktop Train page the picture before and after differs only where a number changed. On a phone's Train page it
-  stays the large control height in its own room, as before (the reaching-over is switched off there). A test fails when a sheet sizes it with anything but a control token.
+  control height (28 px before).
+  - It is the button of a setting's (i), an instance's menu, the chart and picture tools, the toasts' close and the
+    small buttons of Compare, Datasets and Test LoRAs.
+  - A setting's (i) reaches 6 px over what is around it instead of taking 12 px more room, so no label line and no
+    tile changed height; on the desktop Train page the picture before and after differs only where a number changed.
+  - On a phone's Train page it stays the large control height in its own room, as before (the reaching-over is
+    switched off there). A test fails when a sheet sizes it with anything but a control token.
 - The plan's design note for this part, "First run gains the three picture tiles from Guided": the step "Guided or
   All settings" draws Guided's three goals with Guided's own pictures (`GoalArt`), each with its name under it
   (the pictures also say what they show to a screen reader). The dialog is 600 px wide for them (520 before). They
@@ -522,14 +561,16 @@ Done in 4.136.0 (Settings, dialogs, toasts, help, search, first run, the viewer)
 - A stale sentence, found while reading the guide: its first step still said "The tabs along the top are where
   everything lives", which stopped being true with the rail in 4.130.0. It says the left rail, along the bottom on
   a phone.
-- A keyboard fault older than the overhaul, found by the Tab walk: the picture viewer called itself a modal dialog
-  but only moved the focus in. From its last button, Tab went to the page hidden under it (the first stop was a
-  button of the Pictures view nobody could see). It uses the shared `useModal` now, like every dialog: Tab goes
-  round inside it, the page behind is inert, Escape closes it and the focus goes back to the picture that opened it.
-  It is the same viewer on a run's Overview and Pictures, in Compare, on a test's page and on a dataset's page.
-  A video's player counts as a stop in every modal from here on (`video[controls]` in the hook's list): without it
-  Tab would have turned round before the player on the last video of a set. The demo has no video that plays, so
-  that part is covered by a test and was not seen in a browser.
+- A keyboard fault older than the overhaul, found by the Tab walk: the picture viewer called itself a modal dialog but
+  only moved the focus in.
+  - From its last button, Tab went to the page hidden under it (the first stop was a button of the Pictures view
+    nobody could see).
+  - It uses the shared `useModal` now, like every dialog: Tab goes round inside it, the page behind is inert, Escape
+    closes it and the focus goes back to the picture that opened it.
+  - It is the same viewer on a run's Overview and Pictures, in Compare, on a test's page and on a dataset's page.
+  - A video's player counts as a stop in every modal from here on (`video[controls]` in the hook's list): without it
+    Tab would have turned round before the player on the last video of a set.
+  - The demo has no video that plays, so that part is covered by a test and was not seen in a browser.
 - The search's typing box has had no focus ring since 4.102.0 (it fills its bar, and a ring there is a frame round
   the whole top of the palette). The acceptance rule asks for a visible sign on every stop, so the bar draws a 2 px
   accent line under itself while the typing box holds the focus. The Close button beside it keeps its ring.
@@ -547,6 +588,7 @@ Done in 4.136.0 (Settings, dialogs, toasts, help, search, first run, the viewer)
   demo's are flat colour squares), a toast that reports a failure, Windows, Firefox, Safari and a real phone or
   touch screen (the 40 px button was measured, not pressed with a finger), and a screen reader.
 
+</details>
 
 ## Phase 6: light theme and polish
 
@@ -568,37 +610,41 @@ the Help panel's "wizard" wording are in part c, with the rest of the first-time
 Part a (the light theme pass) done in 4.143.0. What was decided while building it:
 
 - **How it was looked at.** Every screen the earlier phases list (about 95: each page, tab, dialog, menu, the
-  first-run steps, the viewer) was opened in light at 1280, 1440 and 1920 wide and at 390x844, on the demo
-  server, at the 90% page size the app now starts with, and a script read from the drawn page: the contrast of
-  every text, of the words in empty fields, of each field's outline against what is around it, of icons, of the
-  chart colours against the panel, of text under the pointer, the text sizes, and whether the page scrolls
-  sideways. The dark theme was run the same way after the fixes, because most of them are not light-only.
+  first-run steps, the viewer) was opened in light at 1280, 1440 and 1920 wide and at 390x844, on the demo server, at
+  the 90% page size the app now starts with, and a script read from the drawn page: the contrast of every text, of the
+  words in empty fields, of each field's outline against what is around it, of icons, of the chart colours against the
+  panel, of text under the pointer, the text sizes, and whether the page scrolls sideways.
+  - The dark theme was run the same way after the fixes, because most of them are not light-only.
 - **What light got right already.** Nothing scrolled sideways, nothing was cut off, no text was under 14 px and no
   page reported an error at any of the four sizes. The colours come from the guide's light tokens, which were
   chosen for 4.5:1, so plain text passed everywhere.
-- **What it missed, and the fix.** (1) The words an empty field shows were the browser's own grey, 3.5:1 on a
-  light panel: `::placeholder` is now `--faint` at full opacity. (2) A field's outline was `--border`, 1.3 to
-  1.5:1 in light and 1.4:1 in dark, though phase 0 had said inputs take `--border-strong`: `.rz-input`,
-  `.rz-select`, the caption box and the search boxes now do (3:1 on a panel, a raised panel and the page), and
-  the search box on the rail, which is darker than a panel in light, mixes 15% of the text colour in to stay at
-  3:1. This is the one change a dark-theme user sees straight away: fields have a clearer edge. (3) A greyed
-  primary button was the red at 45%, white on pale pink at 1.7:1 in light: it now uses the guide's
-  `--accent-disabled-bg` and `--accent-disabled-fg`, which the guide had and the app did not use. (4) A greyed
-  menu entry was dimmed whole, so the line under it that says why it is off was at 1.9:1: the name and icon dim,
-  the note does not. (5) The label of a setting that does not apply now was 4.2:1 at 55%: 60% keeps it at 4.5:1.
-  (6) A link with the hover fill behind it (*More settings*, a recipe's *More*) was 4.4:1: it turns to
-  `--accent-text` while the pointer is on it. (7) In dark the primary button under the pointer used the guide's
-  `--accent-hover`, which is brighter there, and white on it is 3.8:1: in dark it darkens instead.
+- **What it missed, and the fix.** (1) The words an empty field shows were the browser's own grey, 3.5:1 on a light
+  panel: `::placeholder` is now `--faint` at full opacity.
+  - (2) A field's outline was `--border`, 1.3 to 1.5:1 in light and 1.4:1 in dark, though phase 0 had said inputs take
+    `--border-strong`: `.rz-input`, `.rz-select`, the caption box and the search boxes now do (3:1 on a panel, a
+    raised panel and the page), and the search box on the rail, which is darker than a panel in light, mixes 15% of
+    the text colour in to stay at 3:1.
+  - This is the one change a dark-theme user sees straight away: fields have a clearer edge.
+  - (3) A greyed primary button was the red at 45%, white on pale pink at 1.7:1 in light: it now uses the guide's
+    `--accent-disabled-bg` and `--accent-disabled-fg`, which the guide had and the app did not use.
+  - (4) A greyed menu entry was dimmed whole, so the line under it that says why it is off was at 1.9:1: the name and
+    icon dim, the note does not. (5) The label of a setting that does not apply now was 4.2:1 at 55%: 60% keeps it at
+    4.5:1.
+  - (6) A link with the hover fill behind it (*More settings*, a recipe's *More*) was 4.4:1: it turns to
+    `--accent-text` while the pointer is on it.
+  - (7) In dark the primary button under the pointer used the guide's `--accent-hover`, which is brighter there, and
+    white on it is 3.8:1: in dark it darkens instead.
 - **No guide token was changed.** Every fix is in the app's own sheets and uses tokens the guide already has, so
   no other app is touched. `lightPass.test.ts` reads `tokens.json` and the rules and does the sums for both
   themes, so a later change to either is caught.
-- **Left as they are, on purpose.** The chart colours: four of the six are under 3:1 against a light panel, which
-  is the usual price of a palette whose colours stay apart for colour-blind readers; the palette passes every hard
-  check of the palette validator, and every chart names its lines in a legend, a tooltip or a label, so a line is
-  never told by colour alone. Greyed secondary and ghost buttons stay at the guide's 45% (a greyed control is
-  outside the 4.5:1 rule; the primary one was fixed because white on pale pink read as broken, not as off). The
-  goal cards on Guided and the look tiles of the first-run dialog keep their faint edge: they are told by their
-  picture and their tint, not by an outline.
+- **Left as they are, on purpose.** The chart colours: four of the six are under 3:1 against a light panel, which is
+  the usual price of a palette whose colours stay apart for colour-blind readers; the palette passes every hard check
+  of the palette validator, and every chart names its lines in a legend, a tooltip or a label, so a line is never told
+  by colour alone.
+  - Greyed secondary and ghost buttons stay at the guide's 45% (a greyed control is outside the 4.5:1 rule; the
+    primary one was fixed because white on pale pink read as broken, not as off).
+  - The goal cards on Guided and the look tiles of the first-run dialog keep their faint edge: they are told by their
+    picture and their tint, not by an outline.
 - **Left from phase 5 and put right.** A run at step 399 of 400 read 100% on the rail's ring and in its spoken
   name, on the run page's band, in the Runs list and on an instance's card, because the share was rounded:
   `wholePercent` in `format.ts` says 100 only when the whole is reached. The rule is for a run's own percent; a
@@ -615,10 +661,11 @@ Part b (reduced motion, focus order, screen-reader names) done in 4.144.0. What 
   walked through the rail and seven pages, and the rail, Guided and All settings were read as the tree a screen
   reader gets.
 - **The focus ring had been one pixel thick since 4.142.0.** A browser draws an outline in whole screen pixels and
-  rounds down, so the 2 px ring was 1.8, drawn as 1, at the 90% page size the app now starts with (and at every
-  size under 100). The ring's width is now a variable set with the page size (`--rz-ring`, `ringWidth` in
-  `zoom.ts`), a hair over two screen pixels, and every ring in the app's sheets takes it. Measured after: two
-  screen pixels at 100, 90, 75 and 50%.
+  rounds down, so the 2 px ring was 1.8, drawn as 1, at the 90% page size the app now starts with (and at every size
+  under 100).
+  - The ring's width is now a variable set with the page size (`--rz-ring`, `ringWidth` in `zoom.ts`), a hair over two
+    screen pixels, and every ring in the app's sheets takes it. Measured after: two screen pixels at 100, 90, 75 and
+    50%.
 - **The rail is eleven Tab stops before the page.** A link, *Skip to the page*, is now the first stop; it is drawn
   only while it has the focus and puts the focus on the page. Moving the focus by itself on every page change was
   not done: it changes what the keyboard does today and what the tests of every page expect. On a phone the order
@@ -627,16 +674,18 @@ Part b (reduced motion, focus order, screen-reader names) done in 4.144.0. What 
   guide's own button and bar transitions included, without a change to the guide's file. A busy ring is a still
   quarter ring and a busy bar a still striped bar, each beside its words ("Loading the model"), so it still reads
   as busy. The charts never animated.
-- **What the checker found, and the fix.** A page with no heading on a phone (Runs and Compare hid their `h1`: it
-  is clipped now, not removed). A table or summary that scrolls by itself and could not be reached by keyboard
-  (`ScrollBox`: a Tab stop only while it holds more than fits, so a desktop gets no extra stop, and named after its
-  table, so two on a page are told apart). The words of an
-  empty search inside the list box (they are beside it now, and the field says the list is closed). List items
-  under a list that had the role of a radio group (the group is around the list). A `dl` that held paragraphs (the
-  small line under a number is a second `dd`). Headings that skipped a level on Guided and in a
-  dataset's Check (a card is `h2`, a group in it `h3`). An `aside` with
-  the role of a dialog (a `section`). Two empty column heads (named for a screen reader). A picture's button whose
-  name left out the score or the word printed on it.
+- **What the checker found, and the fix.** A page with no heading on a phone (Runs and Compare hid their `h1`: it is
+  clipped now, not removed).
+  - A table or summary that scrolls by itself and could not be reached by keyboard (`ScrollBox`: a Tab stop only while
+    it holds more than fits, so a desktop gets no extra stop, and named after its table, so two on a page are told
+    apart).
+  - The words of an empty search inside the list box (they are beside it now, and the field says the list is closed).
+    List items under a list that had the role of a radio group (the group is around the list).
+  - A `dl` that held paragraphs (the small line under a number is a second `dd`). Headings that skipped a level on
+    Guided and in a dataset's Check (a card is `h2`, a group in it `h3`). An `aside` with the role of a dialog (a
+    `section`).
+  - Two empty column heads (named for a screen reader). A picture's button whose name left out the score or the word
+    printed on it.
 - **Left, with the reason.** The running card on the rail: the checker wants the visible words to be one unbroken
   part of the link's name, and the name is "Runs. Idle. No run yet", with the place first and a stop between the
   parts. Every visible word is in the name, in order; the stops are how it is read out, and a test pins the string.
@@ -657,32 +706,37 @@ Part c (the first-time pass over Train Guided) done in 4.145.0. What was decided
   words: "Dataset folder not found: (none picked)", "pick at least one (datasets), or set dataset_dir" and "(Photos
   page), or create one on the Dataset tab". None had a link, and the foot over Start printed the first. Ticking one
   dataset is all that stood between a fresh draft and Start.
-- **The page's own line for a cause it knows, the server's words under it** (`web/src/blockers.ts`). The server's
-  texts are not changed: the classic UI prints them, the trainer raises some, and the Fleet matches one by its
-  words. The page keeps a table of the ones it knows: a pattern, where the fix is, and for three of them its own
-  line. Issues of one rule that has a line are folded into one row (three no-dataset checks, the two "already
-  running" ones), with the gravest level and everything they stop; the texts as they came are under *What the check
-  said*. An issue the table does not know is printed as it came, with no link. A test reads the Python sources and
-  fails when a piece of text a rule matches is no longer in them, so a reworded check cannot quietly lose its link.
-- **Where a link goes.** A part of the run: the step's card in Guided (the focus goes to the card), the section in
-  All settings. A setting Guided does not draw (the reference pictures, a model file, the regularisation folder):
-  All settings at that setting, opened and focused, for this visit only; the view the browser remembers stays
-  Guided. Another page: Runs, Datasets, Compare. On a phone the link closes the sheet first, since the page under an
-  open sheet cannot take the focus.
+- **The page's own line for a cause it knows, the server's words under it** (`web/src/blockers.ts`).
+  - The server's texts are not changed: the classic UI prints them, the trainer raises some, and the Fleet matches one
+    by its words. The page keeps a table of the ones it knows: a pattern, where the fix is, and for three of them its
+    own line.
+  - Issues of one rule that has a line are folded into one row (three no-dataset checks, the two "already running"
+    ones), with the gravest level and everything they stop; the texts as they came are under *What the check said*.
+  - An issue the table does not know is printed as it came, with no link. A test reads the Python sources and fails
+    when a piece of text a rule matches is no longer in them, so a reworded check cannot quietly lose its link.
+- **Where a link goes.** A part of the run: the step's card in Guided (the focus goes to the card), the section in All
+  settings.
+  - A setting Guided does not draw (the reference pictures, a model file, the regularisation folder): All settings at
+    that setting, opened and focused, for this visit only; the view the browser remembers stays Guided.
+  - Another page: Runs, Datasets, Compare. On a phone the link closes the sheet first, since the page under an open
+    sheet cannot take the focus.
 - **"A run is going on this PC"** has two endings: "Add this one to the queue, or stop that run first." while Add to
   queue is on, "Start is off until it ends or is stopped." while it is off too, so the line never points at a
   greyed button.
-- **Toasts moved, not the ticket.** On a wide page they sit left of the ticket's column, on a phone above the
-  summary bar, and at the top while the sheet is open, so none covers Start or the line that says why it is off.
-  Guided is centred once the window is wider than the page, so the rule counts that margin in: a first version
-  that did not put a toast 165 px over the ticket at 1920 wide. Measured after at 1240, 1280, 1456, 1920 and 2560
-  wide and at the 50, 90 and 100% page sizes: 8 to 57 px clear of the ticket, in Guided and in All settings.
-- **Words.** A recommendation's "Now" is worded by the server as the recommendation is (`now` on an offer: "0.25
-  MP", not "1 item"); short lists read as their values. *Your changes* names a dataset's folder. The picker is named
-  by its own setting ("Datasets", not "Dataset folder"), and a setting whose only visible control is not its own
-  takes that control's name ("Model", not "Custom path or HF repo id"; the model list has its own hint). The
-  estimates' basis is folded under *How this is worked out*. The reasons of the recommendations and the Extras
-  texts no longer name classic pages ("Photos page", "the Wizard"); both UIs show the same new words.
+- **Toasts moved, not the ticket.** On a wide page they sit left of the ticket's column, on a phone above the summary
+  bar, and at the top while the sheet is open, so none covers Start or the line that says why it is off.
+  - Guided is centred once the window is wider than the page, so the rule counts that margin in: a first version that
+    did not put a toast 165 px over the ticket at 1920 wide.
+  - Measured after at 1240, 1280, 1456, 1920 and 2560 wide and at the 50, 90 and 100% page sizes: 8 to 57 px clear of
+    the ticket, in Guided and in All settings.
+- **Words.** A recommendation's "Now" is worded by the server as the recommendation is (`now` on an offer: "0.25 MP",
+  not "1 item"); short lists read as their values.
+  - *Your changes* names a dataset's folder.
+  - The picker is named by its own setting ("Datasets", not "Dataset folder"), and a setting whose only visible
+    control is not its own takes that control's name ("Model", not "Custom path or HF repo id"; the model list has its
+    own hint).
+  - The estimates' basis is folded under *How this is worked out*. The reasons of the recommendations and the Extras
+    texts no longer name classic pages ("Photos page", "the Wizard"); both UIs show the same new words.
 - **The Help panel.** The topic is titled "Guided setup" and its steps are the eight on the path, written from the
   cards as drawn; Getting started and Quick start link to it by that name.
 - **Left, with the reason.** The server's refusals keep their classic place names; they are read only by someone
@@ -697,11 +751,12 @@ ship rules make no release for that. What was decided while doing it:
   settings, a run's page). They were taken during phases 1 to 4 at the 100% page size; the app has started at 90%
   since 4.142.0, and the pages have changed since. Pictures `01` to `07` are the classic UI, which is still what the
   app opens with and has not changed; they stay until phase 7 makes the new UI the default.
-- **How.** Dark, 1440 wide at two device pixels per pixel, the sizes they had (1440x864 for 09, 1440x1080 for 10
-  and 11; 08 is 1440x768, a little shorter, so it ends under a whole row), at the page size the app starts with.
-  08 and 11 are from the repo's mock server (made-up runs, coloured squares for pictures), taken soon after it
-  started, so the run that is going is partway (41% and 44%), not at 100% as in the old ones. 09 and 10 are from a demo server with a made-up dataset ticked, so the ticket reads "Ready to
-  start"; 10 shows Training > Length and learning rate, as before.
+- **How.** Dark, 1440 wide at two device pixels per pixel, the sizes they had (1440x864 for 09, 1440x1080 for 10 and
+  11; 08 is 1440x768, a little shorter, so it ends under a whole row), at the page size the app starts with.
+  - 08 and 11 are from the repo's mock server (made-up runs, coloured squares for pictures), taken soon after it
+    started, so the run that is going is partway (41% and 44%), not at 100% as in the old ones.
+  - 09 and 10 are from a demo server with a made-up dataset ticked, so the ticket reads "Ready to start"; 10 shows
+    Training > Length and learning rate, as before.
 - **The wiki** shows these four by their address on `main` (Getting started), so its pages did not change: they
   show the new pictures once this is merged. The captions still say what is in each picture.
 - **Not done:** a light-theme or a phone picture; the classic pictures.

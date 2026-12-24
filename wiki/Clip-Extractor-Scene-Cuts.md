@@ -33,6 +33,7 @@ The result is kept, so the cuts are back at once the next time you open the vide
 | Next scene cut | S▶ | Page Down | Moves the clip box to the next cut |
 | Select this scene | | Shift+X | Moves the clip box to the start of the scene |
 | Add scenes to clip list | | Ctrl+Shift+X | One clip of that length per scene (see below) |
+| Fill with clips | | Ctrl+Shift+F | Turns Fixed length on if it is off (see below) |
 
 - The **◀S** and **S▶** buttons stay greyed out until the video has cuts. Pressing a cut key before the cuts are found says "Find the scene cuts first (X, or Scene cuts)." in the status bar.
 - **Previous / next** move the playhead to the cut. Before the first cut, Previous goes to the start of the video. After the last cut, Next says "No scene cut after this one."
@@ -49,6 +50,8 @@ The result is kept, so the cuts are back at once the next time you open the vide
 - Adding more than 25 at once asks first.
 
 Then press **Export list** (Ctrl+Shift+A).
+
+For as many back-to-back clips as each scene holds, not just one, use [Fill with clips](Clip-Extractor-Clip-List#fill-with-clips) (Ctrl+Shift+F) and choose the scenes.
 
 ## Sensitivity
 

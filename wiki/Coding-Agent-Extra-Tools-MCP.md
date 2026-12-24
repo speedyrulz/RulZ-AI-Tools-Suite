@@ -24,7 +24,7 @@ Off by default: RulZ LLM Suite records each task exactly as the model saw it, to
 
 ## Reverse engineering tasks
 
-The **Reverse engineering** button runs the same analyse and clone tasks as RulZ LLM Suite's Reverse Engineering page, in the open project.
+The **Reverse engineering** button runs the same analyse and clone tasks as RulZ LLM Suite's Reverse Engineering page, in the open project. These tasks are recorded in the Suite by default (**Record for training**), even when the setting above is off.
 
 <details>
 <summary>More details</summary>
@@ -34,16 +34,25 @@ Since 0.18.0, the **Reverse engineering** button in the top bar (and a card on a
 - **Start a task**:
   - **Analyse** a program or folder (**File…** or **Folder…**) with the Suite's question templates, such as Overview, License check or Network, or your own question.
   - **Clone** it: specific pieces (with the Suite's presets) or the whole program, as new code in the language you pick. The code is written into the project, with a `NOTES.md` and a `README.md`.
-- **Practice**: the RE training kit's tasks, with how often each was tried and solved. Filter by family or by **Not solved yet**. **Start** has the Suite copy the task's program into a fresh work folder. When the agent finishes, its `ANSWER:` line is checked, and ✅ or ❌ (with the right answer) shows in the chat. Since 0.22.0 this tab also has the kit folder, family tiles, batch runs and a scoreboard; see [below](#practice-tasks-and-batch-runs).
+- **Practice**: the RE training kit's tasks, with how often each was tried and solved.
+  - Filter by family or by **Not solved yet**.
+  - **Start** has the Suite copy the task's program into a fresh work folder.
+  - When the agent finishes, its `ANSWER:` line is checked, and ✅ or ❌ (with the right answer) shows in the chat.
+  - Since 0.22.0 this tab also has the kit folder, family tiles, batch runs and a scoreboard; see [below](#practice-tasks-and-batch-runs).
 - **Done**: every RE session the Suite knows, both its own chats and other apps' tasks, with kind, grade, source and tool rounds. Filter by grade.
 
-**Record for training** (on by default) records these tasks in the Suite even when **Record tasks for reverse-engineering training** is off, and practice tasks are graded there automatically. Analyse and clone tasks are graded by you on the Suite's page. The top of the window shows how many sessions are solved and whether recording is on in RulZ LLM Suite (its **Record sessions from other apps** option, which both kinds of recording need); the refresh button reloads the lists.
+**Record for training** (on by default) records these tasks in the Suite even when **Record tasks for reverse-engineering training** is off, and practice tasks are graded there automatically.
+
+- Analyse and clone tasks are graded by you on the Suite's page.
+- The top of the window shows how many sessions are solved and whether recording is on in RulZ LLM Suite (its **Record sessions from other apps** option, which both kinds of recording need); the refresh button reloads the lists.
 
 </details>
 
 ### Practice tasks and batch runs
 
 The **Practice** tab runs the RE training kit's tasks, one at a time or as a scored batch, like the Suite's own practice panel.
+
+**Nobody approves anything in a batch run:** what would ask for your OK is allowed. Only use kits you trust, because the agent runs their programs on this computer.
 
 <details>
 <summary>More details</summary>
@@ -55,11 +64,19 @@ Since 0.22.0 (with RulZ LLM Suite 0.27.0) the **Practice** tab works like the Su
 - **Start next task**: starts the next task nobody has solved yet, the one tried least first.
 - **Batch run**: works through practice tasks one after another in the open project, each graded by the Suite. Set **At most** (empty means all), **Tries per task**, **Minutes per task** (a task that runs longer is stopped and counts as timed out), **Only unsolved**, the family and an optional **Label** (for example *base* or *lora-v2*), then **Start batch run**.
   - While it runs you see which task it is on, how long it has taken and the score so far. **Stop after this task** lets the current task finish; **Stop now** stops it, and that task counts as not tried. Pressing **Stop** on a single task skips to the next one.
+  - After three tasks in a row that fail with a network error, a timeout or a server-side failure (RulZ LLM Suite was closed, say), the run stops, and those tasks count as not tried. Check RulZ LLM Suite and start a new run (since 0.35.0).
+  - When the Suite says that one task can't be prepared, that task shows the Suite's reason and the run goes on.
   - The run lives in the computer's app, so it carries on when the phone disconnects. While it runs, other tasks, undo and redo, opening or closing a project and changing the kit folder are refused.
-  - **Nobody approves anything in a batch run.** Tools that would ask for your OK are allowed for that task, questions to you get the answer "decide this yourself", and an agent that gets stuck ends that task as an error. Commands the [safety rules](Coding-Agent-Approvals-and-Safety) refuse are still refused. Only use batch runs with kits you trust: the agent runs their programs on this computer.
+  - **Nobody approves anything in a batch run.**
+    - Tools that would ask for your OK are allowed for that task, questions to you get the answer "decide this yourself", and an agent that gets stuck ends that task as a failed try (since 0.35.0; before, as an error that was not scored, so newer scores can be a little lower).
+    - Commands the [safety rules](Coding-Agent-Approvals-and-Safety) refuse are still refused.
+    - Only use batch runs with kits you trust: the agent runs their programs on this computer.
 - **Scoreboard**: every saved run, newest first (200 kept), with its label, model, score (solved of graded tries), tasks solved, median tool rounds and time. Open one for the per-family scores and each task's result, with the answer given and the right one. **Remove** deletes a run (not while it runs).
 
-Since **0.23.0** the counts, **failed** tries and **Only unsolved** are those of the model in use (RulZ LLM Suite 0.34.0 or later; before that all models count together). A batch run on a model on a [rented computer](Coding-Agent-Model-Settings#models-on-a-rented-computer) needs a yes, for every run, and stops when the model moves to a rental during the run. Since 0.34.0 a batch run stops when another model is picked or loaded meanwhile, because its results are for one model.
+Since **0.23.0** the counts, **failed** tries and **Only unsolved** are those of the model in use (RulZ LLM Suite 0.34.0 or later; before that all models count together).
+
+- A batch run on a model on a [rented computer](Coding-Agent-Model-Settings#models-on-a-rented-computer) needs a yes, for every run, and stops when the model moves to a rental during the run.
+- Since 0.34.0 a batch run stops when another model is picked or loaded meanwhile, because its results are for one model.
 
 </details>
 

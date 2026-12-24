@@ -1,12 +1,12 @@
 // Judge model (0.76.0): reading verdicts, both orders, where verdicts are kept, the judge's own scoreboards, and the judge
 // job with a fake chat, models and gate. No model.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { cleanSession, compareScores, newSession, type CompareCandidate, type CompareSession } from '../src/shared/compare'
 import { DEFAULT_SAMPLING } from '../src/shared/defaults'
 import { agreement, cleanJob, cleanVerdict, combineOrders, judgeMessages, parseJudgeAnswer, winnerOf, type JudgeProgress, type JudgeVerdict, type JudgeVerdictEvent } from '../src/shared/judge'
 import type { ChatRequest, StreamEvent } from '../src/shared/types'
 import { addPairs, cleanRun, newRun, scores, type BenchCandidate } from '../src/shared/writingBench'
-import { JudgeService } from '../src/main/judge/service'
+import { JudgeService, type JudgeEnded } from '../src/main/judge/service'
 import { compareJudgeItems, wbenchJudgeItems } from '../src/renderer/src/lib/judgeItems'
 
 const verdict = (winner: 'a' | 'b' | 'tie', at = '2026-12-17T10:00:00.000Z'): JudgeVerdict => ({ winner, reason: 'r', model: 'Judge', at })
@@ -234,5 +234,35 @@ describe('the judge job', () => {
     expect(() => s.start({ source: 'compare', sourceId: 's8', modelId: 'gone', criteria: '', bothOrders: false, items: [{ key: 'a', task: 't', a: 'x', b: 'y' }] })).toThrow(/not in your models/)
     await s.stopAll()
     expect(s.active()).toEqual([])
+  })
+
+  it('says once that it ended: by itself, by an error, or after Stop; and a throw there changes nothing', async () => {
+    const told: JudgeEnded[] = []
+    const pairs = [{ key: 'p1', task: 'x', a: 'GOOD', b: 'meh' }, { key: 'p2', task: 'MUTE', a: 'a', b: 'b' }]
+    const run = async (f: ReturnType<typeof fakes>, stop = false): Promise<JudgeProgress> => {
+      const progress: JudgeProgress[] = []
+      const onEnded = (e: JudgeEnded): void => {
+        told.push(e)
+        throw new Error('no notifications')
+      }
+      const s = new JudgeService({ chat: f.chat, models: f.models as never, gate: f.gate, onProgress: (p) => progress.push(p), onVerdict: () => undefined, onEnded, sleep: async () => undefined })
+      const n = told.length
+      s.start({ source: 'wbench', sourceId: 'r1', modelId: 'judge', criteria: '', bothOrders: false, items: pairs })
+      if (stop) await s.stopAll()
+      await vi.waitFor(() => expect(told).toHaveLength(n + 1))
+      await new Promise((r) => setTimeout(r, 20))
+      expect(told).toHaveLength(n + 1)
+      return progress.at(-1)!
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect((await run(fakes())).ended).toBe('done')
+    expect(told[0]).toEqual({ source: 'wbench', sourceId: 'r1', modelName: 'Judge model', stopped: false, failed: false, done: 2, noVerdict: 1, total: 2 })
+    expect((await run(fakes(), true)).ended).toBe('stopped')
+    expect(told[1]).toMatchObject({ stopped: true })
+    const f = fakes()
+    f.models.ensure = () => Promise.reject(new Error('out of memory'))
+    expect((await run(f)).ended).toMatchObject({ error: expect.any(String) })
+    expect(told[2]).toMatchObject({ stopped: false, failed: true, done: 0 })
+    warn.mockRestore()
   })
 })

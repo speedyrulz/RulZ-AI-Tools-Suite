@@ -1,0 +1,195 @@
+"""scripts/salad_trial.py with a fake SaladCloud, ssh and clock: nothing here can reach the network or spend."""
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import urllib.error
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import salad_trial as st  # noqa: E402
+
+GPU = {"id": "g-1", "name": "RTX 3090 (24 GB)", "gpu_class_type": "community",
+       "prices": [{"priority": "high", "price": "0.25"}]}
+KEY = "secret-key"
+
+
+class Cloud:
+    """The API, ssh and the clock in one. `fail` maps "METHOD ending" to errors given before the call works."""
+
+    def __init__(self, fail=None, lost_create=False, change=None, stop_works=True, interrupt=False):
+        self.t, self.group, self.running, self.calls = 0.0, None, False, []
+        self.fail, self.lost_create, self.change = fail or {}, lost_create, change or {}
+        self.stop_works, self.interrupt, self.node, self.disk = stop_works, interrupt, 0, set()
+
+    def sleep(self, s):
+        self.t += s
+
+    def open(self, request, timeout):
+        method, path = request.get_method(), request.full_url.split("/api/public")[1]
+        self.calls.append(f"{method} {path.rsplit('/', 1)[-1]}")
+        for key, errors in self.fail.items():
+            if self.calls[-1] == key and errors:
+                raise errors.pop(0)
+        body = json.loads(request.data) if request.data else None
+        if path.endswith("/gpu-classes"):
+            out = {"items": [GPU]}
+        elif method == "POST" and path.endswith("/containers"):
+            self.group = {**body, "priority": body["container"]["priority"], **self.change}
+            if self.lost_create:
+                raise TimeoutError
+            out = {}
+        elif self.group is None:
+            raise http(404)
+        elif path.endswith("/instances"):
+            out = {"instances": [self.row()] if self.running else []}
+        elif path.endswith("/start"):
+            self.running, self.node, self.disk, out = True, self.node + 1, set(), {}
+        elif path.endswith("/stop"):
+            self.running, out = self.running and not self.stop_works, {}
+        elif path.endswith("/restart"):
+            out = {}
+        else:
+            out = {**self.group, "current_state": {"status": "running" if self.running else "stopped"}}
+        return io.BytesIO(json.dumps(out).encode())
+
+    def row(self):
+        return {"id": f"i{self.node}", "machine_id": f"m{self.node}", "state": "running", "ssh_ip": "203.0.113.9",
+                "ssh_port": 2222, "ssh_host_key_fingerprint": "SHA256:good"}
+
+    def run(self, command, input=None, **_):
+        nested, line = any("ProxyCommand" in c for c in command), command[-1]
+        out, err, code = b"", b"", 0
+        if command[0] == "ssh-keygen":
+            return subprocess.CompletedProcess(command, 0, b"256 SHA256:good host", b"")
+        if self.interrupt and "sha256sum" in line:
+            raise KeyboardInterrupt
+        if "rulz-ready" in line and line.startswith("cat"):
+            out = st.READY.encode()
+        elif "exit 7" in line:
+            out, err, code = b"out\n", b"err\n", 7
+        elif "sha256sum" in line:
+            self.sent, out = input, hashlib.sha256(input).hexdigest().encode()
+        elif line == "cat":
+            out = input
+        elif "rulz-speed" in line:
+            out = self.sent
+        elif "python3" in line:
+            out = b'noise\nRULZ-JSON {"ok": 1}\n'
+        elif line.startswith("echo x"):
+            self.disk.add("m")
+        elif "MARK-YES" in line:
+            out = b"MARK-YES" if self.disk else b"MARK-NO"
+        elif "rulz-exit" in line:
+            self.running = False
+        if not nested:
+            out, err, code = out + err, b"", 1  # Salad's ssh
+        return subprocess.CompletedProcess(command, code, out, err)
+
+
+def http(code, body=b"{}"):
+    return urllib.error.HTTPError("u", code, "m", {}, io.BytesIO(body))
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "HOME", tmp_path / "state")
+    return tmp_path
+
+
+def trial(cloud, stop_test=True):
+    args = st.parser().parse_args(["run", "--gpu", "RTX 3090"])
+    api = st.Api(KEY, "org", "proj", opener=cloud.open, sleep=cloud.sleep)
+    t = st.Trial(api, "rulz-trial-00000000", Path("key"), args.max_minutes, now=lambda: cloud.t, sleep=cloud.sleep,
+                 run=cloud.run, say=lambda *_: None)
+    return t.go(st.group_body(t.name, GPU, args, "ssh-ed25519 AAAA"), stop_test)
+
+
+def test_whole_trial_answers_the_questions_and_stops():
+    cloud = Cloud()
+    report = trial(cloud)
+    got = report["results"]
+    assert report["ended"] == "complete" and report["stopped"] and not cloud.running
+    assert got["salad_ssh"]["exit_code_kept"] is False and got["nested_ssh"]["exit_code_kept"] is True
+    assert got["nested_ssh"]["round_trip_unchanged"] and got["container_exit"]["running_after_90_s"] is False
+    assert got["stop_and_start"] == {"disk_kept": False, "same_instance": False, "same_machine": False}
+    assert got["restart"]["disk_kept"] is True
+    assert KEY not in json.dumps(report) and "203.0.113.9" not in json.dumps(report)
+    assert st.load_state()["stopped"] is True
+
+
+def test_a_lost_create_answer_is_looked_up_and_never_sent_again():
+    cloud = Cloud(lost_create=True)
+    assert trial(cloud, False)["ended"] == "complete"
+    assert cloud.calls.count("POST containers") == 1
+
+
+@pytest.mark.parametrize("change", [{"replicas": 3}, {"priority": "low"}, {"autostart_policy": True}])
+def test_a_group_that_differs_is_never_started(change):
+    cloud = Cloud(change=change)
+    report = trial(cloud)
+    assert "not what was asked for" in report["ended"] and "POST start" not in cloud.calls and report["stopped"]
+
+
+def test_ctrl_c_and_an_unclear_start_still_stop():
+    cloud = Cloud(interrupt=True)
+    assert trial(cloud)["stopped"] and not cloud.running
+    cloud = Cloud(fail={"POST start": [TimeoutError()]})
+    assert trial(cloud)["stopped"] and "POST stop" in cloud.calls
+
+
+def test_a_stop_that_fails_is_tried_again_and_one_that_never_works_is_said():
+    cloud = Cloud(fail={"POST stop": [http(500), http(429)]})
+    assert trial(cloud, False)["stopped"] and not cloud.running
+    cloud = Cloud(stop_works=False, interrupt=True)
+    assert trial(cloud)["stopped"] is False
+    assert st.load_state()["stopped"] is False
+
+
+def test_time_limit_ends_the_trial():
+    cloud = Cloud()
+    cloud.row = lambda: {"id": "i", "machine_id": "m", "state": "downloading"}
+    report = trial(cloud)
+    assert "Time ran out" in report["ended"] and report["stopped"] and cloud.t < 75 * 60
+
+
+def run_cli(monkeypatch, tmp_path, extra, answer="yes"):
+    key = tmp_path / "id_ed25519"
+    key.write_text("x")
+    Path(f"{key}.pub").write_text("ssh-ed25519 AAAA me@home\n")
+    cloud = Cloud()
+    args = st.parser().parse_args(["--key", str(key), "run", "--gpu", "3090", *extra])
+    return cloud, lambda: st.cmd_run(st.Api(KEY, "o", "p", opener=cloud.open), args, ask=lambda _: answer)
+
+
+@pytest.mark.parametrize("extra, answer", [([], "yes"), (["--spend"], "no"), (["--spend"], "")])
+def test_nothing_is_created_without_spend_and_a_typed_yes(monkeypatch, tmp_path, extra, answer):
+    cloud, go = run_cli(monkeypatch, tmp_path, extra, answer)
+    assert go() == 0 and cloud.calls == ["GET gpu-classes"]
+
+
+def test_refused_over_the_limit_or_with_a_group_left(monkeypatch, tmp_path):
+    cloud, go = run_cli(monkeypatch, tmp_path, ["--spend", "--max-dollars", "0.01"])
+    with pytest.raises(st.TrialError, match="max-dollars"):
+        go()
+    st.save_state("rulz-trial-00000000", False)
+    with pytest.raises(st.TrialError, match="Run `stop` first"):
+        go()
+    assert not any(c.startswith("POST") for c in cloud.calls)
+
+
+def test_prices_gpus_and_errors():
+    assert st.price_of(GPU, "high") == Decimal("0.25")
+    for bad in ("", "0", "NaN", "free"):
+        with pytest.raises(st.TrialError):
+            st.price_of({"name": "x", "prices": [{"priority": "high", "price": bad}]}, "high")
+    with pytest.raises(st.TrialError, match="Several"):
+        st.pick_gpu([GPU, {**GPU, "id": "2", "name": "RTX 3090 Ti"}], "3090")
+    cloud = Cloud(fail={"GET gpu-classes": [http(400, json.dumps({"detail": f"bad {KEY}"}).encode())]})
+    with pytest.raises(st.ApiError) as e:
+        st.Api(KEY, "o", "p", opener=cloud.open).gpu_classes()
+    assert KEY not in str(e.value)

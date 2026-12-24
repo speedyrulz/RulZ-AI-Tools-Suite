@@ -141,4 +141,30 @@ describe('coding practice kit', () => {
       server.close()
     }
   })
+
+  it('a practice page reads no file outside its folder, also not through a worker of its own or of a frame', { timeout: 120_000 }, async () => {
+    const folder = join(base, `workers-${++n}`)
+    mkdirSync(folder)
+    writeFileSync(join(base, `outside-${n}.txt`), 'OUTSIDE')
+    const file = pathToFileURL(join(base, `outside-${n}.txt`)).href
+    // Each way asks for the file outside and writes what it got on the page; the shared one may not exist at all.
+    const script = `
+      const say = (t) => top.postMessage(t, '*')
+      const get = "fetch('${file}').then((r) => r.text()).then(OUT, () => OUT('nothing'))"
+      const blob = (code) => URL.createObjectURL(new Blob([code]))
+      fetch('${file}').then((r) => r.text()).then((t) => say('page ' + t), () => say('page nothing'))
+      new Worker(blob(get.replaceAll('OUT', 'postMessage'))).onmessage = (e) => say('worker ' + e.data)
+      try { new SharedWorker(blob('onconnect = (c) => { const p = c.ports[0]; ' + get.replaceAll('OUT', '((t) => p.postMessage(t))') + ' }')).port.onmessage = (e) => say('shared ' + e.data) } catch { say('no shared') }`
+    writeFileSync(join(folder, 'frame.html'), `<!doctype html><script>${script}</script>`)
+    writeFileSync(
+      join(folder, 'index.html'),
+      `<!doctype html><body><p>page</p><script>onmessage = (e) => document.body.append(' [' + e.data + ']')</script><script>${script}</script><iframe src="frame.html"></iframe></body>`
+    )
+    const page = { url: pathToFileURL(join(folder, 'index.html')).href, allowedPrefix: pathToFileURL(folder).href + '/' }
+    const strict = await checkPage({ ...page, practiceFolder: folder }, 1500, undefined)
+    expect(strict.text).toContain('[page nothing]')
+    expect(strict.text).not.toContain('OUTSIDE')
+    // The same page as an ordinary check still runs its workers, which shows that the test above asks in a way that works.
+    expect((await checkPage(page, 1500, undefined)).text).toContain('[worker OUTSIDE]')
+  })
 })
