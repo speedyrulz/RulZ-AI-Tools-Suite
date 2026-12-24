@@ -6,11 +6,13 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from nicegui import background_tasks, context, ui
 
-from .. import advisor, bridge, flawspot, marks, race, runs, settings, yourruns
+from .. import advisor, bridge, flawspot, marks, race, races, runs, settings, yourruns
+from ..knowledge import load_yaml
 from . import common, theme
 from .common import AppState, Output
 
@@ -313,6 +315,133 @@ def race_verdict_section(verdict: Any) -> None:
                  + ". A row counts only when it is further than that from the reference.").classes("text-xs rulz-muted")
         for line in verdict.lines:
             ui.label(line).classes("text-sm")
+
+
+PAIRS_LOADED = 3  # other-seed runs tried until one can be read as a race
+_race_configs: dict[str, tuple] = {}  # config.yaml path -> ((mtime, size), its config or None when not a race)
+
+
+def _race_config_of(folder: Path) -> tuple[float, dict] | None:
+    """(mtime, config) of a run folder's config.yaml when it is a race, read once until the file changes."""
+    path = folder / "config.yaml"
+    try:
+        stat = path.stat()
+        mark = (stat.st_mtime_ns, stat.st_size)
+        cached = _race_configs.get(str(path))
+        if cached is None or cached[0] != mark:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            config = load_yaml(text) if "race_configs" in text else None
+            cached = _race_configs[str(path)] = (mark, config if isinstance(config, dict) else None)
+    except Exception:  # noqa: BLE001 - an unreadable or damaged config is no pair
+        return None
+    return (stat.st_mtime, cached[1]) if cached[1] is not None else None
+
+
+def both_seeds(run: Any, known: list[Path], knowledge: Any) -> dict | None:
+    """The joint verdict of a race run and its other seed, saved to races.json when both ran to the end; None without a
+    pair. Reads files: run it off the UI thread."""
+    verdict = race.race_verdict(run)
+    if verdict is None or not isinstance(run.config.get("race_configs"), list):
+        return None
+    folders = list(known) or runs.find_runs(common.run_roots())
+    folders = {str(p): p for p in [*folders, *runs.find_runs([run.path.parent])]}
+    others = []
+    for folder in folders.values():
+        found = _race_config_of(folder)
+        if found:
+            when, config = found
+            others.append(SimpleNamespace(path=folder, config=config, time=when,
+                                          job=str(config.get("job_name") or folder.name)))
+    data = races.load()
+    me = SimpleNamespace(path=run.path, config=run.config, job=run.job, time=races.run_time(run))
+    matches = race.pair_candidates(me, others, lambda o: races.linked(data, me, o))
+    named = races.other_seed(data, me)
+    if named is not None:  # races.json says which run is the other seed: no other one will do
+        seed, job, earliest = named
+        matches = [m for m in matches if m.job == job and race._seed_of(m.config) == seed and m.time >= earliest]
+    pair = None
+    for match in matches[:PAIRS_LOADED]:
+        other = runs.load_run(match.path)
+        second = race.race_verdict(other)
+        if second is not None:
+            pair = (other, second)
+            break
+    if pair is None:
+        if named is None:
+            return None
+        return {"joint": None, "reason": f"The run of seed {named[0]} (job {named[1]}) was not found.", "saved": False}
+    other, second = pair
+    ordered = sorted([(run, verdict), pair], key=lambda p: (p[1].seed != race.SEEDS[0], p[1].seed or 0))
+    joint = race.joint_verdict(ordered[0][1], ordered[1][1])
+    reasons = [race.unfinished_reason(r, v, runs.run_error(r)) for r, v in ordered]
+    reason = "; ".join(x for x in reasons if x)
+    joint.final = not reason
+    info = {"joint": joint, "seeds": [v.seed for _, v in ordered], "other": other.path, "saved": False, "error": "",
+            "reason": reason[:1].upper() + reason[1:] + "." if reason else "", "unjudged": ""}
+    if joint.final and all(r.word == race.NO_VERDICT for r in joint.rows):
+        info["unjudged"] = race.no_verdict_reason(ordered[0][1], ordered[1][1], joint)
+    elif joint.final:
+        try:
+            info["saved"] = races.save_outcome(knowledge, [r for r, _ in ordered], joint)
+        except Exception as e:  # noqa: BLE001 - the card is still shown
+            info["error"] = str(e)
+    return info
+
+
+JOINT_LINES = {
+    race.AHEAD: "{name} is ahead of {ref} on both seeds.",
+    race.BEHIND: "{name} is behind {ref} on both seeds.",
+    race.CLOSE: "{name} is too close to call: it was within the ruler of {ref} on at least one seed.",
+    race.DISAGREE: "{name} was ahead on one seed and behind on the other: neither result can be trusted.",
+    race.NO_VERDICT: "{name} gets no verdict: it left a race or has too few probes on one seed.",
+}
+JOINT_ICONS = {race.AHEAD: "trending_up", race.BEHIND: "trending_down", race.CLOSE: "drag_handle",
+               race.DISAGREE: "swap_vert", race.NO_VERDICT: "help_outline"}
+PRELIMINARY_LINE = "Preliminary: both runs must finish before this counts."
+OUTCOME_SAVED_LINE = "Saved: the Recommend tab shows this result next to the raced setting."
+OUTCOME_UNKNOWN_LINE = "Not saved: these runs do not say which setting was raced."
+OUTCOME_UNJUDGED_LINE = "Not saved: no row can be judged, because {reason}."
+
+
+def both_seeds_section(info: dict) -> None:
+    joint = info["joint"]
+    if joint is None:
+        with common.section("Both seeds", "compare_arrows", view="overview"):
+            ui.label(PRELIMINARY_LINE).classes("text-sm rz-warn")
+            ui.label(info["reason"]).classes("text-sm")
+        return
+    a, b = info["seeds"]
+    with common.section("Both seeds", "compare_arrows",
+                        f"Each row's gap to {joint.reference} on seed {a} and seed {b}.", view="overview"):
+        ui.label(f"Other seed's run: {info['other']}").classes("text-xs rulz-muted rulz-mono")
+        if not joint.final:
+            ui.label(PRELIMINARY_LINE).classes("text-sm rz-warn")
+            ui.label(info["reason"]).classes("text-sm")
+        with ui.element("table").classes("rz-set-table"):
+            with ui.element("thead"), ui.element("tr"):
+                for head in ("Row", f"Gap, seed {a}", f"Gap, seed {b}", "Both seeds"):
+                    with ui.element("th"):
+                        ui.label(head)
+            with ui.element("tbody"):
+                for r in joint.rows:
+                    with ui.element("tr"):
+                        with ui.element("td").classes("key"):
+                            ui.label(r.name)
+                        for gap in (r.gap_a, r.gap_b):
+                            with ui.element("td"):
+                                ui.label(signed(gap, 1))
+                        with ui.element("td"):
+                            with ui.row().classes("items-center gap-1 no-wrap"):
+                                ui.icon(JOINT_ICONS.get(r.word, "info")).classes("rulz-muted")
+                                ui.label(r.word)
+        for r in joint.rows:
+            ui.label(JOINT_LINES[r.word].format(name=r.name, ref=joint.reference)).classes("text-sm")
+        if info["error"]:
+            ui.label(f"The result could not be saved: {info['error']}").classes("text-sm rz-warn")
+        elif info["unjudged"]:
+            ui.label(OUTCOME_UNJUDGED_LINE.format(reason=info["unjudged"])).classes("text-xs rulz-muted")
+        elif joint.final:
+            ui.label(OUTCOME_SAVED_LINE if info["saved"] else OUTCOME_UNKNOWN_LINE).classes("text-xs rulz-muted")
 
 
 def image_groups(run: Any) -> dict[int, list[Path]]:
@@ -853,10 +982,17 @@ def build(state: AppState) -> None:
             except Exception:  # noqa: BLE001  (the control still works, with no mark shown)
                 mark_info = (marks.folder_key(run.path), None, None)
             changed = await common.io(folder_time, run.path)
+            try:
+                seeds = await common.io(both_seeds, run, [Path(k) for k in run_select.options], knowledge)
+            except Exception:  # noqa: BLE001  (an odd race record: the rest of the page still works)
+                seeds = None
+            if seeds and seeds["saved"]:
+                for listener in state.on_races_changed:
+                    listener()
             if mine != opened["n"]:
                 return
             with detail_box:
-                render_run(run, findings, live, lineage_info, mine, mark_info)
+                render_run(run, findings, live, lineage_info, mine, mark_info, seeds)
         except Exception as e:  # noqa: BLE001
             if mine == opened["n"]:
                 detail_box.clear()
@@ -947,7 +1083,7 @@ def build(state: AppState) -> None:
                 btn.enable()
 
     def render_run(run: Any, findings: list[Any], live: tuple | None = None, lineage_info: tuple | None = None,
-                   mine: int = 0, mark_info: tuple | None = None) -> None:
+                   mine: int = 0, mark_info: tuple | None = None, seeds: dict | None = None) -> None:
         mid = model_of(run)
         if live is not None:  # a run that is not finished: warnings and a timer, above the chart
             state.live_check = LiveCheck(run, live[0], live[1], lambda: opened["n"] == mine,
@@ -993,6 +1129,8 @@ def build(state: AppState) -> None:
             ui.label(f"Could not read the race verdict: {e}").classes("text-xs rulz-muted rz-v-overview")
         if verdict is not None:
             race_verdict_section(verdict)
+            if seeds is not None:
+                both_seeds_section(seeds)
 
         if lineage_info is not None:
             lineage_section(lineage_info, knowledge)
