@@ -45,7 +45,7 @@ def notify_get(hooks: Hooks) -> dict:
 
     saved = _notify_saved(hooks)
     channels = [{"id": c["id"], "kind": c["kind"], "url_masked": notify.mask(c["url"]), "has_url": bool(c["url"]),
-                 "enabled": c["enabled"], "events": c["events"], "pictures": c["pictures"]}
+                 "enabled": c["enabled"], "events": c["events"], "send_pictures": c["send_pictures"], "link": c["link"]}
                 for c in saved["channels"]]
     errors = {}
     if hooks.notifier is not None:
