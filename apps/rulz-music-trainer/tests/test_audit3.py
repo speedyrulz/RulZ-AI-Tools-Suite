@@ -181,11 +181,13 @@ def test_a_checkpoint_of_another_rank_is_refused_and_a_damaged_file_is_named(tmp
     assert torch.equal(other["lora_A"], before)
     assert L.load_checkpoint(path, params, opt, gen, rng) == 1
     for name in ("trainable.safetensors", "optimizer.safetensors", "rng.safetensors", "state.json"):
+        # in a copy: Windows does not let a file be written over that the optimizer's CPU tensors are still mapped from
+        damaged = tmp_path / f"damaged-{name}"
+        shutil.copytree(path, damaged)
         good = (path / name).read_bytes()
-        (path / name).write_bytes(good[:len(good) // 2])
+        (damaged / name).write_bytes(good[:len(good) // 2])
         with pytest.raises(ValueError, match=name):
-            L.load_checkpoint(path, params, opt, gen, rng)
-        (path / name).write_bytes(good)
+            L.load_checkpoint(damaged, params, opt, gen, rng)
 
 
 def test_extract_from_a_truncated_delta_is_a_sentence(tmp_path):
