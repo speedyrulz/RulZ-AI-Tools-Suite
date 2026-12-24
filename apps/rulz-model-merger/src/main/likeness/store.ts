@@ -27,6 +27,8 @@ export interface StoredGroup extends PictureScore {
   withFace: number
   min: number | null
   max: number | null
+  /** Sent as made without any LoRA (baselineGroups). The view takes it from here, so both use the same answer. */
+  baseline: boolean
 }
 
 /** A reference photo as it was when the grid was scored: the file name without its folder. */
@@ -67,9 +69,9 @@ function readImage(v: unknown): StoredImage | null {
 
 function readGroup(v: unknown): StoredGroup | null {
   if (!isObj(v) || !Array.isArray(v.files) || v.files.length === 0 || !v.files.every((f) => typeof f === 'string')) return null
-  if (!isCount(v.pictures) || !isCount(v.withFace) || !isScore(v.min) || !isScore(v.max)) return null
+  if (!isCount(v.pictures) || !isCount(v.withFace) || !isScore(v.min) || !isScore(v.max) || typeof v.baseline !== 'boolean') return null
   const s = readScore(v)
-  return s ? { files: v.files as string[], pictures: v.pictures, withFace: v.withFace, min: v.min, max: v.max, ...s } : null
+  return s ? { files: v.files as string[], pictures: v.pictures, withFace: v.withFace, min: v.min, max: v.max, baseline: v.baseline, ...s } : null
 }
 
 /** The whole list or nothing: a part of it would look like another choice of photos. */

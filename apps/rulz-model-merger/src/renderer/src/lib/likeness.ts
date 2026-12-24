@@ -2,9 +2,12 @@
 // are in src/shared/likeness.ts (verdict); this turns them into words.
 import { axisLabel, type GridJob } from '@shared/grid'
 import {
+  BODY_UNUSABLE,
   CLEAR_LEAD,
   counted,
+  ENOUGH_PAIRS,
   verdict,
+  type GroupScore,
   type LikenessJobState,
   type LikenessMeta,
   type LikenessPhoto,
@@ -30,10 +33,11 @@ export function groupLabel(job: GridJob, col: number, yi: number): string {
 /** Why there is no face score: the reason in the scorer's words, when it is more than "no face". */
 const faceReason = (s: PictureScore): string | null => (s.faceNote && s.faceNote !== 'no face' ? s.faceNote : null)
 
-/** The table's cells: what could not be measured is said in words, never as 0. */
-export function scoreWords(s: PictureScore, meta: LikenessMeta, facesOnly: boolean): { overall: string; face: string; body: string } {
-  const noFace = meta.faceUsed === 0 ? 'No face in the photos' : faceReason(s) ? `Not scored: ${faceReason(s)}` : 'No face found'
-  const noBody = meta.bodyUsed === 0 ? 'No usable body in the photos' : 'No body found'
+/** The table's cells: what could not be measured is said in words, never as 0. Why a face has no score differs per image of
+ *  a setting, so that stands under the images. */
+export function scoreWords(s: GroupScore, meta: LikenessMeta, facesOnly: boolean): { overall: string; face: string; body: string } {
+  const noFace = meta.faceUsed === 0 ? 'No usable face in the photos' : 'No score'
+  const noBody = meta.bodyUsed === 0 ? 'No usable body in the photos' : 'No score'
   return {
     overall: s.overall !== null ? fmtScore(s.overall) : 'No score',
     face: s.face !== null ? fmtScore(s.face) : noFace,
@@ -43,7 +47,7 @@ export function scoreWords(s: PictureScore, meta: LikenessMeta, facesOnly: boole
 
 /** The line under an image: each number with its name. */
 export function pictureText(s: PictureScore, meta: LikenessMeta, facesOnly: boolean): string {
-  const noFace = meta.faceUsed === 0 ? 'Face: no face in the photos' : faceReason(s) ? `Face not scored: ${faceReason(s)}` : 'No face found'
+  const noFace = meta.faceUsed === 0 ? 'Face: no usable face in the photos' : faceReason(s) ? `Face not scored: ${faceReason(s)}` : 'No face found'
   const noBody = meta.bodyUsed === 0 ? 'Body: no usable body in the photos' : 'No body found'
   return [
     s.overall !== null ? `Overall ${fmtScore(s.overall)}` : 'No overall score',
@@ -58,21 +62,21 @@ export interface Answer {
   why: string | null
   /** Set when the body scores were left out. */
   facesOnly: string | null
-  /** Set when too few images were compared. */
+  /** Set when settings were compared on few prompts or seeds. */
   weak: string | null
   /** Set when the second face scorer ranks another setting first. */
   warning: string | null
-  /** Set when settings are not ranked because most of their images have no score. */
+  /** Set when settings are not ranked because half or more of their images have no score. */
   left: string | null
   /** Set when no reference photo had a face. */
   bodyOnly: string | null
 }
 
-export const OUTDATED_ANSWER = 'No clear winner yet: some images have no current score. Score again.'
+export const OUTDATED_ANSWER = 'No clear winner yet: some settings have no current score. Score again.'
 const BODY_ONLY_NOTE = 'No reference photo had a usable face, so overall is the body score alone.'
 const APART_WHY = 'Some settings have a score on too few of the same prompts or seeds to be compared.'
-const FACES_ONLY_NOTE =
-  'Only the faces count here: the body scores are near 0 in every setting. The images probably differ from the body photos in clothing or framing.'
+const WEAK_NOTE = `Weak result: some settings were compared on fewer than ${ENOUGH_PAIRS} prompts or seeds.`
+const FACES_ONLY_NOTE = `Only the faces count here: no ranked setting has a body score of ${BODY_UNUSABLE} or more. The images probably differ from the body photos in clothing or framing.`
 
 function nameList(names: string[]): string {
   if (names.length <= 2) return names.join(' and ')
@@ -91,10 +95,11 @@ export function answerText(job: GridJob, view: LikenessView): Answer {
     return g ? groupLabel(job, g.col, g.yi) : key
   }
   let line: string
-  if (v.kind === 'best') line = `Best: ${name(v.groups[0])}, by ${fmtScore(v.lead ?? 0)} points`
-  else if (v.kind === 'tie') line = `No clear winner: ${nameList(v.groups.map(name))} are too close to call`
-  else if (v.groups.length === 1) line = 'No clear winner: only one setting could be scored'
-  else line = view.groups.some((g) => !g.baseline && g.overall !== null) ? 'No clear winner: no setting has a score for most of its images' : 'No clear winner: nothing could be scored'
+  if (v.kind === 'best') line = `Best: ${name(v.groups[0])}, by ${fmtScore(v.lead ?? 0)} points on the same prompts or seeds`
+  else if (v.kind === 'none') line = v.groups.length === 1 ? 'No clear winner: only one setting can be ranked' : 'No clear winner: no setting can be ranked'
+  // too few images in common, or each one beaten by another: that is not "close"
+  else if (v.apart || (v.lead ?? 0) <= -CLEAR_LEAD) line = `No clear winner between ${nameList(v.groups.map(name))}`
+  else line = `No clear winner: ${nameList(v.groups.map(name))} are too close to call`
   const score = view.meta.faceUsed === 0 ? 'body' : 'face'
   return {
     line,
@@ -104,30 +109,37 @@ export function answerText(job: GridJob, view: LikenessView): Answer {
         : v.apart
           ? APART_WHY
           : v.lead !== null && v.lead >= CLEAR_LEAD
-            ? `${name(v.groups[0])} has the better average, but it does not win most of the direct comparisons (same prompt or seed).`
+            ? `${name(v.groups[0])} leads on average on the same prompts or seeds, but it does not win most of the direct comparisons with ${nameList(v.groups.slice(1).map(name))}.`
             : null,
     left:
       v.lost.length === 0
         ? null
         : v.lost.length === 1
-          ? `${name(v.lost[0])} is not ranked: most of its images have no ${score} score.`
-          : `${nameList(v.lost.map(name))} are not ranked: most of their images have no ${score} score.`,
+          ? `${name(v.lost[0])} is not ranked: half or more of its images have no ${score} score.`
+          : `${nameList(v.lost.map(name))} are not ranked: in each, half or more of the images have no ${score} score.`,
     bodyOnly,
     facesOnly: counted(job, view.cells, view.groups).facesOnly ? FACES_ONLY_NOTE : null,
-    weak: v.kind !== 'none' && v.weak ? 'Weak result: too few images to rely on. More prompts or seeds help.' : null,
+    weak: v.kind !== 'none' && v.weak && !v.apart ? WEAK_NOTE : null,
     warning: v.disagrees !== null ? `The second face scorer prefers ${name(v.disagrees)}. Look at the images yourself.` : null
   }
 }
 
 export function zeroPointText(meta: LikenessMeta): string {
+  // The Trainer reports the zero point of the face, or of the body when no reference photo had a face.
+  const part = meta.faceUsed === 0 ? 'body' : 'face'
   return meta.zeroPoint === 'baseline'
-    ? 'Scores run from 0 to 100. 0 is this sweep’s own images made with every LoRA at 0.'
-    : 'Scores run from 0 to 100. 0 is what the Trainer usually gets for another person.'
+    ? `Scores run from 0 to 100. For the ${part}, 0 is this sweep’s own images made with every LoRA at 0.`
+    : `Scores run from 0 to 100. For the ${part}, 0 is what the Trainer usually gets for another person.`
 }
 
-export function referencesText(meta: LikenessMeta): string {
+export function referencesText(meta: LikenessMeta, facesOnly: boolean): string {
   const body = meta.bodyFound > 0 ? ` and ${meta.bodyUsed} of ${meta.bodyFound} for the body` : ''
-  const overall = meta.faceUsed === 0 ? 'Overall is the body alone.' : 'Overall is the face and the body together, the face counting more.'
+  const overall =
+    meta.faceUsed === 0
+      ? 'Overall is the body alone.'
+      : meta.bodyUsed === 0 || facesOnly
+        ? 'Overall is the face alone.'
+        : 'Overall is the face and the body together, the face counting more. Without a body score it is the face alone.'
   return `Photos used: ${meta.faceUsed} of ${meta.faceFound} for the face${body}. ${overall}`
 }
 
@@ -140,7 +152,7 @@ export const otherPhotosText = (used: string[]): string => `Scored with other ph
 /** "3 reference photos: a.jpg, b.jpg, c.jpg", the first few by name. */
 export function photosText(photos: LikenessPhoto[]): string {
   const here = photos.filter((p) => !p.missing)
-  if (here.length === 0) return 'No reference photos are chosen.'
+  if (here.length === 0) return photos.length ? 'None of the chosen photos is there.' : 'No reference photos are chosen.'
   return `${here.length} reference ${here.length === 1 ? 'photo' : 'photos'}: ${fewNames(here.map((p) => p.name))}`
 }
 

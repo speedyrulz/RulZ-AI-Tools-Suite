@@ -40,7 +40,8 @@ function picture(s: Score): PictureScore | null {
 /** The view of `score(col, row)` per cell; group figures are the means, the way the Trainer's command makes them. */
 function makeView(job: GridJob, score: (col: number, row: number) => Score, opts: { secondFace?: boolean; meta?: Partial<LikenessMeta> } = {}): LikenessView {
   const cells = job.cells.map((c) => picture(score(c.col, c.row)))
-  const keys = [...new Set(job.cells.map((c) => groupKey(job.request, c)))]
+  // a group without any image is not in the Trainer's result
+  const keys = [...new Set(job.cells.flatMap((c, i) => (cells[i] ? [groupKey(job.request, c)] : [])))]
   const mean = (v: Array<number | null>): number | null => {
     const n = v.filter((x): x is number => x !== null)
     return n.length ? n.reduce((a, b) => a + b, 0) / n.length : null
@@ -73,6 +74,11 @@ function makeView(job: GridJob, score: (col: number, row: number) => Score, opts
     blocked: null,
     meta: { at: 1, trainerVersion: '4.117.0', secondFace: opts.secondFace ?? false, zeroPoint: 'default', faceUsed: 8, faceFound: 8, bodyUsed: 0, bodyFound: 0, notes: [], ...opts.meta }
   }
+}
+
+/** The sweep with the images `gone(col, row)` never made: cancelled, or failed. */
+function unmade(job: GridJob, gone: (col: number, row: number) => boolean, status: 'cancelled' | 'error' = 'cancelled'): GridJob {
+  return { ...job, status: status === 'error' ? 'done' : 'cancelled', cells: job.cells.map((c) => (gone(c.col, c.row) ? { ...c, status, file: null } : c)) }
 }
 
 const judge = (job: GridJob, view: LikenessView) => verdict(job, view.cells, view.groups, view.meta!.secondFace)
@@ -157,7 +163,7 @@ describe('grouping with a second setting', () => {
     // group 0/1: the first LoRA at 0, the second at 1
     const view = makeView(job, (col, row) => ({ overall: col === 0 && row % 2 === 1 ? 80 : col === 0 ? 95 : 50 }))
     expect(view.groups.filter((g) => g.baseline).map((g) => g.key)).toEqual(['0/0'])
-    expect(answerText(job, view)).toMatchObject({ line: 'Best: anna strength 0, style strength 1, by 30.0 points', weak: null })
+    expect(answerText(job, view)).toMatchObject({ line: 'Best: anna strength 0, style strength 1, by 30.0 points on the same prompts or seeds', weak: null })
   })
 })
 
@@ -169,7 +175,7 @@ describe('a setting that loses the face', () => {
   it('is never the best on the few images that are left, and the answer says why', () => {
     for (const keeps of [1, 2]) {
       expect(judge(job, lost(keeps))).toMatchObject({ kind: 'best', groups: ['1'], lost: ['2'] })
-      expect(answerText(job, lost(keeps)).left).toBe('anna strength 0.75 is not ranked: most of its images have no face score.')
+      expect(answerText(job, lost(keeps)).left).toBe('anna strength 0.75 is not ranked: half or more of its images have no face score.')
     }
     expect(judge(job, lost(3))).toMatchObject({ kind: 'best', groups: ['2'], lost: [] })
     expect(answerText(job, lost(3)).left).toBeNull()
@@ -179,11 +185,14 @@ describe('a setting that loses the face', () => {
     const two = makeJob(2, 4)
     const view = makeView(two, (col, row) => (col === 0 ? { overall: 50 } : row === 0 ? { overall: 90 } : { overall: null, face: null }))
     expect(answerText(two, view)).toMatchObject({
-      line: 'No clear winner: only one setting could be scored',
-      left: 'anna strength 0.5 is not ranked: most of its images have no face score.'
+      line: 'No clear winner: only one setting can be ranked',
+      left: 'anna strength 0.5 is not ranked: half or more of its images have no face score.'
     })
     const none = makeView(two, (col, row) => (row === 0 ? { overall: 50 + col * 20 } : { overall: null, face: null }))
-    expect(answerText(two, none).line).toBe('No clear winner: no setting has a score for most of its images')
+    expect(answerText(two, none)).toMatchObject({
+      line: 'No clear winner: no setting can be ranked',
+      left: 'anna strength 0.25 and anna strength 0.5 are not ranked: in each, half or more of the images have no face score.'
+    })
   })
 
   it('gives no winner when two settings share a score on only half of the prompts', () => {
@@ -191,7 +200,81 @@ describe('a setting that loses the face', () => {
     // column 0 is scored on rows 0 to 2, column 1 on rows 1 to 3
     const view = makeView(two, (col, row) => (row === (col === 0 ? 3 : 0) ? { overall: null, face: null } : { overall: 50 + col * 20 }))
     expect(judge(two, view)).toMatchObject({ kind: 'tie', apart: true, lost: [] })
-    expect(answerText(two, view).why).toContain('too few of the same prompts or seeds')
+    expect(answerText(two, view)).toMatchObject({
+      line: 'No clear winner between anna strength 0.5 and anna strength 0.25',
+      why: 'Some settings have a score on too few of the same prompts or seeds to be compared.',
+      weak: null
+    })
+  })
+})
+
+describe('images that were never made', () => {
+  const scores = [50, 60, 80]
+  const made = (job: GridJob) => makeView(job, (col, row) => (job.cells.some((c) => c.col === col && c.row === row && c.status === 'done') ? { overall: scores[col] } : null))
+
+  it('a sweep cancelled after half of its prompts ranks what it made', () => {
+    const job = unmade(makeJob(3, 4), (_col, row) => row >= 2)
+    expect(answerText(job, made(job))).toMatchObject({
+      line: 'Best: anna strength 0.75, by 20.0 points on the same prompts or seeds',
+      left: null,
+      why: null,
+      weak: 'Weak result: some settings were compared on fewer than 4 prompts or seeds.'
+    })
+  })
+
+  it('a sweep cancelled in the middle of a row never says that a face was lost', () => {
+    // three images of the first setting, two of the others
+    const job = unmade(makeJob(3, 4), (col, row) => row > 2 || (row === 2 && col > 0))
+    expect(answerText(job, made(job))).toMatchObject({ line: 'Best: anna strength 0.75, by 20.0 points on the same prompts or seeds', left: null })
+    // two and one: half of the first setting's images have no partner
+    const early = unmade(makeJob(3, 4), (col, row) => row > 1 || (row === 1 && col > 0))
+    expect(answerText(early, made(early))).toMatchObject({ line: 'No clear winner between anna strength 0.75 and anna strength 0.25', left: null })
+  })
+
+  it('one failed image per column is not a lost face', () => {
+    const sameRow = unmade(makeJob(3, 2), (_col, row) => row === 1, 'error')
+    expect(answerText(sameRow, made(sameRow))).toMatchObject({ line: 'Best: anna strength 0.75, by 20.0 points on the same prompts or seeds', left: null })
+    const four = unmade(makeJob(3, 4), (col, row) => row === col, 'error')
+    expect(answerText(four, made(four))).toMatchObject({ line: 'Best: anna strength 0.75, by 20.0 points on the same prompts or seeds', left: null })
+    // nothing in common: 30 points apart, so not "too close"
+    const apart = unmade(makeJob(2, 2), (col, row) => row === col, 'error')
+    expect(answerText(apart, made(apart))).toMatchObject({
+      line: 'No clear winner between anna strength 0.5 and anna strength 0.25',
+      why: expect.stringContaining('too few of the same prompts or seeds'),
+      left: null
+    })
+  })
+
+  it('a face lost in half of the images that were made still counts', () => {
+    const job = unmade(makeJob(3, 4), (_col, row) => row >= 2)
+    const view = makeView(job, (col, row) => (row >= 2 ? null : col === 2 && row === 1 ? { overall: null, face: null } : { overall: scores[col] }))
+    expect(judge(job, view)).toMatchObject({ kind: 'best', groups: ['1'], lost: ['2'] })
+  })
+
+  it('a setting with one image does not beat one with four', () => {
+    const job = unmade(makeJob(2, 4), (col, row) => col === 1 && row > 0, 'error')
+    expect(judge(job, made(job))).toMatchObject({ kind: 'tie', apart: true, lost: [] })
+  })
+
+  it('only the images without the LoRA were made: they were scored, and no setting can be ranked', () => {
+    const job = unmade(makeJob(3, 4, { baselineFirst: true }), (col, row) => col > 0 || row > 0)
+    expect(answerText(job, made(job))).toMatchObject({ line: 'No clear winner: no setting can be ranked', left: null })
+  })
+})
+
+describe('a tie names settings that are close', () => {
+  it('starts with one that no other clearly beats', () => {
+    const job = makeJob(3, 4)
+    // Column 0 has the best average from row 0 alone, where column 1 has no face; column 1 beats it on the other rows.
+    const lost = { overall: null, face: null }
+    const view = makeView(job, (col, row) => (col === 0 ? { overall: row === 0 ? 100 : 40 } : col === 1 ? (row === 0 ? lost : { overall: 50 }) : row === 0 ? lost : { overall: 49 }))
+    expect(judge(job, view)).toMatchObject({ kind: 'tie', groups: ['1', '2'], apart: false })
+  })
+
+  it('names what the better average does not beat most of the time', () => {
+    const job = makeJob(3, 4)
+    const view = makeView(job, (col, row) => ({ overall: col === 0 ? 40 : col === 1 ? (row === 0 ? 100 : 39) : 10 }))
+    expect(answerText(job, view).why).toBe('anna strength 0.5 leads on average on the same prompts or seeds, but it does not win most of the direct comparisons with anna strength 0.25.')
   })
 })
 
@@ -199,9 +282,13 @@ describe('reference photos without a face', () => {
   it('says that the answer rests on the body alone', () => {
     const job = makeJob(2, 4)
     const view = makeView(job, (col) => ({ face: null, body: 40 + col * 20, overall: 40 + col * 20 }), { meta: { faceUsed: 0, bodyUsed: 8, bodyFound: 8 } })
-    expect(answerText(job, view)).toMatchObject({ line: 'Best: anna strength 0.5, by 20.0 points', bodyOnly: 'No reference photo had a usable face, so overall is the body score alone.' })
+    expect(answerText(job, view)).toMatchObject({ line: 'Best: anna strength 0.5, by 20.0 points on the same prompts or seeds', bodyOnly: 'No reference photo had a usable face, so overall is the body score alone.' })
     expect(answerText(job, { ...view, outdated: 1 }).bodyOnly).toContain('body score alone')
-    expect(referencesText(view.meta!)).toContain('Overall is the body alone.')
+    expect(referencesText(view.meta!, false)).toContain('Overall is the body alone.')
+    const both = { ...view.meta!, faceUsed: 8 }
+    expect(referencesText(both, false)).toContain('the face and the body together, the face counting more. Without a body score it is the face alone.')
+    expect(referencesText(both, true)).toContain('for the body. Overall is the face alone.')
+    expect(referencesText({ ...both, bodyUsed: 0 }, false)).toContain('Overall is the face alone.')
     expect(answerText(job, makeView(job, best([50, 70]))).bodyOnly).toBeNull()
   })
 })
@@ -291,7 +378,7 @@ describe('body scores that measure nothing', () => {
     expect(shown.groups[2]).toMatchObject({ overall: 71.34, min: 51.3, max: 88.4 })
     expect(judge(job, raw)).toMatchObject({ kind: 'tie', groups: ['2', '1'] })
     expect(judge(job, raw).lead).toBeCloseTo(11.7, 1)
-    expect(answerText(job, raw).facesOnly).toContain('clothing or framing')
+    expect(answerText(job, raw).facesOnly).toBe('Only the faces count here: no ranked setting has a body score of 10 or more. The images probably differ from the body photos in clothing or framing.')
     expect(pictureText(shown.cells[2]!, raw.meta!, true)).toBe('Overall 51.3 · Face 51.3 · Body not counted')
     // what was scored is not changed
     expect(raw.cells[2]).toMatchObject({ overall: 35.9, body: 0 })
@@ -316,9 +403,9 @@ describe('body scores that measure nothing', () => {
 describe('in words', () => {
   it('says Best only for a clear lead, else that there is no clear winner', () => {
     const job = makeJob(2, 4)
-    expect(answerText(job, makeView(job, best([50, 70])))).toMatchObject({ line: 'Best: anna strength 0.5, by 20.0 points', weak: null, why: null })
+    expect(answerText(job, makeView(job, best([50, 70])))).toMatchObject({ line: 'Best: anna strength 0.5, by 20.0 points on the same prompts or seeds', weak: null, why: null })
     expect(answerText(job, makeView(job, best([50, 51]))).line).toBe('No clear winner: anna strength 0.5 and anna strength 0.25 are too close to call')
-    expect(answerText(job, makeView(job, () => ({ overall: null, face: null }))).line).toBe('No clear winner: nothing could be scored')
+    expect(answerText(job, makeView(job, () => ({ overall: null, face: null }))).line).toBe('No clear winner: no setting can be ranked')
     const uneven = makeView(job, (col, row) => ({ overall: col === 0 ? 40 : row === 0 ? 100 : 39 }))
     expect(answerText(job, uneven).why).toContain('does not win most of the direct comparisons')
   })
@@ -338,8 +425,10 @@ describe('in words', () => {
     const s: PictureScore = { face: null, secondFace: null, body: null, overall: null, overallSecond: null, faceNote: 'no face' }
     expect(pictureText(s, meta, false)).toBe('No overall score · No face found · No body found')
     expect(pictureText({ ...s, faceNote: 'face too small (31 px)' }, meta, false)).toContain('Face not scored: face too small (31 px)')
-    expect(scoreWords(s, meta, false)).toEqual({ overall: 'No score', face: 'No face found', body: 'No body found' })
-    expect(scoreWords(s, { ...meta, faceUsed: 0, bodyUsed: 0 }, false)).toMatchObject({ face: 'No face in the photos', body: 'No usable body in the photos' })
+    // a setting: a face can be found and too small in one image, and missing in the next
+    const g: GroupScore = { ...s, faceNote: undefined, key: '0', col: 0, yi: 0, pictures: 2, withFace: 0, min: null, max: null, baseline: false }
+    expect(scoreWords(g, meta, false)).toEqual({ overall: 'No score', face: 'No score', body: 'No score' })
+    expect(scoreWords(g, { ...meta, faceUsed: 0, bodyUsed: 0 }, false)).toMatchObject({ face: 'No usable face in the photos', body: 'No usable body in the photos' })
     expect(pictureText({ ...s, face: 0, body: 0, overall: 0 }, meta, false)).toBe('Overall 0.0 · Face 0.0 · Body 0.0')
   })
 

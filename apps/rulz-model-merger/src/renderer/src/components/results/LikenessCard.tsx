@@ -40,7 +40,7 @@ function Scores({ job, view }: { job: GridJob; view: LikenessView }) {
           <table className="w-full max-w-3xl text-left text-xs tabular-nums">
             <thead className="text-muted">
               <tr>
-                {['Setting', 'Overall', 'Face', 'Body', 'Faces found'].map((h) => (
+                {['Setting', 'Overall', 'Face', 'Body', 'With a face score'].map((h) => (
                   <th key={h} scope="col" className="border-b border-border py-1 pr-4 font-medium">
                     {h}
                   </th>
@@ -71,7 +71,7 @@ function Scores({ job, view }: { job: GridJob; view: LikenessView }) {
       )}
       <div className="space-y-1 text-xs text-muted">
         <p>{zeroPointText(meta)}</p>
-        <p>{referencesText(meta)}</p>
+        <p>{referencesText(meta, shown.facesOnly)}</p>
         {meta.notes.length > 0 && <p className="break-words">{meta.notes.join(' ')}</p>}
         <p>{OVERCOOK_NOTE}</p>
       </div>

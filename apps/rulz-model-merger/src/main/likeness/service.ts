@@ -8,7 +8,6 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gridRowParts, type GridJob } from '@shared/grid'
 import {
-  baselineCell,
   groupKey,
   MAX_IMAGES,
   SCORE_CONTRACT,
@@ -21,6 +20,7 @@ import {
   type ScorerState
 } from '@shared/likeness'
 import type { ChildContext } from '../proc/childRun'
+import { baselineGroups } from './baseline'
 import { PhotoList, photoPathOk, photoStamps, samePhotos } from './photos'
 import { BadResult, buildRequest, mapResult, type SentImage } from './result'
 import { CHECK_MS, IDLE_MS, runCli, STALL_MS, type CliEvent, type CliOutcome, type CliRun } from './run'
@@ -75,6 +75,8 @@ interface Plan {
   job: GridJob
   trainer: Trainer
   images: SentImage[]
+  /** The groups made without any LoRA. */
+  baseline: Set<string>
   photos: string[]
   stamps: UsedPhoto[]
 }
@@ -261,15 +263,18 @@ export class LikenessService extends EventEmitter {
         ...score,
         key,
         col: cell.col,
-        yi: job.request.axisY ? gridRowParts(job.request, cell.row).yi : 0,
-        baseline: baselineCell(job.request, cell)
+        yi: job.request.axisY ? gridRowParts(job.request, cell.row).yi : 0
       } satisfies GroupScore)
     }
     view.groups.sort((a, b) => a.yi - b.yi || a.col - b.col)
     // A group without a current score (an image of it is gone, say, or all of them) must not let another one be called
     // the best.
     if ((view.groups.length < members.size || view.groups.length < file.groups.length) && view.outdated === 0) view.outdated = 1
-    if (file.photos.length > 0 && !samePhotos(file.photos, await photoStamps(await this.photoList.get()))) view.otherPhotos = file.photos.map((p) => p.name)
+    const chosen = await this.photoList.photos()
+    const here = await photoStamps(chosen.filter((p) => !p.missing).map((p) => p.path))
+    const gone = chosen.filter((p) => p.missing).map((p) => p.name)
+    // Without any photo there is nothing to score again with.
+    if (file.photos.length > 0 && here.length > 0 && !samePhotos(file.photos, here, gone)) view.otherPhotos = file.photos.map((p) => p.name)
     const { at, trainerVersion, secondFace, zeroPoint, faceUsed, faceFound, bodyUsed, bodyFound, notes } = file
     view.meta = { at, trainerVersion, secondFace, zeroPoint, faceUsed, faceFound, bodyUsed, bodyFound, notes }
     return view
@@ -357,11 +362,11 @@ export class LikenessService extends EventEmitter {
     const found = this.trainer()
     if (!found.ok) throw new Error(found.reason)
     if ((await this.store.read(job.id)).newer) throw new Error(NEWER_TEXT)
-    return { job, trainer: found.trainer, images, photos, stamps: await photoStamps(photos) }
+    return { job, trainer: found.trainer, images, baseline: await baselineGroups(job, this.d.gridsDir), photos, stamps: await photoStamps(photos) }
   }
 
   private async score(run: Run, plan: Plan): Promise<void> {
-    const { job, trainer, images, photos, stamps } = plan
+    const { job, trainer, images, baseline, photos, stamps } = plan
     this.put(run, { step: 'Checking RulZ AI Trainer' })
     const check = await this.step(run, trainer, ['check'], this.d.checkMs ?? CHECK_MS, DOES_NOT_START)
     if (!check) return
@@ -374,12 +379,12 @@ export class LikenessService extends EventEmitter {
     try {
       await rm(dir, { recursive: true, force: true })
       await mkdir(dir, { recursive: true })
-      await writeFile(request, JSON.stringify(buildRequest(job, images, photos, (f) => join(this.d.gridsDir, job.id, f))), 'utf8')
+      await writeFile(request, JSON.stringify(buildRequest(job, images, baseline, photos, (f) => join(this.d.gridsDir, job.id, f))), 'utf8')
       const done = await this.step(run, trainer, ['score', '--request', request, '--out', result], this.d.idleMs ?? IDLE_MS, 'The scoring did not answer for 10 minutes, so it was stopped.')
       if (!done) return
       let file: LikenessFile
       try {
-        file = mapResult(JSON.parse(await readFile(result, 'utf8')) as unknown, job, images, stamps, (this.d.now ?? Date.now)(), this.d.appVersion)
+        file = mapResult(JSON.parse(await readFile(result, 'utf8')) as unknown, job, images, baseline, stamps, (this.d.now ?? Date.now)(), this.d.appVersion)
       } catch (e) {
         // Why it was refused: only the reason, never the text of the file.
         console.warn('The likeness result was refused:', e instanceof BadResult ? e.message : 'it could not be read')

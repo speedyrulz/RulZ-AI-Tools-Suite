@@ -54,7 +54,7 @@ export interface GroupScore extends PictureScore {
   /** Lowest and highest overall of its images. */
   min: number | null
   max: number | null
-  /** Made without any LoRA (baselineCell): shown, never named as the best. */
+  /** Scored as made without any LoRA (saved with the scores): shown, never named as the best. */
   baseline: boolean
 }
 
@@ -119,8 +119,9 @@ export function groupKey(req: GridRequest, cell: GridCellRef): string {
   return req.axisY ? `${cell.col}/${gridRowParts(req, cell.row).yi}` : `${cell.col}`
 }
 
-/** True when this cell of a LoRA strength sweep was made without any LoRA. Which LoRA is the person's is not known, so
- *  one that is held at a strength, swept or not, means that there is no image "without the person's LoRA". */
+/** True when no LoRA of the recipe is at work in this cell of a LoRA strength sweep. Which LoRA is the person's is not
+ *  known, so one that is held at a strength, swept or not, means that there is no image "without the person's LoRA". The
+ *  template's own LoRAs are not seen here: baselineGroups (main/likeness/baseline.ts) looks at them too. */
 export function baselineCell(req: GridRequest, cell: GridCellRef): boolean {
   if (req.axis.kind !== 'loraStrength' && req.axisY?.kind !== 'loraStrength') return false
   const recipe = recipeForCell(req, cell)
@@ -168,9 +169,9 @@ export interface Verdict {
   weak: boolean
   /** The other face scorer ranks another group first. */
   disagrees: string | null
-  /** Groups left out of the ranking: no score for most of their images. */
+  /** Groups left out of the ranking: no score for half or more of their images. */
   lost: string[]
-  /** A tie, also because groups share a score on too few prompts or seeds. */
+  /** No winner because groups share a score on too few prompts or seeds, whatever their lead is. */
   apart: boolean
 }
 
@@ -211,42 +212,39 @@ function leadOf(job: GridJob, cells: (PictureScore | null)[], a: string, b: stri
 }
 
 function judge(job: GridJob, c: Counted, key: Pick): Omit<Verdict, 'disagrees'> {
-  /** Per image of a group (one for each prompt or seed): whether it has a score. */
-  const scored = (group: string): boolean[] => job.cells.flatMap((x, i) => (groupKey(job.request, x) === group ? [(c.cells[i]?.[key] ?? null) !== null] : []))
+  const scored = (group: string): number => job.cells.filter((x, i) => (c.cells[i]?.[key] ?? null) !== null && groupKey(job.request, x) === group).length
   const tested = c.groups.filter((g) => !g.baseline)
-  // A group that loses the face in most images must not win on the few that are left: those pairs would be all that
-  // is compared. It does not stand in the way of the others either, like a group without any face.
-  const mostlyUnscored = (has: boolean[]): boolean => has.filter(Boolean).length * 2 <= has.length
-  const lost = tested.filter((g) => mostlyUnscored(scored(g.key))).map((g) => g.key)
-  const order = tested
-    .filter((g) => g[key] !== null && !lost.includes(g.key))
-    .sort((p, q) => (q[key] as number) - (p[key] as number))
-    .map((g) => g.key)
-  if (order.length < 2) return { kind: 'none', groups: order, lead: null, weak: true, lost, apart: false }
+  // A group that loses the face in half or more of its images must not win on the few that are left: those pairs would be
+  // all that is compared. It does not stand in the way of the others either, like a group without any face. Counted over
+  // the images that were scored: one that was never made (a cancelled sweep, a failed image) did not lose a face.
+  const lost = tested.filter((g) => scored(g.key) * 2 <= g.pictures).map((g) => g.key)
+  const order = tested.filter((g) => g[key] !== null && !lost.includes(g.key)).sort((p, q) => (q[key] as number) - (p[key] as number))
+  if (order.length < 2) return { kind: 'none', groups: order.map((g) => g.key), lead: null, weak: true, lost, apart: false }
   // Every group is tried against every other: the averages include images the others have no score for, so the group
   // with the best average need not be the one that wins the comparisons.
-  const tryOne = (top: string): { close: string[]; lead: number; weak: boolean; apart: boolean } => {
+  const tryOne = (top: GroupScore): { group: string; close: string[]; lead: number; weak: boolean; apart: boolean } => {
     const close: string[] = []
-    const pages = scored(top).length
     let lead = Infinity
     let fewest = Infinity
     let apart = false
     for (const other of order) {
       if (other === top) continue
-      const d = leadOf(job, c.cells, top, other, key)
+      const d = leadOf(job, c.cells, top.key, other.key, key)
       fewest = Math.min(fewest, d.pairs)
       lead = Math.min(lead, d.lead)
-      // a win needs more than half of the prompts or seeds to be compared
-      const few = d.pairs * 2 <= pages
+      // A win needs more than half of the images to be compared, of the group that has more of them: one with a single
+      // image cannot beat one with four.
+      const few = d.pairs * 2 <= Math.max(top.pictures, other.pictures)
       apart ||= few
-      if (few || d.lead < CLEAR_LEAD - EPS || d.wins * 2 <= d.pairs) close.push(other)
+      if (few || d.lead < CLEAR_LEAD - EPS || d.wins * 2 <= d.pairs) close.push(other.key)
     }
-    return { close, lead, weak: fewest < ENOUGH_PAIRS, apart }
+    return { group: top.key, close, lead, weak: fewest < ENOUGH_PAIRS, apart }
   }
-  const tried = order.map((group) => ({ group, ...tryOne(group) }))
+  const tried = order.map(tryOne)
   const winner = tried.find((t) => t.close.length === 0)
   if (winner) return { kind: 'best', groups: [winner.group], lead: winner.lead, weak: winner.weak, lost, apart: false }
-  const { group, close, lead, weak, apart } = tried[0]
+  // the best average, but not of a group that another one clearly beats on the images they share
+  const { group, close, lead, weak, apart } = tried.find((t) => t.lead > -CLEAR_LEAD + EPS) ?? tried[0]
   return { kind: 'tie', groups: [group, ...close], lead, weak, lost, apart }
 }
 

@@ -1,6 +1,6 @@
 // The request the scoring command gets for a grid, and the result it writes turned into likeness.json. Image ids are
 // cell indexes as strings, groups are groupKey(). The result is checked before it is trusted.
-import { baselineCell, groupKey, MAX_REFERENCES, SCORE_CONTRACT } from '@shared/likeness'
+import { groupKey, MAX_REFERENCES, SCORE_CONTRACT } from '@shared/likeness'
 import type { GridJob } from '@shared/grid'
 import { isScore, LIKENESS_VERSION, readScore, type FileStamp, type LikenessFile, type StoredGroup, type StoredImage, type UsedPhoto } from './store'
 
@@ -11,7 +11,8 @@ export interface SentImage extends FileStamp {
   file: string
 }
 
-export function buildRequest(job: GridJob, images: SentImage[], photos: string[], pathOf: (file: string) => string): Record<string, unknown> {
+/** `baseline`: the groups made without any LoRA (baselineGroups). */
+export function buildRequest(job: GridJob, images: SentImage[], baseline: Set<string>, photos: string[], pathOf: (file: string) => string): Record<string, unknown> {
   return {
     contract: SCORE_CONTRACT,
     faceReferences: photos,
@@ -19,8 +20,8 @@ export function buildRequest(job: GridJob, images: SentImage[], photos: string[]
     maxReferences: MAX_REFERENCES,
     secondFace: true,
     images: images.map((im) => {
-      const cell = job.cells[im.index]
-      return { id: String(im.index), path: pathOf(im.file), group: groupKey(job.request, cell), baseline: baselineCell(job.request, cell) }
+      const group = groupKey(job.request, job.cells[im.index])
+      return { id: String(im.index), path: pathOf(im.file), group, baseline: baseline.has(group) }
     })
   }
 }
@@ -35,7 +36,7 @@ const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
 
 /** Throws BadResult when what the command wrote does not fit what was sent. */
-export function mapResult(raw: unknown, job: GridJob, sent: SentImage[], photos: UsedPhoto[], at: number, appVersion: string): LikenessFile {
+export function mapResult(raw: unknown, job: GridJob, sent: SentImage[], baseline: Set<string>, photos: UsedPhoto[], at: number, appVersion: string): LikenessFile {
   if (!isObj(raw)) bad('not an object')
   if (raw.contract !== SCORE_CONTRACT) bad('another contract')
   if (typeof raw.version !== 'string' || raw.version === '') bad('no version')
@@ -90,7 +91,7 @@ export function mapResult(raw: unknown, job: GridJob, sent: SentImage[], photos:
     const withFace = mine.filter((im) => faces.has(String(im.index))).length
     if (!isCount(g.withFace) || g.withFace > g.pictures || g.withFace < withFace) bad(`group ${g.group}: withFace does not fit the images`)
     if (!isScore(g.min) || !isScore(g.max) || (g.min !== null && g.max !== null && g.min > g.max)) bad(`group ${g.group}: min and max are not a range`)
-    groups.push({ files: mine.map((im) => im.file), pictures: g.pictures, withFace: g.withFace, min: g.min, max: g.max, ...score(g, `group ${g.group}`) })
+    groups.push({ files: mine.map((im) => im.file), pictures: g.pictures, withFace: g.withFace, min: g.min, max: g.max, baseline: baseline.has(g.group), ...score(g, `group ${g.group}`) })
   }
 
   return {

@@ -152,6 +152,31 @@ async function addGrid(id: string, over: Parameters<typeof makeGrid>[2] = {}): P
   return job
 }
 
+type Nodes = Record<string, { class_type: string; inputs: Record<string, unknown> }>
+
+/** A workflow the grid can use; `extra` adds nodes, and `model` is what the sampler reads. */
+const workflow = (extra: Nodes = {}, model: [string, number] = ['1', 0]): Nodes => ({
+  '1': { class_type: 'UNETLoader', inputs: { unet_name: 'x.safetensors', weight_dtype: 'default' } },
+  '4': { class_type: 'CLIPLoader', inputs: { clip_name: 'te.safetensors', type: 'lumina2' } },
+  '5': { class_type: 'CLIPTextEncode', inputs: { text: 'a red fox', clip: ['4', 0] } },
+  '6': { class_type: 'CLIPTextEncode', inputs: { text: 'blurry', clip: ['4', 0] } },
+  '7': { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+  '8': { class_type: 'KSampler', inputs: { model, positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], seed: 42, steps: 20, cfg: 4 } },
+  '9': { class_type: 'VAELoader', inputs: { vae_name: 'ae.safetensors' } },
+  '10': { class_type: 'VAEDecode', inputs: { samples: ['8', 0], vae: ['9', 0] } },
+  '11': { class_type: 'SaveImage', inputs: { images: ['10', 0], filename_prefix: 'out' } },
+  ...extra
+})
+const templateFile = (id: string): string => join(fx.gridsDir, id, 'template.json')
+
+/** A sweep of the strength of one LoRA from 0, two prompts, with `template` as its workflow. */
+async function addLoraGrid(id: string, template: unknown = workflow(), over: Parameters<typeof makeGrid>[2] = {}): Promise<GridJob> {
+  const job = await addGrid(id, { axis: { kind: 'loraStrength', loraIndex: 0, values: [0, 0.5, 1] }, ...over })
+  job.request.recipe.loras = [{ name: 'anna.safetensors', strength: 1, clipStrength: 1 }]
+  await writeFile(templateFile(id), typeof template === 'string' ? template : JSON.stringify(template))
+  return job
+}
+
 const until = async (cond: () => boolean): Promise<void> => {
   for (let i = 0; i < 600; i++) {
     if (cond()) return
@@ -301,13 +326,60 @@ describe('a scoring', () => {
 
   it('groups by column plus second value and marks a LoRA at 0 as baseline', async () => {
     const axis: GridAxis = { kind: 'loraStrength', loraIndex: 0, values: [0, 1] }
-    const job = await addGrid('g2', { axis, axisY: { kind: 'multiplier', loraIndex: null, values: [0.5, 1] } })
-    job.request.recipe.loras = [{ name: 'anna.safetensors', strength: 1, clipStrength: 1 }]
+    await addLoraGrid('g2', workflow(), { axis, axisY: { kind: 'multiplier', loraIndex: null, values: [0.5, 1] } })
     await run('g2')
     const req = fx.requests[0]
     expect(req.images.map((i) => `${i.group}${i.baseline ? ' b' : ''}`)).toEqual(['0/0 b', '1/0', '0/1 b', '1/1', '0/0 b', '1/0', '0/1 b', '1/1'])
     const view = await fx.svc.view('g2')
     expect(view.groups.map((g) => [g.col, g.yi, g.baseline])).toEqual([[0, 0, true], [1, 0, false], [0, 1, true], [1, 1, false]])
+  })
+
+  const loader = (strength: unknown, inputs: Record<string, unknown> = {}): Nodes => ({
+    '2': { class_type: 'LoraLoaderModelOnly', inputs: { model: ['1', 0], lora_name: 'l.safetensors', strength_model: strength, ...inputs } }
+  })
+  const templates: Array<[string, unknown, boolean]> = [
+    ['no LoRA', workflow(), true],
+    ['a LoRA', workflow(loader(0.8), ['2', 0]), false],
+    ['a LoRA at 0', workflow(loader(0), ['2', 0]), true],
+    ['a LoRA at 0 that still works on the text encoder', workflow(loader(0, { strength_clip: 1 }), ['2', 0]), false],
+    ['a LoRA with a linked strength', workflow({ ...loader(['3', 0]), '3': { class_type: 'PrimitiveFloat', inputs: { value: 0 } } }, ['2', 0]), false],
+    ['a LoRA loader that nothing reads', workflow(loader(1)), true],
+    ['a LoRA node that keeps its strengths another way', workflow({ '2': { class_type: 'Power Lora Loader (rgthree)', inputs: { model: ['1', 0], lora_1: { on: true, lora: 'l.safetensors', strength: 1 } } } }, ['2', 0]), false],
+    ['a color node, which is no LoRA', workflow({ '2': { class_type: 'ImageColorAdjustment', inputs: { model: ['1', 0], strength: 1 } } }, ['2', 0]), true],
+    ['another node that takes a LoRA', workflow({ '2': { class_type: 'Some Patcher', inputs: { model: ['1', 0], lora_name: 'l.safetensors' } } }, ['2', 0]), false],
+    ['a file that is not JSON', '{', false],
+    ['a workflow that cannot be used', { '1': { class_type: 'UNETLoader', inputs: {} } }, false]
+  ]
+  it.each(templates)('a template with %s: baseline or not, in the request and in the view', async (_name, template, baseline) => {
+    await addLoraGrid('g2', template)
+    await run('g2')
+    expect(fx.requests[0].images.map((i) => i.baseline)).toEqual([baseline, false, false, baseline, false, false])
+    expect((await fx.svc.view('g2')).groups.map((g) => g.baseline)).toEqual([baseline, false, false])
+  })
+
+  it('a template that is gone gives no baseline, and the scores keep the one they were made with', async () => {
+    await addLoraGrid('g2')
+    await run('g2')
+    await rm(templateFile('g2'))
+    expect((await fx.svc.view('g2')).groups.map((g) => g.baseline)).toEqual([true, false, false])
+    await run('g2')
+    expect(fx.requests[1].images.some((i) => i.baseline)).toBe(false)
+    expect((await fx.svc.view('g2')).groups.some((g) => g.baseline)).toBe(false)
+  })
+
+  it('a cancelled sweep and one with most images of a setting gone are ranked by the images they have', async () => {
+    const prompts = ['one', 'two', 'three', 'four']
+    const rest = [2, 3].flatMap((row) => [0, 1, 2].map((col): [number, number] => [col, row]))
+    const cancelled = await addGrid('g3', { prompts, skip: rest })
+    cancelled.status = 'cancelled'
+    for (const c of cancelled.cells) if (c.status === 'error') Object.assign(c, { status: 'cancelled', error: null })
+    await run('g3')
+    expect(answerText(cancelled, await fx.svc.view('g3'))).toMatchObject({ line: 'Best: Ratio 0.8, by 7.0 points on the same prompts or seeds', left: null })
+
+    const job = await addGrid('g4', { prompts })
+    for (const row of [1, 2, 3]) await rm(join(fx.gridsDir, 'g4', `c0-r${row}.png`))
+    await run('g4')
+    expect(answerText(job, await fx.svc.view('g4'))).toMatchObject({ line: 'No clear winner between Ratio 0.8 and Ratio 0.2', left: null })
   })
 
   it('sends only finished images that are there', async () => {
@@ -360,6 +432,8 @@ describe('a scoring', () => {
     expect(view.groups.map((g) => g.key)).toEqual(['0', '1'])
     expect(view.outdated).toBeGreaterThan(0)
     expect(answerText(job, view).line).toBe(OUTDATED_ANSWER)
+    // every image that is left has its score
+    expect(OUTDATED_ANSWER).toBe('No clear winner yet: some settings have no current score. Score again.')
   })
 
   it('says when the scores were made with other photos', async () => {
@@ -379,6 +453,22 @@ describe('a scoring', () => {
     await writeFile(fx.photos[0], 'another photo')
     expect((await fx.svc.view('g1')).otherPhotos).toHaveLength(2)
     await run()
+    expect((await fx.svc.view('g1')).otherPhotos).toBeNull()
+
+    // a chosen photo that is not there now is still the choice that was made, whatever is left of it
+    await rm(fx.photos[0])
+    expect((await fx.svc.view('g1')).otherPhotos).toBeNull()
+    await rm(fx.photos[1])
+    expect((await fx.svc.view('g1')).otherPhotos).toBeNull()
+    // but other photos are other photos, also when one of them is gone
+    const bob = [join(fx.root, 'photos', 'bob one.jpg'), join(fx.root, 'photos', 'bob two.jpg')]
+    for (const p of bob) await writeFile(p, 'bob')
+    fx.picked = bob
+    await fx.svc.pickPhotos()
+    await rm(bob[0])
+    expect((await fx.svc.view('g1')).otherPhotos).toEqual(['anna two.png', 'anna one.jpg'])
+    // none is there: nothing to score again with
+    await rm(bob[1])
     expect((await fx.svc.view('g1')).otherPhotos).toBeNull()
 
     // a file that does not say which photos is read without a complaint
@@ -704,6 +794,9 @@ describe('the saved scores', () => {
     expect(view.cells[0]).toBeNull()
     expect(view.outdated).toBe(1)
     expect(view.groups.map((g) => g.key)).toEqual(['2'])
+    delete file.groups[2].baseline
+    await writeFile(resultFile(), JSON.stringify(file))
+    expect((await fx.svc.view('g1')).groups).toEqual([])
     expect(parseLikeness('null')).toEqual({ file: null, newer: false })
   })
 

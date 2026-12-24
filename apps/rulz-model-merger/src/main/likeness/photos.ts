@@ -30,10 +30,11 @@ export async function photoStamps(paths: string[]): Promise<UsedPhoto[]> {
   return out.filter((x): x is UsedPhoto => x !== null)
 }
 
-/** The same files, in any order. */
-export function samePhotos(a: UsedPhoto[], b: UsedPhoto[]): boolean {
-  const key = (list: UsedPhoto[]): string => JSON.stringify(list.map((p) => JSON.stringify([p.name, p.size, p.mtimeMs])).sort())
-  return key(a) === key(b)
+/** Whether the chosen photos are the ones that were used, in any order. `gone`: the names of the chosen ones that are not
+ *  there now (moved, or on a drive that is not connected). The choice did not change because of those. */
+export function samePhotos(used: UsedPhoto[], here: UsedPhoto[], gone: string[]): boolean {
+  const has = (list: UsedPhoto[], p: UsedPhoto): boolean => list.some((q) => q.name === p.name && q.size === p.size && q.mtimeMs === p.mtimeMs)
+  return here.every((p) => has(used, p)) && used.every((p) => has(here, p) || gone.includes(p.name))
 }
 
 export class PhotoList {
