@@ -55,7 +55,7 @@ namespace RulZImageGrid
             Theme.Page = (int.TryParse(settings.Get("pageSize", ""), out int page) ? CleanPageSize(page) : PageDefault) / 100.0;
 
             var win = new MainWindow(settings);
-            if (args.Length > 0) win.Loaded += (s, e) => win.AddFiles(args);
+            if (args.Length > 0) win.Loaded += (s, e) => win.OpenOrAdd(args);
             app.MainWindow = win;
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
             if (BackgroundMode.IsOn())
