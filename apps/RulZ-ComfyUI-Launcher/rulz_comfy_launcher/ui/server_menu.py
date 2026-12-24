@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QContextMenuEvent
 from PySide6.QtWidgets import QMenu
 
 from ..instance import State
+from .widgets import plain
 
 NAME_WIDTH = 320    # pixels of a configuration's name in the tray menu before it is shortened
 
@@ -40,7 +41,7 @@ def fill(menu: QMenu, window, profile_id: str) -> None:
         action = QAction(text, menu)
         action.setEnabled(allowed())
         if why:
-            action.setToolTip(why)
+            action.setToolTip(plain(why))
             action.setStatusTip(why)
 
         def triggered(_checked=False):
@@ -141,7 +142,7 @@ def add_to_tray(menu: QMenu, window, before: QAction) -> None:
             name = profile.name or "(no name)"
             short = menu.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, NAME_WIDTH)
             sub = QMenu(_escaped(short), menu)
-            sub.menuAction().setToolTip(name)
+            sub.menuAction().setToolTip(plain(name))
             fill(sub, window, profile.id)
             menu.insertMenu(before, sub)
             added.append(sub)
