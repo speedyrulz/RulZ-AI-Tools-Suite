@@ -13,6 +13,7 @@ import { Button, CancelButton, Card, StatusChip, Tooltip } from '../ui'
 import { progressOfRow, rowCardText } from '../../lib/twoGpu'
 import { LanesPanel } from './LanesPanel'
 import { PageSwitch } from './PageSwitch'
+import { SweepWarnings } from './SweepWarnings'
 
 function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
   const url = useGrid((s) => (cell?.file ? s.images[imageKey(job.id, cell.file)] : undefined))
@@ -180,6 +181,7 @@ export function GridResultCard() {
       }
     >
       {job.error && <p className="mb-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+      <SweepWarnings job={job} className="mb-3" />
       <LanesPanel job={job} />
       <PageSwitch job={job} page={page} onPage={(p) => setPageWanted({ id: job.id, page: p })} />
       <div className="overflow-x-auto">

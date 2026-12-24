@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
+import { quitQuestion } from '../src/main/remote/quitQuestion'
 
 const [STOP, LEAVE, CANCEL] = [0, 1, 2]
 
@@ -14,11 +15,12 @@ async function quit(answers: number[], errors: string[] = []): Promise<{ ok: boo
   expect(from).toBeGreaterThan(0)
   expect(to).toBeGreaterThan(from)
   const js = ts.transpileModule(src.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-  const make = new Function('remote', 'dialog', `let quitting = false, mainWindow = null\n${js}\nreturn { settleRentals, quitting: () => quitting }`) as (remote: unknown, dialog: unknown) => { settleRentals: () => Promise<boolean>; quitting: () => boolean }
+  const make = new Function('remote', 'dialog', 'quitQuestion', `let quitting = false, mainWindow = null\n${js}\nreturn { settleRentals, quitting: () => quitting }`) as (remote: unknown, dialog: unknown, question: unknown) => { settleRentals: () => Promise<boolean>; quitting: () => boolean }
   let during: boolean | null = null
   const app = make(
-    { rentals: { quitSummary: () => ({ running: [{ label: 'r', dollarsPerHour: 1, stopsItself: null }] }), stopAllForQuit: async () => ((during = app.quitting()), errors) } },
-    { showMessageBox: async () => ({ response: answers.shift() }) }
+    { rentals: { quitSummary: () => ({ running: [{ label: 'r', dollarsPerHour: 1, stopsItself: null }], unsure: [] }), stopAllForQuit: async () => ((during = app.quitting()), errors) } },
+    { showMessageBox: async () => ({ response: answers.shift() }) },
+    quitQuestion
   )
   const ok = await app.settleRentals()
   return { ok, quitting: app.quitting(), during }

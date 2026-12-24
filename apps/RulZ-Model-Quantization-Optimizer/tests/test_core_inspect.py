@@ -1,4 +1,6 @@
+import json
 import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +10,41 @@ import torch
 
 from mqo import formats as F
 from mqo import inspect_model as I
+
+
+class TestHeader(unittest.TestCase):
+    def write(self, header, data=b"\0" * 8, raw=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        text = raw if raw is not None else json.dumps(header).encode()
+        path = Path(tmp.name) / "m.safetensors"
+        path.write_bytes(struct.pack("<Q", len(text)) + text + data)
+        return path
+
+    T = {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]}
+
+    def test_whole_file(self):
+        header, start = I.read_header(self.write({"__metadata__": {"a": "b"}, "x": self.T}))
+        self.assertEqual(header["x"], self.T)
+        self.assertGreater(start, 8)
+
+    def test_a_cut_off_file_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "m.safetensors: the file is incomplete"):
+            I.read_header(self.write({"x": self.T}, data=b"\0" * 7))
+        path = self.write({"x": self.T})
+        path.write_bytes(path.read_bytes()[:20])
+        with self.assertRaisesRegex(ValueError, "m.safetensors: the file ends inside"):
+            I.read_header(path)
+
+    def test_a_damaged_header_is_refused(self):
+        bad = [{"x": {"dtype": "BF16", "shape": [2]}}, {"x": 1}, [1], {"x": dict(self.T, data_offsets=[8, 0])},
+               {"x": dict(self.T, data_offsets=[0, "8"])}]
+        for header in bad:
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, "header is damaged"):
+                I.read_header(self.write(header))
+        for raw in (b"{\"x\": ", b"\xff\xfe\x00"):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "header is damaged"):
+                I.read_header(self.write(None, raw=raw))
 
 
 class TestInspect(unittest.TestCase):

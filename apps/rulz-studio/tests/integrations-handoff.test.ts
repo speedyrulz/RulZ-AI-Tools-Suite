@@ -13,6 +13,8 @@ function setup(opts: { files?: Record<string, string>; existing?: string[]; spaw
   const spawned: { command: string; args: string[]; options: unknown }[] = []
   const calls: string[] = []
   const deps: HandoffDeps = {
+    libraryDir: () => 'D:\\RulZ Studio',
+    openPath: async () => '',
     library: { filePath: (id) => (id.startsWith('missing') ? null : `D:\\lib\\${id}.${id.startsWith('clip') ? 'mp4' : 'png'}`) },
     openExternal: async (url) => void calls.push(`open ${url}`),
     showItemInFolder: (p) => void calls.push(`show ${p}`),
@@ -56,20 +58,6 @@ describe('handoff', () => {
   it('finds nothing when nothing is installed or the list is unreadable', () => {
     expect(setup().handoff.targets()).toEqual({})
     expect(setup({ files: { [INSTALLED]: '{broken' } }).handoff.targets()).toEqual({})
-  })
-
-  it('starts Image Tournament detached with the picture paths', async () => {
-    const exe = 'C:\\Apps\\IT\\RulZ Image Tournament.exe'
-    const { handoff, spawned, calls } = setup({
-      files: installedJson({ 'image-tournament': { launchPath: exe, launchArgs: ['--x'] } }),
-      existing: [exe]
-    })
-    await handoff.imageTournament(['a-1', 'missing-2', 'b-1'])
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0].command).toBe(exe)
-    expect(spawned[0].args).toEqual(['--x', 'D:\\lib\\a-1.png', 'D:\\lib\\b-1.png'])
-    expect(spawned[0].options).toMatchObject({ detached: true, stdio: 'ignore' })
-    expect(calls).toContain('unref')
   })
 
   it('starts Image Grid the same way', async () => {

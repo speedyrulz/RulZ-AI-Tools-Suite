@@ -8,15 +8,14 @@ set "SRC=%~dp0"
 
 rem The RULZ_* locations can be preset to install somewhere else (used for testing).
 if not defined RULZ_INSTALL_DIR set "RULZ_INSTALL_DIR=%LOCALAPPDATA%\Programs\%APP%"
-if not defined RULZ_START_MENU call :known_folder Programs RULZ_START_MENU
-if not defined RULZ_DESKTOP call :known_folder Desktop RULZ_DESKTOP
-if not defined RULZ_SENDTO call :known_folder SendTo RULZ_SENDTO
+rem RULZ_START_MENU, RULZ_DESKTOP and RULZ_SENDTO are read by tools\shortcuts.ps1.
 
 echo Building %APP%...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%build.ps1"
-if errorlevel 1 goto :failed
+rem Not "if errorlevel 1": PowerShell ends with a negative number when the script file is missing.
+if not "%errorlevel%"=="0" goto :failed
 
-echo Installing to %RULZ_INSTALL_DIR%
+echo Installing to "%RULZ_INSTALL_DIR%"
 if not exist "%RULZ_INSTALL_DIR%" mkdir "%RULZ_INSTALL_DIR%"
 copy /y "%SRC%bin\%APP%.exe" "%RULZ_INSTALL_DIR%\" >nul
 if errorlevel 1 (
@@ -25,9 +24,8 @@ if errorlevel 1 (
 )
 copy /y "%SRC%README.md" "%RULZ_INSTALL_DIR%\" >nul
 
-call :shortcut "%RULZ_START_MENU%\%APP%.lnk" || goto :failed
-call :shortcut "%RULZ_DESKTOP%\%APP%.lnk" || goto :failed
-call :shortcut "%RULZ_SENDTO%\%APP%.lnk" || goto :failed
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%tools\shortcuts.ps1" -Do Add <nul
+if not "%errorlevel%"=="0" goto :failed
 
 echo.
 echo Installed. Start it from the Start Menu or the Desktop shortcut.
@@ -41,21 +39,4 @@ exit /b 0
 echo.
 echo Install failed.
 pause
-exit /b 1
-
-rem Sets variable %2 to the path of Windows known folder %1 (handles OneDrive-redirected Desktops).
-:known_folder
-for /f "usebackq delims=" %%d in (`powershell -NoProfile -Command "[Environment]::GetFolderPath('%1')"`) do set "%2=%%d"
-exit /b 0
-
-:shortcut
-set "RULZ_LNK=%~1"
-powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:RULZ_LNK); $s.TargetPath = Join-Path $env:RULZ_INSTALL_DIR ($env:APP + '.exe'); $s.WorkingDirectory = $env:RULZ_INSTALL_DIR; $s.Description = 'Pick your favorite image, two at a time'; $s.Save()"
-rem The path stays out of a ( ) block: one with a bracket in it, such as "OneDrive - Contoso (UK)", would end the block.
-if errorlevel 1 goto :shortcut_failed
-echo Added shortcut "%RULZ_LNK%"
-exit /b 0
-
-:shortcut_failed
-echo Couldn't create shortcut "%RULZ_LNK%"
 exit /b 1

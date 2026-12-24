@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from posematch import gpu
 from posematch.library import LibraryError, add_sources
 from posematch.library.datadir import DB_NAME
-from posematch.library.store import classify_source
+from posematch.library.store import classify_source, connect
 
 from . import theme
 from .errors import HostError
@@ -133,6 +133,7 @@ class LibraryDialog(BaseDialog):
     def __init__(self, data_dir: str | Path, name: str | None = None, parent: QWidget | None = None) -> None:
         super().__init__("Add to the library" if name else "New library", parent, 520)
         self._data_dir = Path(data_dir)
+        self._new = not name
         self.picker: QFileDialog | None = None
         self.name_edit = QLineEdit(name or "")
         self.name_edit.setPlaceholderText("Library name")
@@ -235,6 +236,17 @@ class LibraryDialog(BaseDialog):
         problems = [self.error_label.text() for f in files if not self._add_path(f, listed)]
         self.show_error("\n".join(problems))
 
+    def _existing_name(self, name: str) -> str | None:
+        """The saved library with this name by the store's rule (letters A-Z match in either case), or None."""
+        if not (self._data_dir / DB_NAME).exists():
+            return None
+        conn = connect(self._data_dir)
+        try:
+            row = conn.execute("SELECT name FROM libraries WHERE name = ?", (name,)).fetchone()
+        finally:
+            conn.close()
+        return None if row is None else row["name"]
+
     def save(self) -> None:
         name = self.name_edit.text().strip()
         if not name:
@@ -244,6 +256,11 @@ class LibraryDialog(BaseDialog):
             self.show_error("Add at least one folder or image file.")
             return
         try:
+            existing = self._existing_name(name) if self._new else None
+            if existing is not None:
+                self.show_error(f"There is already a library named \"{existing}\". Choose another name, "
+                                "or select it and press Add.")
+                return
             add_sources(self._data_dir, name, self.paths(), self.subfolders_switch.isChecked())
         except (LibraryError, OSError) as exc:
             self.show_error(str(exc))

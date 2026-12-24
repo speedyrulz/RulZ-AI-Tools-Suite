@@ -16,9 +16,9 @@ describe('pairing links', () => {
   it('uses the default port and the address as the name when they are missing', () => {
     expect(parsePairingLink('rulzwriter://pair?host=100.1.2.3&token=t')).toEqual({ name: '100.1.2.3', host: '100.1.2.3', dns: undefined, port: PHONE_DEFAULT_PORT, token: 't' })
   })
-  it('reads an optional MagicDNS name, and falls back to it when the address is missing', () => {
-    expect(parsePairingLink('rulzwriter://pair?host=100.1.1.1&port=7421&token=t&dns=pc.tail1.ts.net')).toMatchObject({ host: '100.1.1.1', dns: 'pc.tail1.ts.net', name: 'pc' })
-    expect(parsePairingLink('rulzwriter://pair?host=&token=t&dns=pc.tail1.ts.net')).toMatchObject({ host: 'pc.tail1.ts.net', dns: undefined, name: 'pc' })
+  it('uses a MagicDNS name only when the address is missing (the question before pairing names one address)', () => {
+    expect(parsePairingLink('rulzwriter://pair?host=100.1.1.1&port=7421&token=t&dns=pc.tail1.ts.net')).toEqual({ host: '100.1.1.1', port: 7421, token: 't', name: 'pc' })
+    expect(parsePairingLink('rulzwriter://pair?host=&token=t&dns=pc.tail1.ts.net')).toEqual({ host: 'pc.tail1.ts.net', port: PHONE_DEFAULT_PORT, token: 't', name: 'pc' })
   })
   it('decodes encoded names', () => {
     expect(parsePairingLink('rulzwriter://pair?host=100.1.1.1&token=t&name=Office%20PC')?.name).toBe('Office PC')
