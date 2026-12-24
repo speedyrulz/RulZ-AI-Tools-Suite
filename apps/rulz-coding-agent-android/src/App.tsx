@@ -12,9 +12,11 @@ import { Projects } from './pages/Projects'
 import { useAlerts } from './stores/alerts'
 import { browseBack } from './stores/browse'
 import { isDarkTheme, useApp } from './stores/app'
+import { flushDrafts, useComposer } from './stores/composer'
 import { useLink } from './stores/link'
 import { useModes } from './stores/modes'
 import { useUi } from './stores/ui'
+import { useUpdate } from './stores/update'
 import { allLinks, setAppActive } from './stores/watchers'
 import { useWorkspace } from './stores/workspace'
 
@@ -155,7 +157,9 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   if (started) return
   started = true
   void useApp.getState().init()
-  void useLink.getState().load()
+  // Saved drafts first: no computer or project can be on screen before them, so an old answer is always checked.
+  void useComposer.getState().load().finally(() => useLink.getState().load())
+  void useUpdate.getState().load().then(() => useUpdate.getState().check())
   void useAlerts.getState().init()
 
   // After every (re)connection, load everything again: things may have changed while away.
@@ -176,6 +180,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     active = isActive
     updateBackoff()
     setAppActive(isActive)
+    // Android may close the app any time from here on.
+    if (!isActive) flushDrafts()
   }
   useWorkspace.subscribe(updateBackoff)
   onActiveChange(setActive)
@@ -184,6 +190,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     // Every connection: a refused one (wrong code, locked) stays as it is, the others reconnect or check they still work.
     for (const l of allLinks()) void l.check(RESUME_CHECK_TIMEOUT_MS)
     refreshModes(false)
+    void useUpdate.getState().check()
     // They may have been changed on the computer meanwhile.
     void useApp.getState().refreshSettings()
   })
@@ -272,7 +279,8 @@ export function App() {
         }
       >
         <p className="px-4 pb-4 text-[15px] text-muted">
-          This phone will be able to see and control RulZ Coding Agent on <b className="text-text">{pairing?.name}</b> ({pairing?.host}:{pairing?.port}). Only
+          This phone will be able to see and control RulZ Coding Agent on <b className="text-text">{pairing?.name}</b> ({pairing?.host}:{pairing?.port}
+          {pairing?.dns && <span className="break-all">, or {pairing.dns}</span>}). Only
           continue if you just scanned the QR code on your own computer.
         </p>
       </Sheet>

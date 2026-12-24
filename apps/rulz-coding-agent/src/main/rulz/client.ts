@@ -20,6 +20,9 @@ export interface ServerConfig {
 /** How long the server may stay silent before a turn is given up (milliseconds). Tests shorten these. */
 export const timeouts = { startMs: 30 * 60_000, streamIdleMs: 10 * 60_000, completeMs: 15 * 60_000 }
 
+/** The longest an error answer's text is waited for. */
+const ERROR_BODY_MS = 30_000
+
 /** RulZ LLM Suite records requests carrying this header as part of the named RE session. */
 export const RE_SESSION_HEADER = 'x-rulz-re-session'
 
@@ -183,12 +186,25 @@ export class ServerError extends Error {
   }
 }
 
+/** No server has been found yet: its message is a whole sentence for the owner. */
+export class NotConnectedError extends Error {
+  constructor() {
+    super('RulZ LLM Suite is not connected. Open it, start its server (Developer page), then try again.')
+  }
+}
+
 export class RulzClient {
   private props = new Map<string, ModelProps>()
   /** Per model: ms per token seen in a turn without drafting, for the draft stats' time-saved estimate. */
   private noDraftSpeed = new Map<string, number>()
 
   constructor(private readonly config: () => ServerConfig) {}
+
+  private server(): ServerConfig {
+    const config = this.config()
+    if (!config.url) throw new NotConnectedError()
+    return config
+  }
 
   /** Forgets per-model details, e.g. after the server or the model changes. */
   reset(): void {
@@ -202,7 +218,7 @@ export class RulzClient {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     const res = await fetch(`${url}/v1/models`, { headers: headers(apiKey), signal: AbortSignal.timeout(5000) })
     if (!res.ok) throw new ServerError(errorFromBody(res.status, await res.text()), res.status)
     const models = parseModels(await res.json()).models
@@ -227,7 +243,7 @@ export class RulzClient {
   async modelProps(model: string, signal?: AbortSignal, extra: Record<string, string> = {}, refresh = false): Promise<ModelProps> {
     const cached = this.props.get(model)
     if (cached && !refresh) return cached
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     // The answer may wait for the model to load, like the start of a turn.
     const limit = AbortSignal.timeout(timeouts.startMs)
     const res = await patientFetch(`${url}/props?model=${encodeURIComponent(model)}`, {
@@ -262,7 +278,7 @@ export class RulzClient {
     /** Extra request headers, e.g. the RE session to record this turn in. */
     extra: Record<string, string> = {}
   ): Promise<TurnResult> {
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     // Our own controller, so an idle timeout can cut the connection without the caller's signal
     // (which means "Stop") being set.
     const link = new AbortController()
@@ -306,7 +322,19 @@ export class RulzClient {
       })
       .finally(() => clearTimeout(startTimer))
     if (!res.ok || !res.body) {
-      const text = await res.text()
+      // An error whose text never ends has a limit too; its status is still reported.
+      let stalled = false
+      const bodyTimer = setTimeout(() => {
+        stalled = true
+        link.abort()
+      }, Math.min(timeouts.streamIdleMs, ERROR_BODY_MS))
+      const text = await res
+        .text()
+        .catch((e: unknown) => {
+          if (stalled) return ''
+          throw e
+        })
+        .finally(() => clearTimeout(bodyTimer))
       throw new ServerError(errorFromBody(res.status, text), res.status, errorCodeFromBody(text))
     }
     on.onFirstByte?.()
@@ -410,7 +438,7 @@ export class RulzClient {
 
   /** The settings of a model for each mode (GET /v1/models/{id}/modes); null from a RulZ LLM Suite older than 0.35. */
   async modelModes(model: string, signal?: AbortSignal, extra: Record<string, string> = {}): Promise<ModelModes | null> {
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     const res = await fetch(`${url}/v1/models/${encodeURIComponent(model)}/modes`, {
       headers: { ...headers(apiKey), ...extra },
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)
@@ -423,7 +451,7 @@ export class RulzClient {
 
   /** Loads the model again with a mode's load settings (POST /v1/models/{id}/reload). Refusals come back as ServerError with LLM Suite's sentence. */
   async reloadMode(model: string, mode: AgentMode): Promise<ModelModes> {
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     const res = await fetch(`${url}/v1/models/${encodeURIComponent(model)}/reload`, {
       method: 'POST',
       headers: headers(apiKey, true),
@@ -438,7 +466,7 @@ export class RulzClient {
   }
 
   private async loadConfigRequest(model: string, method: 'GET' | 'POST', body?: unknown, mode?: AgentMode): Promise<ModelLoadInfo> {
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     const res = await fetch(`${url}/v1/models/${encodeURIComponent(model)}${mode ? `/modes/${encodeURIComponent(mode)}` : ''}/load-config`, {
       method,
       headers: headers(apiKey, !!body),
@@ -461,8 +489,8 @@ export class RulzClient {
    * a Suite that is too old or has recording from other apps turned off. Never throws.
    */
   async describeReSession(id: string, info: ReSessionInfo): Promise<boolean> {
-    const { url, apiKey } = this.config()
     try {
+      const { url, apiKey } = this.server()
       const res = await fetch(`${url}/v1/re/sessions/${encodeURIComponent(id)}`, {
         method: 'POST',
         headers: headers(apiKey, true),
@@ -478,7 +506,7 @@ export class RulzClient {
 
   /** `notFound`: the sentence for a 404 (default: needs 0.15.0); null keeps the server's own answer (a skill that is not there). */
   private async reJson<T>(path: string, body?: unknown, timeoutMs = 15000, notFound?: string | null): Promise<T> {
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     const res = await fetch(`${url}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: headers(apiKey, body !== undefined),
@@ -508,7 +536,7 @@ export class RulzClient {
 
   /** Changes RulZ LLM Suite's practice kit folder (one folder for both apps) and returns the kit's tasks. */
   async setReKit(kitDir: string): Promise<ReOverview['practice']> {
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     const res = await fetch(`${url}/v1/re/kit`, {
       method: 'POST',
       headers: headers(apiKey, true),
@@ -541,7 +569,7 @@ export class RulzClient {
     /** Told what the answer cost, when the server says (OpenRouter models). */
     onCost?: (dollars: number) => void
   ): Promise<string> {
-    const { url, apiKey } = this.config()
+    const { url, apiKey } = this.server()
     // A total limit, so a connection that goes quiet cannot hang a summary forever. The caller's own
     // signal still aborts first and still reads as Stop (it is the caller's signal that is checked).
     const limit = AbortSignal.timeout(timeouts.completeMs)
@@ -628,6 +656,8 @@ export function isNetworkError(e: unknown): boolean {
 export function friendlyServerError(e: unknown): string {
   const err = (e ?? {}) as Error & { status?: number }
   if (err.name === 'AbortError') return 'Stopped.'
+  if (err.name === 'TimeoutError') return 'RulZ LLM Suite took too long to answer. Check that it is still running, then try again.'
+  if (err instanceof NotConnectedError) return err.message
   if (isNetworkError(e)) {
     return 'I lost the connection to RulZ LLM Suite. Check that it is open and its server is started (Developer page), then try again.'
   }
@@ -643,4 +673,14 @@ export function friendlyServerError(e: unknown): string {
     return `The model server reported a problem: ${err.message}`
   }
   return `Something went wrong: ${err.message ?? String(e)}`
+}
+
+/** For requests whose error a screen shows as it is: a lost connection or a time limit becomes a plain sentence, any other error stays. */
+export async function withPlainErrors<T>(run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (e) {
+    if (isNetworkError(e) || (e as Error | null)?.name === 'TimeoutError') throw new Error(friendlyServerError(e))
+    throw e
+  }
 }

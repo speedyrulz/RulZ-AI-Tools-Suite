@@ -16,10 +16,22 @@ Open **Library ▸ AI tagging and search** (or choose **AI settings...** from th
 | Option | What it uses |
 | --- | --- |
 | **Off** | Nothing (the default). |
-| **My own server** | Any OpenAI-compatible server: Ollama (`http://127.0.0.1:11434/v1`, the default), LM Studio (`http://127.0.0.1:1234/v1`), vLLM or a running llama-server. Type the model name or press **Load models**. It must be a vision model; for Ollama, for example, `qwen2.5vl:7b` or `gemma3` (install with `ollama pull qwen2.5vl:7b`). Several addresses separated by commas share the work. |
-| **Training Captioner's server** | For power users who already set up the [[Rulz Training Captioner|Training-Captioner]]. RulZ reads the Captioner's server settings and never changes them. With an external server (Ollama, LM Studio...) it uses the same address and model. With the Captioner's llama.cpp setup, RulZ uses the Captioner's llama-server while it runs, and waits for it if it is still loading its model; otherwise it starts its own copy on its own ports (from 8190), which closes with RulZ, with **Stop AI server**, or when you switch AI off or to another server. Two copies of the model need twice the VRAM. |
+| **My own server** | Any OpenAI-compatible server: Ollama (`http://127.0.0.1:11434/v1`, the default), LM Studio (`http://127.0.0.1:1234/v1`), vLLM or a running llama-server. See below. |
+| **Training Captioner's server** | The server you already set up in the [[Rulz Training Captioner|Training-Captioner]]. See below. |
 
-With **My own server** you fill in **Server address**, **Model** and **API key** (the key only if your server needs one; it is stored in `ai_settings.json` in the data folder). Changes are saved as you type.
+**My own server**
+
+- Type the model name or press **Load models**. It must be a vision model; for Ollama, for example, `qwen2.5vl:7b` or `gemma3` (install with `ollama pull qwen2.5vl:7b`).
+- Several addresses separated by commas share the work.
+- Fill in **Server address**, **Model** and **API key** (the key only if your server needs one). Changes are saved as you type.
+- The key is stored as plain text in `ai_settings.json` in the data folder. It is sent only to the address you typed, not to one that server forwards to.
+
+**Training Captioner's server** (for power users)
+
+- RulZ reads the Captioner's server settings and never changes them.
+- With an external server (Ollama, LM Studio...) it uses the same address and model.
+- With the Captioner's llama.cpp setup, RulZ uses the Captioner's llama-server while it runs, and waits for it if it is still loading its model.
+- Otherwise it starts its own copy on its own ports (from 8190), which closes with RulZ, with **Stop AI server**, or when you switch AI off or to another server. Two copies of the model need twice the VRAM.
 
 **Test connection** sends a small red test picture and checks that the model names its colour, so you know it can see images.
 
@@ -50,7 +62,7 @@ From the same places, choose **Look for...** and type what to look for, for exam
 The normal search box finds AI results too (see [[Search and Filters|Image-Organizer-Search-and-Filters]]):
 
 - Someone's full name, and groups made only of expressions, directions or poses (`smiling`), still mean what they did.
-- Other words are looked up in your Look for searches and AI tags, as written (`woman in red dress`), before matching part of a name: `car` finds the tag "car", not Carl.
+- Other words are looked up in your Look for searches and AI tags, as written (`woman in red dress`), before matching one word or part of a name: `car` finds the tag "car", not Carl.
 - `Mom, red sweater` finds photos with Mom where the AI found a red sweater.
 - Text in quotes, like `“smiling”`, means only the AI's results for exactly that text.
 - For a Look for search, a NO answer wins over a tag with the same words.

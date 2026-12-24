@@ -64,11 +64,29 @@ describe('limits and refusals', () => {
     const item = await upload(store, 'sneaky.pdf', fakePng(10, 10))
     expect(item.kind).toBe('image')
   })
-  it('lets only the computer window upload a picture', async () => {
+  it("takes a phone's picture as it takes the window's: scaled down, written anew and told by its first bytes", async () => {
     const { store } = await setup()
-    await expect(upload(store, 'a.png', fakePng(), 'some-phone-uuid')).rejects.toThrow()
-    const { store: noImages } = await setup()
-    expect(noImages).toBeDefined()
+    const item = await upload(store, 'IMG_1.jpg', fakeJpeg(3000, 1000), 'some-phone-uuid')
+    expect(item).toMatchObject({ kind: 'image', name: 'IMG_1.jpg', width: 1536, height: 512, mime: 'image/jpeg' })
+    expect((await store.readImage('proj', item.id))!.data.length).toBe(item.bytes)
+    expect((await upload(store, 'a.webp', fakeWebp(50, 40), 'some-phone-uuid')).kind).toBe('image')
+    await expect(upload(store, 'x.png', Buffer.from('%PDF-1.4 not a picture'), 'some-phone-uuid')).rejects.toThrow(/Only PNG, JPEG and WebP/)
+    await expect(upload(store, 'x.png', fakePng(20000, 20000), 'some-phone-uuid')).rejects.toThrow('too big')
+    await expect(store.begin('proj', 'big.png', MAX_IMAGE_INPUT_BYTES + 1, 'some-phone-uuid')).rejects.toThrow('at most 10 MB')
+  })
+  it("refuses a phone's picture under a name that is not a picture's (the phone did not shrink it)", async () => {
+    const { store, dir } = await setup()
+    for (const name of ['scan.pdf', 'photo', 'photo.heic']) await expect(upload(store, name, fakeJpeg(), 'some-phone-uuid')).rejects.toThrow(/is a picture, but its name does not end in/)
+    expect(await store.list('proj')).toEqual([])
+    for (const project of await readdir(join(dir, 'attachments'))) expect(await readdir(join(dir, 'attachments', project))).toEqual([])
+  })
+  it('takes no picture from anyone when it has no way to open them', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'images-'))
+    dirs.push(dir)
+    const store = new AttachmentStore(dir, reader)
+    for (const owner of ['window', 'some-phone-uuid']) {
+      await expect(upload(store, 'a.png', fakePng(), owner)).rejects.toThrow('Pictures can not be attached here.')
+    }
   })
 })
 

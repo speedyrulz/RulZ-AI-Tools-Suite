@@ -1,19 +1,22 @@
 # RulZ Image Crawler: plan for features 1 to 9
 
-Status, 2026-12-13: phase A (features 5 and 8) shipped as 1.10.0; phase B (1.11.0) being built; C and D not started. Base: `origin/main` (Image Crawler 1.9.0, the tray-icon release).
+**Done:** shipped as 1.10.0 to 1.13.0. This is kept as a record of the plan and is no longer updated; test counts were left
+out. The [README](../README.md) describes what was built. For example, closing the sign-in window saves nothing until you
+press Save, and more than the site's own cookies is kept (also its stored page data and its parent domain's cookies).
+
+The plan was based on `origin/main` at Image Crawler 1.9.0, the tray-icon release.
 
 ## Ground rules
 
-- Build in a new worktree cut from `origin/main`. The local checkout is on `ccr-82a403da-200yjk`
-  (341 commits ahead, Image Crawler 1.4.0) and is not touched or shipped from.
+- Build in a new worktree cut from `origin/main`.
 - Ship in four releases, one PR each, following `.claude/ship.json`: version bumped in the PR in
   `crawler_app/__init__.py`, `crawler_app/pyproject.toml` and `image_detection/pyproject.toml`;
   merge when CI is green; tag `rulz-image-crawler-v<version>`; then add the version to the
   "Recent versions" list on the wiki's `Image-Crawler*.md` pages (CRLF kept, pages staged by name).
 - Read the RulZ AI Tools design guide before any UI work and use its tokens for every new control.
-- Tests: `python -m pytest crawler_app` (111 now) and `python -m pytest image_detection` (120 now),
-  real Chromium and a fake model, no GPU. Every feature adds tests. Any live check on the real model
-  happens only after the user says yes to that GPU use.
+- Tests: `python -m pytest crawler_app` and `python -m pytest image_detection`, real Chromium and a
+  fake model, no GPU. Every feature adds tests. Any live check on the real model happens only after
+  the user says yes to that GPU use.
 - `static/index.html` is one file every feature touches: within a phase the back-end work runs in
   parallel and one agent changes the page after.
 - New endpoints go behind main's existing origin and host checks; new background work goes through

@@ -1,7 +1,8 @@
 import { ChevronDown, ExternalLink, Sparkles, Square, Wrench, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { outputLooksLikeError } from '@shared/runOutput'
-import { invoke } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
 import { cn } from '../lib/format'
 import { useWorkspace } from '../stores/workspace'
 import { Button, IconButton, Input } from './ui'
@@ -104,7 +105,7 @@ export function RunPanel() {
             </Button>
           )}
           {run.url && (
-            <Button size="sm" onClick={() => void invoke('shell:openUrl', run.url!)}>
+            <Button size="sm" onClick={() => void invoke('shell:openUrl', run.url!).catch((e) => toast.error(errorMessage(e)))}>
               <ExternalLink size={13} /> Open in browser
             </Button>
           )}

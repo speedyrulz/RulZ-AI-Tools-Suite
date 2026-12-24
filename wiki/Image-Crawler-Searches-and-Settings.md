@@ -16,11 +16,13 @@ If you change it, use only lowercase letters, digits and underscores (up to 64),
 
 ## Saved checklists
 
-A checklist you have tuned can be kept for next time. Under the checklist, type a name in **Save this description
-and checklist as** and click **Save checklist** (if the name is taken, the app asks before replacing it). Next time,
-pick it from **Saved checklists** under the description and click **Use**: the description, tag name and checklist
-are filled in and no checklist is generated. **Rename** and **Delete** act on the one picked; deleting a saved
-checklist never touches your past searches.
+A checklist you have tuned can be kept for next time, up to 200 of them.
+
+- **Save:** under the checklist, type a name in **Save this description and checklist as** and click
+  **Save checklist**. If the name is taken, the app asks before replacing it.
+- **Use:** pick it from **Saved checklists** under the description and click **Use**. The description, tag name and
+  checklist are filled in, and no checklist is generated.
+- **Rename** and **Delete** act on the one picked. Deleting a saved checklist never touches your past searches.
 
 They are kept in `checklists.json` in the app's folder. If that file is ever damaged, the app moves it aside (as
 `checklists.json.bad-<date>`) and starts a new list instead of overwriting it.
@@ -39,11 +41,14 @@ With more than one description, choose **Keep a picture when**:
 Each description is checked in its own model call, so a search with 3 descriptions takes about 3 times as long per
 new picture. (Checking several in one call was measured on the real model and changed some answers.)
 
-In the results, the chips **All** and one per description filter the cards; the confidence slider applies to the
-chosen description, and each card lists the descriptions it matched. **Download shown as zip** puts each
-description's pictures in a folder named after its tag (a picture that matched two descriptions is in both
-folders); with a description's chip chosen, only that folder. **Saved checklists → Use** fills the first empty
-description, or adds one.
+In the results:
+
+- The chips **All** and one per description filter the cards. The confidence slider applies to the chosen description,
+  and each card lists the descriptions it matched.
+- **Download shown as zip** puts each description's pictures in a folder named after its tag. A picture that matched
+  two descriptions is in both folders. With a description's chip chosen, you get only that folder.
+
+**Saved checklists → Use** fills the first empty description, or adds one.
 
 ## Near-duplicates
 
@@ -53,7 +58,7 @@ exact bytes:
 
 | Choice | What it does |
 | --- | --- |
-| Off | Every copy is checked and saved |
+| Off | Resized and re-saved copies are all checked, and saved if they match; only identical files are skipped (**duplicates**) |
 | Strict (default) | Only copies that look the same at a glance are treated as one picture |
 | Loose | Also groups copies that differ a little more; it can occasionally group two different but very similar photos |
 
@@ -62,9 +67,26 @@ A copy the same size or smaller than one already checked is skipped without aski
 the smaller one is hidden from the results and the zip. Hidden files stay in the run folder; nothing is deleted.
 Cropped versions of a picture are not detected as copies.
 
+## Skip pictures already saved
+
+Since 1.20.0, for websites and folders. Tick **Skip pictures already saved by past searches** (off by default) and the
+search leaves out every picture that any earlier search in the `output` folder saved, whatever it was looking for. The
+AI model is not asked about them. A counter shows how many were skipped; open it for a list with a link to each copy you
+already have.
+
+- The very same file is skipped, and so is a resized or re-compressed copy that is not larger than yours. A **larger**
+  copy is still checked, and saved if it matches; the smaller one stays where it is.
+- Pictures you [removed](Image-Crawler-Results-and-Past-Searches#remove-wrong-matches) count as saved too. Near-misses do
+  not.
+- Skipped pictures count toward **Max images**.
+- If you later delete the older search, **Run again, new images only** checks the skipped pictures again.
+- The first time can start slowly when you have many older searches: their pictures are looked at once. The status line
+  shows how far it is, and **Cancel** works.
+
 ## Settings
 
-Every setting of a search: how sure the model must be to save a picture, how far to crawl, how many pictures to collect, and more.
+Every setting of a search: how sure the model must be to save a picture, how far to crawl, how many pictures to
+collect, and more.
 
 <details>
 <summary>Show the settings</summary>
@@ -81,11 +103,13 @@ Every setting of a search: how sure the model must be to save a picture, how far
 | Min size (megapixels, 0 = any) | Skip pictures smaller than this. 1 megapixel is about 1000 × 1000 pixels | 0 |
 | Get full-size originals | Website only: see below | On |
 | Stay in this folder | Website only: only visit pages in the start address's folder and below. See below | Off |
+| Follow Next page links | Website only: read on through a gallery's Next pages, whatever Max link depth says. See below | On |
 | Only follow links containing | Website only: see [Link patterns](#link-patterns) | Empty (every link) |
 | Never follow links containing | Website only: see [Link patterns](#link-patterns) | Empty |
 | Keep a picture when | With several descriptions: any or all must match. See [Several descriptions](#several-descriptions) | Any |
 | Near-duplicates | Off, Strict or Loose. See [Near-duplicates](#near-duplicates) | Strict |
 | Respect robots.txt | Website only: skip pages and pictures the site asks robots not to visit. A picture is checked against the robots.txt of the site that serves it; if a full-size original is ruled out, the page's own copy is used. An address that redirects is checked again at every step | Off |
+| Skip pictures already saved by past searches | Leave out what an earlier search already saved. See [Skip pictures already saved](#skip-pictures-already-saved) | Off |
 
 Tiny pictures (under 96 pixels on their short side, such as icons and buttons) are always skipped. Pictures in
 the newer AVIF format, which many sites now use, are kept like JPEG, PNG and WebP ones.
@@ -98,15 +122,34 @@ are listed under **Problems** as an unsupported type. The app's own `output` fol
 ## Full-size originals
 
 Websites often show small copies of pictures. With **Get full-size originals** on, the app first tries to get the
-original: the picture a thumbnail links to, or the address without the site's "make it smaller" markers (it knows
-the ones used by Wikimedia, WordPress, Shopify, Google/Blogger and common image services). If that doesn't work, it
-saves the page's own copy. The same goes when the site answers with a tiny or "not available" picture instead of the
-original.
+original, and saves the page's own copy if that doesn't work.
 
-It downloads at most two pictures at a time from each site. If a site answers "too many requests" when asked for an
-original, the app uses the page's copies for that site until the site says it's fine again. If it answers that for
-the page's own copy, the app waits as long as the site asks before downloading more from it, then tries once more.
+<details>
+<summary>How it finds them, and what happens when a site says "too many requests"</summary>
+
+**Where it looks for the original:**
+
+- the picture a thumbnail links to
+- the address without the site's "make it smaller" markers (it knows the ones used by Wikimedia, WordPress, Shopify,
+  Google/Blogger and common image services)
+- the file a background-picture tile links to (since 1.18.0)
+- the large versions that zoom and pop-up viewers keep in the page (since 1.18.0)
+
+Since 1.18.0 it also takes picture files behind a plain text link such as "Download" or "Original". These count toward
+**Max images** like any other picture.
+
+It also saves the page's own copy when the site answers with a tiny or "not available" picture instead of the original.
+
+**When a site is busy:** the app downloads at most two pictures at a time from each site. If a site answers "too many
+requests":
+
+- **for an original**, the app uses the page's copies for that site until the site says it's fine again
+- **for the page's own copy**, the app waits as long as the site asks before downloading more from it, then tries once
+  more
+
 Either way it's noted under **Problems**.
+
+</details>
 
 ## Stay in this folder
 
@@ -125,6 +168,22 @@ With or without this option, a link that turns out to redirect to another websit
 is skipped as soon as the app sees where it landed, and so is a page **Respect robots.txt** rules out at its new
 address. These count as **pages skipped** and toward **Max pages**.
 
+## Follow Next page links
+
+Since 1.18.0. Many galleries are split over pages with a **Next** link. Each click normally counts toward **Max link
+depth**, so a gallery with only Next links used to stop after four pages. With this box ticked (the default for new
+searches), Next pages of the page you start at don't count toward the depth, so the gallery is read on until **Max
+pages** or **Max images** is reached.
+
+For a long gallery, raise **Max pages** (10 by default). Next pages take turns with the other links, so a small
+**Max pages** still leaves room for the gallery's photo pages.
+
+- **Stay in this folder**, [link patterns](#link-patterns), **Respect robots.txt** and the delay between pages apply to
+  Next pages too. If you use **Only follow links containing**, include something that the Next addresses contain, such
+  as `page=`.
+- Searches made or queued before 1.18.0 keep it off, also when you run them again.
+- "Load more" buttons that stay on the same page are not pressed.
+
 ## Link patterns
 
 Two boxes limit which links a website search follows, one pattern per line:
@@ -142,8 +201,8 @@ A pattern is plain text found anywhere in the link's address, upper or lower cas
 | `login` | `example.com/login?next=/` | `example.com/gallery` |
 
 The patterns only apply to links found on pages: the start address is always visited, and pictures are never
-filtered. Progress shows **links filtered out**. If no link on the start page passes, only the start page is read
-and **Problems** says so. Folder searches don't use these boxes.
+filtered. Progress shows **links skipped (your link patterns)**. If no link on the start page passes, only the start
+page is read and **Problems** says so. Folder searches don't use these boxes.
 
 ## Sites that need a sign-in
 
@@ -154,9 +213,12 @@ Since 1.13.0. Some sites only show their pictures to members. To search one of t
    two-step sign-in are done in that window too.
 3. Press **Save sign-in** (or **Discard**). Closing the window saves nothing until you press Save.
 
-Only the cookies of that site and its subdomains are kept (a Google or other provider sign-in leaves its own cookies
-out), one file per site in the app's `sessions` folder. They are never shown, logged, zipped or exported. **Forget**
-deletes a saved sign-in.
+**What is saved:**
+
+- Only that site's own cookies and stored page data (localStorage) are kept: the site, its subdomains and its parent
+  domain (`example.com` for `members.example.com`). A Google or other provider sign-in leaves its own out.
+- There is one file per site in the app's `sessions` folder. Keep that folder private: the files can sign in as you.
+- They are never shown, logged, zipped or exported. **Forget** deletes a saved sign-in.
 
 A search of a site with a saved sign-in shows **Use my saved sign-in for this site**, ticked. Its pages and pictures
 are then loaded signed in. After three pages in a row that send it to a sign-in page, the search stops with "The site
@@ -192,9 +254,9 @@ useful for subtle ones.
 
 ## Speed and graphics cards
 
-Each new picture takes about 1 to 2 seconds for each description. The app remembers its answers, so pictures it checked before with the
-same checklist are instant and running a search again is quick. Changing the checklist means pictures are checked
-again.
+Each new picture takes about 1 to 2 seconds for each description. The app remembers its answers, so pictures it
+checked before with the same checklist are instant and running a search again is quick. Changing the checklist means
+pictures are checked again.
 
 The app loads one copy of the model on **every** NVIDIA card with at least about 12 GB of memory and shares the work
 between them. A card that's busy with something else is skipped.

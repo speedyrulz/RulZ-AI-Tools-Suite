@@ -1,7 +1,7 @@
 import { Copy, FolderOpen, RefreshCw, Smartphone, Trash2, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { stampOf } from '../lib/capture'
+import { queueOf, stampOf } from '../lib/capture'
 import { isEntryPath } from '../lib/autosave'
 import { copyText } from '../lib/clipboard'
 import type { Computer } from '../lib/computers'
@@ -20,24 +20,13 @@ import {
   THROW_AWAY_QUESTION,
   waitingLine
 } from '../lib/waiting'
+import { useCapture } from '../stores/capture'
 import { retryDraft, throwAwayDraft, useUnsentCount, useWaitingDrafts, type WaitingDraft } from '../stores/draftSync'
 import { useEntry, useScene } from '../stores/editor'
 import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { Badge, Button, Sheet, Spinner } from './ui'
-
-/** The bible entry the Bible tab opens by itself when it is shown (a waiting text of an entry was opened from the list). */
-let wantedEntry: string | null = null
-export const requestEntry = (id: string): void => {
-  wantedEntry = id
-}
-/** Takes the entry asked for (once). */
-export function takeWantedEntry(): string | null {
-  const id = wantedEntry
-  wantedEntry = null
-  return id
-}
 
 /**
  * Opens the project and the scene or entry a waiting text belongs to, and goes there (as a search result does). When the
@@ -63,7 +52,7 @@ async function openText(d: WaitingDraft): Promise<boolean> {
   if (!(await editor.getState().open(d.folder, d.path))) return giveUp(editor.getState().loadError || 'It could not be opened. Settle the text that is open first.')
   useUi.getState().go('workspace')
   if (entryId) {
-    requestEntry(entryId)
+    useUi.getState().requestEntry(entryId)
     useUi.getState().setTab('bible')
   } else {
     useUi.getState().setScene(scene!.id)
@@ -236,7 +225,9 @@ const NO_COMPUTER = '\n'
 export function ForgetComputerSheet({ computer, onClose }: { computer: Computer | null; onClose: () => void }) {
   const remove = useLink((s) => s.remove)
   const unsent = useUnsentCount(computer?.id ?? NO_COMPUTER)
-  const warning = forgetLine(unsent)
+  // Quick notes waiting for it are lost with it too.
+  const notes = useCapture((s) => (computer ? queueOf(s.queue, computer.id).length : 0))
+  const warning = forgetLine(unsent + notes)
   return (
     <Sheet
       open={!!computer}

@@ -22,10 +22,13 @@ import {
   sharedToNote,
   stampOf,
   storedQueue,
+  storedTexts,
+  notKeptYet,
   waitingFor,
   type CaptureQueue,
   type EntryChoice,
   type ProjectChoice,
+  type UnaddedText,
   type QueuedNote,
   type SubmitResult
 } from '../lib/capture'
@@ -64,6 +67,9 @@ import { useUi } from './ui'
 // - A note for an entry with unsent text on this phone (a draft) waits until that text is sent: the note would change
 //   the entry under the draft, which could then only be sent by asking the owner.
 
+// A text not added yet (shared into the app, or in the box of the quick note screen) is only on this phone too: it is
+// kept in Preferences as it is typed, and is back in the box after Android closed the app in the background.
+
 interface SharedItem {
   text?: string
   subject?: string
@@ -76,6 +82,7 @@ interface CapturePlugin {
 const Capture = registerPlugin<CapturePlugin>('Capture')
 
 const QUEUE_KEY = 'captureQueue'
+const UNADDED_KEY = 'captureUnadded'
 const LAST_CAPTURE_KEY = 'captureLastProject'
 const LAST_OPENED_KEY = 'captureLastOpened'
 const CACHE_KEY = 'captureCache'
@@ -114,6 +121,8 @@ interface CaptureStore {
   queue: CaptureQueue
   /** Texts shared into the app, oldest first, not yet taken by the capture screen. */
   incoming: { id: number; text: string }[]
+  /** The text in the box of the quick note screen that is not kept as a note yet. */
+  box: string
   /** The note being sent right now. */
   sendingId: string | null
   /** Notes held back for now (the entry has unsent text, in the Bible editor or waiting on the phone), by note id. */
@@ -125,6 +134,8 @@ interface CaptureStore {
   init: () => Promise<void>
   /** The capture screen took this shared text into its box. */
   dropIncoming: (id: number) => void
+  /** The quick note screen's text changed (empty: added, or discarded). */
+  setBox: (text: string) => void
   /** Remembers the projects of the current computer, for the picker while it is not reachable. */
   rememberProjects: (projects: ProjectChoice[]) => void
   /** The entries of a project: from the open project, from the computer, or from the last list seen; null when none is known. */
@@ -249,6 +260,14 @@ function waitMessage(folder: string, path: string, entryName: string): string {
   return `Waits until your text in “${entryName}” is sent.`
 }
 const holdFor = (folder: string, path: string, entryName: string): Hold => ({ message: waitMessage(folder, path, entryName), folder, path, entryName })
+
+/** Typing in the quick note box is written at most this long after a key. */
+const UNADDED_MS = 1000
+let writeUnadded: (() => Promise<void>) | null = null
+/** Writes the quick note text that is not added yet at once (the app goes to the background). */
+export async function keepUnaddedNow(): Promise<void> {
+  await writeUnadded?.()
+}
 
 /** Opens the capture layer over whatever is on screen (reading aloud stops). */
 export function openCapture(): void {
@@ -545,10 +564,53 @@ export const useCapture = create<CaptureStore>((set, get) => {
       if (!texts.length) return
       set((s) => ({ incoming: [...s.incoming, ...texts.map((text) => ({ id: ++shareCount, text }))] }))
       openCapture()
+      await saveUnadded()
     } catch {
       // The phone has nothing waiting (or an older app build without the plugin).
     }
   }
+
+  /** The stored texts have been read. Until then nothing is written over them. */
+  let unaddedKnown = false
+  let unaddedWritten = '[]'
+  /** Names the text in the box, from its first letter until the box is empty again. */
+  let boxDraft = ''
+  let unaddedTimer: ReturnType<typeof setTimeout> | null = null
+  let unaddedChain: Promise<void> = Promise.resolve()
+
+  /** Reads the texts that were not added when the app was closed, and puts them before the ones that came since. */
+  const readUnadded = async (): Promise<boolean> => {
+    if (unaddedKnown) return true
+    let why = null as PrefTrouble | null
+    const stored = await loadPref<UnaddedText[]>(UNADDED_KEY, [], (t) => (why = t), storedTexts)
+    // Another read was quicker (or this one found nothing it may use).
+    if (unaddedKnown) return true
+    if (why === 'failed') return false
+    unaddedKnown = true
+    const texts = notKeptYet(stored, get().queue)
+    if (why === 'unreadable') toast.error('A quick note that was not added yet is damaged and could not be read in full. It was put aside on the phone, not deleted.')
+    unaddedWritten = why ? '' : JSON.stringify(stored)
+    if (!texts.length) return true
+    set((s) => ({ incoming: [...texts.map(({ text }) => ({ id: ++shareCount, text })), ...s.incoming] }))
+    openCapture()
+    toast.info(texts.length === 1 ? 'A quick note you had not added yet is here again.' : `${texts.length} quick notes you had not added yet are here again.`)
+    return true
+  }
+
+  /** Writes the texts not added yet as they are now, one write after the other. */
+  const saveUnadded = (): Promise<void> => {
+    if (unaddedTimer) clearTimeout(unaddedTimer)
+    unaddedTimer = null
+    unaddedChain = unaddedChain.then(async () => {
+      if (!(await readUnadded())) return
+      const s = get()
+      const texts = [{ text: s.box, draft: boxDraft }, ...s.incoming.map(({ text }): UnaddedText => ({ text }))].filter((t) => cleanNote(t.text))
+      const json = JSON.stringify(texts)
+      if (json !== unaddedWritten && (await savePref(UNADDED_KEY, texts)) !== false) unaddedWritten = json
+    }).catch(() => undefined)
+    return unaddedChain
+  }
+  writeUnadded = saveUnadded
 
   const releaseHolds = (): void => {
     const holds = get().holds
@@ -571,6 +633,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
   return {
     queue: {},
     incoming: [],
+    box: '',
     sendingId: null,
     holds: {},
     lastCapture: {},
@@ -605,6 +668,11 @@ export const useCapture = create<CaptureStore>((set, get) => {
         link.onState((s) => {
           if (s.kind === 'connected') void flush()
         })
+        // Closing the quick note screen gives up what is in its box (it asks first when that is text).
+        useUi.subscribe((s, before) => {
+          if (before.captureOpen && !s.captureOpen) get().setBox('')
+        })
+        await readUnadded()
         if (isNative) {
           void Capture.addListener('share', () => void pullShare())
           await pullShare()
@@ -617,6 +685,16 @@ export const useCapture = create<CaptureStore>((set, get) => {
 
     dropIncoming: (id) => {
       if (get().incoming.some((x) => x.id === id)) set((s) => ({ incoming: s.incoming.filter((x) => x.id !== id) }))
+    },
+
+    setBox: (box) => {
+      const had = get().box
+      if (box === had) return
+      if (!cleanNote(had)) boxDraft = crypto.randomUUID()
+      set({ box })
+      // An emptied box is written at once: the note was added, or given up, and must not come back.
+      if (!cleanNote(box)) void saveUnadded()
+      else unaddedTimer ??= setTimeout(() => void saveUnadded(), UNADDED_MS)
     },
 
     rememberProjects: (projects) => {
@@ -661,6 +739,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
     },
 
     submit: async (req) => {
+      const draft = cleanNote(get().box) === cleanNote(req.text) ? boxDraft : ''
       await initPromise
       const computerId = req.computerId ?? currentComputer()?.id
       if (!computerId) return { status: 'failed', error: 'Add a computer first.' }
@@ -675,6 +754,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
         entryId: req.entryId,
         entryName: req.entryName,
         ...(req.inbox ? { inbox: true } : {}),
+        ...(draft ? { draft } : {}),
         text,
         createdAt,
         // Fixed now, time included: every try writes and looks for the same block.

@@ -8,7 +8,7 @@ import { cn, relativeTime } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { ApprovalChooser, ModelSelect } from './common'
 import { ModelSettings } from './ModelSettings'
-import { Button, Dialog, Field, Input, NumberInput, Switch, Textarea } from './ui'
+import { Button, Dialog, Field, Input, NumberInput, SavedText, Switch, Textarea } from './ui'
 
 /** The tool servers from RulZ LLM Suite's mcp.json, and whether they are running. */
 function ExtraTools() {
@@ -52,6 +52,8 @@ function ExtraTools() {
             setStarting(true)
             try {
               setInfo(await invoke('tools:start'))
+            } catch (e) {
+              toast.error(errorMessage(e))
             } finally {
               setStarting(false)
             }
@@ -70,6 +72,8 @@ function PhoneAccess() {
   const [pairing, setPairing] = useState<RemotePairing | null>(null)
   const [showCode, setShowCode] = useState(false)
   const [busy, setBusy] = useState(false)
+  const stayAwake = useApp((s) => s.settings?.remoteStayAwake ?? false)
+  const update = useApp((s) => s.updateSettings)
   /** Counts pairing requests, so a slow one can't put an older code back on screen. */
   const pairingRequest = useRef(0)
   useEffect(() => {
@@ -109,6 +113,15 @@ function PhoneAccess() {
       <Field label="Let my phone connect" hint="Only your own devices on Tailscale can reach it, and only with the pairing code" inline>
         <Switch checked={status.enabled} disabled={busy} onCheckedChange={(v) => void toggle(v)} label="Let my phone connect" />
       </Field>
+      {status.enabled && (
+        <Field
+          label="Stay awake while phone access is on"
+          hint="This computer doesn't go to sleep by itself, so your phone can always connect. It uses more power, and can't wake a computer that is already asleep. While I work on a task the computer stays awake anyway."
+          inline
+        >
+          <Switch checked={stayAwake} onCheckedChange={(v) => void update({ remoteStayAwake: v })} label="Stay awake while phone access is on" />
+        </Field>
+      )}
       {status.enabled && status.state === 'starting' && <p className="text-[13px] text-muted">Starting…</p>}
       {status.enabled && status.state === 'no-tailscale' && (
         <p className="text-[13px] text-warn">Tailscale isn't connected on this computer. Start Tailscale and sign in; I'll keep checking.</p>
@@ -243,14 +256,17 @@ export function SettingsDialog() {
           label="Instructions for every project"
           hint="Added to my built-in instructions in all your projects. For one project only, use Notes in that project."
         >
-          <Textarea
-            rows={4}
-            maxLength={MAX_INSTRUCTION_CHARS}
-            aria-label="Instructions for every project"
-            placeholder={'For example:\nAlways use big, easy-to-read text.\nPrefer Python apps over websites.\nExplain things briefly.'}
-            defaultValue={settings.instructions}
-            onBlur={(e) => e.target.value.trim() !== settings.instructions && void update({ instructions: e.target.value })}
-          />
+          <SavedText saved={settings.instructions} onSave={(instructions) => update({ instructions })}>
+            {(box) => (
+              <Textarea
+                rows={4}
+                maxLength={MAX_INSTRUCTION_CHARS}
+                aria-label="Instructions for every project"
+                placeholder={'For example:\nAlways use big, easy-to-read text.\nPrefer Python apps over websites.\nExplain things briefly.'}
+                {...box}
+              />
+            )}
+          </SavedText>
           <button className="mt-1 flex items-center gap-1 text-[12px] text-muted hover:text-text" onClick={() => setBuiltIn(!builtIn)}>
             <ChevronDown size={13} className={cn('transition-transform', !builtIn && '-rotate-90')} />
             Show my built-in instructions
@@ -284,19 +300,14 @@ export function SettingsDialog() {
           {details && (
             <div className="mt-3 space-y-4 rounded-lg border border-border bg-panel-2/50 p-4">
               <Field label="RulZ LLM Suite address" hint={connection.status === 'connected' ? `Connected to ${connection.url}` : 'Not connected'}>
-                <Input
-                  defaultValue={settings.serverUrl}
-                  placeholder="Find it automatically (ports 1234 and 1235)"
-                  onBlur={(e) => e.target.value.trim() !== settings.serverUrl && void update({ serverUrl: e.target.value.trim() })}
-                />
+                <SavedText saved={settings.serverUrl} onSave={(serverUrl) => update({ serverUrl })}>
+                  {(box) => <Input placeholder="Find it automatically (ports 1234 and 1235)" {...box} />}
+                </SavedText>
               </Field>
               <Field label="API key" hint="Only if you set one in RulZ LLM Suite">
-                <Input
-                  type="password"
-                  defaultValue={settings.apiKey}
-                  placeholder="None"
-                  onBlur={(e) => e.target.value !== settings.apiKey && void update({ apiKey: e.target.value })}
-                />
+                <SavedText saved={settings.apiKey} onSave={(apiKey) => update({ apiKey })}>
+                  {(box) => <Input type="password" placeholder="None" {...box} />}
+                </SavedText>
               </Field>
               <Field label="New projects go in">
                 <div className="flex gap-2">

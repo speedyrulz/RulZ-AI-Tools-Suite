@@ -29,7 +29,7 @@ export function linkProblem(state: LinkState, name: string): { title: string; te
     case 'outdated':
       return state.theirs > state.ours
         ? { title: 'This app needs an update', text: 'RulZ Coding Agent on the computer is newer than this app. Install the latest version of this app.', retry: false }
-        : { title: 'The computer needs an update', text: 'This app is newer than RulZ Coding Agent on the computer. Update it there.', retry: false }
+        : { title: 'The computer needs an update', text: 'This app is newer than RulZ Coding Agent on the computer. Update it there, then try again.', retry: true }
   }
 }
 
@@ -46,8 +46,8 @@ export function LinkBanner() {
     >
       {state.kind === 'connecting' ? <LoaderCircle size={15} className="shrink-0 animate-spin" /> : <CloudOff size={15} className="shrink-0" />}
       <span className="min-w-0 flex-1">{state.kind === 'connecting' ? `Reconnecting to ${name}…` : problem?.title}</span>
-      {/* Not for a version mismatch: trying again can't help until one of the apps is updated. */}
-      {(state.kind === 'denied' || (state.kind === 'connecting' && state.attempt > 1)) && (
+      {/* Not when this app is the older one: trying again can't help until it is updated. */}
+      {(state.kind === 'denied' || (state.kind === 'outdated' && problem?.retry) || (state.kind === 'connecting' && state.attempt > 1)) && (
         <Button size="sm" variant="ghost" className="h-7 text-warn-text" onClick={() => link.retryNow()}>
           Try again
         </Button>
