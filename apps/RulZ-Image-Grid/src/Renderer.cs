@@ -709,6 +709,17 @@ namespace RulZImageGrid
                 swapped = true;
             }
 
+            /// <summary>Writes data that is ready (a grid file) and swaps it in.</summary>
+            internal void Complete(byte[] data)
+            {
+                fs.Write(data, 0, data.Length);
+                fs.Flush(true);
+                fs.Dispose();
+                fs = null;
+                SwapIn(tmp, path);
+                swapped = true;
+            }
+
             public void Dispose()
             {
                 try { fs?.Dispose(); }
