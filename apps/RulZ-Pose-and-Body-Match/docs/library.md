@@ -434,3 +434,28 @@ changes no order. `ViewFilters` has `min_score`, `facings` (of `FACING_GROUPS`; 
 `RankedEntry.arms_in_frame` is true when the reference shows both shoulders, elbows and wrists,
 `legs_in_frame` when it shows both hips, knees and ankles (confidence at or above
 `CONF_THRESHOLD`). Neither is part of `to_dict()` or the JSON file.
+
+## 12. New-files check
+
+`check_library(data_dir, name, engine_id, cancelled=None)` in `posematch/library/check.py` answers
+"how many images would `index` analyse now?" without doing it. It returns a `CheckResult`:
+
+| Field | Meaning |
+| --- | --- |
+| `new` | Listed files with no analysis for this `engine_id` |
+| `changed` | Listed files with an analysis that is not valid (section 4): another size or modified time, or `engine_error` |
+| `todo` | `new + changed`, the images the next `index` would analyse |
+| `unchecked` | The paths of the sources that are missing or could not be listed completely |
+| `cancelled` | True when the check was stopped; the other fields are then 0 or empty |
+
+The sources are listed and their files stat-ed as the scan does it (section 5). Each file counts
+once, also when several sources reach it, and a file already analysed through another library is
+not counted. Not counted either: a file whose name cannot be saved, a member that is no longer
+listed, and a known file that cannot be stat-ed now. A new file that cannot be stat-ed is counted
+(`index` records it as `unreadable`). Files that an unchecked source did list still count, except
+when the source itself is gone while its files are stat-ed.
+
+The check is read-only: it opens the database as `rank` does (section 10), takes no lock and loads
+no model. The connection is closed while the folders are listed, so the database can be written
+or the library removed meanwhile; a library that is gone at the end raises `LibraryError`.
+`cancelled()` is called on the calling thread, between sources and every few hundred files.
