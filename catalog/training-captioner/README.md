@@ -30,6 +30,7 @@ three more Settings tabs (Video clips, Caption check, vast.ai machines).
 | [Review progress, sort](#review-progress-and-sorting) | **Edit** menu, toolbar | Mark captions as checked, also over days; sort and filter |
 | [Re-caption flagged](#caption-check) | **Captions** menu | Captions only the marked images again |
 | [Placeholders](#placeholders-and-folder-settings) | Prompts, prefix, suffix | `{folder}`, `{filename}`, `{trigger}` per image |
+| Two prompts in one run | **Second prompt** box | The second prompt refines the first answer (`{previous}`), or both are joined |
 | [Folder settings](#placeholders-and-folder-settings) | **Captions** menu | A folder gets its own prompt, prefix, suffix, trigger word |
 | [Video clips](#video-clips) | Listed like images | Captioned from still frames. **Needs ffmpeg and ffprobe on PATH** |
 | [Compare prompts](#compare-prompts) | **Captions** menu | 2 or 3 prompts side by side on 1 to 4 images |
