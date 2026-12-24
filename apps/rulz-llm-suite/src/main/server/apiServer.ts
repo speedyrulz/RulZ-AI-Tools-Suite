@@ -13,7 +13,7 @@ import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
 import type { PdfReader } from '../pdf/reader'
 import { DOCUMENT_PATHS, DocumentCache, DocumentProblem, documentNote, expandDocuments, hasDocuments } from './documents'
-import { fitNinferRequest } from '../remote/ninferApi'
+import { answeredForNinfer, fitNinferRequest } from '../remote/ninferApi'
 import { ToolOrders, fixRequest } from './requestFixes'
 import {
   adapterChoiceList,
@@ -205,6 +205,10 @@ export class ApiServer {
   private replacing = new Set<string>()
   private idleTimer: NodeJS.Timeout | null = null
   private loading = new Map<string, Promise<LoadedInstance>>()
+  /** Loads a model rule started: apart from `loading`, so a request that names the model itself never gets a rule's refusal. */
+  private ruleLoading = new Map<string, Promise<LoadedInstance>>()
+  /** Model id → requests that will go to it but do not hold it yet (its load, or their documents, are under way). */
+  private waiting = new Map<string, number>()
   /** Model id → until when a request with X-RulZ-Mode keeps its model leased. */
   private leases = new Map<string, number>()
   /** Documents already read, by their bytes: a client resends a document on every turn of its conversation. */
@@ -354,7 +358,7 @@ export class ApiServer {
     }
     // Reverse-engineering calls copy, run and grade programs and change the kit folder: only other apps may make
     // them, never a web page (browsers send Origin with every cross-site POST, form posts included).
-    if (method === 'POST' && path.startsWith('/v1/re/') && req.headers.origin) {
+    if (method === 'POST' && path.startsWith('/v1/re/') && fromWebPage(req, false)) {
       return fail(403, 'Reverse-engineering calls cannot come from a web page.', 'permission_error')
     }
 
@@ -362,9 +366,9 @@ export class ApiServer {
     // (CORS may be on), and a POST must be JSON, which a plain form cannot send.
     const modeRoute = this.deps.modes ? parseModeRoute(method, path) : null
     // A page that points its own name at this computer (DNS rebinding) sends no Origin with a GET; its Host gives it away.
-    if (modeRoute && (req.headers.origin !== undefined || !ownHost(req.headers.host))) return fail(403, 'Mode calls cannot come from a web page.', 'permission_error')
+    if (modeRoute && fromWebPage(req)) return fail(403, 'Mode calls cannot come from a web page.', 'permission_error')
     const skillRoute = method === 'GET' && (path === RE_SKILLS || path.startsWith(`${RE_SKILLS}/`))
-    if (skillRoute && (req.headers.origin !== undefined || !ownHost(req.headers.host))) return fail(403, 'Skill calls cannot come from a web page.', 'permission_error')
+    if (skillRoute && fromWebPage(req)) return fail(403, 'Skill calls cannot come from a web page.', 'permission_error')
     if (modeRoute && method === 'POST' && !/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) {
       return fail(415, 'Send the request as application/json.', 'invalid_request_error')
     }
@@ -372,11 +376,21 @@ export class ApiServer {
     // them (no Origin, an own Host), POSTs must be JSON, and on a network bind a POST needs the API key.
     const batchRoute = isBatchRoute(path)
     if (batchRoute) {
-      if (req.headers.origin !== undefined || !ownHost(req.headers.host)) return fail(403, 'Batch calls cannot come from a web page.', 'permission_error')
+      if (fromWebPage(req)) return fail(403, 'Batch calls cannot come from a web page.', 'permission_error')
       if (method === 'POST') {
         if (settings.bind === 'lan' && !settings.apiKey) return fail(403, 'Starting or stopping batch runs and sets needs an API key when the server listens on the network. Set one in the API server settings.', 'permission_error')
         if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) return fail(415, 'Send the request as application/json.', 'invalid_request_error')
       }
+    }
+
+    // The routes that change load settings, unload models or show RE sessions are for other apps too. Those apps worked
+    // under any host name before this check, so the name only counts where it is the only sign of a page: on a GET
+    // without a key (a page's POST always has an Origin, and a page does not know the key).
+    if (method === 'POST' && (path === MOE_CACHE_PATH || (path.startsWith('/v1/models/') && (path.endsWith(LOAD_CONFIG_SUFFIX) || path.endsWith(UNLOAD_SUFFIX)))) && fromWebPage(req, false)) {
+      return fail(403, 'Load settings, unloading and the GPU cache cannot be changed from a web page.', 'permission_error')
+    }
+    if (method === 'GET' && path.startsWith('/v1/re/') && fromWebPage(req, !settings.apiKey)) {
+      return fail(403, 'Reverse-engineering calls cannot come from a web page.', 'permission_error')
     }
 
     // Watched from the start, so a client that leaves while its model loads is noticed too.
@@ -389,6 +403,7 @@ export class ApiServer {
       onClientGone?.()
     })
 
+    let stopWaiting: (() => void) | null = null
     try {
       if (method === 'GET' && (path === '/' || path === '/health')) {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ status: 'ok', app: 'RulZ LLM Suite' }))
@@ -613,7 +628,9 @@ export class ApiServer {
         if (!this.deps.re) return fail(404, `Unknown endpoint: ${method} ${path}`, 'not_found_error')
         // ?model={id}: the practice counts are that model's only (see buildOverview).
         const model = url.searchParams.get('model')?.trim().slice(0, 1024)
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(await this.deps.re.overview(model || undefined)))
+        // Read before the headers go out, so a failure can still be answered as one.
+        const overview = await this.deps.re.overview(model || undefined)
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(overview))
         return finish(200)
       }
       if (path === RE_KIT && method === 'POST') {
@@ -714,7 +731,7 @@ export class ApiServer {
       // (An OpenRouter instance is never in this list: the fallback and the single loaded model must not pick a paid model.)
       const ready = [...new Set(this.deps.instances.list().filter((i) => i.status === 'ready' && !i.cloud).map((i) => i.modelId))]
       // A rental's model counts as a model only while it is loaded there, so it can't take over a fuzzy name match.
-      const picked = pickModel(this.visibleModels(), requestedModel, ready, settings)
+      const picked = pickModel(this.visibleModels(), requestedModel, ready, settings, this.deps.getModels())
       // Whoever names an OpenRouter model that is not available gets no other model in its place, whatever the fallback.
       if (requestedModel && isCloudModelId(requestedModel.trim()) && (!picked || picked.fallback)) {
         return fail(403, `${requestedModel.trim().slice(0, 200)} is not available to other apps. In RulZ LLM Suite, add it on the OpenRouter page, tick "Allow other apps" and save a key.`, 'permission_error', 'cloud_not_allowed')
@@ -731,7 +748,8 @@ export class ApiServer {
       }
       const model = picked.model
       entry.model = publicModelId(model, this.deps.getModels())
-      if (picked.fallback) entry.requestedModel = requestedModel
+      if (picked.fallback || picked.rule) entry.requestedModel = requestedModel
+      if (picked.rule) note(`Model rule: ${picked.rule.pattern}`)
       entry.stream = stream
 
       // X-RulZ-Mode: a model that is not loaded is loaded with that mode's settings; a loaded one is used as it is.
@@ -744,20 +762,25 @@ export class ApiServer {
         // OpenRouter is paid and the text leaves this computer: only a request that no web page could have made, and
         // (when the server listens on the network) only with the API key set. Asked again on every request.
         if (!this.deps.cloudAllowed?.(model.id)) return fail(404, 'Model not found.', 'not_found_error')
-        if (req.headers.origin !== undefined || !ownHost(req.headers.host)) return fail(403, 'OpenRouter models cannot be used from a web page.', 'permission_error')
+        if (fromWebPage(req)) return fail(403, 'OpenRouter models cannot be used from a web page.', 'permission_error')
         if (settings.bind === 'lan' && !settings.apiKey) return fail(403, 'OpenRouter models need an API key when the server listens on the network. Set one in the API server settings.', 'permission_error')
         if (method === 'POST' && !/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) return fail(415, 'Send the request as application/json.', 'invalid_request_error')
         if (!CLOUD_PATHS.has(`${method} ${path}`)) return fail(400, `${model.name} is an OpenRouter model: only chat completions, /props, /tokenize and /apply-template work with it.`, 'invalid_request_error')
         if (denyRental) return fail(409, `${model.name} is an OpenRouter model, and this request says it must not use a rental or another computer.`, 'invalid_request_error')
       }
 
+      stopWaiting = this.waitFor(model.id)
       let inst = this.deps.instances.readyFor(model.id)
       if (!inst && model.remote) return fail(409, remoteRefusal(model, 'load it'), 'invalid_request_error')
+      // Reading or counting never loads a model through a rule, and is not answered with another model's numbers.
+      if (!inst && picked.rule && (method === 'GET' || NO_PROMPT_POST.has(path))) {
+        return fail(409, `The model rule "${picked.rule.pattern}" sends this name to ${model.name}, which is not loaded, and ${path} does not load a model through a rule. Load it in RulZ LLM Suite or send it a chat request first.`, 'invalid_request_error', 'model_not_loaded')
+      }
       if (!inst) {
         entry.phase = 'loading'
         this.record(entry)
         try {
-          inst = await this.ensureLoaded(model.id, requestMode && MODE_LOAD_PATHS.has(path) && !model.cloud ? requestMode : undefined, !!model.cloud)
+          inst = await this.ensureLoaded(model.id, requestMode && MODE_LOAD_PATHS.has(path) && !model.cloud ? requestMode : picked.rule?.mode, !!model.cloud, !!picked.rule)
         } catch (err) {
           if (clientGone) return
           if (err instanceof LoadNeedsUnloadError) {
@@ -870,13 +893,22 @@ export class ApiServer {
 
       // Held for the whole request, however long the stream runs, so idle-unload can't stop the model under it.
       const release = this.deps.instances.acquire(inst.instanceId, 'api', 'api request')
+      stopWaiting()
       if (this.jit.has(inst.instanceId)) this.jit.set(inst.instanceId, Date.now())
       // Another app's task is between two requests most of the time: the lease keeps its model from being reloaded then.
       if (requestMode && !inst.cloud) this.lease(inst.modelId)
       this.emit()
       try {
         if (inst.cloud) await this.proxyCloud(res, inst, method, path, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
-        else {
+        else if (inst.remoteEngine === 'ninfer' && answeredForNinfer(method, path)) {
+          const ctrl = new AbortController()
+          onClientGone = () => ctrl.abort()
+          const answer = await this.deps.instances.fetch(inst, path, { method, body: body ? body.toString('utf8') : undefined, signal: ctrl.signal }, 'api')
+          const text = await answer.text()
+          if (clientGone) return
+          res.writeHead(answer.status, { 'Content-Type': 'application/json', 'x-rulz-model': headerSafe(entry.model ?? inst.modelName), ...(inst.host ? { 'x-rulz-rental': '1' } : {}) }).end(text)
+          finish(answer.status, answer.status >= 400 ? errorMessageFrom(text) : undefined)
+        } else {
           // Fast resume: the server may save this text, so that it came from another app is on disk before it is sent.
           const ended = method === 'POST' && !NO_PROMPT_POST.has(path) ? await this.deps.instances.trackPrompt?.(inst.instanceId, 'api') : undefined
           try {
@@ -894,13 +926,18 @@ export class ApiServer {
         this.touch(inst.instanceId)
       }
     } catch (err) {
-      if (res.headersSent) finish(res.statusCode, (err as Error).message)
-      else if (err instanceof BodyTooLarge) {
+      if (res.headersSent) {
+        finish(res.statusCode, (err as Error).message)
+        // The answer cannot be completed: closed, so the client does not wait for the rest of it.
+        if (!res.writableEnded) res.destroy()
+      } else if (err instanceof BodyTooLarge) {
         // No "Connection: close": closing while the client still sends resets the connection and
         // the client never reads the 413. readBody discards the rest of the body instead.
         fail(413, err.message, 'invalid_request_error')
       } else if (err instanceof URIError) fail(400, 'The request path has a malformed %-escape.', 'invalid_request_error')
       else fail(500, (err as Error).message, 'server_error')
+    } finally {
+      stopWaiting?.()
     }
   }
 
@@ -1078,15 +1115,16 @@ export class ApiServer {
   /**
    * The model's instance for a request. One that is already loaded or loading (by the UI, say) is
    * used as it is, whatever its settings, and stays the user's: only a load started here is
-   * unloaded again when idle.
+   * unloaded again when idle. `byRule`: a model rule chose the model, so nothing in use or reserved is unloaded for it.
    */
-  private ensureLoaded(modelId: string, mode?: AppMode, cloud = false): Promise<LoadedInstance> {
-    let p = this.loading.get(modelId)
+  private ensureLoaded(modelId: string, mode?: AppMode, cloud = false, byRule = false): Promise<LoadedInstance> {
+    const loads = byRule ? this.ruleLoading : this.loading
+    let p = this.loading.get(modelId) ?? loads.get(modelId)
     if (!p) {
       // A load from here goes through the model gate (an OpenRouter model loads nothing on this PC). A model that would
       // only fit after unloading idle models is refused (409 model_wont_fit), unless the settings let the server unload them.
       const autoUnload = this.deps.getSettings().autoUnloadIdle ? 'auto' : 'ask'
-      const ensure = () => this.deps.instances.ensure(modelId, mode, { autoUnload })
+      const ensure = () => this.deps.instances.ensure(modelId, mode, { autoUnload, ...(byRule ? { refuseUnloadHeld: (i: LoadedInstance) => this.isHeld(i.modelId) } : {}) })
       p = (cloud || !this.deps.loadGate ? ensure() : this.deps.loadGate.guard(ensure))
         .then(({ instance, started }) => {
           // An OpenRouter model has nothing to unload when idle, so it is never tracked as server-loaded.
@@ -1096,10 +1134,28 @@ export class ApiServer {
           }
           return instance
         })
-        .finally(() => this.loading.delete(modelId))
-      this.loading.set(modelId, p)
+        .finally(() => loads.delete(modelId))
+      loads.set(modelId, p)
     }
     return p
+  }
+
+  /** Counts a request that will go to a model until the returned function is called (more than once is harmless). */
+  private waitFor(modelId: string): () => void {
+    this.waiting.set(modelId, (this.waiting.get(modelId) ?? 0) + 1)
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      const left = this.waiting.get(modelId)! - 1
+      if (left) this.waiting.set(modelId, left)
+      else this.waiting.delete(modelId)
+    }
+  }
+
+  /** Whether a model must stay loaded although no request is running on it: one is about to, or it is leased. */
+  private isHeld(modelId: string): boolean {
+    return this.waiting.has(modelId) || this.leasedUntil(modelId) !== null
   }
 
   /** Restarts a loaded model so new load defaults take effect; does nothing if it isn't loaded. */
@@ -1414,6 +1470,15 @@ export function ownHost(host: string | undefined): boolean {
   const name = (host ?? '').trim().toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '')
   if (!name || name.startsWith('[') || !name.includes('.')) return true
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(name) || /\.(local|localhost|lan|home|internal|ts\.net)$/.test(name)
+}
+
+/**
+ * Whether a web page may have sent this request. Browsers send Origin with every POST and with every call to another site a page can read the answer of;
+ * a page that points its own name at this computer (DNS rebinding) sends none with a GET, but its Host gives it away.
+ * `checkHost` false leaves the Host out, for calls where a page always sends an Origin or could not know the API key.
+ */
+function fromWebPage(req: IncomingMessage, checkHost = true): boolean {
+  return req.headers.origin !== undefined || (checkHost && !ownHost(req.headers.host))
 }
 
 /** What an OpenRouter model answers to: a llama-server's chat, props, tokenize and template routes, as the gateway serves them. */

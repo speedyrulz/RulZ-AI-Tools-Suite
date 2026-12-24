@@ -163,12 +163,13 @@ export function PanelCard({ title, id, children }: { title?: string; id?: string
   )
 }
 
-/** A dismissible toast for a failed action. */
-export function Toasts({ list, onClose }: { list: { id: number; text: string }[]; onClose: (id: number) => void }): React.JSX.Element {
+/** A dismissible toast for a failed action, or (`ok`) one that worked. */
+export function Toasts({ list, onClose }: { list: { id: number; text: string; ok?: boolean }[]; onClose: (id: number) => void }): React.JSX.Element {
   return (
     <div className="fl-toasts" aria-live="polite">
       {list.map((t) => (
-        <div className="rz-toast rz-toast--error" key={t.id}>
+        <div className={t.ok ? 'rz-toast' : 'rz-toast rz-toast--error'} key={t.id}>
+          {t.ok && <I.Check className="rz-icon" aria-hidden />}
           <span>{t.text}</span>
           <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Dismiss" onClick={() => onClose(t.id)}><I.X className="rz-icon" aria-hidden /></button>
         </div>

@@ -1,12 +1,13 @@
 """Wizard: pick a dataset, see the hardware, choose the model and goal, and create a run that fills the Train page."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from nicegui import run, ui
 
 from ..prep import health
-from ..runsettings import read_sidecars, scan_dataset
+from ..runsettings import kept_seconds, read_sidecars, scan_dataset, song_edits
 from . import dataset, settings, state
 from .frame import frame, notify_error
 from .jobs import suggest_free_name
@@ -46,22 +47,25 @@ WIZARD_RESET_KEYS = ("ft_enabled", "ft_resume", "race_values", "loudness_lufs", 
 def count_songs(path: str) -> dict:
     """The numbers the wizard shows for a folder, without the Dataset page's per-song work (no prepare records, no
     stems): the audio files, their lengths (read once and remembered) and whether each has a caption and lyrics.
+    Excluded songs are only counted as such, and a trimmed song counts with the length that is left.
     Raises FileNotFoundError or ValueError (an unreadable sidecar JSON) like the Dataset page does. Runs in a worker."""
-    songs = scan_dataset(path)
+    songs = {p.relative_to(path).as_posix(): p for p in scan_dataset(path)}
+    exclude, trim = song_edits(path)
+    kept = {rel: p for rel, p in songs.items() if rel not in exclude}
     seconds, with_lyrics, with_captions = 0.0, 0, 0
-    for audio in songs:
+    for rel, audio in kept.items():
         side = read_sidecars(audio)
-        seconds += float(duration_seconds(audio) or 0.0)
+        seconds += kept_seconds(float(duration_seconds(audio) or 0.0), trim.get(rel))
         with_lyrics += 1 if str(side.get("lyrics", "")).strip() else 0
         with_captions += 1 if side.get("caption") else 0
-    return {"songs": len(songs), "minutes": seconds / 60.0, "with_lyrics": with_lyrics, "with_captions": with_captions,
-            "health": health_note(path)}
+    return {"songs": len(kept), "minutes": seconds / 60.0, "with_lyrics": with_lyrics, "with_captions": with_captions,
+            "excluded": len(songs) - len(kept), "health": health_note(path, exclude)}
 
 
-def health_note(path: str) -> str:
+def health_note(path: str, exclude: Iterable[str] = ()) -> str:
     """One line about the Dataset page's health check: what its last, still current report found, or a reminder."""
     try:
-        counts = health.last_report_counts(path)
+        counts = health.last_report_counts(path, exclude)
     except Exception:  # noqa: BLE001
         counts = None
     if counts is None:
@@ -244,10 +248,12 @@ def build() -> None:
             info.update(songs=s["songs"], minutes=s["minutes"])
             st.dataset_dir = path
             if not s["songs"]:
-                summary.set_text("No audio files found (wav, flac, mp3, ogg, m4a, aac, opus). Hidden files and folders are skipped.")
+                summary.set_text("Every song is excluded. Change the Exclude ticks on the Dataset page." if s["excluded"] else
+                                 "No audio files found (wav, flac, mp3, ogg, m4a, aac, opus). Hidden files and folders are skipped.")
             else:
                 summary.set_text(f"{s['songs']} songs, {s['minutes']:.1f} minutes, {s['with_lyrics']} with lyrics, "
-                                 f"{s['with_captions']} with captions. {s['health']}")
+                                 f"{s['with_captions']} with captions"
+                                 + (f", {s['excluded']} excluded" if s["excluded"] else "") + f". {s['health']}")
                 create.enable()
             update_preview()
 

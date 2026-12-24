@@ -184,6 +184,11 @@ export class QueueService {
     return this.snapshot()
   }
 
+  /** Whether the loop is going: it runs a job or waits for one of the app's own to end. False once paused or stopped. */
+  isRunning(): boolean {
+    return this.running
+  }
+
   private snapshot(): QueueState {
     return {
       ...emptyQueueState(),
@@ -291,7 +296,9 @@ export class QueueService {
       startedAt: num(o.startedAt),
       finishedAt: num(o.finishedAt) ?? (status === 'interrupted' ? this.now() : null)
     }
-    const rawKind = isQueueKind(o.kind) ? o.kind : null
+    // An entry that could not be read before was saved as 'invalid' with the kind it had: Try again needs that kind.
+    const savedKind = o.kind === 'invalid' ? o.rawKind : o.kind
+    const rawKind = isQueueKind(savedKind) ? savedKind : null
     try {
       if (!rawKind) throw new Error('The kind of job is not known.')
       base.target = validateTarget(o.target)

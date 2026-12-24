@@ -5,9 +5,11 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { compareShownVersions, readBackupText, SettingsBackup, UNDO_FILE, type SettingsBackupDeps } from '../src/main/settingsBackup'
 import type { RegistryPort, RegistryValue } from '../src/main/settingsStores'
+import { listOnlyText } from '../src/shared/settingsBackupText'
 import { BACKUP_MAX_BYTES, type AppSpec, type BackupFile, type FieldSpec, type RestoreAppView, type RestoreChoice, type RestorePreview, type StoreSpec } from '../src/shared/settingsBackup'
 import { pathId } from '../src/shared/settingsCheck'
-import type { AppView } from '../src/shared/types'
+import { CATALOG } from '../src/shared/catalog'
+import type { AppView, CatalogApp, InstalledInfo } from '../src/shared/types'
 
 // Every place here is below one temporary folder, and the registry is a Map: nothing of this PC is read or written.
 
@@ -1106,7 +1108,7 @@ describe('saving', () => {
   })
   it('says when there is nothing, and names an app it can not read', async () => {
     savePath = at('b.json')
-    expect(await engine().backup()).toMatchObject({ ok: false, message: 'There are no settings to save yet.' })
+    expect(await engine({ views: () => [] }).backup()).toMatchObject({ ok: false, message: 'There are no settings to save yet.' })
     await put(LIVE(), '{"theme": "dar')
     await put(TOUR(), 'theme=dark')
     const r = await engine().backup()
@@ -1170,6 +1172,143 @@ describe('calls', () => {
     expect(compareShownVersions('abc1234', 'abc1234')).toBe(0)
     expect(compareShownVersions('abc1234', 'v1.0.0')).toBeNull()
     expect(compareShownVersions(null, 'v1.0.0')).toBeNull()
+  })
+})
+
+// ---------- The list of installed apps ----------
+
+const SHA = '0123456789abcdef0123456789abcdef01234567'
+const cat = (id: string, parts: string[] = []): CatalogApp => ({ id, name: id.toUpperCase(), branch: `app/${id}`, components: parts.map((p) => ({ id: p })) }) as unknown as CatalogApp
+const CAT = [cat('alpha', ['llama-cpp', 'extra']), cat('tour'), cat('unlisted'), cat('org')]
+const record = (more: Partial<InstalledInfo> = {}): InstalledInfo => ({
+  dir: at('private-dir'),
+  launchPath: at('private-dir', 'private-program.exe'),
+  launchArgs: ['--private-argument'],
+  version: 'v1.2.0',
+  method: 'zip',
+  managed: true,
+  installedAt: '2020-02-02T02:02:02.000Z',
+  shortcuts: { desktop: null, startMenu: null },
+  components: [],
+  needsSetup: false,
+  ...more
+})
+const viewsOf = (records: Record<string, InstalledInfo | null>, missing: string[] = []) => (): AppView[] =>
+  CAT.map((c) => ({ app: c, missing: missing.includes(c.id), installed: records[c.id] ?? null }) as unknown as AppView)
+const entry = (id: string, more: Record<string, unknown> = {}) => ({ id, version: 'v1.0.0', managed: true, components: [], shortcuts: { desktop: false, startMenu: false }, ...more })
+const fileWith = (installs: unknown, apps: unknown[] = []): string => JSON.stringify({ format: 'rulz-settings-backup', version: 1, createdAt: '2026-12-15T10:00:00.000Z', launcher: '1.45.0', apps, installs })
+const installsIn = (text: string) => {
+  const file = readBackupText(text, CAT)
+  if (typeof file === 'string') throw new Error(file)
+  return file.installs
+}
+
+describe('the list of installed apps: saving', () => {
+  it('notes every app with a record, in the order of the catalog, and no place of any', async () => {
+    savePath = at('b.json')
+    await put(LIVE(), '{"theme": "dark"}')
+    const views = viewsOf(
+      {
+        // Given out of order on purpose: the catalog's order counts.
+        org: record({ version: null, method: 'external', managed: false }),
+        unlisted: record({ version: SHA, versionLabel: 'v1.0.0 + 3 commits', held: true, shortcuts: { desktop: at('private-desktop.lnk'), startMenu: null } }),
+        tour: record({ version: 'v2.0.0' }),
+        alpha: record({ components: ['extra', 'llama-cpp', 'extra', 'gone-part'], shortcuts: { desktop: null, startMenu: at('private-menu.lnk') } })
+      },
+      ['tour']
+    )
+    const r = await engine({ views }).backup()
+    expect(r).toMatchObject({ ok: true, installs: 4 })
+    const text = await read(savePath)
+    expect((JSON.parse(text) as BackupFile).installs).toEqual([
+      { id: 'alpha', version: 'v1.2.0', managed: true, components: ['llama-cpp', 'extra'], shortcuts: { desktop: false, startMenu: true } },
+      // Its files are missing now: it is noted all the same.
+      { id: 'tour', version: 'v2.0.0', managed: true, components: [], shortcuts: { desktop: false, startMenu: false } },
+      { id: 'unlisted', version: SHA, label: 'v1.0.0 + 3 commits', managed: true, held: true, components: [], shortcuts: { desktop: true, startMenu: false } },
+      // Never started, added by hand, version not known.
+      { id: 'org', version: null, managed: false, components: [], shortcuts: { desktop: false, startMenu: false } }
+    ])
+    expect(text).not.toMatch(/private|2020-02-02|launchPath|launchArgs|installedAt|"dir"/)
+    expect(text).not.toContain(JSON.stringify(dir).slice(1, -1))
+  })
+  it('takes parts and shortcuts of an unfinished setup from what Repair will add', async () => {
+    savePath = at('b.json')
+    const views = viewsOf({ alpha: record({ needsSetup: true, components: ['extra'], pending: { desktop: true, startMenu: false, components: ['llama-cpp'] } }) })
+    expect(await engine({ views }).backup()).toMatchObject({ ok: true, installs: 1 })
+    expect((JSON.parse(await read(savePath)) as BackupFile).installs![0]).toMatchObject({ components: ['llama-cpp', 'extra'], shortcuts: { desktop: true, startMenu: false } })
+  })
+  it('saves a version it would not read back as unknown, and drops such a label', async () => {
+    savePath = at('b.json')
+    const views = viewsOf({ alpha: record({ version: 'C:\\somewhere', versionLabel: 'D:\\else' }), tour: record({ version: 'unknown', versionLabel: 'app/tour @ 0123abc' }) })
+    await engine({ views }).backup()
+    const list = (JSON.parse(await read(savePath)) as BackupFile).installs!
+    expect(list.map((i) => [i.version, i.label])).toEqual([[null, undefined], [null, 'app/tour @ 0123abc']])
+  })
+  it('saves only the list, and it opens with nothing to restore', async () => {
+    savePath = at('b.json')
+    const e = engine({ views: viewsOf({ unlisted: record(), org: record() }), catalog: CAT })
+    // The answer still names the app the table knows, with nothing saved for it.
+    expect(await e.backup()).toMatchObject({ ok: true, installs: 2, apps: [{ appId: 'org', fields: 0 }] })
+    expect((JSON.parse(await read(savePath)) as BackupFile).apps).toEqual([])
+    openPath = savePath
+    const a = await e.preview()
+    expect(a).toMatchObject({ ok: true, preview: { apps: [], installs: [{ id: 'unlisted' }, { id: 'org' }] } })
+    if (a.ok) expect(listOnlyText(a.preview)).toContain('a list of 2 installed apps')
+  })
+  it('still stops for a secret that is an app version or label, not for one that is an app id', async () => {
+    savePath = at('b.json')
+    for (const [secret, more] of [['v7.7.7-hidden', { version: 'v7.7.7-hidden' }], ['v1.0.0 + 12345 commits', { versionLabel: 'v1.0.0 + 12345 commits' }]] as const) {
+      await put(LIVE(), JSON.stringify({ apiKey: secret, theme: 'dark' }))
+      expect(await engine({ views: viewsOf({ alpha: record(), unlisted: record(more) }) }).backup()).toMatchObject({ ok: false, message: expect.stringContaining('one of your keys') })
+      expect(existsSync(savePath)).toBe(false)
+    }
+    await put(LIVE(), '{"apiKey": "unlisted", "theme": "dark"}')
+    expect(await engine({ views: viewsOf({ alpha: record(), unlisted: record() }) }).backup()).toMatchObject({ ok: true, installs: 2 })
+  })
+})
+
+describe('the list of installed apps: reading', () => {
+  it('is empty when there is none or it is no list', () => {
+    const old = JSON.parse(fileWith([])) as Record<string, unknown>
+    delete old.installs
+    expect(installsIn(JSON.stringify(old))).toEqual([])
+    for (const bad of [null, 5, 'alpha', { id: 'alpha' }, true]) expect(installsIn(fileWith(bad))).toEqual([])
+  })
+  it('passes over a bad entry alone', () => {
+    const list = [null, 5, 'alpha', [], {}, entry('nobody'), entry('__proto__'), entry('constructor'), { id: 7 }, entry('alpha'), entry('alpha', { version: 'v9.0.0' }), entry('tour')]
+    expect(installsIn(fileWith(list)).map((i) => [i.id, i.version])).toEqual([['alpha', 'v1.0.0'], ['tour', 'v1.0.0']])
+  })
+  it('keeps only known parts, real booleans and versions and labels of the known forms', () => {
+    const [a] = installsIn(fileWith([entry('alpha', { components: ['extra', 'nope', 'extra', '__proto__', 3], managed: 'yes', held: 1, shortcuts: { desktop: 'x', startMenu: true }, extra: 'C:\\x' })]))
+    expect(a).toEqual({ id: 'alpha', version: 'v1.0.0', managed: false, components: ['extra'], shortcuts: { desktop: false, startMenu: true } })
+    expect(installsIn(fileWith([entry('alpha', { components: 'extra', shortcuts: null })]))[0]).toMatchObject({ components: [], shortcuts: { desktop: false, startMenu: false } })
+    const versionOf = (version: unknown) => installsIn(fileWith([entry('alpha', { version })]))[0].version
+    for (const good of [SHA, 'v1.2.0', 'alpha-v1.2.0', 'b4567', '1.2.0.4', 'v2.0.0-rc.1', 'x'.repeat(60)]) expect(versionOf(good)).toBe(good)
+    for (const bad of [null, 1, '', '-v1', '.v1', 'v 1', 'a/b', 'C:\\x', 'v1\n', 'x'.repeat(61), 'unknown']) expect(versionOf(bad)).toBeNull()
+    const labelOf = (label: unknown) => installsIn(fileWith([entry('alpha', { label })]))[0]?.label
+    for (const good of ['v1.0.0', 'v1.0.0 + 1 commit', 'v1.0.0 + 3 commits', 'app/alpha @ 0123abc']) expect(labelOf(good)).toBe(good)
+    for (const bad of [null, 3, 'latest', 'v1', 'v1.0.0 + commits', 'C:\\x', 'app/tour @ 0123abc', 'app/alpha @ nothing', `v1.${'0'.repeat(60)}`]) expect(labelOf(bad)).toBeUndefined()
+  })
+  it('looks at no more than 200 entries', () => {
+    const junk = Array.from({ length: 200 }, () => entry('nobody'))
+    expect(installsIn(fileWith([...junk, entry('alpha')]))).toEqual([])
+    expect(installsIn(fileWith([...junk.slice(1), entry('alpha')]))).toHaveLength(1)
+  })
+  it('reads the tags and parts of the real catalog', () => {
+    const list = CATALOG.map((c): Record<string, unknown> => entry(c.id, { version: `${c.tagPrefix}10.20.30`, label: `${c.branch} @ 0123abc`, components: (c.components ?? []).map((p) => p.id) }))
+    const file = readBackupText(fileWith(list))
+    if (typeof file === 'string') throw new Error(file)
+    expect(file.installs.map((i) => [i.id, i.version, i.label, i.components])).toEqual(list.map((i) => [i['id'], i['version'], i['label'], i['components']]))
+  })
+  it('leaves the settings part as a reader without the list takes it', () => {
+    const apps = [{ id: 'alpha', version: 'v1.0.0', stores: { settings: { fields: { theme: 'dark' } } } }]
+    const withList = JSON.parse(fileWith([entry('alpha')], apps)) as Record<string, unknown>
+    const without = { ...withList }
+    delete without.installs
+    const a = readBackupText(JSON.stringify(withList), CAT)
+    const b = readBackupText(JSON.stringify(without), CAT)
+    if (typeof a === 'string' || typeof b === 'string') throw new Error('refused')
+    expect(b).toEqual({ ...a, installs: [] })
   })
 })
 

@@ -440,7 +440,7 @@ def test_real_pickler_output_resolves(tmp_path):
 
 
 def test_rules_version():
-    assert picklescan.RULES_VERSION == 2
+    assert picklescan.RULES_VERSION == 3
 
 
 def test_oracle_never_imports(tmp_path):

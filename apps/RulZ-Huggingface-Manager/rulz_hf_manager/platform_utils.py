@@ -11,6 +11,7 @@ import subprocess
 import sys
 import webbrowser
 from pathlib import Path
+from typing import NamedTuple
 
 IS_WINDOWS = sys.platform.startswith('win')
 
@@ -81,6 +82,24 @@ def to_local_path(text: str) -> str:
     return os.path.expanduser(text)
 
 
+_DRIVE_RELATIVE = re.compile(r'^[A-Za-z]:(?![\\/])')  # "C:" or "C:foo": relative to that drive's current folder
+
+
+def typed_local_path(text: str) -> str:
+    """The typed folder as a full path, cleaned and converted but not normalised (".." still in it). Raises
+    ValueError for an empty box or a path that is not a full one. Does not check that the folder exists."""
+    cleaned = (text or '').strip().strip('"').strip("'").strip()
+    if not cleaned:  # also a quoted blank (" ")
+        raise ValueError('Choose a local folder first.')
+    # Checked before to_local_path: under WSL it turns "C:" into /mnt/c and "C:foo" into /mnt/c/foo, the whole drive.
+    if _DRIVE_RELATIVE.match(cleaned):
+        raise ValueError(f'Enter the folder\'s full path, not "{cleaned}".')
+    local_dir = to_local_path(cleaned)
+    if not Path(local_dir).is_absolute():
+        raise ValueError(f'Enter the folder\'s full path, not "{local_dir}".')
+    return local_dir
+
+
 def default_download_dir() -> Path:
     win_home = windows_home_in_wsl()
     if win_home is not None:
@@ -99,6 +118,26 @@ def windows_drive_letters() -> list[str]:
     if not mask:
         return [c for c in string.ascii_uppercase if os.path.exists(f'{c}:\\')]
     return [c for i, c in enumerate(string.ascii_uppercase) if mask >> i & 1]
+
+
+class Room(NamedTuple):
+    """The drive a folder is on."""
+    free: int
+    total: int
+    volume: str  # the same for two folders on one drive
+
+
+def disk_room(path: str | Path) -> Room | None:
+    """The drive of ``path`` (or of its nearest folder that exists); None when it cannot be read."""
+    path = Path(path)
+    for candidate in (path, *path.parents):
+        try:
+            if candidate.is_dir():
+                usage = shutil.disk_usage(candidate)
+                return Room(int(usage.free), int(usage.total), str(candidate.stat().st_dev))
+        except OSError:
+            continue
+    return None
 
 
 def quick_locations() -> list[tuple[str, str, Path]]:

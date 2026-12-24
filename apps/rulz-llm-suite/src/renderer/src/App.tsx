@@ -22,11 +22,14 @@ import { useRemote } from './stores/remote'
 import { DatasetPage } from './pages/DatasetPage'
 import { OpenRouterPage } from './pages/OpenRouterPage'
 import { useCloud } from './stores/cloud'
+import { useBench } from './stores/bench'
 import { useJudge } from './stores/judge'
 import { useRag } from './stores/rag'
 import { DiscoverPage } from './pages/DiscoverPage'
+import { openTarget } from './hooks/usePageTarget'
 import { useShortcuts } from './hooks/useShortcuts'
-import { useApp } from './stores/app'
+import { on } from './lib/api'
+import { useApp, type Page } from './stores/app'
 import { useChat } from './stores/chat'
 import { useModels } from './stores/models'
 import { useAdventure } from './stores/adventure'
@@ -35,12 +38,30 @@ import { useNovel } from './stores/novel'
 // Its text editor is about a third of the window's code, so it is loaded at the first visit and not at start.
 const WritingPage = lazy(() => import('./pages/WritingPage').then((m) => ({ default: m.WritingPage })))
 
+/** How an error message names each page. */
+const PAGE_NAMES: Record<Page, string> = {
+  chat: 'Chat',
+  writing: 'Writing',
+  adventure: 'Adventure',
+  re: 'Reverse Engineering',
+  models: 'My Models',
+  mcp: 'MCP Tools',
+  settings: 'Settings',
+  discover: 'Discover',
+  developer: 'Developer',
+  vast: 'vast.ai',
+  openrouter: 'OpenRouter',
+  datasets: 'Datasets'
+}
+
 export function App() {
   const page = useApp((s) => s.page)
   const theme = useApp((s) => s.settings?.theme)
   const [ready, setReady] = useState(false)
   const startFailures = useRef<string[]>([])
   useShortcuts()
+  // A notification was clicked.
+  useEffect(() => on('notify:open', openTarget), [])
 
   useEffect(() => {
     // Each init runs once even though StrictMode runs this effect twice in development.
@@ -68,6 +89,8 @@ export function App() {
         void useRemote.getState().init()
         void useCloud.getState().init()
         void useJudge.getState().init()
+        // A benchmark can be running already (the window was reloaded): chats and jobs here wait for it.
+        void useBench.getState().init()
         void useRag.getState().init().catch(() => undefined)
       } finally {
         if (!cancelled) setReady(true)
@@ -95,24 +118,25 @@ export function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar />
           <main className="min-h-0 flex-1">
-            {page === 'chat' && <ChatPage />}
-            {page === 'writing' && (
-              <PageBoundary name="Writing">
+            {/* One per page: an error in one page leaves the menu and the other pages usable. */}
+            <PageBoundary key={page} name={PAGE_NAMES[page]}>
+              {page === 'chat' && <ChatPage />}
+              {page === 'writing' && (
                 <Suspense fallback={null}>
                   <WritingPage />
                 </Suspense>
-              </PageBoundary>
-            )}
-            {page === 'adventure' && <AdventurePage />}
-            {page === 're' && <ReversePage />}
-            {page === 'models' && <ModelsPage />}
-            {page === 'mcp' && <McpPage />}
-            {page === 'settings' && <SettingsPage />}
-            {page === 'discover' && <DiscoverPage />}
-            {page === 'developer' && <DeveloperPage />}
-            {page === 'vast' && <VastPage />}
-            {page === 'openrouter' && <OpenRouterPage />}
-            {page === 'datasets' && <DatasetPage />}
+              )}
+              {page === 'adventure' && <AdventurePage />}
+              {page === 're' && <ReversePage />}
+              {page === 'models' && <ModelsPage />}
+              {page === 'mcp' && <McpPage />}
+              {page === 'settings' && <SettingsPage />}
+              {page === 'discover' && <DiscoverPage />}
+              {page === 'developer' && <DeveloperPage />}
+              {page === 'vast' && <VastPage />}
+              {page === 'openrouter' && <OpenRouterPage />}
+              {page === 'datasets' && <DatasetPage />}
+            </PageBoundary>
           </main>
         </div>
       </div>

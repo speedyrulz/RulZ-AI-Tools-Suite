@@ -2,6 +2,7 @@ import { AlertTriangle, ChevronDown, FolderOpen, FolderSearch, Plus, Trash2 } fr
 import { useState } from 'react'
 import type { BibleKind } from '@shared/novel'
 import { invoke } from '../../lib/api'
+import { openFolder } from '../../lib/openFolder'
 import { cn } from '../../lib/format'
 import { useNovel } from '../../stores/novel'
 import { Button, DropdownMenu, IconButton, Select } from '../ui'
@@ -218,7 +219,7 @@ export function Welcome() {
             <FolderSearch size={15} /> Open folder…
           </Button>
           {root && (
-            <Button variant="ghost" onClick={() => void invoke('shell:openPath', root)}>
+            <Button variant="ghost" onClick={() => void openFolder(root)}>
               <FolderOpen size={15} /> Show projects folder
             </Button>
           )}

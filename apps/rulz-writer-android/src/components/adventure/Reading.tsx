@@ -1,27 +1,61 @@
-import { MoreVertical, Square } from 'lucide-react'
+import { MoreVertical, Square, Volume2 } from 'lucide-react'
 import { memo } from 'react'
 import type { Adventure, AdventureJob, AdventureNode, NodeInput } from '@shared/adventure'
 import { childForChoice } from '@shared/adventure'
+import { cn } from '../../lib/format'
 import { readingStyle } from '../../lib/readingPrefs'
+import { limitChips, type Chip } from '../../lib/stateChips'
 import { useApp } from '../../stores/app'
 import { Button, Field, IconButton, Textarea } from '../ui'
 
 /** (Not drawn again for every key typed under it, nor while the next passage comes in.) */
-export const PassageCard = memo(function PassageCard({ node, next, onMenu }: { node: AdventureNode, next?: NodeInput, onMenu: (id: string) => void }) {
+export const PassageCard = memo(function PassageCard({ node, next, chips, speaking, onMenu, onSpeak }: {
+  node: AdventureNode
+  next?: NodeInput
+  chips: Chip[]
+  /** This passage is the one being read aloud. */
+  speaking: boolean
+  onMenu: (id: string) => void
+  onSpeak: (id: string) => void
+}) {
   const textSize = useApp((s) => s.textSize)
   const lineSpacing = useApp((s) => s.lineSpacing)
   return (
     <article className="rounded-xl border border-border bg-panel p-4">
-      <div className="flex justify-end">
+      <div className="-mt-2 -mr-2 flex justify-end">
+        <IconButton label="Read aloud" className={cn(speaking && 'text-accent')} onClick={() => onSpeak(node.id)}><Volume2 size={18} /></IconButton>
         <IconButton label="Passage menu" onClick={() => onMenu(node.id)}><MoreVertical size={18} /></IconButton>
       </div>
       <p className="whitespace-pre-wrap" style={readingStyle(textSize, lineSpacing)}>{node.text}</p>
+      <ChangeChips chips={chips} />
       {next && next.kind !== 'start' && (
         <p className="mt-4 text-sm text-muted">{next.kind === 'choice' ? 'You chose: ' : 'You: '}{next.text}</p>
       )}
     </article>
   )
 })
+
+const CHIP_TONES: Record<Chip['kind'], string> = {
+  add: 'border-ok/25 bg-ok/10 text-ok',
+  remove: 'border-subtle-border bg-subtle text-muted',
+  change: 'border-subtle-border bg-subtle text-text'
+}
+
+function ChangeChips({ chips }: { chips: Chip[] }) {
+  if (!chips.length) return null
+  const { shown, more } = limitChips(chips)
+  return (
+    <ul aria-label="What changed" className="mt-3 flex flex-wrap items-center gap-1.5">
+      {shown.map((chip) => (
+        <li key={chip.key} className={cn('max-w-full rounded-full border px-2.5 py-0.5 text-[12px] break-words', CHIP_TONES[chip.kind])}>
+          <span aria-hidden>{chip.text}</span>
+          <span className="sr-only">{chip.spoken}</span>
+        </li>
+      ))}
+      {more > 0 && <li className="text-[12px] text-faint">and {more} more</li>}
+    </ul>
+  )
+}
 
 export function JobStatus({ job, onStop }: { job: AdventureJob, onStop: () => void }) {
   return (

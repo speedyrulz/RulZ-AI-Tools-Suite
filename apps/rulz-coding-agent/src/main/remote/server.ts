@@ -41,8 +41,8 @@ const COMPUTER_ONLY = new Set([
 ])
 export const isComputerOnly = (channel: string): boolean => COMPUTER_ONLY.has(channel) || channel.startsWith('remote:') || channel.startsWith('github:')
 
-/** Events the phone doesn't get. */
-const NOT_SENT = new Set<EventChannel>(['remote:changed'])
+/** Events the phone doesn't get ('settings:changed' holds the API key and the pairing code). */
+const NOT_SENT = new Set<EventChannel>(['remote:changed', 'settings:changed'])
 
 const HELLO_TIMEOUT_MS = 10_000
 const PING_MS = 25_000
@@ -161,7 +161,7 @@ export class RemoteServer {
     } catch (e) {
       await this.close()
       const code = (e as NodeJS.ErrnoException).code
-      if (code === 'EADDRINUSE') throw new Error(`Port ${port} is already used by another program. Choose another port.`)
+      if (code === 'EADDRINUSE') throw new Error(`Port ${port} is already used by another program. Close that program; phone access tries again by itself.`)
       if (code === 'EADDRNOTAVAIL') throw new Error('The Tailscale address is not available. Is Tailscale connected?')
       throw e
     }
@@ -272,6 +272,9 @@ export class RemoteServer {
   }
 
   private accept(ws: WebSocket, address: string): void {
+    // First of all: a refused connection still reads frames while it closes, and a bad one without a listener would be an
+    // uncaught error in the main process.
+    ws.on('error', () => ws.terminate())
     const deny = (reason: 'wrong-code' | 'locked' | 'timeout' | 'bad-hello'): void => {
       // No longer waiting for a code (closing can take a while, and mustn't hold a slot meanwhile).
       this.pending.delete(ws)
@@ -312,7 +315,6 @@ export class RemoteServer {
       ws.send(JSON.stringify({ t: 'welcome', protocol: REMOTE_PROTOCOL, version: this.host.version, name: this.host.name }))
       this.onClientsChanged(this.clients())
     })
-    ws.on('error', () => ws.terminate())
   }
 
   private async request(conn: Conn, msg: Record<string, unknown> | null): Promise<void> {

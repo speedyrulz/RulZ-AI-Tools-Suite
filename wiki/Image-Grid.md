@@ -10,10 +10,17 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 - **Drag and drop:** drop pictures or whole folders onto the window. Drop them onto the grid to put them at the
   spot marked in red.
-- **Rearrange:** drag a picture to a new place in the grid, or sort them all by file name.
+- **Grids from folders:** drop two or more folders to line them up in rows or columns, with the folder names as
+  labels.
+- **Rearrange:** drag a picture to a new place in the grid. The **Arrange** menu swaps rows and columns, or sorts by
+  file name.
+- **Empty slots:** leave a gap where a picture is missing, and keep every picture in its row and column.
+- **Undo and redo:** Ctrl+Z and Ctrl+Y take back and repeat changes to the grid, up to 50 steps.
+- **Save and open grids:** keep a grid in a file (Ctrl+S) and go on with it later.
 - **File names and labels:** show each picture's file name under it, and add your own row and column labels.
+  Double-click the text under a picture to write something else there.
 - **Layout:** choose the number of columns, the spacing, the text sizes, the background (including transparent)
-  and the text color.
+  and the text color. These options come back at the next start.
 - **Export:** save the grid as a PNG or JPG at any size from 1% to 200% of full resolution, with the exact size in
   pixels shown before you save, and a preview.
 - **Dark or light:** black and red, or white and red, like the other RulZ apps.
@@ -26,6 +33,7 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 | --- | --- |
 | Install it and make your first grid | [Getting Started](Image-Grid-Getting-Started) |
 | Add, arrange and label pictures, and change the layout | [Building a Grid](Image-Grid-Building-a-Grid) |
+| Save the grid and open it again | [Saving a grid](Image-Grid-Building-a-Grid#saving-and-opening-a-grid) |
 | Save the grid as an image | [Exporting](Image-Grid-Exporting) |
 | Find your settings, or fix a problem | [Settings and Troubleshooting](Image-Grid-Settings-and-Troubleshooting) |
 
@@ -45,12 +53,42 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.9.0** | Save grids to a file, open them again, and find pictures that have moved. |
+| **1.8.0** | Build a grid from folders, leave empty slots, swap rows and columns, and a new **Arrange** menu. |
+| **1.7.0** | Change the text under a picture, undo and redo, and layout options that come back at the next start. |
 | **1.6.6** | Fixes from a review of the app: pictures you edit after adding them are no longer saved stretched or turned twice, and your own pictures are better protected when you save. |
 | **1.6.5** | Uses less memory, above all while saving a grid of same-size pictures. |
 | **1.6.4** | Faster saving, and big grids respond faster. |
 
 <details>
 <summary>Every version in detail</summary>
+
+**1.9.0**
+
+- **Save and open grids.** **Grid** > **Save grid** (Ctrl+S), **Save grid as…** and **Open grid…**, or drop a grid file
+  on the window or the `.exe`. The `.rulzgrid` file holds where your pictures are, not the pictures, and still finds them
+  if you move it together with them.
+- **Find missing images…** looks for moved pictures in a folder you pick and its subfolders.
+- **Asks before you lose work.** The app asks whether to save when closing or replacing the grid would lose something.
+- **Network pictures.** It asks before looking for a grid file's pictures on a network share, as that can send your
+  Windows sign-in details to that computer.
+
+**1.8.0**
+
+- **Grids from folders.** Drop two or more folders, or pick them with **Arrange** > **From folders…**. Each becomes a
+  row or a column, lined up by file name or position, with the folder names as labels.
+- **Empty slots.** **Remove and leave a gap** and **Remove gap** (right-click). **Keep rows and columns** keeps every
+  picture under its own labels.
+- **Arrange menu** in both looks: **From folders…**, **Swap rows and columns** and **Sort A–Z**, which moved there from
+  its own button.
+
+**1.7.0**
+
+- **Text under a picture.** Double-click it, or right-click > **Edit text**, to write something else. The file keeps its
+  name, and **Use the file name again** puts it back. **Lines of text** (1 to 6) lets long text wrap.
+- **Undo and redo** with Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z, or from the new **Grid** menu in both looks. Up to 50 steps.
+- **Layout options** are remembered between starts. Padding and text sizes only if you set them by hand; **Auto-size
+  text & padding** forgets them. Labels aren't remembered.
 
 **1.6.6**
 

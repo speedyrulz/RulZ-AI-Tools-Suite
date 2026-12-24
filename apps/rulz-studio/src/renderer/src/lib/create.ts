@@ -299,7 +299,7 @@ export function loraNote(info: LoraInfo | undefined, recipeFamily: Family): Lora
   return info.family !== recipeFamily ? { kind: 'mismatch', family: info.family } : null
 }
 
-export function filterLoras(loras: LoraInfo[], search: string, taken: string[]): LoraInfo[] {
+export function filterLoras<T extends LoraInfo>(loras: T[], search: string, taken: string[]): T[] {
   const q = search.trim().toLowerCase()
   const used = new Set(taken)
   return loras.filter((l) => !used.has(l.file) && (!q || l.file.toLowerCase().includes(q)))
