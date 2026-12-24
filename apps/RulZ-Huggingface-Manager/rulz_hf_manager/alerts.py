@@ -65,17 +65,19 @@ def job_finished(job: Any, error: BaseException | None = None) -> None:
     try:
         if not config.get().alerts:
             return
+        bulk = getattr(job, 'report', None) is not None  # a bulk action transfers nothing (see bulk.py)
         if job.status == 'error':
             from .vast import TransferCancelled  # here: vast imports jobs, which imports this module
 
             if isinstance(error, TransferCancelled):
                 return
-            add('error', 'Transfer failed', f'{_clean(job.title, NAME_LIMIT)}: {job.error}')
+            add('error', 'Not everything was done' if bulk else 'Transfer failed',
+                f'{_clean(job.title, NAME_LIMIT)}: {job.error}')
         elif job.status == 'done' and getattr(job, 'warning', ''):
             # Also after a quick one: a user who is away may end the rental on the strength of this alert.
             add('error', 'Some files were NOT saved',
                 f'{_clean(job.title, NAME_LIMIT)}: finished, but {job.warning}')
         elif job.status == 'done' and job.elapsed >= QUICK_SECONDS:
-            add('ok', 'Transfer finished', job.title)
+            add('ok', 'Finished' if bulk else 'Transfer finished', job.title)
     except Exception:  # noqa: BLE001
         log.debug('Alert failed', exc_info=True)
