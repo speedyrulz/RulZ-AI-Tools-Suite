@@ -4,6 +4,7 @@ import type { AllModeDefaults, AppMode, ModeDefaults } from './modes'
 import type { AdventureDesktopInvoke, AdventureIpcEvents, AdventureIpcInvoke } from './adventure'
 import type { BatchOptions, BatchRun, BatchSplit } from './batch'
 import type { BenchActive, BenchmarkRequest, BenchmarkRun, BenchSeriesRequest } from './benchmark'
+import type { ChatSearchResult } from './chatSearch'
 import type { CloudIpcEvents, CloudIpcInvoke } from './cloud'
 import type { EngineUpdateIpcEvents, EngineUpdateIpcInvoke } from './engineUpdate'
 import type { DiscoverIpcEvents, DiscoverIpcInvoke } from './discover'
@@ -214,6 +215,8 @@ export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBench
   'conversations:get': (id: string) => Conversation | null
   'conversations:save': (conversation: Conversation) => ConversationSummary
   'conversations:delete': (id: string) => void
+  /** Finds text inside the saved chats. null = a newer search took its place. */
+  'conversations:search': (query: string) => ChatSearchResult | null
   /** Asks for a folder, then writes the chats as Markdown or JSON files into it. null = the user cancelled. */
   'chatExport:docs': (req: ChatDocsExportRequest) => ChatDocsExportResult | null
   /** Asks for a new folder, then writes train.jsonl, pairs.jsonl and manifest.json from rated, edited and regenerated replies. null = cancelled. */

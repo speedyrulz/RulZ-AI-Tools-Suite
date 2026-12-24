@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 import type { CloudModelTag } from './cloud'
 import type { EngineBuildRecord } from './engineUpdate'
+import type { ModelNameRule } from './modelRules'
 import type { NinferCapacity, RemoteHost } from './remote'
 import type { WebToolSettings } from './web'
 import type { PythonToolSettings } from './python'
@@ -525,6 +526,8 @@ export interface ApiServerSettings {
    * Limit a reply's thinking so that part of its token limit is left for the answer (requestFixes.ts). Absent = on.
    */
   answerRoom?: boolean
+  /** Which local model answers a name that is no model's exact name; the first matching rule counts. Absent = none. */
+  modelMap?: ModelNameRule[]
 }
 
 export interface ApiServerStatus {
@@ -1087,7 +1090,9 @@ export interface ChatMessage {
   rating?: 'up' | 'down'
   /** The model's own text of this assistant reply, kept when the user first edited it (`content` is then the edited text). */
   originalContent?: string
-  /** Replies to the same prompt that the user regenerated away before this one (oldest first, at most REPLACED_REPLIES_MAX). */
+  /** `originalContent` was cut off (stopped, error, token limit), so it never counts as a rejected answer. Absent when the edit was made before 0.98.0. */
+  originalIncomplete?: boolean
+  /** The other versions of this reply: ones the user regenerated away, or swapped out for this one (oldest first, at most REPLACED_REPLIES_MAX). */
   replacedReplies?: ReplacedReply[]
   /** How likely each token of the reply's answer was, when the chat asked for token probabilities (Conversation.tokenProbs). */
   tokenProbs?: TokenProb[]
@@ -1114,35 +1119,94 @@ export const TOKEN_PROBS_MAX = 8000
 /** How many other picks a token keeps. */
 export const TOKEN_ALTS = 5
 
-/** A reply the user regenerated away: what chat export needs to use it as the rejected side of a pair. */
+/**
+ * Another version of a reply (one the user regenerated away, or swapped out for another version): what the chat needs to show
+ * it and bring it back, and chat export to use it as the rejected side of a pair. Entries saved before 0.98.0 have only the
+ * text, the thinking, the rating and `incomplete`. Token probabilities are not kept.
+ */
 export interface ReplacedReply {
   id: string
   content: string
   reasoning?: string
+  reasoningMs?: number
   rating?: 'up' | 'down'
   /** The reply ended on an error, was stopped, or hit the token limit, so it never counts as a rejected answer. */
   incomplete?: boolean
+  stats?: GenerationStats
+  error?: string
+  interrupted?: boolean
+  /** The model's own text, when the user had edited this version (ChatMessage.originalContent). */
+  originalContent?: string
+  /** ChatMessage.originalIncomplete. */
+  originalIncomplete?: boolean
+  ragSources?: RagSource[]
   createdAt: number
 }
 
 /** The most replaced replies one reply keeps. */
 export const REPLACED_REPLIES_MAX = 8
 
-/** What a regenerate keeps of the reply it removes (and of the ones that reply had already replaced); [] when it is not a plain text reply. */
+/** The reply ended on an error, was stopped, or hit the token limit. */
+function endedEarly(r: Pick<ChatMessage, 'error' | 'interrupted' | 'stats'>): boolean {
+  return !!r.error || !!r.interrupted || r.stats?.stopReason === 'stopped' || r.stats?.stopReason === 'length'
+}
+
+const hasReplyText = (m: ChatMessage): boolean => !!m.content.trim() || !!m.reasoning?.trim()
+
+/** Oldest first; entries of the same time keep their order. */
+const byCreated = (list: readonly ReplacedReply[]): ReplacedReply[] => [...list].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+
+/** A reply as an entry of `replacedReplies`. */
+export function versionOf(m: ChatMessage): ReplacedReply {
+  return {
+    id: m.id,
+    content: m.content,
+    ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+    ...(m.reasoningMs !== undefined ? { reasoningMs: m.reasoningMs } : {}),
+    ...(m.rating ? { rating: m.rating } : {}),
+    ...(endedEarly(m) ? { incomplete: true } : {}),
+    ...(m.stats ? { stats: m.stats } : {}),
+    ...(m.error ? { error: m.error } : {}),
+    ...(m.interrupted ? { interrupted: true } : {}),
+    ...(m.originalContent !== undefined ? { originalContent: m.originalContent } : {}),
+    ...(m.originalIncomplete !== undefined ? { originalIncomplete: m.originalIncomplete } : {}),
+    ...(m.ragSources ? { ragSources: m.ragSources } : {}),
+    createdAt: m.createdAt
+  }
+}
+
+/** Every version of a reply, oldest first: the ones it replaced and itself (an empty reply is not a version). */
+export function replyVersions(m: ChatMessage): ReplacedReply[] {
+  return byCreated([...(m.replacedReplies ?? []), ...(hasReplyText(m) ? [versionOf(m)] : [])])
+}
+
+/**
+ * The reply with another of its versions in place: built from that version's entry only, with every other version in
+ * `replacedReplies`. A reply without text is dropped, as a regenerate does. An unknown id changes nothing.
+ */
+export function withVersion(m: ChatMessage, versionId: string): ChatMessage {
+  const list = m.replacedReplies ?? []
+  const at = list.findIndex((r) => r.id === versionId)
+  if (at < 0) return m
+  const { incomplete, ...chosen } = list[at]
+  const others = byCreated([...list.filter((_, i) => i !== at), ...(hasReplyText(m) ? [versionOf(m)] : [])])
+  return {
+    ...chosen,
+    role: 'assistant',
+    // An entry that says only `incomplete` (saved before 0.98.0) becomes a stopped reply, which the export and older versions leave out.
+    ...(incomplete && !endedEarly(chosen) ? { stats: { ...chosen.stats, stopReason: 'stopped' } } : {}),
+    ...(others.length ? { replacedReplies: others } : {})
+  }
+}
+
+/** What a regenerate keeps of the reply it removes (and of the ones that reply had already replaced), the newest ones; [] when it is not a plain text reply. */
 export function replacedRepliesOf(removed: ChatMessage | undefined): ReplacedReply[] {
   if (!removed || removed.role !== 'assistant') return []
   // A tool-call turn or an empty reply has no entry of its own, but what it had replaced is carried on.
-  if (removed.toolCalls?.length || (!removed.content.trim() && !removed.reasoning?.trim())) return (removed.replacedReplies ?? []).slice(-REPLACED_REPLIES_MAX)
-  const incomplete = !!removed.error || !!removed.interrupted || removed.stats?.stopReason === 'stopped' || removed.stats?.stopReason === 'length'
-  const mine: ReplacedReply = {
-    id: removed.id,
-    content: removed.content,
-    ...(removed.reasoning ? { reasoning: removed.reasoning } : {}),
-    ...(removed.rating ? { rating: removed.rating } : {}),
-    ...(incomplete ? { incomplete: true } : {}),
-    createdAt: removed.createdAt
-  }
-  return [...(removed.replacedReplies ?? []), mine].slice(-REPLACED_REPLIES_MAX)
+  const all = removed.toolCalls?.length ? byCreated(removed.replacedReplies ?? []) : replyVersions(removed)
+  // The reply the chat had is never the one dropped, also when it is an old version the user brought back.
+  let over = all.length - REPLACED_REPLIES_MAX
+  return all.filter((r) => r.id === removed.id || over-- <= 0)
 }
 
 /** The message after the user edited its text: an assistant reply keeps the model's own text the first time it changes. */
@@ -1150,7 +1214,20 @@ export function editedReply(m: ChatMessage, content: string): ChatMessage {
   const keep = m.role === 'assistant' && !m.toolCalls?.length && m.originalContent === undefined && m.content !== content
   // The token probabilities were of the model's text; they no longer match an edited one.
   const { tokenProbs: _probs, ...rest } = m
-  return { ...(m.content !== content ? rest : m), content, ...(keep ? { originalContent: m.content } : {}) }
+  return { ...(m.content !== content ? rest : m), content, ...(keep ? { originalContent: m.content, originalIncomplete: endedEarly(m) } : {}) }
+}
+
+/**
+ * A reply as Continue starts on it. Its new stats will not say that it had ended early, so a reply edited before 0.98.0
+ * records now whether the model's own text was cut off.
+ */
+export function continuedReply(m: ChatMessage): ChatMessage {
+  return { ...m, error: undefined, ...(m.originalContent !== undefined ? { originalIncomplete: m.originalIncomplete ?? endedEarly(m) } : {}) }
+}
+
+/** The user message that `messages[at]` is, or belongs to the answer of. */
+export function promptOf(messages: readonly ChatMessage[], at: number): ChatMessage | undefined {
+  return messages.slice(0, at + 1).findLast((m) => m.role === 'user')
 }
 
 /** Where a chat export reads its chats from. */
@@ -1215,8 +1292,9 @@ export interface Conversation {
   /**
    * Replies a regenerate removed, waiting for the new reply to the message `afterId` (saved with the chat, so a failed load or a
    * restart keeps them). The new reply takes them as its `replacedReplies`; a later send makes them stale.
+   * `prompt` = the text of the user message they answered, set when it was edited since: a reply to another text does not take them.
    */
-  pendingReplaced?: { afterId: string; replies: ReplacedReply[] }
+  pendingReplaced?: { afterId: string; replies: ReplacedReply[]; prompt?: string }
 }
 
 export interface ConversationSummary {
