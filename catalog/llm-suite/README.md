@@ -129,7 +129,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   delete (with undo); per-chat adapter strengths (on/off and 0–2 in the side panel, applied per request without
   reloading; a change makes the model process the chat again from the start); a note typed while the model replies is sent now (stopping the reply, keeping its thinking) or
   after it; tok/s, time-to-first-token and token stats; context usage meter with "truncate middle" or "stop" overflow
-  policy; folders, pinning, search; per-chat system prompt, sampling and thinking settings (on/off, reasoning effort,
+  policy; folders, pinning, search by title and inside every chat, and **Ctrl+F** in the open one (0.99.0); per-chat system prompt, sampling and thinking settings (on/off, reasoning effort,
   thinking budget); presets; JSON-schema structured output. A message sent while its model is still loading waits for
   that load. Samplers for fiction: DRY (stops the model repeating earlier passages, with sequence breakers such as
   character names), XTC (now and then skips the likeliest tokens for fresher wording) and an avoid-words list (sent as
@@ -169,6 +169,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
   exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
   addresses are left out. Regenerated and edited replies are only recorded from this version on.
+  A regenerated reply shows "2 of 3" with arrows to read the earlier versions (0.98.0). On the last reply, **Use this
+  reply** makes the version you are reading the chat's reply: the model sees it next, and the export treats it as kept.
 - **Easier screens** (0.70.0) — an audit of the loading screens, Settings, Developer, Writing and Adventure against the
   RulZ AI Tools design guide. The model picker shows **Fits in VRAM** (or the other verdicts) next to **Load model**, and
   its switch says what it does: **Save as this model's default settings**. Settings has **On this page** links, the
@@ -252,7 +254,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   rejected and failed or cut-off ones, and those can be written again. **Export training data…** writes `train.jsonl`
   (kept outputs, your edited text where you edited), `pairs.jsonl` (each kept output over each rejected one for the same
   input, and your edits over the model's text) and `manifest.json` into a new folder, in the format RulZ LLM Trainer reads;
-  the undecided outputs can be included as training rows. Cut-off outputs are left out and email addresses are replaced.
+  the undecided outputs can be included as training rows. Cut-off outputs are left out on both sides of a pair (0.97.0), the same text for
+  one input is at most one training row, and email addresses are replaced. Outputs that repeat another of the same input, open like a
+  refusal or were cut off are flagged (0.97.0), and the refusals can be rejected together, with Undo.
   Runs are kept in `%APPDATA%\RulZ LLM Suite\datasets\`, and a run stopped (or cut short by closing the app) continues
   where it left off.
 - **Chat handoff** — at 85% context (or any time via the header button) the model writes a handoff summary and
