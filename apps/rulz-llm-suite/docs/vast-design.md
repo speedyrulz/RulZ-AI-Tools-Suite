@@ -1,6 +1,9 @@
 # vast.ai models: design
 
-LLM Suite 0.29.0. A model can run on a rented vast.ai instance while everything else stays on this PC: chats, REA and
+Status: built in LLM Suite 0.29.0, extended since. One model can also run on NInfer instead of llama-server (0.91.0 and
+later): see [ninfer-rental-plan.md](ninfer-rental-plan.md). This document describes the llama-server path.
+
+A model can run on a rented vast.ai instance while everything else stays on this PC: chats, REA and
 its targets, recordings, practice grading, the scoreboard. The app finds, rents, sets up, stops and destroys instances.
 
 Decided by the owner: the model only runs remotely (not REA, not grading); the app may rent; the model file comes from
@@ -87,19 +90,23 @@ A token the user put into the environment of their vast.ai account is on every i
 whoever drives the model could make it print its environment.
 
 Whoever owns the rented machine can read what is sent to the model and can make it answer anything, tool calls
-included. So with a remote model the approval settings (don't ask, always allowed, static analysis unasked) cover only
-static analysis and opening a program, and only on the RE session's own files (`runsWithoutAsking`, `argsStayInside`).
-Everything else asks, and an unattended run refuses it. A run on an instance always has
-its own REA process. Chats share one, so a chat with a remote model must
-have opened the program itself before it may look into it unasked, and reading REA's stored evidence always asks. Known limit: paths are compared as text, so a link
-the user already has inside the analysed folder is followed. "Allow this tool in this chat" lasts until the app closes.
+included. So with a remote model:
+
+- The approval settings (don't ask, always allowed, static analysis unasked) cover only static analysis and opening a
+  program, and only on the RE session's own files (`runsWithoutAsking`, `argsStayInside`). Everything else asks, and an
+  unattended run refuses it.
+- A run on an instance always has its own REA process.
+- Chats share one REA process, so a chat with a remote model must have opened the program itself before it may look into
+  it unasked, and reading REA's stored evidence always asks.
+- Known limit: paths are compared as text, so a link the user already has inside the analysed folder is followed.
+- "Allow this tool in this chat" lasts until the app closes.
 
 ## 4. ssh
 
 Windows OpenSSH (`ssh` on PATH). One known_hosts file per rental id, `StrictHostKeyChecking=accept-new`,
 `BatchMode=yes`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`. Routes: direct port, then vast's proxy. The user's
 own `~/.ssh` key; before renting, if no local public key is on the account, the app offers to add it (a click).
-Scripts run as `bash -s` with the script on stdin. All interpolated values go through one `shq()` quoting function;
+Scripts run as `bash --noprofile --norc -s` with the script on stdin. All interpolated values go through one `shq()` quoting function;
 paths on the instance are built from validated slugs.
 
 One script at a time downloads into a model folder. Every process of a download (the script, its subshells, every curl) has
@@ -156,14 +163,19 @@ Arguments for a rental come from `buildRemoteArgs`: paths on the instance, no lo
 memory lock, no local template file (refused with a sentence), `--host 127.0.0.1`. The memory estimate uses the rental's
 GPUs.
 
-llama-server runs detached on the instance (`setsid nohup`) with a run folder; a local `ssh -N -L` tunnel on a port the
-app keeps carries the traffic and is respawned when it drops (requests in flight fail with a transport error, the model
-stays loaded). Unload kills the remote process by pid after checking `/proc/<pid>/exe` is this engine, waits for it to
-be gone, then reports the exit; it does not report an exit that has not happened. The server exits by itself when
-`keepalive` is older than 6 hours, so an orphan never holds VRAM on someone's training instance. A load reuses a
-running server only when the hash of (args, engine tag, model file sizes and hashes) is the same. A tunnel that cannot
-come back in 2 minutes, or a process that is gone, is an unexpected exit with the remote log tail. Closing the app
-detaches: the server stays for the next start (the quit dialog says so).
+How a server on an instance runs:
+
+- **Detached.** llama-server runs detached on the instance (`setsid nohup`) with a run folder.
+- **Tunnel.** A local `ssh -N -L` tunnel on a port the app keeps carries the traffic and is respawned when it drops
+  (requests in flight fail with a transport error, the model stays loaded). A tunnel that cannot come back in 2 minutes,
+  or a process that is gone, is an unexpected exit with the remote log tail.
+- **Unload** kills the remote process by pid after checking `/proc/<pid>/exe` is this engine, waits for it to be gone,
+  then reports the exit; it does not report an exit that has not happened.
+- **Orphans.** The server exits by itself when `keepalive` is older than 6 hours, so an orphan never holds VRAM on
+  someone's training instance.
+- **Reuse.** A load reuses a running server only when the hash of (args, engine tag, model file sizes and hashes) is the
+  same.
+- **Closing the app** detaches: the server stays for the next start (the quit dialog says so).
 
 Preflight before a setup (free disk against the files) and before a load (free VRAM against the estimate, and foreign
 compute processes): refused with a sentence on an attached instance, a warning on an app rental.
@@ -179,7 +191,8 @@ The window's batch loop is replaced by a pool in main, for every run (one local 
 - REA keeps its open target per process, so each lane gets its own REA process (an MCP scope), reused for the lane's
   tasks; other servers are shared. Measured 2026-11-23: three REA processes work side by side, about 1.2 GB RAM each,
   the first analysis took 55 s with three at once. Scoped calls get 300 s instead of 120 s. At most 8 lanes per host
-  and 16 in all; default 4. More than one lane needs `rea` to be a stdio server; saving or restarting the MCP config is
+  and 16 in all. The default is 4 with a rental (fewer when the known context has no room for 4) and one on
+  this PC alone or with OpenRouter. More than one lane needs `rea` to be a stdio server; saving or restarting the MCP config is
   refused while a run has scopes. A scope whose process died is reopened for the next task.
 - Session rules are the chat store's: same prompt, sampling, starter tools, on-demand loading, budget, wire building,
   compacting, context trimming, recording, round limit, unattended denial, time limit from the first reply, grading.

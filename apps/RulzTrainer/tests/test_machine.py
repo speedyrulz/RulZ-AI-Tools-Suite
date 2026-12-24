@@ -141,3 +141,18 @@ def test_autostop_is_disarmed_on_disk_before_the_stop_and_survives_a_restart(tmp
     assert not machine.AutoStop(path).armed
     a.disarm()
     assert a.seconds_left() is None
+
+
+def test_autostop_waits_for_a_lora_test_but_a_test_alone_never_stops_the_instance(tmp_path):
+    calls = []
+    a = auto(tmp_path, calls)
+    a.arm()
+    a.tick(False, 0, now=0, testing=True)
+    assert a.tick(False, 0, now=500) is None and a.seconds_left(500) is None  # no run seen: a test is none
+    a.tick(True, 0, now=501)
+    a.tick(False, 0, now=510)
+    assert a.seconds_left(510) == 100
+    assert a.tick(False, 0, now=700, testing=True) is None and a.seconds_left(700) is None  # started in the wait
+    a.tick(False, 0, now=710)
+    assert a.tick(False, 0, now=809) is None and not calls  # the whole grace time again
+    assert a.tick(False, 0, now=811) == (True, "stopped")

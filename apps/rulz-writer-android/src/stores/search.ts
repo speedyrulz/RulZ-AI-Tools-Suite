@@ -1,12 +1,14 @@
 import { create } from 'zustand'
-import type { NovelOutline, NovelSaveResult, NovelTextFile } from '@shared/novel'
-import { isDirty } from '../lib/autosave'
+import type { BibleKind, NovelOutline, NovelSaveResult, NovelTextFile } from '@shared/novel'
+import { draftKey, isDirty, isForeign, mustKeep, type Buffer } from '../lib/autosave'
 import { errorMessage } from '../lib/format'
+import { plannedOnly } from '../lib/manuscript'
 import { loadPref, removePref, savePref } from '../lib/native'
-import { flatScenes, scenePath } from '../lib/outlineOps'
+import { readFileCopy } from '../lib/offlineDb'
+import { entryPath, flatScenes, scenePath } from '../lib/outlineOps'
 import { link } from '../lib/remote'
 import { computerText, findMatches, LazyList, packed, planReplace, snippet, type ReplacePlan, type SearchOptions, type Snippet } from '../lib/search'
-import { hasDraftFor, historyLocked, useScene } from './editor'
+import { draftAt, hasDraftFor, historyLocked, loadDrafts, useEntry, useScene, type EditorStore } from './editor'
 import { currentComputer, linkedComputerId } from './link'
 import { useProject } from './project'
 import { useUi } from './ui'
@@ -16,7 +18,12 @@ import { useUi } from './ui'
 // Search reads every scene in outline order: the open scene as the editor holds it (unsaved typing included), the
 // others with novel:readFile, six at a time, cached by folder and path with their hash. A change event for a file
 // drops its cached copy; every change of the link's state (a reconnect misses events) and every project switch drops
-// them all.
+// them all. The story bible's entry files are searched the same way (an unsent draft of one wins), and listed apart,
+// as a type of their own: Replace takes scenes only.
+//
+// While the project can't be read on the computer (see notUsable), search goes through the phone's own texts: unsaved
+// text in an editor, unsent drafts, then the copies. It only reads: nothing is sent, saved, changed or forgotten. A
+// file with no text here is named, never counted as having no match.
 //
 // Replace all writes text, so its rules keep text from being lost, overwritten or written to the wrong scene:
 // - A preview first lists every change per scene; nothing is written until the owner confirms. Scenes that can't be
@@ -24,6 +31,8 @@ import { useUi } from './ui'
 //   the phone (unless it is the open scene), a conflict or a draft offer in the editor.
 // - The run is bound to the computer, the connection and the open project it started on: after every wait they are
 //   checked again, and on a change the run stops and says so. One scene at a time, each checked again at its turn.
+// - Nothing is sent for a project that is not open on the computer (see notUsable): one open from the phone's copy or
+//   refused by the computer, one not opened again yet after a reconnect, or another project in the same folder.
 // - The open scene goes through the editor (applyText: one undo step, the editor's conflict check). Another scene is
 //   read again; only when its hash is still the previewed one is it saved, on that hash (the computer's conflict
 //   check), with a snapshot of the text it replaces and refused when the desktop has unsaved changes.
@@ -66,6 +75,7 @@ export const MESSAGES = {
   connection: 'The connection to the computer or the open project changed, so the rest was not started.',
   changedSince: 'It changed after the replace, so it was left as it is.',
   notChanged: 'The replace had not changed it.',
+  gone: 'It is missing on your computer, so it was not searched.',
   alreadyUndone: 'It already held the text from before the replace.',
   lostText: 'The phone no longer has its text from before the replace.',
   unreadText: 'The phone could not read its text from before the replace. Try Undo again.',
@@ -103,14 +113,48 @@ export interface SceneHits extends SceneRef {
   hits: LazyList<Hit>
 }
 
+/**
+ * A story bible entry. On purpose no SceneRef: it has no `sceneId` and no `path`, so no function that changes scenes
+ * (Replace, its preview, Undo) can be handed one.
+ */
+export interface EntryRef {
+  entryId: string
+  name: string
+  kind: BibleKind
+  sceneId?: never
+  path?: never
+}
+
+export interface EntryHits extends EntryRef {
+  count: number
+  hits: LazyList<Hit>
+  /** The text searched is unsent text on this phone. */
+  unsent: boolean
+}
+
+/** Fails to compile if a bible result ever fits where a scene is taken. */
+type IsFalse<T extends false> = T
+export type BibleResultIsNoScene = IsFalse<EntryHits extends SceneRef ? true : false>
+
 export interface SearchResult {
   folder: string
   query: string
   options: SearchOptions
   scenes: SceneHits[]
   total: number
-  /** Scenes that could not be read, with the reason. */
+  /** Story bible entries with matches, and how many there are in them. */
+  entries: EntryHits[]
+  entryTotal: number
+  /** The phone's own texts were searched: the computer could not be asked. */
+  copies: boolean
+  /** Scenes and entries this phone has no text of. */
+  notOnPhone: SceneRef[]
+  entriesNotOnPhone: EntryRef[]
+  /** Scenes and entries that could not be read, with the reason. */
   unread: { ref: SceneRef; reason: string }[]
+  unreadEntries: { ref: EntryRef; reason: string }[]
+  /** The unsent text kept on this phone could not be read, so some of it may be missing from the search. */
+  draftsUnread: boolean
 }
 
 export interface PreviewScene extends SceneRef {
@@ -128,6 +172,8 @@ export interface PreviewScene extends SceneRef {
 export interface Preview {
   folder: string
   computerId: string
+  /** The id of the project the preview was made in: its folder may hold another one by the time of the replace. */
+  projectId?: string
   query: string
   replacement: string
   options: SearchOptions
@@ -170,6 +216,8 @@ export interface ReplaceRecord {
   id: string
   computerId: string
   folder: string
+  /** The id of the project it was made in (records of an older version have none). */
+  projectId?: string
   query: string
   replacement: string
   startedAt: number
@@ -200,6 +248,8 @@ export interface SearchStore {
   setMatchCase: (on: boolean) => void
   setWholeWord: (on: boolean) => void
   searching: boolean
+  /** The open project can be read and written on the computer now; without that, search goes through the copies. */
+  usable: boolean
   result: SearchResult | null
   /** Why the last search, preview, replace or undo could not start or stopped (shown above the results). */
   error: string
@@ -216,6 +266,8 @@ export interface SearchStore {
   clearOutcomes: () => void
   /** The last replace of the open project on this computer. */
   record: ReplaceRecord | null
+  /** A replace of another project that was in this folder can still be undone there; a new one here ends that. */
+  otherRecord: boolean
   loadRecord: () => Promise<void>
   replace: () => Promise<void>
   /** Stops after the scene being changed now. */
@@ -223,6 +275,8 @@ export interface SearchStore {
   undo: () => Promise<void>
   /** Opens a scene in the Write tab and selects the match nearest `from`. Null when done, else why not. */
   goTo: (ref: SceneRef, from: number) => Promise<string | null>
+  /** The same for a story bible entry, in the Bible tab. */
+  goToEntry: (ref: EntryRef, from: number) => Promise<string | null>
 }
 
 /** The scenes of a record that Undo can still put back (or has to check). */
@@ -292,34 +346,52 @@ const refOf = (r: SceneRef): SceneRef => ({ sceneId: r.sceneId, path: r.path, ch
 let linkGen = 0
 /** Counts changes of the open project (leaving it and coming back is a change too). */
 let projectGen = 0
+/**
+ * The connection (linkGen) on which the computer last answered with the open project. The computer lets go of a project
+ * with the connection, and until it has opened it again the folder may hold another one.
+ */
+let openedOn = 0
+/** The last project state that came with a change event: that is news of a project, not its being opened again. */
+let announced: unknown = null
 
 interface Lease {
   computerId: string
   gen: number
   projectGen: number
   folder: string
+  projectId: string | undefined
 }
 
-function leaseNow(folder: string): Lease | null {
+/**
+ * Why nothing of the project in `folder` may be asked of or sent to the computer now, or null when it may. Being
+ * connected is not enough: a project the computer refused is open from its copy while connected.
+ */
+function notUsable(folder: string): 'offline' | 'closed' | null {
   const computerId = linkedComputerId()
-  if (!link.connected || !computerId || currentComputer()?.id !== computerId || useProject.getState().state?.folder !== folder) return null
-  return { computerId, gen: linkGen, projectGen, folder }
+  if (!link.connected || !computerId || currentComputer()?.id !== computerId) return 'offline'
+  const { state, fromCopy, copyRefused } = useProject.getState()
+  return state?.folder !== folder || fromCopy || copyRefused || openedOn !== linkGen ? 'closed' : null
+}
+
+/** The message for an action that can't start. */
+const whyNot = (folder: string, nothing: string): string =>
+  notUsable(folder) === 'offline' ? `Your computer isn’t connected, so ${nothing}.` : `Your computer hasn’t opened this project, so ${nothing}. Try again when it has.`
+
+function leaseNow(folder: string): Lease | null {
+  if (notUsable(folder)) return null
+  return { computerId: linkedComputerId()!, gen: linkGen, projectGen, folder, projectId: useProject.getState().state?.project?.id }
 }
 
 /** Still the connection, computer and open project the work started on. */
 function live(l: Lease): boolean {
-  return (
-    link.connected &&
-    linkGen === l.gen &&
-    projectGen === l.projectGen &&
-    linkedComputerId() === l.computerId &&
-    currentComputer()?.id === l.computerId &&
-    useProject.getState().state?.folder === l.folder
-  )
+  return !notUsable(l.folder) && linkGen === l.gen && projectGen === l.projectGen && linkedComputerId() === l.computerId && useProject.getState().state?.project?.id === l.projectId
 }
 
 /** The project (on its computer) the work started on is still the open one, also after a reconnect. */
 const sameProject = (l: Lease): boolean => currentComputer()?.id === l.computerId && useProject.getState().state?.folder === l.folder
+
+/** Both ids are known and differ: the folder holds another project than the one something was made in. */
+const otherProject = (made: string | undefined, now: string | undefined): boolean => made !== undefined && now !== undefined && made !== now
 
 /** Where a scene is for the editor now: open in it, being opened (picked, not loaded yet), or only a file. */
 function whereIs(folder: string, ref: SceneRef): 'editor' | 'opening' | 'file' {
@@ -358,6 +430,46 @@ async function readScene(folder: string, path: string, useCache: boolean): Promi
   const file = kept && kept.text === read.text ? { ...read, text: kept.text } : read
   if ((versions.get(key) ?? 0) === v && gen === linkGen && !file.readOnly && file.hash !== '') cache.set(key, { hash: file.hash, text: file.text })
   return file
+}
+
+// ---- what search reads ---------------------------------------------------------------------------------------------
+
+/** What one file holds for a search: its text, or why there is none. */
+interface Read {
+  text?: string
+  unsent?: boolean
+  /** The computer has (or had) no such file. */
+  missing?: boolean
+  /** No text of it on this phone. */
+  notHere?: boolean
+  error?: string
+}
+
+/** The open editor's buffer of a file of this computer, or null. */
+function openBuffer(store: EditorStore, computerId: string, folder: string, path: string): Buffer | null {
+  const { buffer: b, computerId: of } = store.getState()
+  return b && b.folder === folder && b.path === path && of === computerId ? b : null
+}
+
+/**
+ * An unsent text on this phone: unsaved in the open editor, else the draft of this computer and project. Null when
+ * there is none. (The same choice as unsentDraft in stores/draftSync.ts, which would bring the whole app in with it.)
+ */
+async function unsentText(store: EditorStore, computerId: string, folder: string, path: string, projectId: string | undefined): Promise<{ text: string | null; readable: boolean }> {
+  const open = openBuffer(store, computerId, folder, path)
+  if (open && mustKeep(open)) return { text: open.text, readable: true }
+  const readable = await loadDrafts()
+  const draft = draftAt(draftKey(folder, path, computerId))
+  return { text: draft && !isForeign(draft, projectId) ? draft.text : null, readable }
+}
+
+/** A file's text without the computer: the open editor, else the phone's copy. */
+async function phoneText(store: EditorStore, computerId: string, folder: string, path: string): Promise<Read> {
+  const open = openBuffer(store, computerId, folder, path)
+  if (open && open.baseHash !== '') return { text: open.text }
+  const copy = await readFileCopy(computerId, folder, path)
+  if (!copy) return { notHere: true }
+  return copy.hash === '' ? { missing: true } : { text: copy.text }
 }
 
 // ---- the undo record in Preferences ------------------------------------------------------------------------------
@@ -437,6 +549,40 @@ function queue(write: () => Promise<boolean>): Promise<boolean> {
 
 const copy = (rec: ReplaceRecord): ReplaceRecord => ({ ...rec, entries: rec.entries.map((e) => ({ ...e })), ...(rec.previous ? { previous: copy(rec.previous) } : {}) })
 
+/** Resolves true once the editor holds the file, false when it lets go of it or nothing comes. */
+function whenOpen(store: EditorStore, folder: string, path: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let done = false
+    const finish = (ok: boolean): void => {
+      if (done) return
+      done = true
+      off()
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    const check = (): void => {
+      const st = store.getState()
+      const b = st.buffer
+      if (b && b.folder === folder && b.path === path && !st.loading) finish(true)
+      else if (!st.loading) finish(false)
+    }
+    const off = store.subscribe(check)
+    const timer = setTimeout(() => finish(false), 20_000)
+    check()
+  })
+}
+
+/** Selects the match nearest `from` in the file the editor holds. Its text can differ from the one that was searched. */
+function selectNearest(store: EditorStore, result: SearchResult, from: number, what: 'scene' | 'entry'): string | null {
+  const { buffer, offer } = store.getState()
+  const ms = findMatches(buffer!.text, result.query, result.options)
+  // (Unsent text that is offered back is not on screen until it is brought back.)
+  if (!ms.length) return offer ? 'That is in your unsent text. Bring it back first, then search again.' : `That text is not in the ${what} any more.`
+  const best = ms.reduce((a, m) => (Math.abs(m.from - from) < Math.abs(a.from - from) ? m : a))
+  store.getState().select(best.from, best.to)
+  return null
+}
+
 export const useSearch = create<SearchStore>((set, get) => {
   let searchSeq = 0
   let previewSeq = 0
@@ -448,7 +594,14 @@ export const useSearch = create<SearchStore>((set, get) => {
     const id = currentComputer()?.id
     // Only the record of the open project on this computer is shown.
     if (rec && (!s || s.folder !== rec.folder || id !== rec.computerId)) return
-    set({ record: rec ? copy(rec) : null })
+    const other = !!rec && otherProject(rec.projectId, s?.project?.id)
+    set({ record: rec && !other ? copy(rec) : null, otherRecord: other && !!undoOffer(rec) })
+  }
+  /** Keeps `usable` (what the screen shows Replace and Undo by) up to date. */
+  const look = (): void => {
+    const folder = useProject.getState().state?.folder
+    const usable = !!folder && !notUsable(folder)
+    if (get() && usable !== get().usable) set({ usable })
   }
   /** Shows the record the project of `rec` has now (when that project is open). */
   const show = (rec: ReplaceRecord): void => {
@@ -916,16 +1069,21 @@ export const useSearch = create<SearchStore>((set, get) => {
   link.onState(() => {
     linkGen++
     dropCache()
+    look()
   })
+  // (Listened to before the project store is: the state is noted here before it is taken over there.)
   link.on('novel:changed', (c) => {
-    if (c.kind === 'state') return
+    if (c.kind === 'state') return void (announced = c.state)
     const key = fileKey(c.folder, c.path)
     versions.set(key, (versions.get(key) ?? 0) + 1)
     const hit = cache.get(key)
     if (hit && (c.kind === 'deleted' || c.hash !== hit.hash)) cache.delete(key)
   })
   let lastFolder = useProject.getState().state?.folder ?? null
-  useProject.subscribe((s) => {
+  useProject.subscribe((s, prev) => {
+    // A state the computer answered with (opening it, or a change asked of it), not one from the copy or an announcement.
+    if (s.state && s.state !== prev.state && s.state !== announced && !s.fromCopy) openedOn = linkGen
+    look()
     const folder = s.state?.folder ?? null
     if (folder === lastFolder) return
     lastFolder = folder
@@ -933,7 +1091,7 @@ export const useSearch = create<SearchStore>((set, get) => {
     dropCache()
     searchSeq++
     previewSeq++
-    set({ result: null, preview: null, searching: false, previewing: false, error: '', record: null, ...(active ? {} : { outcomes: null }) })
+    set({ result: null, preview: null, searching: false, previewing: false, error: '', record: null, otherRecord: false, ...(active ? {} : { outcomes: null }) })
     void get().loadRecord()
   })
 
@@ -948,12 +1106,14 @@ export const useSearch = create<SearchStore>((set, get) => {
     setWholeWord: (wholeWord) => set({ wholeWord }),
     searching: false,
     result: null,
+    usable: !!useProject.getState().state && !notUsable(useProject.getState().state!.folder),
     error: '',
     previewing: false,
     preview: null,
     run: null,
     outcomes: null,
     record: null,
+    otherRecord: false,
 
     search: async () => {
       const project = useProject.getState().state
@@ -961,39 +1121,91 @@ export const useSearch = create<SearchStore>((set, get) => {
       const my = ++searchSeq
       if (!project || !query) return set({ result: null, searching: false, error: '' })
       const folder = project.folder
+      const projectId = project.project?.id
+      const computerId = currentComputer()?.id ?? ''
       const options: SearchOptions = { matchCase, wholeWord }
+      // Null: the computer can't be asked, so the phone's own texts are searched.
       const lease = leaseNow(folder)
-      if (!lease) return set({ searching: false, error: 'Your computer isn’t connected, so the project can’t be searched now.' })
       const refs = sceneRefs(project.outline)
+      const bible: EntryRef[] = (project.bible ?? []).map((e) => ({ entryId: e.id, name: e.name, kind: e.kind }))
+      /** Scenes that were only planned: they have no text anywhere, which is not worth naming. */
+      const planned = new Set(flatScenes(project.outline).flatMap(({ scene }) => (plannedOnly(scene.status, project.words?.[scenePath(scene)]) ? [scenePath(scene)] : [])))
       set({ searching: true, error: '' })
-      const texts = new Map<string, string>()
-      const unread: SearchResult['unread'] = []
-      await pool(refs, READ_AT_ONCE, async (ref) => {
-        if (my !== searchSeq || !live(lease)) return
+      let draftsUnread = false
+      const unsent = async (store: EditorStore, path: string): Promise<string | null> => {
+        const found = await unsentText(store, computerId, folder, path, projectId)
+        if (!found.readable) draftsUnread = true
+        return found.text
+      }
+      const fromComputer = async (path: string): Promise<Read> => {
         try {
-          const file = await readScene(folder, ref.path, true)
-          texts.set(ref.path, file.text)
+          const file = await readScene(folder, path, true)
+          // A missing file is answered with empty text and no hash, not with an error.
+          return file.hash === '' ? { missing: true } : { text: file.text }
         } catch (e) {
-          unread.push({ ref, reason: errorMessage(e) })
+          return { error: errorMessage(e) }
         }
+      }
+      const scenesRead = new Map<string, Read>()
+      const entriesRead = new Map<string, Read>()
+      const jobs: (() => Promise<void>)[] = [
+        ...refs.map((ref) => async () => {
+          // With the computer a scene is the computer's text (the open one is taken from the editor below).
+          const draft = lease ? null : await unsent(useScene, ref.path)
+          scenesRead.set(ref.path, draft !== null ? { text: draft, unsent: true } : lease ? await fromComputer(ref.path) : await phoneText(useScene, computerId, folder, ref.path))
+        }),
+        ...bible.map((entry) => async () => {
+          const path = entryPath(entry.entryId)
+          const draft = await unsent(useEntry, path)
+          if (draft !== null) return void entriesRead.set(path, { text: draft, unsent: true })
+          // (Looked at again after that wait.)
+          if (lease && !live(lease)) return
+          entriesRead.set(path, lease ? await fromComputer(path) : await phoneText(useEntry, computerId, folder, path))
+        })
+      ]
+      await pool(jobs, READ_AT_ONCE, async (job) => {
+        if (my !== searchSeq || (lease && !live(lease))) return
+        await job()
       })
       if (my !== searchSeq) return
-      if (!live(lease)) return set({ searching: false, error: 'The connection or the project changed during the search. Search again.' })
-      const scenes: SceneHits[] = []
-      let total = 0
-      const b = useScene.getState().buffer
-      for (const ref of refs) {
-        // The open scene as the editor holds it now, unsaved typing included.
-        const text = b && b.folder === folder && b.path === ref.path ? b.text : texts.get(ref.path)
-        if (text === undefined) continue
+      if (lease ? !live(lease) : computerId !== (currentComputer()?.id ?? '') || useProject.getState().state?.folder !== folder) return set({ searching: false, error: 'The connection or the project changed during the search. Search again.' })
+      const matches = (text: string): { count: number; hits: LazyList<Hit> } | null => {
         const ms = findMatches(text, query, options)
-        if (!ms.length) continue
-        total += ms.length
-        scenes.push({ ...ref, count: ms.length, hits: hitList(text, packed(ms)) })
+        return ms.length ? { count: ms.length, hits: hitList(text, packed(ms)) } : null
       }
-      const order = new Map(refs.map((r, i) => [r.path, i]))
-      unread.sort((x, y) => (order.get(x.ref.path) ?? 0) - (order.get(y.ref.path) ?? 0))
-      set({ searching: false, result: { folder, query, options, scenes, total, unread } })
+      const scenes: SceneHits[] = []
+      const entries: EntryHits[] = []
+      const notOnPhone: SceneRef[] = []
+      const entriesNotOnPhone: EntryRef[] = []
+      const unread: SearchResult['unread'] = []
+      const unreadEntries: SearchResult['unreadEntries'] = []
+      for (const ref of refs) {
+        const read = scenesRead.get(ref.path)
+        // The open scene as the editor holds it now, unsaved typing included.
+        const open = lease ? openBuffer(useScene, computerId, folder, ref.path) : null
+        const text = open && (open.text !== '' || open.baseHash !== '') ? open.text : read?.text
+        if (text !== undefined) {
+          const found = matches(text)
+          if (found) scenes.push({ ...ref, ...found })
+        } else if (planned.has(ref.path)) continue
+        else if (read?.notHere) notOnPhone.push(ref)
+        else if (read?.missing) unread.push({ ref, reason: MESSAGES.gone })
+        else if (read?.error !== undefined) unread.push({ ref, reason: read.error })
+      }
+      for (const ref of bible) {
+        const path = entryPath(ref.entryId)
+        const read = entriesRead.get(path)
+        const open = lease && !read?.unsent ? openBuffer(useEntry, computerId, folder, path) : null
+        const text = open && (open.text !== '' || open.baseHash !== '') ? open.text : read?.text
+        if (text !== undefined) {
+          const found = matches(text)
+          if (found) entries.push({ ...ref, ...found, unsent: !!read?.unsent })
+        } else if (read?.notHere) entriesNotOnPhone.push(ref)
+        else if (read?.missing) unreadEntries.push({ ref, reason: MESSAGES.gone })
+        else if (read?.error !== undefined) unreadEntries.push({ ref, reason: read.error })
+      }
+      const sum = (list: { count: number }[]): number => list.reduce((n, x) => n + x.count, 0)
+      set({ searching: false, result: { folder, query, options, scenes, total: sum(scenes), entries, entryTotal: sum(entries), copies: !lease, notOnPhone, entriesNotOnPhone, unread, unreadEntries, draftsUnread } })
     },
 
     buildPreview: async () => {
@@ -1004,7 +1216,7 @@ export const useSearch = create<SearchStore>((set, get) => {
       const folder = project.folder
       const options: SearchOptions = { matchCase, wholeWord }
       const lease = leaseNow(folder)
-      if (!lease) return set({ error: 'Your computer isn’t connected, so nothing can be replaced now.' })
+      if (!lease) return set({ preview: null, previewing: false, error: whyNot(folder, 'nothing can be replaced now') })
       const refs = sceneRefs(project.outline)
       set({ previewing: true, preview: null, error: '', outcomes: null })
       // Every scene is read fresh (not from the cache): its hash, read-only flag and the desktop's unsaved changes
@@ -1026,12 +1238,18 @@ export const useSearch = create<SearchStore>((set, get) => {
       const b = st.buffer
       const scenes: PreviewScene[] = []
       const skippedList: Preview['skipped'] = []
+      const planned = new Set(flatScenes(project.outline).flatMap(({ scene }) => (plannedOnly(scene.status, project.words?.[scenePath(scene)]) ? [scenePath(scene)] : [])))
       for (const ref of refs) {
         const file = files.get(ref.path)
         const inEditor = !!b && b.folder === folder && b.path === ref.path
         const text = inEditor ? b.text : file instanceof Error || !file ? null : file.text
         if (text === null) {
           if (file instanceof Error) skippedList.push({ ref, count: 0, reason: `It couldn’t be read: ${errorMessage(file)}` })
+          continue
+        }
+        // A missing file reads as empty text: that is not a scene without a match.
+        if (text === '' && !(file instanceof Error) && file?.hash === '' && !planned.has(ref.path)) {
+          skippedList.push({ ref, count: 0, reason: MESSAGES.missing })
           continue
         }
         const plan = planReplace(text, query, options, replacement)
@@ -1053,7 +1271,7 @@ export const useSearch = create<SearchStore>((set, get) => {
         else if (drafts.get(ref.path)) skip(MESSAGES.draft)
         else scenes.push({ ...ref, source: 'file', textBefore: f.text, hashBefore: f.hash, textAfter: plan.text, count: plan.count, changes: plan.changes, ticked: true })
       }
-      set({ previewing: false, preview: { folder, computerId: lease.computerId, query, replacement, options, scenes, skipped: skippedList } })
+      set({ previewing: false, preview: { folder, computerId: lease.computerId, projectId: lease.projectId, query, replacement, options, scenes, skipped: skippedList } })
     },
 
     tick: (path, ticked) => {
@@ -1091,7 +1309,8 @@ export const useSearch = create<SearchStore>((set, get) => {
       const ticked = p.scenes.filter((s) => s.ticked)
       if (!ticked.length) return
       const lease = leaseNow(p.folder)
-      if (!lease || lease.computerId !== p.computerId) return set({ error: 'The connection changed since the preview. Make the preview again.' })
+      if (!lease) return set({ error: whyNot(p.folder, 'nothing was replaced') })
+      if (lease.computerId !== p.computerId || otherProject(p.projectId, lease.projectId)) return set({ error: 'The connection changed since the preview. Make the preview again.' })
       const me = { kind: 'replace' as const, stop: false }
       active = me
       set({ run: { kind: 'replace', done: 0, total: ticked.length, current: null, stopping: false }, outcomes: null, error: '' })
@@ -1110,6 +1329,7 @@ export const useSearch = create<SearchStore>((set, get) => {
           id: crypto.randomUUID(),
           computerId: p.computerId,
           folder: p.folder,
+          projectId: p.projectId,
           query: p.query,
           replacement: p.replacement,
           startedAt: Date.now(),
@@ -1164,7 +1384,7 @@ export const useSearch = create<SearchStore>((set, get) => {
       const offer = undoOffer(shown)
       if (!offer) return
       const lease = leaseNow(shown.folder)
-      if (!lease || lease.computerId !== shown.computerId) return set({ error: 'Your computer isn’t connected, so nothing can be undone now.' })
+      if (!lease || lease.computerId !== shown.computerId) return set({ error: whyNot(shown.folder, 'nothing can be undone now') })
       const me = { kind: 'undo' as const, stop: false }
       active = me
       const all = await loadHeads().catch(() => null)
@@ -1176,8 +1396,9 @@ export const useSearch = create<SearchStore>((set, get) => {
       const rec = undoOffer(top ?? null)?.record
       const list: Outcome[] = []
       let note: string | null = null
-      if (!rec || rec.id !== offer.record.id) {
+      if (!rec || rec.id !== offer.record.id || otherProject(rec.projectId, lease.projectId)) {
         if (active === me) active = null
+        if (rec && otherProject(rec.projectId, lease.projectId)) set({ error: 'That replace was made in another project that was in this folder, so nothing was undone.' })
         return
       }
       let recordId = rec.id
@@ -1301,12 +1522,24 @@ export const useSearch = create<SearchStore>((set, get) => {
         check()
       })
       if (!opened) return useUi.getState().sceneId === ref.sceneId ? 'The scene could not be opened.' : null
-      const b = useScene.getState().buffer!
-      const ms = findMatches(b.text, result.query, result.options)
-      if (!ms.length) return 'That text is not in the scene any more.'
-      const best = ms.reduce((a, m) => (Math.abs(m.from - from) < Math.abs(a.from - from) ? m : a))
-      useScene.getState().select(best.from, best.to)
-      return null
+      return selectNearest(useScene, result, from, 'scene')
+    },
+
+    goToEntry: async (ref, from) => {
+      const project = useProject.getState().state
+      const result = get().result
+      if (!project || !result) return 'The project is closed.'
+      const folder = project.folder
+      if (!project.bible.some((e) => e.id === ref.entryId)) return 'That entry is not in the story bible any more.'
+      const path = entryPath(ref.entryId)
+      // Opened here first, so an entry that can't be opened leaves the owner where they are.
+      if (!(await useEntry.getState().open(folder, path))) return useEntry.getState().loadError || 'It could not be opened. Settle the entry that is open first.'
+      // (Another open of the same file may still be reading it.)
+      if (!(await whenOpen(useEntry, folder, path))) return useEntry.getState().loadError || 'It could not be opened. Try again.'
+      if (useProject.getState().state?.folder !== folder) return null
+      useUi.getState().requestEntry(ref.entryId)
+      useUi.getState().setTab('bible')
+      return selectNearest(useEntry, result, from, 'entry')
     }
   }
 })

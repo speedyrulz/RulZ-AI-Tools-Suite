@@ -105,7 +105,43 @@ start file or `start_app.ps1`.
 - Reloading or reopening the page brings a running search back with its controls.
 - A search that was running when you quit the app shows as **Cancelled** under Past searches; **Interrupted** means the app
   ended without shutting down (a crash, for example). Either way the matches it saved are kept.
-- The zip starts at once: it is made while it downloads. Its `matches.json` lists every match of the run.
+- The zip starts at once: it is made while it downloads. Its `matches.json` lists every match of the run (the ones you
+  [removed](#remove-wrong-matches) are marked there, and their pictures left out).
+
+</details>
+
+### Remove wrong matches
+
+Since 1.19.0. On a finished search, **Remove** on a card takes a wrong or unwanted picture out of the search. **Show
+removed** brings the removed cards back into view, dimmed, each with **Restore**.
+
+<details>
+<summary>What leaves a removed picture out, and where the list is kept</summary>
+
+- Remove is for the whole search, every description. It does not mark the picture **Wrong**.
+- Left out: the counts, the zip, the training export and its estimate, **Send to Image Preparer**, workflow job results,
+  the match count under Past searches and **Re-check this run**. **Run again, new images only** still counts the picture
+  as seen.
+- It stays in the **Review** tab, labelled *Removed*, where you can still mark it.
+- The picture file and `matches.json` are not touched. The list is `removed.json` in the search's folder.
+- If that list can't be read (damaged, held by another program, or from a newer version), the search shows every picture
+  and says why. The zip, export, Send to and re-check are refused until it can be read.
+- A damaged list is kept as `removed.json.bad-<date>-<time>` when your next **Remove** starts a new one.
+
+</details>
+
+### Sort the matches
+
+Since 1.19.0. **Sort by**, next to the confidence slider, orders the cards: **Order found** (the default), confidence,
+size or source page.
+
+<details>
+<summary>How the order works</summary>
+
+- With a description chosen, confidence is that description's, as on the card.
+- Pictures with no size or source page go last. Equal ones stay in the order found.
+- It works while a search runs, and on past searches. The browser remembers the choice.
+- It changes the view only (Review's matches follow it), never the zip, an export or the files.
 
 </details>
 
@@ -230,6 +266,13 @@ On by default. For each picture the app first tries the full-size original and f
 The original is the image file a thumbnail links to, or the address with the site's resize markers removed: Wikimedia,
 WordPress `-300x200`, Shopify, Google/Blogger, `?w=…` CDN parameters.
 
+Since 1.18.0 it also finds:
+
+- the picture file a background-picture tile links to;
+- the addresses galleries keep in `data-full`, `data-zoom-image` and similar attributes;
+- plain text links that lead straight to a picture file. Of links that differ only by a size in the file name
+  (`-1024x768`), only the largest is downloaded.
+
 The page's own copy is also used when the site answers with a tiny or "not available" picture. Pictures served as AVIF
 are kept like any other format.
 
@@ -254,6 +297,25 @@ same site.
   `/gallery/dogs/` or the site's home page.
 - On or off, a link that redirects off the site (or out of the folder) is skipped once the crawler sees where it landed.
   So is a page **Respect robots.txt** rules out at its new address. They count as *pages skipped*.
+
+</details>
+
+### Follow Next page links
+
+Since 1.18.0, ticked for a new search. The "next page", "older posts" or "load more" links of a gallery are read on
+without counting toward Max link depth. Max pages and Max images still apply.
+
+<details>
+<summary>How next pages are read</summary>
+
+- It works even with Max link depth 0.
+- The start page's next pages take turns with the other links, so a small Max pages reads some of both. A next link found
+  on any other page waits with the ordinary links.
+- Stay in this folder, robots.txt and your link patterns apply: an *Only follow links containing* pattern such as
+  `/photos/` can stop the next pages at `/page/2`.
+- Buttons that are not links are not pressed.
+- *Next pages followed* counts them.
+- Searches made or queued before 1.18.0, and workflow steps, run without it.
 
 </details>
 
@@ -337,6 +399,26 @@ Then, in a second window, also in the app folder:
 Expand-Archive "<the zip>" labeled
 .venv\Scripts\python.exe image_detection\scripts\eval_labeled.py --dir labeled   # precision and recall against your marks
 ```
+
+</details>
+
+### Suggested confidence
+
+Since 1.19.0. In the **Review** tab, once 3 pictures of a description are marked **Right** and 3 **Wrong**, a box shows how
+well the search's confidence separates them, and suggests a better one.
+
+- **Precision:** of the marked pictures that confidence would keep, how many are right.
+- **Recall:** of the pictures you marked Right, how many it keeps.
+
+<details>
+<summary>How it is worked out, and Use this confidence</summary>
+
+- Only the pictures you marked are measured, so the figures are a guide, not a promise for the rest.
+- The suggestion is the confidence with the best balance of the two (the F1 score).
+- A picture the model said no to is never kept, so one marked Right lowers recall at every confidence.
+- **Use this confidence** moves the Matches slider and is what **Re-check this run** then uses; **Clear** puts the
+  re-check back to the search's own. Below that, it applies to the re-check only. Nothing saved changes.
+- Removed pictures count in the figures, but a re-check leaves them out, so its result can differ.
 
 </details>
 

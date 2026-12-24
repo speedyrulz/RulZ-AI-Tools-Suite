@@ -19,6 +19,7 @@ import {
 } from '../lib/create'
 import { guard, notifyError, notifyInfo } from '../lib/notify'
 import { variationSeeds } from '../lib/promptHelper'
+import { clampClips, takeSeeds } from '../lib/takes'
 import { defaultExtendLength, modeOfTask, recipeForMode, snapExtendLength, type VideoMode, type VideoSeedMode } from '../lib/video'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
@@ -57,7 +58,10 @@ interface VideoState {
   adapter: string
   seedMode: VideoSeedMode
   seed: number
+  /** The seed "Same as last" goes on from: the first clip's of the last run. */
   lastSeed: number | null
+  /** How many clips Generate makes of these settings, each with its own seed (1..CLIPS_MAX). */
+  clips: number
   gpu: GpuChoice
   loras: LoraEntry[]
   reference: VideoReference | null
@@ -70,6 +74,13 @@ interface VideoState {
   checks: RecipeCheck[] | null
   submitting: boolean
   batchId: string | null
+  /** The batch is the prompt helper's variations: its clips are told apart by prompt, not by seed. */
+  byPrompt: boolean
+  /** The clips of `batchId` as the library has them now, oldest first. */
+  batchClips: LibraryItem[]
+  /** Clips of this batch were filed and none is left: they were deleted. */
+  batchGone: boolean
+  keeping: boolean
   note: string | null
 
   recipe: () => RecipeSummary | undefined
@@ -82,6 +93,11 @@ interface VideoState {
   setAdapter: (file: string) => void
   setSeedMode: (m: VideoSeedMode) => void
   setSeed: (n: number) => void
+  setClips: (n: number) => void
+  /** Reads the batch's clips from the library again, so deletes made elsewhere are seen. `filed`: clips of it have arrived. */
+  loadBatch: (filed?: boolean) => Promise<void>
+  /** Moves the other clips of this batch to the Recycle Bin. `others` is what the user was told about. */
+  keepOnly: (keepId: string, others: string[]) => Promise<void>
   setGpu: (g: GpuChoice) => void
   addLora: (info: LoraInfo) => void
   removeLora: (file: string) => void
@@ -135,6 +151,11 @@ const CLIP_GONE_NOTE = 'The clip this was extended from is not stored any more. 
 /** Counts the moves that make an earlier, slower answer stale (a newer open, Use these settings, or a mode change). */
 let openTicket = 0
 let checkTicket = 0
+let batchTicket = 0
+/** A new batch starts with an empty strip. */
+const newBatch = (batchId: string, byPrompt = false): Partial<VideoState> => ({ batchId, byPrompt, batchClips: [], batchGone: false })
+/** More than a batch of the Video page can hold (8 clips, or the helper's variations). */
+const BATCH_QUERY_LIMIT = 64
 /** What a check is about: the mode (its recipe) and the adapter file. An answer is good while this is unchanged. */
 const choiceKey = (s: { mode: string; adapter: string }): string => JSON.stringify([s.mode, s.adapter])
 
@@ -150,6 +171,7 @@ export const useVideo =create<VideoState>()((set, get) => ({
   seedMode: 'random',
   seed: 0,
   lastSeed: null,
+  clips: 1,
   gpu: 'both',
   loras: [],
   reference: null,
@@ -159,6 +181,10 @@ export const useVideo =create<VideoState>()((set, get) => ({
   checks: null,
   submitting: false,
   batchId: null,
+  byPrompt: false,
+  batchClips: [],
+  batchGone: false,
+  keeping: false,
   note: null,
 
   recipe: () => recipeForMode(useCatalog.getState().recipes, get().mode),
@@ -194,6 +220,41 @@ export const useVideo =create<VideoState>()((set, get) => ({
   setSeedMode: (seedMode) => set({ seedMode }),
   setSeed: (seed) => set({ seed }),
   setGpu: (gpu) => set({ gpu }),
+  setClips: (n) => set({ clips: clampClips(n) }),
+
+  loadBatch: async (filed = false) => {
+    const batchId = get().batchId
+    if (!batchId) return
+    const ticket = ++batchTicket
+    const page = await guard(() => api().library.query({ batchId, kind: 'video', sort: 'oldest', limit: BATCH_QUERY_LIMIT }))
+    if (!page || ticket !== batchTicket || get().batchId !== batchId) return
+    set({ batchClips: page.items, batchGone: filed && page.items.length === 0 })
+  },
+  keepOnly: async (keepId, others) => {
+    const batchId = get().batchId
+    if (!batchId || get().keeping) return
+    set({ keeping: true })
+    try {
+      // Read again first: the dialog may have been open while something else was deleted.
+      const page = await api().library.query({ batchId, kind: 'video', limit: BATCH_QUERY_LIMIT })
+      const there = new Set(page.items.filter((i) => i.batchId === batchId).map((i) => i.id))
+      if (!there.has(keepId)) {
+        notifyError(new Error('The clip to keep is not in the library any more, so nothing was moved.'))
+        return
+      }
+      const ids = others.filter((id) => id !== keepId && there.has(id))
+      if (ids.length === 0) return
+      const res = await api().library.trash(ids)
+      const clips = (n: number): string => `${n} ${n === 1 ? 'clip' : 'clips'}`
+      if (res.failed.length > 0) notifyError(new Error(`${clips(res.failed.length)} could not be moved to the Recycle Bin and stayed: ${res.failed[0].error}`))
+      else notifyInfo(`${clips(res.trashed.length)} moved to the Recycle Bin.`)
+    } catch (e) {
+      notifyError(e)
+    } finally {
+      set({ keeping: false })
+      await get().loadBatch()
+    }
+  },
 
   addLora: (info) => {
     if (get().loras.some((l) => l.file === info.file)) return
@@ -340,12 +401,18 @@ export const useVideo =create<VideoState>()((set, get) => ({
       }
       const f = get()
       const seed = f.seedMode === 'fixed' ? f.seed : f.seedMode === 'last' ? (f.lastSeed ?? randomSeed()) : randomSeed()
-      const settings = get().buildSettings(seed)
-      if (!settings) return false
       const sourceItemId = sourceItemOf(f)
-      const req: BatchRequest = { settings, count: 1, seedMode: 'fixed', gpu, ...(sourceItemId ? { sourceItemId } : {}) }
-      const res = await api().queue.submit(req)
-      set({ batchId: res.batchId, lastSeed: seed, note: null })
+      const jobs: { settings: JobSettings }[] = []
+      for (const s of takeSeeds(f.seedMode === 'random' ? 'random' : 'count', seed, f.clips)) {
+        const settings = get().buildSettings(s)
+        if (!settings) return false
+        jobs.push({ settings })
+      }
+      const link = sourceItemId ? { sourceItemId } : {}
+      // One clip goes the plain way. Several go as a list with their seeds: a batch of one seed mode cannot hold them.
+      const one: BatchRequest = { settings: jobs[0].settings, count: 1, seedMode: 'fixed', gpu, ...link }
+      const res = jobs.length === 1 ? await api().queue.submit(one) : await api().queue.submitList({ jobs, gpu, ...link })
+      set({ ...newBatch(res.batchId), lastSeed: seed, note: null })
       return true
     } catch (e) {
       notifyError(e)
@@ -390,7 +457,7 @@ export const useVideo =create<VideoState>()((set, get) => ({
       // like generate(): a clip made from a gallery picture or clip keeps the link to it
       const sourceItemId = sourceItemOf(f)
       const res = await api().queue.submitList({ jobs, gpu, ...(sourceItemId ? { sourceItemId } : {}) })
-      set({ batchId: res.batchId, lastSeed: first, note: null })
+      set({ ...newBatch(res.batchId, true), lastSeed: first, note: null })
       notifyInfo(`Queued ${prompts.length} ${prompts.length === 1 ? 'clip' : 'clips'}, one for each prompt. They are in the Queue.`)
       return true
     } catch (e) {
@@ -467,7 +534,7 @@ export const useVideo =create<VideoState>()((set, get) => ({
         return false
       }
       const res = await api().queue.submit(newSeedRequest(item, selectOnlineIds(useServers.getState())))
-      set({ batchId: res.batchId })
+      set(newBatch(res.batchId))
       useApp.getState().setPage('video')
       notifyInfo('Queued one clip. It is in the Queue.')
       return true

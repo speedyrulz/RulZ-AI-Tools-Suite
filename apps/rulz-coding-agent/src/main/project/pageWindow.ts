@@ -8,6 +8,7 @@ import { encodeRaster } from '../agent/imageProcess'
 import { rasterOf } from './nativeImages'
 import {
   fileUrlInside,
+  isNetworkFileUrl,
   PAGE_ACT_SCRIPT,
   PAGE_COLLECT_SCRIPT,
   PAGE_SNAPSHOT_SCRIPT,
@@ -111,9 +112,9 @@ function isLocal(url: string, target: PageTarget): boolean {
 }
 
 /** Every request check_page's filters look at. */
-const FILTER_URLS = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }
-/** The filter of a page whose files are limited (a coding practice page, a picture for the phone) looks at files too. */
-const FILE_FILTER_URLS = { urls: [...FILTER_URLS.urls, 'ftp://*/*', 'file:///*', 'file://*/*'] }
+const FILTER_URLS = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file:///*', 'file://*/*'] }
+/** The filter of a page whose files are limited (a coding practice page, a picture for the phone) looks at ftp too. */
+const LIMITED_FILTER_URLS = { urls: [...FILTER_URLS.urls, 'ftp://*/*'] }
 
 /** Requests that exist to send something (fetch/XHR, beacons, CSP reports), whatever their method. */
 const SENDING_TYPES = new Set(['xhr', 'ping', 'cspReport', 'webSocket'])
@@ -155,7 +156,7 @@ export interface CheckPageOptions {
   size?: { width: number; height: number }
   /**
    * Which file: addresses the page, its frames, pictures, styles, scripts and so on may load, the page itself included. For the
-   * phone's picture of the app: web requests keep the rules of a normal check. Unset: files are not looked at.
+   * phone's picture of the app: web requests keep the rules of a normal check. Unset: only files on other computers are refused.
    */
   allowFile?: (url: string) => Promise<boolean>
 }
@@ -260,6 +261,10 @@ export async function checkPageInWindow(
       const refuse = (): void => block(d.resourceType === 'subFrame' ? { kind: 'frame', url, step: stepOf() } : { kind: 'request', url, method: (d.method || 'GET').toUpperCase(), step: stepOf() })
       void opts.allowFile(url).then((ok) => (ok ? callback({}) : refuse()), refuse)
       return
+    }
+    // A file on another computer (a network share) is never asked for, unless the project itself is there.
+    if (!url.startsWith(target.allowedPrefix) && isNetworkFileUrl(url)) {
+      return block(d.resourceType === 'subFrame' ? { kind: 'frame', url, step: stepOf() } : { kind: 'request', url, method: (d.method || 'GET').toUpperCase(), step: stepOf() })
     }
     if (d.resourceType === 'subFrame' && !url.startsWith(target.allowedPrefix)) return block({ kind: 'frame', url, step: stepOf() })
     const method = (d.method || 'GET').toUpperCase()
@@ -522,7 +527,7 @@ export async function checkPageInWindow(
     ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false))
     ses.on('will-download', preventDownload)
     downloadsHooked = true
-    ses.webRequest.onBeforeRequest(target.practiceFolder || opts.allowFile ? FILE_FILTER_URLS : FILTER_URLS, filter)
+    ses.webRequest.onBeforeRequest(target.practiceFolder || opts.allowFile ? LIMITED_FILTER_URLS : FILTER_URLS, filter)
     installed.beforeRequest = true
     ses.webRequest.onCompleted((d) => {
       if (d.statusCode >= 400 && d.resourceType !== 'mainFrame') addFailure(d.url, `status ${d.statusCode}`)

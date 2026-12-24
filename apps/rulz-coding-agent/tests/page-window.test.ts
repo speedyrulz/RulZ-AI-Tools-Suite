@@ -237,11 +237,11 @@ describe('check_page window', () => {
     const report = await checkPageInWindow(page, 0, undefined, [], { allowFile })
     expect(got).toEqual({ ...web, ...Object.fromEntries(kinds.map((k) => [k, [{}, { cancel: true }, { cancel: true }]])) })
     expect(report.blocked).toContainEqual({ kind: 'request', url: 'file:///C:/app/.env', method: 'GET', step: undefined })
-    // The filter is asked about files only when they are limited: an ordinary check stays as it was.
-    expect(fake.filterUrls).toEqual([expect.arrayContaining(['file:///*', 'file://*/*']), expect.not.arrayContaining(['file:///*'])])
+    // ftp is looked at only when files are limited: an ordinary check stays as it was.
+    expect(fake.filterUrls).toEqual([expect.arrayContaining(['file:///*', 'file://*/*', 'ftp://*/*']), expect.not.arrayContaining(['ftp://*/*'])])
     fake.filterUrls.length = 0
     await checkPageInWindow(page, 0, undefined)
-    for (const urls of fake.filterUrls) expect(urls).toEqual(['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'])
+    for (const urls of fake.filterUrls) expect(urls).toEqual(['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file:///*', 'file://*/*'])
     expect(got).toMatchObject(web)
   })
 
