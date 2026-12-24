@@ -333,14 +333,23 @@ needs likeness probes (face and/or body references).
 **The cost.** Every row trains all the steps (nothing is dropped early), so the dialog shows rows x steps and the time and
 cost for that.
 
-**Seeds.** One race is one seed, which is weak evidence: tick **Also save a second-seed copy** to get the same race on seed
-1234 (or 42), and trust a row only when it is ahead on both.
+**Seeds.** One race is one seed, which is weak evidence, so tick **Also run the second seed**: both seeds (42 and 1234) are
+saved or queued, and steps, time and cost cover both. If only the first could be queued, **Queue seed 2 only** adds the
+other one later; it is still there after a restart, for 14 days.
 
 **Saving and queueing.** Save, Validate and Queue work as on the page, and RulZ AI Trainer checks the race before it is
 queued.
 
 **The result.** On the Runs tab a race run gets a **Race verdict** card: each row's mean, its gap to `current`, the ruler,
 and ahead / behind / too close to call; it never names a winner when the gap is too small.
+
+**Both seeds.** When both seeds are found, a **Both seeds** card gives one answer per row: ahead or behind only when both
+seeds agree, else too close to call or *seeds disagree*. It is preliminary until both runs trained to the end. The two runs
+must use the same person's folders and the same settings.
+
+**Using it.** The result is kept in `races.json` beside `settings.json` (it stays on this PC), and the raced setting on the
+Recommend tab shows it: *Your race on this person (2 seeds): ...*. With a winner for the same person, **Use this side** sets
+only the settings that side changes, after RulZ AI Trainer checked the config, and **Undo** takes it back.
 
 **Sides that cannot race in one run** (the dialog says why):
 

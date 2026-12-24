@@ -226,7 +226,10 @@ The race needs likeness probes, and it costs more than one run: every row trains
 - **The twin is the noise ruler:** two equal runs drift a few points apart, so a gap counts only when it is larger than
   the twin's and at least 4 points of mean combined likeness over the second half of the run.
 - **Cost:** nothing is dropped early. The dialog shows rows x steps with the time and cost.
-- **One race is one seed:** tick **Also save a second-seed copy** and trust a row only when it is ahead on both.
+- **One race is one seed:** tick **Also run the second seed** (0.42.0) to save or queue both; steps, time and cost cover
+  both. If only the first could be queued, **Queue seed 2 only** adds the other later.
+- **Using the result:** when both seeds are done, the setting's row shows the result, and **Use this side** takes the
+  winner's settings for the same person (**Undo** takes it back).
 - **Save, Validate and Queue** work as for the normal config; **Queue on vast.ai** checks the race in the trainer first.
 
 Some sides cannot race in one run, and the dialog says why:

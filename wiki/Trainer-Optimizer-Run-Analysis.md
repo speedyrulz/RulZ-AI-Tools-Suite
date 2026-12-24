@@ -139,6 +139,10 @@ call**. It is one seed, and the card names the seed to race next.
 
 </details>
 
+Since 0.42.0 a **Both seeds** card follows when the other seed's run is found. A row is **ahead** or **behind** only when
+both seeds say so; else it is too close to call, or the seeds disagree. It is preliminary until both runs trained to the
+end. The final result is shown on the Recommend tab.
+
 ### Samples
 
 The **Samples** section shows the run's sample images step by step, with the step of the best checkpoint marked, so you can see how the pictures changed around it.

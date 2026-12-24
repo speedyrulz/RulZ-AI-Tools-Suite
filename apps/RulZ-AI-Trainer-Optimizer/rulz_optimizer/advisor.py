@@ -388,6 +388,8 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
             why, conf = scrub_paths(str(c.why or "")), _choice_confidence(c)  # from the knowledge, but for a run's own
             if _g(c, "origin") == "your_run":
                 why, conf = private.text(why), private.text(conf)
+            elif _g(c, "origin") == "race_side" and _g(c, "confidence") is None:
+                why, conf = "Chosen by the user.", ""  # nothing from races.json is sent
             why = why.replace("|", "/").replace("\n", " ")
             out.append(f"| {key} | {_fmt_value(private.value(key, c.value))} | {conf} | {why} |")
         out += [""] + [f"- warning: {private.text(scrub_paths(str(w)))}" for w in (_g(rec, "warnings", []) or [])]
