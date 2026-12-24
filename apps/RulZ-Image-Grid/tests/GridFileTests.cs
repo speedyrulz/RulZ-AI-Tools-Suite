@@ -176,6 +176,15 @@ static class GridFileTests
         Check(saved[3].Width == 123 && saved[3].Height == 4567 && saved[3].Orientation == 6 && saved[3].Full == cells[3].Image.Path, "size, orientation and path are kept");
         if (folder != null) Check(saved[0].Relative == "a.png" && saved[2].Relative == @"sub\b.jpg", "with the way from the grid file");
         Check(saved[4].Relative == null && saved[5].Relative == null && saved[5].Full == @"\\srv\share\d.png", "and only the full path on another drive");
+        // Halves of surrogate pairs: .NET's reader would replace them, so it must never see one. Whole pairs it can have.
+        const string halves = "\uD800 \uDC00\uD800 \uFDD0 \uFDD0d800 \U0001F600 \\ud800";
+        json = GridFile.Compose(new GridState(new[] { At(near + "\\\uD83D.png", halves) }, new GridSettings { ColLabels = new List<string> { halves } }), path);
+        var grid = Parse(json);
+        Check(grid.Cells[0].Text == halves && grid.Settings.ColLabels[0] == halves && grid.Cells[0].Full == near + "\\\uD83D.png", "halves of characters come back, also in a file name");
+        string hidden = GridFile.HideHalves(json);
+        Check(!System.Text.RegularExpressions.Regex.IsMatch(hidden, @"(?<!\\)\\u[dD][89a-fA-F]"), "and the reader gets none: " + hidden);
+        Check(GridFile.HideHalves(@"""\uD83D\uDE00 \\ud800""") == @"""\uD83D\uDE00 \\ud800""", "whole pairs and written-out numbers are left alone");
+        json = GridFile.Compose(new GridState(cells, new GridSettings()), path);
         Check(json.IndexOf('\0') < 0 && json.StartsWith("{\n  \"format\": 3,"), "the format comes first");
     }
 

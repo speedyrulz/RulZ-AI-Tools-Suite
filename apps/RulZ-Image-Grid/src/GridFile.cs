@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Media;
@@ -164,6 +165,22 @@ namespace RulZImageGrid
             return Parse(data);
         }
 
+        // .NET's reader puts U+FFFD in place of half a surrogate pair, and then a file with one in its name isn't found again.
+        // So it gets such a half as this character, which no text has a use for, and the half's number; Real makes it whole.
+        const char Half = '\uFDD0';
+        static readonly Regex Halves = new Regex(@"\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}" + // a whole pair stays
+            @"|\\u(?<number>[dD][89a-fA-F][0-9a-fA-F]{2}|[fF][dD][dD]0)|\\.|\uFDD0", RegexOptions.Singleline);
+
+        internal static string HideHalves(string json)
+        {
+            if (json.IndexOf(Half) < 0 && json.IndexOf("\\ud", StringComparison.OrdinalIgnoreCase) < 0 && json.IndexOf("\\ufdd0", StringComparison.OrdinalIgnoreCase) < 0) return json;
+            return Halves.Replace(json, m => m.Groups["number"].Success ? Half + m.Groups["number"].Value : m.Value[0] == Half ? Half + "fdd0" : m.Value);
+        }
+
+        /// <summary>A text of the file as it was before <see cref="HideHalves"/>.</summary>
+        static string Real(string text) => text.IndexOf(Half) < 0 ? text
+            : Regex.Replace(text, Half + "([0-9a-fA-F]{4})", m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString());
+
         internal static SavedGrid Parse(byte[] data)
         {
             string json;
@@ -177,7 +194,7 @@ namespace RulZImageGrid
             if (json.Contains("\"\\/Date(")) throw NotAGrid(null);
 
             object root;
-            try { root = new JavaScriptSerializer { MaxJsonLength = MaxBytes, RecursionLimit = MaxDepth }.DeserializeObject(json); }
+            try { root = new JavaScriptSerializer { MaxJsonLength = MaxBytes, RecursionLimit = MaxDepth }.DeserializeObject(HideHalves(json)); }
             catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is FormatException || ex is OverflowException) { throw NotAGrid(ex); }
 
             // The format number comes before all else: nothing else is known about a newer file.
@@ -288,6 +305,7 @@ namespace RulZImageGrid
             foreach (var v in list)
             {
                 if (!(v is string text)) throw Damaged($"a line of \"{name}\" isn't text");
+                text = Real(text);
                 CheckText(text);
                 labels.Add(text);
             }
@@ -301,7 +319,7 @@ namespace RulZImageGrid
         }
 
         static string Optional(Dictionary<string, object> from, string name) =>
-            from.TryGetValue(name, out object v) && v != null ? v as string ?? throw Damaged($"\"{name}\" of an image isn't text") : null;
+            from.TryGetValue(name, out object v) && v != null ? Real(v as string ?? throw Damaged($"\"{name}\" of an image isn't text")) : null;
 
         static bool AsNumber(object v, out double number)
         {
