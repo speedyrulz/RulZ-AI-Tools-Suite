@@ -11,10 +11,12 @@ from typing import Any, Callable
 
 from nicegui import background_tasks, ui
 
-from .. import bridge, caption_check, estimate as estimate_mod, framing, marks, race, races, settings, trainer_keys, \
-    yourruns
+from .. import bridge, caption_check, estimate as estimate_mod, framing, marks, people, race, races, readiness, \
+    settings, trainer_keys, yourruns
 from . import common
 from .common import AppState, Output
+from .people_card import PeopleCard
+from .ready_card import ReadyCard
 
 
 CAPTION_FILES_SHOWN = 50  # file names listed under a caption issue before "and N more"
@@ -96,6 +98,10 @@ NOT_COMPARED_LINE = " It was compared with {then}, not with your current {now}."
 _busy_seeds: set[str] = set()  # second seeds being queued right now, in any tab
 _unclear_races: set[tuple[str, str]] = set()  # (races.json, race job) whose first seed may or may not be queued
 PAGE_CHANGED_LINE = "The page changed: nothing more was done."
+# after switching to another saved person: what an export started before says, without naming anyone
+SWITCHED_DONE_LINE = "An export started before you switched person has finished."
+SWITCHED_FAILED_LINE = "An export started before you switched person did not finish. Check the queue."
+HIDDEN_SEEDS_LINE = "Second seeds waiting for other datasets: {n}. Pick that person to see them."
 # the dataset check under the scan
 NO_CHECK_LINE = "No dataset check yet."
 CHECK_STALE_LINE = "The photos changed since this check."
@@ -133,6 +139,7 @@ class DatasetCheck:
         self.cancel_flag = False
         self.prog: dict[str, Any] = {"fraction": 0.0, "text": ""}
         self.bar = self.ptext = self.timer = None
+        self.on_change: Callable[[], None] | None = None  # the page's summary follows every redraw
         with self.box:
             with ui.row().classes("items-center gap-2 no-wrap"):
                 ui.icon("fact_check").classes("rz-sec-icon")
@@ -165,7 +172,26 @@ class DatasetCheck:
             self.results[key] = res if isinstance(res, dict) else {"ok": False, "message": "No answer."}
             self.draw(key)
 
+    def states(self) -> list[tuple]:
+        """(folder name, readiness state, framing view or None) of every folder."""
+        out = []
+        for key in self.cols:
+            res = self.results.get(key)
+            view = None
+            if self.running == key or res is None:
+                state = readiness.RUNNING
+            elif not res.get("ok"):
+                state = readiness.NOT_RUN
+            else:
+                view = framing.framing_view(res.get("report"), self.knowledge)
+                state = readiness.NOT_RUN if not view.has_report else \
+                    readiness.OUT_OF_DATE if view.stale else readiness.DONE
+            out.append((Path(key).name or key, state, view))
+        return out
+
     def draw(self, key: str) -> None:
+        if self.on_change is not None:
+            self.on_change()
         col = self.cols.get(key)
         if col is None or col.is_deleted:
             return
@@ -304,6 +330,14 @@ def build(state: AppState) -> None:
     applied: list[dict[str, Any]] = []
     raced: dict[str, Any] = {"data": {}}  # races.json as last read
     pending: dict[str, dict] = {}  # id (the races.json key) -> a second seed that still has to be queued
+    # saved people: pick = bumped by every pick (an export from before then says nothing about its files); only = after
+    # a pick, the dataset folders whose second seeds may be shown
+    person: dict[str, Any] = {"pick": 0, "only": None, "filling": False}
+    scanning = {"gen": 0, "on": False}  # the newest scan: a slower, older one is thrown away
+    captions: dict[str, Any] = {"state": readiness.NOT_RUN, "issues": [], "warning": ""}
+    checks: dict[str, Any] = {"view": None}  # the DatasetCheck on the page
+    ready: dict[str, Callable[[], None]] = {"draw": lambda: None}  # set once every field exists
+    dialogs: list[Any] = []  # the race and apply dialogs, closed when another person is picked
 
     head: dict[str, Any] = {}  # the new look's page header: its line under the title
 
@@ -415,6 +449,7 @@ def build(state: AppState) -> None:
             scan_btn = common.secondary_button("Scan folders", "search")
             scan_spinner = ui.spinner(size="sm")
             scan_spinner.set_visibility(False)
+        ready_card = ReadyCard(lambda word: trigger_in.set_value(word), lambda: detect_vram())
         scan_box = ui.column().classes("w-full gap-2")
         caption_box = ui.column().classes("w-full gap-2")  # the caption issues of the scan, under its results
         caption_slot = {"n": 0}  # the newest caption check: an older, slower one is dropped
@@ -457,6 +492,7 @@ def build(state: AppState) -> None:
             check_slot["n"] += 1
             mine = check_slot["n"]
             check_box.clear()
+            checks["view"] = None
             if state.scan is None or not state.folders:
                 return
             trainer = common.get_trainer()
@@ -473,6 +509,8 @@ def build(state: AppState) -> None:
 
             view = DatasetCheck(check_box, state.folders, trainer, knowledge, resolutions,
                                 lambda: check_slot["n"] == mine)
+            view.on_change = lambda: ready["draw"]()
+            checks["view"] = view
             background_tasks.create(view.load())
 
         def refresh_captions() -> None:
@@ -483,8 +521,12 @@ def build(state: AppState) -> None:
             sc, box = state.scan, caption_box
             if sc is None:
                 box.clear()
+                captions.update(state=readiness.NOT_RUN, issues=[], warning="")
+                ready["draw"]()
                 return
             trigger = (trigger_in.value or "").strip() or None
+            captions.update(state=readiness.RUNNING, issues=[], warning="")
+            ready["draw"]()
 
             async def run_check() -> None:
                 if mine != caption_slot["n"]:
@@ -497,6 +539,9 @@ def build(state: AppState) -> None:
                     failed = ""
                 if mine != caption_slot["n"]:
                     return
+                captions.update(state=readiness.NOT_RUN if failed else readiness.DONE, issues=issues,
+                                warning=dataset_scan.trigger_warning(sc.trigger_found, trigger) or "")
+                ready["draw"]()
                 box.clear()
                 with box:
                     warning = dataset_scan.trigger_warning(sc.trigger_found, trigger)
@@ -528,31 +573,51 @@ def build(state: AppState) -> None:
             if not folders:
                 ui.notify("Enter at least one dataset folder.", type="warning")
                 return
+            scanning.update(gen=scanning["gen"] + 1, on=True)
+            mine = scanning["gen"]
             scan_btn.disable()
             rec_btn.disable()  # a recommendation made while the scan runs would be for the old dataset
             reset_result()  # and the old Export card is for the old dataset: hide it while the scan runs
             check_slot["n"] += 1  # the old dataset's check stops, and goes
             check_box.clear()
+            checks["view"] = None
             scan_spinner.set_visibility(True)
+            ready["draw"]()
             try:
                 missing = await common.io(_missing_folders, folders)
+                if mine != scanning["gen"]:
+                    return  # another person was picked: this scan is not for the page any more
                 if missing:
                     ui.notify("Not a folder: " + ", ".join(missing), type="negative")
                     return
                 trigger = (trigger_in.value or "").strip() or _trigger_from(folders)
-                state.scan = await common.io(dataset_scan.scan, folders)
+                found = await common.io(dataset_scan.scan, folders)
+                if mine != scanning["gen"]:
+                    return
+                state.scan = found
                 state.folders = folders
+                if person["only"] is not None and not people.norm_set(folders) <= person["only"]:
+                    _missing, person["only"] = await common.io(look_at, [str(f) for f in folders])
+                    if mine != scanning["gen"]:
+                        return
+                    draw_pending()
                 if not trigger_in.value:
                     trigger_in.set_value(trigger)
                 settings.get().last["folders"] = [str(f) for f in folders]
                 settings.get().last["trigger"] = trigger_in.value or ""
                 settings.save_quietly()
             except Exception as e:  # noqa: BLE001
-                ui.notify(f"Scan failed: {e}", type="negative")
+                if mine == scanning["gen"]:
+                    ui.notify(f"Scan failed: {e}", type="negative")
             finally:
-                scan_btn.enable()
-                rec_btn.enable()
-                scan_spinner.set_visibility(False)
+                if mine == scanning["gen"]:
+                    scanning["on"] = False
+                    scan_btn.enable()
+                    rec_btn.enable()
+                    scan_spinner.set_visibility(False)
+                    ready["draw"]()
+            if mine != scanning["gen"]:
+                return
             show_scan()
             state.changed()
 
@@ -620,7 +685,8 @@ def build(state: AppState) -> None:
     with rec_grid:
         inputs_col = ui.column().classes("rz-rec-inputs w-full gap-3")
         results_col = ui.column().classes("rz-rec-results w-full gap-3")
-    for card in (model_card, dataset_card, goals_card):
+    people_card = PeopleCard(lambda entry: pick_person(entry))
+    for card in (people_card.card, model_card, dataset_card, goals_card):
         card.move(inputs_col)
     result_box.move(results_col)
     export_card.move(results_col)
@@ -750,10 +816,12 @@ def build(state: AppState) -> None:
         common.promote(save_btn, False)
         promote_rec(True)
         show_empty()
+        ready["draw"]()
 
     def show_result() -> None:
         result_box.clear()
         show_empty()
+        ready["draw"]()
         rec = state.rec
         if rec is None:
             return
@@ -991,6 +1059,7 @@ def build(state: AppState) -> None:
         it could not be checked) or None."""
         busy = {"on": False}
         with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+            dialogs.append(dialog)
             ui.label(title).classes("rz-dialog-title")
             body()
             if common.get_trainer() is None:
@@ -1100,6 +1169,11 @@ def build(state: AppState) -> None:
         rec_btn.disable()
         scan_btn.disable()  # a scan started now would change the dataset under this recommendation
         started = newest["n"]
+        picked = person["pick"]
+        who = {"folders": [str(f) for f in common.parse_folders(folders_box.value)],
+               "trigger": (trigger_in.value or "").strip(), "model": state.model_id,
+               "variant": variant_select.value or "", "goal": goal.value, "focus": focus.value, "target": target.value,
+               "vram_gb": vram.value, "base_config": base_cfg.value or ""}
         # before any await: a history answer for the recommendation shown until now is dropped from here on
         begin_yours()
         draw_yours()
@@ -1117,8 +1191,9 @@ def build(state: AppState) -> None:
                 background_tasks.create(load_yours(begin_yours()))
             return
         finally:
-            rec_btn.enable()
-            scan_btn.enable()
+            if not scanning["on"]:  # a person picked meanwhile is being scanned: the scan turns them on again
+                rec_btn.enable()
+                scan_btn.enable()
         if started != newest["n"]:
             return  # the model or the dataset changed meanwhile: this result is for the old one
         state.rec = rec
@@ -1141,6 +1216,8 @@ def build(state: AppState) -> None:
         background_tasks.create(refresh_estimates(rec))
         background_tasks.create(load_yours(mine_yours))
         background_tasks.create(load_races())
+        if who["folders"]:
+            background_tasks.create(save_person(who, picked))
 
     rec_btn.on_click(do_recommend)
 
@@ -1247,10 +1324,14 @@ def build(state: AppState) -> None:
             ui.notify("An export is still running.", type="warning")
             return
         hold_buttons()
+        picked = person["pick"]
         try:
             text, ok, _job, _unclear = await export_one(kind, job, lambda p, overwrite: save_yaml(rec, job, p, overwrite),
                                               still=lambda: state.rec is rec)
-            if state.rec is rec:
+            if picked != person["pick"]:
+                written.clear()
+                say_switched(ok)
+            elif state.rec is rec:
                 out.show(text, ok)
             else:  # a line under another recommendation would read as if it were about that one
                 written.clear()
@@ -1361,6 +1442,7 @@ def build(state: AppState) -> None:
                     "header": header(rec) + f"\nRace of {key}: {', '.join(names)}"}
 
         with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4").style("width: 720px; max-width: 92vw"):
+            dialogs.append(dialog)
             ui.label(f"Race these: {key}").classes("rz-dialog-title")
             ui.label(f"The recommendation uses {key} = {common.fmt_value(current.value) if current else '?'} (the "
                      "current row). Each side below trains as its own row on the same images and the same noise, and "
@@ -1502,6 +1584,7 @@ def build(state: AppState) -> None:
             if export_lock["n"] or not still():
                 return
         hold_buttons()
+        picked = person["pick"]
         entry_key = None
         try:
             seed1, seed2 = plan["seeds"]
@@ -1571,6 +1654,9 @@ def build(state: AppState) -> None:
                     "config2": config2, "header": plan["header"], "folders": plan["folders"],
                     "sent_ok": plan["sent_ok"], "unclear": unclear2}
                 draw_pending()
+            if picked != person["pick"]:
+                say_switched(ok)
+                return
             out.show(text, ok)
             ui.notify(text.splitlines()[0], type="positive" if ok else "warning")
         finally:
@@ -1590,13 +1676,22 @@ def build(state: AppState) -> None:
                                 lambda p, overwrite: export.write(cfg, p, plan["header"], overwrite=overwrite),
                                 still, vast_folders=plan["folders"], validate_vast=True, approved=plan["sent_ok"])
 
+    def may_show(item: dict) -> bool:
+        """After a saved person was picked, only the second seeds of that dataset are shown."""
+        return person["only"] is None or people.norm_set(item["folders"]) <= person["only"]
+
     def draw_pending(message: str = "") -> None:
         """The second seeds still to queue. Its own box: it stays when the model or the recommendation changes."""
         pending_box.clear()
         with pending_box:
             if message:
                 ui.label(message).classes("text-sm rz-pre")
+            hidden = sum(not may_show(item) for item in pending.values())
+            if hidden:
+                ui.label(HIDDEN_SEEDS_LINE.format(n=hidden)).classes("text-sm rulz-muted")
             for ident, item in pending.items():
+                if not may_show(item):
+                    continue
                 seed1, seed2 = item["seeds"]
                 with ui.card().classes("rulz-card w-full gap-2 p-3.5"):
                     ui.label(f"Race {item['name']}: seed {seed1} is queued, seed {seed2} is not.").classes("text-sm")
@@ -1695,13 +1790,137 @@ def build(state: AppState) -> None:
             if ok is not True:
                 item["unclear"] = unclear
                 pending[ident] = item
-            draw_pending(text + problem)
+            draw_pending(text + problem if may_show(item) else "")
             ui.notify(f"Seed {seed2} is queued." if ok is True else f"Seed {seed2} is not queued.",
                       type="positive" if ok is True else "warning")
         finally:
             release_buttons()
 
     background_tasks.create(load_pending())
+
+    # ------------------------------------------------------------------ saved people, and "Ready to train?"
+    def say_switched(ok: bool | None) -> None:
+        ui.notify(SWITCHED_DONE_LINE if ok else SWITCHED_FAILED_LINE, type="info" if ok else "warning")
+
+    async def save_person(who: dict, picked: int) -> None:
+        try:
+            key = await common.io(people.remember, who)
+        except Exception as e:  # noqa: BLE001 - the recommendation is there all the same
+            with results_col:
+                ui.notify(f"This person could not be saved: {e}", type="warning")
+            return
+        await people_card.load()
+        if picked == person["pick"] and people.norm_set(common.parse_folders(folders_box.value)) == \
+                people.norm_set(who["folders"]) and (trigger_in.value or "").strip() == who["trigger"]:
+            people_card.show(key)
+
+    def look_at(folders: list[str]) -> tuple[list[str], frozenset]:
+        """(the folders that are not there, the folders as typed and as they resolve). Blocking."""
+        names = set(people.norm_set(folders))
+        for f in folders:
+            try:
+                names.add(people.norm(Path(f).resolve()))
+            except (OSError, RuntimeError):
+                pass
+        return _missing_folders([Path(f) for f in folders]), frozenset(names)
+
+    async def pick_person(entry: dict) -> None:
+        with results_col:  # a background task has no place of its own for the notices of the scan
+            await fill_for(entry)
+
+    async def fill_for(entry: dict) -> None:
+        """Everything of the person shown until now goes first, then the fields are filled and the folders scanned."""
+        person["pick"] += 1
+        mine = person["pick"]
+        scanning.update(gen=scanning["gen"] + 1, on=False)  # a scan still running is not for this page any more
+        for dialog in dialogs:
+            if not dialog.is_deleted:
+                dialog.submit(None)
+        dialogs.clear()
+        reset_result()
+        state.scan, state.folders, state.goals = None, [], None
+        show_scan()
+        refresh_captions()  # with no scan these two empty their boxes and drop a check still running
+        refresh_check()
+        out.show("")
+        auto_job["name"] = ""
+        job_in.set_value("")
+        person["only"] = people.norm_set(entry["folders"])
+        draw_pending()
+        state.changed()
+        scan_btn.enable()
+        rec_btn.enable()
+        scan_spinner.set_visibility(False)
+
+        person["filling"] = True  # the fields change one by one: the picked name stays meanwhile
+        said = []
+        if entry["model"] in model_select.options:
+            model_select.set_value(entry["model"])
+            if entry["variant"] in variant_select.options:
+                variant_select.set_value(entry["variant"])
+            else:
+                variant_select.set_value(None)  # nothing of the person shown before stays
+                if entry["variant"]:
+                    said.append(f"The saved variant {entry['variant']} is not in the knowledge base any more: check "
+                                "the variant.")
+        else:
+            said.append(f"The saved model {entry['model']} is not in the knowledge base any more: pick the model.")
+        goal.set_value(entry["goal"])
+        focus.set_value(entry["focus"])
+        target.set_value(entry["target"])
+        folders_box.set_value("\n".join(entry["folders"]))
+        trigger_in.set_value(entry["trigger"])
+        vram.set_value(entry["vram_gb"])
+        base_cfg.set_value(entry["base_config"])
+        person["filling"] = False
+        people_card.say(" ".join(said))
+        try:
+            missing, names = await common.io(look_at, entry["folders"])
+        except Exception:  # noqa: BLE001 - the scan says what is wrong
+            missing, names = [], person["only"]
+        if mine != person["pick"]:
+            return
+        person["only"] = names
+        draw_pending()
+        if missing:
+            said.append("This folder no longer exists: " + ", ".join(missing) + ".")
+            people_card.say(" ".join(said))
+            ready["draw"]()
+            return
+        await do_scan()
+
+    def draw_ready() -> None:
+        if state.scan is None and state.rec is None and not scanning["on"]:
+            ready_card.draw(None)
+            return
+        typed = common.parse_folders(folders_box.value)
+        changed = state.scan is not None and typed != state.folders
+        scan_state = readiness.RUNNING if scanning["on"] else readiness.NOT_RUN if state.scan is None \
+            else readiness.OUT_OF_DATE if changed else readiness.DONE
+        rec = state.rec
+        rec_state = readiness.NOT_RUN if rec is None else \
+            readiness.OUT_OF_DATE if changed or collect_goals() != rec.goals else readiness.DONE
+        view = checks["view"]
+        sc = state.scan
+        trigger = (trigger_in.value or "").strip() or _trigger_from(state.folders)
+        ready_card.draw(readiness.assess(
+            knowledge=knowledge, model_id=state.model_id or "", scan=sc, scan_state=scan_state, trigger=trigger,
+            vram_gb=vram.value, rec=rec, rec_state=rec_state,
+            caption_state=captions["state"] if sc is not None else readiness.NOT_RUN,
+            caption_issues=captions["issues"], caption_warning=captions["warning"],
+            trainer_checks=view.states() if view is not None and sc is not None else []))
+
+    def inputs_changed() -> None:
+        if not person["filling"]:
+            people_card.follow(common.parse_folders(folders_box.value), trigger_in.value or "")
+        draw_ready()
+
+    ready["draw"] = draw_ready
+    for field in (folders_box, trigger_in):
+        field.on_value_change(lambda _: inputs_changed())
+    for field in (vram, goal, focus, target, base_cfg, variant_select, model_select):
+        field.on_value_change(lambda _: draw_ready())
+    background_tasks.create(people_card.load())
 
 
 def _one_of(value: Any, others: tuple[str, ...], default: str) -> str:
