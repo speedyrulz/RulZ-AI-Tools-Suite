@@ -139,6 +139,12 @@ def copy_text(text: str, done: str = 'Copied.') -> None:
     notify_ok(done)
 
 
+def show_links(links: Any) -> None:
+    """The download or search links of a missing model (workflows.missing_links), each opening in a new tab."""
+    for link in links or []:
+        ui.link(str(link.get('label') or ''), str(link.get('url') or ''), new_tab=True).classes('text-xs rz-link')
+
+
 def notify_ok(message: str) -> None:
     ui.notify(message, type='positive')
 

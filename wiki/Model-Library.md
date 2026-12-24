@@ -196,6 +196,19 @@ models no workflow uses, and what a workflow needs that you do not have.
   prompt text, loaded by a custom node under another name, or used by workflows kept elsewhere or not saved are not
   seen, so check before you delete.
 - **Rename, Move and Delete** name up to 10 of the workflows that would stop finding the file.
+- **Missing (since 0.14.0)** is a tab, and a view of **Clean up** in the new look. It lists every model your saved
+  workflows name that ComfyUI may not find, with the workflows that need it. Each one says where the file is and offers
+  one step:
+  - **Only on Windows** or **Only in WSL:** ComfyUI was found on the other side. **Show in Library**.
+  - **In Holding:** **Restore** puts it back after the usual confirm dialog.
+  - **In your Downloads inbox:** **Open the Inbox**.
+  - **In another folder:** a file with that name is somewhere else in your library. **Show in Library**.
+  - **Not found** in the scanned folders: the same download or search links as **Check a workflow**.
+
+  A banner says when the list may be incomplete: a folder that was not read, a folder that is turned off, a running
+  scan, or WSL not answering. The list is read when you open it, with **Refresh**, and after a scan or a file action.
+  Files under 1 MB in `.bin`, `.pt` or `.pth` are not listed by the app, and switched-off nodes in a workflow still
+  count, so a model can be listed that you do not need.
 - **Check a workflow:** a button on the Library tab. Give it a workflow file (`.json`) or a picture made by ComfyUI
   (`.png`, up to 32 MB) and it lists every model the workflow names: **Have** (which of your files, Windows or WSL),
   **Missing**, or *Not in the same place as ComfyUI*. Missing models get a link to the address stored in the workflow
@@ -329,6 +342,7 @@ The **Inbox** tab lists the finished downloads in that folder (top level only):
 - **Ready means finished.** A file is listed only after it has been unchanged for 60 seconds, is not empty, and has no `.crdownload`, `.part` or similar partial file beside it. **Waiting for downloads to finish** lists the files that are not ready yet and why. **Check now** looks at the folder at once; otherwise it is checked every 30 seconds.
 - **Proof that the whole file is there.** For `.safetensors`, `.gguf` and `.zip` the app checks from the file's own structure that it is complete. Pickle files (`.ckpt`, `.pt`, `.bin`) and `.onnx` cannot be proven that way: they show **Maybe unfinished**, are never ticked, never hashed and cannot be moved by the app (on the Library tab only **Delete** is offered for them). Move them by hand if you know they are complete.
 - **A suggested folder** for each file: from its Civitai type when the lookup finds it, otherwise from what the file contains. The destination (source and sub-folder) can be edited. A file without a suggestion needs a folder before it can be ticked.
+- **Needed by (since 0.14.0):** when a saved workflow is missing a model with this file name, the row names the workflow and suggests the folder it asks for, such as `loras/flux`. The file is left unticked, with the reason, when workflows name different folders, when the folder does not fit the kind of model, or when nothing else tells what kind it is. You can always edit the destination.
 - **Files you already have** show where the other copy is, with **Move to Holding** for the copy in Downloads.
 
 **Move ticked** shows one plan for all ticked files (from, to, size, side files, refusals, warnings, free space per drive) and moves nothing until you confirm. Before each file the app checks again that it is still finished and unchanged and that the destination is still free; the first problem stops the batch, and the dialog lists what was moved and what was not, with the reason. **Cancel** stops after the file in progress. A move to another drive or into WSL copies, verifies and puts the original in Holding, so the space in Downloads comes back when Holding is emptied. The batch is listed in **History** as **Move from Downloads (batch)**. Nothing moves on its own.
@@ -378,7 +392,7 @@ selected file; scans, hashing and file actions carry on.
 ![The new look](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Model-Library/docs/screenshots/07-new-look.png)
 
 - **The left rail** has five places: **Library**, **Inbox** (while the Downloads inbox is on), **Clean up** (the
-  Duplicates, Problems and Runs views, with counts), **Space** and **Holding**. Its foot has **Help**, the theme and
+  Duplicates, Problems, Missing and Runs views), **Space** and **Holding**. Its foot has **Help**, the theme and
   **Settings**. On a window under 1240 pixels wide the rail shows icons only; under 700 pixels the places move to a
   bar at the bottom.
 - **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
@@ -452,6 +466,10 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.14.0:** **Missing models.** The new **Missing** tab lists the models your saved workflows name that ComfyUI may not
+  find, says where each one is (Holding, Downloads, another folder, the other side, or not found) and offers the next
+  step. The **Inbox** now shows **Needed by** on a download that a workflow is missing, and suggests that workflow's
+  folder.
 - **0.13.7:** A safety fix for **Check a workflow**. A specially made workflow file could show a link named after
   huggingface.co, civitai.com or github.com that a browser opens on another site. The app now refuses such an address and
   shows the two searches instead. Normal download links work as before.
