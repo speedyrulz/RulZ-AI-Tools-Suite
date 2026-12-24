@@ -65,7 +65,7 @@ def incoming_from(arrival: rulz_sendto.Arrival, list_folder: Callable[[Path], li
     for text in request.paths:
         if imageio.is_image(text):
             paths.append(Path(text))
-        else:  # heic, avif, gif, jxl: in the contract's list, but not something this app decodes
+        else:  # gif, jxl: in the contract's list, but not something this app decodes
             ext = Path(text).suffix.lower()
             unopenable[ext] = unopenable.get(ext, 0) + 1
     return Incoming(who, paths, unopenable, arrival.missing, background=request.background)
@@ -85,6 +85,8 @@ class Intake(QObject):
         self._lock = threading.Condition()
         self._looks: list[float] = []  # start times (monotonic) of the looks running now
         self._queue: deque = deque()  # taken hand-overs waiting to be listed
+        self._now: rulz_sendto.Arrival | None = None  # the one being listed
+        self._said: list[Incoming] = []  # listed, but not heard by the window yet
         self._threads: list[threading.Thread] = []
         self._lister: threading.Thread | None = None
 
@@ -120,9 +122,9 @@ class Intake(QObject):
     # -- listing ----------------------------------------------------------------------------------------
     def _submit(self, arrivals):
         with self._lock:
+            self._queue.extend(arrivals)  # also while stopping: see unheard()
             if self._stop.is_set():
                 return
-            self._queue.extend(arrivals)
             if self._lister is None or not self._lister.is_alive():
                 self._lister = self._spawn(self._list_loop)
             self._lock.notify_all()
@@ -139,18 +141,36 @@ class Intake(QObject):
                     self._lock.wait(1.0)
                 if self._stop.is_set():
                     return
-                arrival = self._queue.popleft()
+                arrival = self._now = self._queue.popleft()
             try:
                 inc = incoming_from(arrival, lambda folder: self._list_folder(folder, self._stop))
             except Exception:  # noqa: BLE001 - one bad hand-over never hides the others
                 who = rulz_sendto.display_name(arrival.sender)
                 inc = Incoming(who, problem=f"{who} sent something that cannot be used.")
-            if self._stop.is_set():
-                return  # the window is closing: nothing to show it to
+            with self._lock:
+                if self._stop.is_set():
+                    return  # the window is closing: nothing to show it to (unheard() has what `_now` holds)
+                self._now = None
+                self._said.append(inc)
             try:
                 self.listed.emit(inc)
             except RuntimeError:  # the C++ side is gone
                 return
+
+    def heard(self, inc: Incoming):
+        """The window has got what `listed` carried."""
+        with self._lock:
+            self._said = [x for x in self._said if x is not inc]
+
+    def unheard(self) -> list[Path]:
+        """After stop(): the pictures that were taken but never reached the window, in the order taken. A folder that
+        was not listed yet has none: listing it would mean waiting for its disk."""
+        with self._lock:
+            paths = [p for inc in self._said if not inc.problem for p in inc.paths]
+            for arrival in ([self._now] if self._now is not None else []) + list(self._queue):
+                if arrival.request is not None and arrival.request.kind == "pictures":
+                    paths += [Path(p) for p in arrival.request.paths if imageio.is_image(p)]
+        return paths
 
     # -- stopping ---------------------------------------------------------------------------------------
     def _spawn(self, target, *args) -> threading.Thread:
@@ -160,12 +180,11 @@ class Intake(QObject):
         return t
 
     def stop(self, wait: float = CLOSE_WAIT) -> bool:
-        """Tell the workers to stop (they check between files and folders), drop what waits, and wait at most `wait`
+        """Tell the workers to stop (they check between files and folders), list no more, and wait at most `wait`
         seconds in all for them. A worker still stuck then (a disconnected drive) is left behind: it is a daemon thread
         that emits nothing, so it neither crashes the app nor keeps the process alive. Whether all of them ended."""
         with self._lock:
             self._stop.set()
-            self._queue.clear()
             self._lock.notify_all()
             threads = list(self._threads)
         end = time.monotonic() + wait
