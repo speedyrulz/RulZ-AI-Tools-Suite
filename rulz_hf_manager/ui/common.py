@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import posixpath
 import time
@@ -121,8 +122,10 @@ def in_client(client: Client, fn: Callable[[], Any]) -> None:
 
 def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             success: str | Callable[[Job], str] | None = None,
-            after: Callable[[Job], Any] | None = None, limited: bool = True) -> Job:
-    """Submit a background job and notify the current tab when it finishes."""
+            after: Callable[[Job], Any] | None = None, limited: bool = True, stoppable: bool = False,
+            dropped: Callable[[], Any] | None = None) -> Job:
+    """Submit a background job and notify the current tab when it finishes (not when it is cancelled: its card says
+    so). ``stoppable`` and ``dropped``: see ``JobManager.submit``."""
     client = ui.context.client
     ui.notify(f'Started: {title}', type='ongoing', timeout=2500)
 
@@ -137,7 +140,8 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
     def failed(job: Job) -> None:
         in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
 
-    return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, limited=limited)
+    return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, limited=limited,
+                          stoppable=stoppable, dropped=dropped)
 
 
 async def show_folder(path: Path) -> None:
@@ -426,12 +430,17 @@ def _job_shape(job: Job) -> tuple:
     not in it: they change every tick and are updated in place (see ``_update_job_cards``)."""
     result_dir = _result_folder(job) is not None
     return (job.id, job.status, job.title, bool(job.started), job.progress is None,
-            bool(job.message or job.detail), job.error, str(job.result) if result_dir else '')
+            bool(job.message or job.detail), job.error, job.can_cancel, job.cancelling,
+            str(job.result) if result_dir else '')
 
 
 def _jobs_shape() -> tuple:
     shown, total = _shown_jobs()
     return (total if total > JOBS_SHOWN else 0, tuple(_job_shape(j) for j in shown))
+
+
+def _job_time(job: Job) -> str:
+    return fmt_duration(job.elapsed) if job.started else 'queued' if job.status == 'queued' else ''
 
 
 def _update_job_cards(refs: dict) -> None:
@@ -441,7 +450,7 @@ def _update_job_cards(refs: dict) -> None:
         if not ref:
             continue
         if ref.get('time') is not None:
-            ref['time'].set_text(fmt_duration(job.elapsed) if job.started else 'queued')
+            ref['time'].set_text(_job_time(job))
         if ref.get('bar') is not None and job.progress is not None:
             ref['bar'].set_value(job.progress)
         if ref.get('msg') is not None:
@@ -466,14 +475,19 @@ def _job_list(refs: dict | None = None) -> None:
             with ui.row().classes('w-full items-center no-wrap gap-2'):
                 if job.status == 'running':
                     ui.spinner(size='sm', color='primary')
-                elif job.status == 'queued':
-                    ui.icon('schedule').classes('rz-ic-muted')
+                elif job.status in ('queued', 'cancelled'):
+                    ui.icon('schedule' if job.status == 'queued' else 'block').classes('rz-ic-muted')
                 else:
                     ui.icon('check_circle' if job.status == 'done' else 'error',
                             color='positive' if job.status == 'done' else 'negative')
                 ui.label(job.title).classes('text-sm font-medium flex-1 ellipsis')
-                ref['time'] = ui.label(fmt_duration(job.elapsed) if job.started else 'queued') \
-                    .classes('text-xs rulz-muted')
+                ref['time'] = ui.label(_job_time(job)).classes('text-xs rulz-muted')
+                if job.can_cancel:
+                    name = html.escape(f'Cancel {job.title}', quote=True)
+                    ui.button('Cancel', on_click=lambda j=job: manager.cancel(j), color=None) \
+                        .props(f'flat dense no-caps size=sm aria-label="{name}"').classes('rz-icon-btn')
+                elif job.status == 'running' and job.cancelling:
+                    ui.label('Cancelling...').classes('text-xs rulz-muted')
             if job.status == 'running':
                 if job.progress is not None:
                     ref['bar'] = ui.linear_progress(value=job.progress, show_value=False).props('rounded size=6px')
@@ -481,7 +495,7 @@ def _job_list(refs: dict | None = None) -> None:
                     ui.linear_progress(show_value=False).props('indeterminate rounded size=6px')
             if job.message or job.detail:
                 ref['msg'] = ui.label(' / '.join(x for x in (job.message, job.detail) if x)) \
-                    .classes('text-xs rulz-muted ellipsis')
+                    .classes('text-xs rulz-muted' + ('' if job.status == 'cancelled' else ' ellipsis'))
             if job.error:
                 ui.label(job.error).classes('text-xs rz-err whitespace-pre-line')
             if (result := _result_folder(job)) is not None:

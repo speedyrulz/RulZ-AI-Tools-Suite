@@ -26,7 +26,11 @@ def fresh_settings(monkeypatch, tmp_path):
 def test_bucket_download_raises_on_missing_files(monkeypatch, tmp_path):
     seen = {}
     fs = hub.BucketFS('bucket', 'a/b')
-    fake = types.SimpleNamespace(download_bucket_files=lambda repo, files, **kw: seen.update(kw))
+
+    def download_bucket_files(repo, files, **kw):
+        seen.update(kw)
+        files[0][1].write_bytes(b'x')
+    fake = types.SimpleNamespace(download_bucket_files=download_bucket_files)
     monkeypatch.setattr(hub, 'api', lambda: fake)
     fs.download([hub.Entry('x.bin', False, size=1)], tmp_path / 'out')
     assert seen.get('raise_on_missing_files') is True

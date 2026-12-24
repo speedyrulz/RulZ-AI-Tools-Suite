@@ -125,6 +125,13 @@ def chunks(items: list, size: int) -> list[list]:
 
 _api_lock = threading.Lock()
 _api_cache: tuple[str | None, HfApi] | None = None
+_fixed_api: HfApi | None = None  # only in a transfer's own process
+
+
+def use_api(fixed: HfApi) -> None:
+    """In a transfer's own process: every call goes through ``fixed``, and the settings file is never read."""
+    global _fixed_api
+    _fixed_api = fixed
 
 
 def configured_token() -> str | None:
@@ -134,6 +141,8 @@ def configured_token() -> str | None:
 def api() -> HfApi:
     """Return an HfApi bound to the token from settings (falls back to HF_TOKEN / `hf auth login`)."""
     global _api_cache
+    if _fixed_api is not None:
+        return _fixed_api
     token = configured_token()
     with _api_lock:
         if _api_cache is None or _api_cache[0] != token:
@@ -159,6 +168,11 @@ def external_token() -> str | None:
         return get_token()
     except Exception:
         return None
+
+
+def current_token() -> str | None:
+    """The token ``api()`` works with right now, itself (may refresh a browser login, so call it in a worker thread)."""
+    return configured_token() or external_token()
 
 
 @dataclass
@@ -265,8 +279,14 @@ except ImportError:
     HTTP_TIMEOUTS = (httpx2.TimeoutException,)
 
 
+class FriendlyError(Exception):
+    """Its text came out of ``friendly_error`` already, in a transfer's own process."""
+
+
 def friendly_error(e: BaseException) -> str:
     """Turn huggingface_hub exceptions into short, human-readable messages."""
+    if isinstance(e, FriendlyError):
+        return str(e)
     if isinstance(e, hf_errors.GatedRepoError):
         return 'This repository is gated. Accept its terms on huggingface.co first.'
     if isinstance(e, hf_errors.RepositoryNotFoundError):
@@ -1346,8 +1366,10 @@ class RemoteFS:
         return self.upload([(data, path)], message, create_pr)
 
     def copy_to(self, entries: list[Entry], dest_kind: str, dest_id: str, dest_folder: str,
-                dest_revision: str | None = None, message: str = '', job: Job | None = None) -> None:
-        """Copy entries (files or folders) into another repo or bucket."""
+                dest_revision: str | None = None, message: str = '', job: Job | None = None,
+                tmp: Path | None = None) -> None:
+        """Copy entries (files or folders) into another repo or bucket. ``tmp``: an empty folder for a bucket's files on
+        their way to a repo, which the caller removes (by default one of its own)."""
         dest_folder = dest_folder.strip('/')
         if dest_kind == 'bucket' and self.kind == 'bucket':
             files = self.expand(entries)
@@ -1392,7 +1414,8 @@ class RemoteFS:
                         raise
         elif self.kind == 'bucket':
             # The Hub cannot copy bucket -> repo server-side: download to a temp folder then commit.
-            with tempfile.TemporaryDirectory(prefix='rulz-hf-', ignore_cleanup_errors=True) as tmp:
+            with contextlib.nullcontext(tmp) if tmp else \
+                    tempfile.TemporaryDirectory(prefix='rulz-hf-', ignore_cleanup_errors=True) as tmp:
                 if job:
                     job.set(message='Downloading from bucket...')
                 files = self.expand(entries)
@@ -1445,9 +1468,11 @@ class RemoteFS:
                                                for path, local in got])
         return {*hashes, *(path for path, _ in got)}
 
-    def download_to_temp(self, entries: list[Entry], job: Job | None = None) -> tuple[Path, str]:
-        """Download entries for the browser: a single file as-is, otherwise a .zip. Returns (path, filename)."""
-        tmp = Path(tempfile.mkdtemp(prefix='rulz-hf-dl-'))
+    def download_to_temp(self, entries: list[Entry], job: Job | None = None,
+                         tmp: Path | None = None) -> tuple[Path, str]:
+        """Download entries for the browser: a single file as-is, otherwise a .zip. Returns (path, filename). ``tmp``:
+        an empty folder to do it in (named like the one made here: see cleanup_temp)."""
+        tmp = tmp or Path(tempfile.mkdtemp(prefix=DOWNLOAD_PREFIX))
         try:
             self.download(entries, tmp / 'files', job)
             root = tmp / 'files'
@@ -1802,6 +1827,7 @@ class RepoFS(RemoteFS):
         if job and len(entries) == 1 and not entries[0].is_dir and files[0].size:
             # The whole file is there: say so, also when no bar counted it (a cached copy, Xet's network bar only).
             size = human_size(files[0].size)
+            job.files_done = 1
             job.set(progress=1.0, detail=f'{size} of {size}')
         return local_dir
 
@@ -1837,6 +1863,7 @@ class RepoFS(RemoteFS):
                     state['bytes'] += f.size or 0
                     if not there:  # new on the disk: the free-space check of the next download counts on it
                         job.written_bytes += f.size or 0
+                    job.files_done = state['files']
                     detail = f'{human_size(state["bytes"])} of {human_size(total_bytes)}' if known else None
                     job.set(progress=state['files'] / total, message=f'{state["files"]}/{total} files', detail=detail)
 
@@ -1956,6 +1983,60 @@ class RepoFS(RemoteFS):
         return out
 
 
+# A bucket download goes to files beside the targets, a group at a time, and each finished group is moved into place.
+# Xet may write into the path it is given: cut off there, a download would leave a broken file under its real name.
+GROUP_FILES = 100
+GROUP_BYTES = 1024 ** 3
+
+
+def download_groups(files: list[Entry]) -> list[list[Entry]]:
+    """``files`` in their order, in groups of at most GROUP_FILES files or GROUP_BYTES; a bigger file goes alone."""
+    groups: list[list[Entry]] = []
+    room = 0
+    for f in files:
+        size = f.size or 0
+        if not groups or len(groups[-1]) >= GROUP_FILES or size > room:
+            groups.append([])
+            room = GROUP_BYTES
+        groups[-1].append(f)
+        room -= size
+    return groups
+
+
+def part_suffix(mark: str) -> str:
+    """How the name of every unfinished file of one download ends (``Job.mark``)."""
+    return f'.rulz-{mark}.part'
+
+
+def _part_paths(targets: list[Path], mark: str) -> list[Path]:
+    """Where each target is written until it is whole: beside it, "<name>.rulz-<mark>.part"."""
+    try:
+        from huggingface_hub.utils._paths import as_extended_path  # Windows: the longer name must not make it too long
+    except ImportError:
+        as_extended_path = str
+    parts: list[Path] = []
+    used: set[str] = set()
+    for i, target in enumerate(targets):
+        part = target.with_name(target.name + part_suffix(mark))
+        # A name of 255 bytes has no room for more, and Windows has one file for "A.txt" and "a.txt".
+        if len(os.fsencode(part.name)) > 255 or str(part).lower() in used:
+            part = target.with_name(f'{i}{part_suffix(mark)}')
+        used.add(str(part).lower())
+        parts.append(Path(as_extended_path(part)))
+    return parts
+
+
+def _put_in_place(part: Path, target: Path) -> None:
+    for attempt in range(5):  # a virus scanner may hold a file that was just written for a moment
+        try:
+            os.replace(part, target)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.25)
+
+
 class BucketFS(RemoteFS):
     """Storage bucket (S3-like, no git history: changes apply immediately)."""
 
@@ -2030,16 +2111,49 @@ class BucketFS(RemoteFS):
         return self.expand(entries)
 
     def download(self, entries, local_dir, job=None):
-        files = self.expand(entries)
+        files = list({f.path: f for f in self.expand(entries)}.values())
         if not files:
             raise ValueError('Nothing to download: the selection holds no files. Refresh the list and try again.')
+        targets = {f.path: local_target(local_dir, f.path) for f in files}
         local_dir.mkdir(parents=True, exist_ok=True)
+        total = sum(f.size or 0 for f in files)
         if job:
-            job.set(message=f'{len(files)} file(s), {human_size(sum(f.size or 0 for f in files))}')
-        # Paths, not the BucketFile from the listing: raise_on_missing_files only checks string paths.
-        self.api.download_bucket_files(self.repo_id, files=[(f.path, local_target(local_dir, f.path))
-                                                            for f in files], raise_on_missing_files=True)
+            job.set(message=f'{len(files)} file(s), {human_size(total)}')
+        groups = download_groups(files)
+        if len(groups) > 1:  # each is checked when its turn comes: here all of them, before the first is written
+            there = {x.path for x in _bucket_infos(self.api, self.repo_id, [f.path for f in files])}
+            if missing := [f.path for f in files if f.path not in there]:
+                raise ValueError(f'"{missing[0]}" is no longer in the bucket ({len(missing)} of {len(files)} file(s) '
+                                 'missing). Refresh the list and try again.')
+        mark = job.mark if job else uuid.uuid4().hex[:8]
+        count = done = 0
+        for group in groups:
+            new = self._download_group(group, [targets[f.path] for f in group], mark)
+            count, done = count + len(group), done + sum(f.size or 0 for f in group)
+            if job:
+                job.written_bytes += new
+                job.files_done = count
+                job.set(progress=done / total if total else 1.0,
+                        detail=f'{count}/{len(files)} files, {human_size(done)} of {human_size(total)}')
         return local_dir
+
+    def _download_group(self, files: list[Entry], targets: list[Path], mark: str) -> int:
+        """Download ``files`` beside their targets, then move them all into place. Returns the bytes that are new on the
+        disk: a file of the same size was there already (as ``space.bucket_need`` counts it)."""
+        parts = _part_paths(targets, mark)
+        try:
+            # Paths, not the BucketFile from the listing: raise_on_missing_files only checks string paths.
+            self.api.download_bucket_files(self.repo_id, files=[(f.path, part) for f, part in zip(files, parts)],
+                                           raise_on_missing_files=True)
+            new = sum(f.size or 0 for f, target in zip(files, targets) if not _has_size(target, f.size))
+            for part, target in zip(parts, targets):
+                _put_in_place(part, target)
+        except BaseException:
+            for part in parts:
+                with contextlib.suppress(OSError):
+                    part.unlink(missing_ok=True)
+            raise
+        return new
 
     def read_bytes(self, path):
         with tempfile.TemporaryDirectory(prefix='rulz-hf-', ignore_cleanup_errors=True) as tmp:
@@ -2075,6 +2189,7 @@ def open_fs(kind: str, repo_id: str, revision: str | None = None) -> RemoteFS:
 
 
 TEMP_PREFIX = 'rulz-hf-'  # every temp folder this app makes: rulz-hf-dl-, rulz-hf-up-, rulz-hf-plan-...
+DOWNLOAD_PREFIX = f'{TEMP_PREFIX}dl-'  # the ones cleanup_temp removes
 
 
 def _touched_since(folder: Path, cutoff: float) -> bool:
@@ -2115,8 +2230,8 @@ def sweep_stale_temp(max_age_hours: float = 72, folder: str | Path | None = None
 def cleanup_temp(path: Path) -> None:
     """Remove a temp folder created by download_to_temp (best effort)."""
     try:
-        root = path if path.name.startswith('rulz-hf-dl-') else next(
-            (p for p in path.parents if p.name.startswith('rulz-hf-dl-')), None)
+        root = path if path.name.startswith(DOWNLOAD_PREFIX) else next(
+            (p for p in path.parents if p.name.startswith(DOWNLOAD_PREFIX)), None)
         if root:
             shutil.rmtree(root, ignore_errors=True)
     except Exception:
