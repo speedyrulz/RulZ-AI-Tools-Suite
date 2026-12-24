@@ -88,6 +88,7 @@ MGIT_BAD = [
     ("reward_steps", 10, {}), ("attn_localize", True, {"trigger_word": "sks"}), ("id_align", True, {}),
     ("body_align", True, {}), ("optimizer", "keel5_fb", {}), ("optimizer", "keel3_fb", {}),
     ("optimizer", "hull", {"hull_rho": 0.01}), ("keel_face_gain", 0.5, {"optimizer": "keel5"}), ("loss_type", "band", {}),
+    ("signal_correction_noise", 0.1, {}),
     ("loss_weighting", "min_snr", {}), ("loss_weighting", "sigma_sqrt", {}),
     ("turbo_lora", "x.safetensors", {}), ("sample_lora", "x.safetensors", {}), ("training_adapter", "x.safetensors", {}),
     ("finetune", True, {}), ("race_parallel", True, {}), ("region_watch", True, {}), ("region_steer", True, {}),
