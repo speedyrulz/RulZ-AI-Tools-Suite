@@ -515,6 +515,7 @@ namespace RulZImageGrid
             Add("Swap rows and columns", CanSwap, RowCount > Limits.Columns ? $"This grid has {RowCount:N0} rows, and a grid has at most {Limits.Columns} columns"
                 : "Turn the grid on its side, labels included", SwapRowsAndColumns);
             Add("By numbers in the names…", ImageCount > 1, "Line up the images by what changes in their file names, such as step and sample number", ArrangeByNumbers);
+            Add("Text from generation settings…", ImageCount > 0, "Write the seed, steps, model and more under the images, read from what RulZ Studio, ComfyUI or Automatic1111 stored with them", TextFromSettings);
             Add("Sort A–Z", ImageCount > 1 || cells.Any(c => c.IsEmpty), "Sort by file name (img2 before img10) and close the gaps", SortByName);
             return menu;
         }
@@ -1483,7 +1484,7 @@ namespace RulZImageGrid
             int i = IndexOf(id); // images may have been added while the dialog was open
             if (i < 0 || cells[i].IsEmpty) return;
             string name = cells[i].Image.Name;
-            if (text != null && text.Trim() == name.Trim()) text = null; // a name can start or end with a space, which the dialog drops
+            text = OwnText(cells[i].Image, text);
             if (text == cells[i].Text) return;
             cells[i] = cells[i].WithText(text);
             Record("text");
@@ -1491,6 +1492,9 @@ namespace RulZImageGrid
             statusText.Text = text == null ? $"\"{name}\" shows its file name again."
                 : text.Length == 0 ? $"\"{name}\" shows no text now." : $"Changed the text under \"{name}\".";
         }
+
+        /// <summary>What a cell keeps for a text: null, which shows the file name, when the text is just that. A name can start or end with a space, which the dialog drops.</summary>
+        static string OwnText(ImageRecord image, string text) => text != null && text.Trim() == image.Name.Trim() ? null : text;
 
         /// <summary>Opens a file's folder with the file selected. Explorer says nothing when the file is gone and opens some other folder, so that is checked first.</summary>
         async void ShowInExplorer(string path)

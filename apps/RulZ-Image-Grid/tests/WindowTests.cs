@@ -61,6 +61,7 @@ static partial class WindowTests
         FitWindowTests(dir);
         DetailWindowTests(dir);
         NumbersTests(dir);
+        SettingsTextTests(dir);
         FileTests(dir, files);
         ClipboardWindowTests(dir);
     }
