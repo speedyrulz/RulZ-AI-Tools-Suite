@@ -45,6 +45,7 @@ from torch.nn.utils import parametrize
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
+from ...prep.textlength import warn_if_cut
 from ..acestep15.stage import (AUDIO_RULE, fingerprint, load_audio_stereo, mono_entry_current,
                                resolve_device, torch_dtype, unfilled_weights, weight_files)
 from .vendor.models.conditioners import Conditioner
@@ -281,7 +282,10 @@ class StableAudio3Stage(Stage):
             raise ValueError(f"no audio in {item.get('audio_path', 'the item')}")
         with torch.no_grad():
             latents = self.get_codec().encode(wave)[0]  # [T, 256]
-            hidden, mask = self.encode_prompts([self.text_prompt(item)])
+            prompt = self.text_prompt(item)
+            hidden, mask = self.encode_prompts([prompt])
+            song = item.get("song_name") or Path(str(item.get("audio_path") or "a song")).name
+            warn_if_cut(log, self._tokenizer, prompt, mask[0], TEXT_TOKENS, f"the caption of {song}")
         return {
             "latents": latents.float().cpu().contiguous(),
             "silence_latents": self.silence_latents(),
@@ -355,6 +359,7 @@ class StableAudio3Stage(Stage):
         cached = self._render_prompts.get(caption)
         if cached is None:
             hidden, mask = self.encode_prompts([caption], device)
+            warn_if_cut(log, self._tokenizer, caption, mask[0], TEXT_TOKENS, "the caption of a sample prompt")
             cached = (hidden.detach().cpu(), mask.detach().cpu())
             self._render_prompts[caption] = cached
         return cached[0].to(device), cached[1].to(device)
