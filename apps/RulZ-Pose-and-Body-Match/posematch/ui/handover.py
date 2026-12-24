@@ -2,7 +2,8 @@
 
 Drag it out, copy the image, copy its path, open its folder, save a copy to a remembered folder;
 for a mirrored match, each of these can hand over a flipped copy instead. The pose skeleton of a
-found person (``skeleton.py``) can be copied or saved the same way.
+found person (``skeleton.py``) can be copied or saved the same way. ``save_several`` saves a
+number of picked results into one folder in one go.
 
 A reference file is never changed, moved or deleted, and nothing is written next to the user's
 images. The flipped files a drag needs are written under ``<data dir>/handover/`` and deleted when
@@ -13,6 +14,7 @@ through a link or junction, and a pid is only asked whether it is running (never
 
 from __future__ import annotations
 
+import errno
 import ntpath
 import os
 import queue
@@ -22,12 +24,14 @@ import sqlite3
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QMimeData, QObject, Qt, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import QFileDialog, QMenu, QWidget
 
@@ -48,6 +52,15 @@ _NAME_ATTEMPTS = 5
 MAX_FLIPPED_COPIES = 10  # the newest flipped copies kept in handover/ while the app runs
 NO_BODY_POINTS = "No body points to draw."
 POSE_GONE = "The saved pose is no longer there. Analyse the library again."
+NO_FOLDER = "The destination folder is not there"
+_PROGRESS_S = 0.1  # save_several reports progress about this often at most
+_MAX_NAME = 255  # UTF-16 units of a file name on Windows
+_MAX_PATH = 259  # UTF-16 units of a whole path without long-path support
+_BAD_IN_NAMES = '<>:"/\\|?*'
+_RESERVED_NAMES = frozenset(
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+    + [f"{device}{digit}" for device in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3"]
+)
 
 # A person and the (width, height) of the picture they were found in. It is called in a thread and
 # raises HandoverError when there is none.
@@ -273,12 +286,17 @@ def copy_path(path: str) -> None:
 
 _threads: set[threading.Thread] = set()  # the hand-over job threads that are running
 _threads_lock = threading.Lock()
+_several_stops: set[threading.Event] = set()  # one per running save_several; set = drop what is left
 
 
 def wait_for_jobs(timeout: float) -> bool:
     """Wait up to ``timeout`` seconds in all for the running hand-over jobs (a save in progress) to
-    finish. True when none is left running."""
+    finish. True when none is left running. A ``save_several`` finishes the file it is writing and
+    drops the rest."""
     deadline = time.monotonic() + timeout
+    with _threads_lock:
+        for stop in _several_stops:
+            stop.set()
     while True:
         with _threads_lock:
             running = [t for t in _threads if t.is_alive()]
@@ -288,6 +306,13 @@ def wait_for_jobs(timeout: float) -> bool:
         if remaining <= 0:
             return False
         running[0].join(remaining)
+
+
+def deliver_jobs() -> None:
+    """Run now the answers of the finished jobs that still wait for the event loop. For the app's
+    close, after ``wait_for_jobs``: what a last save did is then not lost. UI thread only."""
+    for job in list(_Job._alive):
+        QCoreApplication.sendPostedEvents(job, QEvent.Type.MetaCall)
 
 
 class _Job(QObject):
@@ -315,10 +340,11 @@ class _Job(QObject):
             result: object = self._work()
         except BaseException as exc:  # noqa: BLE001 - reported to the caller, never raised in a thread
             result = exc
-        finally:
+        try:
+            self.finished.emit(result)
+        finally:  # after the answer is posted: `deliver_jobs` after `wait_for_jobs` then finds it
             with _threads_lock:
                 _threads.discard(threading.current_thread())
-        self.finished.emit(result)
 
     def _deliver(self, result: object) -> None:
         try:
@@ -441,7 +467,7 @@ def _save_new(folder: Path, stem: str, suffix: str, write: Callable) -> str:
     """A new file in ``folder`` (never over an existing one), filled by ``write(open file)``; a
     half-written one is removed. Returns its path."""
     if not folder.is_dir():
-        raise HandoverError("The destination folder is not there")
+        raise HandoverError(NO_FOLDER)
     target, out = _create_exclusive(folder, stem, suffix)
     try:
         with out:
@@ -453,6 +479,85 @@ def _save_new(folder: Path, stem: str, suffix: str, write: Callable) -> str:
             pass
         raise
     return str(target)
+
+
+def safe_stem(stem: str, folder: str | Path, suffix: str) -> str:
+    """``stem`` made fit to be a Windows file name in ``folder``, before ``suffix``. Characters
+    Windows does not allow and control characters become "_", trailing dots and spaces go, a
+    reserved name (CON, NUL, COM1 ...) gets a "_" in front. The name is shortened so that with a
+    "-999" number and the suffix it has at most 255 UTF-16 units, and the whole path at most 259
+    when the folder leaves room for that. Nothing left gives "copy"."""
+
+    def units(text: str) -> int:
+        return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+    def fit(text: str, room: int) -> str:
+        used = 0
+        for index, char in enumerate(text):  # a character outside the BMP is one item here
+            used += units(char)
+            if used > room:
+                return text[:index]
+        return text
+
+    extra = units("-999" + suffix)
+    room = _MAX_NAME - extra
+    path_room = _MAX_PATH - units(os.path.join(os.path.abspath(folder), "")) - extra
+    if path_room >= 1:
+        room = min(room, path_room)
+    # join surrogate pairs into one character, so that shortening cannot cut one in two
+    name = stem.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    name = "".join("_" if c in _BAD_IN_NAMES or unicodedata.category(c) == "Cc" else c for c in name)
+    name = fit(name, room).rstrip(" .") or fit("copy", room)
+    if name.split(".")[0].rstrip(" ").upper() in _RESERVED_NAMES:  # "nul.old" is reserved too
+        name = fit("_" + name, room).rstrip(" .")
+    return name
+
+
+def _write_copy(
+    src: Path,
+    folder: Path,
+    *,
+    flipped: bool,
+    stem: str | None = None,
+    flipped_file: Path | None = None,
+    source_stamp: tuple[int, int] | None = None,
+) -> str:
+    """Write one copy, by the rules of ``save_copy``, and return its path. ``stem`` is the wanted
+    name without suffix (made safe by ``safe_stem``). Runs in a job thread."""
+    if not src.is_file():
+        raise HandoverError("The file is no longer there")
+    if not folder.is_dir():  # before the flip below, which takes a while
+        raise HandoverError(NO_FOLDER)
+    suffix = _flipped_suffix(src) if flipped else src.suffix
+    if stem is not None:
+        stem = safe_stem(stem, folder, suffix)
+    else:
+        stem = src.stem + "-flipped" if flipped else src.stem
+    use_ready = False
+    if flipped and flipped_file is not None and source_stamp is not None:
+        try:
+            st = os.stat(src)
+            use_ready = (st.st_size, st.st_mtime_ns) == tuple(source_stamp)
+        except OSError:
+            use_ready = False
+
+    def write(out) -> None:
+        fin = None
+        if use_ready:
+            try:
+                fin = open(flipped_file, "rb")
+            except OSError:
+                fin = None  # the ready copy was deleted meanwhile: flip the original instead
+        if fin is not None:
+            with fin:
+                shutil.copyfileobj(fin, out)
+        elif flipped:
+            _encode_flipped(_flipped_image(src), out, _is_jpeg_name(src))
+        else:
+            with open(src, "rb") as fin:
+                shutil.copyfileobj(fin, out)
+
+    return _save_new(folder, stem, suffix, write)
 
 
 def save_copy(
@@ -475,39 +580,7 @@ def save_copy(
     folder = Path(dest_dir)
 
     def work() -> str:
-        if not src.is_file():
-            raise HandoverError("The file is no longer there")
-        if not folder.is_dir():  # before the flip below, which takes a while
-            raise HandoverError("The destination folder is not there")
-        if flipped:
-            suffix, stem = _flipped_suffix(src), src.stem + "-flipped"
-        else:
-            suffix, stem = src.suffix, src.stem
-        use_ready = False
-        if flipped and flipped_file is not None and source_stamp is not None:
-            try:
-                st = os.stat(src)
-                use_ready = (st.st_size, st.st_mtime_ns) == tuple(source_stamp)
-            except OSError:
-                use_ready = False
-
-        def write(out) -> None:
-            fin = None
-            if use_ready:
-                try:
-                    fin = open(flipped_file, "rb")
-                except OSError:
-                    fin = None  # the ready copy was deleted meanwhile: flip the original instead
-            if fin is not None:
-                with fin:
-                    shutil.copyfileobj(fin, out)
-            elif flipped:
-                _encode_flipped(_flipped_image(src), out, _is_jpeg_name(src))
-            else:
-                with open(src, "rb") as fin:
-                    shutil.copyfileobj(fin, out)
-
-        return _save_new(folder, stem, suffix, write)
+        return _write_copy(src, folder, flipped=flipped, flipped_file=flipped_file, source_stamp=source_stamp)
 
     def finish(result: object) -> None:
         if done is None:
@@ -518,6 +591,146 @@ def save_copy(
             done(True, str(result))
 
     _run_job(work, finish)
+
+
+# -- save several copies ----------------------------------------------------------------------
+@dataclass(frozen=True)
+class SaveItem:
+    """One file for ``save_several``. ``stem`` is the wanted file name without suffix; None means
+    the names of ``save_copy`` ("<name>", "<name>-flipped")."""
+
+    path: str
+    flipped: bool = False
+    stem: str | None = None
+
+
+@dataclass(frozen=True)
+class SeveralResult:
+    """How a ``save_several`` went. The indexes are positions in its items."""
+
+    saved: tuple[tuple[int, str], ...] = ()  # (index, saved path)
+    failed: tuple[tuple[int, str], ...] = ()  # (index, reason sentence)
+    cancelled: bool = False  # the user stopped it
+    not_tried: int = 0
+    stop_reason: str = ""  # why it gave up by itself (folder gone, disk full)
+
+    @property
+    def ok(self) -> bool:
+        return not self.failed and (self.cancelled or not self.not_tried)
+
+    @property
+    def text(self) -> str:
+        """The one closing message."""
+        saved, failed = len(self.saved), len(self.failed)
+        reason = self.stop_reason or (self.failed[0][1] if failed else "")
+        stopped = self.cancelled or bool(self.not_tried and not failed)
+        if not saved:
+            if failed:
+                count = "" if failed == 1 else f", {failed} failed"
+                return f"Nothing saved{count}: {reason}"
+            return "Nothing saved, stopped" if stopped else "Nothing to save"
+        parts = [f"{saved} saved"]
+        if failed:
+            parts.append(f"{failed} failed")
+        if stopped:
+            parts.append("stopped")
+        elif self.not_tried:
+            parts.append(f"{self.not_tried} not tried")
+        return ", ".join(parts) + (f": {reason}" if failed else "")
+
+
+def _disk_full(exc: BaseException) -> bool:
+    if not isinstance(exc, OSError):
+        return False
+    full = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+    return exc.errno in full or getattr(exc, "winerror", None) in (39, 112)  # Windows: disk full
+
+
+class _SeveralJob(_Job):
+    """A job that also reports how far it is, in the UI thread."""
+
+    progressed = Signal(int, int)
+
+    def __init__(
+        self, work: Callable[[], object], on_done: Callable[[object], None],
+        on_progress: Callable[[int, int], None] | None,
+    ) -> None:
+        super().__init__(work, on_done)
+        self._on_progress = on_progress
+        self.progressed.connect(self._report)
+
+    def _report(self, count: int, total: int) -> None:
+        if self._on_progress is not None:
+            self._on_progress(count, total)
+
+
+def save_several(
+    items: Iterable[SaveItem],
+    dest_dir: str,
+    *,
+    done: Callable[[SeveralResult], None],
+    progress: Callable[[int, int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Save the items into ``dest_dir`` one after the other, off the UI thread, each by the rules of
+    ``save_copy``. A failed item does not stop the rest; a destination folder that is gone or a full
+    disk does. ``done(result)`` and ``progress(done_count, total)`` run in the UI thread; ``done``
+    once, ``progress`` at most about 10 times a second and once more at the end. ``cancelled()`` is
+    asked before each item, in the job's thread. ``wait_for_jobs`` drops the items not yet begun."""
+    items = tuple(items)
+    folder = Path(dest_dir)
+    total = len(items)
+    stop = threading.Event()
+    saved: list[tuple[int, str]] = []
+    failed: list[tuple[int, str]] = []
+    was_cancelled = False
+    stop_reason = ""
+
+    def work() -> None:
+        nonlocal was_cancelled, stop_reason
+        reported, last = 0, float("-inf")
+        try:
+            for index, item in enumerate(items):
+                if stop.is_set():
+                    break
+                if cancelled is not None and cancelled():
+                    was_cancelled = True
+                    break
+                try:
+                    path = _write_copy(Path(item.path), folder, flipped=item.flipped, stem=item.stem)
+                    saved.append((index, path))
+                except Exception as exc:
+                    if not os.path.isdir(folder):
+                        stop_reason = reason = NO_FOLDER
+                    else:
+                        reason = _message_of(exc, "save the copy")
+                        if _disk_full(exc):
+                            stop_reason = reason
+                    failed.append((index, reason))
+                now = time.monotonic()
+                if now - last >= _PROGRESS_S:
+                    reported, last = index + 1, now
+                    job.progressed.emit(reported, total)
+                if stop_reason:
+                    break
+            count = len(saved) + len(failed)
+            if count != reported:
+                job.progressed.emit(count, total)
+        finally:
+            with _threads_lock:
+                _several_stops.discard(stop)
+
+    def finish(result: object) -> None:
+        if isinstance(result, BaseException) and len(saved) + len(failed) < total:
+            failed.append((len(saved) + len(failed), _message_of(result, "save the copies")))
+        done(SeveralResult(
+            tuple(saved), tuple(failed), was_cancelled, total - len(saved) - len(failed), stop_reason
+        ))
+
+    job = _SeveralJob(work, finish, progress)
+    with _threads_lock:
+        _several_stops.add(stop)
+    job.start()
 
 
 # -- the pose skeleton ------------------------------------------------------------------------
@@ -706,19 +919,30 @@ def add_actions(
     copies: FlippedCopies,
     parent: QWidget,
     notify: Callable[[str, str], None],
+    used: Callable[[], None] | None = None,
 ) -> str | None:
     """Fill a context menu with the hand-over actions for ``entry``. Results and errors go to
-    ``notify(tone, text)`` ("muted" for a result, "error" for a failure). Returns the remembered
-    folder that was offered, so a further group need not ask the disk again."""
+    ``notify(tone, text)`` ("muted" for a result, "error" for a failure). ``used()`` is called after
+    a copy of the image or a save has succeeded. Returns the remembered folder that was offered,
+    so a further group need not ask the disk again."""
     path = entry.path
 
     def report(ok: bool, text: str) -> None:
         notify("muted" if ok else "error", text)
 
+    def handed_over(note: Callable[[bool, str], None]) -> Callable[[bool, str], None]:
+        def done(ok: bool, text: str) -> None:
+            note(ok, text)
+            if ok and used is not None:
+                used()
+
+        return done
+
     def save_to(folder: str, flipped: bool) -> None:
         hit = copies.get_ready(path) if flipped else None  # the file and the stamp it was built from
         ready, stamp = hit if hit is not None else (None, None)
-        save_copy(path, folder, flipped=flipped, done=_saved_note(notify), flipped_file=ready, source_stamp=stamp)
+        save_copy(path, folder, flipped=flipped, done=handed_over(_saved_note(notify)), flipped_file=ready,
+                  source_stamp=stamp)
 
     def choose_folder(flipped: bool) -> None:
         _ask_folder(parent, "Save copy to folder", os.path.dirname(path), settings, save_settings,
@@ -735,7 +959,7 @@ def add_actions(
     shown_dir = _menu_label(save_dir) if save_dir else ""
 
     def original_group() -> None:
-        add("Copy image", lambda: copy_image(path, flipped=False, done=report))
+        add("Copy image", lambda: copy_image(path, flipped=False, done=handed_over(report)))
         add("Copy path", lambda: (copy_path(path), notify("muted", "Copied the path")))
         add("Open folder", open_it)
         if save_dir:
@@ -743,7 +967,7 @@ def add_actions(
         add("Save copy to another folder…", lambda: choose_folder(False))
 
     def flipped_group() -> None:
-        add("Copy flipped image", lambda: copy_image(path, flipped=True, done=report))
+        add("Copy flipped image", lambda: copy_image(path, flipped=True, done=handed_over(report)))
         if save_dir:
             add(f"Save flipped copy to {shown_dir}", lambda: save_to(save_dir, True))
         add("Save flipped copy to another folder…", lambda: choose_folder(True))

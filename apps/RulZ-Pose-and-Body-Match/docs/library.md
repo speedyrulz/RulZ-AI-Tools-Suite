@@ -37,6 +37,7 @@ this default when `--data-dir` is not given; an empty `--data-dir` is refused. E
 | `library.sqlite` | The database (SQLite, WAL mode; the files `library.sqlite-wal` and `-shm` belong to it) |
 | `thumbs/` | Thumbnails, section 7 |
 | `index.lock` | The lock file, section 6 |
+| `marks.json`, `marks.lock` | What the user marked, and its lock file, section 13 |
 
 The window also keeps `settings.json`, `inputs/`, `handover/` and `logs/` in this folder.
 
@@ -451,7 +452,9 @@ strings, and the file has no NaN (a number that is not finite is written as `nul
 
 `posematch/library/view.py` chooses which ranked entries are shown, given `RankResult.people`. It
 scores nothing again and changes no order. `ViewFilters` has `min_score`, `facings` (of
-`FACING_GROUPS`; empty means all), `arms_in_frame`, `legs_in_frame` and `min_limbs` (compared limbs).
+`FACING_GROUPS`; empty means all), `arms_in_frame`, `legs_in_frame` and `min_limbs` (compared limbs),
+and `hidden`, the file keys of the pictures the user hid (section 13): none of them is shown or
+counted. `hidden` is not a search option, so it does not count for `narrows`.
 
 - `visible_entries(entries, filters, top_n)`: the people that pass every filter, of those the best
   one of each file, and of those the first `top_n`. So a file is shown when any of its scored people
@@ -491,3 +494,34 @@ The check is read-only: it opens the database as `rank` does (section 10), takes
 no model. The connection is closed while the folders are listed, so the database can be written
 or the library removed meanwhile; a library that is gone at the end raises `LibraryError`.
 `cancelled()` is called on the calling thread, between sources and every few hundred files.
+
+## 13. Marks
+
+`posematch/library/marks.py` remembers what the user marked on reference pictures: **pinned**,
+**hidden** and **used**. They are kept in `marks.json` in the data folder, not in the database, so
+`prune`, `remove_library` and `clear_analyses` leave them alone. The keys are the database's file
+keys (`store.file_key` of the path), so a mark belongs to the picture in every library. A picture
+that is moved or renamed has no marks under its new path.
+
+```json
+{"version": 1, "files": {"<key>": {"pinned": true, "used": true}}}
+```
+
+Only true marks are written, and a key without marks is removed. Pinned and hidden exclude each
+other: setting one removes the other. Unknown fields and marks are kept.
+
+`Marks.load(data_dir)` returns `(marks, warnings)` and never raises. A `Marks` object does not
+change: `get(key)` returns a `Mark`, `keys("hidden")` a `frozenset`, `len()` counts the marked
+pictures. `change(keys, pinned=True)` and `clear("used")` take `marks.lock` (not `index.lock`, so
+marking works during an analysis; waited for up to 2 seconds), read the file again, apply only that
+change, replace the file atomically and return a new `Marks`. When nothing would change, nothing is
+written. They raise `MarksError` (a `LibraryError`) with a sentence for the user.
+
+A damaged file is moved aside as `marks.json.corrupt-<UTC time>`, never deleted or overwritten; if
+it cannot be moved it stays and nothing is saved. A file of a newer `version` is read as far as it
+is understood and never overwritten.
+
+The window (`posematch/ui/shortlist.py`) reads the marks at start, and again when it becomes active
+and `marks.json` has changed. It writes on a thread of its own, one change after the other, shows a
+change when it is saved, and at its close waits up to 10 seconds for what is still to be written.
+"Used" is set after a copy of the image, a save or a dropped drag has succeeded.

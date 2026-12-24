@@ -131,3 +131,13 @@ def test_in_frame_flags_of_a_ranking(tmp_path):
     not_in_dict = {"arms_in_frame", "legs_in_frame", "file_id", "person", "box", "image_size", "row"}
     assert not keys & not_in_dict
     assert keys == {f.name for f in dataclasses.fields(RankedEntry)} - not_in_dict
+
+
+def test_hidden_keys_are_never_shown_or_counted_and_are_no_search_option():
+    filters = ViewFilters(hidden={"a", "not there"})
+    assert filters.hidden == frozenset({"a", "not there"}) and not filters.narrows
+    entries = [_entry("a", 90.0, 0.0), _entry("b", 80.0, 90.0), _entry("c", 70.0, 180.0)]
+    assert _names(visible_entries(entries, filters, 1)) == "b"  # Show top counts after it
+    assert facing_counts(entries, filters) == {"front": 0, "three_quarter": 0, "profile": 1, "back": 1}
+    assert _names(visible_entries(entries, ViewFilters(), 200)) == "abc"
+    assert visible_entries(entries, ViewFilters(hidden={"a", "b", "c"}), 200) == []

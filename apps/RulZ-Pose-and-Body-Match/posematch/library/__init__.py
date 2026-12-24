@@ -17,6 +17,7 @@ from .maintenance import (
     remove_library,
     remove_source,
 )
+from .marks import MARKS, Mark, Marks, MarksError
 from .query import InputAnalysis, analyse_input
 from .rank import (
     GroupEntry,
@@ -51,6 +52,7 @@ __all__ = [
     "LibraryVersionError", "LockHeldError", "NoLibraryData", "ProgressStatus", "PruneResult", "RankResult",
     "RankedEntry", "ReferenceRow", "ReferenceSet", "RemoveResult", "RemoveSourceResult",
     "SourceError",
+    "MARKS", "Mark", "Marks", "MarksError",
     "add_sources", "analyse_input", "best_of_each_file", "connect", "connect_readonly", "index_library",
     "list_libraries", "load_people", "load_reference_set", "prune", "rank_library",
     "rank_references", "remove_library", "remove_source",
