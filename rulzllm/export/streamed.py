@@ -16,6 +16,8 @@ import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .gguf import ExportError
+
 
 def _placeholder(shape):
     import torch
@@ -89,11 +91,13 @@ def _device_map(base_path: Path) -> dict[str, str]:
 def load_streamed(base_path) -> tuple[object, int] | None:
     """(the fp32 model in eval mode, the most fp32 bytes it holds at once), or None when this base cannot be streamed:
     a layout this does not know, or weights that are not in its safetensors files as they are used
-    (transformers fuses the experts of most MoE models)."""
+    (transformers fuses the experts of most MoE models). ExportError names a damaged weight file."""
     import torch
     from accelerate.hooks import remove_hook_from_module
+    from safetensors import SafetensorError
     from transformers import AutoModelForCausalLM
 
+    from rulzllm.model.load import damaged_shards
     from rulzllm.model.seam import find_decoder
 
     try:
@@ -102,8 +106,13 @@ def load_streamed(base_path) -> tuple[object, int] | None:
             warnings.simplefilter("ignore")
             model = AutoModelForCausalLM.from_pretrained(str(base_path), dtype=torch.float32, use_kernels=False,
                                                          device_map=where).eval()
-    except (ValueError, TypeError):  # (transformers: "needed to be re-saved"; find_decoder: another layout)
-        return None
+    except SafetensorError as e:  # its message names no file
+        bad = damaged_shards(Path(base_path))
+        if not bad:
+            raise
+        raise ExportError(f"{base_path}: {', '.join(bad)} is damaged or incomplete (not a whole .safetensors file)") from e
+    except (ValueError, TypeError, ImportError):  # (transformers: "needed to be re-saved", or a quantized base's
+        return None                               # missing package; find_decoder: another layout)
     _, layers, _ = find_decoder(model)
     layer_of = {id(m): i for i, layer in enumerate(layers) for m in layer.modules()}
     units: dict[object, tuple[object, Unit]] = {}

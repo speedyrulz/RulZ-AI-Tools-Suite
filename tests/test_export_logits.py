@@ -160,3 +160,14 @@ def test_run_llama_arguments_and_process_group(tmp_path, monkeypatch):
     assert seen["kw"]["env"]["LLAMA_ARG_REPACK"] == "0"  # the model stays in its file, not copied into RAM
     flag = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP")         and __import__("sys").platform == "win32" else {"start_new_session": True}
     assert {k: seen["kw"][k] for k in flag} == flag
+
+
+@pytest.mark.parametrize("keep", [100, -100])  # cut in the header, cut in the weights
+def test_damaged_base_is_named(keep, tmp_path, tiny_model_dir):
+    base = tmp_path / "base"
+    shutil.copytree(tiny_model_dir, base)
+    file = next(base.glob("*.safetensors"))
+    file.write_bytes(file.read_bytes()[:keep])
+    ll = write_fake_llama(tmp_path / "ll", binary=True)
+    with pytest.raises(ExportError, match=f"{file.name} is damaged or incomplete"):
+        logits_check(base, tmp_path / "peft", tmp_path / "a.gguf", llama_cpp_dir=ll, cache_dir=tmp_path / "c")

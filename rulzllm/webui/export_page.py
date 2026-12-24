@@ -13,7 +13,6 @@ import re
 import shutil
 import sys
 import tempfile
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +28,6 @@ from .theme import button
 from .widgets import card, folder_input, page_title
 
 LOG_LINES = 14
-_copy_lock = threading.Lock()
 # What os.link raises on Linux where the file system has no hard links (exFAT, FAT, SMB and VM shares)
 _NO_LINKS = {getattr(errno, name, None) for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK")}
 
@@ -130,7 +128,8 @@ def copy_unique(src: str | Path, dst_dir: str | Path) -> Path:
     `.part` file made exclusively in `dst_dir`, which is then given its final name by an operation that fails when the
     name exists (another process may create it meanwhile: the next name is tried). The temporary file is always
     removed on failure. Returns the path written."""
-    src, dst_dir = Path(src), Path(dst_dir)
+    src = Path(src)
+    dst_dir = Path(os.path.abspath(os.path.expanduser(str(dst_dir))))  # "~/models", as every folder in Settings
     if not src.is_file():
         raise FileNotFoundError(f"{src} is not a file")
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -428,11 +427,16 @@ def build() -> None:
             if not dst:
                 notify_error("Choose the folder to copy into.")
                 return
+            copy_btn.set_enabled(False)  # a big file takes a while: a second click would make a second copy
+            copy_status.set_text("Copying ...")
             try:
                 written = await run.io_bound(copy_unique, src, dst)
             except OSError as e:
+                copy_status.set_text("")
                 notify_error(f"Could not copy: {e}")
                 return
+            finally:
+                copy_btn.set_enabled(True)
             copy_status.set_text(f"Copied to {written}")
             notify_ok(f"Copied to {written}")
 
