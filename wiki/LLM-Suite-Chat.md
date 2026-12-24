@@ -81,6 +81,14 @@ Click the paperclip, drag files onto the window, or paste.
 
 Hover a message for its actions: **copy**, **edit**, **regenerate** (or resend, for your own message), **continue** (keep going from where a reply stopped), **branch** (copy the chat up to that message into a new chat) and **delete**. Editing your own message can resend it from that point.
 
+### Versions of a reply
+
+*(0.98.0)* A reply you regenerated shows **2 of 3** with arrows. The arrows only show the other versions; nothing in the chat changes. On the last reply, **Use this reply** makes the version you are reading the chat's reply, and the others stay available. The model sees that version from then on, and the training data export treats it as the one you kept.
+
+- Each version keeps its own thinking, rating, sources and speed numbers. Token probabilities are not kept for earlier versions, because they would make the chat file very large. Versions regenerated away before 0.98.0 have only their text, thinking and rating.
+- Under later messages the versions are read-only, because those messages answer the text that is there. To go on from another version, **branch** at that reply and choose it in the new chat.
+- The newest eight other versions are kept, and always the one you just replaced.
+
 **Copy** copies the message's text without its reasoning. **Delete** on your own message also deletes the reply that answers it, so no answer is left without its question; on a reply it deletes only that reply. Since 0.6.0 a pop-up offers **Undo**, which puts the deleted messages back where they were. Delete is unavailable while a reply is being written.
 
 ## Prompt library (0.72.0)

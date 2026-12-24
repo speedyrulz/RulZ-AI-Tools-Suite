@@ -169,6 +169,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
   exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
   addresses are left out. Regenerated and edited replies are only recorded from this version on.
+  A regenerated reply shows "2 of 3" with arrows to read the earlier versions (0.98.0). On the last reply, **Use this
+  reply** makes the version you are reading the chat's reply: the model sees it next, and the export treats it as kept.
 - **Easier screens** (0.70.0) — an audit of the loading screens, Settings, Developer, Writing and Adventure against the
   RulZ AI Tools design guide. The model picker shows **Fits in VRAM** (or the other verdicts) next to **Load model**, and
   its switch says what it does: **Save as this model's default settings**. Settings has **On this page** links, the
