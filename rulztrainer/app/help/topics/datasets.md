@@ -111,6 +111,14 @@ For video models, [Frames per training clip](setting:train_frames) turns video f
 
 MiniMax H3 can also learn a voice from plain sound files in the dataset folder (`.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`). They need no video. Put a `.txt` of the same name beside each one with the exact words said. The Dataset page counts recordings beside video clips, and a folder of recordings only is a valid dataset. Other model families leave recordings out. This is experimental and not tested on the real weights. See [MiniMax H3](topic:minimax-h3).
 
+## Cleaning up a dataset
+
+In the new UI, a dataset's Pictures tab can filter the whole dataset: **Caption contains** (any case) and **Show** (All, No caption, Flagged by Check, Set aside).
+
+**Set aside** moves one picture and its caption to `excluded_by_look` inside the dataset. That folder never trains, and nothing is deleted or overwritten. **Undo** in the message, or **Restore** under Show > Set aside, brings it back. If its name was taken meanwhile, it gets a numbered one. Face ref and Body ref ticks are removed and are not ticked again.
+
+The **Captions** part of the Check tab lists captions used more than once, captions that are probably too long for the model, and words found in nearly every caption. It reads the caption files each time, so no check run is needed. Token counts are estimates.
+
 ## Caches
 
 Latents, text embeddings, face and body analysis and region maps are cached. By default the cache lives in `.rulz_cache` inside each dataset folder ([Cache folder](setting:cache_dir)). [Force re-cache](setting:recache) rebuilds every cache. Use it only when a cache looks wrong.
