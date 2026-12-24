@@ -123,23 +123,25 @@ class Cmd:
 
 
 def descendants(pid: int) -> list[tuple[int, int]]:
-    """(pid, start time) of everything the program has started, now."""
+    """(pid, start time) of everything the program has started, now. Windows hands out ids again, and a program keeps
+    the id of a parent that has ended: as in rj.end_program, a child counts only when it started after its parent, or
+    the programs of the other searches get into the list."""
     rows = rj._table()
-    found = {pid}
+    alive = {p: q.started_at for p, _ in rows if (q := rj.program(p)) is not None}
+    same = set(rj._table())  # an id that went to another program since the first list has another parent now
+    rows = [row for row in rows if row in same]
+    if pid not in alive:
+        return []
+    tree = {pid: alive[pid]}
     grew = True
     while grew:
         grew = False
         for p, parent in rows:
-            if parent in found and p not in found:
-                found.add(p)
+            if p not in tree and parent in tree and p in alive and alive[p] >= tree[parent]:
+                tree[p] = alive[p]
                 grew = True
-    found.discard(pid)
-    out = []
-    for p in found:
-        q = rj.program(p)
-        if q is not None:
-            out.append((p, q.started_at))
-    return out
+    del tree[pid]
+    return list(tree.items())
 
 
 def left_running(snapshot, wait: float = 15.0) -> list[int]:

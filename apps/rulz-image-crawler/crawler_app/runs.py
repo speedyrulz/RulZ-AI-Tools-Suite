@@ -26,7 +26,7 @@ from image_detection.preprocess import BROWSER_UA
 from playwright.async_api import Browser, BrowserContext
 
 from .config import AppSettings
-from .crawler import ImageCandidate, PageError, Robots, load_page
+from .crawler import ImageCandidate, LoadMore, PageError, Robots, load_page
 from .fetcher import FetchBlocked, FetchedImage, FetchError, FetchLine, HostGate, check_image_bytes, fetch_image
 from .folder import list_image_files
 from .library import (
@@ -59,6 +59,7 @@ TICK_S = 0.5  # how often the run publishes its stats and (at most) rewrites mat
 CLEANUP_TIMEOUT_S = 10.0  # the longest a cancel request, app shutdown or a browser close waits on cleanup
 READ_AHEAD = 4  # folder scans: files read (and fingerprinted) in worker threads ahead of the one being judged
 SAMPLE_SIZE = 20  # pictures a test (RunOptions.sample) shows to the model
+SAMPLE_PAGE_PICTURES = 3 * SAMPLE_SIZE  # with Load more: a test stops loading a page that has this many
 TOO_SMALL_MESSAGE = "too small to check"  # on a test's card, for a picture the model step left out
 # The time left goes by the pace of the last PACE_WINDOW_S seconds, and is given once there are this many to go by.
 PACE_WINDOW_S = 60.0
@@ -262,6 +263,7 @@ STAT_KEYS = (
     # files_listed: the files of a folder scan or the pictures of a re-check, once listed. reading_done: 1 once no more
     # pictures come (the website is read, every file was looked at).
     "images_done", "files_listed", "reading_done",
+    "load_more_clicks",  # 1.22.0: how often a Load more button was pressed
 )
 
 MAX_TAGS = 8  # descriptions per search
@@ -314,6 +316,9 @@ class RunOptions:
     # 1.20.0: leave out the pictures any past search in the output folder already saved, whatever it searched for
     # (library.py).
     skip_saved: bool = False
+    # 1.22.0: press Load more and collect while scrolling (crawler.LoadMore). Websites only, and never with use_signin:
+    # a press can do anything the page's own script does.
+    load_more: bool = False
     # 1.21.0: "Test on 20 pictures": stops after SAMPLE_SIZE pictures, keeps every answer in memory (Run.samples) and
     # writes nothing to disk. Not a field of RunIn, so Run again, the queue and matches.json never start one.
     sample: bool = False
@@ -324,6 +329,8 @@ class RunOptions:
             self.skip_seen_from = None
         if self.recheck_from is not None:
             self.skip_saved = False  # it judges saved pictures again: all of them would be left out
+        if self.use_signin or self.folder or self.recheck_from is not None:
+            self.load_more = False
         if not self.tags:
             self.tags = [{"id": self.tag_id, "rubric": self.rubric, "threshold": self.threshold, "prompt": ""}]
         self.tags = [
@@ -787,10 +794,11 @@ class Run:
         storage_state = await self._signin_state() if o.use_signin else None
         if storage_state is not None and risky_link(o.url):
             return "done", RISKY_START_MESSAGE
-        # Signed in, service workers are blocked: a request a service worker answers never reaches context.route.
+        # Signed in, service workers are blocked: a request a service worker answers never reaches context.route. With
+        # Load more too, for what stands between a press and the network (crawler.PressGuard).
         self._context = await self.browser.new_context(
             user_agent=BROWSER_UA, viewport=dict(CONTEXT_VIEWPORT), accept_downloads=False, storage_state=storage_state,
-            service_workers="block" if storage_state is not None else "allow",
+            service_workers="block" if storage_state is not None or o.load_more else "allow",
         )
         self._signed_in = storage_state is not None
         if self._signed_in:
@@ -1312,6 +1320,54 @@ class Run:
         def in_reach(link: str) -> bool:
             return site_key(link) == site and in_path_scope(link, scope) and looks_like_page(link)
 
+        def would_take(images: list[ImageCandidate]) -> list[ImageCandidate]:
+            """The ones of a page's pictures that the loop below would queue: not seen on an earlier page or by an
+            earlier search ("only new images"), and not known to be too small. Changes nothing."""
+            new = []
+            for c in images:
+                for known in (seen_images, self._prior_urls):
+                    if c is not None and any(u in known for u in c.ids):
+                        c = _linked_alone(c, known)
+                if c is not None and (c.short_edge is None or c.short_edge >= s.min_short_edge):
+                    new.append(c)
+            return new
+
+        async def enough(images: list[ImageCandidate]) -> bool:
+            """Load more: a page has as many pictures as there is room for under Max images (a test: as it can use, with
+            some to spare). Counted as they would be downloaded: a page that begins with pictures seen before, or that
+            robots.txt rules out, is loaded further."""
+            room = o.max_images - self.stats["images_found"]
+            if o.sample:
+                room = min(room, SAMPLE_PAGE_PICTURES)
+            new = [c for c in would_take(images) if not (c.link_alone and c.url in links_alone)]
+            if len(new) < room or robots is None:
+                return len(new) >= room
+            web = [[u for u in c.urls if u.startswith(("http://", "https://"))] for c in new]
+            await robots.ask_ahead(u for urls in web for u in urls)
+            n = 0
+            for c, urls in zip(new, web):
+                if len(urls) < len(c.urls) or any([await robots.allowed(u) for u in urls]):
+                    n += 1
+            return n >= room
+
+        refused: list[str] = []  # what pages asked for after a press and robots.txt ruled out: told once
+
+        def refuse_fetch(u: str) -> None:
+            if not refused:
+                refused.append(u)
+                self._error("robots.txt rules out some of what a page asks for once Load more is pressed; not loaded "
+                            f"(first: {u[:200]})")
+
+        # Asked here again, whatever the options say: nothing is ever pressed with a saved sign-in.
+        load_more = None
+        if o.load_more and not o.use_signin and not self._signed_in:
+            load_more = LoadMore(enough, robots.allowed if robots else None, refuse_fetch)
+
+        def worth_reading(u: str) -> bool:
+            """in_crawl, and with Load more not a page read before either (a link redirected to it): the loop below
+            leaves it out anyway, and loading all of it again takes long."""
+            return in_crawl(u) and (load_more is None or page_key(u) not in crawled)
+
         # Follow Next page links: what each page read led to, {page key: (its links, its "next page" link)}.
         led_to: dict[str, tuple[list[str], str | None]] = {}
 
@@ -1400,8 +1456,8 @@ class Run:
                 try:
                     self._expect_own_page = True
                     page = await load_page(
-                        self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl,
-                        on_page=self._guard_page,
+                        self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals,
+                        keep=worth_reading, on_page=self._guard_page, load_more=load_more,
                     )
                 except PageError as e:
                     next_load_at = time.monotonic() + delay
@@ -1453,6 +1509,7 @@ class Run:
                 crawled.add(final)
                 seen_pages.add(final)
                 self._bump("pages_crawled")
+                self._bump("load_more_clicks", page.clicks)
                 if site is None:
                     site = site_key(page.url)  # the start page after redirects defines the site
                     if o.stay_in_path:
@@ -1461,15 +1518,8 @@ class Run:
                 if robots:
                     # The loop below waits for the answers it needs, picture by picture; the others come in meanwhile.
                     room = o.max_images - self.stats["images_found"]
-                    new = []  # as the loop will take them
-                    for c in page.images:
-                        for known in (seen_images, self._prior_urls):
-                            if c is not None and any(u in known for u in c.ids):
-                                c = _linked_alone(c, known)
-                        if c is not None and (c.short_edge is None or c.short_edge >= s.min_short_edge):
-                            new.append(c)
                     asking = asyncio.ensure_future(robots.ask_ahead([
-                        u for c in new[:room] for u in c.urls
+                        u for c in would_take(page.images)[:room] for u in c.urls
                         if u.startswith(("http://", "https://")) and not (self._signed_in and risky_link(u))
                     ]))
                 for cand in page.images:
@@ -1516,12 +1566,18 @@ class Run:
                 if asking is not None:
                     asking.cancel()  # what is still unanswered was not needed (Max images)
 
-                links_followed += queue_links(page.links, depth)
+                links, next_page = page.links, page.next
+                if o.follow_next and page.next_loaded and depth < o.max_depth:
+                    # Pressing Load more most likely loaded what the next page shows: no share of Max pages for it, but
+                    # still a link of this page (a <link rel=next> is not in the list). At the depth limit, where links
+                    # are not followed, it stays the next page, or it would never be read.
+                    links, next_page = [*links, next_page], None
+                links_followed += queue_links(links, depth)
                 if o.follow_next:
-                    led_to[final] = led_to[page_key(url)] = (page.links, page.next)
+                    led_to[final] = led_to[page_key(url)] = (links, next_page)
                     if in_chain:
-                        links_followed += follow_chain(page.next, depth)
-                    elif page.next and follow_next(page.next, depth, False):
+                        links_followed += follow_chain(next_page, depth)
+                    elif next_page and follow_next(next_page, depth, False):
                         links_followed += 1
                         self._bump("next_pages")
                 self.stats["pages_queued"] = len(queue) + len(chain)

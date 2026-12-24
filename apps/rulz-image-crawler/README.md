@@ -336,9 +336,40 @@ without counting toward Max link depth. Max pages and Max images still apply.
   on any other page waits with the ordinary links.
 - Stay in this folder, robots.txt and your link patterns apply: an *Only follow links containing* pattern such as
   `/photos/` can stop the next pages at `/page/2`.
-- Buttons that are not links are not pressed.
+- Buttons that are not links are pressed only with [Press Load more](#press-load-more) ticked.
 - *Next pages followed* counts them.
 - Searches made or queued before 1.18.0, and workflow steps, run without it.
+
+</details>
+
+### Press Load more
+
+Since 1.22.0, for websites, off by default. Tick **Press Load more and collect while scrolling** for pages that show
+more pictures at the press of a button. Pictures are collected after every scroll step, so a list that drops the ones
+you have scrolled past loses none. Searches are slower with it.
+
+<details>
+<summary>What is pressed, and the limits</summary>
+
+- Only a button whose whole label is a known English phrase: *Load more*, or *Load / Show / View / See more* followed
+  by *images, photos, pictures, pics, results, posts* or *items*. A bare *Show more*, *View more* or *See more* is tried
+  after those, because it often opens a filter list instead. *Show more comments* is not pressed. Arrows, icons and a
+  count such as *(24)* around the words are fine, a price is not: *Load more $4.99* is not pressed.
+- Never a button nobody can see, such as one in a folded-up box or placed outside the page. One behind a cookie banner is
+  pressed.
+- Never a button in a form, and never a link to another address. [Follow Next page links](#follow-next-page-links) reads
+  such a link when it says *Load more*, alone or with *images, photos* or *results*, or *Show more results*. Links with
+  other words, such as *Show more photos*, are ordinary links.
+- A press cannot leave the page, and windows it opens are closed.
+- At most 20 presses and 90 seconds of extra time a page. A button that adds no picture is not pressed again, and after
+  3 such presses the app stops pressing on that page.
+- It stops early once the page has enough pictures for **Max images** (a test of 20 pictures: once a page has 60).
+- **Never with a saved sign-in:** the box is off while **Use my saved sign-in** is ticked.
+- With [Respect robots.txt](#respect-robotstxt) on, the data a page fetches or sends after a press is checked too, and
+  pages have no shared workers, whose requests can't be checked. Problems says once when something was not loaded.
+- *Load more presses* counts them, as each page is finished. **Pause** takes effect after the current page, which can
+  now take longer.
+- Searches made or queued before 1.22.0, and workflow steps, run without it.
 
 </details>
 
