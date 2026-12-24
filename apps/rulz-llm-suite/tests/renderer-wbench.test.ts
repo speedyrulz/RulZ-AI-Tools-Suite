@@ -534,6 +534,81 @@ describe('stores', () => {
     ])
     expect(sorted.map((x) => (x.ok ? x.run.id : x.id))).toEqual(['new', 'old', 'bad'])
   })
+
+  it('tells main once that a run finished, failed or paused, and nothing after Stop', async () => {
+    const { useWbench } = await import('../src/renderer/src/stores/wbench')
+    const { useModels } = await import('../src/renderer/src/stores/models')
+    const { useChat } = await import('../src/renderer/src/stores/chat')
+    const lock = gateFake(1, (s) => apiListeners.get('gate:changed')?.(s))
+    const told: unknown[] = []
+    let onStart = (): void => undefined
+    invokeMock.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      const g = lock.handle(channel, args)
+      if (g) return g.value
+      if (channel === 'notify:job') {
+        told.push(args[0])
+        throw new Error('no notifications')
+      }
+      if (channel !== 'chat:start') return undefined
+      const req = args[0] as { requestId: string }
+      setTimeout(() => {
+        onStart()
+        apiListeners.get('chat:event')?.({ type: 'delta', requestId: req.requestId, content: 'secret reply' })
+        apiListeners.get('chat:event')?.({ type: 'done', requestId: req.requestId, stats: { stopReason: 'stop' } })
+      }, 0)
+      return undefined
+    })
+    const instances = ['c1', 'c2'].map((m) => ({ instanceId: m, modelId: `${m}.gguf`, status: 'ready', config: DEFAULT_LOAD_CONFIG, adapters: [] }))
+    const run = async (models: string[]): Promise<string> => {
+      useModels.setState({ models: models.map((id) => ({ id })) as never, instances: instances.filter((i) => models.includes(i.modelId)) as never })
+      useWbench.setState({ entries: [], running: false, activeId: null, starting: false, stopping: null, loaded: true })
+      await useWbench.getState().create({ label: 'Mine', prompts: BUILTIN_PROMPTS.slice(0, 1), candidates: [cand('c1'), cand('c2')], seeds: [1], maxTokens: 50 })
+      await vi.waitFor(() => expect(useWbench.getState().running).toBe(false))
+      await vi.waitFor(() => expect(lock.gate.heldBy()).toBeNull())
+      return useWbench.getState().entries.map((e) => (e.ok ? e.run.id : ''))[0]
+    }
+    try {
+      let id = await run(['c1.gguf', 'c2.gguf'])
+      expect(told).toEqual([{ kind: 'wbench', state: 'finished', id, name: 'Mine', done: 2, failed: 0, total: 2 }])
+      // The second model is gone.
+      id = await run(['c1.gguf'])
+      expect(told.slice(1)).toEqual([{ kind: 'wbench', state: 'failed', id, name: 'Mine', done: 1, failed: 0, total: 2 }])
+      // Another job of the window came in between.
+      onStart = () => useChat.setState({ autoLoadingModelId: 'm' })
+      id = await run(['c1.gguf', 'c2.gguf'])
+      expect(told.slice(2)).toEqual([{ kind: 'wbench', state: 'paused', id, name: 'Mine', done: 1, failed: 0, total: 2 }])
+      useChat.setState({ autoLoadingModelId: null })
+      for (const mode of ['now', 'after'] as const) {
+        onStart = () => useWbench.getState().stop(mode)
+        await run(['c1.gguf', 'c2.gguf'])
+      }
+      expect(told).toHaveLength(3)
+    } finally {
+      invokeMock.mockImplementation(async () => undefined)
+      useChat.setState({ autoLoadingModelId: null })
+      useModels.setState({ models: [], instances: [] })
+      useWbench.setState({ entries: [], running: false, activeId: null, starting: false, stopping: null })
+    }
+  })
+
+  it('a clicked notification goes to its page and leaves what to open there, until another page is chosen', async () => {
+    const { useApp } = await import('../src/renderer/src/stores/app')
+    const { openTarget } = await import('../src/renderer/src/hooks/usePageTarget')
+    // The field with the cursor saves when it loses it, as with any page change.
+    const blur = vi.fn()
+    class Field {
+      blur = blur
+    }
+    vi.stubGlobal('HTMLElement', Field)
+    vi.stubGlobal('document', { activeElement: new Field() })
+    useApp.setState({ page: 'chat' })
+    openTarget({ page: 'writing', view: 'wbench', id: 'r1' })
+    vi.unstubAllGlobals()
+    expect(blur).toHaveBeenCalledTimes(1)
+    expect(useApp.getState()).toMatchObject({ page: 'writing', pageTarget: { page: 'writing', view: 'wbench', id: 'r1' } })
+    useApp.getState().setPage('chat')
+    expect(useApp.getState()).toMatchObject({ page: 'chat', pageTarget: null })
+  })
 })
 
 describe('writing benchmark speeds', () => {

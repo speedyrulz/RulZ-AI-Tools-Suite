@@ -79,12 +79,12 @@ class ValueEvent:
 
 class Control:
     """A form control without a page: value, options (choice kinds), enabled, visible and change handlers, behaving as
-    NiceGUI's elements do (checked against them on NiceGUI 3.18 and 4.0 by tests/golden/control_fidelity.py):
+    NiceGUI's elements do (checked against them on NiceGUI 4.2 by tests/golden/control_fidelity.py):
 
     - setting the value it already holds (by ==: 1 and 1.0, True and 1 are the same) fires nothing;
-    - a select or radio given a value its options lack holds None afterwards: its handlers first run with None, then
-      with the value given (as NiceGUI 3.18 and 4.0 do; 4.1 runs them with None only, the one case where it differs:
-      the golden is the same on 4.1, so no Model rule depends on it); set_options(options) likewise blanks a value
+    - a select or radio given a value its options lack takes None instead, and its handlers run with None only (as
+      NiceGUI does since 4.1; 3.18 and 4.0 then ran them with the value given too, the one case where they differ:
+      the golden is the same on 4.0, so no Model rule depends on it); set_options(options) likewise blanks a value
       the new options lack; set_options(options, value=v) sets v first, then checks it; a multiple select keeps any
       list;
     - handlers run in the order they were added, each with the event when it takes an argument; one that raises is
@@ -117,14 +117,14 @@ class Control:
 
     @value.setter
     def value(self, new: Any) -> None:
+        if self.options is not None and not self._is_choice(new):
+            new = None
         old = self._value
         if not (old != new):
             return
         self._value = new
         if self.kind == "number":
             _number_check(new)
-        if self.options is not None:
-            self._check_choice()
         self._fire(new, old)
 
     def set_value(self, value: Any) -> "Control":
@@ -134,12 +134,9 @@ class Control:
     def _values(self) -> list:
         return list(self.options.keys()) if isinstance(self.options, dict) else list(self.options or [])
 
-    def _check_choice(self) -> None:
-        """NiceGUI's ChoiceElement._update_options: a single choice the options lack becomes None."""
-        if self.multiple or isinstance(self._value, list):
-            return
-        if self._value not in self._values():
-            self.value = None
+    def _is_choice(self, value: Any) -> bool:
+        """NiceGUI's ChoiceElement._to_valid_value: a single choice the options lack becomes None."""
+        return self.multiple or isinstance(value, list) or value in self._values()
 
     def set_options(self, options: list | dict, *, value: Any = ...) -> "Control":
         if self.kind not in CHOICE_KINDS:
@@ -147,7 +144,7 @@ class Control:
         self.options = options
         if value is not ...:
             self.value = value
-        self._check_choice()
+        self.value = self._value  # (checked against the new options)
         return self
 
     # ---- enabled, visible

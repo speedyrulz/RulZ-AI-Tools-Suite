@@ -100,7 +100,10 @@ def extract(delta: str | Path, ranks: list[int], out: str | Path | None = None, 
     delta = Path(delta)
     if name is not None and not SAFE_NAME.match(str(name)):
         raise FineTuneError(f"--name {name!r} must be a plain file name (letters, digits, '.', '_', '-'; up to 64)")
-    meta = read_delta_metadata(delta) if delta.is_file() else {}
+    try:
+        meta = read_delta_metadata(delta) if delta.is_file() else {}
+    except Exception as e:  # SafetensorError is not a ValueError
+        raise FineTuneError(f"{delta}: not a readable safetensors file ({e})") from e
     if delta.is_file() and not meta.get("family"):
         raise FineTuneError(f"{delta}: not a RulZ Music Trainer fine-tune delta file")
     out_dir = Path(out) if out else delta.parent

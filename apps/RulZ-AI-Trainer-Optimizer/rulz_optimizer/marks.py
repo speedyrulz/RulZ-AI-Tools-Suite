@@ -105,7 +105,7 @@ def load_marks(path: Path | None = None) -> dict:
     path = Path(path) if path is not None else marks_path()
     try:
         return _parse(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, UnicodeError, RecursionError):
         return {}
 
 
@@ -136,7 +136,7 @@ def _read_for_write(path: Path) -> dict:
     if text is not None:
         try:
             return _parse(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
     _move_aside(path)
     return {}

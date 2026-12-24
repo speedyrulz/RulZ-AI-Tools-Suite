@@ -5,7 +5,8 @@ and shows its answer. Use it for a second opinion on a recommendation or a run.
 
 ![Ask AI: provider, context preview, question and answer](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/screenshots/04-ask-ai.png)
 
-The answer is advice, not an order. The assistant sees only what the app sends, so it knows nothing about your images.
+The answer is advice, not an order. The assistant sees only the text the app sends, not your images. (Sending a run's sample images is a separate
+button on the Runs tab, see [Ask AI to look at your images](Trainer-Optimizer-Run-Analysis#ask-ai-to-look-at-your-images).)
 
 ## What you need
 
@@ -26,8 +27,8 @@ cryptic error.
 
 ## Ask a question
 
-1. Choose the **Provider**. The tab starts on the default provider from Settings (with **None** there, it starts on
-   Claude Code).
+1. Choose the **Provider**. The tab starts on the default provider from Settings (with **None** there, nothing is
+   selected: pick one).
 2. Optionally type a **Model** name. Empty uses the tool's own default. It is passed to the tool as `--model` (or `-m`
    for Codex and Grok Build), so use a model id that tool accepts, for example one with letters, digits, `.`, `_`, `:`,
    `/`, `-`, `[` and `]` only. The box starts with the model you set for that provider in Settings; a name typed on
@@ -69,7 +70,12 @@ Open **Context that will be sent** to read it before you ask. It is plain Markdo
   detected findings and the fixes you proposed)
 - your question
 
-Your images and captions are not sent. Folder paths are not sent either: where a warning names a file, only the file name is kept.
+**Not sent:** your images, your captions and your folder paths. A folder shows as "(local folder)", and a file by its
+name only.
+
+**Sent as they are:** the trigger word, the job name and anything you type in the question. If one of them is a person's
+name, the AI service sees it. If you leave the trigger box empty, the app makes the trigger from the first dataset
+folder's name, so type a neutral one if that folder is named after a person.
 
 The text goes to the AI service behind the tool you chose, the same as anything else you type into that tool. Don't
 ask if you wouldn't use that tool for it.

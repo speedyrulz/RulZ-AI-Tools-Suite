@@ -5,6 +5,7 @@ import { memo, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
   datasetProblems,
+  droppedText,
   fillTemplate,
   inputColumns,
   itemText,
@@ -16,7 +17,11 @@ import {
   type DatasetModel,
   type DatasetRun
 } from '@shared/dataset'
+import { datasetFlags, undecidedRefusals } from '@shared/datasetFlags'
+import { criteriaHash, suggestions } from '@shared/datasetJudge'
+import { DatasetJudgeBar, JudgedLine, judgeFilters } from '../components/dataset/DatasetJudge'
 import { Badge, Button, Dialog, Field, IconButton, Input, NumberInput, ProgressBar, Select, Switch, Textarea } from '../components/ui'
+import { usePageTarget } from '../hooks/usePageTarget'
 import { errorMessage, invoke } from '../lib/api'
 import { openFolder } from '../lib/openFolder'
 import { cn, relativeTime } from '../lib/format'
@@ -30,6 +35,7 @@ export function DatasetPage() {
   const run = useDataset((s) => s.run)
   const open = useDataset((s) => s.open)
   useEffect(() => void useDataset.getState().init(), [])
+  usePageTarget('datasets', (t) => t.id && void open(t.id))
   return (
     <div className="flex h-full">
       <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-panel">
@@ -57,7 +63,8 @@ export function DatasetPage() {
           ))}
         </div>
       </aside>
-      <div className="min-w-0 flex-1 overflow-y-auto">{run ? <RunView run={run} /> : <NewRun />}</div>
+      {/* Keyed: a clicked notification can switch the run under an open Delete or Export dialog, which then has to close. */}
+      <div className="min-w-0 flex-1 overflow-y-auto">{run ? <RunView key={run.id} run={run} /> : <NewRun />}</div>
     </div>
   )
 }
@@ -207,23 +214,30 @@ function NewRun() {
   )
 }
 
-type Filter = 'all' | 'undecided' | 'keep' | 'reject' | 'problems'
+type Filter = 'all' | 'undecided' | 'keep' | 'reject' | 'problems' | 'flagged' | 'sugKeep' | 'sugReject' | 'outdated'
 
 function RunView({ run }: { run: DatasetRun }) {
   const models = useModels((s) => s.models)
-  const { start, stop, retry, remove } = useDataset.getState()
+  const { start, stop, retry, remove, rejectMany } = useDataset.getState()
   const [filter, setFilter] = useState<Filter>('all')
   const [exportOpen, setExportOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const name = (id: string): string => models.find((m) => m.id === id)?.name ?? id
   const done = run.items.filter((i) => i.state === 'done' || i.state === 'error').length
   const running = run.status === 'running' || run.status === 'waiting'
+  const judging = !!run.judging && !run.judging.ended
+  const flags = useMemo(() => datasetFlags(run.items), [run.items])
+  const refusals = useMemo(() => undecidedRefusals(run.items, flags), [run.items, flags])
+  const hash = useMemo(() => (run.judge ? criteriaHash(run.judge.criteria) : null), [run.judge])
+  const found = useMemo(() => suggestions({ items: run.items, judge: run.judge }), [run.items, run.judge])
+  const outdated = useMemo(() => new Set(found.outdated), [found])
+  const suggested = useMemo(() => (filter === 'sugKeep' ? new Set(found.keep) : filter === 'sugReject' ? new Set(found.reject) : outdated), [found, outdated, filter])
   const shown = useMemo(
     () =>
       run.items.filter((i) =>
-        filter === 'all' ? true : filter === 'undecided' ? i.state === 'done' && i.verdict === null : filter === 'problems' ? i.state === 'error' || i.stopReason === 'length' : i.verdict === filter
+        filter === 'sugKeep' || filter === 'sugReject' || filter === 'outdated' ? suggested.has(i.id) : filter === 'all' ? true : filter === 'undecided' ? i.state === 'done' && i.verdict === null : filter === 'problems' ? i.state === 'error' || i.stopReason === 'length' : filter === 'flagged' ? flags.cutOff.has(i.id) || flags.duplicate.has(i.id) || flags.refusal.has(i.id) : i.verdict === filter
       ),
-    [run.items, filter]
+    [run.items, filter, flags, suggested]
   )
   const byInput = useMemo(() => {
     const m = new Map<number, DatasetItem[]>()
@@ -252,13 +266,13 @@ function RunView({ run }: { run: DatasetRun }) {
           </>
         ) : (
           run.status !== 'done' && (
-            <Button size="sm" variant="primary" onClick={() => void start()}>
+            <Button size="sm" variant="primary" disabled={judging} title={judging ? 'Stop the judge first.' : undefined} onClick={() => void start()}>
               <Play size={12} /> {done ? 'Continue' : 'Start'}
             </Button>
           )
         )}
         {failed.length > 0 && !running && (
-          <Button size="sm" variant="ghost" onClick={() => void retry(failed.map((i) => i.id))}>
+          <Button size="sm" variant="ghost" title={judging ? 'Stops the judge first.' : undefined} onClick={() => void retry(failed.map((i) => i.id))}>
             <RotateCcw size={12} /> Write {failed.length} failed or cut-off again
           </Button>
         )}
@@ -276,21 +290,30 @@ function RunView({ run }: { run: DatasetRun }) {
         </span>
       </div>
       {run.note && <p className="mt-1 text-xs text-muted">{run.note}</p>}
-      <div className="mt-4 flex gap-1 text-xs">
+      <DatasetJudgeBar key={run.id} run={run} found={found} writing={running} />
+      <div className="mt-4 flex flex-wrap items-center gap-1 text-xs">
         {(
           [
             ['all', 'All'],
             ['undecided', 'Undecided'],
             ['keep', 'Kept'],
             ['reject', 'Rejected'],
-            ['problems', 'Failed or cut off']
+            ['problems', 'Failed or cut off'],
+            ['flagged', 'Flagged'],
+            ...judgeFilters(!!run.judge, outdated.size > 0, filter)
           ] as [Filter, string][]
         ).map(([k, label]) => (
           <button key={k} onClick={() => setFilter(k)} className={cn('rounded px-2 py-1', filter === k ? 'bg-hover text-text' : 'text-muted hover:text-text')}>
             {label}
           </button>
         ))}
+        {refusals.length > 0 && (
+          <Button size="sm" variant="ghost" className="ml-auto" title="Rejects every undecided output that looks like a refusal, in the whole run. Outputs you already kept or rejected stay as they are." onClick={() => void rejectMany(refusals)}>
+            <X size={12} /> Reject {refusals.length.toLocaleString()} refusal{refusals.length === 1 ? '' : 's'}
+          </Button>
+        )}
       </div>
+      {filter === 'flagged' && <p className="mt-1 text-xs text-muted">Duplicates, cut-off outputs and outputs that look like a refusal. Duplicates and cut-off outputs need no verdict: the export writes a repeated text at most once per input as a training row and leaves cut-off outputs out.</p>}
       <div className="mt-3 space-y-4">
         {byInput.length === 0 && <p className="py-8 text-center text-sm text-muted">Nothing here.</p>}
         {byInput.slice(0, 200).map(([input, items]) => (
@@ -301,14 +324,14 @@ function RunView({ run }: { run: DatasetRun }) {
             </div>
             <div className="divide-y divide-border">
               {items.map((it) => (
-                <OutputRow key={it.id} item={it} model={name(it.modelId)} many={run.config.models.length > 1 || run.config.samples > 1} />
+                <OutputRow key={it.id} item={it} model={name(it.modelId)} many={run.config.models.length > 1 || run.config.samples > 1} duplicate={flags.duplicate.has(it.id)} refusal={flags.refusal.has(it.id)} judge={it.judged ? name(it.judged.model) : ''} outdated={!!it.judged && it.judged.criteria !== hash} />
               ))}
             </div>
           </div>
         ))}
         {byInput.length > 200 && <p className="text-center text-xs text-muted">Showing the first 200 inputs. Use the filters to narrow the list.</p>}
       </div>
-      <ExportDialog run={run} open={exportOpen} onClose={() => setExportOpen(false)} />
+      <ExportDialog run={run} suggestedRejects={found.reject.length} open={exportOpen} onClose={() => setExportOpen(false)} />
       <Dialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
@@ -336,7 +359,7 @@ function RunView({ run }: { run: DatasetRun }) {
 }
 
 /** Memoized: every finished output and every verdict makes a new run object, but only the changed item is new in it. */
-const OutputRow = memo(function OutputRow({ item, model, many }: { item: DatasetItem; model: string; many: boolean }) {
+const OutputRow = memo(function OutputRow({ item, model, many, duplicate, refusal, judge, outdated }: { item: DatasetItem; model: string; many: boolean; duplicate: boolean; refusal: boolean; judge: string; outdated: boolean }) {
   const live = useDataset((s) => s.live[item.id])
   const mark = useDataset((s) => s.mark)
   const [editing, setEditing] = useState<string | null>(null)
@@ -376,8 +399,15 @@ const OutputRow = memo(function OutputRow({ item, model, many }: { item: Dataset
           {item.edited !== null && <Badge tone="accent">Edited</Badge>}
           {item.error && <Badge tone="danger">{item.error}</Badge>}
           {item.stopReason === 'length' && <Badge tone="warn">Cut off at the reply limit</Badge>}
+          {duplicate && (
+            <span title="The same text as an earlier output for this input. The export never writes it as a training row more than once.">
+              <Badge>Duplicate</Badge>
+            </span>
+          )}
+          {refusal && <Badge tone="warn">Looks like a refusal</Badge>}
           {item.state === 'stopped' && <Badge>Stopped</Badge>}
         </div>
+        {editing === null && <JudgedLine item={item} judge={judge} outdated={outdated} />}
       </div>
       {item.state === 'done' && editing === null && (
         <div className="flex shrink-0 items-start gap-0.5">
@@ -396,7 +426,7 @@ const OutputRow = memo(function OutputRow({ item, model, many }: { item: Dataset
   )
 })
 
-function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; onClose: () => void }) {
+function ExportDialog({ run, suggestedRejects, open, onClose }: { run: DatasetRun; suggestedRejects: number; open: boolean; onClose: () => void }) {
   const [undecided, setUndecided] = useState(false)
   const kept = run.items.filter((i) => i.verdict === 'keep').length
   const und = run.items.filter((i) => i.state === 'done' && i.verdict === null).length
@@ -405,7 +435,7 @@ function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; 
       open={open}
       onOpenChange={(o) => !o && onClose()}
       title="Export training data"
-      description="Writes train.jsonl (kept outputs, your edited text where you edited), pairs.jsonl (each kept output over each rejected one for the same input, and your edits over the model's text) and manifest.json into a new folder, in the format RulZ LLM Trainer reads. Email addresses are replaced; cut-off outputs are left out."
+      description="Writes train.jsonl (kept outputs, your edited text where you edited; a text that repeats for the same input is written once), pairs.jsonl (each kept output over each rejected one for the same input, and your edits over the model's text) and manifest.json into a new folder, in the format RulZ LLM Trainer reads. A text you kept is never used as the rejected side. Email addresses are replaced; cut-off outputs are left out on both sides."
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -419,6 +449,7 @@ function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; 
                 if (!r) return
                 onClose()
                 toast.success(`Exported ${r.train} training row${r.train === 1 ? '' : 's'} and ${r.pairs} pair${r.pairs === 1 ? '' : 's'}.`, {
+                  description: droppedText(r.dropped) || undefined,
                   action: { label: 'Open folder', onClick: () => void openFolder(r.outDir) }
                 })
               } catch (e) {
@@ -435,9 +466,10 @@ function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; 
         <p>
           {kept} kept · {und} undecided
         </p>
-        <Field inline label="Also export the undecided outputs" hint="As training rows; pairs still need a kept and a rejected output.">
+        <Field inline label="Also export the undecided outputs" hint="As training rows, except copies of a text you rejected. Pairs still need a kept and a rejected output, or an edit.">
           <Switch checked={undecided} onCheckedChange={setUndecided} />
         </Field>
+        {undecided && suggestedRejects > 0 && <p className="text-xs text-muted">{suggestedRejects.toLocaleString()} of the undecided outputs {suggestedRejects === 1 ? 'is' : 'are'} suggested to be rejected and would be exported too: a suggestion counts only once you accept it.</p>}
       </div>
     </Dialog>
   )
