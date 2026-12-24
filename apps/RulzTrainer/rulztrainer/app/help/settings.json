@@ -2616,6 +2616,12 @@
    "noise-levels"
   ]
  },
+ "signal_correction_noise": {
+  "long": "Mixes a little of the inverted picture into the training noise, so the model learns to push harder toward the picture. It fades to none at pure noise. Default 0 (off), range 0 to 1; AI-Toolkit, where it comes from, uses 0.1. Too high can oversaturate or make training unstable. Experimental and not yet measured here: race it against 0, and compare by samples and probes, not by the loss. Not for Ostris MGIT, which trains without noise. See also [Loss type](setting:loss_type).",
+  "topics": [
+   "noise-levels"
+  ]
+ },
  "soup_files": {
   "long": "For the seed soup, a tool and not a training setting. List two or more LoRA or LoKr files, one per line. With **Pick the soup with the probes when I press Start** on, Start trains nothing. It probes each file alone, adds the others best-first and keeps each only if the soup's probe score does not drop. It saves `<job>_soup.safetensors` and `soup/soup.json`, using this page's model, references and probe settings. Not available for Wan 2.2 A14B.",
   "topics": [
