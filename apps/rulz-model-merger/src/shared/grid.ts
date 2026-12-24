@@ -33,6 +33,11 @@ export const GRID_TWO_GPU_VERSION = 3
  */
 export type GridAxisKind = 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile' | 'blockRatio'
 
+/** A setting whose columns are files, not numbers on a scale: there is nothing in between two of them. */
+export function isFileAxis(kind: GridAxisKind): boolean {
+  return kind === 'modelFile'
+}
+
 export interface GridAxis {
   kind: GridAxisKind
   /** loraStrength only: index into recipe.loras. */
@@ -200,6 +205,8 @@ export interface GridJob {
   /** LoRA weights ComfyUI said it did not load while the sweep ran (own server only). Absent: no such line was seen, which
    *  does not mean that every weight was applied (ComfyUI keeps a loaded LoRA). */
   loraNotLoaded?: { count: number; sample: string[] }
+  /** The sweep this one zoomed in from ("Zoom in"); it may have been deleted since. */
+  sourceId?: string
 }
 
 export interface GridCellRef {
