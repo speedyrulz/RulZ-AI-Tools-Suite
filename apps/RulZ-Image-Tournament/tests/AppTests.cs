@@ -56,7 +56,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, UndoWithoutTheLoser, UndoKeepsWhatCameBack, ResumeOnlyClosed, FlipView, FlipKeys, BlindMode, BlindShuffleNotSaved, ImageMenu, ViewSettings, LaterAndBoth, CrashAfterLater, LaterButtons, BlindAfterKeep, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
@@ -326,6 +326,363 @@ static class AppTests
         Check(WaitFor(() => T(form).MatchesPlayed == 0), "undone");
         Check(File.Exists(files[1]) && !T(form).Contains(moved) && T(form).Remaining == 4, "undo leaves no entry for the file it moved back");
         Check(T(form).Left == files[0] && T(form).Right == files[1], "undo restores the match");
+        Close(form);
+    }
+
+    // A loser deleted from the Losers folder (or with all of it) used to block every undo.
+    static void UndoWithoutTheLoser()
+    {
+        foreach (bool wholeFolder in new[] { false, true })
+        {
+            string p = Folder("undogone" + wholeFolder);
+            var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+            string losers = Path.Combine(p, "Losers"), gone = Path.Combine(losers, "4.png");
+            Func<MainForm, int, bool> undone = (f, played) => WaitFor(() => T(f).MatchesPlayed == played && !(bool)Get(f, "_busy") && (bool)Get(f, "_ready"));
+            var form = Open();
+            Add(form, files);
+            Pick(form, true);
+            Pick(form, true);
+            string kept = Path.Combine(p, "2.png.kept");
+            if (wholeFolder) { File.Move(Path.Combine(losers, "2.png"), kept); Directory.Delete(losers, true); }
+            else File.Delete(gone);
+            WithDialog(form.Undo, d => d.DialogResult = DialogResult.No);
+            Check(WaitFor(() => !(bool)Get(form, "_busy")) && T(form).MatchesPlayed == 2, "Keep the pick changes nothing");
+            WithDialog(form.Undo, d => d.DialogResult = DialogResult.Yes);
+            Check(undone(form, 1) && !T(form).Contains(files[3]) && T(form).Contains(files[2]) && T(form).Remaining == 4, "the pick is undone without the image that is gone");
+            if (wholeFolder) File.Move(kept, files[1]); // the user put this one back
+            form.Undo();
+            Check(undone(form, 0) && T(form).Left == files[0] && T(form).Right == files[1] && File.Exists(files[1]), "and so is the pick before it");
+            Check(!T(form).Contains(files[3]) && T(form).Remaining == 5, "still without it");
+            Close(form);
+        }
+        Check(!MainForm.IsDeleted(Path.Combine(_temp, "x", "..")) && MainForm.IsDeleted(Path.Combine(_temp, "no", "such.png")), "a missing folder on a drive that is there counts as gone");
+        string missing = Enumerable.Range('D', 23).Select(c => (char)c + @":\").FirstOrDefault(d => !Directory.Exists(d));
+        if (missing != null) Check(!MainForm.IsDeleted(missing + @"Losers\a.png"), "a drive that isn't there doesn't");
+    }
+
+    // An image put back after an undo without it stays in when an older pick is undone.
+    static void UndoKeepsWhatCameBack()
+    {
+        string p = Folder("cameback");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open();
+        Add(form, files);
+        Pick(form, true);
+        Pick(form, true);
+        File.Delete(Path.Combine(p, "Losers", "4.png"));
+        WithDialog(form.Undo, d => d.DialogResult = DialogResult.Yes);
+        Check(WaitFor(() => T(form).MatchesPlayed == 1 && !(bool)Get(form, "_busy")), "undone without it");
+        Picture(p, "4.png");
+        Add(form, files[3]);
+        form.Undo();
+        Check(WaitFor(() => T(form).MatchesPlayed == 0 && !(bool)Get(form, "_busy")) && T(form).Contains(files[3]), "an image that is back stays in");
+        ((HashSet<string>)Get(form, "_undoneWithout")).Add(files[5]);
+        form.NewTournament(false);
+        Check(((HashSet<string>)Get(form, "_undoneWithout")).Count == 0, "a new tournament starts without what was undone before");
+        Close(form);
+    }
+
+    // Esc, the close button and Alt+F4 on "Resume your previous tournament?" used to delete it, as Start over does.
+    static void ResumeOnlyClosed()
+    {
+        string p = Folder("onlyclosed");
+        var files = Enumerable.Range(1, 4).Select(i => Picture(p, i + ".png")).ToArray();
+        var ways = new Dictionary<string, Action<Form>>
+        {
+            { "Esc", d => Call(d, "ProcessDialogKey", Keys.Escape) },
+            { "the close button", d => ((Button)Get(d, "_close")).PerformClick() },
+            { "Alt+F4", d => d.Close() },
+        };
+        foreach (var way in ways)
+        {
+            var form = Open();
+            var t = new Tournament();
+            t.Start(files);
+            using (var w = new StreamWriter(DataFile("tournament.txt"))) t.Save(w);
+            File.WriteAllText(DataFile("picks.txt"), "kept\r\n");
+            string before = File.ReadAllText(DataFile("tournament.txt"));
+            WithDialog(() => Call(form, "OfferResume"), way.Value);
+            Pump(50);
+            Check(File.Exists(DataFile("tournament.txt")) && File.ReadAllText(DataFile("tournament.txt")) == before && File.Exists(DataFile("picks.txt")),
+                way.Key + " keeps the saved tournament");
+            Check(T(form).IsEmpty && !(bool)Get(form, "_resuming"), "and the window is ready for images");
+            bool asked = false;
+            WithDialog(() => form.AddFromAnotherLaunch(files, true), d => { asked = d.Text.StartsWith("Start a new tournament"); d.DialogResult = DialogResult.No; });
+            Check(asked && T(form).IsEmpty, "which ask before they replace it");
+            Close(form);
+            Check(File.ReadAllText(DataFile("tournament.txt")) == before, "closing the app keeps it too");
+        }
+        var last = Open();
+        var saved = new Tournament();
+        saved.Start(files);
+        using (var w = new StreamWriter(DataFile("tournament.txt"))) saved.Save(w);
+        WithDialog(() => Call(last, "OfferResume"), d => ((Button)Get(d, "_no")).PerformClick());
+        Pump(50);
+        Check(!File.Exists(DataFile("tournament.txt")), "nothing is left after Start over");
+        Close(last);
+    }
+
+    // Each side of the flip view is drawn as a fresh drawing of it is, also from the spare picture.
+    static void FlipView()
+    {
+        var i = Loaded("flip", 4);
+        using (var view = new CompareView { Size = new Size(640, 400), BackColor = Color.Black, Mode = ViewMode.Flip })
+        {
+            Action<string> agrees = what => Check(Painted(view).SequenceEqual(DrawnAnew(view)), "flip: " + what);
+            Action settle = () => Set(view, "_fast", false);
+            view.ShowPair(i[0], i[1], true); settle();
+            var left = Painted(view);
+            agrees("the left image");
+            Call(view, "DrawSpare");
+            object spare = Get(view, "_spare");
+            view.ShowOther = true;
+            var right = Painted(view);
+            Check(ReferenceEquals(spare, Get(view, "_still")), "flip: the other side was ready");
+            Check(!right.SequenceEqual(left), "flip: the other side is another picture");
+            agrees("the right image");
+            view.ShowOther = false;
+            Check(Painted(view).SequenceEqual(left), "flip: and back");
+            view.ZoomBy(2f); settle();
+            view.ShowOther = true;
+            agrees("the right image, zoomed");
+            view.Size = new Size(500, 300); settle();
+            agrees("resized");
+            Check(ReferenceEquals(view.ImageAt(new Point(250, 150)), i[1]), "flip: the image that shows is the one under the pointer");
+            view.ShowPair(i[2], i[3], true); settle();
+            Check(!view.ShowOther, "flip: a new pair starts with its left image");
+            agrees("the next pair");
+            view.Prepare(i[0], i[1], true);
+            view.ShowPair(i[0], i[1], true); settle();
+            agrees("a pair drawn ahead");
+            view.Mode = ViewMode.SideBySide;
+            Check(Get(view, "_spare") == null, "the second picture goes with the flip view");
+            view.ShowOther = true;
+            Check(!view.ShowOther, "and there is no other side");
+            agrees("side by side again");
+            view.Mode = ViewMode.Flip;
+            view.ShowSingle(i[0], "Champion", true); settle();
+            view.ShowOther = true;
+            Check(!view.ShowOther, "nor of a single image");
+        }
+        foreach (var l in i) l.Dispose();
+    }
+
+    static bool Key(MainForm form, Keys key, bool repeat)
+    {
+        object[] args = { Message.Create(form.Handle, 0x100, (IntPtr)(int)key, (IntPtr)(repeat ? 1 << 30 : 0)), key };
+        return (bool)typeof(MainForm).GetMethod("ProcessCmdKey", Any).Invoke(form, args);
+    }
+
+    static void FlipKeys()
+    {
+        string p = Folder("flipkeys");
+        var form = Open("loserAction=3", "viewMode=Split");
+        Add(form, Enumerable.Range(1, 5).Select(i => Picture(p, i + ".png")).ToArray());
+        var view = (CompareView)Get(form, "_view");
+        form.FocusView();
+        Key(form, Keys.X, false);
+        Check(view.Mode == ViewMode.Flip && !view.ShowOther, "X switches to the flip view");
+        Key(form, Keys.X, true);
+        Check(!view.ShowOther, "still held, it stays at the left image");
+        Key(form, Keys.X, false);
+        Check(view.ShowOther, "X shows the other image");
+        Call(form, "OnKeyUp", new KeyEventArgs(Keys.X));
+        Check(!view.ShowOther, "until it is let go");
+        Key(form, Keys.X, false);
+        Call(form, "OnDeactivate", EventArgs.Empty);
+        Check(!view.ShowOther, "or the window is left");
+        Key(form, Keys.X, false);
+        Pick(form, false);
+        Check(!view.ShowOther && T(form).MatchesPlayed == 1, "a pick shows the next pair from its left image");
+        form.SaveOptions();
+        string ini = File.ReadAllText(DataFile("settings.ini"));
+        Check(ini.Contains("viewMode=Split") && ini.Contains("flip=True"), "the view is saved beside the one the launcher knows");
+        Key(form, Keys.V, false);
+        Check(view.Mode == ViewMode.Split, "V goes back to the view before");
+        Key(form, Keys.V, false);
+        Check(view.Mode == ViewMode.SideBySide, "and then switches as always");
+        Close(form);
+    }
+
+    static void ViewSettings()
+    {
+        var form = Open("viewMode=Split", "flip=True", "blind=True");
+        var view = (CompareView)Get(form, "_view");
+        Check(view.Mode == ViewMode.Flip && view.Blind && form.Blind, "flip and hidden names are remembered");
+        form.SwitchUi(false);
+        Check(view.Mode == ViewMode.Flip && form.Blind, "also in the old look");
+        Call(form.CurrentLayout, "ShowMore");
+        var menu = (ContextMenuStrip)Get(form.CurrentLayout, "_moreMenu");
+        Check(menu.Items.OfType<ToolStripMenuItem>().Count(m => m.Checked) == 2, "whose More menu shows them");
+        menu.Items.OfType<ToolStripMenuItem>().First().PerformClick();
+        Check(view.Mode == ViewMode.Split, "and turns the flip view off");
+        menu.Close();
+        Close(form);
+    }
+
+    static void BlindMode()
+    {
+        string p = Folder("blind");
+        var files = Enumerable.Range(10, 40).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        Add(form, files);
+        var order = new List<string>(T(form).AliveImages());
+        form.SetBlind(true);
+        Check(WaitFor(() => !(bool)Get(form, "_busy") && (bool)Get(form, "_ready")), "names are hidden");
+        var shuffled = new List<string>(T(form).AliveImages());
+        Check(!shuffled.SequenceEqual(order) && shuffled.OrderBy(f => f).SequenceEqual(order.OrderBy(f => f)), "before the first pick the images are shuffled, none lost");
+        Tournament saved;
+        using (var r = new StreamReader(DataFile("tournament.txt"))) saved = Tournament.Load(r);
+        Check(saved.AliveImages().SequenceEqual(shuffled), "and saved in that order before a pick can be made");
+        Check(!form.Text.Contains(Path.GetFileName(T(form).Left)), "the title has no name");
+        Pick(form, true);
+        shuffled = new List<string>(T(form).AliveImages());
+        form.SetBlind(false);
+        form.SetBlind(true);
+        Pump(50);
+        Check(T(form).AliveImages().SequenceEqual(shuffled), "after a pick the order stays");
+        Close(form);
+    }
+
+    static void BlindShuffleNotSaved()
+    {
+        string p = Folder("blindheld");
+        var form = Open("loserAction=3");
+        Add(form, Enumerable.Range(10, 30).Select(i => Picture(p, i + ".png")).ToArray());
+        WaitFor(() => !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null);
+        var order = new List<string>(T(form).AliveImages());
+        bool told = false;
+        // A folder in the place of the file: it can't be written.
+        File.Delete(DataFile("tournament.txt"));
+        Directory.CreateDirectory(DataFile("tournament.txt"));
+        try
+        {
+            WithDialog(() => form.SetBlind(true), d => { told = d.Text.Contains("not shuffled"); d.DialogResult = DialogResult.OK; });
+            WaitFor(() => !(bool)Get(form, "_busy") && told);
+            Check(told && T(form).AliveImages().SequenceEqual(order), "an order that can't be saved isn't used, and the user is told");
+            Check(WaitFor(() => !form.Blind) && !((CompareView)Get(form, "_view")).Blind, "and the names are not hidden, as the message says that nothing has changed");
+        }
+        finally { Directory.Delete(DataFile("tournament.txt")); }
+        Pick(form, true);
+        Check(T(form).MatchesPlayed == 1, "picking goes on");
+        Close(form);
+    }
+
+    static bool Settled(MainForm form) { return WaitFor(() => !(bool)Get(form, "_busy") && (bool)Get(form, "_ready")); }
+
+    static void PastTheGuard(MainForm form) { Set(form, "_pairShownAt", Environment.TickCount - 10000); }
+
+    static void LaterAndBoth()
+    {
+        string p = Folder("later");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open();
+        Add(form, files);
+        Settled(form); PastTheGuard(form);
+        Key(form, Keys.Down, true);
+        Check(T(form).Left == files[0], "a held key decides nothing");
+        Key(form, Keys.Down, false);
+        Check(Settled(form) && T(form).Left == files[2] && T(form).MatchesPlayed == 0, "down puts the pair off");
+        PastTheGuard(form);
+        Key(form, Keys.Up, false);
+        Check(Settled(form) && T(form).Left == files[4] && T(form).Remaining == 6, "up keeps both");
+        Check(files.All(File.Exists), "no file is touched");
+        Pick(form, true);
+        Check(!File.Exists(files[5]), "a pick after them moves its loser");
+        form.Undo();
+        Check(Settled(form) && File.Exists(files[5]) && T(form).Left == files[4], "undo of the pick");
+        form.Undo();
+        Check(Settled(form) && T(form).Left == files[2], "undo of keep both");
+        form.Undo();
+        Check(Settled(form) && T(form).Left == files[0] && T(form).AliveImages().SequenceEqual(files), "undo of decide later");
+        Check(((System.Collections.ICollection)Get(form, "_history")).Count == 0, "nothing left to undo");
+        Close(form);
+    }
+
+    // Hiding the names after a pair was kept doesn't shuffle: the choice and its undo stay.
+    static void BlindAfterKeep()
+    {
+        string p = Folder("blindkeep");
+        var form = Open("loserAction=3");
+        Add(form, Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray());
+        Settled(form); PastTheGuard(form);
+        form.KeepBoth();
+        Settled(form);
+        var order = T(form).AliveImages().ToList();
+        form.SetBlind(true);
+        Check(Settled(form) && T(form).AliveImages().SequenceEqual(order) && ((System.Collections.ICollection)Get(form, "_history")).Count == 1, "no shuffle after keep both");
+        Close(form);
+    }
+
+    // A pick made right after the order changed is found again after a crash: the order was saved first.
+    static void CrashAfterLater()
+    {
+        foreach (bool both in new[] { false, true })
+        {
+            string p = Folder("latercrash" + both);
+            var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+            var form = Open();
+            Add(form, files);
+            Settled(form); PastTheGuard(form);
+            if (both) form.KeepBoth(); else form.DecideLater();
+            Settled(form);
+            string saved = File.ReadAllText(DataFile("tournament.txt"));
+            Pick(form, true); // 3 beats 4
+            Tournament resumed;
+            using (var r = new StringReader(saved)) resumed = Tournament.Load(r);
+            Check(resumed.Left == files[2], "the changed order is on disk at once");
+            var entry = new PickEntry { Tournament = resumed.Id, Played = 0, KeepLeft = true, Left = files[2], Right = files[3] };
+            Check(PickJournal.Reconcile(resumed, new[] { entry }, PickJournal.FileExists) == 1 && resumed.AliveImages().SequenceEqual(T(form).AliveImages()), "a pick after it is recovered");
+            Close(form);
+        }
+    }
+
+    static void LaterButtons()
+    {
+        string p = Folder("laterbuttons");
+        var files = Enumerable.Range(1, 3).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        var layout = form.CurrentLayout;
+        Control both = (Control)Get(layout, "_both"), later = (Control)Get(layout, "_later");
+        Check(!both.Visible && !later.Visible, "no buttons without a match");
+        Add(form, files);
+        Settled(form);
+        Check(both.Visible && both.Enabled && later.Visible && !later.Enabled, "three images: keep both, but nothing to put it after");
+        foreach (int width in new[] { 850, 1100, 1600 })
+        {
+            form.Width = width;
+            Control left = (Control)Get(layout, "_left"), right = (Control)Get(layout, "_right");
+            Check(both.Left >= left.Right && later.Left >= both.Right && later.Right <= right.Left, "between the pick buttons at " + form.Width);
+        }
+        Pick(form, true);
+        Check(!both.Enabled, "not in the final");
+        Pick(form, true);
+        Check(!both.Visible, "gone with the last match");
+        Check(!new[] { Keys.Up, Keys.Down, Keys.L, Keys.B }.Any(k => Key(form, k, false)), "without a match the arrows move between the buttons again");
+        Close(form);
+    }
+
+    static void ImageMenu()
+    {
+        string p = Folder("menu");
+        var files = Enumerable.Range(1, 3).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        Add(form, files);
+        var view = (CompareView)Get(form, "_view");
+        Check(view.ImageAt(new Point(5, view.Height / 2)).Path == files[0] && view.ImageAt(new Point(view.Width - 5, view.Height / 2)).Path == files[1], "the image under the pointer");
+        Check(view.ImageAt(new Point(-5, 5)) == null, "none outside");
+        Call(form, "ShowImageMenu", new Point(5, view.Height / 2));
+        var menu = (ContextMenuStrip)Get(form, "_menu");
+        Check(menu != null && menu.Items.Count == 3, "an image has a menu");
+        if (menu != null) menu.Close();
+        using (var copy = view.CopyOf(view.ImageAt(new Point(5, view.Height / 2))))
+        using (var original = new Bitmap(files[0])) // transparent, and the copy is on white
+            Check(copy.Size == original.Size && copy.GetPixel(3, 3).ToArgb() == Color.White.ToArgb(), "the copy is the whole image");
+        form.SetBlind(true);
+        WaitFor(() => !(bool)Get(form, "_busy") && (bool)Get(form, "_ready"));
+        Set(form, "_menu", null);
+        Call(form, "ShowImageMenu", new Point(5, view.Height / 2));
+        Check(Get(form, "_menu") == null, "not while names are hidden");
         Close(form);
     }
 
@@ -884,7 +1241,7 @@ static class AppTests
                 var panes = new object[2];
                 typeof(CompareView).GetMethod("GetPanes", Any).Invoke(view, panes);
                 if (split) Call(view, "DrawDivider", g, typeof(CompareView).GetProperty("DividerX", Any).GetValue(view, null));
-                Call(view, "DrawLabel", g, left, panes[0], right == null ? null : "LEFT", false);
+                Call(view, "DrawLabel", g, left, panes[0], right != null ? "LEFT" : view.Mode != ViewMode.Flip || Get(view, "_pairRight") == null ? null : view.ShowOther ? "RIGHT" : "LEFT", false);
                 if (right != null) Call(view, "DrawLabel", g, right, panes[1], "RIGHT", split);
                 if (view.Loading) Call(view, "DrawPill", g, "Loading…", Get(view, "_bold"), Theme.Text, view.ClientSize.Height / 2);
                 if (view.DropHint) Call(view, "DrawDropHint", g);

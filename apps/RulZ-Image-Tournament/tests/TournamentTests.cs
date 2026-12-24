@@ -235,6 +235,93 @@ static class TournamentTests
         t.Choose(true); // 3 v 4 next, 5 has the bye
         Check(string.Join(",", t.Upcoming(2)) == "5,1", "bye and first winner are preloaded at the end of a round");
 
+        // Shuffling before the first pick: the same images, another order; never after a pick, and undo snapshots stay as they were.
+        t.Start(Images(40));
+        var beforeShuffle = t.Clone();
+        string sorted = string.Join(",", t.AliveImages());
+        Check(t.ShuffleBeforeFirstPick(new Random(5)) && string.Join(",", t.AliveImages()) != sorted
+              && t.AliveImages().OrderBy(int.Parse).SequenceEqual(Images(40)) && t.Remaining == 40, "shuffled before the first pick");
+        Check(string.Join(",", beforeShuffle.AliveImages()) == sorted, "a beforeShuffle keeps its order");
+        t.Choose(true);
+        sorted = string.Join(",", t.AliveImages());
+        Check(!t.ShuffleBeforeFirstPick(new Random(5)) && string.Join(",", t.AliveImages()) == sorted, "not after a pick");
+        t.Start(Images(1));
+        Check(!t.ShuffleBeforeFirstPick(new Random(5)), "nor a single image");
+
+        // Decide later: the pair goes to the end of the round, before the bye.
+        t.Start(Images(7));
+        var start = t.TakeSnapshot();
+        Check(t.DecideLater() && string.Join(",", t.AliveImages()) == "3,4,5,6,1,2,7" && t.ByeThisRound == "7" && t.MatchesPlayed == 0, "decide later, with a bye");
+        t.Choose(true);
+        t.Choose(true);
+        Check(t.Left == "1" && !t.CanDecideLater && !t.DecideLater(), "not for the round's last match");
+        var w = new StringWriter();
+        t.Save(w);
+        Check(Tournament.Load(new StringReader(w.ToString())).AliveImages().SequenceEqual(t.AliveImages()), "saved and loaded in the changed order");
+        t.Restore(start);
+        Check(string.Join(",", t.AliveImages()) == "1,2,3,4,5,6,7" && t.MatchesPlayed == 0, "undo of a pair put off");
+        t.Start(Images(2));
+        Check(!t.CanDecideLater && !t.CanKeepBoth && !t.KeepBoth(), "neither in the final");
+
+        // Keep both: both go on, and no match counts as decided.
+        t.Start(Images(3));
+        start = t.TakeSnapshot();
+        Check(t.KeepBoth() && t.Round == 2 && t.Remaining == 3 && t.MatchesPlayed == 0 && t.TotalMatches == 2, "keep both of three images");
+        t.Restore(start);
+        Check(t.Round == 1 && string.Join(",", t.AliveImages()) == "1,2,3", "undo of keep both, over the end of a round");
+        for (int n = 3; n <= 40; n++)
+        {
+            t.Start(Images(n));
+            var steps = new Stack<Tournament.Snapshot>();
+            var orders = new Stack<string>();
+            var random = new Random(n);
+            var knockedOut = new HashSet<string>();
+            for (int i = 0; t.HasMatch && i < 5000; i++)
+            {
+                steps.Push(t.TakeSnapshot());
+                orders.Push(t.Round + ":" + string.Join(",", t.AliveImages()));
+                int what = random.Next(4);
+                if (what == 0) t.DecideLater();
+                else if (what == 1) t.KeepBoth();
+                else knockedOut.Add(t.Choose(random.Next(2) == 0));
+                Check(t.AliveImages().Distinct().Count() == t.Remaining && t.Remaining + t.MatchesPlayed == n, "no image lost or twice, n=" + n);
+            }
+            Check(t.Champion != null && knockedOut.Count == n - 1 && t.MatchesPlayed == n - 1, "one champion, n=" + n);
+            bool same = true;
+            while (steps.Count > 0) { t.Restore(steps.Pop()); same &= orders.Pop() == t.Round + ":" + string.Join(",", t.AliveImages()); }
+            Check(same, "every step undone, n=" + n);
+        }
+        // A pair that is kept isn't the same match again in the next round, wherever it was and whatever is kept, removed,
+        // saved or undone after it.
+        for (int n = 3; n <= 14; n++)
+            for (int at = 0; at < n / 2; at++)
+                for (int mode = 0; mode < 5; mode++)
+                {
+                    t.Start(Images(n));
+                    for (int i = 0; i < at; i++) t.Choose(true);
+                    string a = t.Left, b = t.Right;
+                    if (!t.CanKeepBoth) continue;
+                    t.KeepBoth();
+                    if (mode == 1) { var file = new StringWriter(); t.Save(file); t = Tournament.Load(new StringReader(file.ToString())); }
+                    if (mode == 2 && t.Round == 1) { var mark = t.TakeSnapshot(); t.Choose(true); t.Restore(mark); }
+                    if (mode == 3 && t.Round == 1 && t.Remaining > 4) t = t.Clone();
+                    for (int i = 0; t.Round == 1; i++) if (mode == 4 && i == 0 && t.CanKeepBoth) t.KeepBoth(); else t.Choose(true);
+                    if (t.Remaining < 3) continue; // the final is between whoever is left
+                    bool again = false;
+                    while (t.Round == 2 && t.HasMatch && t.Remaining > 2) { again |= t.Left == a && t.Right == b || t.Left == b && t.Right == a; t.Choose(true); }
+                    Check(!again, "a kept pair isn't matched again at once: n=" + n + " match " + at + " mode " + mode);
+                }
+        t.Start(Images(8));
+        t.KeepBoth();
+        t.Choose(true); t.Choose(true);
+        Check(t.RemoveAll(new[] { "3" }) == 1 && t.Remove("1") && t.Round == 1, "one of the kept pair removed");
+        t.Choose(true);
+        Check(t.Round == 2 && string.Join(",", t.AliveImages()) == "2,5,7", "then the order stays");
+
+        t.Start(Images(8));
+        for (int i = 0; i < 4; i++) t.KeepBoth();
+        Check(t.Round == 2 && t.Remaining == 8 && string.Join(",", t.AliveImages()) == "8,6,4,2,1,3,5,7", "every pair kept: other pairs in the next round");
+
         // RemoveAll drops many images in one pass and keeps the bracket valid.
         t.Start(Images(6));
         t.Choose(true); // 1 beats 2

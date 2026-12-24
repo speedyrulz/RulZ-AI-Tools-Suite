@@ -24,13 +24,14 @@ What each source file does.
 |---|---|
 | `src\Tournament.cs` | The bracket: pairing, byes, rounds, saving and loading. No UI code. |
 | `src\LoadedImage.cs` | Decodes an image fully into memory (ordinary JPG, PNG and BMP files straight through Windows Imaging Component, which takes the least memory and gives the same pixels; everything else through GDI+, then Windows Imaging Component for WebP/HEIC), applies camera rotation, and builds smaller copies for fast drawing. |
-| `src\CompareView.cs` | The custom-drawn view: side-by-side and split modes, synced zoom and pan, the divider. |
+| `src\CompareView.cs` | The custom-drawn view: side-by-side, split and flip modes, synced zoom and pan, the divider. |
 | `src\MainForm.cs` | The main window: picking, Losers handling, undo, drag and drop, resume, the keys and the options. It builds no controls of its own: the current look does. |
 | `src\UiLayout.cs` | What every look provides (build, show the options and the status, ask a question), so the two looks can be swapped while the app runs. |
 | `src\OldUi\OldLayout.cs` | The old look: the toolbar and the bottom buttons, with **Try the new UI**. |
 | `src\NewUi\` | The new look (preview): its colours (`NewPalettes.cs`), the Lucide icons drawn from their path data (`Icons.cs`), the drawn controls (`NewControls.cs`), the dialog (`NewDialog.cs`) and the layout with its side bar, header, pick bar and panels (`NewLayout.cs`). |
 | `src\KeyRouting.cs` | Decides when a key press belongs to a text box or dropdown instead of the app's shortcuts. |
 | `src\ChooseLook.cs` | The first-run "Choose your look" window. |
+| `src\ThemedMenu.cs` | The drop-down menus in the RulZ look: an image's menu and **More**. |
 | `src\ThemedControls.cs` | The rounded buttons, toggles and check boxes in the RulZ look, with a 2 px ring for keyboard focus. |
 | `src\SendTo.cs` | Hands the champion to RulZ Image Preparer through the launcher. |
 | `src\Scene.cs` | Works out where both images go and draws them, on the screen or ahead of time. |
