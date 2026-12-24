@@ -1,9 +1,10 @@
 """The "Search options" part of the controls panel: ask for another facing than the input's,
-leave arms, legs or head out of the comparison, and show only some references. The panel puts
+leave arms, legs or head out of the comparison, check everyone in a picture instead of only its
+main person, and show only some references. The panel puts
 ``toggle_button`` at the end of its row of switches; this widget is the line or the options
 under that row, and is hidden while folded with everything at its default.
 
-``changed`` is for the first two (the input is scored again), ``filters_changed`` for "Show only"
+``changed`` is for the first three (the input is scored again), ``filters_changed`` for "Show only"
 (the list is only filtered). Nothing here scores anything; ``posematch.query_options`` and
 ``posematch.library.view`` do the work.
 """
@@ -30,6 +31,9 @@ NOT_BOTH = "Arms and legs cannot both be left out."
 IN_FRAME_TIP = ("In frame means inside the picture. With the NLF engine, a limb hidden behind "
                 "something still counts.")
 HINT = IN_FRAME_TIP + " At least 0 limbs means no limit."
+EVERYONE_NAME = "Check everyone in a photo"
+EVERYONE_HINT = "A picture is ranked by the best matching person in it, not only the main one."
+EVERYONE_SUMMARY = "Everyone in the photo"
 
 
 def _parts_words(parts: list[str]) -> str:
@@ -68,7 +72,7 @@ def _sp(name: str) -> float:
 
 
 class SearchOptions(QWidget):
-    changed = Signal()  # the wanted facing or the compared parts changed
+    changed = Signal()  # the wanted facing, the compared parts or "everyone" changed
     filters_changed = Signal()  # "Show only" changed
     layout_changed = Signal()  # folded or unfolded, or another height is needed
     expanded_changed = Signal(bool)  # unfolded or folded (the facing counts are only made while unfolded)
@@ -151,12 +155,19 @@ class SearchOptions(QWidget):
             self.part_switches[part] = switch
             compare.append(self._group(switch, Label(PART_NAMES[part], "ui", "muted")))
         top.addWidget(self._group(*compare))
+        self.everyone_switch = Switch(EVERYONE_NAME, settings.check_everyone)
+        self.everyone_switch.toggled.connect(lambda _on: self._on_everyone())
+        top.addWidget(self._group(self.everyone_switch, Label(EVERYONE_NAME, "ui", "text")))
         col.addLayout(top)
 
         self.parts_caption = Label("", "caption", "warn-text")
         self.parts_caption.setWordWrap(True)
         self.parts_caption.setVisible(False)
         col.addWidget(self.parts_caption)
+
+        everyone_hint = Label(EVERYONE_HINT, "caption", "faint")
+        everyone_hint.setWordWrap(True)
+        col.addWidget(everyone_hint)
 
         show = self._flow()
         show.addWidget(Label("Show only", "ui", "text"))
@@ -220,6 +231,10 @@ class SearchOptions(QWidget):
     def query_options(self) -> QueryOptions:
         return QueryOptions(self.facing_combo.currentData(), frozenset(self._chosen))
 
+    def check_everyone(self) -> bool:
+        """Whether everyone in a picture is scored, not only its main person."""
+        return self.everyone_switch.isChecked()
+
     def filters(self, min_score: float = 0.0) -> ViewFilters:
         return ViewFilters(
             min_score=min_score,
@@ -230,7 +245,7 @@ class SearchOptions(QWidget):
         )
 
     def is_default(self) -> bool:
-        return self.query_options().is_default and not self.filters().narrows
+        return self.query_options().is_default and not self.check_everyone() and not self.filters().narrows
 
     def store(self, settings: Settings) -> None:
         filters = self.filters()
@@ -240,6 +255,7 @@ class SearchOptions(QWidget):
         settings.legs_in_frame = filters.legs_in_frame
         settings.arms_in_frame = filters.arms_in_frame
         settings.min_limbs = filters.min_limbs
+        settings.check_everyone = self.check_everyone()
 
     def summary_words(self) -> str:
         """Everything that is not at its default, for the folded line."""
@@ -252,6 +268,8 @@ class SearchOptions(QWidget):
             words.append("Every part counts for this input")
         else:
             words += [f"{PART_NAMES[p]} left out" for p in PARTS if p in left_out]
+        if self.check_everyone():
+            words.append(EVERYONE_SUMMARY)
         words += [w[:1].upper() + w[1:] for w in filter_words(self.filters())]
         return " · ".join(words)
 
@@ -297,13 +315,14 @@ class SearchOptions(QWidget):
     # -- reacting ---------------------------------------------------------------------------
     def reset(self) -> None:
         """Everything back to default: at most one ``changed`` and one ``filters_changed``."""
-        query, filters = self.query_options(), self.filters()
+        query, filters = (self.query_options(), self.check_everyone()), self.filters()
         widgets = [self.facing_combo, self.limbs_spin, self.legs_chip, self.arms_chip,
-                   *self.facing_chips.values(), *self.part_switches.values()]
+                   self.everyone_switch, *self.facing_chips.values(), *self.part_switches.values()]
         for widget in widgets:
             widget.blockSignals(True)
         self.facing_combo.setCurrentIndex(0)
         self._chosen.clear()
+        self.everyone_switch.setChecked(False)
         for switch in self.part_switches.values():
             switch.setChecked(True)
         for chip in (*self.facing_chips.values(), self.legs_chip, self.arms_chip):
@@ -317,12 +336,16 @@ class SearchOptions(QWidget):
         self._sync()
         if had_focus:
             self.toggle_button.setFocus(Qt.FocusReason.TabFocusReason)
-        if self.query_options() != query:
+        if (self.query_options(), self.check_everyone()) != query:
             self.changed.emit()
         if self.filters() != filters:
             self.filters_changed.emit()
 
     def _on_facing(self, _index: int) -> None:
+        self._sync()
+        self.changed.emit()
+
+    def _on_everyone(self) -> None:
         self._sync()
         self.changed.emit()
 

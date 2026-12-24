@@ -31,7 +31,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QMimeData, QObject, Qt, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import QFileDialog, QMenu, QWidget
 
@@ -308,6 +308,13 @@ def wait_for_jobs(timeout: float) -> bool:
         running[0].join(remaining)
 
 
+def deliver_jobs() -> None:
+    """Run now the answers of the finished jobs that still wait for the event loop. For the app's
+    close, after ``wait_for_jobs``: what a last save did is then not lost. UI thread only."""
+    for job in list(_Job._alive):
+        QCoreApplication.sendPostedEvents(job, QEvent.Type.MetaCall)
+
+
 class _Job(QObject):
     """Runs ``work`` in a thread and calls ``on_done(result)`` in the UI thread (the thread that
     made the job). ``work`` returns a result; an exception becomes the result."""
@@ -333,10 +340,11 @@ class _Job(QObject):
             result: object = self._work()
         except BaseException as exc:  # noqa: BLE001 - reported to the caller, never raised in a thread
             result = exc
-        finally:
+        try:
+            self.finished.emit(result)
+        finally:  # after the answer is posted: `deliver_jobs` after `wait_for_jobs` then finds it
             with _threads_lock:
                 _threads.discard(threading.current_thread())
-        self.finished.emit(result)
 
     def _deliver(self, result: object) -> None:
         try:
@@ -911,19 +919,30 @@ def add_actions(
     copies: FlippedCopies,
     parent: QWidget,
     notify: Callable[[str, str], None],
+    used: Callable[[], None] | None = None,
 ) -> str | None:
     """Fill a context menu with the hand-over actions for ``entry``. Results and errors go to
-    ``notify(tone, text)`` ("muted" for a result, "error" for a failure). Returns the remembered
-    folder that was offered, so a further group need not ask the disk again."""
+    ``notify(tone, text)`` ("muted" for a result, "error" for a failure). ``used()`` is called after
+    a copy of the image or a save has succeeded. Returns the remembered folder that was offered,
+    so a further group need not ask the disk again."""
     path = entry.path
 
     def report(ok: bool, text: str) -> None:
         notify("muted" if ok else "error", text)
 
+    def handed_over(note: Callable[[bool, str], None]) -> Callable[[bool, str], None]:
+        def done(ok: bool, text: str) -> None:
+            note(ok, text)
+            if ok and used is not None:
+                used()
+
+        return done
+
     def save_to(folder: str, flipped: bool) -> None:
         hit = copies.get_ready(path) if flipped else None  # the file and the stamp it was built from
         ready, stamp = hit if hit is not None else (None, None)
-        save_copy(path, folder, flipped=flipped, done=_saved_note(notify), flipped_file=ready, source_stamp=stamp)
+        save_copy(path, folder, flipped=flipped, done=handed_over(_saved_note(notify)), flipped_file=ready,
+                  source_stamp=stamp)
 
     def choose_folder(flipped: bool) -> None:
         _ask_folder(parent, "Save copy to folder", os.path.dirname(path), settings, save_settings,
@@ -940,7 +959,7 @@ def add_actions(
     shown_dir = _menu_label(save_dir) if save_dir else ""
 
     def original_group() -> None:
-        add("Copy image", lambda: copy_image(path, flipped=False, done=report))
+        add("Copy image", lambda: copy_image(path, flipped=False, done=handed_over(report)))
         add("Copy path", lambda: (copy_path(path), notify("muted", "Copied the path")))
         add("Open folder", open_it)
         if save_dir:
@@ -948,7 +967,7 @@ def add_actions(
         add("Save copy to another folder…", lambda: choose_folder(False))
 
     def flipped_group() -> None:
-        add("Copy flipped image", lambda: copy_image(path, flipped=True, done=report))
+        add("Copy flipped image", lambda: copy_image(path, flipped=True, done=handed_over(report)))
         if save_dir:
             add(f"Save flipped copy to {shown_dir}", lambda: save_to(save_dir, True))
         add("Save flipped copy to another folder…", lambda: choose_folder(True))
