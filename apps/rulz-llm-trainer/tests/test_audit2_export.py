@@ -267,7 +267,7 @@ def test_46_a_broken_config_is_a_sentence_not_a_traceback(tmp_path):
     (run / "config.yaml").write_text("name: [\n", encoding="utf-8")
     p = subprocess.run([sys.executable, "-m", "rulzllm.export", str(run), "--step", "5", "--gguf"], cwd=str(APP),
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    assert p.returncode == 1 and "export failed: ParserError" in p.stderr and "Traceback" not in p.stderr
+    assert p.returncode == 1 and "export failed: ConfigError" in p.stderr and "is not valid" in p.stderr and "Traceback" not in p.stderr
 
 
 def test_46_disk_value_and_safetensors_errors_too(tmp_path, monkeypatch, capsys):
