@@ -2,7 +2,8 @@
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { LibraryItem, LibraryPage, LibraryQuery } from '@shared/types'
+import type { GalleryQuery } from '@shared/gallery'
+import type { LibraryItem, LibraryPage } from '@shared/types'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 
 export const SCHEMA_VERSION = 2
@@ -196,7 +197,7 @@ export class LibraryIndex {
     return rows.map((r) => String(r.tag))
   }
 
-  query(q: LibraryQuery, opts: { hideWorkflowText?: boolean } = {}): LibraryPage {
+  query(q: GalleryQuery, opts: { hideWorkflowText?: boolean } = {}): LibraryPage {
     const where: string[] = []
     const args: (string | number)[] = []
     const like = (col: string, s: string): void => {
@@ -231,6 +232,10 @@ export class LibraryIndex {
     if (q.testId) {
       where.push('test_id = ?')
       args.push(q.testId)
+    }
+    if (q.batchId) {
+      where.push('batch_id = ?')
+      args.push(q.batchId)
     }
     if (q.minRating !== undefined && q.minRating > 0) {
       where.push('rating >= ?')

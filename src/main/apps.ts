@@ -195,7 +195,7 @@ interface PickedVersion {
 /** The last GitHub answers per app, with when each was fetched. Older launchers wrote `at` + bare entries. */
 interface LatestCache {
   at?: number
-  /** LATEST_FORMAT of the launcher that saved it; an older one saved entries without release notes. */
+  /** LATEST_FORMAT of the launcher that saved it; an older one saved entries without release notes (up to 2: without those of source apps). */
   v?: number
   entries: Record<string, LatestInfo | { info: LatestInfo; at: number }>
 }
@@ -204,7 +204,7 @@ interface LatestCache {
  * Saved answers of other formats are shown as they are but count as old (at 0), so the first check asks GitHub again and
  * the release notes come with it.
  */
-const LATEST_FORMAT = 2
+const LATEST_FORMAT = 3
 
 /** The asset that lists the SHA-256 of a release's other files. */
 const SUMS_ASSET = '^SHA256SUMS$'
@@ -238,6 +238,24 @@ interface LatestEntry {
 export function mergeLatest(prev: LatestEntry | undefined, next: LatestEntry): LatestEntry {
   if (next.info || !prev?.info) return next
   return { info: prev.info, error: next.error, release: prev.release, at: prev.at ?? 0 }
+}
+
+/**
+ * The notes of the releases after `from` up to `release`, from the answers already read (nothing more is asked of
+ * GitHub), as the fields of LatestInfo; none when no release has a line. `installed` is the installed version they are
+ * kept for: the same as `from` for release apps, the commit for source installs.
+ */
+function updateNotes(
+  release: Release,
+  prefix: string,
+  from: string | null,
+  installed: string | null
+): Pick<LatestInfo, 'notes' | 'notesFor' | 'moreNotes'> {
+  const { notes, more } = pickReleaseNotes(release.found ?? [{ tag: release.tag, notes: release.notes }], prefix, from, release.tag, compareVersions)
+  if (!notes.length) return {}
+  // Found by tag: no list was read, so only the newest has notes, and the other tags are counted for "and N more".
+  const moreNotes = release.found ? more : moreFromTags(release.tags ?? [], prefix, from, release.tag, compareVersions)
+  return { notes, notesFor: installed ?? '', ...(moreNotes ? { moreNotes } : {}) }
 }
 
 /** Reads the latest-versions cache, either format. */
@@ -1118,13 +1136,18 @@ export class AppManager {
           if (tag && ahead === 0) label = tag
           else if (tag && ahead) label = `${tag} + ${ahead} commit${ahead === 1 ? '' : 's'}`
         }
+        // Picked from the release the installed commit was built from, but kept for that commit. When that release isn't
+        // known there are no notes: the newest release may already be in the copy.
+        const installed = this.o.store.getInstalled(app.id)
+        const base = installedRelease(true, installed).base
         return {
           info: {
             version: c.sha,
             label,
             date: c.date,
             downloadSize: null,
-            url: `https://github.com/${app.repo}/commits/${app.branch}`
+            url: `https://github.com/${app.repo}/commits/${app.branch}`,
+            ...(release && base ? updateNotes(release, app.tagPrefix, base, installed?.version ?? null) : {})
           },
           error: null,
           release: null,
@@ -1136,18 +1159,7 @@ export class AppManager {
       const release = await latestRelease(app.repo, app.tagPrefix, (r) => !!findAsset(r, pattern))
       if (!release) return { info: null, error: 'No release with a Windows download has been published yet.', release: null }
       const version = releaseVersion(release.tag, app.tagPrefix)
-      // The releases the update brings, from the pages already read (nothing more is asked of GitHub).
       const installedVersion = this.o.store.getInstalled(app.id)?.version ?? null
-      const picked = pickReleaseNotes(
-        release.found ?? [{ tag: release.tag, notes: release.notes }],
-        app.tagPrefix,
-        installedVersion,
-        release.tag,
-        compareVersions
-      )
-      const notes = picked.notes
-      // Found by tag: no list was read, so only the newest has notes, and the other tags are counted for "and N more".
-      const more = release.found ? picked.more : notes.length ? moreFromTags(release.tags ?? [], app.tagPrefix, installedVersion, release.tag, compareVersions) : 0
       return {
         info: {
           version,
@@ -1155,7 +1167,7 @@ export class AppManager {
           date: release.date,
           downloadSize: findAsset(release, pattern)?.size ?? null,
           url: release.htmlUrl,
-          ...(notes.length ? { notes, notesFor: installedVersion ?? '', ...(more ? { moreNotes: more } : {}) } : {})
+          ...updateNotes(release, app.tagPrefix, installedVersion, installedVersion)
         },
         error: null,
         release,

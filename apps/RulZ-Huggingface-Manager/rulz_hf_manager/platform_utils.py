@@ -82,6 +82,24 @@ def to_local_path(text: str) -> str:
     return os.path.expanduser(text)
 
 
+_DRIVE_RELATIVE = re.compile(r'^[A-Za-z]:(?![\\/])')  # "C:" or "C:foo": relative to that drive's current folder
+
+
+def typed_local_path(text: str) -> str:
+    """The typed folder as a full path, cleaned and converted but not normalised (".." still in it). Raises
+    ValueError for an empty box or a path that is not a full one. Does not check that the folder exists."""
+    cleaned = (text or '').strip().strip('"').strip("'").strip()
+    if not cleaned:  # also a quoted blank (" ")
+        raise ValueError('Choose a local folder first.')
+    # Checked before to_local_path: under WSL it turns "C:" into /mnt/c and "C:foo" into /mnt/c/foo, the whole drive.
+    if _DRIVE_RELATIVE.match(cleaned):
+        raise ValueError(f'Enter the folder\'s full path, not "{cleaned}".')
+    local_dir = to_local_path(cleaned)
+    if not Path(local_dir).is_absolute():
+        raise ValueError(f'Enter the folder\'s full path, not "{local_dir}".')
+    return local_dir
+
+
 def default_download_dir() -> Path:
     win_home = windows_home_in_wsl()
     if win_home is not None:

@@ -1,6 +1,7 @@
 // Python tool (0.78.0): the sandbox runs real Python (Pyodide from node_modules) in a locked-down Node process, the
 // tool's switch and limits, and what the model reads. No network.
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
+import net from 'node:net'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PYTHON_SETTINGS, RUN_PYTHON_TOOL } from '../src/shared/python'
@@ -54,6 +55,28 @@ describe('the Python sandbox', () => {
     expect(builtin.stderr).toContain('Not available in the sandbox')
     const binding = await js('process.binding("fs")')
     expect(binding.ok).toBe(false)
+  }, SLOW)
+
+  it('cannot open a connection through the class of process.stdin', async () => {
+    let connections = 0
+    const server = net.createServer((s) => {
+      connections++
+      s.end('SECRET')
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+    try {
+      const port = (server.address() as net.AddressInfo).port
+      const js = (expr: string) => run(`from pyodide.code import run_js\nawait run_js(${JSON.stringify(expr)})`)
+      const c = await js(`new Promise((done, fail) => { const s = new process.stdin.constructor(); s.on('data', (d) => done(String(d))); s.on('error', fail); s.connect(${port}, '127.0.0.1') })`)
+      expect(c.ok).toBe(false)
+      expect(c.stderr).toContain('Not available in the sandbox')
+      expect(connections).toBe(0)
+      // The other ways out of the process that Node keeps on its process object.
+      const left = await js(`Promise.resolve(['_debugProcess', '_kill', 'execve', 'loadEnvFile'].map((k) => { try { process[k](0); return k } catch (e) { return e.message } }).join())`)
+      expect(left.result).toBe(Array(4).fill('Not available in the sandbox.').join())
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()))
+    }
   }, SLOW)
 
   it('is stopped at the time limit', async () => {

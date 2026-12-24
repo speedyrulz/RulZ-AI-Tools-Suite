@@ -1,0 +1,42 @@
+// Before a sweep on the app's own server: do its LoRAs fit model A, by the Merge page's rules? Only the file headers are
+// read, from the folders of the server that runs.
+import { stat } from 'node:fs/promises'
+import { win32 } from 'node:path'
+import { loraRules, type MergeRecipe } from '@shared/merge'
+import { describeLoraFile } from '../merge/inspect'
+import { subfolderOf, type ModelKind } from '../merge/modelFiles'
+import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
+import { relativeNameParts } from '../win/paths'
+import type { OwnFolders } from './inputs'
+
+/** `problems` refuse the sweep. `notes` are kept on it: also everything that could not be checked, which never refuses it. */
+export async function checkSweepLoras(recipe: MergeRecipe, folders: OwnFolders): Promise<{ problems: string[]; notes: string[] }> {
+  const path = folders.path ?? win32
+  const found = await stat(folders.models).then(
+    (st) => st.isDirectory(),
+    () => false
+  )
+  if (!found) return { problems: [], notes: [`The app could not check whether the LoRAs fit: the models folder "${folders.models}" was not found.`] }
+  const header = async (kind: ModelKind, name: string): Promise<SafetensorsHeader> =>
+    readSafetensorsHeader(path.join(folders.models, subfolderOf(kind), ...relativeNameParts(name)))
+
+  const notes: string[] = []
+  let aHeader: SafetensorsHeader | null = null
+  try {
+    aHeader = await header(recipe.kind, recipe.a)
+  } catch (e) {
+    notes.push(`The app could not check whether the LoRAs fit model A, because model A could not be read (${(e as Error).message}).`)
+  }
+  const infos = await Promise.all(
+    recipe.loras.map(async (l) => {
+      try {
+        return describeLoraFile(l.name, await header('lora', l.name), aHeader, null)
+      } catch (e) {
+        return describeLoraFile(l.name, null, null, (e as Error).message)
+      }
+    })
+  )
+  const { problems, warnings } = loraRules(infos, recipe.kind, 'sweep')
+  // The same LoRA twice says the same twice.
+  return { problems, notes: [...new Set([...notes, ...warnings])] }
+}
