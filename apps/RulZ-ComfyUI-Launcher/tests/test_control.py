@@ -22,6 +22,9 @@ class FakeTarget:
     def control_profiles(self):
         return list(self.profiles)
 
+    def control_orphans(self):
+        return list(getattr(self, "orphans", []))
+
     def start_unattended(self, profiles, source):
         self.calls.append(("start", [p.id for p in profiles], source))
         if self.start_result is not None:
