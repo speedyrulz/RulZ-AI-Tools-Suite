@@ -9,20 +9,31 @@ function fileName(name: string): string {
   return `${name.replace(/[<>:"/\\|?*]/g, '')}.lnk`
 }
 
+/**
+ * The user's Desktop or Documents folder as Windows knows it (OneDrive may have moved it). Electron throws when Windows
+ * can't give it, say because it was moved to a drive that is gone; then it is the usual folder in the profile.
+ */
+export function knownFolder(name: 'desktop' | 'documents'): string {
+  try {
+    return app.getPath(name)
+  } catch {
+    return join(app.getPath('home'), name === 'desktop' ? 'Desktop' : 'Documents')
+  }
+}
+
 export function startMenuDir(): string {
   const appData = process.env.APPDATA ?? join(app.getPath('home'), 'AppData', 'Roaming')
   return join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', START_MENU_FOLDER)
 }
 
 export function shortcutPaths(name: string): { desktop: string; startMenu: string } {
-  // getPath('desktop') follows the known folder, so OneDrive-redirected desktops work.
-  return { desktop: join(app.getPath('desktop'), fileName(name)), startMenu: join(startMenuDir(), fileName(name)) }
+  return { desktop: join(knownFolder('desktop'), fileName(name)), startMenu: join(startMenuDir(), fileName(name)) }
 }
 
 /** Shortcuts other programs made, e.g. an app's own setup program. */
 export function foreignShortcutPaths(name: string): string[] {
   const programs = dirname(startMenuDir())
-  return [join(app.getPath('desktop'), fileName(name)), join(programs, fileName(name))]
+  return [join(knownFolder('desktop'), fileName(name)), join(programs, fileName(name))]
 }
 
 export interface ShortcutTarget {

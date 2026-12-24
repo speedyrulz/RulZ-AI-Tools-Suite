@@ -23,8 +23,8 @@ RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 | Look at the pictures | (you) | Optional: untick the pictures you do not want |
 | Prepare | Image Preparer | Crops and cleans the pictures |
 | Caption | Training Captioner | Writes a caption for each picture, with your trigger word |
-| Look at the captions | (you) | Optional: correct captions or leave pictures out |
-| Check | RulZ AI Trainer | Checks that the dataset is good enough; it may ask you to look |
+| Look at the captions | (you) | Optional: correct captions |
+| Check | RulZ AI Trainer | Checks that the dataset is good enough; it may ask you to look. You can then correct captions or leave pictures out, and the dataset is made again |
 | Train | RulZ AI Trainer | Trains the LoRA with a training config you saved in the Trainer |
 | Test | RulZ AI Trainer | Makes test pictures of each save at several strengths, and scores them against reference photos |
 
@@ -32,6 +32,8 @@ RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 
 - **Runs** lists every run: running, waiting for you, and finished.
 - A run's page shows each step, what happened, and the buttons that fit: **Pause**, **Resume**, **Stop**, **Close**.
+- What you untick or type while a step waits for you is kept until you press the button, also when you close the window or the
+  launcher. After 90 days without a change it is dropped.
 - When a step waits for you, a Windows notification says so while the launcher runs (also from the tray).
 - **Keep this PC awake while a workflow works** (in the Workflows window's settings, on by default) stops Windows from going
   to sleep by itself while a step runs. Closing the lid or pressing the sleep button still puts it to sleep.

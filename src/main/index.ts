@@ -44,13 +44,14 @@ import { Rentals } from './rentals'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { sendFolder, SendTo } from './sendTo'
+import { knownFolder } from './shortcuts'
 import { Store } from './store'
 import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
 import { machineListPath, readMachines, setIgnored } from './vastMachines'
-import { cleanWindowState, createCoverState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
+import { cleanWindowState, createCoverState, pageReloads, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -146,10 +147,14 @@ function createWindow(theme: ThemeName, start: StartBounds): BrowserWindow {
     }
   })
 
-  // The theme goes in the URL so the first paint already has the right colors.
+  loadPage(win, theme)
+  return win
+}
+
+/** The theme goes in the URL so the first paint already has the right colors. */
+function loadPage(win: BrowserWindow, theme: ThemeName): void {
   if (isDev) void win.loadURL(`${process.env.ELECTRON_RENDERER_URL!}?theme=${theme}`)
   else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
-  return win
 }
 
 async function main(): Promise<void> {
@@ -427,7 +432,7 @@ async function main(): Promise<void> {
   workflows = setUpWorkflows({
     isDev,
     userData,
-    documents: app.getPath('documents'),
+    documents: knownFolder('documents'),
     flow,
     jobApps: () => CATALOG.flatMap((a) => (a.jobs ? [{ id: a.id, name: a.name, kinds: a.jobs.kinds }] : [])),
     installed: (id) => store.getInstalled(id),
@@ -778,7 +783,7 @@ async function main(): Promise<void> {
     saveDialog: async (name) => {
       const r = await dialog.showSaveDialog(mainWindow!, {
         title: 'Save your settings',
-        defaultPath: join(app.getPath('documents'), name),
+        defaultPath: join(knownFolder('documents'), name),
         filters: [{ name: 'RulZ settings', extensions: ['json'] }]
       })
       return r.canceled || !r.filePath ? null : r.filePath
@@ -786,7 +791,7 @@ async function main(): Promise<void> {
     openDialog: async () => {
       const r = await dialog.showOpenDialog(mainWindow!, {
         title: 'Open a settings backup',
-        defaultPath: app.getPath('documents'),
+        defaultPath: knownFolder('documents'),
         filters: [{ name: 'RulZ settings', extensions: ['json'] }],
         properties: ['openFile']
       })
@@ -997,7 +1002,24 @@ async function main(): Promise<void> {
       uncovered()
     }
     win.webContents.on('did-navigate', pageGone)
-    win.webContents.on('render-process-gone', pageGone)
+    // A crashed page is loaded again (jobs run on here, in the main process). Without this the window stays empty, and
+    // with the tray on it comes back empty each time. Not reload(): the theme in the URL may be an older one.
+    const mayReload = pageReloads()
+    win.webContents.on('render-process-gone', (_e, details) => {
+      pageGone()
+      log(`the launcher's page ended (${details.reason})`)
+      if (details.reason === 'clean-exit') return
+      setImmediate(() => {
+        if (realQuit || quitting || sessionEnding || win.isDestroyed()) return
+        if (mayReload()) return loadPage(win, store.getSettings().theme ?? 'dark')
+        void dialog.showMessageBox({
+          type: 'error',
+          title: 'RulZ AI Tools Suite',
+          message: 'The launcher window keeps closing down',
+          detail: 'Its page stopped several times within a minute. Quit the launcher and start it again; restart the PC if that does not help.'
+        })
+      })
+    })
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.
@@ -1098,6 +1120,8 @@ async function main(): Promise<void> {
         launchCloseTimer = null
         // Hidden by the tray: shown again.
         if (!win.isVisible()) win.show()
+        // Its page crashed too often to be loaded again by itself: the user asking for the window is a new try.
+        if (win.webContents.isCrashed()) loadPage(win, store.getSettings().theme ?? 'dark')
         if (win.isMinimized()) win.restore()
         win.focus()
       },

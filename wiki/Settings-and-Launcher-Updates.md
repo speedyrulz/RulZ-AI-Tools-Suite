@@ -10,17 +10,29 @@ Open Settings with the gear button in the top bar. Most people never need to cha
 | Default install folder | Each app gets its own folder inside it. You can still pick another place when installing | `%LOCALAPPDATA%\Programs\RulZ AI Tools` |
 | Check for updates when the launcher starts | Checks for a newer launcher and newer app versions at startup | On |
 | Close the launcher when an app is opened | Closes the launcher after **Launch** starts an app. With the tray on it is called **Hide the launcher when an app is opened** and hides the window instead | Off |
-| Keep the launcher in the tray | Closing the window keeps the launcher running next to the clock. Its menu has **Recently used** and **My apps** (the same apps as the taskbar jump list), **Open launcher**, **Check for updates** and **Quit**; clicking the icon opens the launcher. The tooltip says how many updates there are, and while the launcher sits there it looks for them every 6 hours (when the update check at start is on). **Quit** asks first while an app is installing. Uses about 200 MB of memory | Off |
+| Keep the launcher in the tray | Closing the window keeps the launcher running next to the clock (about 200 MB of memory) | Off |
 | Warn about idle rentals | Works while the tray is on. The launcher checks vast.ai every 5 minutes and shows a Windows notification when a rented GPU was under 5% for 30 minutes. It never destroys anything. See [Rentals](#rentals) | On |
 | Notify me when a job ends | A Windows notification and a line in the list behind the bell when a job ends in one of six apps, with a switch for each app. **Send a test notification** shows whether Windows lets them through. See [Job notifications](#job-notifications) | On |
 | Start with Windows | Shown while the tray is on. Starts the launcher in the tray when you sign in, without a window, so the quick-launch shortcut works right away | Off |
-| Quick-launch shortcut | Click the field and press a key combination with Ctrl, Alt or the Windows key (Ctrl+Alt+Space is suggested); **Clear** removes it. The combination opens a search box over any program: type, press Enter to start the highlighted app (the top one unless you move with the arrow keys), Esc closes it. Only installed apps are listed; empty, it shows the ones you used last. An app that needs setup or repair opens its page in the launcher instead. If another program already uses the combination, Settings says so and keeps the old one | None |
+| Quick-launch shortcut | A key combination that opens a small search box over any program, to start an app | None |
+| Workflows (preview) | Shows the **Workflows** button in the top bar, which opens the Workflows window. A preview, not yet tried with real models. See [Workflows](Workflows) | Off |
 | Get the latest READMEs and screenshots from GitHub | Downloads READMEs, README pictures, screenshots and icons that changed on GitHub and keeps them, so they are current without a launcher update. Off: shows the copies that came with the launcher | On |
 | Launch history | **Clear launch history** empties the record behind **Recently used** on the home page (see [Browsing](Installing-and-Updating-Apps#browsing)). Your own order is not changed. The button is grey while there is nothing to clear | Empty |
-| Keys | The Hugging Face token, the vast.ai API key and the Civitai token, for the apps that use them. Each shows where it comes from; **Save** stores a new one and **Remove** deletes the saved one after asking. They are saved as plain text files in your user profile, the same ones `hf auth login`, the vastai CLI and RulZ AI Trainer use, so removing one here removes it for them too. A key set as an environment variable wins and can't be removed here. Keys are never shown again and are not checked online. The Training Captioner doesn't use the Hugging Face token from here, because it sends its token to the rented machine: type one there if you need it. RulZ Model Quantization Optimizer uses all three on your PC, but sends a Hugging Face or Civitai token to a rented machine only from its own `.env` file. | None |
-| GitHub token | Optional. Without a token the launcher can ask GitHub 60 times an hour, and that allowance is shared by everything on your internet connection; with one, 5,000. Paste a token and press **Save**: the launcher checks it with GitHub first, then keeps it encrypted on this PC. It is sent only to GitHub's API, never with downloads. **Check** shows whose token it is and how many requests are left this hour (without a token, how many of the 60 are left); **Remove** deletes it. **Create a token on GitHub** opens GitHub's page for a new fine-grained token: read-only access to public repositories is enough, with no other permissions. If GitHub stops accepting the token (it expired or was revoked), the launcher carries on without it and Settings says so | None |
+| GitHub token | Optional. Raises the limit for asking GitHub from 60 to 5,000 times an hour. Kept encrypted on this PC | None |
+| Keys | The Hugging Face token, the vast.ai API key and the Civitai token, for the apps that use them. They are saved as plain text files, and removing one here removes it for the other tools too. A key set as an environment variable wins | None |
 
-Below the switches come the **GitHub** token (above), then **Tools on this PC**, which shows whether Python, Git, FFmpeg, an NVIDIA GPU and .NET Framework are found,
+<details>
+<summary>More about the tray, the shortcut, the GitHub token and the keys</summary>
+
+- **Tray:** Closing the window keeps the launcher running next to the clock. Its menu has **Recently used** and **My apps** (the same apps as the taskbar jump list), **Open launcher**, **Check for updates** and **Quit**; clicking the icon opens the launcher. The tooltip says how many updates there are, and while the launcher sits there it looks for them every 6 hours (when the update check at start is on). **Quit** asks first while an app is installing. Uses about 200 MB of memory.
+- **Quick-launch shortcut:** Click the field and press a key combination with Ctrl, Alt or the Windows key (Ctrl+Alt+Space is suggested); **Clear** removes it. The combination opens a search box over any program: type, press Enter to start the highlighted app (the top one unless you move with the arrow keys), Esc closes it. Only installed apps are listed; empty, it shows the ones you used last. An app that needs setup or repair opens its page in the launcher instead. If another program already uses the combination, Settings says so and keeps the old one.
+- **GitHub token:** Optional. Without a token the launcher can ask GitHub 60 times an hour, and that allowance is shared by everything on your internet connection; with one, 5,000. Paste a token and press **Save**: the launcher checks it with GitHub first, then keeps it encrypted on this PC. It is sent only to GitHub's API, never with downloads. **Check** shows whose token it is and how many requests are left this hour (without a token, how many of the 60 are left); **Remove** deletes it. **Create a token on GitHub** opens GitHub's page for a new fine-grained token: read-only access to public repositories is enough, with no other permissions. If GitHub stops accepting the token (it expired or was revoked), the launcher carries on without it and Settings says so.
+- **Keys:** The Hugging Face token, the vast.ai API key and the Civitai token, for the apps that use them. Each shows where it comes from; **Save** stores a new one and **Remove** deletes the saved one after asking. They are saved as plain text files in your user profile, the same ones `hf auth login`, the vastai CLI and RulZ AI Trainer use, so removing one here removes it for them too. A key set as an environment variable wins and can't be removed here. Keys are never shown again and are not checked online. The Training Captioner doesn't use the Hugging Face token from here, because it sends its token to the rented machine: type one there if you need it. RulZ Model Quantization Optimizer uses all three on your PC, but sends a Hugging Face or Civitai token to a rented machine only from its own `.env` file.
+
+</details>
+
+Below the switches come the **GitHub** token and the **Keys** (both in the table above), then **Tools on this PC**, which
+shows whether Python, Git, FFmpeg, an NVIDIA GPU and .NET Framework are found,
 with an **Install** button for a missing one winget can install (see [Prerequisites](Prerequisites)). The last line shows
 the launcher's version and the folder its data is kept in.
 
@@ -131,6 +143,27 @@ button in the top bar. Click the notification or the line to open the app's page
 Nothing appears? Press **Send a test notification** in Settings. If that shows nothing either, check the notification
 settings of Windows and its do not disturb mode.
 
+## Maintenance
+
+The stethoscope button in the top bar checks your apps for problems, shows what uses your disk, cleans up leftovers and
+[backs up your settings](#settings-backup). If the Recycle Bin is off or a folder is too big for it, **Clean up** deletes
+that folder for good.
+
+<details>
+<summary>More details</summary>
+
+- **Check all apps** looks at every installed app without starting any: its files, its setup, its Python environment,
+  PyTorch against your NVIDIA driver, and free space (a warning below 20 GB, a problem below 5 GB). **Repair** appears when
+  setup is unfinished or the Python environment does not run.
+- **Disk use** measures each app and the shared Hugging Face, pip and PyTorch caches. It deletes nothing.
+- **Clean up** lists `.rulz-new` folders (half-unpacked updates) and the pip cache with their sizes, then sends them to the
+  Recycle Bin. `.rulz-old` folders (the previous version) are only listed.
+
+</details>
+
+**Graphics cards**, also in the top bar, shows each NVIDIA card's memory and load, and which of the suite's GPU apps are
+running.
+
 ## Settings backup
 
 On the **Maintenance** page (stethoscope button in the top bar), **Settings backup** saves the settings of your installed
@@ -185,11 +218,18 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.54.10 | Fixes from a check of the whole launcher. **Start**: the launcher also starts when Windows can't reach your Documents folder, or when its settings file holds a look or folder it doesn't know, and the first question (dark or light) closes also when the choice can't be saved. **Window**: when the page of the launcher or of the quick-launch box crashes, it is loaded again instead of staying empty. **Install and update**: cancelling one app no longer fails another that waits for the same Python, Git or FFmpeg; RulZ Model Library, LLM Trainer and Pose and Body Match ask for the Python they really need (3.11 or 3.12); a zip that holds a link is refused; the launcher can update itself from a folder with a curly quote in its name; a shortcut that could not be renewed is still removed by **Uninstall**. **Workflows (preview)**: what you untick or type on a review screen is kept when the window closes, a very long caption can no longer lose its end, and a workflow that could not be saved can be tried again under the same name. **Rentals** names RulZ Model Quantization Optimizer for its own machines. Clearer messages when a link, a git folder or a workflow folder can't be opened. |
 | 1.54.9 | Less memory, with everything looking and working the same. **App pages**: after a very long guide, such as the one of RulZ AI Trainer, the part that reads guides is ended after a second instead of half a minute. **Workflows (preview)**: closing the window lets go of its small pictures and results (up to about 64 MB) while the launcher stays open, a step with thousands of captions no longer opens them all at once, and checking the finished pictures of a step takes less memory. |
 | 1.54.8 | The launcher's own setup no longer crashes now and then right after its start, before it installed anything. If a setup of an older version ends without the launcher being there, start it again. The launcher itself works as before. |
 | 1.54.7 | Less work in the background: while its window can be seen, the launcher looks every 10 seconds which apps run. It started a new PowerShell for each look; now one stays open for this (about 100 MB of memory) and a look takes a small part of the processor time it did. It closes half a minute after the window is hidden, minimized or covered. **Running** shows as quickly as before. |
 | 1.54.6 | More speed-ups. **Start**: the launcher's program is kept in compiled form after the first start and its page is half the size, and the window no longer waits up to 3 seconds for an app on a drive or share that is slow or off (its card then turns to **Files missing** a moment later). **Installs**: an open log view stays quick with thousands of lines, and the moving progress bar takes less work. **Stop**: a window app that closes quickly is reported as stopped up to a second sooner. The green dot next to **Running** no longer pulses: it kept the whole window drawing for as long as an app ran. **Workflows (preview)**: looking back at pictures and captions no longer reads them all again every second while a later step works. |
 | 1.54.5 | Nothing new to see: a test of the job notifications that could, rarely, fail for no reason when a release was built is now reliable. The launcher itself works as before. |
+
+<details>
+<summary>Versions 1.20.0 to 1.54.4</summary>
+
+| Version | What changed |
+| --- | --- |
 | 1.54.4 | **Workflows (preview)**: runs that are done or closed are checked once a minute instead of every 5 seconds, and opening a step with hundreds of captions no longer holds the window up. Leftover downloads are also cleaned up every 6 hours while the launcher runs, not only when it starts. An install on a network share that goes off half-way stops with a message at its next step instead of freezing the launcher. |
 | 1.54.3 | The launcher no longer freezes (for about 21 seconds, at the start and again later) when an app is installed on a network share or drive that doesn't answer. The app shows **Files missing** until the share is back, and starting, updating or repairing it says that the drive or share doesn't answer. An app the launcher found by itself keeps its entry meanwhile. |
 | 1.54.2 | Speed-ups from a check of the whole launcher. **App pages**: a long guide, such as the one of RulZ AI Trainer, no longer freezes the window for a second or more when you open it, and the last 4 guides you opened show again at once. **Phone apps**: their versions are looked up at most every 30 minutes and after **Check for updates**, instead of every time you open an app page. **In the background**: the launcher no longer looks for running apps while other windows cover it completely, asks each app's tray icon less often, and finds installed apps with one search instead of one per app. The quick launch box uses less memory. **Workflows (preview)**: a list of many runs is read again only where something changed. |
@@ -242,6 +282,8 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 | 1.21.0 | Adds [RulZ Model Merger](Model-Merger) to the **ComfyUI** category. |
 | 1.20.1 | Fixes from an audit. A failed update can no longer lose the previous version (a leftover backup is put back, never deleted). The list of installed apps and the settings are no longer lost when another program (an antivirus scan, say) holds the file at startup, and a damaged settings file is kept as `settings.json.damaged`. Cancel during **Extracting…** now stops before the installed app is replaced. Clicking **Check for updates** again within a minute reuses the answers instead of using up GitHub's hourly limit. A damaged cache file no longer stops the launcher from opening. The default install folder typed in Settings is kept when the dialog is closed with Esc. |
 | 1.20.0 | Adds [RulZ ComfyUI Launcher](ComfyUI-Launcher) to the catalog, in a new **ComfyUI** category: start and manage ComfyUI servers that run inside WSL. |
+
+</details>
 
 <details>
 <summary>Older versions (1.19.0 and earlier)</summary>

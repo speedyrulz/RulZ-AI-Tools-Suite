@@ -610,3 +610,24 @@ def test_the_flags_of_llama_server_are_those_of_start_llama_server_ps1():
     assert args[:4] == ["-m", "M", "--mmproj", "P"]
     assert args[4:] == flags
     assert jobs.SERVER_CONTEXT == int(default["Ctx"]) and jobs.SERVER_PARALLEL == int(default["Parallel"])
+
+
+@pytest.mark.parametrize("edge, tokens", [(1024, "1024"), (768, "576"), (1000, "1024"), (1440, "2025"), (1441, None), (2048, None)])
+def test_llama_server_gets_room_for_the_pictures_sent_and_no_more(edge, tokens):
+    env = jobs.server_env({"PATH": "x"}, edge)
+    assert env.pop("LLAMA_ARG_IMAGE_MAX_TOKENS", None) == tokens  # None: a bigger picture is never shrunk
+    assert env == {"PATH": "x"}
+
+
+@pytest.mark.parametrize("name, value", [("LLAMA_ARG_IMAGE_MAX_TOKENS", "2116"), ("LLAMA_ARG_IMAGE_MIN_TOKENS", "1024")])
+def test_the_users_own_picture_size_for_llama_server_is_kept(name, value):
+    # also a smallest size: with our largest one it would change how pictures are resized
+    assert jobs.server_env({name: value}, 1024) == {name: value}
+
+
+def test_start_llama_server_ps1_reserves_the_same_room():
+    text = (APP / "image_detection" / "scripts" / "start_llama_server.ps1").read_text(encoding="utf-8")
+    before_start = text.split("& $exe", 1)[0]
+    assert (f"$side -lt {jobs.VISION_SIDE} -and -not $env:LLAMA_ARG_IMAGE_MAX_TOKENS "
+            "-and -not $env:LLAMA_ARG_IMAGE_MIN_TOKENS") in before_start
+    assert "[math]::Ceiling($edge / 32)" in before_start and '"$($side * $side)"' in before_start

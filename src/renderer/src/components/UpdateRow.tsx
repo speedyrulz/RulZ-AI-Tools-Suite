@@ -1,6 +1,6 @@
 import { ExternalLink } from 'lucide-react'
 import type { AppView } from '@shared/types'
-import { invoke } from '../lib/api'
+import { openLink } from '../stores/apps'
 import { cn, formatBytes, formatDate } from '../lib/format'
 import { AppActions } from './AppActions'
 import { openOnKey, versionText, type ItemProps } from './AppCard'
@@ -74,7 +74,7 @@ export function UpdateRow({ view, onOpen, onInstall, enterHint }: ItemProps) {
             className="mt-1.5 inline-flex cursor-pointer items-center gap-1 text-[13px] text-link hover:underline"
             onClick={(e) => {
               e.stopPropagation()
-              void invoke('shell:openExternal', link.url)
+              openLink(link.url)
             }}
           >
             {link.label} <ExternalLink className="size-3" />
