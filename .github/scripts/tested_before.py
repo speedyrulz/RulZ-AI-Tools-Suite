@@ -61,6 +61,7 @@ class Repo:
 
     def __init__(self, root: Path, ref: str = "HEAD") -> None:
         self.root, self.ref = root, ref
+        self.all: dict[str, tuple[str, str]] | None = None
 
     def git(self, *args: str, data: bytes | None = None) -> bytes:
         out = subprocess.run(["git", *args], cwd=self.root, input=data, capture_output=True, timeout=120)
@@ -70,13 +71,15 @@ class Repo:
 
     def tree(self, *paths: str) -> dict[str, tuple[str, str]]:
         """path -> (mode, object id) for every file under the given paths."""
-        found = {}
-        for entry in self.git("ls-tree", "-r", "-z", self.ref, "--", *paths).split(b"\0"):
-            if entry:
-                meta, path = entry.split(b"\t", 1)
-                mode, _, oid = meta.decode().split()
-                found[path.decode("utf-8", "surrogateescape")] = (mode, oid)
-        return found
+        if self.all is None:  # listed once: starting git is slow on Windows
+            self.all = {}
+            for entry in self.git("ls-tree", "-r", "-z", self.ref).split(b"\0"):
+                if entry:
+                    meta, path = entry.split(b"\t", 1)
+                    mode, _, oid = meta.decode().split()
+                    self.all[path.decode("utf-8", "surrogateescape")] = (mode, oid)
+        folders = tuple(p.rstrip("/") + "/" for p in paths)
+        return {path: value for path, value in self.all.items() if path in paths or path.startswith(folders)}
 
     def blobs(self, oids: list[str]) -> list[bytes]:
         """The contents of many blobs with one git process."""

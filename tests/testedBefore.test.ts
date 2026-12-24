@@ -2,7 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+
+// Every test starts git and Python, which a busy Windows runner can take seconds over.
+vi.setConfig({ testTimeout: 60_000 })
 
 // .github/scripts/tested_before.py decides which apps' tests the Apps workflow leaves out, because the same code
 // (version number aside) already passed them. A wrong "already passed" ships untested code, so it is run for real here.
@@ -85,27 +88,32 @@ function files(v = '1.2.0', code = 7): Record<string, string> {
 }
 
 const git = (dir: string, ...args: string[]) =>
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'pipe' })
+  execFileSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim()
 
-function write(dir: string, content: Record<string, string>) {
+// One repository for all the tests, and trees instead of commits: every process costs a lot of time on Windows.
+let shared = ''
+function repo(): string {
+  if (shared) return shared
+  shared = mkdtempSync(join(tmpdir(), 'tested-'))
+  made.push(shared)
+  git(shared, 'init', '-q')
+  return shared
+}
+
+/** The git tree that holds exactly these files. */
+function tree(content: Record<string, string>): string {
+  const dir = repo()
+  for (const name of readdirSync(dir)) if (name !== '.git') rmSync(join(dir, name), { recursive: true, force: true })
   for (const [path, text] of Object.entries(content)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true })
     writeFileSync(join(dir, path), text)
   }
   git(dir, 'add', '-A')
-  git(dir, 'commit', '-qm', 'c', '--allow-empty')
+  return git(dir, 'write-tree')
 }
 
-function suite(content = files()): string {
-  const dir = mkdtempSync(join(tmpdir(), 'tested-'))
-  made.push(dir)
-  git(dir, 'init', '-q')
-  write(dir, content)
-  return dir
-}
-
-function run(dir: string, apps: string[], extra: string[] = ['--no-skip']) {
-  const out = execFileSync(python, [script, '--root', dir, '--repo', 'o/r', '--apps', JSON.stringify(apps), ...extra], {
+function run(ref: string, apps: string[], extra: string[] = ['--no-skip'], dir = repo()) {
+  const out = execFileSync(python, [script, '--root', dir, '--ref', ref, '--repo', 'o/r', '--apps', JSON.stringify(apps), ...extra], {
     encoding: 'utf8',
     stdio: 'pipe',
     env: { ...process.env, GITHUB_STEP_SUMMARY: '' }
@@ -114,12 +122,18 @@ function run(dir: string, apps: string[], extra: string[] = ['--no-skip']) {
   return { skip: value('skip') as string[], markers: value('markers') as Record<string, string> }
 }
 
+const known = new Map<string, Record<string, string>>()
+function markersOf(content: Record<string, string>): Record<string, string> {
+  const ref = tree(content)
+  if (!known.has(ref)) known.set(ref, run(ref, IDS).markers)
+  return known.get(ref)!
+}
+
 /** Which apps' fingerprints a change alters. */
 function changedBy(change: Record<string, string>, base = files()): string[] {
-  const dir = suite(base)
-  const before = run(dir, IDS).markers
-  write(dir, change)
-  const after = run(dir, IDS).markers
+  const before = markersOf(base)
+  const after = markersOf({ ...base, ...change })
+  expect(Object.keys(before)).toEqual(IDS)
   expect(Object.keys(after)).toEqual(IDS)
   return IDS.filter((id) => before[id] !== after[id])
 }
@@ -156,23 +170,22 @@ describe('tested_before.py: the fingerprint', () => {
 
   it('counts the version when a test names it', () => {
     const base = { ...files(), 'apps/py-app/tests/test_code.py': "assert __version__ == '1.2.0'\n" }
-    const dir = suite(base)
-    const before = run(dir, ['py-app']).markers
-    write(dir, {
+    const change = {
       'apps/py-app/pyproject.toml': '[project]\nversion = "1.3.0"\n',
       'apps/py-app/pkg/__init__.py': '__version__ = "1.3.0"\n'
-    })
-    expect(run(dir, ['py-app']).markers).not.toEqual(before)
+    }
+    expect(changedBy(change, base)).toEqual(['py-app'])
+    expect(changedBy(change)).toEqual([])
   })
 
   it('gives no marker for an app it cannot fingerprint', () => {
-    expect(run(suite(), ['unknown', 'py-app']).markers).toEqual({ 'py-app': expect.stringMatching(/^tested-py-app-[0-9a-f]{32}$/) })
+    expect(run(tree(files()), ['unknown', 'py-app']).markers).toEqual({ 'py-app': expect.stringMatching(/^tested-py-app-[0-9a-f]{32}$/) })
   })
 })
 
 describe('tested_before.py: the lookup', () => {
-  const dir = suite()
-  const name = run(dir, ['py-app']).markers['py-app']
+  const ref = tree(files())
+  const name = run(ref, ['py-app']).markers['py-app']
   const list = `repos/o/r/actions/artifacts?name=${name}&per_page=100`
   const artifact = (over: object = {}, workflowRun: object = {}) => ({
     name,
@@ -181,9 +194,9 @@ describe('tested_before.py: the lookup', () => {
     ...over
   })
   const ask = (answers: object) => {
-    const file = join(dir, 'api.json')
+    const file = join(repo(), '.git', 'api.json')
     writeFileSync(file, JSON.stringify(answers))
-    return run(dir, ['py-app'], ['--api-json', file])
+    return run(ref, ['py-app'], ['--api-json', file])
   }
   const runOf = (path: string) => ({ 'repos/o/r/actions/runs/5': { path, html_url: 'https://example.test/5' } })
 
@@ -215,7 +228,7 @@ describe('tested_before.py and this repository', () => {
 
   it('can fingerprint every app the Apps workflow builds', () => {
     expect(apps.length).toBeGreaterThan(20)
-    const { markers } = run(root, apps.map((a) => a.id))
+    const { markers } = run('HEAD', apps.map((a) => a.id), ['--no-skip'], root)
     for (const { id } of apps) expect(markers[id], id).toMatch(new RegExp(`^tested-${id}-[0-9a-f]{32}$`))
     for (const key of ['trainer-unzip-linux', 'model-library-linux', 'workflow-to-bucket-ubuntu-latest', 'workflow-to-bucket-windows-latest']) {
       expect(markers[key], key).toBeDefined()
