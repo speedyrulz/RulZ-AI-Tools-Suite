@@ -1,7 +1,10 @@
 package com.rulz.writer.android;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -70,9 +73,28 @@ public class TtsPlugin extends Plugin {
     };
     private final Runnable releaseFocus = () -> {
         synchronized (lock) {
-            if (!speaking) abandonFocus();
+            if (speaking) return;
+            abandonFocus();
+            watchHeadphones(false);
         }
     };
+    /** Headphones were pulled out or lost: the story must not go on out loud. */
+    private final BroadcastReceiver headphones = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            interrupt();
+        }
+    };
+    private boolean watchingHeadphones = false;
+
+    /** Call with the lock held. */
+    private void watchHeadphones(boolean on) {
+        if (on == watchingHeadphones) return;
+        watchingHeadphones = on;
+        // (Only Android itself can send this one.)
+        if (on) getContext().registerReceiver(headphones, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        else getContext().unregisterReceiver(headphones);
+    }
 
     private void keepScreenOn(boolean on) {
         Activity activity = getActivity();
@@ -102,6 +124,7 @@ public class TtsPlugin extends Plugin {
     /** The queue was just given to the engine. Call with the lock held. */
     private void started() {
         speaking = true;
+        watchHeadphones(true);
         main.removeCallbacks(applyScreen);
         main.removeCallbacks(releaseFocus);
         main.post(applyScreen);
@@ -148,6 +171,7 @@ public class TtsPlugin extends Plugin {
             // handleOnDestroy is on the UI thread.
             keepScreenOn(false);
             abandonFocus();
+            watchHeadphones(false);
             if (tts != null) {
                 tts.stop();
                 tts.shutdown();

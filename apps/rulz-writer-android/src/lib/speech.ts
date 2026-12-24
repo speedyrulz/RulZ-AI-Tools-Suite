@@ -193,6 +193,8 @@ interface SpeechState {
   rate: number
   /** The `key` the reading was started with. */
   key: string | null
+  /** What is read, known from the start on, also while the voice is still being found. */
+  kind: ReadingKind | null
   /** The section the reading is at; `index` counts from 0. */
   section: { id: string; label: string; kind: ReadingKind; index: number } | null
   sectionCount: number
@@ -200,7 +202,7 @@ interface SpeechState {
   /** Labels of the sections that could not be loaded. Kept after the reading ends, until the next one starts. */
   skipped: string[]
 }
-const IDLE = { reading: false, status: 'idle', key: null, section: null, sectionCount: 0, sectionIds: [] } satisfies Partial<SpeechState>
+const IDLE = { reading: false, status: 'idle', key: null, kind: null, section: null, sectionCount: 0, sectionIds: [] } satisfies Partial<SpeechState>
 export const useSpeech = create<SpeechState>(() => ({ ...IDLE, rate: DEFAULT_SPEECH_RATE, skipped: [] }))
 
 interface Entry {
@@ -266,13 +268,29 @@ function load(entry: Entry, max: number): string[][] | Promise<string[][]> {
   const { title, text } = entry.section
   if (typeof text === 'string') return (entry.paragraphs = sectionParagraphs(title, text, max))
   // A failure is not kept here, so a section that failed ahead of time is tried again when it is reached.
-  return (entry.loading ??= text().then(
-    (t) => (entry.paragraphs = sectionParagraphs(title, t, max)),
+  if (entry.loading) return entry.loading
+  const mine: Promise<string[][]> = text().then(
+    (t) => {
+      const paragraphs = sectionParagraphs(title, t, max)
+      // (Not kept when the text changed meanwhile, see forgetText.)
+      if (entry.loading === mine) entry.paragraphs = paragraphs
+      return paragraphs
+    },
     (e: unknown) => {
-      entry.loading = undefined
+      if (entry.loading === mine) entry.loading = undefined
       throw e
     }
-  ))
+  )
+  return (entry.loading = mine)
+}
+
+/** The text of a section changed: it is asked for again when the reading comes to it. The one being read goes on. */
+export function forgetText(id: string): void {
+  const s = session
+  const index = s ? s.entries.findIndex((e) => e.section.id === id) : -1
+  if (!s || index < 0 || index === s.at.s) return
+  s.entries[index].paragraphs = undefined
+  s.entries[index].loading = undefined
 }
 
 /** Loads the section after the current one, so that there is no wait between the two. */
@@ -382,7 +400,7 @@ async function go(s: Session, dir: 1 | -1 = 1, from?: Session['at']): Promise<St
  */
 export async function startSession(sections: ReadingSection[], options: { key?: string; startAt?: string } = {}): Promise<StartResult> {
   stopReading()
-  useSpeech.setState({ skipped: [] })
+  useSpeech.setState({ skipped: [], kind: sections[0]?.kind ?? null })
   const first = Math.max(0, sections.findIndex((x) => x.id === options.startAt))
   const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
   const s: Session = { key: options.key ?? null, entries: sections.map((section) => ({ section })), at: { s: first, p: 0, c: 0 }, max: DEFAULT_MAX_CHUNK, ready: false, paused: away || hidden, speaking: false, spoke: false }
@@ -390,7 +408,7 @@ export async function startSession(sections: ReadingSection[], options: { key?: 
   const avail = await getEngine().available()
   if (session !== s) return 'started'
   if (!avail.ok) {
-    session = null
+    finish()
     return 'no-voice'
   }
   s.max = Math.min(avail.maxLength - 100, DEFAULT_MAX_CHUNK)

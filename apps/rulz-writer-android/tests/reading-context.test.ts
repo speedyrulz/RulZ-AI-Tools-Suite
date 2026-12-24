@@ -13,7 +13,7 @@ import { useProject } from '../src/stores/project'
 import { useUi } from '../src/stores/ui'
 
 const project = (folder: string, id: string) => ({ folder, project: { id, title: 'T' } }) as never
-const playing = (kind: 'scene' | 'chapter' | 'adventure') => useSpeech.setState({ reading: true, section: { id: 's', label: 'L', kind, index: 0 } })
+const playing = (kind: 'scene' | 'chapter' | 'adventure') => useSpeech.setState({ reading: true, kind, section: { id: 's', label: 'L', kind, index: 0 } })
 
 describe('what else ends a reading', () => {
   watchReadingContext()
@@ -46,6 +46,14 @@ describe('what else ends a reading', () => {
     playing('adventure')
     useLink.setState({ currentId: 'other' })
     expect(h.stops).toBe(1)
+  })
+
+  it('also while the voice is still being found, before there is a section', () => {
+    useUi.setState({ sceneId: 's1' })
+    useSpeech.setState({ reading: false, kind: 'scene', section: null })
+    useUi.setState({ sceneId: 's2' })
+    expect(h.stops).toBe(1)
+    useSpeech.setState({ kind: null })
   })
 
   it('another scene stops a scene reading only', () => {

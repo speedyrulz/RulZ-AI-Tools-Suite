@@ -2,7 +2,7 @@ import { toast } from 'sonner'
 import { create } from 'zustand'
 import { pathTo, type AdventureNode } from '@shared/adventure'
 import { loadPref, savePref } from '../lib/native'
-import { appendSections, NO_VOICE_MESSAGE, startSession, type ReadingSection, type StartResult } from '../lib/speech'
+import { appendSections, NO_VOICE_MESSAGE, startSession, useSpeech, type ReadingSection, type StartResult } from '../lib/speech'
 import { useAdventure } from './adventure'
 
 // Reading adventure passages aloud: the speaker button, and the switch to read new ones by itself.
@@ -55,5 +55,10 @@ export function readIfNew(): void {
   useAdventure.setState({ toRead: null })
   if (!useAutoRead.getState().on || position !== node.id) return
   const number = pathTo(adventure, node.id).length
-  if (!appendSections(readingKey(adventure.id), [sectionOf(node, number)])) void readPassage(adventure.id, node, number)
+  const path = pathTo(adventure, node.id)
+  const { status, section, sectionIds } = useSpeech.getState()
+  // Queued only behind passages of this same story line that are being read. A paused reading (after a look at another
+  // app, say) would never get to it, and what was left behind by Try again or another path is not worth finishing.
+  const wanted = (status === 'playing' || status === 'loading') && sectionIds.slice(section?.index ?? 0).every((id) => path.some((p) => p.id === id))
+  if (!wanted || !appendSections(readingKey(adventure.id), [sectionOf(node, number)])) void readPassage(adventure.id, node, number)
 }

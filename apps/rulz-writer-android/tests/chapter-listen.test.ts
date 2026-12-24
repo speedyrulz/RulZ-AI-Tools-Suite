@@ -189,6 +189,16 @@ describe('the chapter’s reading', () => {
     expect(await heard()).toContain('C disk')
   })
 
+  it('reads what was written in a scene ahead after it was loaded early', async () => {
+    await listen()
+    // Scene b is loaded by now, while a is read.
+    useScene.setState({ buffer: loadBuffer(FOLDER, file('b', 'B disk')) })
+    disk[path('b')] = file('b', 'B new')
+    useScene.setState({ buffer: loadBuffer(FOLDER, file('b', 'B new')) })
+    const all = (await heard()).join(' ')
+    expect(all).toContain('B new')
+    expect(all).not.toContain('B disk')
+  })
   it('never reads a missing file as an empty scene', async () => {
     delete disk[path('b')]
     await listen()

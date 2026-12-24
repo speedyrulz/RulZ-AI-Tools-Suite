@@ -2,8 +2,9 @@ import { toast } from 'sonner'
 import { create } from 'zustand'
 import { findChapter, findScene } from '@shared/novelOutline'
 import { chapterKey, chapterOfKey, chapterSections, NOTHING_TO_READ, skippedLine, unreadableNames } from '../lib/chapterListen'
-import { NO_VOICE_MESSAGE, startSession, useSpeech } from '../lib/speech'
-import { loadDrafts } from './editor'
+import { scenePath } from '../lib/outlineOps'
+import { forgetText, NO_VOICE_MESSAGE, startSession, useSpeech } from '../lib/speech'
+import { loadDrafts, useScene } from './editor'
 import { currentComputer } from './link'
 import { scenePicker } from './manuscriptExport'
 import { useProject } from './project'
@@ -40,6 +41,15 @@ useSpeech.subscribe((now, before) => {
 // The names belong to their project; another one starts without them.
 useProject.subscribe((now, before) => {
   if (before.state && (now.state?.folder !== before.state.folder || now.state.project.id !== before.state.project.id)) useChapterListen.setState({ chapterId: null, skipped: [] })
+})
+
+// A scene ahead is loaded early: what is written in it since is read too.
+useScene.subscribe((now, before) => {
+  const b = now.buffer
+  if (!b || b.text === before.buffer?.text || chapterOfKey(useSpeech.getState().key) === null) return
+  const open = useProject.getState().state
+  if (open?.folder !== b.folder) return
+  for (const chapter of open.outline.chapters) for (const scene of chapter.scenes) if (scenePath(scene) === b.path) forgetText(scene.id)
 })
 
 export async function listenToChapter(chapterId: string): Promise<void> {

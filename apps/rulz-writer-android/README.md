@@ -58,8 +58,8 @@ phone are read, once, without the choices.
   the corner, or Android's back button, brings them back.
 - **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the
   phone's own voice. The bar at the bottom has pause, a paragraph back or on, the speed and **Stop**. Since
-  0.24.0 it stays while you use the other pages of the project, and the screen stays on while it reads. Leaving the app, locking the phone or a
-  call pauses it; it never starts again by itself. Other music pauses while it reads. Opening another scene stops the
+  0.24.0 it stays while you use the other pages of the project, and the screen stays on while it reads. Leaving the app, locking the phone, a call or
+  pulling out the headphones pauses it; it never starts again by itself. Other music pauses while it reads. Opening another scene stops the
   reading of a scene. **Listen** on a chapter in **Chapters and scenes** (0.24.0) reads its scenes in order, each with
   its title, also offline; scenes whose text can't be read are skipped and named.
   The phone needs a text-to-speech voice (Android's settings, Text-to-speech).

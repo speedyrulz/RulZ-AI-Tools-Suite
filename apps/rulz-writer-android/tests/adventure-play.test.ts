@@ -14,7 +14,7 @@ vi.mock('sonner', () => {
 
 import { mapRows, passagePreview } from '../src/lib/adventureMap'
 import { link } from '../src/lib/remote'
-import { setSpeechEngineForTests, stopReading, useSpeech } from '../src/lib/speech'
+import { pauseReading, setSpeechEngineForTests, stopReading, useSpeech } from '../src/lib/speech'
 import { chipsFor, limitChips, stateChips, MAX_CHIPS } from '../src/lib/stateChips'
 import { useAdventure } from '../src/stores/adventure'
 import { readIfNew, readPassage, useAutoRead } from '../src/stores/adventureRead'
@@ -134,6 +134,42 @@ describe('reading passages aloud', () => {
     await look()
     expect(useSpeech.getState().sectionIds).toEqual(['one', 'two'])
     expect(spoken).toHaveLength(1)
+  })
+
+  it('reads the next passage itself when the reading before it is paused', async () => {
+    void readPassage('a', useAdventure.getState().adventure!.nodes.one, 1)
+    await settle()
+    pauseReading()
+    await start(job('next', null))
+    arrive(node('two', 'one'))
+    useAdventure.getState().job(job('next', 'two'))
+    await look()
+    expect(useSpeech.getState()).toMatchObject({ status: 'playing', sectionIds: ['two'] })
+    expect(spoken.at(-1)).toEqual(['Text of two.'])
+  })
+
+  it('does not finish a passage that Try again replaced', async () => {
+    useAdventure.setState({ adventure: adventure(node('one'), node('old', 'one')), position: 'old' })
+    void readPassage('a', useAdventure.getState().adventure!.nodes.old, 2)
+    await settle()
+    await start(job('again', null))
+    arrive(node('two', 'one'))
+    useAdventure.getState().job(job('again', 'two'))
+    await look()
+    expect(useSpeech.getState().sectionIds).toEqual(['two'])
+  })
+
+  it('a job started here is still this phone’s when the adventure was left and opened again', async () => {
+    await start(job('mine', null, { status: 'writing' }))
+    useAdventure.getState().close()
+    vi.spyOn(link, 'invoke').mockImplementation((async (channel: string) => (channel === 'adventure:jobs' ? [job('mine', null, { status: 'writing' }), job('other', null, { status: 'writing' })] : adventure())) as unknown as typeof link.invoke)
+    await useAdventure.getState().open('a')
+    expect(useAdventure.getState().ownJobs).toEqual(['mine'])
+    arrive(node('two', 'one'))
+    useAdventure.getState().job(job('mine', 'two'))
+    await look()
+    expect(useAdventure.getState()).toMatchObject({ position: 'two', otherNode: null })
+    expect(spoken).toEqual([['Text of two.']])
   })
 
   it('reads nothing on opening, for another device, for new choices or for an edit', async () => {

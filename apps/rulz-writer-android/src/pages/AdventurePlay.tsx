@@ -141,11 +141,6 @@ export function AdventurePlay() {
       <OfflineStrip />
       <div ref={scroller} className="px-safe min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-lg space-y-4 px-4 py-4">
-          {otherNode && (
-            <button className="min-h-11 text-link" onClick={() => void move(otherNode)}>
-              New passage on another device
-            </button>
-          )}
           {path.map((passage, index) => (
             <div key={passage.id} data-passage={passage.id}>
               <PassageCard
@@ -158,6 +153,11 @@ export function AdventurePlay() {
               />
             </div>
           ))}
+          {otherNode && (
+            <button className="min-h-11 text-link" onClick={() => void move(otherNode)}>
+              New passage on another device
+            </button>
+          )}
           {active && <JobStatus job={active} onStop={stop} />}
           {node && (
             <div className="space-y-2">

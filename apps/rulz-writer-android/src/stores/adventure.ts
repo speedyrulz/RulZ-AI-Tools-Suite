@@ -58,6 +58,8 @@ export const useAdventure = create<AdventureStore>((set, get) => {
   const jobVersions = new Map<string, number>()
   /** Own jobs not heard of running since the app was left. A passage first heard of after coming back isn't read. */
   const unheard = new Set<string>()
+  /** Every job this phone started since the app did: one still running is its own again when the adventure is reopened. */
+  const startedHere = new Set<string>()
   const report = (e: unknown): void => { toast.error(adventureError(e)) }
   const startJob = async (call: () => Promise<AdventureJob>): Promise<AdventureJob | null> => {
     if (get().starting) return null
@@ -66,6 +68,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       const job = await call()
       noteAdventureStarted(job)
       if (get().adventure?.id !== job.adventureId) return job
+      startedHere.add(job.id)
       set((s) => ({ ownJobs: [...s.ownJobs, job.id] }))
       get().job(get().jobs[job.id] ?? job)
       return job
@@ -88,7 +91,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
         if (seq !== openSeq) return false
         openBuffer = null
         pendingPosition = null
-        set({ adventure, position: fixPosition(adventure, null), jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, failedAction: null, toRead: null })
+        set({ adventure, position: fixPosition(adventure, null), jobs: {}, ownJobs: jobs.filter((job) => running(job) && startedHere.has(job.id)).map((job) => job.id), followedJobs: [], otherNode: null, failedAction: null, toRead: null })
         for (const job of jobs) get().job(job)
         for (const event of buffer.events) {
           if ('change' in event) get().change(event.change)

@@ -17,7 +17,6 @@ import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { ExportSheet } from './ExportSheet'
 import { MoveSceneSheet } from './MoveSceneSheet'
-import { ReadingBar } from './ReadAloud'
 import { WhyOff } from './NeedsComputer'
 import { Badge, Button, Field, IconButton, Input, Select, Sheet, Textarea } from './ui'
 
@@ -170,7 +169,6 @@ export function OutlineSheet() {
   const [moving, setMoving] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<SceneStatus | ''>('')
-  const reading = useSpeech((s) => s.reading)
   const listening = useSpeech((s) => (s.reading ? chapterOfKey(s.key) : null))
   const skippedIn = useChapterListen((s) => s.chapterId)
   const skipped = useChapterListen((s) => s.skipped)
@@ -287,8 +285,6 @@ export function OutlineSheet() {
         onOpenChange={setOpen}
         title="Chapters and scenes"
         description={state.project.title}
-        // The sheet covers the page's bar, so it has one of its own (without the footer's padding and second line).
-        footer={reading ? <ReadingBar className="-mx-4 -my-3 grow basis-full border-t-0" /> : undefined}
       >
         <div ref={attach} className="space-y-3 px-3 pb-6">
           {outline.chapters.length > 0 && (

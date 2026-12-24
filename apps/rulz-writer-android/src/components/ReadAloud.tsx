@@ -30,7 +30,7 @@ let watching = false
 export function watchReadingContext(): void {
   if (watching) return
   watching = true
-  const kind = (): string | undefined => useSpeech.getState().section?.kind
+  const kind = (): string | null => useSpeech.getState().kind
   useLink.subscribe((now, before) => {
     if (now.currentId !== before.currentId) stopReading()
   })
