@@ -21,12 +21,13 @@ from urllib.parse import unquote
 from nicegui import Client, app, background_tasks, events, run, ui
 from nicegui.elements import markdown as nicegui_markdown
 
-from .. import alerts, config, hub, space, transfers, vast
+from .. import alerts, config, hub, space, transfers, unfinished, vast
 from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path, typed_local_path as _typed_local_path
-from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields, confirm,
-                     delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error, notify_ok,
-                     prompt, public_warning, repo_privacy, run_job, start_early)
+from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields,
+                     confirm, delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error,
+                     notify_ok, prompt, public_warning, refresh_repo, repo_privacy, run_job, shows_repo, start_early,
+                     warning_row)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
@@ -296,6 +297,106 @@ def card_helpers_note(n: int) -> str:
     return f'Left out: {n} model-card helper file(s) (card.json and civitai.txt are never uploaded).'
 
 
+async def confirm_upload(fs: hub.RemoteFS, pairs: list[tuple[str | Path, str]], source_label: str,
+                         destination: str, public_note: str | None = None,
+                         warnings: list[str] | None = None, notes: list[str] | None = None, *,
+                         title: str = 'Upload', cautions: list[Caution] | None = None, message: str = '',
+                         create_pr: bool = False) -> tuple[bool, str, bool]:
+    """Show a summary of what will be uploaded. Returns (ok, commit message, create_pr).
+    ``destination``: text for the Destination line: the folder the paths were made for, not the one open now.
+    ``public_note``: the public-repo warning (see public_warning). ``warnings``: problems found in a model card; Upload
+    stays disabled until "Upload anyway" is ticked. ``notes``: plain extra lines under the destination. ``cautions``:
+    more warnings, with nothing to tick. ``message`` and ``create_pr``: what the boxes start with."""
+    seen: set[str] = set()
+    twice = sorted({d for _, d in pairs if d in seen or seen.add(d)})
+    if twice:
+        # Two picked files with the same name (a/model.bin and b/model.bin) would both go to one path, and one
+        # of them would silently not be uploaded.
+        notify_error(f'{len(twice)} file(s) would be uploaded to the same place, e.g. "{twice[0]}". '
+                     'Pick their folders instead, or upload them one at a time.')
+        return False, '', False
+    check_failed = False
+    try:
+        conflicts = await run.io_bound(fs.existing, [d for _, d in pairs])
+    except Exception:  # noqa: BLE001  (the upload stays possible, but the dialog says nothing was checked)
+        conflicts = set()
+        check_failed = True
+    overwrite_note = overwrite_check_warning(check_failed, fs.is_bucket)
+    total = await run.io_bound(_local_total, [s for s, _ in pairs])  # thousands of stat calls: not on the loop
+    with ui.dialog() as dialog, ui.card().classes('rulz-card w-[620px] max-w-[95vw] gap-3'):
+        ui.label(title).classes('text-lg font-semibold')
+        ui.label(f'{len(pairs)} file(s), {hub.human_size(total)} from {source_label}')
+        ui.label(f'Destination: {fs.repo_id} / {destination}').classes('rulz-mono text-sm')
+        for note in notes or []:
+            ui.label(note).classes('text-sm rulz-muted')
+        anyway = None
+        if warnings:
+            with ui.column().classes('gap-1 rz-warn w-full'):
+                for w in warnings:
+                    with ui.row().classes('items-center gap-2 no-wrap'):
+                        ui.icon('warning')
+                        ui.label(w)
+                ui.label('Fix the card in RulZ AI Trainer and write it again, then upload it.') \
+                    .classes('text-sm')
+            anyway = ui.checkbox('Upload anyway', value=False)
+        for text in (public_note, *(cautions or [])):
+            if text:
+                warning_row(text)
+        with ui.scroll_area().classes('max-h-48 w-full rz-box'):
+            for _, d in pairs[:300]:
+                with ui.row().classes('items-center gap-2 no-wrap'):
+                    ui.icon('sync_problem' if d in conflicts else 'add', size='xs',
+                            color='warning' if d in conflicts else 'positive')
+                    ui.label(d).classes('rulz-mono text-sm')
+            if len(pairs) > 300:
+                ui.label(f'... and {len(pairs) - 300} more').classes('text-sm rulz-muted')
+        if conflicts:
+            warning_row(f'{len(conflicts)} file(s) already exist and will be overwritten.')
+        if overwrite_note:
+            warning_row(overwrite_note)
+        msg, pr = commit_fields(fs, message or (f'Upload {len(pairs)} file(s)' if len(pairs) > 1 else
+                                                f'Upload {pairs[0][1]}'))
+        if pr:
+            pr.value = create_pr
+        with ui.row().classes('w-full justify-end gap-2'):
+            ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
+            go_btn = ui.button('Upload', icon='upload', on_click=lambda: dialog.submit(True))
+            if anyway is not None:
+                go_btn.bind_enabled_from(anyway, 'value')
+    try:
+        ok = await dialog
+        message = (msg.value if msg else '') or 'Upload files'
+        create_pr = bool(pr.value) if pr else False
+    finally:
+        discard_dialog(dialog)
+    return bool(ok), message, create_pr
+
+
+def show_plan(plan) -> list:
+    """What a bucket sync will do, as chips and a table. Returns the operations that change something."""
+    s = plan.summary()
+    with ui.row().classes('gap-2'):
+        for key, icon, color in (('uploads', 'upload', 'primary'), ('downloads', 'download', 'primary'),
+                                 ('deletes', 'delete', 'negative'), ('skips', 'check', 'grey')):
+            if s.get(key):
+                ui.chip(f'{s[key]} {key}', icon=icon, color=color, text_color='white').props('dense')
+        ui.chip(f'{hub.human_size(s.get("total_size", 0))} to transfer', icon='swap_vert') \
+            .props('dense outline')
+    ops = [op for op in plan.operations if op.action != 'skip']
+    if ops:
+        ui.table(columns=[
+            {'name': 'action', 'label': 'Action', 'field': 'action', 'align': 'left'},
+            {'name': 'path', 'label': 'Path', 'field': 'path', 'align': 'left'},
+            {'name': 'size', 'label': 'Size', 'field': 'size', 'align': 'right', ':format': SIZE_FORMAT_JS},
+            {'name': 'reason', 'label': 'Why', 'field': 'reason', 'align': 'left'},
+        ], rows=[{'id': i, 'action': op.action, 'path': op.path, 'size': op.size, 'reason': op.reason}
+                 for i, op in enumerate(ops)], row_key='id', pagination={'rowsPerPage': 8}) \
+            .props('flat dense bordered').classes('w-full rulz-table')
+    else:
+        ui.label('Everything is already in sync.').classes('rz-ok')
+    return ops
+
+
 async def check_room(client: Client, title: str, folder: Path,
                      measure: Callable[[], space.Need]) -> tuple[bool, int, str]:
     """Before a download into ``folder``: (go on?, bytes it needs, drive). Asks when it looks too big for the drive.
@@ -334,11 +435,22 @@ async def check_room(client: Client, title: str, folder: Path,
     return True, need.bytes, room.volume
 
 
+def _refresh_after(changes: tuple[str, str] | None) -> dict:
+    if not changes:
+        return {}
+
+    def refresh(job: Job) -> None:
+        refresh_repo(*changes)
+    return {'on_success': refresh, 'on_cancel': refresh}
+
+
 def run_download(client: Client, room: tuple[int, str], title: str, fn: Callable, **kw) -> None:
     """``run_job`` in the tab's page, with what the download still needs (``room``: bytes, drive) noted on the job, for
     the check before the next one. Without the page (it was left during the check) the job runs all the same."""
     if client.is_deleted:
-        job = manager.submit(title, fn, **{k: v for k, v in kw.items() if k in ('icon', 'stoppable', 'dropped')})
+        job = manager.submit(title, fn, **{k: v for k, v in kw.items() if k in (
+            'icon', 'stoppable', 'dropped', 'redo', 'no_retry', 'instead_of', 'pinned')},
+                             **_refresh_after(kw.get('changes')))
     else:
         with client.content:
             job = run_job(title, fn, **kw)
@@ -358,6 +470,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
     def spec(op: str, **args) -> dict:
         return transfers.make(op, kind, repo_id, rev or None, **args)
+
+    def redo(op: str, **args) -> dict:  # the same for a Retry, which looks at everything anew
+        return unfinished.make(op, kind, repo_id, fs.revision, **args)
     state: dict = {'folder': path.strip('/'), 'entries': {}, 'virtual': set(), 'summary': {}}
     try:
         settings.add_recent(kind, repo_id)
@@ -951,81 +1066,6 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         await navigate(target)
 
     # ======================================================================== upload
-    async def confirm_upload(pairs: list[tuple[str | Path, str]], source_label: str,
-                             destination: str, public_note: str | None = None,
-                             warnings: list[str] | None = None, notes: list[str] | None = None
-                             ) -> tuple[bool, str, bool]:
-        """Show a summary of what will be uploaded. Returns (ok, commit message, create_pr).
-        ``destination``: text for the Destination line: the folder the paths were made for, not the one open now. ``public_note``: the public-repo warning (see public_warning). ``warnings``: problems found in a
-        model card; Upload stays disabled until "Upload anyway" is ticked. ``notes``: plain extra lines under the
-        destination."""
-        seen: set[str] = set()
-        twice = sorted({d for _, d in pairs if d in seen or seen.add(d)})
-        if twice:
-            # Two picked files with the same name (a/model.bin and b/model.bin) would both go to one path, and one
-            # of them would silently not be uploaded.
-            notify_error(f'{len(twice)} file(s) would be uploaded to the same place, e.g. "{twice[0]}". '
-                         'Pick their folders instead, or upload them one at a time.')
-            return False, '', False
-        check_failed = False
-        try:
-            conflicts = await run.io_bound(fs.existing, [d for _, d in pairs])
-        except Exception:  # noqa: BLE001  (the upload stays possible, but the dialog says nothing was checked)
-            conflicts = set()
-            check_failed = True
-        overwrite_note = overwrite_check_warning(check_failed, is_bucket)
-        total = await run.io_bound(_local_total, [s for s, _ in pairs])  # thousands of stat calls: not on the loop
-        with ui.dialog() as dialog, ui.card().classes('rulz-card w-[620px] max-w-[95vw] gap-3'):
-            ui.label('Upload').classes('text-lg font-semibold')
-            ui.label(f'{len(pairs)} file(s), {hub.human_size(total)} from {source_label}')
-            ui.label(f'Destination: {repo_id} / {destination}').classes('rulz-mono text-sm')
-            for note in notes or []:
-                ui.label(note).classes('text-sm rulz-muted')
-            anyway = None
-            if warnings:
-                with ui.column().classes('gap-1 rz-warn w-full'):
-                    for w in warnings:
-                        with ui.row().classes('items-center gap-2 no-wrap'):
-                            ui.icon('warning')
-                            ui.label(w)
-                    ui.label('Fix the card in RulZ AI Trainer and write it again, then upload it.') \
-                        .classes('text-sm')
-                anyway = ui.checkbox('Upload anyway', value=False)
-            if public_note:
-                with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
-                    ui.icon('warning')
-                    ui.label(public_note)
-            with ui.scroll_area().classes('max-h-48 w-full rz-box'):
-                for _, d in pairs[:300]:
-                    with ui.row().classes('items-center gap-2 no-wrap'):
-                        ui.icon('sync_problem' if d in conflicts else 'add', size='xs',
-                                color='warning' if d in conflicts else 'positive')
-                        ui.label(d).classes('rulz-mono text-sm')
-                if len(pairs) > 300:
-                    ui.label(f'... and {len(pairs) - 300} more').classes('text-sm rulz-muted')
-            if conflicts:
-                with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
-                    ui.icon('warning')
-                    ui.label(f'{len(conflicts)} file(s) already exist and will be overwritten.')
-            if overwrite_note:
-                with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
-                    ui.icon('warning')
-                    ui.label(overwrite_note)
-            msg, pr = commit_fields(fs, f'Upload {len(pairs)} file(s)' if len(pairs) > 1 else
-                                    f'Upload {pairs[0][1]}')
-            with ui.row().classes('w-full justify-end gap-2'):
-                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
-                go_btn = ui.button('Upload', icon='upload', on_click=lambda: dialog.submit(True))
-                if anyway is not None:
-                    go_btn.bind_enabled_from(anyway, 'value')
-        try:
-            ok = await dialog
-            message = (msg.value if msg else '') or 'Upload files'
-            create_pr = bool(pr.value) if pr else False
-        finally:
-            discard_dialog(dialog)
-        return bool(ok), message, create_pr
-
     async def ask_card_upload(card_pairs: list[tuple[Path, str]]) -> bool | None:
         """The picked files are a RulZ AI Trainer model card: offer to upload it as one. True = as a model card,
         False = upload the picked files normally, None = cancelled."""
@@ -1098,17 +1138,21 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 except Exception:  # noqa: BLE001  (still unknown: the dialog says so)
                     private = None
             ok, message, create_pr = await confirm_upload(
-                pairs, 'a model card', destination='(root) - the repo root, not the open folder',
+                fs, pairs, 'a model card', destination='(root) - the repo root, not the open folder',
                 public_note=public_warning(private), warnings=warnings)
         else:
-            ok, message, create_pr = await confirm_upload(pairs, 'this computer', destination=dest_folder or '(root)',
-                                                          notes=notes)
+            ok, message, create_pr = await confirm_upload(fs, pairs, 'this computer',
+                                                          destination=dest_folder or '(root)', notes=notes)
         if not ok:
             return
         what = spec('upload', pairs=pairs, message=message, create_pr=create_pr)
-        run_job(f'Upload {len(pairs)} file(s) to {repo_id}', lambda job: transfers.run(what, job), stoppable=True,
-                icon='upload', success=f'Uploaded {len(pairs)} file(s) to {repo_id}', after=after_change,
-                after_cancel=after_change)
+        files = await run.io_bound(unfinished.files_of, pairs)  # as they are now: a Retry says which ones changed
+        run_download(page_client, (0, ''), f'Upload {len(pairs)} file(s) to {repo_id}',  # (also when the page was left)
+                     lambda job: transfers.run(what, job), stoppable=True, icon='upload',
+                     success=f'Uploaded {len(pairs)} file(s) to {repo_id}', after=after_change,
+                     after_cancel=after_change,
+                     redo=redo('upload', files=files, message=message, create_pr=create_pr,
+                               card=str(card_dir.absolute()) if card_dir else None, left_out=[]))
 
     async def upload_from_browser() -> None:
         tmp = Path(tempfile.mkdtemp(prefix='rulz-hf-up-'))
@@ -1185,7 +1229,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             ui.notify('Nothing to upload: only model-card helper files were dropped, and those are never uploaded.',
                       type='warning')
             return
-        ok, message, create_pr = await confirm_upload(pairs, 'the browser', destination=dest_folder or '(root)',
+        ok, message, create_pr = await confirm_upload(fs, pairs, 'the browser', destination=dest_folder or '(root)',
                                                       notes=[card_helpers_note(len(helpers))] if helpers else None)
         if not ok:
             await run.io_bound(shutil.rmtree, tmp, True)
@@ -1202,7 +1246,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             finally:
                 clear()
         run_job(f'Upload {len(pairs)} file(s) to {repo_id}', work, icon='upload', stoppable=True, dropped=clear,
-                success=f'Uploaded {len(pairs)} file(s)', after=after_change, after_cancel=after_change)
+                success=f'Uploaded {len(pairs)} file(s)', after=after_change, after_cancel=after_change,
+                no_retry='browser')
 
     # ======================================================================== sync
     async def sync_dialog(direction: str = 'up') -> None:
@@ -1288,29 +1333,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if ticket != plan_state['ticket']:
                 shutil.rmtree(Path(plan_file).parent, ignore_errors=True)
                 return
-            s = plan.summary()
             result_box.clear()
             with result_box:
-                with ui.row().classes('gap-2'):
-                    for key, icon, color in (('uploads', 'upload', 'primary'), ('downloads', 'download', 'primary'),
-                                             ('deletes', 'delete', 'negative'), ('skips', 'check', 'grey')):
-                        if s.get(key):
-                            ui.chip(f'{s[key]} {key}', icon=icon, color=color, text_color='white').props('dense')
-                    ui.chip(f'{hub.human_size(s.get("total_size", 0))} to transfer', icon='swap_vert') \
-                        .props('dense outline')
-                ops = [op for op in plan.operations if op.action != 'skip']
-                if ops:
-                    ui.table(columns=[
-                        {'name': 'action', 'label': 'Action', 'field': 'action', 'align': 'left'},
-                        {'name': 'path', 'label': 'Path', 'field': 'path', 'align': 'left'},
-                        {'name': 'size', 'label': 'Size', 'field': 'size', 'align': 'right', ':format': SIZE_FORMAT_JS},
-                        {'name': 'reason', 'label': 'Why', 'field': 'reason', 'align': 'left'},
-                    ], rows=[{'id': i, 'action': op.action, 'path': op.path, 'size': op.size, 'reason': op.reason}
-                             for i, op in enumerate(ops)], row_key='id', pagination={'rowsPerPage': 8}) \
-                        .props('flat dense bordered').classes('w-full rulz-table')
-                else:
-                    ui.label('Everything is already in sync.').classes('rz-ok')
+                ops = show_plan(plan)
             plan_state['need'] = space.planned_need(ops)
+            plan_state['there'] = hub.sync_state(plan) if direction == 'up' else None
             plan_state['file'] = plan_file if ops else None
             if not ops:
                 shutil.rmtree(Path(plan_file).parent, ignore_errors=True)
@@ -1335,6 +1362,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 if not go_on or not check_still_current(ticket, plan_state['ticket'], dialog.value):
                     return
             plan_state['file'] = None  # the job owns the plan from here
+            if down or delete.value:
+                again = {'no_retry': 'sync_down' if down else 'sync'}
+            else:  # (the boxes still hold what the plan was made of: a change throws the plan away)
+                count, size, digest = plan_state['there']
+                again = {'redo': redo('sync_up', local_dir=plan_state['local'], remote=(remote.value or '').strip('/'),
+                                      include=patterns(include.value), exclude=patterns(exclude.value), count=count,
+                                      size=size, digest=digest)}
             dialog.submit(None)
 
             def clear() -> None:
@@ -1350,7 +1384,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     clear()
                 return local_dir if down else None
             run_download(page_client, (need_bytes, volume), f'Sync {repo_id}', work, icon='sync', stoppable=not down,
-                         dropped=clear, success='Sync finished', after=after_change, after_cancel=after_change)
+                         dropped=clear, success='Sync finished', after=after_change, after_cancel=after_change,
+                         **again)
         preview_btn.on_click(do_preview)
         run_btn.on_click(do_run)
         try:
@@ -1422,21 +1457,25 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         # Counted with the same ignore rules the push uses. Files added or changed after the count are not in it
         # (the job looks for model-card helper files again right before it uploads).
         try:
-            count, size = await run.io_bound(hub.push_file_summary, local_dir)
+            files, size, digest = await run.io_bound(hub.push_state, local_dir)
         except Exception as e:  # noqa: BLE001
             notify_error(e)
             return
         finally:
             n.dismiss()
-        if not count:
+        if not files:
             ui.notify(nothing_to_push_text(local_dir, mirror_v), type='warning', multi_line=True)
             return
-        title, text, ok_label, ok_color, warning = push_confirm_text(local_dir, count, size, repo_id, dest, mirror_v)
+        title, text, ok_label, ok_color, warning = push_confirm_text(local_dir, len(files), size, repo_id, dest,
+                                                                       mirror_v)
         if not await confirm(title, text, ok_label=ok_label, ok_color=ok_color, warning=warning):
             return
         what = spec('push', local_dir=local_dir, dest=dest, message=message, mirror=mirror_v, create_pr=create_pr)
         run_job(f'Push {local_dir.name or local_dir} to {repo_id}', lambda job: transfers.run(what, job),
-                stoppable=True, icon='upload', success='Folder pushed', after=after_change, after_cancel=after_change)
+                stoppable=True, icon='upload', success='Folder pushed', after=after_change, after_cancel=after_change,
+                no_retry='mirror' if mirror_v else '',
+                redo=None if mirror_v else redo('push', local_dir=str(local_dir), dest=dest, message=message,
+                                                create_pr=create_pr, count=len(files), size=size, digest=digest))
 
     # ======================================================================== download
     async def start_download(entries: list[hub.Entry], via_browser: bool) -> None:
@@ -1469,7 +1508,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 ui.download.file(path, filename)
                 job.result = None
             run_download(page_client, (need_bytes, volume), title, work, icon='download', stoppable=True,
-                         success=f'{label} is downloading in your browser', after=deliver)
+                         success=f'{label} is downloading in your browser', after=deliver, no_retry='zip')
             return
         target = settings.effective_download_dir() / f'{kind}s' / repo_id.split('/')[0] / repo_id.split('/')[1]
         measure = space.bucket_need if is_bucket else space.repo_need
@@ -1484,7 +1523,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             transfers.run(what, job)
             return target
         run_download(page_client, (need_bytes, volume), f'Download {label}', work_local, icon='download',
-                     stoppable=True, success=lambda job: f'Saved to {job.result}')
+                     stoppable=True, success=lambda job: f'Saved to {job.result}',
+                     redo=redo('download', paths=unfinished.paths_of(entries), target=str(target.absolute()),
+                               since=time.time()))
 
     async def download_selected(via_browser: bool) -> None:
         if not table.selected and state.get('entries_folder') != state['folder']:
@@ -1669,7 +1710,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         what = spec('copy_to', entries=sel, dest_kind=dk, dest_id=target, dest_folder=folder_,
                     dest_revision=drev if dk != 'bucket' else None)
         run_download(page_client, (need_bytes, volume), title, lambda job: transfers.run(what, job), stoppable=True,
-                     icon='move_up', success=f'Copied to {hub.KIND_LABEL[dk].lower()} {target}')
+                     icon='move_up', success=f'Copied to {hub.KIND_LABEL[dk].lower()} {target}',
+                     redo=redo('copy_to', paths=unfinished.paths_of(sel), dest_kind=dk, dest_id=target,
+                               dest_folder=folder_.strip('/'), dest_revision=what['args']['dest_revision']))
 
     # ======================================================================== delete
     async def delete_entries(entries: list[hub.Entry]) -> None:
@@ -1925,6 +1968,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         for release in list(open_previews):
             release()
     ui.context.client.on_delete(tab_closed)
+    shows_repo(kind, repo_id, after_change)
 
     # ======================================================================== initial load
     render_crumbs()

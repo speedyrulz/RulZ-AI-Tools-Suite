@@ -250,6 +250,7 @@ def main(argv: list[str] | None = None) -> None:
     from .ui import browser, dashboard, settings_page, theme, vast_page  # noqa: F401  (registers the pages)
 
     theme.setup()
+    app.on_startup(manager.restore)
     app.on_startup(power.start)
     app.on_shutdown(power.stop)
 

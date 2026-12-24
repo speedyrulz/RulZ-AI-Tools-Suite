@@ -383,6 +383,13 @@ The card's two helper files, `card.json` and `civitai.txt`, are never uploaded:
   card says that part of it may be there. A move, a delete, a copy inside a repo or a sync to this computer can be
   cancelled only while it waits, because stopping half way could leave things in a mess. Quitting the app ends its
   transfers.
+- **Retry a transfer**: a download, upload, folder push, copy or sync to a bucket that failed or was cancelled has a
+  **Retry** button, also after a restart: what was cut off when the app or the PC stopped shows as **Interrupted**.
+  Nothing restarts by itself. Files that arrived are skipped, a half-finished one starts again. Before anything is
+  written to the Hub the app looks again and asks: which files would be replaced, whether the place is public now, and
+  what changed on your computer meanwhile. A Retry never runs under another Hugging Face account. The list is kept in
+  `transfers.json` next to the settings, without any token. No Retry for uploads or zips through the browser, or for
+  anything that deletes files.
 - **Windows notifications and no sleep**: with the tray icon, a Windows notification says when a transfer failed, or
   finished after 30 seconds or more, also with every browser tab closed. While files transfer, Windows does not go to
   sleep by itself (the screen may still turn off; a transfer that runs on a vast.ai instance does not keep this PC
@@ -459,6 +466,7 @@ rulz_hf_manager/
   jobs.py            background jobs with progress and Cancel
   transfers.py       runs a transfer in a process of its own, so that it can be stopped
   transfer_child.py  that process
+  unfinished.py      the list of unfinished transfers, for Retry after a restart
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon
   power.py           keeps Windows awake while files transfer

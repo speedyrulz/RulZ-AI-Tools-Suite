@@ -225,3 +225,19 @@ Since 1.19.0 a job's card has a **Cancel** button:
   between two parts of a big one, the card says that part of it may be there: look in the repo.
 - Cancelling never deletes anything on the Hub.
 - **Quit** from the tray icon asks first when a transfer runs, and then ends the transfers.
+
+### Retry a transfer
+
+Since 1.20.0 a transfer that failed, was cancelled or was cut off has a **Retry** button on its card. After a restart of the
+app or the PC, what was still running or waiting shows as **Interrupted**. Nothing starts again by itself.
+
+- **Downloads:** files that arrived are skipped; a half-finished file starts again. The free space is checked again.
+- **Uploads, folder pushes, copies and syncs to a bucket** ask first, with a fresh look: how many files, which ones are there
+  already and would be replaced, whether the place is public now, and what changed or is gone on your computer.
+- **Pull requests:** when the first try may have opened one already, the question says so.
+- **Your account:** a Retry runs only under the Hugging Face account the transfer ran with. Did you switch to another one,
+  it stops and says so.
+- **No Retry** for uploads and .zip downloads through the browser, a sync to this computer, a Mirror push, and a sync that
+  deletes files. Start those again yourself.
+
+The list keeps up to 100 transfers of the last 30 days. **Clear finished** also clears the cards with a Retry button.

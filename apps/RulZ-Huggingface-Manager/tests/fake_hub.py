@@ -36,10 +36,12 @@ class FakeHub:
         # A subclass that also answers for buckets or big files (test_1170_upload_real.py) takes a request by answering.
         self.more = lambda handler, path, body: False
         self.ignored: set[str] = set()  # paths the repo's .gitignore leaves out
-        self.private = True
+        self.live_private = True  # what a live repo says of itself
         self.wrong: set[str] = set()  # paths whose content is not what the listing says
         self.cut: set[str] = set()  # paths whose next answer breaks off in the middle
         self.auth: set[str | None] = set()  # the Authorization headers that came
+        self.users: dict[str, str] = {}  # token -> user name; any other token is refused
+        self.private: set[str] = set()  # repo ids
         self.hold: dict[str, threading.Event] = {}  # a file (half of it is sent) or 'preupload' / 'commit': waits here
         self.held = threading.Event()  # an answer waits now
         self.now = self.most = 0
@@ -88,6 +90,9 @@ class FakeHub:
 
             def route(self, path: str, body: bytes) -> None:
                 parts = path.strip('/').split('/')
+                if path == '/api/whoami-v2':
+                    name = fake.users.get((self.headers.get('Authorization') or '').removeprefix('Bearer '))
+                    return self.answer(json.dumps({'type': 'user', 'name': name}).encode(), 200 if name else 401)
                 if fake.more(self, path, body):
                     return None
                 if parts[:2] == ['api', 'validate-yaml']:
@@ -101,7 +106,7 @@ class FakeHub:
                         head = fake.head(repo)
                         if what == 'revision':
                             return self.answer(json.dumps({'id': repo, 'sha': head, 'siblings': [],
-                                                           'private': fake.private}).encode())
+                                                           'private': fake.live_private}).encode())
                         if what == 'paths-info' and parts[5] != 'main':
                             files = fake.past[repo][parts[5]]
                         if what == 'commit':
@@ -135,7 +140,8 @@ class FakeHub:
                         return self.answer(json.dumps({'files': [
                             {'path': f['path'], 'uploadMode': 'regular', 'shouldIgnore': f['path'] in fake.ignored}
                             for f in json.loads(body)['files']]}).encode())
-                    return self.answer(json.dumps({'id': repo, 'sha': COMMIT, 'siblings': []}).encode())
+                    return self.answer(json.dumps({'id': repo, 'sha': COMMIT, 'siblings': [],
+                                                   'private': repo in fake.private}).encode())
                 if fake.allowed is not None:
                     with lock:
                         if time.monotonic() - fake.began >= fake.window:

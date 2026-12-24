@@ -13,11 +13,13 @@ import hashlib
 import io
 import itertools
 import json
+import logging
 import ntpath
 import os
 import posixpath
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -45,6 +47,8 @@ from . import __version__, config, platform_utils
 
 if TYPE_CHECKING:
     from .jobs import Job
+
+log = logging.getLogger('rulz_hf_manager')
 
 KINDS = ('model', 'dataset', 'space', 'bucket')
 KIND_LABEL = {'model': 'Model', 'dataset': 'Dataset', 'space': 'Space', 'bucket': 'Bucket'}
@@ -241,8 +245,32 @@ def whoami(force: bool = False) -> Identity | None:
                 del _who_asking[token]
 
 
+_names: dict[str, str] = {}  # token -> its user name, which stays the same
+_names_lock = threading.Lock()
+
+
+def account(token: str | None) -> str | None:
+    """The user name ``token`` belongs to: '' without a token, None when the Hub does not say. One request per token and
+    run of the app (the Hub limits it heavily). Call it off the event loop."""
+    if not token:
+        return ''
+    with _names_lock:  # callers for the same token wait for one answer
+        if token not in _names:
+            try:
+                _names[token] = str(api().whoami(token=token)['name'])
+            except Exception as e:  # noqa: BLE001
+                log.info('Account not known: %s', friendly_error(e))
+                return None
+        return _names[token]
+
+
 def _ask_identity() -> Identity:
-    info = api().whoami()
+    a = api()
+    # Named here: with HF_TOKEN or a CLI login ``a`` has none of its own, and the library would look one up unseen.
+    token = a.token or current_token()
+    info = a.whoami(token=token)
+    if token and info.get('name'):
+        _names[token] = info['name']  # known from here on, also when the Hub cannot be reached later (see account)
     auth = info.get('auth') or {}
     access = auth.get('accessToken') or {}
     expires = None
@@ -1173,15 +1201,40 @@ def push_ignore_patterns(folder: Path) -> list[str]:
 def push_file_summary(folder: Path) -> tuple[int, int]:
     """(number of files, total bytes) of ``folder``, counted with the same ignore rules the push uses. Files added
     or changed after the count are not in it (the push looks for model-card helper files again before it uploads)."""
-    folder = Path(folder)
-    files = local_relative_files(folder, push_ignore_patterns(folder))
-    total = 0
-    for rel in files:
-        try:
-            total += (folder / rel).stat().st_size
-        except OSError:
-            pass
+    files, total, _digest = push_state(folder)
     return len(files), total
+
+
+def push_state(folder: Path) -> tuple[list[str], int, str]:
+    """(files, total bytes, digest) of ``folder``, as ``push_file_summary``. The digest is of every file's name, size
+    and time: another one means that something changed."""
+    folder = Path(folder)
+    files = sorted(local_relative_files(folder, push_ignore_patterns(folder)))
+    total, digest = 0, hashlib.sha256()
+    for rel in files:
+        size, changed = file_state(folder / rel)
+        total += size or 0
+        digest.update(f'{rel}\0{size}\0{changed}\n'.encode('utf-8', 'surrogatepass'))
+    return files, total, digest.hexdigest()
+
+
+def sync_state(plan: Any) -> tuple[int, int, str]:
+    """(number of files, total bytes, digest) of the local folder of a sync up, as the plan saw it: its filters left out
+    what does not count."""
+    local = [op for op in plan.operations if getattr(op, 'local_mtime', None) is not None]
+    digest = hashlib.sha256()
+    for op in local:
+        digest.update(f'{op.path}\0{op.size}\0{op.local_mtime}\n'.encode('utf-8', 'surrogatepass'))
+    return len(local), sum(op.size or 0 for op in local), digest.hexdigest()
+
+
+def file_state(path: str | Path) -> tuple[int | None, int | None]:
+    """(size, time of the last change in ns) of a local file; (None, None) when it is not there or not a file."""
+    try:
+        st = os.stat(long_path(path))
+    except (OSError, ValueError):
+        return None, None
+    return (st.st_size, st.st_mtime_ns) if stat.S_ISREG(st.st_mode) else (None, None)
 
 
 def local_relative_files(folder: Path, ignore_patterns: list[str]) -> set[str]:
@@ -1378,6 +1431,35 @@ class RemoteFS:
         for i, e in enumerate(entries):
             files.extend(listed[i] if e.is_dir else [e])
         return files
+
+    def _infos(self, paths: list[str]) -> list:
+        """What the Hub says now about ``paths``; one that is not there is left out."""
+        raise NotImplementedError
+
+    def chosen_now(self, paths: list[str]) -> tuple[list[Entry], list[Entry], list[str]]:
+        """What paths kept by a Retry (a folder ends in "/") are on the Hub now: the entries that are still there, all
+        files of these, and the paths that are gone. A folder without files is gone: neither a repo nor a bucket has
+        such a thing."""
+        def listing(folder: str) -> list[Entry]:
+            try:
+                return self.list_files(folder[:-1])
+            except hf_errors.LocalEntryNotFoundError:  # (a subclass, but it means that the Hub cannot be reached)
+                raise
+            except hf_errors.EntryNotFoundError:  # a repo says it like this, a bucket has an empty list
+                return []
+        single = [p for p in paths if not p.endswith('/')]
+        folders = [p for p in paths if p.endswith('/')]
+        now = {e.path: [e] for e in (self._entry(i) for i in self._infos(single)) if not e.is_dir} if single else {}
+        now.update(zip(folders, each(listing, folders)))
+        there = [p for p in paths if now.get(p)]
+        entries = [Entry(p[:-1], True, raw=True) if p.endswith('/') else now[p][0] for p in there]
+        files = {f.path: f for p in there for f in now[p]}
+        return entries, list(files.values()), [p for p in paths if not now.get(p)]
+
+    def copy_targets(self, entries: list[Entry], files: list[Entry], dest_kind: str, dest_folder: str) -> list[str]:
+        """Where ``copy_to`` puts ``files``, the ones ``entries`` stand for."""
+        git = {'.gitattributes'} if dest_kind == 'bucket' and not self.is_bucket else set()
+        return [join(dest_folder, rel) for f, rel in zip(files, _rel_to_selection(files, entries)) if f.name not in git]
 
     def _list_folders(self, entries: list[Entry]) -> dict[int, list[Entry]]:
         """The files in each folder of ``entries``, by its position: several folders are listed at a time."""
@@ -1776,6 +1858,9 @@ class RepoFS(RemoteFS):
             return set()
         return {x.path for x in self._paths_info(paths, self.revision)}
 
+    def _infos(self, paths):
+        return self._paths_info(paths, self.revision)
+
     def _paths_info(self, paths: list[str], revision: str | None) -> list:
         """get_paths_info for any number of paths: 500 per call, four calls at a time."""
         a = self.api
@@ -2118,6 +2203,15 @@ def _part_paths(targets: list[Path], mark: str) -> list[Path]:
     return parts
 
 
+def by_folder(parts: list[Path], mark: str) -> dict[str, list[str]]:
+    """The paths of ``_part_paths`` in short: {folder: [names without the ending]}."""
+    out: dict[str, list[str]] = {}
+    cut = len(part_suffix(mark))
+    for part in parts:
+        out.setdefault(str(part.parent), []).append(part.name[:-cut])
+    return out
+
+
 def _real_target(target: Path) -> Path:
     """The file to write for ``target``. A link stays one, and what it points to gets the new content: a model that was
     moved to another drive. Its unfinished file goes beside the real one, as a move into place cannot change drives."""
@@ -2171,7 +2265,10 @@ class BucketFS(RemoteFS):
     def existing(self, paths: list[str]) -> set[str]:
         if not paths:
             return set()
-        return {x.path for x in _bucket_infos(self.api, self.repo_id, paths)}
+        return {x.path for x in self._infos(paths)}
+
+    def _infos(self, paths):
+        return _bucket_infos(self.api, self.repo_id, paths)
 
     def upload(self, items, message='', create_pr=False):
         add = [(src if isinstance(src, bytes) else str(src), dest) for src, dest in items]
@@ -2230,9 +2327,12 @@ class BucketFS(RemoteFS):
                 raise ValueError(f'"{missing[0]}" is no longer in the bucket ({len(missing)} of {len(files)} file(s) '
                                  'missing). Refresh the list and try again.')
         mark = job.mark if job else uuid.uuid4().hex[:8]
+        parts = [_part_paths([targets[f.path] for f in group], mark) for group in groups]
+        if job:  # all of them, once: whoever finds them after a crash knows them by this list only
+            job.will_write(by_folder([p for group in parts for p in group], mark))
         count = done = 0
-        for group in groups:
-            new = self._download_group(group, [targets[f.path] for f in group], mark, job)
+        for group, beside in zip(groups, parts):
+            new = self._download_group(group, [targets[f.path] for f in group], beside, job)
             count, done = count + len(group), done + sum(f.size or 0 for f in group)
             if job:
                 job.written_bytes += new
@@ -2240,10 +2340,9 @@ class BucketFS(RemoteFS):
                         detail=f'{count}/{len(files)} files, {human_size(done)} of {human_size(total)}')
         return local_dir
 
-    def _download_group(self, files: list[Entry], targets: list[Path], mark: str, job: Job | None) -> int:
-        """Download ``files`` beside their targets, then move them all into place. Returns the bytes that are new on the
-        disk: a file of the same size was there already (as ``space.bucket_need`` counts it)."""
-        parts = _part_paths(targets, mark)
+    def _download_group(self, files: list[Entry], targets: list[Path], parts: list[Path], job: Job | None) -> int:
+        """Download ``files`` into ``parts``, then move them all into place. Returns the bytes that are new on the disk:
+        a file of the same size was there already (as ``space.bucket_need`` counts it)."""
         if job:
             job.writing([str(part) for part in parts])
         try:

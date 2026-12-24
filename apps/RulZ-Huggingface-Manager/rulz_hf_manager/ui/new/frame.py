@@ -198,7 +198,8 @@ class NewFrame:
     # ------------------------------------------------------------------ Activity
 
     def _build_activity_card(self) -> None:
-        """What runs now, in sight on every page. A click opens the Activity panel. Left out while nothing runs."""
+        """What runs now, in sight on every page. A click opens the Activity panel. Left out while nothing runs and
+        nothing waits for a Retry."""
         with ui.element('button').classes('rz-run-card rz-wide-only') \
                 .props('type=button role=status aria-live=polite aria-label="Activity"') as card:
             self._run_title = ui.label('').classes('rz-run-title')
@@ -246,8 +247,9 @@ class NewFrame:
 
     def tick(self) -> None:
         """Every 0.7 s: the Activity card, the panel's list while it is open, and the pinned repos."""
-        from ..common import _jobs_shape, _update_job_cards
+        from ..common import _jobs_shape, _update_job_cards, mention_interrupted
         version = manager.version
+        mention_interrupted()
         if version != self._state['version']:
             self._state['version'] = version
             self._show_running()
@@ -266,13 +268,33 @@ class NewFrame:
 
     def _show_running(self) -> None:
         active = [j for j in manager.jobs if j.active]
-        on = bool(active)
+        # What can be tried again keeps the way to the panel open. The rest that failed does so until it was seen there.
+        left = [] if active else [j for j in manager.jobs if j.can_retry or (j.status in ('error', 'interrupted')
+                                                                             and not j.seen)]
+        cancelled = all(j.status == 'cancelled' for j in left)  # the user's own doing: nothing to warn of
+        on = bool(active or left)
         if self._run_card is not None and self._run_card.visible != on:
             self._run_card.set_visibility(on)
         for box, _ring, _tip in self._rings:
             if box.visible != on:
                 box.set_visibility(on)
         if not on:
+            return
+        self._run_bar.set_visibility(not left)
+        for _box, ring, _tip in self._rings:
+            ring.props(f'color={"primary" if not left else "grey" if cancelled else "warning"}')
+        if left:
+            n = len(left)
+            if cancelled:
+                title = '1 job cancelled' if n == 1 else f'{n} jobs cancelled'
+            else:
+                title = '1 job did not finish' if n == 1 else f'{n} jobs did not finish'
+            self._run_title.set_text(title)
+            self._run_sub.set_text('Open Activity')
+            self._run_sub.set_visibility(True)
+            for _box, ring, tip in self._rings:
+                ring.set_value(1)
+                tip.set_text(title)
             return
         newest = max(active, key=lambda j: j.id)
         title = newest.title if len(active) == 1 else f'{len(active)} running'
