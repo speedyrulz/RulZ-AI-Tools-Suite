@@ -17,6 +17,7 @@ from .jobs import safe_relative  # noqa: E402  (a path from status.json is check
 from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_remote_races, list_runs,
                    read_remote_race, read_status, request_stop, run_folder_target, tail_lines)
 from .player import audio_player
+from .queue_card import build_queue_card
 from .theme import button
 from .widgets import card, page_title
 
@@ -662,6 +663,7 @@ def build() -> None:
 
         if vast_ui is not None:
             vast_ui.build_sends_card()
+            build_queue_card(st)  # not on a vast.ai instance: nothing advances the queue there
 
         build_power_card()  # MT 0.11: "When all work is done"
 
@@ -1160,8 +1162,13 @@ def build() -> None:
             await tick()
 
         async def _confirm_stop_run(job_dir: Path) -> None:
+            try:
+                queued = await run.io_bound(st.queue.is_running, job_dir)
+            except OSError:
+                queued = False
             if await confirm("Stop this run?", "The trainer saves a checkpoint and exports the LoRA first, then ends. "
-                             "That can take a minute.", ok_label="Stop and save"):
+                             "That can take a minute." + (" The run queue is paused." if queued else ""),
+                             ok_label="Stop and save"):
                 remote = read_remote(job_dir)
                 if remote is not None:
                     try:
