@@ -1,18 +1,26 @@
 """The "Search options" part of the controls panel: ask for another facing than the input's,
 leave arms, legs or head out of the comparison, check everyone in a picture instead of only its
-main person, and show only some references. The panel puts
+main person, group similar poses, and show only some references. The panel puts
 ``toggle_button`` at the end of its row of switches; this widget is the line or the options
 under that row, and is hidden while folded with everything at its default.
 
 ``changed`` is for the first three (the input is scored again), ``filters_changed`` for "Show only"
-(the list is only filtered). Nothing here scores anything; ``posematch.query_options`` and
-``posematch.library.view`` do the work.
+(the list is only filtered), ``grouping_changed`` for "Group similar poses" and "Similar". Nothing here
+scores anything; ``posematch.query_options`` and ``posematch.library.view`` do the work.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
 
 from posematch.contract import Person
 from posematch.library.view import FACING_GROUPS, ViewFilters
@@ -20,7 +28,7 @@ from posematch.query_options import FACINGS, PARTS, QueryOptions, can_ignore, ef
 from posematch.scoring.facing import facing_label
 
 from . import theme
-from .settings import Settings
+from .settings import GROUP_LIMIT_DEFAULT, GROUP_LIMIT_MAX, GROUP_LIMIT_MIN, Settings
 from .widgets import Button, Chip, FlowLayout, Label, Stepper, Switch
 
 SAME_AS_INPUT = "Same as input"
@@ -34,6 +42,11 @@ HINT = IN_FRAME_TIP + " At least 0 limbs means no limit."
 EVERYONE_NAME = "Check everyone in a photo"
 EVERYONE_HINT = "A picture is ranked by the best matching person in it, not only the main one."
 EVERYONE_SUMMARY = "Everyone in the photo"
+GROUP_NAME = "Group similar poses"
+LIMIT_NAME = "Similar"
+GROUP_HINT = ("Nearly the same poses, facing the same way, share one tile; a higher Similar asks "
+              "for them to be more alike.")
+GROUP_SUMMARY = "Similar poses grouped"
 
 
 def _parts_words(parts: list[str]) -> str:
@@ -74,6 +87,7 @@ def _sp(name: str) -> float:
 class SearchOptions(QWidget):
     changed = Signal()  # the wanted facing, the compared parts or "everyone" changed
     filters_changed = Signal()  # "Show only" changed
+    grouping_changed = Signal()  # "Group similar poses" or "Similar" changed
     layout_changed = Signal()  # folded or unfolded, or another height is needed
     expanded_changed = Signal(bool)  # unfolded or folded (the facing counts are only made while unfolded)
 
@@ -202,6 +216,26 @@ class SearchOptions(QWidget):
         hint = Label(HINT, "caption", "faint")
         hint.setWordWrap(True)
         col.addWidget(hint)
+
+        similar = self._flow()
+        self.group_switch = Switch(GROUP_NAME, settings.group_similar)
+        self.group_switch.toggled.connect(lambda _on: self._on_group_switch())
+        similar.addWidget(self._group(self.group_switch, Label(GROUP_NAME, "ui", "text")))
+        self.limit_slider = QSlider(Qt.Orientation.Horizontal)
+        self.limit_slider.setRange(GROUP_LIMIT_MIN, GROUP_LIMIT_MAX)
+        self.limit_slider.setValue(settings.group_limit)
+        self.limit_slider.setAccessibleName(LIMIT_NAME)
+        self._guard_wheel(self.limit_slider)
+        self.limit_value = Label(str(settings.group_limit), "ui", "muted")
+        self.limit_slider.valueChanged.connect(self._on_limit)
+        self.limit_group = self._group(Label(LIMIT_NAME, "ui", "text"), self.limit_slider, self.limit_value)
+        self.limit_group.setVisible(settings.group_similar)
+        similar.addWidget(self.limit_group)
+        col.addLayout(similar)
+
+        group_hint = Label(GROUP_HINT, "caption", "faint")
+        group_hint.setWordWrap(True)
+        col.addWidget(group_hint)
         col.addStretch(1)
         self._size_spin()
 
@@ -222,6 +256,9 @@ class SearchOptions(QWidget):
         self.facing_combo.setMinimumWidth(theme.pick(160, 200))  # it may give way in a narrow window
         self.limbs_spin.setFixedWidth(theme.pick(64, 64))
         self.limbs_spin.setAlignment(Qt.AlignmentFlag.AlignCenter if new else Qt.AlignmentFlag.AlignRight)
+        self.limit_slider.setMinimumWidth(theme.pick(180, 180))
+        self.limit_slider.setMinimumHeight(theme.CONTROL_SM if new else 0)
+        self.limit_value.setMinimumWidth(theme.pick(28, 32))
 
     def restyle(self) -> None:
         self._size_spin()
@@ -244,8 +281,13 @@ class SearchOptions(QWidget):
             min_limbs=self.limbs_spin.value(),
         )
 
+    def grouping(self) -> tuple[bool, int]:
+        """"Group similar poses" and "Similar"."""
+        return self.group_switch.isChecked(), self.limit_slider.value()
+
     def is_default(self) -> bool:
-        return self.query_options().is_default and not self.check_everyone() and not self.filters().narrows
+        return (self.query_options().is_default and not self.check_everyone() and not self.filters().narrows
+                and not self.group_switch.isChecked())  # ("Similar" does nothing while that is off)
 
     def store(self, settings: Settings) -> None:
         filters = self.filters()
@@ -256,6 +298,7 @@ class SearchOptions(QWidget):
         settings.arms_in_frame = filters.arms_in_frame
         settings.min_limbs = filters.min_limbs
         settings.check_everyone = self.check_everyone()
+        settings.group_similar, settings.group_limit = self.grouping()
 
     def summary_words(self) -> str:
         """Everything that is not at its default, for the folded line."""
@@ -270,6 +313,8 @@ class SearchOptions(QWidget):
             words += [f"{PART_NAMES[p]} left out" for p in PARTS if p in left_out]
         if self.check_everyone():
             words.append(EVERYONE_SUMMARY)
+        if self.group_switch.isChecked():
+            words.append(GROUP_SUMMARY)
         words += [w[:1].upper() + w[1:] for w in filter_words(self.filters())]
         return " · ".join(words)
 
@@ -314,15 +359,22 @@ class SearchOptions(QWidget):
 
     # -- reacting ---------------------------------------------------------------------------
     def reset(self) -> None:
-        """Everything back to default: at most one ``changed`` and one ``filters_changed``."""
+        """Everything back to default: at most one ``changed``, ``filters_changed`` and
+        ``grouping_changed``."""
         query, filters = (self.query_options(), self.check_everyone()), self.filters()
+        similar = self.grouping()
         widgets = [self.facing_combo, self.limbs_spin, self.legs_chip, self.arms_chip,
-                   self.everyone_switch, *self.facing_chips.values(), *self.part_switches.values()]
+                   self.everyone_switch, self.group_switch, self.limit_slider,
+                   *self.facing_chips.values(), *self.part_switches.values()]
         for widget in widgets:
             widget.blockSignals(True)
         self.facing_combo.setCurrentIndex(0)
         self._chosen.clear()
         self.everyone_switch.setChecked(False)
+        self.group_switch.setChecked(False)
+        self.limit_slider.setValue(GROUP_LIMIT_DEFAULT)
+        self.limit_value.setText(str(GROUP_LIMIT_DEFAULT))
+        self.limit_group.setVisible(False)
         for switch in self.part_switches.values():
             switch.setChecked(True)
         for chip in (*self.facing_chips.values(), self.legs_chip, self.arms_chip):
@@ -340,6 +392,8 @@ class SearchOptions(QWidget):
             self.changed.emit()
         if self.filters() != filters:
             self.filters_changed.emit()
+        if self.grouping() != similar:
+            self.grouping_changed.emit()
 
     def _on_facing(self, _index: int) -> None:
         self._sync()
@@ -348,6 +402,15 @@ class SearchOptions(QWidget):
     def _on_everyone(self) -> None:
         self._sync()
         self.changed.emit()
+
+    def _on_group_switch(self) -> None:
+        self.limit_group.setVisible(self.group_switch.isChecked())
+        self._sync()  # (the options may need another height)
+        self.grouping_changed.emit()
+
+    def _on_limit(self, value: int) -> None:
+        self.limit_value.setText(str(value))
+        self.grouping_changed.emit()
 
     def _on_part(self, part: str, on: bool) -> None:
         if on:

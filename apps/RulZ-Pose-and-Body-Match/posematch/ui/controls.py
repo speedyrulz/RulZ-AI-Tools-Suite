@@ -4,7 +4,7 @@ Pose, Facing and the mirror switch change the ranking (``changed``: the window r
 through the host, which only does arithmetic). Minimum score and top N only filter what is
 shown (``filters_changed``). The "Search options" part (``search_options``: its button ends the
 row under the sliders, the options open below) sends
-the same two signals. Every change is saved to the settings after about 500 ms.
+the same two signals, and ``grouping_changed``. Every change is saved to the settings after about 500 ms.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ SAVE_DELAY_MS = 500
 class ControlsPanel(QFrame):
     changed = Signal()  # pose, facing, mirror, wanted facing, parts or "everyone" changed: score again
     filters_changed = Signal()  # minimum score, top N or "Show only" changed: filter what is shown
+    grouping_changed = Signal()  # "Group similar poses" or "Similar" changed: group what is shown
 
     def __init__(self, settings: Settings, save: Callable[[], None] | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -110,6 +111,7 @@ class ControlsPanel(QFrame):
         self.top_n_spin.valueChanged.connect(self._on_filters)
         self.search.changed.connect(self._on_query_options)
         self.search.filters_changed.connect(self._on_filters)
+        self.search.grouping_changed.connect(self._on_grouping)
         self.search.layout_changed.connect(self._sync_search)
         self.search.layout_changed.connect(self.schedule_fit)
 
@@ -288,6 +290,10 @@ class ControlsPanel(QFrame):
     def view_filters(self) -> ViewFilters:
         return self.search.filters(self.min_score())
 
+    def grouping(self) -> tuple[bool, int]:
+        """Whether similar poses share a tile, and how alike they must be."""
+        return self.search.grouping()
+
     def set_query_person(self, person: Person | None) -> None:
         """The input person matched now (the switches that may be turned off depend on it)."""
         self.search.set_query_person(person)
@@ -329,6 +335,10 @@ class ControlsPanel(QFrame):
     def _on_filters(self) -> None:
         self._touched()
         self.filters_changed.emit()
+
+    def _on_grouping(self) -> None:
+        self._touched()
+        self.grouping_changed.emit()
 
     def _touched(self) -> None:
         self._save_timer.start()

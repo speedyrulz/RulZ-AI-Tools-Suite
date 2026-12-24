@@ -525,3 +525,62 @@ The window (`posematch/ui/shortlist.py`) reads the marks at start, and again whe
 and `marks.json` has changed. It writes on a thread of its own, one change after the other, shows a
 change when it is saved, and at its close waits up to 10 seconds for what is still to be written.
 "Used" is set after a copy of the image, a save or a dropped drag has succeeded.
+
+## 14. Grouping similar poses
+
+`group_similar(ids, joints3d, conf, ...)` in `posematch/library/grouping.py` folds bursts of
+near-identical results. It reads no database and no file. `ids` are the results after the filters,
+best first, as `(file_id, person, mirrored)`, with their saved, unmirrored joints and confidences.
+
+- Going down the list, a result joins the first (oldest) group whose best result it is close to,
+  else it starts a group. Only a group's best is compared, never the other members.
+- Close: these three are all at or over the limit (`GROUP_LIMIT`, 85, from 0 to 100), less 0.00001
+  for rounding, so that identical pictures fold at 100 too: the pose score, the facing score, and
+  100 - (100 - the worst limb's score) / `WORST_LIMB` (2.5). The last one is there because the pose
+  score is a mean over about ten limbs: a forearm turned by 40 degrees alone still gives 95. At 85 no
+  limb may be off by more than about 34 degrees.
+- Limbs that one of the two pictures does not show are not compared. So at most `MAX_ONE_SIDED` (1)
+  of the shoulders, elbows, wrists, hips, knees and ankles may be seen in only one of them; else a
+  waist-up picture would be close to a standing and to a sitting person. A pair that cannot be
+  compared, or has no facing score, is not close.
+- A picture that shows both hips is never close to one that does not. With a hip unseen the lean of
+  the upper body is not compared, so a person bent forward with the head upright would be close to
+  a standing one. A hip counts as seen as in the rule above.
+- What still folds although a person may call it different: the head turned (by 45 or 80 degrees
+  with both ears seen, as the head's limb runs from the neck to the middle of the ears), and a limb
+  whose one end is unseen (a forearm raised straight up is close to an arm hanging down with that
+  wrist unseen), and two waist-up pictures that both miss a hip, one person bent forward and one
+  upright. What is kept apart although the pose is the same: two pictures of which one has lost
+  both ankles at the edge of the frame.
+- 85 was chosen on made-up bursts of 10 with every joint moved at random: 1 cm folds into one tile,
+  2 cm into 1.3 on average, 3 cm into about 5. At 95 a 2 cm burst does not fold at all. Real bursts
+  have not been measured.
+- A mirrored result is compared as shown, as the mirror image of the saved person
+  (`mirror_joints3d`). The scoring itself runs with `allow_mirror=False`. The group's best is the
+  query; the other direction differs by rounding only. `has_joint_conf` changes nothing here.
+- Only the first `MAX_GROUPED` (500) results are grouped. The rest come back in `singles`, and
+  `not_checked` counts them. `groups` and `singles` hold every position of the input exactly once.
+- A `GroupingCache` (one per thread) keeps how alike each pair is, so another limit or other
+  weights reuse them; a pair not met before is still compared. It is bound to the caller's `token`
+  and emptied by the next run with another one. It holds at most 1,500 different ids (about 20 MB) and starts
+  again when a run would not fit.
+- `cancelled()` is asked before each group. A stopped run returns `cancelled=True` and no groups.
+
+**In the window** (`posematch/ui/grouping.py`): "Group similar poses" in Search options, off at
+start, and while it is on the slider "Similar" (`group_limit`, 50 to 100, start `GROUP_LIMIT`; the
+settings file keeps both only when changed). The order is score, filters (hidden pictures too), best
+person of each picture, grouping, "Show top", which therefore counts tiles. A tile that stands for
+several shows its best result and a "+4" badge; the badge, Space or "Show similar" open them in the
+same grid, with "Back" (or Esc) to the list. The summary counts tiles and the results they stand for,
+and says when there were more than the first 500. The Pinned and Hidden chips are never folded, and
+copying, saving, dragging, pinning and hiding act only on selected tiles. The comparison runs on a
+thread of its own, latest request only, with copies of the saved poses of the results it compares, so
+a replaced `ReferenceSet` is not kept. Until the new groups are known, and while the `ReferenceSet`
+is let go, the screen is made of the groups known last and the list as it is now, without comparing:
+what no longer passes leaves at once, the next of its group takes its tile and "Show top" applies. A
+result that was in no group waits for the answer, and so do those after the first 500 when a better
+one waits; with the set let go it is a tile of its own. With
+more than `DERIVE_AT_ONCE` (2,000) tiles the answer is first given 100 ms, to redraw once. A
+current or selected picture that was folded passes that to its group's tile. With Ctrl or Shift a
+click on the badge selects like any other click. If the comparison fails, the plain list is shown and
+a note says why.

@@ -11,6 +11,7 @@ engine; the host also drops replies that are no longer current):
     the wanted facing or the compared parts -> the same, with the person adjusted (``query_options``)
     "Check everyone in a photo" -> the same, and every person of a reference is scored
     "Show only", minimum score, top N -> the list is filtered only
+    "Group similar poses", "Similar" -> the list is grouped again (``grouping``), nothing is scored
     library chosen, edited or analysed -> the ReferenceSet is read again, then scored again
     engine or card changed -> query, reference set and results are cleared, the input is searched again
 
@@ -192,6 +193,7 @@ class MainWindow(QMainWindow):
         self._sync_theme_button()
         self._update_badge()
         self._apply_filters()
+        self._apply_grouping()
         self.new_files.check()
 
     # -- building -------------------------------------------------------------------------
@@ -276,6 +278,9 @@ class MainWindow(QMainWindow):
     def _apply_filters(self) -> None:
         self.results.set_filters(self.controls.view_filters(), self.controls.top_n())
 
+    def _apply_grouping(self) -> None:
+        self.results.set_grouping(*self.controls.grouping())
+
     def _empty_action(self):
         """The button the results show when there is nothing to show yet (new look only)."""
         if not self.library_panel.current_library():
@@ -315,6 +320,8 @@ class MainWindow(QMainWindow):
         self.controls.changed.connect(self._update_compare)
         self.controls.filters_changed.connect(self._apply_filters)
         self.controls.filters_changed.connect(self._follow_compare)
+        self.controls.grouping_changed.connect(self._apply_grouping)
+        self.results.similar.failed.connect(lambda text: self.show_note("error", text))
 
         self.results.summary_changed.connect(lambda _text: self.ui.header_changed())
         self.results.result_activated.connect(self.open_compare)
@@ -336,6 +343,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.new_files.close()  # never waited for: it may hang on a drive
+        self.results.similar.close()  # quick: a run is cancelled
         self.controls.flush_pending()
         # Every wait below stays (nothing is cut off), but the window is hidden first with a wait
         # cursor, so it does not sit there looking hung.
@@ -605,6 +613,7 @@ class MainWindow(QMainWindow):
         self._expect["refs"] = None
         self._expect["rank"] = None
         self._refset, self._refs_pending, self._refs_skipped = None, False, False
+        self.results.release_references()
         self._clear_compare()  # nothing it shows may be of the old input, library or engine
 
     def _query_person(self):
@@ -736,6 +745,7 @@ class MainWindow(QMainWindow):
     def _on_ranked(self, token, result) -> None:
         if self._current("rank", token):
             self.results.set_parts_left_out(self._rank_parts_left_out)
+            self.results.set_references(self._refset)
             self.results.set_result(result)
             self._follow_compare()
 
