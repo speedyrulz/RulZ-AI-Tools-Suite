@@ -38,8 +38,8 @@ class Missing(ValueError):
     def __init__(self, kind: str, name: str = ""):
         what, package = ("AVIF", "Pillow") if kind == ".avif" else ("HEIC", "pillow-heif")
         self.kind = kind
-        self.why = (f"{what} pictures need the package {package}, which is missing or too old: close the app and start "
-                    'it with "Launch RulZ Image Preparer.bat", which installs it.')
+        self.why = (f"{what} pictures need the package {package}, which is missing or too old: close the app, then "
+                    'start it with "Launch RulZ Image Preparer.bat" or press Repair in the RulZ launcher. Both install it.')
         super().__init__(f"Can't read {name}: {self.why}" if name else self.why)
 
 

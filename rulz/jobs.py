@@ -89,7 +89,7 @@ class Prepare(rj.Step):
         import cv2
         import numpy as np
 
-        from . import ai_mask, batch, heif
+        from . import ai_mask, batch
         from .crop import CropSettings
         from .filters import BALANCED
 
@@ -136,7 +136,7 @@ class Prepare(rj.Step):
                 # in a list, to hand the only reference to the last step that reads the file's bytes
                 data = [np.frombuffer(job.source.read(item), np.uint8)]
                 # Always a type the Captioner and the Trainer take. By content: a HEIC can be named .jpg.
-                name = item.id + (".png" if heif.is_transparent(data[0]) else batch.output_ext(ext))
+                name = item.id + (".png" if batch.becomes_png(data[0], item.file) else batch.output_ext(ext))
                 tmp = job.work / name
                 found = True
                 if find is not None:

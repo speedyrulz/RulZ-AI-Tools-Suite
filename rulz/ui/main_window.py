@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .. import ai_jpeg, ai_mask, config, imageio, rulz_sendto
+from .. import ai_jpeg, ai_mask, config, heif, imageio, rulz_sendto
 from ..filters import ADJUSTMENTS, BALANCED, BEST, process
 from . import receive, theme
 from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downloads
@@ -23,6 +23,7 @@ from .auto_crop import AutoCropDialog, finish_searches
 from .cards import CARD_H, CARD_W, ITEM_ROLE, PIC_H, PIC_W, SHORT, CardDelegate, CardGrid
 from .controls import AdjustRow, ModeSwitch
 from .editor_page import EditorPage
+from .naming import saved_as_png
 from .remember import Remember, edited_text
 from .saving import (FileTypesBox, confirm_replace, hidden_too_text, left_out_text, say_none_there,
                      stored_file_types)
@@ -558,8 +559,9 @@ class MainWindow(QMainWindow):
     def _on_thumb(self, it: ImageItem, result):
         if isinstance(result, Exception):
             it.error = str(result)
+            it.why = result.why if isinstance(result, heif.Missing) else ""
         else:
-            it.thumb, it.error = result, None
+            it.thumb, it.error, it.why = result, None, ""
             self._queue_render([it])
         self.remember.stamp_learnt(it)
         self.showing.learnt(it)
@@ -1102,10 +1104,17 @@ class MainWindow(QMainWindow):
         asked, items = items, self._there(wanted(), title)  # one can have come back while the folder was picked
         if not items or self._needs_ai(items) and not self._needs_ai(asked) and not ensure_ready(self):
             return
+        self._dialogs += 1  # what another app sends meanwhile waits
+        try:
+            as_png = saved_as_png(self, title, items)
+        finally:
+            self._dialogs -= 1
+        if as_png is None or self._closing:  # nothing would wait for the save, or could cancel it
+            return
         saving = set(map(id, items))
         left_out = len(wanted()) - len(items)
         others = [it for it in self.items if id(it) not in saving]  # also those not there now: they may come back
-        dests = output_paths(items, out_dir, others, stored_file_types())
+        dests = output_paths(items, out_dir, others, stored_file_types(), as_png)
         # The folder of one that isn't there now isn't listed (its drive may be dead); output_paths keeps its name free
         captions = plan_captions(items, dests, out_dir, [it.path for it in others if not it.absent])
         if not confirm_replace(self, dests, captions, hidden_too_text(len(items), self.showing.hidden_among(items))):
@@ -1121,6 +1130,7 @@ class MainWindow(QMainWindow):
         dlg.setMinimumWidth(420)
         saver = SaveAll(jobs, self.mode)
         saver.captions = captions
+        saver.as_png = {d for it, d in zip(items, dests) if it in as_png}
 
         current = {"name": ""}
 

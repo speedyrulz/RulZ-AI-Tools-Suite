@@ -557,7 +557,7 @@ class WritingTests(_Base):
         w._adding.append([receive.Incoming("X", more[:2]), [more[1]], 1])
         w._arrived += [receive.Incoming("X", [more[2], have, more[2]]), receive.Incoming("X", problem="no")]
         w._intake._said.append(receive.Incoming("X", [more[3]]))  # listed, but the window has not heard it yet
-        request = rulz_sendto.Request("x", "image-preparer", "pictures", (str(more[4]), "/a/b.heic"), 1)
+        request = rulz_sendto.Request("x", "image-preparer", "pictures", (str(more[4]), "/a/b.gif"), 1)
         w._intake._now = rulz_sendto.Arrival("x", request)
         folder = rulz_sendto.Request("x", "image-preparer", "folder", (str(self.tmp),), 1)
         request = rulz_sendto.Request("x", "image-preparer", "pictures", (str(more[5]),), 1)
