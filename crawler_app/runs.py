@@ -231,7 +231,7 @@ STAT_KEYS = (
     "pages_crawled", "pages_queued", "pages_failed", "pages_blocked", "images_blocked",
     "images_found", "images_fetched", "fetch_errors", "duplicates", "near_duplicates",
     "classified", "cached", "skipped", "too_small_mp", "originals", "errors", "matches", "links_filtered",
-    "near_misses", "seen_before",
+    "near_misses", "seen_before", "next_pages",
 )
 
 MAX_TAGS = 8  # descriptions per search
@@ -278,6 +278,9 @@ class RunOptions:
     # Only this flag is kept here (and so in matches.json and queue.json), never a site, cookie or state.
     # Folder scans and re-checks ignore it.
     use_signin: bool = False
+    # 1.18.0: follow each page's "next page" link at that page's own link depth. Off here (and in RunIn) so that runs
+    # built in code, old runs and old queue items behave as before; the page's box is ticked and sends it.
+    follow_next: bool = False
 
     def __post_init__(self) -> None:
         if not self.tags:
@@ -992,7 +995,12 @@ class Run:
         start = normalize_page_url(o.url)
         guard = risky_link if self._signed_in else None
         robots = Robots(self._context, s.fetch_timeout_s, self._error, guard) if o.respect_robots else None
-        queue: deque[tuple[str, int]] = deque([(start, 0)]) if start else deque()
+        # Two waiting lines of (address, link depth): ordinary links, and the chain of "next page" links that begins at
+        # the start page (only the start page itself without Follow Next page links). While both have pages waiting they
+        # take turns, so that a small Max pages reads the listing's later pages and what they link to, not just one kind.
+        queue: deque[tuple[str, int]] = deque()
+        chain: deque[tuple[str, int]] = deque([(start, 0)]) if start else deque()
+        chain_turn = True
         # Page keys (see urls.page_key: www and http/https variants are one page) of everything queued
         # or read, and of the pages actually read, under the address they ended up at after redirects.
         seen_pages = {page_key(start)} if start else set()
@@ -1026,11 +1034,86 @@ class Run:
             has defined the site."""
             return site is None or (site_key(u) == site and in_path_scope(u, scope))
 
+        def may_follow(link: str) -> bool:
+            """Passes the link patterns and, signed in, could not sign out or change the account. A link that doesn't
+            is counted as filtered, once."""
+            if link_allowed(link, o.follow_include, o.follow_exclude) and not (self._signed_in and risky_link(link)):
+                return True
+            if link not in filtered_links:
+                # Not in seen_pages: another form of the same page (http/https, www) may still pass the patterns.
+                filtered_links.add(link)
+                self._bump("links_filtered")
+            return False
+
+        def in_reach(link: str) -> bool:
+            return site_key(link) == site and in_path_scope(link, scope) and looks_like_page(link)
+
+        # Follow Next page links: what each page read led to, {page key: (its links, its "next page" link)}.
+        led_to: dict[str, tuple[list[str], str | None]] = {}
+
+        def queue_links(links: list[str], depth: int) -> int:
+            """Queues the links of a page at `depth` that are new and in the crawl; how many."""
+            n = 0
+            for link in links if depth < o.max_depth else ():
+                key = page_key(link)
+                if key not in seen_pages and in_reach(link) and may_follow(link):
+                    seen_pages.add(key)
+                    queue.append((link, depth + 1))
+                    n += 1
+            return n
+
+        def follow_chain(link: str | None, depth: int) -> int:
+            """The chain's next page: queues it, or, when a numbered link had it read already as an ordinary page
+            (one level deeper, so perhaps without its links), takes it as read at the chain's depth and goes on to its
+            own next page. How many links that queued or brought nearer."""
+            n = 0
+            passed: set[str] = set()
+            while link:
+                key = page_key(link)
+                if key in passed:  # pages that lead to each other in a ring
+                    break
+                passed.add(key)
+                if follow_next(link, depth, True):
+                    self._bump("next_pages")
+                    return n + 1
+                if key not in led_to or not in_reach(link) or not may_follow(link):
+                    break
+                links, link = led_to[key]
+                n += queue_links(links, depth)
+            return n
+
+        def follow_next(link: str, depth: int, in_chain: bool) -> bool:
+            """Queues a page's "next page" link at that page's own depth. True when that queued it or brought it
+            nearer."""
+            if not in_reach(link) or not may_follow(link):
+                return False
+            key = page_key(link)
+            line = chain if in_chain else queue
+            if key not in seen_pages:
+                seen_pages.add(key)
+                line.append((link, depth))
+                return True
+            # Numbered page links have often queued it already, one level deeper. Not waiting there: already read, or
+            # already next in the chain.
+            for i, (waiting, d) in enumerate(queue):
+                if page_key(waiting) != key:
+                    continue
+                if in_chain:
+                    del queue[i]
+                    chain.append((waiting, min(d, depth)))
+                elif d > depth:
+                    queue[i] = (waiting, depth)
+                else:
+                    return False
+                return True
+            return False
+
         try:
-            while queue and loaded < o.max_pages and self.stats["images_found"] < o.max_images:
+            while (queue or chain) and loaded < o.max_pages and self.stats["images_found"] < o.max_images:
                 await self._resume.wait()
-                url, depth = queue.popleft()
-                self.stats["pages_queued"] = len(queue)
+                in_chain = bool(chain) and (chain_turn or not queue)
+                url, depth = (chain if in_chain else queue).popleft()
+                self.stats["pages_queued"] = len(queue) + len(chain)
                 if page_key(url) in crawled:  # already read: an earlier link redirected there
                     continue
                 if robots and not await robots.allowed(url):
@@ -1048,6 +1131,8 @@ class Run:
                     await self._resume.wait()  # Pause pressed during the delay holds this page too
                 self.current_page = url
                 self._dirty = True
+                # Only a page that is loaded uses up its line's turn. After the start page the chain goes first.
+                chain_turn = not in_chain if loaded else True
                 try:
                     self._expect_own_page = self._signed_in
                     page = await load_page(
@@ -1060,7 +1145,7 @@ class Run:
                         # Start page failed over https, which we only guessed (no scheme was typed): try http once.
                         # A typed https:// is never downgraded.
                         http_tried = True
-                        queue.appendleft(("http://" + url[len("https://"):], depth))
+                        chain.appendleft(("http://" + url[len("https://"):], depth))
                         self._error(f"page {url}: {e}; retrying over http")
                         continue
                     self._bump("pages_failed")
@@ -1167,28 +1252,15 @@ class Run:
                 if asking is not None:
                     asking.cancel()  # what is still unanswered was not needed (Max images)
 
-                if depth < o.max_depth:
-                    for link in page.links:
-                        key = page_key(link)
-                        if (
-                            key not in seen_pages
-                            and site_key(link) == site
-                            and in_path_scope(link, scope)
-                            and looks_like_page(link)
-                        ):
-                            # signed in: never a link that could sign out or change the account (counted as filtered)
-                            if link_allowed(link, o.follow_include, o.follow_exclude) and not (
-                                self._signed_in and risky_link(link)
-                            ):
-                                seen_pages.add(key)
-                                queue.append((link, depth + 1))
-                                links_followed += 1
-                            elif link not in filtered_links:
-                                # Not in seen_pages: another form of the same page (http/https, www) may
-                                # still pass the patterns. Each distinct link is counted once.
-                                filtered_links.add(link)
-                                self._bump("links_filtered")
-                self.stats["pages_queued"] = len(queue)
+                links_followed += queue_links(page.links, depth)
+                if o.follow_next:
+                    led_to[final] = led_to[page_key(url)] = (page.links, page.next)
+                    if in_chain:
+                        links_followed += follow_chain(page.next, depth)
+                    elif page.next and follow_next(page.next, depth, False):
+                        links_followed += 1
+                        self._bump("next_pages")
+                self.stats["pages_queued"] = len(queue) + len(chain)
             if self.stats["pages_crawled"] == 1 and self.stats["links_filtered"] > 0 and links_followed == 0:
                 self._error("No links on the start page matched your link patterns, so only the start page was read.")
         finally:
