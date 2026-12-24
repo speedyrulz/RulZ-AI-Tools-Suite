@@ -48,7 +48,7 @@ The WebUI opens at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both c
    to the song; nothing changes until you press it), and say where the music comes from under **Rights**.
 3. **Train:** check the settings and press **Start training**.
 4. **Monitor:** follow the loss, listen to the samples as they come in, and press **Stop** to end early (it saves a
-   checkpoint and exports the LoRA first).
+   checkpoint and exports the LoRA first). **Continue** goes on later, see [Continue a run](#continue-a-run).
 
 The LoRA is written to the run folder as `<name>.safetensors` (for ComfyUI's LoRA loader) and `<name>_peft/` (a PEFT
 adapter folder for ACE-Step's own tools), with `<name>.workflow.json` next to it: a ComfyUI workflow to drag into
@@ -205,6 +205,32 @@ the lines sung in it:
 
 Each section adds about 3 MB to the song's cache entry, and turning the setting on or off encodes the songs again.
 Whether it trains better LoRAs has **not been measured** yet.
+
+## Continue a run
+
+**Continue** on the Monitor goes on from a run on this PC that was stopped, crashed or finished, as long as it saved a
+checkpoint. It always makes a new run folder (`my-style` becomes `my-style-2`) and never writes to the old one.
+
+- **Finish it** is offered when the run ended early. It trains to the original number of steps with the same settings.
+  Weights, optimizer, learning rate and random numbers come from the checkpoint, so with the same songs the result is
+  what the run would have given without the stop.
+- **Train more** takes a new total number of steps (50% more is filled in) and, if you like, an older checkpoint, another
+  learning rate or the constant schedule. The total must be above the checkpoint's step.
+- **The learning rate can go up again.** A `cosine` or `linear` schedule covers the new total: a finished cosine run of
+  1,000 steps (50 of them warm-up) starts again at about 27% of its rate when extended to 1,500 steps, and at about 52%
+  when extended to 2,000. The dialog shows the rate it starts at. To train on gently, choose **Constant** and a low rate.
+- **After a crash** it goes on from the last saved checkpoint; the steps after that are trained again.
+- **The songs are read as they are now.** The new run keeps the held-out songs of the old one. If your Held out ticks
+  would now put one of them into training, the dialog says so and does not start. Songs you ticked since then are held
+  out too.
+- **A full fine-tune** has no checkpoints, so it trains on from its saved delta file: you give the steps to add, and it
+  starts a new schedule with a fresh optimizer (not an exact resume).
+- A run of a race can be continued by itself; the race is not extended. Runs trained on vast.ai cannot be continued
+  here, and neither can a run whose dataset folder is gone.
+
+The new run's Monitor page says which step and run it continued from (for a full fine-tune: which delta file). This was
+checked with tests on a tiny model on the CPU, where a stopped and finished run gave exactly the same weights as an
+uninterrupted one. It has **not been tried yet** with a real model, on a GPU or on Windows.
 
 ## Stable Audio 3
 
@@ -400,7 +426,8 @@ layers. It needs much more GPU memory than a LoRA, so the weights are trained **
   RulZ AI Trainer's measurements on an image model and has not been measured for music). **Anchor** pulls the weights
   a little toward the original model after each step (0 turns it off).
 - LoRA rank, alpha, LoKr, DoRA and races do not apply and are switched off. `resume_from` is refused (checkpoints
-  hold adapters): to continue, pick a saved **delta** under *Continue from a delta*. That starts a new schedule with
+  hold adapters): to continue, press **Continue** on the run's Monitor page, or pick a saved **delta** under *Continue
+  from a delta*. That starts a new schedule with
   a fresh optimizer; it is not an exact resume. Remote render is off for such a run (a PC would not have the weights).
 - A run writes **no checkpoint folders**. It writes `finetune-delta.safetensors` in the run folder (the change of the
   weights from the base model, bf16, several GB; replaced at each save), and, from it, one LoRA per **extract rank**
@@ -631,6 +658,8 @@ behaviour.
 
 ## What has been checked
 
+- 0.25.0 adds [Continue](#continue-a-run) and records step, sample and encoding times and the GPU's name in
+  `status.json` (for a time estimate later; nothing shows them yet). Both were checked with tests on the CPU only.
 - 0.20.0 adds YuE2, checked with tests on a tiny model only (see [YuE2](#yue2)).
 - 0.21.0 adds HeartMuLa, checked with tests on a tiny model only (see [HeartMuLa](#heartmula)).
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,

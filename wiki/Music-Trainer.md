@@ -208,6 +208,35 @@ the lines sung in it:
 
 Turning it on or off encodes the songs again. Whether it trains better LoRAs has not been measured yet.
 
+## Continue a run (0.25.0)
+
+Finish a run that was stopped or crashed, or train a finished one further, with **Continue** on the Monitor.
+
+<details>
+<summary>More details</summary>
+
+**Continue** shows for a run on this PC that is not running and saved a checkpoint. It always makes a new run folder
+(`my-style` becomes `my-style-2`) and never writes to the old one.
+
+- **Finish it** (for a run that ended early) trains to the original number of steps with the same settings. With the same
+  songs, the result is what the run would have given without the stop.
+- **Train more** takes a new total number of steps (50% more is filled in) and, if you like, an older checkpoint, another
+  learning rate or the constant schedule.
+- **The learning rate can go up again:** a `cosine` or `linear` schedule covers the new total. A finished cosine run of
+  1,000 steps with 50 warm-up steps starts again at about 27% of its rate when extended to 1,500 steps. The dialog shows
+  the rate it starts at. To train on gently, choose **Constant** and a low rate.
+- **After a crash** it goes on from the last saved checkpoint; the steps after that are trained again.
+- **The songs are read as they are now**, and the old run's held-out songs stay held out. If your Held out ticks would now
+  put one of them into training, the dialog says so and does not start.
+- **A full fine-tune** trains on from its saved delta file: you give the steps to add, and it starts a new schedule with a
+  fresh optimizer (not an exact resume).
+- A run of a race can be continued by itself; the race is not extended. Runs trained on vast.ai cannot be continued on
+  this PC, and neither can a run whose dataset folder is gone.
+
+Checked so far with tests on a tiny model on the CPU only, not yet with a real model, on a GPU or on Windows.
+
+</details>
+
 ## Probes and scores
 
 While it trains, the app renders a fixed set of test songs and scores them, so you can see whether the LoRA is learning your style.
@@ -395,8 +424,8 @@ Stable Audio 3. The weights train **a window of layers at a time**:
   `<name>-ft-step<NNNNNN>-r<rank>`; ACE-Step writes `.safetensors` plus a `_peft` folder, Stable Audio 3 the ComfyUI
   file, the `_sa3.safetensors` file, the Notice and the licence copy. **Reserve (GB)**
   sets the memory kept for activations and sample renders, **Optimizer** is Adafactor (lowest memory) or AdamW, and
-  **Keep the delta file** can be switched off. To continue a run, pick a saved delta (a fresh optimizer, not an exact
-  resume).
+  **Keep the delta file** can be switched off. To continue a run, press **Continue** on its Monitor page or pick a saved
+  delta (a fresh optimizer, not an exact resume).
 - **Extract a LoRA from a delta** (Train page, or `python -m rulzmusic.extract_finetune <delta> --rank 32 64`) makes
   other ranks without loading the model.
 - On vast.ai the delta is its own download kind (**Fine-tune delta**, off unless chosen); the extracted LoRAs come
@@ -625,6 +654,12 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.25.0:** **Continue a run.** A **Continue** button on the Monitor finishes a stopped or crashed run, or trains a
+  finished one further, from its checkpoint (a full fine-tune: from its delta file). It makes a new run folder and leaves
+  the old one as it is, and shows the learning rate it starts at. See [Continue a run](#continue-a-run-0250).
+  - Runs also record their step, sample and encoding times and the GPU's name in `status.json`, for a time estimate in a
+    later version. Nothing shows them yet.
+  - Tested on the CPU with a tiny model only, not yet with a real model, on a GPU or on Windows.
 - **0.24.11:** **Four fixes.** Checked with tests on the CPU only: not yet on a GPU, in ComfyUI or on a rented instance.
   - **Try it:** the ComfyUI workflow button is now for what you heard (the rendered checkpoint, prompt and settings), not
     the run's final export with the first song's prompt.
