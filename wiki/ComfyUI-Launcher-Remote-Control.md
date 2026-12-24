@@ -27,7 +27,8 @@ When no launcher is running:
 status), by its name or id. `--start` does not.
 
 A stop from `rcl` or the control service is carried out at once: it never asks, also when the server is rendering, and it
-drops a stop or restart that waits for the queue.
+drops a stop or restart that waits for the queue. It never saves the waiting jobs; jobs that a restart in the window has
+saved already are kept and offered there.
 
 | Exit code | Meaning |
 | --- | --- |

@@ -26,6 +26,8 @@ in one window.
   **Force stop**, shown while it is stopping, skips the wait, and a server stopped before ComfyUI has started ends at once.
 - **Asks before a render is stopped:** **Stop**, **Restart** and **Stop all** ask first when a server is rendering, and
   can wait until its queue is done. New in 2.3.0.
+- **Restarts without losing the queue:** **Restart** can save the waiting jobs and queue them again on the restarted
+  server. New in 2.9.0.
 - **Keeps the PC awake** while a queue is running (can be switched off in **Preferences**). New in 2.3.0.
 - **Start-up report:** "2 custom nodes failed to load" under the server's name, with the reasons, the slowest nodes
   and what is new. New in 2.5.0.
@@ -82,21 +84,22 @@ in one window.
 
 ## What's new
 
-### 2.8.0
+### 2.9.0
 
-**Phone alerts.**
+**Restart and keep the queue.**
 
-- **Preferences** > **Phone alerts** > **Set up…** sends a message through ntfy, a Discord webhook, a JSON webhook or your own command when a server crashes, is not restarted again or stops answering, when a job fails and when a queue has finished, each with its own tick box, and a **Send a test** button.
-- Only the server's name, counts, times, the node and error type and the exit code are sent.
-- Off by default.
+- When **Restart** asks, **Now, and queue the jobs again** saves the waiting jobs, restarts the server and queues them again in the same order; a tick box adds the running job.
+- If the restart fails or the launcher is closed, the header offers the saved jobs with **Queue again** and **Discard**.
+- Jobs from RulZ Render, merges from RulZ Model Merger and paid API jobs cannot be saved; the box counts them first.
 
 ### Earlier versions
 
 <details>
-<summary>1.0.0 to 2.7.0</summary>
+<summary>1.0.0 to 2.8.0</summary>
 
 | Version | Highlights |
 | --- | --- |
+| **2.8.0** | **Phone alerts.** **Preferences** > **Phone alerts** > **Set up…** sends a message through ntfy, a Discord webhook, a JSON webhook or your own command when a server crashes, is not restarted again or stops answering, when a job fails and when a queue has finished, each with its own tick box, and a **Send a test** button. Only the server's name, counts, times, the node and error type and the exit code are sent. Off by default. |
 | **2.7.0** | **Switch to this server.** Right click a configuration (or use its submenu in the tray) to stop the servers that share a GPU or the port with it and start it. A rendering server is asked about first: now, **When the queue is done**, or **Cancel**. The same menus have **Start**, **Stop**, **Restart** and **Open in browser**. |
 | **2.6.0** | **Drive and folder check** before every start and restart. When a folder is on a drive that is not mounted (for example `/mnt/f` without drive F:), the start is refused and the message says what to do. A missing folder, or less free space than set in **Preferences** (20 GB, 0 is off), is a warning: a start by hand asks first, the others write it in the server's log. |
 | **2.5.0** | **Custom node start-up report.** When custom nodes fail to load, a line under the server's name says how many. **Start-up report** beside the tabs shows the failed ones with their reasons, the 10 slowest, what is new since the last start and the total import time, with **Copy**. Lines about failed nodes are red in the log. **Open folder** beside the tabs opens the Output, Input, Models or Custom nodes folder, following `--base-directory` and the folder options; for ComfyUI in WSL, WSL finds the folder. |

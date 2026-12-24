@@ -96,6 +96,21 @@ Alerts are sent only while the launcher runs, and one from just before you close
 - A restart that waits for the queue uses the settings of the moment you clicked, not later edits; click **Restart**
   again to use newer ones. If a check fails when it is due, the old server keeps running, and the log and a tray message
   say why.
+- **Now, and queue the jobs again**, when **Restart** asks, saves the waiting jobs, takes them off the server, restarts it
+  and queues them again in the same order. The box lists what a restart always loses: jobs from RulZ Render, merges from
+  RulZ Model Merger, jobs with paid ComfyUI API nodes, and jobs with a node or value the server does not describe
+  clearly. The running job is only added when you tick it, and starts from the beginning.
+- While the jobs are saved, **Cancel** puts them back and the server keeps running. The same happens when something is not
+  certain, for example when the server answers too slowly; the log and the status bar say why. Close the launcher before
+  the jobs are saved, and its question says which ones would be lost.
+- Saved jobs are queued by themselves once, when the restarted server is ready. After a failed start, a crash, a **Stop** or
+  an exit, the header shows them instead ("3 saved jobs") with **Queue again**, **Discard** and **Details**. A job that may
+  have been rendered already is only queued again after a question that says so.
+- A job that arrives while the server is stopping cannot be saved; the log says that one may have arrived. When ComfyUI
+  hides its log (`--verbose WARNING` or higher), it is not noticed, the running job is always left to you, and you press
+  **Queue again** yourself.
+- One restart saves at most 1000 jobs or 64 MB. The jobs are in a file next to `config.json` that only your Windows user
+  can read, until the last one is dealt with.
 - **Switch to this server** (right click a configuration, or its submenu in the tray) stops the servers that share a GPU
   or the port and then starts it. It checks the new configuration first, and asks once when some of them are rendering.
   While it waits, the configuration's row, the header and the tray menu show it, with a way to cancel. If a server does
@@ -142,6 +157,9 @@ Alerts are sent only while the launcher runs, and one from just before you close
 | "The launcher could not be loaded" (from source) | PySide6 is missing in the Python that started it. Run the command the box shows. |
 | A server shows **Not responding** | Check its **Log** tab. A large model load can take a while; if it stays like that, **Stop** it. |
 | A server does not stop although its queue is done | The queue must be empty for at least 15 seconds, and every new job or missed answer starts that again. While the window is in the tray the launcher looks every 15 seconds, so it takes a little longer. To stop it now, press **Stop**. |
+| **Now, and queue the jobs again** is greyed out | The box says why: no job is waiting, none of them can be saved, the server does not answer now, or too many saved jobs are left from earlier restarts. |
+| The header says "saved jobs" | They were saved at a restart and not queued again. Start the server and press **Queue again**, or **Discard** them. **Details** says why. |
+| A few outputs are missing after a restart with the queue | The new server refused them, for example because a model or node is gone. The message after queueing says so. Fix it and queue that workflow again from the browser. |
 | There is no **Queue finished** message | The queue ran for less than a minute without a failed job, its only job failed and that message was already shown, every job was cancelled, or the server ended first. Jobs that had finished before the launcher first looked are not counted. |
 | The PC still goes to sleep during a render | Check **Keep the PC awake while a queue is running** in **Preferences**. It does not stop you, a closed laptop lid or a low battery from putting the PC to sleep. |
 | Nothing started at sign-in | Read the tray message and the configuration's **Log** tab. "WSL did not answer" means a distro did not answer within 2 minutes (only the WSL configurations are then left out); otherwise the log says which check refused it. |

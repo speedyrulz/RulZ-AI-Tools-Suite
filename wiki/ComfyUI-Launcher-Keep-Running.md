@@ -66,6 +66,8 @@ RAM reading, no status, no log file).
 - Such a server may be rendering while it is "Checking", so Stop, Restart and Stop all look at its queue first and
   ask when it is busy. Stop and Restart can only wait for the queue once the check is done; with Stop all it can wait
   at once.
+- **Now, and queue the jobs again** (when **Restart** asks) is offered once the check is done. Jobs that an earlier launcher
+  saved and did not queue again are shown in the header.
 - If a stop finds the process still there after every step, the launcher sends SIGKILL again and checks again later,
   each time a little later. Force stop stays possible.
 - After **Exit**, the servers left running get no crash restart or idle stop from that moment on, also while the others

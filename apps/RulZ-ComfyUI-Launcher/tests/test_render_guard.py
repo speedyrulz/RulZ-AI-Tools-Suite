@@ -88,11 +88,11 @@ class Boxes:
     """The questions: each takes the next answer, which may be a function run while the box is open."""
 
     def __init__(self):
-        self.shown, self.answers, self.can_wait = [], [], None
+        self.shown, self.answers, self.can_wait, self.offer = [], [], None, None
 
-    def __call__(self, parent, title, text, details, now_text, can_wait=True):
+    def __call__(self, parent, title, text, details, now_text, can_wait=True, offer=None):
         self.shown.append((title, text, details, now_text))
-        self.can_wait = can_wait
+        self.can_wait, self.offer = can_wait, offer
         assert parent._start_questions > 0
         assert self.answers, f"a question nobody expected: {title} {text}"
         answer = self.answers.pop(0)

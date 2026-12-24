@@ -37,14 +37,15 @@ class KeepAwake:
         self._gave_up: set[str] = set()
         self.on = False
 
-    def update(self, enabled: bool, tracker: BusyTracker) -> list[str]:
+    def update(self, enabled: bool, tracker: BusyTracker, rescue: bool = False) -> list[str]:
         """Ask for or let go of the PC, from what is known about the servers now. Returns the busy servers
-        that have just gone without an answer for too long (each is returned once)."""
+        that have just gone without an answer for too long (each is returned once). ``rescue``: jobs are on
+        their way to a restarted server."""
         busy = tracker.busy_ids()
         silent = {i for i in busy if tracker.silent_seconds(i) >= SILENT_LIMIT_SECONDS}
         new = [i for i in busy if i in silent and i not in self._gave_up]
         self._gave_up = silent if enabled else set()
-        self._set(enabled and len(silent) < len(busy))
+        self._set(enabled and (rescue or len(silent) < len(busy)))
         return new if enabled else []
 
     def release(self) -> None:

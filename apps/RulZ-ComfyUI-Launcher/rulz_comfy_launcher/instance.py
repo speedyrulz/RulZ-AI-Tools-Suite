@@ -136,6 +136,12 @@ class Instance(QObject):
         return self._stop_requested
 
     @property
+    def ended_gently(self) -> bool:
+        """Ctrl+C was enough to stop the run that has ended, so wsl.exe was not cut off while it passed on the
+        output (ui/queue_rescue.py)."""
+        return self._stop_requested and self._stop_stage == 0 and self.exit_code not in (None, -1)
+
+    @property
     def stop_timeout(self) -> int:
         """The stop timeout in seconds this instance was started with."""
         return max(1, self._stop_timeout_ms // 1000)
@@ -663,6 +669,15 @@ class InstanceManager(QObject):
         self._forget_auto(profile.id)
         self._restart[profile.id] = (profile.snapshot(), catalog, stop_timeout)
         inst.stop()
+
+    def not_stopping(self, profile_id: str) -> bool:
+        """Right after ``restart``: the old process was not told to stop after all. Its restart is taken back
+        then, and True is returned."""
+        inst = self._instances.get(profile_id)
+        if profile_id not in self._restart or inst is None or inst.state not in (State.STARTING, State.RUNNING):
+            return False
+        self._cancel_restart(profile_id)
+        return True
 
     # -- internals ----------------------------------------------------------
     def _cancel_restart(self, profile_id: str) -> None:
