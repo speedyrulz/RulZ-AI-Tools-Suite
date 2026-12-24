@@ -323,6 +323,7 @@ class _PersonRow(QFrame):
         col = QVBoxLayout()
         col.setSpacing(0)
         self.name = QLabel(face.person_name or ("Unnamed person" if face.person_id else "Unknown"))
+        self.name.setTextFormat(Qt.PlainText)
         self.name.setStyleSheet("font-weight: 600;")
         sub = QLabel(second_line)
         sub.setProperty("muted", True)
@@ -1205,7 +1206,11 @@ class ViewerPage(QWidget):
         ph = self._photo()
         if ph is None:
             return
-        on = self.ctx.toggle_favorites([ph.id], quiet=True)
+        try:
+            on = self.ctx.toggle_favorites([ph.id], quiet=True)
+        except Exception:
+            self._show_favorite(ph.favorite)  # the click has turned the heart already, but nothing was saved
+            raise
         self.changed = True
         self._show_favorite(on)
 

@@ -13,7 +13,7 @@ from . import theme
 from .widgets import CollapsibleSection, NoWheelComboBox
 
 
-def _placeholder(spec: OptionSpec) -> str:
+def _placeholder(spec: OptionSpec, windows: bool = False) -> str:
     default = spec.default_text()
     if spec.kind == "optional":
         const = "" if spec.const is None else str(spec.const)
@@ -30,14 +30,15 @@ def _placeholder(spec: OptionSpec) -> str:
     if default:
         return f"default: {default}"
     if spec.type == "path":
-        return "Linux path, for example /mnt/f/output"
+        return ("Windows path, for example D:\\output" if windows
+                else "Linux path, for example /mnt/f/output")
     return spec.metavar or ""
 
 
 class OptionRow(QWidget):
     changed = Signal(str)   # option name
 
-    def __init__(self, spec: OptionSpec, parent=None):
+    def __init__(self, spec: OptionSpec, parent=None, windows: bool = False):
         super().__init__(parent)
         self.spec = spec
         self._loading = False
@@ -64,7 +65,7 @@ class OptionRow(QWidget):
                 grid.addWidget(self.combo, 0, 1, Qt.AlignmentFlag.AlignLeft)
             else:
                 self.edit = QLineEdit()
-                self.edit.setPlaceholderText(_placeholder(spec))
+                self.edit.setPlaceholderText(_placeholder(spec, windows))
                 if spec.kind in ("value", "optional") and not spec.repeat:
                     if spec.type == "int":
                         self.edit.setValidator(QIntValidator(self.edit))
@@ -170,6 +171,7 @@ class OptionsPanel(QWidget):
         self._catalog: Catalog | None = None
         self._built_catalog: Catalog | None = None   # the catalog the rows on screen were built from
         self._options: dict[str, OptionState] | None = None
+        self._windows = False   # the paths typed here are Windows paths
         self._rows: dict[str, OptionRow] = {}              # only the rows built so far
         self._built_specs: list[OptionSpec] = []
         self._sections: dict[str, CollapsibleSection] = {}
@@ -225,6 +227,15 @@ class OptionsPanel(QWidget):
     def set_busy(self, busy: bool):
         self.refresh_button.setEnabled(not busy)
         self.refresh_button.setText("Reading ..." if busy else "Re-read from ComfyUI")
+
+    def set_windows(self, windows: bool):
+        """Whether the configuration runs on Windows: the example in the empty path fields follows."""
+        if windows == self._windows:
+            return
+        self._windows = windows
+        for row in self._rows.values():
+            if row.edit is not None:
+                row.edit.setPlaceholderText(_placeholder(row.spec, windows))
 
     def set_catalog(self, catalog: Catalog):
         self._catalog = catalog
@@ -325,7 +336,7 @@ class OptionsPanel(QWidget):
         shown = not section.content.isHidden()
         section.content.hide()
         for spec in self._section_specs[category]:
-            row = OptionRow(spec, section.content)
+            row = OptionRow(spec, section.content, self._windows)
             row.set_exclusive_hint(catalog.exclusive_with(spec.name))
             row.set_state(self._options.get(spec.name) if self._options else None)
             row.setEnabled(self._options is not None)
