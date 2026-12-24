@@ -27,7 +27,7 @@ SAVE_DELAY_MS = 500
 
 
 class ControlsPanel(QFrame):
-    changed = Signal()  # pose, facing, mirror, wanted facing or compared parts changed: score again
+    changed = Signal()  # pose, facing, mirror, wanted facing, parts or "everyone" changed: score again
     filters_changed = Signal()  # minimum score, top N or "Show only" changed: filter what is shown
 
     def __init__(self, settings: Settings, save: Callable[[], None] | None = None, parent: QWidget | None = None) -> None:
@@ -281,6 +281,9 @@ class ControlsPanel(QFrame):
 
     def query_options(self) -> QueryOptions:
         return self.search.query_options()
+
+    def check_everyone(self) -> bool:
+        return self.search.check_everyone()
 
     def view_filters(self) -> ViewFilters:
         return self.search.filters(self.min_score())

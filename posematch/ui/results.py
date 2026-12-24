@@ -2,19 +2,26 @@
 
 The grid is a QListView (icon mode) over a model of ``RankedEntry`` rows, painted by a delegate.
 Thumbnails are read lazily on first paint and cached; a re-score or a filter change only
-reorders rows, it never reloads a thumbnail. The groups of ``posematch.library.rank`` sit in a
+reorders rows, it never reloads a thumbnail. A tile whose match is someone other than the main
+person of the picture outlines that person on the thumbnail. The groups of ``posematch.library.rank`` sit in a
 row of chips above the grid: "Matches" first, then one chip per non-empty group; picking a
 group shows its files instead of the grid.
+
+What the user marked (``library/marks.py``) shows as small badges on a tile. Hidden pictures leave
+the matches; the "Pinned" and "Hidden" chips after "Matches" show the tiles of the marked pictures
+of the ranking. Several tiles can be selected; what can be done with them is ``shortlist.py``.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from collections import OrderedDict
 from collections.abc import Callable
 
 from PySide6.QtCore import (
     QAbstractListModel,
+    QItemSelection,
     QItemSelectionModel,
     QMimeData,
     QModelIndex,
@@ -40,6 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from posematch.library.marks import Mark, Marks
 from posematch.library.rank import GROUP_ORDER, GROUP_TITLES, RankedEntry, RankResult
 from posematch.library.view import ViewFilters, facing_counts, visible_entries
 
@@ -61,9 +69,18 @@ def thumb_size() -> tuple[int, int]:
 CACHE_LIMIT = 240  # about 0.3 MB each; "Show top" starts at 200
 MATCHES_KEY = "matches"
 PARTS_TOO_LITTLE = "The parts left out leave too little to compare."
+OUTLINE_WIDTH = 2.0  # the line round the matched person on a thumbnail, with a dark line under it
+OUTLINE_UNDER = 4.0
 # The rank titles name command-line steps ("run index"); the window has its own words for them.
 _CHIP_TITLES = {**GROUP_TITLES, "not_analysed": "Not analysed yet", "engine_error": "Engine error"}
 EntryRole = Qt.ItemDataRole.UserRole
+MarkRole = Qt.ItemDataRole.UserRole + 1  # the Mark of a marked picture, else None
+# The chips of the marked pictures, after "Matches": they show tiles, not the table.
+MARK_CHIPS = {"pinned": "Pinned", "hidden": "Hidden"}
+ALL_HIDDEN = "Every match is hidden."
+BADGE_FILL_ALPHA = 0.6  # a badge on a picture: 60 percent black with a white icon
+# The keys of the grid that set a mark of the selected tiles (no modifier).
+MARK_KEYS = {Qt.Key.Key_P: "pinned", Qt.Key.Key_H: "hidden"}
 
 
 class ThumbCache:
@@ -98,8 +115,38 @@ class ThumbCache:
         return len(self._items)
 
 
+def person_words(entry: RankedEntry) -> str:
+    """'person 2 of 3' for a match by someone other than the main person of the picture, else ''."""
+    return f"person {entry.person + 1} of {entry.people_in_reference}" if entry.person > 0 else ""
+
+
+def person_outline(entry: RankedEntry, picture: QRectF) -> QRectF | None:
+    """Where the matched person is in ``picture`` (where the thumbnail is drawn), kept inside it so
+    that the whole line shows. None for the main person, without a box or picture size, or when
+    nothing of the box is in the picture. Not mirrored: thumbnails are drawn as the file is."""
+    if entry.person <= 0:
+        return None
+    box, size = entry.box, entry.image_size
+    if box is None or size is None:
+        return None
+    sx, sy = picture.width() / size[0], picture.height() / size[1]
+    area = QRectF(picture.left() + box[0] * sx, picture.top() + box[1] * sy,
+                  (box[2] - box[0]) * sx, (box[3] - box[1]) * sy)
+    half = OUTLINE_UNDER / 2
+    area = area.intersected(picture.adjusted(half, half, -half, -half))
+    return None if area.isEmpty() else area
+
+
+def limbs_line(entry: RankedEntry) -> str:
+    """A tile's last line: the limbs compared, after the matched person when that is not the main one."""
+    limbs = f"{entry.limbs_compared} limbs"
+    who = person_words(entry)
+    return f"{who.capitalize()} · {limbs}" if who else limbs
+
+
 class ResultsModel(QAbstractListModel):
-    """The visible matches: best first, those that pass the view filters, at most top N."""
+    """The visible matches: best first, those that pass the view filters, at most top N. With
+    ``only`` set (a chip of marked pictures), those entries are the rows instead."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -107,23 +154,51 @@ class ResultsModel(QAbstractListModel):
         self._rows: list[RankedEntry] = []
         self._filters = ViewFilters()
         self._top_n = 200
+        self._matches = 0
+        self.only: list[RankedEntry] | None = None
+        self.marks: Marks | None = None
 
     def set_entries(self, entries: list[RankedEntry]) -> None:
         self._all = list(entries)
-        self._refilter()
+        self.show_rows(self.next_rows())
 
     def set_filters(self, filters: ViewFilters | float, top_n: int) -> None:
         """``filters``, or just a minimum score."""
         if not isinstance(filters, ViewFilters):
             filters = ViewFilters(min_score=float(filters))
-        self._filters, self._top_n = filters, int(top_n)
-        self._refilter()
+        self._top_n = int(top_n)
+        self.use_filters(filters)
+        self.show_rows(self.next_rows())
 
-    def _refilter(self) -> None:
-        rows = visible_entries(self._all, self._filters, self._top_n)
+    def use_filters(self, filters: ViewFilters) -> None:
+        """Filter by ``filters`` from the next ``next_rows`` on; no row changes yet."""
+        self._filters = filters
+
+    def next_rows(self) -> list[RankedEntry]:
+        """The rows as they should be now (``show_rows`` shows them)."""
+        matches = visible_entries(self._all, self._filters, self._top_n)
+        self._matches = len(matches)
+        return matches if self.only is None else list(self.only)
+
+    def show_rows(self, rows: list[RankedEntry]) -> None:
         self.beginResetModel()
         self._rows = rows
         self.endResetModel()
+
+    def rows(self) -> list[RankedEntry]:
+        """The rows themselves, not a copy: only to be read."""
+        return self._rows
+
+    def matches_count(self) -> int:
+        """How many matches there are, also while the rows are the marked pictures."""
+        return self._matches
+
+    def mark_of(self, entry: RankedEntry) -> Mark | None:
+        """The marks of a marked picture, else None."""
+        if self.marks is None or not len(self.marks):
+            return None
+        mark = self.marks.get(entry.key)
+        return mark if mark.pinned or mark.hidden or mark.used else None
 
     def entries(self) -> list[RankedEntry]:
         return list(self._rows)
@@ -141,16 +216,25 @@ class ResultsModel(QAbstractListModel):
         entry = self._rows[index.row()]
         if role == EntryRole:
             return entry
+        if role == MarkRole:
+            return self.mark_of(entry)
         if role == Qt.ItemDataRole.DisplayRole:
             return os.path.basename(entry.path)
         if role == Qt.ItemDataRole.ToolTipRole:
-            return entry.path
+            who = person_words(entry)
+            lines = [entry.path, *([f"Matched: {who}"] if who else [])]
+            mark = self.mark_of(entry)
+            if mark is not None:
+                words = (("Pinned", mark.pinned), ("Hidden", mark.hidden), ("Used", mark.used))
+                lines += [word for word, on in words if on]
+            return "\n".join(lines)
         return None
 
 
 class ResultDelegate(QStyledItemDelegate):
     """One match: thumbnail, file name, the total score large, pose and facing, a Mirrored
-    badge when the mirrored pose matched, and the number of limbs compared."""
+    badge when the mirrored pose matched, and the number of limbs compared. A match by someone other
+    than the main person is outlined on the thumbnail and named before the limbs."""
 
     def __init__(self, cache: ThumbCache, parent=None) -> None:
         super().__init__(parent)
@@ -192,9 +276,13 @@ class ResultDelegate(QStyledItemDelegate):
             target = QRectF(0, 0, scaled.width(), scaled.height())
             target.moveCenter(thumb_rect.center())
             painter.drawPixmap(target.toRect(), pixmap)
+            self._outline(painter, entry, QRectF(target.toRect()))
         else:
             painter.drawPixmap(QPoint(int(thumb_rect.center().x() - 8), int(thumb_rect.center().y() - 8)),
                                theme.icon_pixmap("image", "faint", 16))
+        mark = index.data(MarkRole)
+        if mark is not None:
+            self._mark_badges(painter, mark, thumb_rect)
 
         x = card.left() + pad
         width = card.width() - 2 * pad
@@ -225,9 +313,43 @@ class ResultDelegate(QStyledItemDelegate):
                          f"Pose {round(entry.pose)} · Facing {facing}")
         y += theme.pick(17, 22)
         painter.setPen(t("faint"))
+        last = QFontMetrics(small).elidedText(limbs_line(entry), Qt.TextElideMode.ElideRight, int(width))
         painter.drawText(QRectF(x, y, width, line), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-                         f"{entry.limbs_compared} limbs")
+                         last)
         painter.restore()
+
+    @staticmethod
+    def _mark_badges(painter: QPainter, mark: Mark, picture: QRectF) -> None:
+        """Round icon badges in the top right corner of the thumbnail: pinned, and left of it used."""
+        side, inset, gap = theme.pick(24, 28), theme.pick(4, 6), theme.pick(4, 4)
+        fill = theme.colour("shadow")  # black in both themes; faint in the light one
+        fill.setAlphaF(BADGE_FILL_ALPHA)
+        x = picture.right() - inset - side
+        for name, on in (("pin", mark.pinned), ("check", mark.used)):
+            if not on:
+                continue
+            area = QRectF(x, picture.top() + inset, side, side)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            painter.drawEllipse(area)
+            icon = theme.ICON_SM
+            corner = QPoint(round(area.center().x() - icon / 2), round(area.center().y() - icon / 2))
+            painter.drawPixmap(corner, theme.icon_pixmap(name, "accent-fg", icon))
+            x -= side + gap
+
+    @staticmethod
+    def _outline(painter: QPainter, entry: RankedEntry, picture: QRectF) -> None:
+        """The accent line round the matched person, over a dark one so it shows on any picture."""
+        area = person_outline(entry, picture)
+        if area is None:
+            return
+        dark = theme.colour("shadow")  # black in both themes; faint in the light one
+        dark.setAlphaF(0.75)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for colour, width in ((dark, OUTLINE_UNDER), (theme.colour("accent"), OUTLINE_WIDTH)):
+            painter.setPen(QPen(colour, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap,
+                                Qt.PenJoinStyle.MiterJoin))
+            painter.drawRect(area)
 
     @staticmethod
     def _badge(painter: QPainter, area: QRectF) -> None:
@@ -252,9 +374,20 @@ class DragGrid(QListView):
     """The result grid. A press-and-move on a tile calls ``startDrag``, which here only emits
     ``drag_wanted(index)``; the panel builds the drag. (Measured: ``setMovement(Static)``
     switches ``dragEnabled`` off, so ``setDragEnabled(True)`` must come after it; the model must also
-    flag its rows draggable. Qt's own mime data is not used.)"""
+    flag its rows draggable. Qt's own mime data is not used.) P and H ask to pin or hide the
+    selected tiles; the keys do this only while the grid has the focus."""
 
     drag_wanted = Signal(QModelIndex)
+    mark_key = Signal(str)  # "pinned" or "hidden"
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        mark = MARK_KEYS.get(event.key())
+        if mark is None or event.modifiers() != Qt.KeyboardModifier.NoModifier:
+            super().keyPressEvent(event)
+            return
+        if not event.isAutoRepeat():  # a held key must not switch the mark on and off
+            self.mark_key.emit(mark)
+        event.accept()
 
     def startDrag(self, supported_actions) -> None:  # noqa: N802
         index = self.currentIndex()
@@ -279,6 +412,10 @@ class ResultsPanel(QFrame):
     # a slot added an action (the hand-over actions, task 3.3).
     context_menu_requested = Signal(object, object)
     reset_requested = Signal()  # "Reset options" on the empty page
+    # Like context_menu_requested, for a right-click inside a selection of several (a list, QMenu).
+    selection_menu_requested = Signal(object, object)
+    mark_key_pressed = Signal(str, object)  # "pinned" or "hidden", the selected entries
+    dragged_out = Signal(object)  # the entry whose file was dragged out and dropped
     facing_counts_changed = Signal(object)  # {facing group: entries}, or None without a result
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -300,11 +437,17 @@ class ResultsPanel(QFrame):
         self.chip_widget.setVisible(False)
         col.addWidget(self.chip_widget)
 
+        # Shown while several copies are saved, whatever the panel shows (``shortlist.py``).
+        self.stop_button = Button("Stop saving", "secondary", "md", icon="square")
+        self.stop_button.setVisible(False)
+        col.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignLeft)
+
         self.cache = ThumbCache()
         self.model = ResultsModel(self)
         self.drag_mime_provider: Callable[[RankedEntry], QMimeData | None] | None = None
         self.grid = DragGrid()
         self.grid.drag_wanted.connect(self._on_drag_wanted)
+        self.grid.mark_key.connect(self._on_mark_key)
         self.grid.setModel(self.model)
         self.grid.setItemDelegate(ResultDelegate(self.cache, self.grid))
         self.grid.setViewMode(QListView.ViewMode.IconMode)
@@ -314,7 +457,7 @@ class ResultsPanel(QFrame):
         self.grid.setDragEnabled(True)
         self.grid.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.grid.setUniformItemSizes(True)
-        self.grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.grid.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.grid.setMouseTracking(True)
         self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -363,7 +506,12 @@ class ResultsPanel(QFrame):
         self._result: RankResult | None = None
         self._message: str | None = None
         self._group = MATCHES_KEY
-        self._filters = ViewFilters()
+        self._options = ViewFilters()  # as the search options set them
+        self._filters = ViewFilters()  # the same, with the hidden pictures
+        self._marks: Marks | None = None
+        # the entries of this ranking per mark chip, and what they were found for
+        self._marked: dict[str, list[RankedEntry]] = {key: [] for key in MARK_CHIPS}
+        self._marked_for: tuple = (None, frozenset(), frozenset())
         self._parts_left_out = False  # the result was scored with body parts left out
         self._counts: dict[str, int] | None = None
         self._counting = False  # counted only while the chips show (the options are unfolded)
@@ -422,8 +570,23 @@ class ResultsPanel(QFrame):
         rows: thumbnails stay cached."""
         if not isinstance(filters, ViewFilters):
             filters = ViewFilters(min_score=filters)
-        self._filters = filters
-        self._keeping_current(lambda: self.model.set_filters(filters, top_n))
+        self._options = filters
+        self._sync_view()
+        self._keeping_current(lambda: self.model.set_filters(self._filters, top_n))
+        self._refresh()
+
+    def set_marks(self, marks: Marks) -> None:
+        """What the user has marked. The scroll position and the selection stay."""
+        self._marks = marks
+        self.model.marks = marks
+        self._sync_view()
+        self.model.use_filters(self._filters)
+        rows = self.model.next_rows()
+        old = self.model.rows()
+        if len(rows) == len(old) and all(a is b for a, b in zip(rows, old)):
+            self.grid.viewport().update()  # only badges change
+        else:
+            self._replace_rows(rows)
         self._refresh()
 
     def set_parts_left_out(self, left_out: bool) -> None:
@@ -434,10 +597,12 @@ class ResultsPanel(QFrame):
         self._result = result
         self._message = None
         self.cache.forget_missing()
-        self._keeping_current(lambda: self.model.set_entries([] if result is None else result.ranked))
-        if self._group != MATCHES_KEY and (result is None or not result.groups.get(self._group)):
+        if (self._group != MATCHES_KEY and self._group not in MARK_CHIPS
+                and (result is None or not result.groups.get(self._group))):
             self._group = MATCHES_KEY
             self._empty_group_table()
+        self._sync_view()
+        self._keeping_current(lambda: self.model.set_entries([] if result is None else result.people))
         self._refresh()
 
     def clear(self, message: str | None = None) -> None:
@@ -447,9 +612,22 @@ class ResultsPanel(QFrame):
         self._group = MATCHES_KEY
         self._message = message
         self.cache.forget_missing()
+        self._sync_view()
         self.model.set_entries([])
         self._empty_group_table()
         self._refresh()
+
+    def has_result(self) -> bool:
+        return self._result is not None
+
+    def entry_for(self, path: str) -> RankedEntry | None:
+        """The match of a file as the list has it: the one its tile shows, or the file's best when
+        no tile shows it. None when the file is not in the ranking."""
+        for entry in self.model.rows():
+            if entry.path == path:
+                return entry
+        ranked = [] if self._result is None else self._result.ranked
+        return next((e for e in ranked if e.path == path), None)
 
     def show_message(self, message: str | None) -> None:
         self._message = message
@@ -459,29 +637,95 @@ class ResultsPanel(QFrame):
         return [k for k in self._chips if k != MATCHES_KEY]
 
     def select_group(self, key: str) -> None:
-        if key == MATCHES_KEY or (self._result is not None and self._result.groups.get(key)):
+        if key == MATCHES_KEY or (self._result is not None
+                                  and (self._marked.get(key) or self._result.groups.get(key))):
+            shown = self.model.only
             self._group = key
+            self._sync_view()
+            if self.model.only is not shown:
+                rows = self.model.next_rows()
+                self._keeping_current(lambda: self.model.show_rows(rows))
+                self.grid.scrollToTop()
             self._refresh()
 
+    def selected_entries(self) -> list[RankedEntry]:
+        """The selected tiles' entries, in the order of the grid."""
+        rows = self.model.rows()
+        return [rows[r] for r in sorted(self._selected_rows())]
+
     # -- internals --------------------------------------------------------------------------
+    def _sync_view(self) -> None:
+        """The hidden pictures for the filters, the marked pictures of this ranking, the chip that
+        can stay chosen and what the model therefore shows. No row changes yet."""
+        marks, result = self._marks, self._result
+        pinned = frozenset() if marks is None else marks.keys("pinned")
+        hidden = frozenset() if marks is None else marks.keys("hidden")
+        self._filters = dataclasses.replace(self._options, hidden=hidden) if hidden else self._options
+        found, pinned_for, hidden_for = self._marked_for
+        if result is not found or pinned != pinned_for or hidden != hidden_for:
+            # (only when one of these changed: a slider step does not look through the ranking again)
+            self._marked_for = (result, pinned, hidden)
+            for chip, keys in (("pinned", pinned), ("hidden", hidden)):
+                self._marked[chip] = ([] if result is None or not keys
+                                      else [e for e in result.ranked if e.key in keys])
+        if self._group in MARK_CHIPS and not self._marked[self._group]:
+            self._group = MATCHES_KEY
+        self.model.only = self._marked.get(self._group)
+
+    def _selected_rows(self) -> set[int]:
+        rows: set[int] = set()
+        for part in self.grid.selectionModel().selection():
+            rows.update(range(part.top(), part.bottom() + 1))
+        return rows
+
     def _keeping_current(self, change: Callable[[], None]) -> None:
-        """Run a model change (it resets the model) and make the tile that was current, and
-        selected if it was, current again when its file is still shown. The scroll position is
-        left as the reset made it."""
+        """Run a model change (it resets the model), select again the tiles of the files that were
+        selected and are still shown, and make the current tile current again when its file is.
+        The scroll position is left as the reset made it."""
         view = self.grid
-        index = view.currentIndex()
-        entry = self._entry_at(index)
-        was_selected = entry is not None and view.selectionModel().isSelected(index)
+        entry = self._entry_at(view.currentIndex())
+        rows = self.model.rows()
+        chosen = {rows[r].path for r in self._selected_rows()}
         change()
-        if entry is None:
+        if entry is None and not chosen:
             return
-        row = next((i for i, e in enumerate(self.model.entries()) if e.path == entry.path), None)
-        if row is None:
-            return
+        current, runs = None, []  # runs: [first, last] rows to select
+        for i, e in enumerate(self.model.rows()):
+            if e.path in chosen:
+                if runs and runs[-1][1] == i - 1:
+                    runs[-1][1] = i
+                else:
+                    runs.append([i, i])
+            if entry is not None and current is None and e.path == entry.path:
+                current = i
+        selection = view.selectionModel()
+        if current is not None:
+            bar = view.verticalScrollBar()
+            value = bar.value()
+            index = self.model.index(current, 0)
+            selection.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.NoUpdate)
+            bar.setValue(value)
+        if runs:
+            keep = QItemSelection()
+            for first, last in runs:  # one call at the end: a few thousand tiles stay quick
+                keep.select(self.model.index(first, 0), self.model.index(last, 0))
+            selection.select(keep, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+
+    def _replace_rows(self, rows: list[RankedEntry]) -> None:
+        """Show ``rows`` after a mark changed: the grid stays where it is, and when the current tile
+        left it, the one now in its place is current, and selected if the old one was and no other is, so the keys go
+        on from there and the grid shows where."""
+        view = self.grid
         bar = view.verticalScrollBar()
-        value = bar.value()
-        flags = QItemSelectionModel.SelectionFlag.ClearAndSelect if was_selected else QItemSelectionModel.SelectionFlag.NoUpdate
-        view.selectionModel().setCurrentIndex(self.model.index(row, 0), flags)
+        value, before = bar.value(), view.currentIndex().row()
+        was_selected = view.selectionModel().isSelected(view.currentIndex())
+        self._keeping_current(lambda: self.model.show_rows(rows))
+        if before >= 0 and rows and not view.currentIndex().isValid():
+            index = self.model.index(min(before, len(rows) - 1), 0)
+            flag = QItemSelectionModel.SelectionFlag
+            take = was_selected and not self._selected_rows()
+            view.selectionModel().setCurrentIndex(index, flag.Select if take else flag.NoUpdate)
+        view.doItemsLayout()  # at once: without it the scroll bar has no range to be set in
         bar.setValue(value)
 
     def set_counting(self, on: bool) -> None:
@@ -490,7 +734,7 @@ class ResultsPanel(QFrame):
         self._sync_counts()
 
     def _sync_counts(self) -> None:
-        counts = (facing_counts(self._result.ranked, self._filters)
+        counts = (facing_counts(self._result.people, self._filters)
                   if self._counting and self._result is not None else None)
         if counts != self._counts:
             self._counts = counts
@@ -504,12 +748,15 @@ class ResultsPanel(QFrame):
             self._set_summary("")
             self._show_empty(self._message or "Drop an image to see the matches, best first.")
             return
-        shown = self.model.rowCount()
-        self._set_summary(f"{shown} shown of {result.scored} scored · {result.members} in the library")
-        if self._group != MATCHES_KEY:
+        shown = self.model.matches_count()
+        hidden = len(self._marked["hidden"])
+        aside = f" · {hidden} hidden" if hidden else ""
+        scored = f"{shown} shown of {result.scored} scored{aside}"
+        self._set_summary(f"{scored} · {result.members} in the library")
+        if self._group != MATCHES_KEY and self._group not in MARK_CHIPS:
             self._fill_group(self._group)
             self.stack.setCurrentIndex(2)
-        elif shown == 0:
+        elif self._group == MATCHES_KEY and shown == 0:
             reset = None
             if result.scored == 0:
                 text = "Nothing in this library could be scored yet. Analyse the library first, or look at the groups above."
@@ -517,7 +764,10 @@ class ResultsPanel(QFrame):
                 text, reset = PARTS_TOO_LITTLE, self._reset_action()
             elif not result.ranked:
                 text = "Not enough of the body is visible to compare. Look at the groups above."
-            elif self._filters.narrows and any(e.total >= self._filters.min_score for e in result.ranked):
+            elif self._filters.hidden and visible_entries(
+                    result.people, dataclasses.replace(self._filters, hidden=frozenset()), 1):
+                text = ALL_HIDDEN
+            elif self._filters.narrows and any(e.total >= self._filters.min_score for e in result.people):
                 text = f"No match passes the options: {', '.join(filter_words(self._filters))}."
                 reset = self._reset_action()
             else:
@@ -533,7 +783,9 @@ class ResultsPanel(QFrame):
         result = self._result
         entries = []
         if result is not None:
-            entries = [(MATCHES_KEY, "Matches", self.model.rowCount())]
+            entries = [(MATCHES_KEY, "Matches", self.model.matches_count())]
+            entries += [(key, title, len(self._marked[key])) for key, title in MARK_CHIPS.items()
+                        if self._marked[key]]
             for key in GROUP_ORDER:
                 n = len(result.groups.get(key, ()))
                 if n:
@@ -616,14 +868,28 @@ class ResultsPanel(QFrame):
             thumb_w, thumb_h = thumb_size()
             drag.setPixmap(pixmap.scaled(thumb_w // 2, thumb_h // 2, Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation))
-        drag.exec(Qt.DropAction.CopyAction)
+        if drag.exec(Qt.DropAction.CopyAction) != Qt.DropAction.IgnoreAction:
+            self.dragged_out.emit(entry)
+
+    def _on_mark_key(self, mark: str) -> None:
+        chosen = self.selected_entries()
+        if chosen:
+            self.mark_key_pressed.emit(mark, chosen)
 
     def _on_context_menu(self, pos: QPoint) -> None:
-        entry = self._entry_at(self.grid.indexAt(pos))
+        index = self.grid.indexAt(pos)
+        entry = self._entry_at(index)
         if entry is None:
             return
+        selection = self.grid.selectionModel()
+        if not selection.isSelected(index):  # a tile outside the selection: the menu is its own
+            selection.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        chosen = self.selected_entries()
         menu = QMenu(self)
-        self.context_menu_requested.emit(entry, menu)
+        if len(chosen) > 1:
+            self.selection_menu_requested.emit(chosen, menu)
+        else:
+            self.context_menu_requested.emit(entry, menu)
         if menu.actions():  # shows nothing until a later task adds actions
             menu.aboutToHide.connect(menu.deleteLater)  # (an action runs before the deferred delete)
             menu.popup(self.grid.viewport().mapToGlobal(pos))
