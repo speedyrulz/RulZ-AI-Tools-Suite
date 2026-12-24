@@ -169,6 +169,7 @@ namespace RulZImageGrid
                 columnsTimer.Stop();
                 RememberLayout();
                 sharpenCancel?.Cancel();
+                copyCancel?.Cancel();
                 ui.Teardown();
             };
 
@@ -476,6 +477,7 @@ namespace RulZImageGrid
             Add("From folders…", true, "Line up the images of several folders in rows or columns", BrowseForFolders);
             Add("Swap rows and columns", CanSwap, RowCount > Limits.Columns ? $"This grid has {RowCount:N0} rows, and a grid has at most {Limits.Columns} columns"
                 : "Turn the grid on its side, labels included", SwapRowsAndColumns);
+            Add("By numbers in the names…", ImageCount > 1, "Line up the images by what changes in their file names, such as step and sample number", ArrangeByNumbers);
             Add("Sort A–Z", ImageCount > 1 || cells.Any(c => c.IsEmpty), "Sort by file name (img2 before img10) and close the gaps", SortByName);
             return menu;
         }
@@ -499,6 +501,8 @@ namespace RulZImageGrid
                 m.Click += (s, e) => act();
                 menu.Items.Add(m);
             }
+            Add("Copy grid", cells.Count > 0, "Ctrl+C", $"Copy the finished grid as one image, to paste in another app. A copy has at most {ClipboardImages.MaxCopyPixels / 1_000_000:N0} megapixels", CopyGrid);
+            Add("Paste", true, "Ctrl+V", "Add the copied images, or the picture that was copied in another app", Paste);
             Add("Save grid", CanSaveGrid, "Ctrl+S", "Save the grid to a file, to go on with it later. The file remembers where the images are, not the images themselves", SaveGrid);
             Add("Save grid as…", CanSaveGrid, "", "Save the grid to another file", SaveGridAs);
             Add("Open grid…", true, "", "Open a saved grid in place of this one", BrowseForGrid);
@@ -1474,7 +1478,10 @@ namespace RulZImageGrid
 
         /// <summary>Adds the images among some files and folders. Folders that can be lined up in rows or columns are asked about first.</summary>
         /// <param name="foldersAsked">Folders were picked to be lined up, so just adding their images without asking is not what was meant.</param>
-        public async void AddFiles(IEnumerable<string> paths, int insertAt = -1, bool foldersAsked = false)
+        public async void AddFiles(IEnumerable<string> paths, int insertAt = -1, bool foldersAsked = false) => await AddFilesNow(paths, insertAt, foldersAsked);
+
+        /// <summary>The same; ends when the images are on the grid.</summary>
+        async Task AddFilesNow(IEnumerable<string> paths, int insertAt, bool foldersAsked = false)
         {
             var dropped = paths.ToArray();
             // The tile the new images go in front of (0: the end), so they still land there if the grid changes
@@ -1753,6 +1760,51 @@ namespace RulZImageGrid
             Rebuild();
         }
 
+        /// <summary>Lines up the images on the grid by the parts of their file names that change.</summary>
+        internal void ArrangeByNumbers()
+        {
+            if (ImageCount < 2) return;
+            var atOpen = cells.ToArray();
+            var images = atOpen.Where(c => !c.IsEmpty).ToList();
+            var parts = NameParts.Read(images.Select(c => c.Image.Name).ToList(), images.Select(c => c.Image.Path).ToList());
+            if (parts.Parts.Count == 0)
+            {
+                statusText.Text = "The names of these images have no numbers that change.";
+                return;
+            }
+            if (!NumbersWindow.Ask(this, parts, out var chosen) || closed) return;
+            // Images that were still loading may have arrived while the window was open: the slots are for the old ones.
+            if (!cells.SequenceEqual(atOpen))
+            {
+                statusText.Text = "The grid changed meanwhile. Try again.";
+                return;
+            }
+            var arranged = chosen.Slots.Select(i => i < 0 ? Cell.Gap() : images[i]).ToList();
+            bool showCols = chosen.ColLabels.Count > 0 || S.ShowColLabels, showRows = chosen.RowLabels.Count > 0 || S.ShowRowLabels;
+            if (S.KeepPlaces && S.Columns == chosen.Columns && showCols == S.ShowColLabels && showRows == S.ShowRowLabels
+                && S.ColLabels.SequenceEqual(chosen.ColLabels) && S.RowLabels.SequenceEqual(chosen.RowLabels)
+                && cells.Count == arranged.Count && cells.Zip(arranged, (a, b) => a == b || (a.IsEmpty && b.IsEmpty)).All(same => same))
+            {
+                statusText.Text = "The images are arranged like that already.";
+                return;
+            }
+            int sel = selected >= 0 && selected < cells.Count && !cells[selected].IsEmpty ? cells[selected].Id : 0;
+            columnsBox.SetSilently(chosen.Columns); // a question about the columns that is still to come is off
+            cells.Clear();
+            cells.AddRange(arranged);
+            S.Columns = chosen.Columns;
+            S.KeepPlaces = true;
+            S.ColLabels = new List<string>(chosen.ColLabels);
+            S.RowLabels = new List<string>(chosen.RowLabels);
+            S.ShowColLabels = showCols;
+            S.ShowRowLabels = showRows;
+            selected = IndexOf(sel);
+            Record("arranging by numbers");
+            ShowSettings();
+            Rebuild();
+            statusText.Text = $"Arranged by the names: {S.Columns} × {RowCount}.";
+        }
+
         int RowCount => (cells.Count + S.Columns - 1) / S.Columns;
         bool CanSwap => cells.Count > 0 && RowCount <= Limits.Columns;
 
@@ -1848,7 +1900,16 @@ namespace RulZImageGrid
             }
             if (e.Key == Key.Escape && dragIndex >= 0) { EndDrag(); e.Handled = true; return; }
             if (ui.OnKey(e)) { e.Handled = true; return; }
-            if (Keyboard.FocusedElement is TextBox) return; // Ctrl+Z is the box's own undo there
+            if (TypingInBox) return; // Ctrl+Z is the box's own undo there, and Ctrl+C and Ctrl+V its own copy and paste
+            if (ctrl && (e.Key == Key.C || e.Key == Key.V) && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+            {
+                if (!e.IsRepeat) // neither does anything while a tile is held down
+                {
+                    if (e.Key == Key.C) CopyGrid(); else Paste();
+                }
+                e.Handled = true;
+                return;
+            }
             bool redo = ctrl && (e.Key == Key.Y || (e.Key == Key.Z && (Keyboard.Modifiers & ModifierKeys.Shift) != 0));
             if (redo || (ctrl && e.Key == Key.Z))
             {

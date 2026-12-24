@@ -23,6 +23,8 @@ engine; the host also drops replies that are no longer current):
     pin, hide, "used" marks and "Save N copies" of several selected results -> ``shortlist``
     library chosen, edited, analysed or cleared, engine changed, window active again -> the
     library is checked for new files (``new_files``); never during an analysis, removal or clear
+    several images dropped, or "Batch" -> the Batch window (``batch_window``); while its batch runs
+    nothing here analyses, clears or changes a library
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ from posematch.query_options import adjust_query, effective_ignored
 from . import handover, inputs
 from . import settings as settings_module
 from . import theme
+from .batch_window import BatchWindow
 from .compare import CompareContext, CompareWindow
 from .controls import ControlsPanel
 from .dialogs import (
@@ -76,6 +79,7 @@ NOTE_WIDTH = 420  # the note for hand-over results (the top bar's, or the new lo
 NOTE_SECONDS = 10  # how long a note stays
 CLEAR_BUSY_NOTE = "An analysis is running, so nothing was cleared. Try again when it ends."
 CLEARING_NOTE = "Clearing saved results ..."
+BATCH_BUSY_NOTE = "A batch is running. Stop it first, or wait until it has ended."
 REMOVING_BUSY_NOTE = "A library is being removed. Try again when that ends."
 CLEARING_BUSY_NOTE = "Saved results are being cleared. Try again when that ends."
 COMPARE_CLEARED = "The input, the library or the engine changed. Open a result again to compare it."
@@ -126,6 +130,7 @@ class MainWindow(QMainWindow):
         handover.clean_handover(self.data_dir)  # and flipped copies
         self.flipped_copies = handover.FlippedCopies(self.data_dir, self)
         self.compare: CompareWindow | None = None  # made when a result is first opened
+        self.batch_window: BatchWindow | None = None  # made when it is first opened
         self._drag_waiting: str | None = None  # a flipped drag that found its copy not ready yet
 
         # The engine thread. It loads nothing until a search or an index run asks for it.
@@ -169,6 +174,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(theme.app_icon())
         self.setMinimumSize(*MIN_SIZE)
         self.resize(1280, 800)
+        self.setAcceptDrops(True)
 
         # The look this window opens in (settings.json "ui"), set before anything is built so every
         # size is made at the right scale.
@@ -309,6 +315,7 @@ class MainWindow(QMainWindow):
 
         self.input_panel.input_chosen.connect(self._start_search)
         self.input_panel.person_clicked.connect(self._on_person_clicked)
+        self.input_panel.batch_requested.connect(self.open_batch)
         self.library_panel.library_selected.connect(self._on_library_selected)
         self.library_panel.library_edited.connect(self._reload_and_rescore)
         self.library_panel.analyse_requested.connect(self._start_index)
@@ -341,6 +348,28 @@ class MainWindow(QMainWindow):
             if shortlist is not None:
                 shortlist.window_activated()  # another window may have changed the marks
 
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        # (never a result dragged out of this app and let go of over the window)
+        if event.source() is None and any(u.isLocalFile() for u in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        """Files dropped beside the input's drop zone are taken the same way."""
+        files = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        if files and event.source() is None:
+            event.acceptProposedAction()
+            self.input_panel._on_dropped(files)
+
+    def open_batch(self, paths: list[str], left_out: int = 0) -> None:
+        if self.batch_window is None:
+            self.batch_window = BatchWindow(self)
+            self.batch_window.running_changed.connect(self._on_batch_running)
+        self.batch_window.open_with(paths, left_out)
+
+    def _on_batch_running(self, running: bool) -> None:
+        self.library_panel.set_batch_running(running)
+        self._sync_clear_button()
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self.new_files.close()  # never waited for: it may hang on a drive
         self.results.similar.close()  # quick: a run is cancelled
@@ -352,6 +381,8 @@ class MainWindow(QMainWindow):
         try:
             if self.compare is not None:
                 self.compare.close()
+            if self.batch_window is not None:
+                self.batch_window.shutdown()  # first: the batch's end is then nobody's news
             self.host.shutdown()  # stops the threads and leaves no worker process
             self.flipped_copies.shutdown()
             self.library_panel.finish_removing()
@@ -756,6 +787,8 @@ class MainWindow(QMainWindow):
     def _reload_and_rescore(self) -> None:
         """The library was chosen, edited, removed or analysed: whatever was asked about the old
         one is dropped, the saved results are read again, then scored again."""
+        if self.batch_window is not None:
+            self.batch_window.library_changed()
         self._invalidate()
         self.results.clear(self._no_match_reason())
         self.ui.header_changed()
@@ -793,20 +826,28 @@ class MainWindow(QMainWindow):
             self._reload_and_rescore()
 
     def _sync_clear_button(self, *_changed) -> None:
-        """Clear saved results in the open settings: off during an analysis or a removal."""
+        """Clear saved results in the open settings: off during an analysis, a removal or a batch.
+        The Batch window's Start follows the same changes."""
+        if self.batch_window is not None:
+            self.batch_window.sync()
         if self.settings_dialog is not None:
             removing = self.library_panel.removing
+            batch = self.host.batch_running
             self.settings_dialog.set_clear_enabled(
-                not (removing or self.library_panel.is_running()),
-                CLEAR_NOT_REMOVING if removing else CLEAR_NOT_ANALYSING)
+                not (removing or batch or self.library_panel.is_running()),
+                CLEAR_NOT_REMOVING if removing else BATCH_BUSY_NOTE if batch else CLEAR_NOT_ANALYSING)
 
     def _start_index(self, library: str) -> None:
         if self.clearing or self.library_panel.removing:
             self.show_note("error", CLEARING_BUSY_NOTE if self.clearing else REMOVING_BUSY_NOTE)
             return
+        if self.host.batch_running:
+            self.show_note("error", BATCH_BUSY_NOTE)
+            return
         self._invalidate()  # the saved results are about to change
         self._set_running(True, library)
-        self.host.start_index(self._next("index"), library)
+        if not self.host.start_index(self._next("index"), library):
+            self._set_running(False)
         self._request_score()  # the results saved so far, not a "Reading..." that stays for the whole run
 
     def _on_index_progress(self, token, done: int, total: int, path: str, status) -> None:
@@ -840,6 +881,8 @@ class MainWindow(QMainWindow):
         device = device_for(engine, device)
         self.host.set_engine(engine, device, idle_minutes)
         self.engine, self.device, self.idle_minutes = engine, device, idle_minutes
+        if self.batch_window is not None:
+            self.batch_window.library_changed()  # its rows were scored by the old engine
         self._invalidate()
         self._expect["input"] = None
         self._expect["index"] = None  # a run of the old engine ends; its replies are dropped
@@ -850,6 +893,8 @@ class MainWindow(QMainWindow):
         self._update_badge()
         if library_changed:
             self._on_library_selected(self.library_panel.current_library() or "")
+        if self.batch_window is not None:
+            self.batch_window.sync()  # the panel has the new engine's counts only now
         if self._input_path:
             self._start_search(self._input_path)
         self.new_files.check()
@@ -880,6 +925,9 @@ class MainWindow(QMainWindow):
         dialog.open()
 
     def _confirm_clear_results(self) -> None:
+        if self.host.batch_running:
+            self.show_note("error", BATCH_BUSY_NOTE)
+            return
         if self.library_panel.is_running():
             self.show_note("error", CLEAR_BUSY_NOTE)
             return
@@ -910,6 +958,9 @@ class MainWindow(QMainWindow):
     def _clear_results(self) -> None:
         """Delete every saved analysis and thumbnail. It runs in a thread (it can take many seconds
         for a large library); the rest happens in ``_on_clear_finished`` on the UI thread."""
+        if self.host.batch_running:  # it started while the question was open
+            self.show_note("error", BATCH_BUSY_NOTE)
+            return
         if self.clearing or self.library_panel.removing:
             self.show_note("error", CLEARING_BUSY_NOTE if self.clearing else REMOVING_BUSY_NOTE)
             return
@@ -930,6 +981,7 @@ class MainWindow(QMainWindow):
         self._clear_thread = threading.Thread(target=work, name="posematch-clear", daemon=False)
         self._clear_thread.start()
         self.new_files.invalidate()
+        self._sync_clear_button()
 
     def _on_clear_finished(self, result, error) -> None:
         if self._clear_done_at_close:
@@ -939,6 +991,7 @@ class MainWindow(QMainWindow):
         self._clear_thread = None
         if error is not None:
             self.new_files.check()
+            self._sync_clear_button()
             if isinstance(error, LockHeldError):
                 self.show_note("error", CLEAR_BUSY_NOTE)
             elif isinstance(error, sqlite3.Error):  # raised before or at the commit: nothing changed

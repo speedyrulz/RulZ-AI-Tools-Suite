@@ -48,12 +48,12 @@ namespace RulZImageGrid
             left.Children.Add(Ui.Button("Clear All", (s, e) => W.ClearAll()));
             arrangeButton = Ui.Button("Arrange ▾", (s, e) => W.ShowArrangeMenu(arrangeButton));
             arrangeButton.MinWidth = 0;
-            arrangeButton.ToolTip = "Make a grid from folders, swap rows and columns, or sort by file name";
+            arrangeButton.ToolTip = "Make a grid from folders, swap rows and columns, line up by the names, or sort";
             AutomationProperties.SetName(arrangeButton, "Arrange");
             left.Children.Add(arrangeButton);
             gridButton = Ui.Button("Grid ▾", (s, e) => W.ShowGridMenu(gridButton));
             gridButton.MinWidth = 0;
-            gridButton.ToolTip = "Undo and redo, save the grid and open it again";
+            gridButton.ToolTip = "Undo and redo, copy and paste, save the grid and open it again";
             AutomationProperties.SetName(gridButton, "Grid");
             left.Children.Add(gridButton);
             left.Children.Add(Ui.Divider());
@@ -195,6 +195,11 @@ namespace RulZImageGrid
 
             p.Children.Add(Ui.Section("Output"));
             p.Children.Add(infoText);
+
+            p.Children.Add(Ui.Section("Pasted pictures"));
+            var clear = Ui.Button("Clear pasted pictures…", (s, e) => W.ClearPastedPictures());
+            clear.ToolTip = "A picture you paste is kept as a file in the app's own folder. Saving the grid copies it to a folder beside the grid file, and saving under another name later keeps using that folder.";
+            p.Children.Add(clear);
             return p;
         }
 

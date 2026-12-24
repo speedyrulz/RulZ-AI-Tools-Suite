@@ -119,7 +119,7 @@ The list belongs to the video and is saved as you go. Open the video again, also
 - Lists are stored per user in `%LOCALAPPDATA%\SimpleCut\clip-lists`, not next to your videos.
 - A list is **not loaded when the video file has changed** since (another size or date), because its times would point at other frames. The status bar says so. The old list is kept in that folder as a `.old` file the first time you add a clip for the new file.
 - The same happens when some stored clips can't be read: the readable ones load, the status bar says how many were left out, and the original file is kept as `.old`.
-- Lists of videos that have been gone for 90 days are removed.
+- Lists of videos that have been gone for 90 days are removed, and `.old` files 90 days after they were set aside.
 
 ## Limits
 

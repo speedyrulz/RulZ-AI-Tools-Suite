@@ -10,10 +10,14 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 - **Drag and drop:** drop pictures or whole folders onto the window. Drop them onto the grid to put them at the
   spot marked in red.
+- **Copy and paste:** Ctrl+V adds copied files or a copied picture, such as a screenshot. Ctrl+C copies the finished
+  grid as one picture, to paste in another app.
 - **Grids from folders:** drop two or more folders to line them up in rows or columns, with the folder names as
   labels.
 - **Rearrange:** drag a picture to a new place in the grid. The **Arrange** menu swaps rows and columns, or sorts by
   file name.
+- **Grids by file name:** **Arrange** > **By numbers in the names…** lines pictures up by what changes in their names,
+  such as training samples with the steps across.
 - **Empty slots:** leave a gap where a picture is missing, and keep every picture in its row and column.
 - **Undo and redo:** Ctrl+Z and Ctrl+Y take back and repeat changes to the grid, up to 50 steps.
 - **Save and open grids:** keep a grid in a file (Ctrl+S) and go on with it later.
@@ -53,6 +57,8 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.11.0** | **Arrange** > **By numbers in the names…** lines pictures up by what changes in their file names, such as the training step. |
+| **1.10.0** | Paste copied files and pictures (Ctrl+V), and copy the finished grid to paste in another app (Ctrl+C). |
 | **1.9.0** | Save grids to a file, open them again, and find pictures that have moved. |
 | **1.8.0** | Build a grid from folders, leave empty slots, swap rows and columns, and a new **Arrange** menu. |
 | **1.7.0** | Change the text under a picture, undo and redo, and layout options that come back at the next start. |
@@ -62,6 +68,24 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 <details>
 <summary>Every version in detail</summary>
+
+**1.11.0**
+
+- **Arrange** > **By numbers in the names…** lines up pictures by what changes in their file names: for training
+  samples, the steps across and the person, kind and sample number down, with labels such as *Step 500*.
+- **It knows RulzTrainer's sample names.** In other names it uses the numbers that change, and words that differ. The
+  folder can tell pictures apart too.
+- **You choose what goes across and down**, with a preview. A missing sample leaves an empty slot, and pictures that
+  don't fit go in rows at the end.
+
+**1.10.0**
+
+- **Paste** with Ctrl+V (or **Grid** > **Paste**): copied pictures and folders, or a picture copied in another app, such
+  as a screenshot. A pasted picture can have up to 100 megapixels.
+- **Copy the grid** with Ctrl+C (or **Grid** > **Copy grid**), up to 40 megapixels (a bigger grid is scaled down), or
+  with **Copy** in the Export window at the scale you set.
+- **Saving a grid with pasted pictures** puts copies of them in a **"<name> pictures"** folder beside the grid file.
+- **Clear pasted pictures…** deletes the ones kept by the app that the grid doesn't use.
 
 **1.9.0**
 

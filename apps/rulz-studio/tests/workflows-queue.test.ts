@@ -706,6 +706,72 @@ async function httpRig(videoBytes = realMp4()): Promise<{ r: Rig; fake: HttpComf
   return { r, fake }
 }
 
+describe('retry of a workflow run', () => {
+  it('keeps the choices the first job made in {a|b} texts, also when it is retried again', async () => {
+    const fake = new FlowComfy()
+    const r = rig([fake])
+    await r.scheduler.start()
+    const flow = snapshot({ alone: true })
+    const [first] = r.run(flow, { values: { p: `{${Array.from({ length: 200 }, (_, i) => `w${i}`).join('|')}}` } })
+    let id = first
+    await state(r, id, 'queued')
+    const said = fake.pending[0].graph?.['3'].inputs.text
+    expect(said).toMatch(/^w\d+$/)
+    for (let n = 0; n < 2; n++) {
+      fake.startNext()
+      fake.failRunning('boom')
+      await state(r, id, 'failed')
+      id = r.scheduler.retry({ jobIds: [id], gpu: 'both' }).jobIds[0]
+      await state(r, id, 'queued')
+      expect(fake.pending[0].graph?.['3'].inputs.text).toBe(said)
+    }
+    // kept with the queue, so also after a restart
+    expect(r.jobsFile().jobs).toMatchObject([{ id, pickId: first }])
+  })
+
+  it('runs the same snapshot with the same values, on own cards only, and not when the snapshot is gone', async () => {
+    const fake = new FlowComfy()
+    const r = rig([fake])
+    await r.scheduler.start()
+    const [id] = r.run(snapshot({ alone: true }))
+    await state(r, id, 'queued')
+    const sent = structuredClone(fake.pending[0].graph)
+    fake.startNext()
+    fake.failRunning('boom')
+    await state(r, id, 'failed')
+    const old = structuredClone(r.job(id).settings)
+    expect(() => r.scheduler.retry({ jobIds: [id], gpu: 'rental:rulz-studio-0a1b2c3d' })).toThrow()
+
+    // cancelled while it runs, and the server cannot be told yet: the retry waits for the machine
+    const [second] = r.scheduler.retry({ jobIds: [id], gpu: 'both' }).jobIds
+    expect(r.job(second).settings).toEqual(old)
+    await state(r, second, 'queued')
+    expect(fake.pending[0].graph?.['3'].inputs.seed).toBe(sent?.['3'].inputs.seed)
+    fake.startNext()
+    await state(r, second, 'running')
+    fake.failStops = true
+    await r.scheduler.cancel(second)
+    const [third] = r.scheduler.retry({ jobIds: [second], gpu: 'both' }).jobIds
+    await waitFor(() => !!r.job(third).waitReason)
+    expect(fake.pending).toHaveLength(0)
+    expect(r.jobsFile().stops).toMatchObject([{ jobId: second, exclusive: true }])
+    fake.failStops = false
+    await r.scheduler.refresh()
+    await r.scheduler.refresh()
+    await state(r, third, 'queued')
+    expect(r.jobsFile().exclusive).toEqual([third])
+    fake.startNext()
+    fake.failRunning('boom')
+    await state(r, third, 'failed')
+
+    rmSync(join(r.settings.libraryDir, 'Workflows'), { recursive: true })
+    const s = rig([fake], { root: await r.close().then(() => r.root) })
+    await s.scheduler.start()
+    expect(() => s.scheduler.retry({ jobIds: [third], gpu: 'both' })).toThrow()
+    expect(s.job(third).state).toBe('failed')
+  })
+})
+
 describe('filing what a workflow made', () => {
   it('brings every output in the form\'s order, a video with its facts, and nothing that is not its own', async () => {
     const { r } = await httpRig()

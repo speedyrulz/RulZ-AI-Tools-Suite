@@ -704,7 +704,8 @@ class AceStepAcousticStage(Stage):
             attention_mask=batch["attention_mask"].to(dtype),
             encoder_hidden_states=batch["encoder_hidden_states"].to(dtype),
             encoder_attention_mask=batch["encoder_attention_mask"].to(dtype),
-            context_latents=batch["context_latents"].to(dtype))
+            context_latents=batch["context_latents"].to(dtype),
+            use_cache=False)  # as in training; in eval mode it would keep every layer's keys and values
         return out[0].float()
 
     def reference_timesteps(self, n: int, gen: torch.Generator) -> torch.Tensor:

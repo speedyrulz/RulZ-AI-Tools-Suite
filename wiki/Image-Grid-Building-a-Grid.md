@@ -21,6 +21,27 @@ If some files or folders can't be opened (damaged, not a supported picture, gone
 the app lists them and adds the rest. Files of other types, such as text files, are skipped without a pop-up. If nothing
 else was dropped, the status line says *No supported image files found.*
 
+## Copy and paste
+
+**Ctrl+V** (or **Grid** > **Paste**) adds what you copied at the end of the grid:
+
+- **Files and folders** copied in File Explorer are added as if you dropped them. A single grid file opens.
+- **A picture** copied in another app (a screenshot, or *Copy image* in a browser) is added too. It can have at most
+  100 megapixels (and 65,535 pixels on a side). A copied link or address is never followed.
+
+If there are both files and a picture, the files are used, unless the app can't open any of them.
+
+A pasted picture is saved as a PNG named `Pasted <date> <time>.png` in `%APPDATA%\RulZ Image Grid\Pasted`, because a grid
+is made of files. When you [save the grid](#saving-and-opening-a-grid), it gets its own copy beside the grid file. To
+delete old ones, see [Clear pasted pictures](Image-Grid-Settings-and-Troubleshooting#pasted-pictures).
+
+**Ctrl+C** (or **Grid** > **Copy grid**) copies the finished grid as one picture, to paste in a chat, a document or an
+image editor. It looks as an export would. A copy has at most **40 megapixels**: a bigger grid is scaled down, and the
+bar at the bottom says so. A transparent background stays transparent in apps that can read it; others get it on white.
+To copy at a size you choose, use [Copy in the Export window](Image-Grid-Exporting#copying-instead-of-saving).
+
+While you're typing in a box, **Ctrl+C** and **Ctrl+V** copy and paste text in that box instead.
+
 ## Grids from folders
 
 To compare sets of pictures, keep each set in its own folder. Then:
@@ -52,6 +73,8 @@ more, choose the other.
   - **From folders…** (see above).
   - **Swap rows and columns:** turns the grid on its side, labels included. It's greyed out for a grid with more than
     100 rows.
+  - **By numbers in the names…:** lines the pictures up by what changes in their file names
+    (see [below](#by-numbers-in-the-names)).
   - **Sort A–Z:** puts the pictures in file-name order, the way people count (`img2` comes before `img10`), and closes
     any gaps. It goes by file name, even where you changed the text under a picture.
 - Click a picture to select it. The bar at the bottom shows its name, size and where it is on your PC. Click an
@@ -64,6 +87,50 @@ more, choose the other.
   [something would be lost](#saving-and-opening-a-grid)). Pictures that were still loading are dropped too. **Undo** brings the grid back.
 
 Removing a picture only takes it out of the grid. Your files are never changed or deleted.
+
+## By numbers in the names
+
+**Arrange** > **By numbers in the names…** lines up the pictures on the grid by what changes in their file names. It
+needs at least two pictures.
+
+For example, with the samples of a training run it puts the **steps across** and the **person, kind and sample number
+down**, with labels such as *Step 500*. A sample that is missing leaves an empty slot.
+
+### What it reads in the names
+
+It knows the names that RulzTrainer writes:
+
+- `step000500_1`
+- `step000500_face_1` (also `body`, or `check-<name>`)
+- `step000500_<person>_face_1`
+- `edit_<name>_step000500_1`
+
+Each of these can have a racer's name in front. These rules are used when at least half the names are like this.
+
+In other names, every number that changes can go across or down. It is named after the word before it (`cfg7` is
+*Cfg*), or else *Number*. Words that differ between the names can be a part too (**Text**).
+
+With any names, the folder is a part (**Folder**) when pictures that are otherwise the same are in different folders.
+
+It reads file and folder names, not the text you wrote under a picture.
+
+### Choosing Across and Down
+
+The window shows a preview of the grid. Pick one part for **Across** (or **Nothing (one column)**) and tick the parts
+that make the rows under **Down**. At first the steps go across, if they change
+and there are at most 100, and everything else is ticked.
+
+- If different pictures would land in the same slot, the window says **Tick … as well** and **OK** is greyed out until
+  you do.
+- A grid has at most **100 columns** and **10,000 slots**. If your choice needs more, put another part across.
+- A picture with the same parts as another one, or with a name that doesn't fit, goes in rows at the end. **None is
+  left out.**
+
+### What it changes
+
+It sets **Columns**, replaces your row and column labels with its own, and switches
+[Keep rows and columns](#empty-slots-and-keep-rows-and-columns) on. The text you wrote under a picture stays with the
+picture. **Undo** brings the old grid back.
 
 ## Empty slots and Keep rows and columns
 
@@ -88,10 +155,10 @@ labels. While it's on:
 
 **Ctrl+Z** undoes the last change to the grid. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. Both are also in the **Grid**
 menu (**Grid ▾** in the toolbar, or **Grid** in the new look's header), which names what will be undone.
-The same menu [saves and opens grids](#saving-and-opening-a-grid).
+The same menu [copies and pastes](#copy-and-paste), and [saves and opens grids](#saving-and-opening-a-grid).
 
-- It covers adding, moving, removing, sorting, swapping rows and columns, grids from folders, clearing, opening a grid,
-  finding missing pictures, the text under pictures, labels and layout options.
+- It covers adding, moving, removing, sorting, swapping rows and columns, arranging by numbers, grids from folders,
+  clearing, opening a grid, finding missing pictures, the text under pictures, labels and layout options.
 - It keeps up to 50 steps, until you close the app. Typing a label, or holding a number button, counts as one step.
 - While you're typing in a box, **Ctrl+Z** undoes your typing in that box instead.
 - A picture that undo brings back is read from its file again. If the file is gone, its tile says *File not found*.
@@ -111,6 +178,10 @@ pictures are added and the grid file is left out. Double-clicking it in File Exp
 A grid file ends in `.rulzgrid`. It holds the layout options, row and column labels, the text under pictures, empty slots,
 **Keep rows and columns**, and **where your pictures are**. It does **not** hold the pictures themselves, so keep them.
 You can move the grid file **together with its pictures** (the whole folder, for example) and it still finds them.
+
+[Pasted pictures](#copy-and-paste) are copied when you save, to a folder beside the grid file named after it:
+`my grid pictures` for `my grid.rulzgrid`. **Move the folder together with the grid file.**
+**Save grid as…** later on keeps using that first folder, so don't delete it with the first grid file.
 
 The title bar shows the file's name, with a `*` while there are changes that aren't saved.
 
@@ -151,7 +222,7 @@ screen load a sharper copy in the background, so they may look soft for a moment
 | Setting | What it does | Default |
 | --- | --- | --- |
 | Columns | How many pictures across (1 to 100). The rows follow from how many pictures there are. | 3 |
-| Keep rows and columns | Every picture stays in its row and column (see [above](#empty-slots-and-keep-rows-and-columns)). On for a grid from folders. | Off |
+| Keep rows and columns | Every picture stays in its row and column (see [above](#empty-slots-and-keep-rows-and-columns)). On for a grid from folders or arranged by numbers. | Off |
 | Padding (px) | The space between pictures and around the edge (0 to 5000). | 20, then set by **Auto-size** (below) when you add the first pictures, unless you set the padding or a text size yourself |
 | Background | White, Light gray, Dark gray, Black, or Transparent (PNG). Transparent shows as a checkerboard in the editor. | White |
 | Text color | **Auto** picks black or white to stand out on the background, or choose Black, White or Gray. | Auto |
