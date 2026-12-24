@@ -203,8 +203,13 @@ def files_in(folder: Path) -> dict[str, bytes]:
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob('*') if p.is_file()}
 
 
+def names_in(folder: Path) -> list[str]:
+    """Without a look inside: while a download runs, a file can be renamed between the two."""
+    return [p.relative_to(folder).as_posix() for p in folder.rglob('*')]
+
+
 def partial(folder: Path) -> list[str]:
-    return [p for p in files_in(folder) if p.endswith(('.incomplete', '.part'))]
+    return [p for p in names_in(folder) if p.endswith(('.incomplete', '.part'))]
 
 
 def test_killed_during_a_download_and_retried(runs, fake, tmp_path):
@@ -214,7 +219,7 @@ def test_killed_during_a_download_and_retried(runs, fake, tmp_path):
     pid, *jobs = runs.note('start-started')
     assert jobs[0][3] == 'bob'
     until(lambda: partial(target) and all((target / f'd/{n}.txt').exists() for n in 'ac')
-          and sum(p.endswith('.metadata') for p in files_in(target)) == 2)  # the library's notes, written after them
+          and sum(p.endswith('.metadata') for p in names_in(target)) == 2)  # the library's notes, written after them
     until(lambda: runs.list() and runs.list()[0]['user'] == 'bob')
     runs.kill(app, pid)
     (item,) = runs.list()
