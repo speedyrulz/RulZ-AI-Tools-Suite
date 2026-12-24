@@ -59,6 +59,8 @@ import type {
   ReExportOptions,
   ReOutcome,
   FileToolScope,
+  FolderProject,
+  FolderProjectEntry,
   ReExportResult,
   ReGenerateProgress,
   ReGenerateRequest,
@@ -223,6 +225,10 @@ export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBench
   'chatExport:training': (req: ChatTrainingExportRequest) => ChatTrainingExportResult | null
   'folders:list': () => string[]
   'folders:save': (folders: string[]) => void
+  /** The project settings of the chat folders that have any. Rejects when the file cannot be read; it is then never written until this succeeds. */
+  'folders:settings': () => FolderProjectEntry[]
+  /** Saves one folder's project settings; null, or settings that set nothing, forgets them. */
+  'folders:saveSettings': (folder: string, project: FolderProject | null) => void
 
   'mcp:getConfig': () => McpConfigState
   'mcp:saveConfig': (text: string) => McpServerStatus[]

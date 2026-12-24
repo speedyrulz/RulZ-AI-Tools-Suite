@@ -294,6 +294,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - **Per chat:** system prompt, sampling, thinking settings (on/off, reasoning effort, thinking budget), presets and
     JSON-schema structured output.
   - **Search** (0.99.0): by title and inside every chat from the box above the list, and with **Ctrl+F** in the open chat.
+  - **Project settings** on a folder (0.104.0): instructions, a preset, document folders and a preferred model that every new
+    chat made with the folder's **+** starts with.
   - **Adapter strengths per chat:** on/off and a 0–2 slider in the side panel (type a number for −4 to 4), applied per
     request without reloading. A change makes the model process the chat again from the start.
   - **DRY** stops the model repeating earlier passages, with sequence breakers such as character names.

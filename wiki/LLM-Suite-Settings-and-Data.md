@@ -120,6 +120,7 @@ Almost everything the app saves is in `%APPDATA%\RulZ LLM Suite` (usually `C:\Us
 | `conversations\` | One JSON file per chat |
 | `conversations-index.json` | A summary of each chat, so the chat list opens quickly; safe to delete, it is rebuilt |
 | `folders.json` | The names of your chat folders |
+| `folder-settings.json` | The [project settings](LLM-Suite-Chat#project-folders) of your chat folders (0.104.0+) |
 | `mcp.json` | MCP server configuration |
 | `re-data\` | Recorded [Reverse Engineering](LLM-Suite-Reverse-Engineering) sessions, one folder per chat (`api-<id>` for sessions from other apps) |
 | `re-practice\` | Work copies of practice-task programs; folders older than 30 days are removed at start (0.38.0+) |
