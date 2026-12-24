@@ -36,7 +36,7 @@ const ids = (prefix: string, n: number): string[] => Array.from({ length: n }, (
 function pictures(prefix: string, n: number, from = 0): ItemView[] {
   return ids(prefix, n).map((id, i) => {
     const url = art(from + i + 1, (from + i) % 11 === 3)
-    return { id, state: 'done', reason: null, from: null, caption: null, problems: [], thumb: url, full: url, more: { match: ((from + i) % 11 === 3 ? 0.52 : 0.7 + ((i * 7) % 28) / 100) } }
+    return { id, state: 'done', reason: null, from: null, caption: null, captionCut: false, problems: [], thumb: url, full: url, more: { match: ((from + i) % 11 === 3 ? 0.52 : 0.7 + ((i * 7) % 28) / 100) } }
   })
 }
 
@@ -97,7 +97,7 @@ function testItems(scored: boolean): ItemView[] {
           more.body = Math.round((q - 5) * 10) / 10
           more.combined = Math.round((0.7 * (q + 4) + 0.3 * (q - 5)) * 10) / 10
         }
-        out.push({ id: `${save}-${strength}-${pi}`, state: 'done', reason: null, from: null, caption: null, problems: [], thumb: url, full: url, more })
+        out.push({ id: `${save}-${strength}-${pi}`, state: 'done', reason: null, from: null, caption: null, captionCut: false, problems: [], thumb: url, full: url, more })
       })
     })
   })

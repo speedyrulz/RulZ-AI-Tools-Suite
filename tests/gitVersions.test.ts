@@ -108,7 +108,13 @@ describe('gitUpdate', () => {
   it('refuses a detached HEAD before changing anything', async () => {
     const { t, ran } = tools({}, { [SYMREF]: null })
     await expect(gitUpdate(t, 'C:\\app', URL, 'app/x', 'app-src-v')).rejects.toThrow(/not on a branch.*Check out app\/x/)
-    expect(ran).toEqual([])
+    expect(ran).toEqual(['git rev-parse HEAD'])
+  })
+
+  it("says that git can't read the folder instead of calling its HEAD detached", async () => {
+    const { t, ran } = tools({ 'git rev-parse HEAD': 128 }, { [SYMREF]: null })
+    await expect(gitUpdate(t, 'C:\\app', URL, 'app/x', 'app-src-v')).rejects.toThrow("Git can't read C:\\app. See the log")
+    expect(ran).toEqual(['git rev-parse HEAD'])
   })
 
   it('stops at a failed fetch', async () => {
@@ -139,7 +145,7 @@ describe('gitRollback', () => {
   it('refuses a detached HEAD before changing anything', async () => {
     const { t, ran } = tools({}, { [SYMREF]: null })
     await expect(gitRollback(t, 'C:\\app', URL, 'app-src-v1.2.0', 'app/x')).rejects.toThrow(/not on a branch/)
-    expect(ran).toEqual([])
+    expect(ran).toEqual(['git rev-parse HEAD'])
   })
 
   it('refuses before any change when tracked files have local changes', async () => {

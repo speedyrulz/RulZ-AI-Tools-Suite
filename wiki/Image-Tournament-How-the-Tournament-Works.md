@@ -39,14 +39,31 @@ The status line at the bottom of the window shows the round, which match you're 
 
 ## Undo
 
-**Undo** (`Ctrl+Z` or `Backspace`) steps back one match at a time, up to 500 picks. With *Move to Losers folder* or *Leave in place*, it also puts the image back where it was. Images you added after the pick stay in the tournament. After *Send to Recycle Bin* or *Delete permanently*, Undo is unavailable, because the app can't bring those files back. See [Options and Settings](Image-Tournament-Options-and-Settings).
+**Undo** (`Ctrl+Z` or `Backspace`) steps back one match at a time, up to 500 picks. With *Move to Losers folder* or *Leave in place*, it also puts the image back where it was. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it, because the app can't bring that file back. See [Options and Settings](Image-Tournament-Options-and-Settings).
 
 The undo history lasts until you close the app. After you resume a saved tournament, picks made before closing can't be undone (with *Move to Losers folder*, move the file back yourself).
 
 ## Saving and resuming
 
-Progress is saved a moment after every pick, and when the app closes. If you close the app mid-tournament, it offers to resume the next time it starts; answering **No** to that question discards the saved tournament. If saving fails (another program, such as a backup or sync tool, holds the file, or the folder is read-only or full), the app keeps trying and tells you once: after three failed tries in a row, or when you close it with the last save failed.
+Progress is saved a moment after every pick, and when the app closes. If you close the app mid-tournament, it offers to resume the next time it starts.
 
-If the app ended right after a pick had already moved, recycled or deleted its losing image (a Windows shutdown or a crash before the save), resuming records that pick for you, so that image doesn't count as missing. If some images can't be found when you resume (moved or deleted outside the app, or on a drive that isn't connected yet), the app says how many and asks whether to go on without them. **Yes** drops them from the bracket. **No** starts with an empty window but keeps the saved tournament until you start a new one, so you can connect the drive and start the app again. If you add images meanwhile, the app asks before they replace the kept tournament.
+| Question | Old look | New look | What it does |
+|---|---|---|---|
+| Resume your previous tournament? | **Yes** | **Resume** | Carries on where you were |
+| | **No** | **Start over** | **Deletes the saved tournament.** Your images aren't touched. |
+| | | Esc or the X | Keeps the saved tournament for later |
+| Some images can't be found | **Yes** | **Resume without them** | Drops them from the bracket |
+| | **No** | **Not now** | Keeps the saved tournament for later |
 
-Pictures sent to the app while these questions are open (with *Send to* or a second launch) wait for your answer: after **Yes** they join the resumed tournament, after **No** they start a new one. The saved tournament is never deleted without you choosing it. If another program has the file open at start-up, it is left alone for the next start. If it is damaged, or was saved by a newer version of the app, it is kept next to it as `tournament.txt.unreadable-<date>` and the app tells you.
+"For later" means the window opens empty and the saved tournament stays until you start a new one. Start the app again to be asked once more. If you add images meanwhile, the app asks before they replace it.
+
+<details>
+<summary>Missing images, crashes, failed saves and damaged files</summary>
+
+- **Missing images:** they were moved or deleted outside the app, or are on a drive that isn't connected yet. Choose **No** (**Not now**), connect the drive and start the app again.
+- **After a crash or a Windows shutdown:** if a pick had already moved, recycled or deleted its losing image but wasn't saved yet, resuming records that pick for you, so that image doesn't count as missing.
+- **If saving fails** (another program, such as a backup or sync tool, holds the file, or the folder is read-only or full), the app keeps trying and tells you once: after three failed tries in a row, or when you close it with the last save failed.
+- **Pictures sent to the app while these questions are open** (with *Send to* or a second launch) wait for your answer. If you resume, they join that tournament; otherwise they start a new one.
+- **The saved tournament is never deleted without you choosing it.** If another program has the file open at start-up, it is left alone for the next start. If it is damaged, or was saved by a newer version of the app, it is kept next to it as `tournament.txt.unreadable-<date>` and the app tells you.
+
+</details>

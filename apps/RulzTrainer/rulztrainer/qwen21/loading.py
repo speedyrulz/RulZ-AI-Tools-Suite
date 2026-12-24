@@ -23,7 +23,7 @@ from pathlib import Path
 import torch
 
 from ..config import TrainConfig
-from ..familycommon import auto_quant, pad_rows
+from ..familycommon import auto_quant, pad_rows, still_vae_cache_disabled
 from ..familycommon import gpu_gb as _gpu_gb
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
@@ -186,7 +186,8 @@ def encode_images(vae, images: torch.Tensor) -> torch.Tensor:
     them unpatched). An opaque alpha channel is added: the VAE is RGBA."""
     images = images.to(vae.device, vae.dtype)
     images = torch.cat([images, torch.ones_like(images[:, :1])], dim=1).unsqueeze(2)  # a one-frame RGBA video
-    z = vae.encode(images).latent_dist.mode()[:, :, 0].float()
+    with still_vae_cache_disabled(vae, "encoder"):
+        z = vae.encode(images).latent_dist.mode()[:, :, 0].float()
     mean, std = _stats(vae, z)
     return (z - mean) / std
 
@@ -195,7 +196,8 @@ def _decode(vae, latents: torch.Tensor) -> torch.Tensor:
     z = latents.to(vae.device, torch.float32)
     mean, std = _stats(vae, z)
     z = (z * std + mean).to(vae.dtype)
-    return vae.decode(z.unsqueeze(2), return_dict=False)[0][:, :3, 0]  # RGB: the alpha channel is dropped
+    with still_vae_cache_disabled(vae, "decoder"):
+        return vae.decode(z.unsqueeze(2), return_dict=False)[0][:, :3, 0]  # RGB: the alpha channel is dropped
 
 
 TILE_ABOVE_PX = 512 * 512  # decodes above this many pixels go through the VAE's tiles

@@ -22,12 +22,15 @@ from torch import nn
 from .. import quant as Q
 from ..config import TrainConfig
 from ..familycommon import gpu_gb as _gpu_gb
+from ..familycommon import select_hidden_states
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
 from .model import FiboTransformer
 from .prompts import PROMPT_TEMPLATE, TEXT_ENCODER_OUT_LAYERS, clean_prompt
 
 log = logging.getLogger("rulztrainer")
+
+BUNDLE_LAYERS = tuple(sorted({layer for layers in TEXT_ENCODER_OUT_LAYERS for layer in layers}))  # the states read
 
 TRANSFORMER_CLASSES = ("BriaFibo2Transformer2DModel",)
 # quantize the block projections (attention, feed-forward, cross-attention), the noise refiner and the Perceiver;
@@ -197,16 +200,17 @@ def prepare_vlm_image(image):
     return Image.fromarray(arr, mode="RGB")
 
 
-def _bundle_rows(hidden, rows: list[torch.Tensor]) -> list[torch.Tensor]:
-    """hidden_states -> one [6, S_i, 7680] bf16 CPU row per token row (the same RMS bundles as the text-only path)."""
-    dtype = torch.bfloat16
+def _bundle_rows(text_encoder, rows: list[torch.Tensor], **inputs) -> list[torch.Tensor]:
+    """One forward of the encoder on `inputs` -> one [6, S_i, 7680] bf16 CPU row per token row. The GPU holds only the
+    layers the bundles read, each until its unit-RMS copy is on the CPU, where the bundles are put together."""
+    hidden = select_hidden_states(text_encoder, BUNDLE_LAYERS, use_cache=False, **inputs)
     normalized = {}
-    for layer in sorted({layer for layers in TEXT_ENCODER_OUT_LAYERS for layer in layers}):
-        states = hidden[layer].float()
-        normalized[layer] = (states * torch.rsqrt(states.pow(2).mean(dim=-1, keepdim=True) + 1e-6)).to(dtype)
+    for layer in BUNDLE_LAYERS:
+        states = hidden.pop(layer).float()
+        states = (states * torch.rsqrt(states.pow(2).mean(dim=-1, keepdim=True) + 1e-6)).to(torch.bfloat16)
+        normalized[layer] = states.cpu()
     bundles = [torch.cat([normalized[layer] for layer in layers], dim=-1) for layers in TEXT_ENCODER_OUT_LAYERS]
-    feats = torch.stack(bundles, dim=1).cpu()  # [B, 6, S, 7680]
-    return [feats[i, :, : r.numel()].clone() for i, r in enumerate(rows)]
+    return [torch.stack([bundle[i, : r.numel()] for bundle in bundles]) for i, r in enumerate(rows)]
 
 
 def _image_token_id(text_encoder, processor) -> int:
@@ -260,15 +264,13 @@ def _encode_one_edit(text_encoder, processor, prompt: str, image, max_length: in
     if int(mm_token_type_ids.sum()) != sum(int(n) for n in counts):
         raise ValueError("image placeholder count does not match the image grids")
     device = _input_device(text_encoder)
-    hidden = text_encoder(
+    return _bundle_rows(
+        text_encoder, [input_ids[0]],
         input_ids=input_ids.to(device),
         pixel_values=pixels["pixel_values"].to(device=device, dtype=_vision_dtype(text_encoder)),
         image_grid_thw=grid.to(device),
         mm_token_type_ids=mm_token_type_ids.to(device),
-        output_hidden_states=True,
-        use_cache=False,
-    ).hidden_states
-    return _bundle_rows(hidden, [input_ids[0]])[0]
+    )[0]
 
 
 def _encode_edit_batch(text_encoder, processor, prompts: list[str], max_length: int,
@@ -315,16 +317,7 @@ def encode_prompts(text_encoder, processor, prompts: list[str], max_length: int 
                               return_tensors="pt", **extra)["input_ids"][0])
     ids, mask = moss_loading.right_pad(rows)
     device = _input_device(text_encoder)
-    hidden = text_encoder(input_ids=ids.to(device), attention_mask=mask.to(device),
-                          output_hidden_states=True).hidden_states
-    dtype = torch.bfloat16
-    normalized = {}
-    for layer in sorted({layer for layers in TEXT_ENCODER_OUT_LAYERS for layer in layers}):
-        states = hidden[layer].float()
-        normalized[layer] = (states * torch.rsqrt(states.pow(2).mean(dim=-1, keepdim=True) + 1e-6)).to(dtype)
-    bundles = [torch.cat([normalized[layer] for layer in layers], dim=-1) for layers in TEXT_ENCODER_OUT_LAYERS]
-    feats = torch.stack(bundles, dim=1).cpu()  # [B, 6, S, 7680]
-    return [feats[i, :, : r.numel()].clone() for i, r in enumerate(rows)]
+    return _bundle_rows(text_encoder, rows, input_ids=ids.to(device), attention_mask=mask.to(device))
 
 
 def encode_prompt(text_encoder, processor, prompt: str, max_length: int = 4096, image=None) -> torch.Tensor:

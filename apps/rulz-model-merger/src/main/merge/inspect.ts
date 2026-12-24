@@ -593,6 +593,9 @@ export function checkMerge(input: {
   if (needC && named(c) && named(a) && c!.info.name === a!.info.name) {
     problems.push('C is the same file as A. Choose a different model C.')
   }
+  if (needC && named(c) && named(b) && c!.info.name === b!.info.name) {
+    problems.push('C is the same file as B, so there is no difference to add. Choose a different model C.')
+  }
 
   const labelled: Array<[string, Source | null, boolean]> = [
     ['A', a, true],

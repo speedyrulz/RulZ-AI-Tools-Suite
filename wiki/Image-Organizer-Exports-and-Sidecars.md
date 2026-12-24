@@ -15,10 +15,10 @@ Saves one picture for each of a person's faces, ready for LoRA training. Right-c
 
 ## Export for a family tree
 
-Copies a named person's photos into a folder you can add to any family-tree program. Right-click the person, or use **Export** on their page, and choose **Export for family tree...** The originals stay where they are. The folder gets:
+Copies a named person's photos and videos into a folder you can add to any family-tree program. Right-click the person, or use **Export** on their page, and choose **Export for family tree...** The originals stay where they are. The folder gets:
 
-- the photos, named with the date they were taken, such as `Anna_2019-06-02_IMG_1.jpg` (`undated` when the photo has no date inside it)
-- `portrait.jpg`, their profile photo cropped to face and shoulders
+- the photos and videos, named with the date they were taken, such as `Anna_2019-06-02_IMG_1.jpg` (`undated` when the photo has no date inside it)
+- `portrait.jpg`, their profile photo cropped to face and shoulders (it needs a photo of them; there is none for someone who is only in videos)
 - `photos.csv`, which opens in Excel: file, date taken, original path, other named people in the photo, and albums
 
 ## Where exports can go

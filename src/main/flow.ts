@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { findApp } from '@shared/catalog'
 import { jobOk, obj, type Obj } from '@shared/flow/contract'
@@ -119,17 +119,36 @@ export class Flow {
     if (!w) throw new Error('This workflow has a step that does not fit the others.')
     const folder = join(parent, w.name)
     if (!sendPathOk('folder', folder)) throw new Error(`A workflow cannot be kept in ${folder}. Choose another folder.`)
-    await mkdir(parent, { recursive: true })
+    // Read before anything is made: a list that cannot be read now must not leave a folder that blocks the name.
+    const runs = await this.runs()
+    await mkdir(parent, { recursive: true }).catch(() => {
+      throw new Error(`The folder ${parent} cannot be made or reached. Check that its drive is there, or choose another folder in the settings of the Workflows window.`)
+    })
     await mkdir(folder).catch((e: NodeJS.ErrnoException) => {
       throw new Error(e.code === 'EEXIST' ? `There is already a folder ${folder}. Choose another name.` : `The folder ${folder} cannot be made.`)
     })
-    await mkdir(join(folder, 'requests'))
-    const apps = Object.fromEntries(appsOf(w).map((id) => [id, this.version(id)]))
-    realDisk.writeJson(join(folder, 'approval.json'), { version: 1, at: this.now(), apps })
-    const runs = await this.runs()
-    this.writeRuns([...runs, folder])
-    // Last: a folder without it is not a workflow.
-    realDisk.writeJson(join(folder, 'workflow.json'), w)
+    let listed = false
+    try {
+      await mkdir(join(folder, 'requests'))
+      const apps = Object.fromEntries(appsOf(w).map((id) => [id, this.version(id)]))
+      realDisk.writeJson(join(folder, 'approval.json'), { version: 1, at: this.now(), apps })
+      this.writeRuns([...runs, folder])
+      listed = true
+      // Last: a folder without it is not a workflow.
+      realDisk.writeJson(join(folder, 'workflow.json'), w)
+    } catch {
+      // Taken back, so the same name can be tried again. The folder is certainly this call's own: mkdir above, without
+      // `recursive`, fails on one that was there.
+      await rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+      if (listed) {
+        try {
+          this.writeRuns(runs)
+        } catch {
+          // A folder in the list that is not there is skipped.
+        }
+      }
+      throw new Error(`The files of the workflow cannot be written to ${folder}. Check that its drive has free space and can be written to, then try again.`)
+    }
     return folder
   }
 

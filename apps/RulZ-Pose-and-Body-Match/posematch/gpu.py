@@ -55,10 +55,25 @@ class Card:
 # --------------------------------------------------------------------------------------------
 
 
+def _nvidia_smi_path() -> str:
+    """The program to start for `nvidia-smi`. On Windows always a full path: for a bare name Windows
+    looks in the current folder first, which can be a folder of downloaded pictures."""
+    if os.name != "nt":
+        return "nvidia-smi"
+    system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    old_drivers = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "NVIDIA Corporation", "NVSMI")
+    on_path = [p.strip('"') for p in os.environ.get("PATH", "").split(os.pathsep)]
+    for folder in (system32, old_drivers, *on_path):
+        exe = os.path.join(folder, "nvidia-smi.exe")
+        if os.path.isabs(folder) and os.path.isfile(exe):
+            return exe
+    return os.path.join(system32, "nvidia-smi.exe")  # not there: starting it says "not found"
+
+
 def _nvidia_smi_csv() -> str:
     """The raw CSV text of `nvidia-smi`. The only place that starts a process; tests replace it."""
     cmd = [
-        "nvidia-smi",
+        _nvidia_smi_path(),
         "--query-gpu=index,name,uuid,memory.free,memory.total",
         "--format=csv,noheader,nounits",
     ]
