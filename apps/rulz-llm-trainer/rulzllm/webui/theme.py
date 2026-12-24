@@ -29,6 +29,9 @@ PALETTE = {
     "light": {"accent": "#ED000D", "border": "#D9D9DE", "muted": "#5F6068", "faint": "#68696f", "text": "#111114",
               "surface": "#F5F5F7", "deep": "#F5F5F7"},
 }
+# The design guide's chart colors for several series, always in this order. Red is never data.
+PALETTE["dark"].update(chart_1="#338ced", chart_2="#e76624", chart_3="#00a888", chart_4="#9887ef", chart_5="#d28e05")
+PALETTE["light"].update(chart_1="#257de0", chart_2="#f47230", chart_3="#00b894", chart_4="#6a4ce2", chart_5="#f2a600")
 
 CSS = r'''
 :root {
@@ -304,6 +307,20 @@ EXTRA_CSS = r'''
 .q-item--active { color: var(--rz-heading); }
 .q-radio__inner--truthy, .q-toggle__inner--truthy { color: var(--rz-red); }
 .q-checkbox__inner--truthy { color: var(--rz-red); }
+
+/* a sample as the model sees it: trained parts have the design guide's ok-bg fill and an underline, the rest is muted,
+   so the two differ without colour too */
+:root { --rz-ok-bg: #143a24; }
+body.body--light { --rz-ok-bg: #dcf5e4; }
+.rz-sample-text { background: var(--rz-deep); padding: 12px 20px; overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; font-family: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 13px; line-height: 1.8; }
+.rz-trained { background: var(--rz-ok-bg); color: var(--rz-text); text-decoration: underline;
+  text-decoration-color: var(--rz-ok); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.rz-untrained { color: var(--rz-muted); }
+.rz-sample-text .rz-trained, .rz-sample-text .rz-untrained { display: inline; }
+.rz-sample-text .rz-part { display: block; margin-bottom: 8px; padding-left: 8px; border-left: 3px solid var(--rz-ok); }
+.q-table tbody td.rz-cell-wrap { white-space: normal; overflow-wrap: anywhere; }
 '''
 
 

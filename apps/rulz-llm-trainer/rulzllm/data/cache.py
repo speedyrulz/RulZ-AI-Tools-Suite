@@ -96,12 +96,12 @@ def code_identity() -> dict:
     return {"format": CACHE_FORMAT, "fingerprint_version": FINGERPRINT_VERSION, "code": code, "versions": versions}
 
 
-def source_files(path, kind: str) -> dict:
+def source_files(path, kind: str, detect: str = "head") -> dict:
     """What the build reads for one configured source: {"kind", "read" (the resolved path), "files": [[name,
     sha256], ...]}. Raises rulzllm.data.DataError for a source the build would refuse."""
     from . import formats
 
-    resolved, target = formats.resolve(path, kind)
+    resolved, target = formats.resolve(path, kind, detect)
     target = Path(target)
     files: list[list[str]] = []
     if resolved == "text" and target.is_dir():
@@ -159,7 +159,7 @@ def cache_key(cfg_data, tokenizer, *, max_tokens: int) -> str | None:
         return None
     material = {
         "code": code_identity(),
-        "sources": [source_files(s.path, s.kind) for s in cfg.sources],
+        "sources": [source_files(s.path, s.kind, cfg.detect) for s in cfg.sources],
         "tokenizer": tok,
         "chat_template": getattr(tokenizer, "chat_template", None),
         "data": _config_without_paths(cfg),
@@ -344,6 +344,43 @@ def load(cache_dir, key: str, cfg_data, tokenizer, *, max_tokens: int):
     except Exception as e:  # noqa: BLE001  (unreadable, truncated, wrong types: rebuilt, never trusted)
         raise CacheInvalid(f"{type(e).__name__}: {e}") from None
     return DatasetBuild(train=train, held_out=held_out, report=report, fingerprint=fp)
+
+
+def held_out_key(cache_dir, fingerprint: str) -> str | None:
+    """rulzllm.data.held_out_key of the build with this data fingerprint, from its entry in `cache_dir`; None when no
+    entry has it (or it cannot be read) and when the build held nothing out. Never raises, and imports neither torch
+    nor the tokenizer. Only the held-out samples' tokens are read, so a large cache takes no longer."""
+    from . import _held_out_hash
+
+    try:
+        from safetensors import safe_open
+
+        for meta_path in sorted(Path(cache_dir).glob("*.json")):
+            try:
+                doc = json.loads(meta_path.read_text(encoding="utf-8"))
+                payload = doc["payload"]
+                if (doc["format"] != CACHE_FORMAT or payload["fingerprint"] != fingerprint
+                        or doc["sha256"] != _sha256_json(payload)):
+                    continue
+                arr_path = meta_path.with_suffix(".safetensors")
+                if arr_path.stat().st_size != int(payload["arrays"]["size"]):
+                    continue
+                rows = payload["samples"]
+                held = [i for i, row in enumerate(rows) if row[6] == "held_out"]
+                if not held:
+                    return None
+                with safe_open(str(arr_path), framework="np") as f:
+                    offsets = f.get_tensor("offsets")
+                    ids, labels = f.get_slice("input_ids"), f.get_slice("labels")
+                    return _held_out_hash((str(rows[i][0]),
+                                           ids[int(offsets[i]):int(offsets[i + 1])].astype("<i4").tobytes(),
+                                           labels[int(offsets[i]):int(offsets[i + 1])].astype("<i4").tobytes())
+                                          for i in held)
+            except Exception as e:  # noqa: BLE001  (a damaged entry, or one being replaced: another may do)
+                log.debug("Data cache %s is not readable: %s", meta_path, e)
+    except (OSError, ImportError):
+        pass
+    return None
 
 
 # ------------------------------------------------------------------------------------------------ the hook

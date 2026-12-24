@@ -3,7 +3,7 @@
 Check data runs `python -m rulzllm.prepare <cfg> --out report.json` (the tokenizer only: no weights, no GPU, so it can
 run while another run trains) and shows what the data layer made of the files: rows read, refused by reason, kept,
 cut, dropped, the train / held-out split, how many assistant turns will be trained, and a length histogram with the
-max_tokens line.
+max_tokens line. The same run writes every sample as text (--inspect), which the card shows below (inspect_view).
 """
 from __future__ import annotations
 
@@ -11,20 +11,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
 from nicegui import ui
 
 from . import runconfig, state
 from .frame import frame, notify_error, notify_ok
+from .inspect_view import InspectView, note, reason_text
 from .jobs import check_dir, tail_lines
 from .theme import button
 from .widgets import bound_fields, card, file_input, folder_input, page_title, show_error
 
-REASON_TEXT = {
-    "bad_tool_call_arguments": "Tool-call arguments are not a JSON object",
-    "over_limit": "Longer than the limit (dropped)", "too_long": "Longer than the limit (dropped)",
-    "not_prefix_stable": "Template is not prefix-stable", "template not prefix-stable": "Template is not prefix-stable",
-}
 MAX_LOG_LINES = 12
+# the form fields a check's samples depend on: the model (its tokenizer) and the data settings
+DATA_FIELDS = ("model_path", "model_revision", "sources", "max_tokens", "long_sessions", "held_out_every",
+               "held_out_ids", "text_window", "text_overlap")
 
 
 def progress_lines(text: str, lines: int = MAX_LOG_LINES) -> str:
@@ -43,10 +43,6 @@ def fmt_int(v: Any) -> str:
         return f"{int(v):,}"
     except (TypeError, ValueError):
         return "-"
-
-
-def reason_text(key: str) -> str:
-    return REASON_TEXT.get(key) or str(key).replace("_", " ").capitalize()
 
 
 def report_numbers(report: dict | None) -> dict[str, Any]:
@@ -101,6 +97,38 @@ def step_shape_lines(shape: dict | None, *, from_check: bool = False) -> list[st
     if not bits:
         return []
     return [("From the last data check: " if from_check else "") + ", ".join(bits) + "."]
+
+
+def task_row_lines(report: dict | None) -> list[str]:
+    """A line per source read as RE sessions only because a task id turned up after the rows that decide the format."""
+    lines = []
+    for s in (report or {}).get("sources") or []:
+        if s.get("first_task_row") and s.get("kind") == "re":
+            name = Path(str(s.get("file") or s.get("path") or "")).name
+            lines.append(f"Task IDs first appear at row {s['first_task_row']} of {name}, so it is read as RE sessions.")
+    return lines
+
+
+def _data_part(raw: dict) -> tuple:
+    model = raw.get("model") or {}
+    return model.get("path"), model.get("revision"), raw.get("data")
+
+
+def data_settings_changed(form: dict, checked: dict) -> bool:
+    """Whether the form's model or data settings differ from `checked`, the config a data check ran on."""
+    try:
+        now = runconfig.to_raw({**runconfig.form_defaults(""), **{k: form[k] for k in DATA_FIELDS if k in form}}, ".")
+    except runconfig.FormError:
+        return True
+    return _data_part(now) != _data_part(checked)
+
+
+def checked_config(work: Path) -> dict | None:
+    try:
+        raw = yaml.safe_load((work / "config.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    return raw if isinstance(raw, dict) else None
 
 
 def histogram_options(report: dict | None, palette: dict[str, str]) -> dict:
@@ -203,6 +231,8 @@ def render_report(box: ui.element, report: dict | None, palette: dict[str, str],
         if n["fingerprint"]:
             ui.label(f"Data fingerprint {n['fingerprint'][:16]}: a resume refuses a run whose data changed.") \
                 .classes("rz-hint")
+        for line in task_row_lines(report):
+            note(line)
 
 
 def show_problem(problem: runconfig.ConfigProblem | None, registry: dict[str, ui.element]) -> bool:
@@ -299,7 +329,11 @@ def build() -> None:
             with log_box:
                 log_label = ui.label("")
             log_box.set_visibility(False)
+            stale = note("The data settings changed since this check. The result and the samples below are from the "
+                         "earlier settings. Check again to see the new ones.", "warning", "rz-warn").mark("check-stale")
+            stale.set_visibility(False)
             report_box = ui.column().classes("w-full gap-3")
+            samples_view = InspectView(lambda: st.prep.inspect_dir)
 
         def start_check() -> None:
             form["output_root"] = str(st.output_root())
@@ -314,6 +348,8 @@ def build() -> None:
                 return
             holder["shown"] = None
             report_box.clear()
+            samples_view.clear()
+            stale.set_visibility(False)
             notify_ok("Checking the data.")
             refresh()
 
@@ -324,6 +360,10 @@ def build() -> None:
             check_btn.set_enabled(not running)
             work = st.prep.current_job_dir()
             if running:
+                if holder.get("shown") is not None:  # started in another tab: these samples are about to go
+                    holder["shown"] = None
+                    samples_view.clear()
+                stale.set_visibility(False)
                 status.set_text("Checking the data...")
                 log_box.set_visibility(True)
                 log_label.set_text(progress_lines(st.prep.tail(400)))
@@ -338,7 +378,11 @@ def build() -> None:
                 key = (str(work), (work / "report.json").stat().st_mtime if (work / "report.json").exists() else 0)
                 if holder.get("shown") != key:
                     holder["shown"] = key
+                    holder["checked"] = checked_config(work)
                     render_report(report_box, report, look.palette, holder)
+                    samples_view.expect(work, report)
+                checked = holder.get("checked")
+                stale.set_visibility(checked is not None and data_settings_changed(form, checked))
                 status.set_text("Result of the last check (" + fmt_when(work / "report.json") + "): this is what "
                                 "the trainer makes of the files. Check again after changing the form.")
             else:
@@ -353,7 +397,12 @@ def build() -> None:
                 chart.options.update(histogram_options(st.prep.result(), look.palette))
                 chart.update()
 
+        async def tick() -> None:
+            refresh()
+            await samples_view.load()  # off the event loop; nothing to do unless a new result came in
+
         look.on_change(on_look)
         refresh()
-        ui.timer(1.0, refresh)
+        ui.timer(0.1, samples_view.load, once=True)  # after a reload the samples come back at once
+        ui.timer(1.0, tick)
         ui.timer(2.0, st.save_form)

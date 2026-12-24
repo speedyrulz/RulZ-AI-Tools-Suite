@@ -501,6 +501,7 @@ def config_changes(saved: dict, cfg) -> list[str]:
         if isinstance(out.get("data.sources"), list):  # only the kinds count, as in training_hash: a file may move
             out["data.sources"] = [{"kind": s.get("kind") if isinstance(s, dict) else None}
                                    for s in out["data.sources"]]
+        out.setdefault("data.detect", rcfg.DataConfig.detect)  # (left out of a config at its default)
         return out
 
     now = flat(json.loads(json.dumps(rcfg.to_dict(cfg), default=str)))

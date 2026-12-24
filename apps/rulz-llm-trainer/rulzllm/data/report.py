@@ -7,7 +7,9 @@ Per source: rows read; refused by reason; kept (rows that became samples); sampl
 for text); cut at a turn, middle dropped, dropped for length; train / held out; assistant turns (total, trained, not
 prefix-stable, cut off); trained tokens; length statistics of the kept samples; and a histogram of every rendered
 row's whole length (before any cut) with bucket edges up to and past the limit, so the Data page can draw the limit
-line. Invariants the tests check: read == kept + sum(refused); samples == train + held_out; for kept conversations,
+line. `first_task_row` is there only when `kind: auto` saw no task id in a file's first rows but a later row has one:
+with kind `re` the search (data.detect: all) found it, with kind `chat` (data.detect: head) the file's task ids are not
+used. Invariants the tests check: read == kept + sum(refused); samples == train + held_out; for kept conversations,
 turns total == trained + not prefix-stable + cut off.
 """
 from __future__ import annotations
@@ -63,6 +65,7 @@ class SourceReport:
         self.full_lengths: list[int] = []      # every rendered row (or text document), before any cut
         self.sample_lengths: list[int] = []    # every kept sample (or window)
         self.extra: dict = {}
+        self.first_task_row: int | None = None  # the first task id is past the rows that decide the format
 
     def refuse(self, reason: str, full_length: int | None = None) -> None:
         """A row (or document) that gives no sample; its whole length still goes into the histogram when known."""
@@ -112,6 +115,8 @@ class SourceReport:
                "tokens": {k: int(self.tokens[k]) for k in TOKENS},
                "lengths": length_stats(self.sample_lengths),
                "histogram": histogram(self.full_lengths, max_tokens)}
+        if self.first_task_row is not None:
+            out["first_task_row"] = int(self.first_task_row)
         if self.extra:
             out[self.kind] = dict(self.extra)
         return out

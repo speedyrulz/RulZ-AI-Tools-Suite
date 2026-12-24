@@ -225,6 +225,9 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
             "held_out": {"every": _num(form, "held_out_every", "Hold out one in", integer=True), "ids": held_ids},
             "text_window": _num(form, "text_window", "Text window", integer=True),
             "text_overlap": _num(form, "text_overlap", "Text overlap", integer=True),
+            # Not a form field: every new run searches a whole file for task ids. A resume never comes through here (it
+            # uses the run's own config.yaml), so a run made with the older rule keeps it.
+            "detect": "all",
         },
         "lora": {"rank": _num(form, "rank", "LoRA rank", integer=True), "alpha": _num(form, "alpha", "LoRA alpha"),
                  "rslora": bool(form.get("rslora")), "targets": targets, "exclude": _list(form.get("exclude"))},

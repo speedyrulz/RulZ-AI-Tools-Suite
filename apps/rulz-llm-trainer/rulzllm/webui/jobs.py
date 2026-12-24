@@ -18,6 +18,7 @@ The kinds of job and their commands (run with the app folder as the working fold
     export     python -m rulzllm.export <job> --step N --gguf [--check] --out <dir>        GPU group (the logits check
                                                                                            uses a lot of RAM)
     data check python -m rulzllm.prepare <cfg> --out <dir>/report.json                     CPU, may run beside training
+                                       --inspect <app folder>/data_inspection
     fit plan   python -m rulzllm.fitplan <cfg>                                             CPU, may run beside training
 
 `force_stop()` ends a helper job's process and its children at once (the fit check and the export cannot read the STOP
@@ -57,6 +58,7 @@ CONSOLE_FILE = "console.log"  # the process's stdout and stderr, kept apart from
 STATUS_FILE = "status.json"
 STOP_FILE = "STOP"
 CHECKS_DIR = "_checks"  # <output root>/_checks/<kind>-<stamp>/: a check's config, log and result (never a run)
+INSPECT_DIR = "data_inspection"  # <app folder>/: the samples of the newest data check, for the Data page
 EXPORTS_DIR = "exports"  # <run>/exports/step-<N>-<stamp>/: what the Export page wrote (the trainer's own is export/)
 # states the trainer writes (rulzllm.status.STATES); the first group means "a process is working"
 ACTIVE_STATES = ("starting", "preparing", "downloading", "loading", "calibrating", "training", "evaluating",
@@ -406,8 +408,9 @@ def train_command(config: str | Path, job_dir: str | Path, resume: bool = False)
     return cmd + ["--resume"] if resume else cmd
 
 
-def prepare_command(config: str | Path, out: str | Path) -> list[str]:
-    return [sys.executable, "-m", "rulzllm.prepare", str(config), "--out", str(out)]
+def prepare_command(config: str | Path, out: str | Path, inspect: str | Path | None = None) -> list[str]:
+    cmd = [sys.executable, "-m", "rulzllm.prepare", str(config), "--out", str(out)]
+    return cmd + ["--inspect", str(inspect)] if inspect else cmd
 
 
 def fit_check_command(config: str | Path, out: str | Path) -> list[str]:
@@ -991,17 +994,23 @@ class ToolJob(JobManager):
 
 
 class DataCheckJob(ToolJob):
-    """`python -m rulzllm.prepare <cfg> --out report.json`: tokenizer only, CPU. Runs beside training."""
+    """`python -m rulzllm.prepare <cfg> --out report.json --inspect <inspect_dir>`: tokenizer only, CPU. Runs beside
+    training. The inspection has one folder of its own, so only the newest check's samples are kept."""
 
     kind = "data check"
     lock_name = None
     record_name = ".webui_prep_job.json"
     log_name = "prepare.log"
-    default_command = staticmethod(lambda config, work_dir, out: prepare_command(config, out))  # type: ignore[assignment]  # noqa: E731
+    default_command = staticmethod(  # type: ignore[assignment]
+        lambda config, work_dir, out, inspect: prepare_command(config, out, inspect))
     result_name = "report.json"
 
+    @property
+    def inspect_dir(self) -> Path:
+        return (self.folder or app_dir()) / INSPECT_DIR
+
     def start(self, work_dir, config_text=None, **kwargs):  # type: ignore[override]
-        return super().start(work_dir, config_text, out=Path(work_dir) / self.result_name)
+        return super().start(work_dir, config_text, out=Path(work_dir) / self.result_name, inspect=self.inspect_dir)
 
     def result(self) -> dict | None:
         p = self.result_path(self.result_name)
