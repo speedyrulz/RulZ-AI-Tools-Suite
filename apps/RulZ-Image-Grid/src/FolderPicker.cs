@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -13,15 +14,20 @@ namespace RulZImageGrid
     static class FolderPicker
     {
         /// <summary>The picked folders, or null when it was cancelled.</summary>
-        public static string[] Ask(Window owner)
+        public static string[] Ask(Window owner) => Ask(owner, AllowMultiSelect, "Pick the folders, or the folder they are in", "Use folders");
+
+        /// <summary>The one folder that was picked, or null when it was cancelled.</summary>
+        public static string AskOne(Window owner, string title) => Ask(owner, 0, title, "Use folder")?.FirstOrDefault();
+
+        static string[] Ask(Window owner, uint several, string title, string okLabel)
         {
             var dialog = (IFileOpenDialog)new FileOpenDialogClass();
             try
             {
                 dialog.GetOptions(out uint options);
-                dialog.SetOptions(options | PickFolders | ForceFileSystem | AllowMultiSelect | PathMustExist | NoChangeDir);
-                dialog.SetTitle("Pick the folders, or the folder they are in");
-                dialog.SetOkButtonLabel("Use folders");
+                dialog.SetOptions(options | PickFolders | ForceFileSystem | several | PathMustExist | NoChangeDir);
+                dialog.SetTitle(title);
+                dialog.SetOkButtonLabel(okLabel);
                 int result;
                 ComponentDispatcher.PushModal();
                 try { result = dialog.Show(new WindowInteropHelper(owner).Handle); }
