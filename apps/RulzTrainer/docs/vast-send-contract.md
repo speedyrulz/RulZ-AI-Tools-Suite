@@ -321,9 +321,13 @@ their code and docstrings for the exact shapes. `rulz_send.py` offers (the UI us
   (the `send.lock`), `step()` for a loop (does nothing unless it holds; runs `market.settle()` and `tick()`), `tick()`.
 - `preview(config, root, gpus=1) -> rulz_plan.SendPlan` (slow: file system; call it off the page's thread).
 - `instances() -> [{"id", "gpu_name", "num_gpus", "gpu_ram_mb", "per_hour", "dph_total", "storage_per_hour", "status",
-  "label", "ours", "is_rulz", "selectable", "reason", "free_gb", "version", "job", "waiting", "sends"}]`: vast.ai's list
-  joined with the Fleet's last look. selectable: running RulZ Trainer instances, or ones that can be started
-  (status stopped / exited; `reason` "stopped: starting it bills $X/hour").
+  "label", "ours", "is_rulz", "selectable", "reason", "free_gb", "version", "ignore_masks", "job", "waiting",
+  "sends"}]`: vast.ai's list joined with the Fleet's last look. `ignore_masks`: whether the Trainer there knows
+  ignored areas (null: not looked at yet). `create` refuses datasets with ignored areas for one that says false,
+  unless `update` is on; the `files` step looks again. The Fleet's dispatch and the agent's `start`
+  (`--ignored-areas`, or masks in the dataset there) refuse such a run too, so the queue gives it to the next
+  instance. selectable: running RulZ Trainer instances, or ones that can be started (status stopped / exited; `reason`
+  "stopped: starting it bills $X/hour").
 - `create(job, config, root, *, instance=None, start=False, rent=None, choices=None, after="stop", idle_minutes=60,
   update=False) -> send`. `rent = {"offer": Offer or row, "filters", "template", "disk", "bid"}`; exactly one of
   instance / rent. `choices = {path: {"how": "upload"|"bucket"|"standard", "bucket": "user/name"}}`. Called from the

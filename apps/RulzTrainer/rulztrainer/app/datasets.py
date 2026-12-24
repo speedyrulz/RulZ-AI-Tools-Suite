@@ -25,7 +25,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 
-from rulztrainer import caption_text
+from rulztrainer import caption_text, ignoremask
 
 from .security import ApiError
 
@@ -58,6 +58,9 @@ EXCLUSIVE = frozenset({"delete", "hf", "move", "bulk"})
 PAIRS = frozenset({("copy", "check"), ("check", "copy"), ("look", "marks"), ("marks", "look")})
 SHARED = frozenset({"marks"})  # (two marks writes may overlap: the write guard puts them one after the other)
 LINK_OUT = "The caption file is a link out of the dataset: it is not read or written."
+MASK_LINK = "The ignored areas of this picture are a link out of the dataset: they are not read or written."
+MASK_OLD = "The picture was changed after its areas were painted, so they are not used. Paint them again."
+MASK_BAD = "The file with the ignored areas cannot be read, so they are not used. Paint them again."
 
 
 def clash(kind: str, other: str) -> bool:
@@ -388,6 +391,7 @@ class Datasets:
         self._media_lock = threading.Lock()
         self._known: tuple | None = None  # (monotonic time, the datasets folder's change time, owned entries)
         self._known_lock = threading.Lock()
+        self._masks: dict = {}  # a photo's and its mask's path, size and time -> ignored()'s answer
         self._uploads: dict = {}  # (dataset id, upload id) -> the target was there before the first piece
         self._uploads_lock = threading.Lock()
 
@@ -750,6 +754,7 @@ class Datasets:
                          "caption": self.caption_of(img, wins, folder, root),
                          "refs": {"face": key in refs["face_refs"], "body": key in refs["body_refs"]},
                          "look": looks.get(name), "flags": [] if moved else flags.get(name, []),
+                         **self.ignored(folder, img),
                          **({"moved": True} if moved else {})})
         pairs = api.edit_pairs(folder, cdir, imgs)
         out = {"total": len(imgs), "matching": len(found), "offset": offset, "pictures": pics,
@@ -838,6 +843,119 @@ class Datasets:
             if warn:
                 out["warning"] = status
             return out
+
+    # ---- ignored areas (ignoremask.py): the parts of a photo painted over, which add nothing to the training loss
+    def ignored(self, folder: str, img: Path) -> dict:
+        """A picture's card: {"ignored": the share of it (0..1) that is painted over, null for none}, and with a mask
+        that a run would not use "ignored_problem", why."""
+        path = ignoremask.mask_path(folder, rel_name(img, folder))
+        try:
+            m = path.stat()
+        except (OSError, ValueError):
+            return {"ignored": None}
+        try:
+            p = img.stat()
+            key = (str(path), m.st_size, m.st_mtime_ns, p.st_size, p.st_mtime_ns)
+        except OSError:
+            return {"ignored": None}
+        got = self._masks.get(key)
+        if got is None:
+            try:
+                mask = ignoremask.load(Path(folder), img)
+                got = {"ignored": round(mask.ignored, 4) if mask is not None else None}
+            except ignoremask.Outdated:
+                got = {"ignored": None, "ignored_problem": MASK_OLD}
+            except Exception:  # noqa: BLE001 - a broken mask or photo: the card still shows
+                got = {"ignored": None, "ignored_problem": MASK_BAD}
+            if len(self._masks) > 4096:
+                self._masks.clear()
+            self._masks[key] = got
+        return dict(got)
+
+    @staticmethod
+    def _photo_tag(img: Path) -> str:
+        """Which version of a photo is there now, for the mask editor: another photo of the same pixel size saved over it
+        while the editor is open must not get the areas painted on the first."""
+        st = img.stat()
+        return f"{st.st_size}-{st.st_mtime_ns}"
+
+    def _mask_of(self, ident: str, name) -> tuple[dict, Path, Path, tuple[int, int, int], str]:
+        """(the dataset, the picture, its mask file, the picture's facts, its tag) for the mask routes."""
+        e, img = self.picture(ident, name, fresh=True)
+        path = ignoremask.mask_path(e["abs"], rel_name(img, e["abs"]))
+        if not inside(path, e["abs"]):
+            raise ApiError(400, "name", MASK_LINK)
+        try:
+            tag = self._photo_tag(img)  # (first: a photo replaced in between has a tag of before, which no save takes)
+            facts = ignoremask.picture_facts(img)
+        except Exception:  # noqa: BLE001 - Pillow cannot open it
+            raise ApiError(409, "unreadable", f"{img.name} cannot be read as a picture.") from None
+        return e, img, path, facts, tag
+
+    @staticmethod
+    def _mask_raw(path: Path) -> bytes | None:
+        try:
+            return ignoremask.read_bytes(path)
+        except OSError as err:
+            raise ApiError(409, "unreadable", f"The ignored areas cannot be read now ({err.strerror or err}).") from None
+
+    def mask(self, ident: str, name) -> dict:
+        """What the editor opens with: the picture's upright size, the mask as a PNG in base64 (null for none, and for
+        one that cannot be used any more: then `problem` says why), and the stamp and the photo's tag to save with."""
+        _, _, path, facts, tag = self._mask_of(ident, name)
+        raw = self._mask_raw(path)
+        out = {"width": facts[1], "height": facts[2], "photo": tag, "stamp": stamp_of(raw), "png": None,
+               "ignored": None}
+        if raw is None:
+            return out
+        try:
+            _, share = ignoremask.decode(raw, facts)
+        except ignoremask.Outdated:
+            out["problem"] = MASK_OLD
+        except ignoremask.MaskError:
+            out["problem"] = MASK_BAD
+        else:
+            out.update(png=base64.b64encode(raw).decode("ascii"), ignored=round(share, 4) or None)
+        return out
+
+    def save_mask(self, ident: str, name, stamp, photo, data: bytes | None) -> dict:
+        """Save a picture's ignored areas from the PNG the editor drew (black: ignored), or with None take them away.
+        `stamp`: the one the editor read; another one on disk is 409 `changed`. `photo`: the tag read with it; another
+        photo there now is 409 `picture`. A mask with nothing painted is no file."""
+        if not isinstance(stamp, str) or not stamp or not isinstance(photo, str) or not photo:
+            raise ApiError(400, "bad_request", "stamp and photo are the ones read with the ignored areas.")
+        e, img, path, facts, tag = self._mask_of(ident, name)
+        moved_on = ApiError(409, "picture", "The picture changed since its ignored areas were opened: open it again.")
+        if tag != photo:
+            raise moved_on
+        raw = None
+        if data is not None:  # (unpacked before the locks: a large photo's mask takes a moment)
+            try:
+                im = ignoremask.check_png(data, facts[1:])
+                raw = ignoremask.encode(im, facts) if ignoremask.ignored_share(im) > 0 else None
+            except ignoremask.MaskError as err:
+                raise ApiError(400, "mask", str(err)) from None
+        with self.writing(e):
+            try:
+                same = img.is_file() and self._photo_tag(img) == photo and ignoremask.picture_facts(img) == facts
+            except Exception:  # noqa: BLE001 - it is being replaced
+                same = False
+            if not same:
+                raise moved_on
+            now = self._mask_raw(path)
+            if stamp_of(now) != stamp:
+                return {"_status": 409, "error": "changed", "message": "The ignored areas of this picture were changed "
+                        "somewhere else since this page read them.", "stamp": stamp_of(now)}
+            try:
+                if raw is None:
+                    path.unlink(missing_ok=True)
+                    ignoremask.drop_empty(Path(e["abs"]), path)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    write_bytes(path, raw)
+            except OSError as err:
+                raise ApiError(500, "write", f"Could not save the ignored areas: {err.strerror or err}") from None
+            return {"stamp": stamp_of(raw), **self.ignored(e["abs"], img)}
 
     # ---- bulk caption change
     @staticmethod
@@ -1092,6 +1210,8 @@ class Datasets:
         if fname and fname.split(".")[0].rstrip(" ").lower() in DEVICE_NAMES:
             raise ApiError(400, "name", f"{fname}: a name Windows keeps for a device; rename it and upload it again.")
         target = Path(e["abs"]) / fname if fname else None
+        if fname.lower().endswith(ignoremask.EXT):  # (webui.upload_target puts a photo's ignored areas there)
+            target = ignoremask.mask_path(e["abs"], fname[:-len(ignoremask.EXT)])
         if uid is not None and uid != "":
             tag = uid
         else:  # one id per file and per state of the file it replaces: the same file sent again later is a new upload

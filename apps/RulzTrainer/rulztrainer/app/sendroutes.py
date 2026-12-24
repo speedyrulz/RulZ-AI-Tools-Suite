@@ -56,6 +56,7 @@ from fastapi import Depends
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from .. import ignoremask
 from . import state as app_state
 from . import vastmodel as V
 from .fleetroutes import scrub
@@ -914,6 +915,11 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
         pid = previews.put({"config": config, "job": job, "links": dict(plan.links or {}), "hash": digest,
                             "gpus": gpus})
         view = plan_view(plan)
+        if target is not None and target["kind"] == "instance":
+            painted = ignoremask.send_warning(
+                ignoremask.painted_datasets(plan.datasets, config.get("reg_dir")), target["row"])
+            if painted:  # (a rented one gets the newest release)
+                warnings = [*warnings, V.safe_text(painted, 400)]
         prefs = prefs_of()
         mbps = ASSUMED_UPLOAD_MBPS
         if target is not None and target["kind"] == "rent":

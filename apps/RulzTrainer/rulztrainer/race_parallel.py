@@ -105,19 +105,23 @@ def _forward_backward(job):
         class_w = regionwatch.weight_maps([rm.parts for rm in regions.meta], [fixed] * len(batch), sq) if fixed else None
         if class_w is not None:
             sq = sq * class_w
-    pair_masks = None if audio_only else batch_loss_mask(batch)  # LoRA Isolation's pairs: the stranger's background
-    if pair_masks is not None:  # stays out of the loss
+    pair_masks = None if audio_only else batch_loss_mask(batch)  # LoRA Isolation's pairs (the stranger's background)
+    if pair_masks is not None:  # and photos with ignored areas: what is masked stays out of the loss
         sq = apply_loss_mask(sq, pair_masks)
     per = None if audio_only else sq.mean(dim=tuple(range(1, sq.ndim)))
-    if not audio_only and regions is not None and cfg.region_weights and cfg.region_prior_weight > 0 \
-            and bool(regions.prior.any()):
+    prior_cells = None
+    if not audio_only and regions is not None and cfg.region_weights and cfg.region_prior_weight > 0:
+        prior_cells, trains = regions.prior, getattr(regions, "trains", None)
+        if trains is not None:  # a photo's ignored areas are left out of it too
+            prior_cells = prior_cells * trains
+    if prior_cells is not None and bool(prior_cells.any()):
         lora_mod.set_multiplier(rinj, 0.0)
         try:
             with torch.no_grad(), same_placeholder_noise(rmodel, audio_seed):
                 base_pred = rmodel(noisy_in, sigma * 1000.0, embeds, mask).float()
         finally:  # an out-of-memory retry must not train with the LoRA switched off
             lora_mod.set_multiplier(rinj, 1.0)
-        pm = regions.prior.to(rdev).float()
+        pm = prior_cells.to(rdev).float()
         prior = ((pred - base_pred).pow(2) * pm).sum(dim=(1, 2, 3)) / (pm.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
         per = per + cfg.region_prior_weight * prior
     watched = per  # the loss watch compares the video's loss alone, as the single-copy step does
@@ -300,7 +304,7 @@ class RaceParallelMixin:
     def _rp_step(self, lanes) -> None:
         """One optimizer step for every lane at the same moment: the batches of each, one model copy per GPU in
         threads, then each configuration's own optimizer step."""
-        from .dataset import load_batch
+        from .dataset import load_batch, train_batch
         from .archs import refuse_without_velocity
         from .trainer import (audio_trains, bad_gradients, current_lr, draw_sigmas, free_cuda, sigma_tokens,
                               step_grad_norm)
@@ -331,6 +335,7 @@ class RaceParallelMixin:
                     batch = next(st["batch_iter"])
                     step_images[v.idx] = step_images.get(v.idx, 0) + len(batch)
                     loaded = load_batch(batch, cfg, st["rng"])
+                    batch = train_batch(batch, loaded)  # (with the loss mask of its ignored areas, when it has any)
                     latents, embeds, mask, regions = loaded
                     tok = latents.shape[-2] * latents.shape[-1]
                     shift = st["ts_logit_shift"] + (self._clean_offset(  # clean_share: the epoch's share
