@@ -148,7 +148,7 @@ Hover a message to copy it, or edit and re-run your latest request.
 Since 0.13.0, hover a message in the conversation for its buttons. They are unavailable while a task runs (except Copy).
 
 - **Copy** copies the text of your request or of the agent's reply (without its thinking).
-- **Remember this** (0.37.2, on your own messages) opens **Notes** with the text added at the end. Trim it and press **Save**; nothing is kept until you do.
+- **Remember this** (0.37.3, on your own messages) opens **Notes** with the text added at the end. Trim it and press **Save**; nothing is kept until you do.
 - **Edit** and **Run again** appear on your latest request.
   - Edit lets you change the wording first.
   - If that task changed files, they are put back first (the same as **Undo last task**) and a notice says so; if there is no restore point, the agent refuses instead of dropping your changes.
@@ -201,7 +201,7 @@ The **Queue** list above the message box shows each request and its state: waiti
 
 ## Just ask and Plan first
 
-*New in 0.37.3.* The picker beside the paperclip says what your message is for:
+*New in 0.37.4.* The picker beside the paperclip says what your message is for:
 
 - **Build** changes files and runs things to do what you ask, as always.
 - **Just ask** reads your project and answers. It changes nothing and runs nothing, so the answer comes from the code, not from trying the app out.
@@ -222,7 +222,7 @@ The **Queue** list above the message box shows each request and its state: waiti
 
 ## Tell me when you need me
 
-*New in 0.37.2.* When you are in another window, a Windows notification and a flashing taskbar button tell you that the agent needs your OK, has a question, is stuck or is done.
+*New in 0.37.3.* When you are in another window, a Windows notification and a flashing taskbar button tell you that the agent needs your OK, has a question, is stuck or is done.
 
 - A queue, batch run or practice run tells you once, at its end or when a problem stops it, not after every task. What you stopped yourself says nothing.
 - The notification names the project and never shows code or commands. Clicking it only brings the window up; it never answers anything.
@@ -240,7 +240,7 @@ Without [Git for Windows](https://git-scm.com/download/win), what the agent's co
 <details>
 <summary>More details</summary>
 
-- **Undo last task** puts the project back exactly as it was before the last task, after you confirm. Press it again to go further back. Since 0.37.2 it passes over tasks that changed nothing, such as **Check my app** (this needs Git for Windows; Undo on the phone still takes the very last task). If **Run my app** is running, it is stopped first.
+- **Undo last task** puts the project back exactly as it was before the last task, after you confirm. Press it again to go further back. Since 0.37.3 it passes over tasks that changed nothing, such as **Check my app** (this needs Git for Windows; Undo on the phone still takes the very last task). If **Run my app** is running, it is stopped first.
 - **History** lists the project's tasks (the latest 60), newest first, with when it ran, how many files it changed, and whether it was stopped, didn't finish or was undone.
   - Click a task to see its steps and changed files.
   - **Go back to before this** on any task puts the project back to how it was then. It undoes that task and every later one in a single step, after a confirmation that lists them.
