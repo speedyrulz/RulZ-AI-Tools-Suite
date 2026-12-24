@@ -21,7 +21,7 @@ from urllib.parse import unquote
 from nicegui import Client, app, background_tasks, events, run, ui
 from nicegui.elements import markdown as nicegui_markdown
 
-from .. import alerts, config, hub, safetensors_info, space, transfers, unfinished, vast
+from .. import alerts, config, hub, safetensors_info, search, space, transfers, unfinished, vast
 from ..jobs import Job, manager
 from ..platform_utils import disk_room, to_local_path
 from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields,
@@ -30,6 +30,7 @@ from .common import (SIZE_FORMAT_JS, Caution, KeySelectTable, OnceGuard, await_d
                      warning_row)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
+from .search_view import SearchView, amount, count_box, is_count
 from .tensors import show_tensors
 from .vast_page import add_to_basket, send_dialog
 
@@ -555,7 +556,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 # ---------------------------------------------------------- toolbar
                 with ui.card().classes('rulz-card w-full p-2 gap-2'):
                     with ui.row().classes('w-full items-center gap-1'):
-                        with ui.button('Upload', icon='upload').props('unelevated no-caps'):
+                        with ui.button('Upload', icon='upload').props('unelevated no-caps') as upload_btn:
                             with ui.menu().props('auto-close'):
                                 with ui.menu_item(on_click=lambda: upload_from_computer()):
                                     with ui.row().classes('items-center gap-3 no-wrap'):
@@ -577,23 +578,22 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                             ui.label('Sync a folder...' if is_bucket else 'Push a whole folder...')
                                             ui.label('Only changed files are transferred').classes(
                                                 'text-xs rulz-muted')
-                        ui.button('New folder', icon='create_new_folder', on_click=lambda: new_folder()) \
+                        folder_btn = ui.button('New folder', icon='create_new_folder', on_click=lambda: new_folder()) \
                             .props('flat no-caps')
-                        ui.separator().props('vertical').classes('mx-1')
+                        toolbar_line = ui.separator().props('vertical').classes('mx-1')
                         with ui.button('Download', icon='download').props('flat no-caps') as dl_btn:
                             with ui.menu().props('auto-close'):
                                 ui.menu_item('To my download folder', on_click=lambda: download_selected(False))
                                 ui.menu_item('Through the browser (single file / zip)',
                                              on_click=lambda: download_selected(True))
-                                if is_bucket:
-                                    ui.menu_item('Sync bucket folder to this computer...',
-                                                 on_click=lambda: sync_dialog('down'))
+                                sync_item = ui.menu_item('Sync bucket folder to this computer...',
+                                                         on_click=lambda: sync_dialog('down')) if is_bucket else None
                         with ui.button('To vast.ai', icon='cloud_upload').props('flat no-caps') as vast_btn:
                             with ui.menu().props('auto-close'):
                                 ui.menu_item('Send to my vast.ai instance...',
-                                             on_click=lambda: send_dialog([vast_source()]))
+                                             on_click=lambda: send_dialog(vast_sources()))
                                 ui.menu_item('Add to the vast.ai transfer list',
-                                             on_click=lambda: add_to_basket([vast_source()]))
+                                             on_click=lambda: add_to_basket(vast_sources()))
                         vast_btn.tooltip('Straight from Hugging Face to your vast.ai instance: the ticked files '
                                          'and folders, or everything here')
                         rename_btn = ui.button('Rename', icon='drive_file_rename_outline',
@@ -619,11 +619,17 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                             sel_group.set_visibility(False)
                         ui.space()
                         # debounce: a filter change sends the whole table (~3 MB for 10,000 rows): not on every key
-                        search = ui.input(placeholder='Filter...').props('dense outlined clearable debounce=250') \
-                            .classes('w-48')
-                        with search.add_slot('prepend'):
+                        filter_box = ui.input(placeholder='Filter...').classes('w-48') \
+                            .props('dense outlined clearable debounce=250')
+                        with filter_box.add_slot('prepend'):
                             ui.icon('filter_list')
-                        ui.button(icon='refresh', on_click=lambda: refresh()).props('flat round').tooltip('Refresh')
+                        with ui.row().classes('items-center gap-1 no-wrap'):
+                            ui.button('Search all folders', icon='manage_search', on_click=lambda: results.search()) \
+                                .props('flat no-caps').tooltip('Looks for the text in the box in the open folder and '
+                                                               'everything below it (Enter does the same). * and ? '
+                                                               'work.')
+                            ui.button(icon='refresh', on_click=lambda: results.search_again() if results.found
+                                      else refresh()).props('flat round').tooltip('Refresh')
                     with ui.row().classes('w-full items-center gap-0 px-1 rulz-crumb no-wrap') as crumbs:
                         pass
 
@@ -632,6 +638,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     ui.icon('info')
                     ui.label('This folder is new. It will appear on the Hub as soon as you upload files into it.')
                 virtual_note.set_visibility(False)
+                search_banner = ui.row().classes('w-full items-center gap-2 rz-banner info')
 
                 # ---------------------------------------------------------- table
                 columns = [
@@ -652,14 +659,18 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                            'no-data-label="This folder is empty." loading-label="Loading..." '
                            'no-results-label="No file matches the filter."') \
                     .classes('w-full rulz-table')
-                table.bind_filter_from(search, 'value')
+                table.bind_filter_from(filter_box, 'value')
                 table.add_slot('body-cell-name', r'''
                     <q-td :props="props">
                       <div class="row items-center no-wrap q-gutter-x-sm cursor-pointer rulz-name"
                            @click="$parent.$emit('open_entry', props.row)">
                         <q-icon :name="props.row.icon" size="20px"
                                 :class="props.row.is_dir ? 'rz-ic-dir' : (props.row.icon === 'memory' ? 'rz-ic-weight' : 'rz-ic-file')"/>
-                        <span :class="props.row.is_dir ? 'text-weight-medium' : ''">{{ props.row.name }}</span>
+                        <span v-if="props.row.n !== undefined" class="break-all min-w-[200px]"
+                              style="white-space: normal"><span class="rulz-muted">{{
+                          props.row.path.slice(0, props.row.path.lastIndexOf('/') + 1) }}</span>{{
+                          props.row.path.slice(props.row.path.lastIndexOf('/') + 1) }}</span>
+                        <span v-else :class="props.row.is_dir ? 'text-weight-medium' : ''">{{ props.row.name }}</span>
                         <q-badge v-if="props.row.storage" class="rz-badge" :label="props.row.storage"/>
                         <q-badge v-if="props.row.virtual" class="rz-badge rz-new" label="new"/>
                       </div>
@@ -675,6 +686,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                'When this version was uploaded to the bucket</q-tooltip></q-th>')
                 table.add_slot('body-cell-actions', r'''
                     <q-td :props="props" auto-width>
+                      <q-btn v-if="props.row.n !== undefined" flat dense round size="sm" icon="folder_open"
+                             aria-label="Open folder"
+                             @click.stop="$parent.$emit('row_action', {action: 'folder', row: props.row})">
+                        <q-tooltip>Open folder</q-tooltip></q-btn>
                       <q-btn v-if="!props.row.is_dir && props.row.previewable" flat dense round size="sm" icon="visibility"
                              @click.stop="$parent.$emit('row_action', {action: 'preview', row: props.row})">
                         <q-tooltip>{{ props.row.name.toLowerCase().endsWith('.safetensors') ? 'Look inside'
@@ -696,20 +711,47 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     history_box = ui.column().classes('w-full')
 
     # ======================================================================== helpers
+    def ticked_rows() -> list[dict]:
+        return results.ticked() if results.found else table.selected
+
     def selected_entries() -> list[hub.Entry]:
-        return [state['entries'][r['path']] for r in table.selected if r['path'] in state['entries']]
+        return [state['entries'][r['path']] for r in ticked_rows() if r['path'] in state['entries']]
+
+    def vast_sources() -> list[vast.Source]:
+        if results.found and not ticked_rows():  # nothing: no ticks mean the open folder only when that is shown
+            return []
+        return [vast_source()]
 
     def vast_source() -> vast.Source:
         picked = selected_entries()
         if picked:
-            return vast.Source.from_entries(kind, repo_id, fs.revision, picked)
+            return vast.Source.from_entries(kind, repo_id, fs.revision, picked, base='' if results.found else None)
         folder = state['folder']
         if folder:
             return vast.Source(kind, repo_id, fs.revision, [folder], [folder])
         return vast.Source(kind, repo_id, fs.revision)
 
     def update_buttons() -> None:
-        n = len(table.selected)
+        n = len(ticked_rows())
+        # Of the results only ticked files can be acted on. What is for the open folder is not there: neither is Move or
+        # Copy, which would put files of different folders into one.
+        for el in (upload_btn, folder_btn, toolbar_line, sync_item, rename_btn, move_btn, copy_btn, copy_to_btn):
+            if el is not None:
+                el.set_visibility(not results.found)
+        for b in (dl_btn, vast_btn):
+            b.set_enabled(n > 0 or not results.found)
+        delete_btn.set_text('Delete')
+        if results.found:
+            delete_btn.set_enabled(n > 0)
+            what = f' {amount([r["size"] for r in ticked_rows()])}' if n else ''
+            dl_btn.set_text(f'Download{what}')
+            delete_btn.set_text(f'Delete{what}')
+            vast_btn.set_text(f'Send{what} to vast.ai' if n else 'To vast.ai')
+            if sel_count is not None:
+                sel_group.set_visibility(n > 0)
+                sel_count.set_text('')
+            footer.text = results.toolbar()
+            return
         vast_btn.set_text(f'To vast.ai ({n})' if n else ('To vast.ai (this folder)' if state['folder']
                                                           else 'To vast.ai (whole repo)'))
         for b in (move_btn, copy_btn, copy_to_btn, delete_btn):
@@ -770,6 +812,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         return task if task and what == args and time.monotonic() - at < 10 else run.io_bound(fn, *args)
 
     async def refresh() -> None:
+        if await results.takes_refresh():
+            return
         folder = state['folder']
         state['listing'] = ticket = state.get('listing', 0) + 1
         table.set_loading(True)
@@ -896,9 +940,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             cache.pop(next(iter(cache)))
 
     async def navigate(folder: str) -> None:
+        results.leave()
         state['folder'] = folder.strip('/')
         table.selected.clear()
-        search.value = ''
+        filter_box.value = ''
         render_crumbs()
         ui.navigate.history.replace(current_url())
         await refresh()
@@ -920,6 +965,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         state['virtual'] = {v for v in state['virtual']
                             if not any(v == p or v.startswith(p + '/') for p in paths)}
 
+    results = SearchView(fs, state, table, filter_box, search_banner, to_row=to_row, dates=show_date_columns,
+                         hidden=lambda: settings.show_hidden, changed=update_buttons, open_folder=navigate)
+
     once = OnceGuard()  # a double click must open one preview / start one download
     page_client = ui.context.client  # for what runs on after the button's own dialog is gone
 
@@ -938,6 +986,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             return
         if action == 'preview':
             await preview(entry)
+        elif action == 'folder':
+            await navigate(entry.parent)
         elif action == 'rename':
             await once.run('rename', lambda: rename_entry(entry))
         elif action == 'download':
@@ -992,7 +1042,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if current not in names:
             names.append(current)
         branch_select.set_options(names, value=current)
-        branch_select.on_value_change(lambda e: ui.navigate.to(browse_url(kind, repo_id, '', e.value
+        branch_select.on_value_change(lambda e: results.stop() or ui.navigate.to(browse_url(kind, repo_id, '', e.value
                                                                           if e.value != 'main' else None)))
 
     async def new_branch() -> None:
@@ -1540,6 +1590,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                since=time.time()))
 
     async def download_selected(via_browser: bool) -> None:
+        if results.found and not ticked_rows():
+            ui.notify('Tick the files first')
+            return
         if not table.selected and state.get('entries_folder') != state['folder']:
             ui.notify('This folder is still loading')  # the entries are the previous folder's
             return
@@ -1721,8 +1774,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             await refresh()
             return
         items = [f'{e.path}/' if e.is_dir else e.path for e in entries]
+        found, count = results.found, None  # found files may have changed since: then they stay
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[560px] max-w-[95vw] gap-3'):
-            ui.label(f'Delete {len(entries)} item(s)?').classes('text-lg font-semibold')
+            ui.label(f'Delete {len(entries):,} file(s), {hub.human_size(sum(e.size or 0 for e in entries))}?' if found
+                     else f'Delete {len(entries)} item(s)?').classes('text-lg font-semibold')
             with ui.scroll_area().classes('max-h-48 w-full rz-box'):
                 for it in items[:300]:
                     ui.label(it).classes('rulz-mono text-sm')
@@ -1735,9 +1790,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             else:
                 ui.label('Old versions stay in the git history of the repo.').classes('text-sm rulz-muted')
             msg, pr = commit_fields(fs, f'Delete {items[0]}' if len(items) == 1 else f'Delete {len(items)} items')
+            if found:
+                count = count_box(len(entries), is_bucket)
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
-                ui.button('Delete', icon='delete', color='negative', on_click=lambda: dialog.submit(True))
+                yes = ui.button('Delete', icon='delete', color='negative', on_click=lambda: dialog.submit(True))
+                if count is not None:
+                    yes.bind_enabled_from(count, 'value', backward=lambda v: is_count(v, len(entries)))
         try:
             go_on = bool(await dialog)
             message, create_pr = (msg.value if msg else '') or 'Delete files', bool(pr.value) if pr else False
@@ -1749,9 +1808,17 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         def deleted(job: Job) -> None:
             if not create_pr:
                 forget_new_marks([e.path for e in entries if e.is_dir])
+            if job and job.warning:
+                ui.notify(job.warning, type='warning', multi_line=True, close_button=True, timeout=0)
             after_change(job)
-        run_job(f'Delete {len(entries)} item(s) from {repo_id}', lambda job: fs.delete(entries, message, create_pr),
-                icon='delete', success='Deleted', after=deleted)
+
+        def delete_found(job: Job) -> str:
+            text, job.warning = search.deleted_text(fs.delete_as_listed(entries, message, create_pr), create_pr)
+            job.set(message=job.warning or text)
+            return text
+        run_job(f'Delete {len(entries)} item(s) from {repo_id}', delete_found if found else
+                lambda job: fs.delete(entries, message, create_pr), icon='delete',
+                success=(lambda job: job.result) if found else 'Deleted', after=deleted)
 
     async def delete_selected() -> None:
         await delete_entries(selected_entries())
@@ -1968,6 +2035,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     def tab_closed() -> None:
         """The tab is gone for good: let go of the listing and of a preview left open. The page's functions and elements
         refer to each other, so Python frees them only at its next full garbage collection, maybe much later."""
+        results.leave()
         state['listing'] = state.get('listing', 0) + 1  # a listing or dates still on their way are dropped
         early.clear()
         state['entries'] = {}  # not cleared in place: a job that was started keeps what it was given

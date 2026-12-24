@@ -284,6 +284,9 @@ class KeySelectTable(ui.table):
     _same_rows = False  # inside same_rows()
     _light = False  # the update waiting to be sent goes without the rows
     _light_props: dict | None = None  # the props of every update sent without rows (see _to_dict)
+    # Makes the ``filter`` sent to the browser from the filter's text; the table then needs a ``filter-method`` that
+    # reads it. For a page that has to know here which rows the browser shows (see search_view.py).
+    row_filter: Callable[[str], str] | None = None
 
     @contextmanager
     def same_rows(self) -> Iterator[None]:
@@ -310,6 +313,8 @@ class KeySelectTable(ui.table):
             # After a dropped connection NiceGUI sends lost messages again, behind newer updates. So they must hold
             # what is true then, not when they were made: all of them share this one dict, brought up to date here.
             now = {k: v for k, v in self._props.items() if k != 'rows'}
+            # The browser tells ticked rows by their key alone: 5,000 whole ones are 1.5 MB with every tick.
+            now['selected'] = [{self.row_key: row.get(self.row_key)} for row in self.selected]
             self._light_props.clear()
             self._light_props.update(now)
         if not light:
@@ -321,7 +326,7 @@ class KeySelectTable(ui.table):
 
     def _handle_filter_change(self, filter_: str) -> None:
         with self.same_rows():
-            super()._handle_filter_change(filter_)
+            super()._handle_filter_change(self.row_filter(filter_) if self.row_filter else filter_)
 
     def set_loading(self, loading: bool) -> None:
         with self.same_rows():
