@@ -477,6 +477,7 @@ namespace RulZImageGrid
             Add("From folders…", true, "Line up the images of several folders in rows or columns", BrowseForFolders);
             Add("Swap rows and columns", CanSwap, RowCount > Limits.Columns ? $"This grid has {RowCount:N0} rows, and a grid has at most {Limits.Columns} columns"
                 : "Turn the grid on its side, labels included", SwapRowsAndColumns);
+            Add("By numbers in the names…", ImageCount > 1, "Line up the images by what changes in their file names, such as step and sample number", ArrangeByNumbers);
             Add("Sort A–Z", ImageCount > 1 || cells.Any(c => c.IsEmpty), "Sort by file name (img2 before img10) and close the gaps", SortByName);
             return menu;
         }
@@ -1757,6 +1758,51 @@ namespace RulZImageGrid
             if (S.KeepPlaces) ForgetPlaces();
             Record("sort");
             Rebuild();
+        }
+
+        /// <summary>Lines up the images on the grid by the parts of their file names that change.</summary>
+        internal void ArrangeByNumbers()
+        {
+            if (ImageCount < 2) return;
+            var atOpen = cells.ToArray();
+            var images = atOpen.Where(c => !c.IsEmpty).ToList();
+            var parts = NameParts.Read(images.Select(c => c.Image.Name).ToList(), images.Select(c => c.Image.Path).ToList());
+            if (parts.Parts.Count == 0)
+            {
+                statusText.Text = "The names of these images have no numbers that change.";
+                return;
+            }
+            if (!NumbersWindow.Ask(this, parts, out var chosen) || closed) return;
+            // Images that were still loading may have arrived while the window was open: the slots are for the old ones.
+            if (!cells.SequenceEqual(atOpen))
+            {
+                statusText.Text = "The grid changed meanwhile. Try again.";
+                return;
+            }
+            var arranged = chosen.Slots.Select(i => i < 0 ? Cell.Gap() : images[i]).ToList();
+            bool showCols = chosen.ColLabels.Count > 0 || S.ShowColLabels, showRows = chosen.RowLabels.Count > 0 || S.ShowRowLabels;
+            if (S.KeepPlaces && S.Columns == chosen.Columns && showCols == S.ShowColLabels && showRows == S.ShowRowLabels
+                && S.ColLabels.SequenceEqual(chosen.ColLabels) && S.RowLabels.SequenceEqual(chosen.RowLabels)
+                && cells.Count == arranged.Count && cells.Zip(arranged, (a, b) => a == b || (a.IsEmpty && b.IsEmpty)).All(same => same))
+            {
+                statusText.Text = "The images are arranged like that already.";
+                return;
+            }
+            int sel = selected >= 0 && selected < cells.Count && !cells[selected].IsEmpty ? cells[selected].Id : 0;
+            columnsBox.SetSilently(chosen.Columns); // a question about the columns that is still to come is off
+            cells.Clear();
+            cells.AddRange(arranged);
+            S.Columns = chosen.Columns;
+            S.KeepPlaces = true;
+            S.ColLabels = new List<string>(chosen.ColLabels);
+            S.RowLabels = new List<string>(chosen.RowLabels);
+            S.ShowColLabels = showCols;
+            S.ShowRowLabels = showRows;
+            selected = IndexOf(sel);
+            Record("arranging by numbers");
+            ShowSettings();
+            Rebuild();
+            statusText.Text = $"Arranged by the names: {S.Columns} × {RowCount}.";
         }
 
         int RowCount => (cells.Count + S.Columns - 1) / S.Columns;
