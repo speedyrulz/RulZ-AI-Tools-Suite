@@ -19,8 +19,8 @@ from .. import config, hub, vast
 from ..jobs import Job
 from ..remote_agent import COMFY_DIRS
 from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, confirm, delete_when_hidden,
-                     fmt_date, fmt_duration, frame, masked_hint, notify_error, notify_ok, on_switch_busy, prompt,
-                     public_warning, run_job)
+                     fmt_date, fmt_duration, frame, log, masked_hint, notify_error, notify_ok, on_switch_busy, prompt,
+                     public_warning, run_job, save_settings)
 from .pickers import pick_remote_folder
 from .repo_actions import _id_error
 
@@ -57,9 +57,9 @@ async def look_up_pasted(lines: list[str]) -> tuple[list, list[str]]:
 
 
 def in_page(action):
-    """``action`` of a transfer's card, run in the page's own slot and not in the card's. The cards are drawn anew when
-    any transfer changes state, also while an action waits for the instance or for an answer: a question asked in the
-    card would then close by itself (nothing happens, without a word), and what comes after the wait would fail."""
+    """``action`` of a button in a card or row that can be drawn anew while the action waits for the instance or for an
+    answer, run in the page's own slot and not in the button's: a question asked there would then close by itself
+    (nothing happens, without a word), and what comes after the wait would fail ("parent element deleted")."""
     async def run_it(*args, **kwargs) -> None:
         with ui.context.client.content:
             await action(*args, **kwargs)
@@ -763,8 +763,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         update_warning()
 
     def on_layout() -> None:
-        settings.vast_layout = layout.value
-        config.save()
+        save_settings(undo=False, vast_layout=layout.value)
         if layout.value == 'cache':
             if use_hf_home():
                 ui.timer(0.01, check_space, once=True)
@@ -808,7 +807,10 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             if mode == 'cache':
                 # Only a folder of the user's own is kept for the next time: the next instance has its own HF_HOME.
                 settings.vast_cache_dest = '' if path in ((state['info'] or {}).get('hf_home') or []) else path
-            vast.remember_destination(path)
+            try:
+                vast.remember_destination(path)
+            except OSError:  # the transfer runs: a settings file that cannot be written must not stop here
+                log.warning('Could not save the last destination', exc_info=True)
             state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
             if not client.is_deleted:
                 with client:
@@ -1908,13 +1910,14 @@ async def vast_page() -> None:
                     if error:
                         ui.label(error).classes('text-xs rz-err whitespace-pre-line')
                 if host_key_changed:
-                    ui.button("Forget this host's key", icon='key_off', on_click=lambda: forget_host_key(conn)) \
+                    ui.button("Forget this host's key", icon='key_off',
+                              on_click=in_page(lambda: forget_host_key(conn))) \
                         .props('flat no-caps color=negative') \
                         .tooltip('Delete the host key saved for this instance, so ssh accepts the one it shows now')
-                ui.button('Test', icon='network_check', on_click=lambda: once.run('test', test_attached, grace=0)) \
-                    .props('flat no-caps')
-                ui.button('Browse files', icon='folder_open', on_click=lambda: pick_vast_folder(
-                    '/workspace', 'Files on the instance', conn=conn)).props('flat no-caps')
+                ui.button('Test', icon='network_check',
+                          on_click=in_page(lambda: once.run('test', test_attached, grace=0))).props('flat no-caps')
+                ui.button('Browse files', icon='folder_open', on_click=in_page(lambda: pick_vast_folder(
+                    '/workspace', 'Files on the instance', conn=conn))).props('flat no-caps')
                 ui.button('Save files', icon='upload', on_click=lambda: open_save()).props('flat no-caps') \
                     .tooltip('Upload files of the instance to Hugging Face')
                 ui.button('Detach', icon='link_off', on_click=lambda: detach()).props('flat no-caps')
@@ -2042,7 +2045,8 @@ async def vast_page() -> None:
                         ui.badge('attached', color='positive')
                     else:
                         b = ui.button('Attach', icon='link',
-                                      on_click=lambda i=inst: once.run(('attach', i.id), lambda: attach(i), grace=0)) \
+                                      on_click=in_page(lambda i=inst: once.run(('attach', i.id), lambda: attach(i),
+                                                                               grace=0))) \
                             .props('no-caps')
                         b.set_enabled(inst.running)
 
@@ -2120,18 +2124,17 @@ async def vast_page() -> None:
         forget_key_btn.set_visibility(bool(settings.vast_api_key))
 
     async def save_keys() -> None:
-        if new_key := (key_input.value or '').strip():  # an empty box keeps the saved key
-            settings.vast_api_key = new_key
-        settings.ssh_key = (ssh_key_input.value or '').strip()
-        config.save()
+        new_key = (key_input.value or '').strip() or settings.vast_api_key  # an empty box keeps the saved key
+        if not save_settings(vast_api_key=new_key, ssh_key=(ssh_key_input.value or '').strip()):
+            return
         key_input.value = ''
         render_key_box()
         notify_ok('Saved')
         await load_instances()
 
     async def forget_key() -> None:
-        settings.vast_api_key = ''
-        config.save()
+        if not save_settings(vast_api_key=''):
+            return
         render_key_box()
         notify_ok('Forgot the saved vast.ai key')
         await load_instances()

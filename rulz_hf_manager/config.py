@@ -154,6 +154,13 @@ def _load() -> Settings:
     for k, v in data.items():
         if k in known and isinstance(v, type(getattr(defaults, k))):  # a wrong type falls back to the default
             values[k] = v
+    # The pages read these items without a check of their own: a wrong one, from an edit by hand, stopped every page.
+    for k in ('favorites', 'recent'):
+        if k in values:
+            values[k] = [x for x in values[k] if isinstance(x, dict)
+                         and all(isinstance(x.get(part), str) and x[part] for part in ('kind', 'id'))]
+    if 'vast_recent_dests' in values:
+        values['vast_recent_dests'] = [x for x in values['vast_recent_dests'] if isinstance(x, str) and x]
     if values.get('ui') not in (None, *LOOKS):  # an unknown look: the old one
         del values['ui']
     return Settings(**values)
