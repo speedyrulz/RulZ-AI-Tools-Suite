@@ -31,6 +31,7 @@
 
 | Version | What changed |
 | --- | --- |
+| 1.10.0 | Can't choose? **Decide later** (`↓` or `L`) puts the pair at the end of the round, and **Keep both** (`↑` or `B`) sends both images to the next round. No file is touched, and Undo takes both back. |
 | 1.9.0 | **Flip view:** press `X` to see one image at a time and hold `X` for the other one in exactly the same spot. **Hide names until there is a champion** takes file names and sizes out of the decision and shuffles the images. **Right-click** an image to show it in Explorer or copy it or its path. In the old look the new options are under **More**. |
 | 1.8.8 | Undo no longer gets stuck on an image you deleted from the Losers folder yourself: the app offers to undo the pick without it, and earlier picks can be undone again. |
 | 1.8.7 | Fixes from an audit. In the new look, closing the *Resume your previous tournament?* question with Esc or its X no longer deletes the saved tournament. A pick made while the images' drive is unplugged is no longer counted: the app tells you instead. Clearer messages for HEIC and AVIF photos without the Windows extension, and for a champion that was moved. `install.bat` works for user names with letters from another alphabet. |

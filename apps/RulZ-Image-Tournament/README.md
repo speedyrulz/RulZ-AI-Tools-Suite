@@ -112,6 +112,8 @@ Images you add during a tournament join the end of the current round. Images you
 |---|---|---|
 | Keep left image | **Keep Left** | `←`, `A`, `1` |
 | Keep right image | **Keep Right** | `→`, `D`, `2` |
+| Keep both for the next round | **More > Keep both** (**Keep both** in the new look) | `↑`, `B` |
+| Decide this pair later in the round | **More > Decide later** (**Decide later** in the new look) | `↓`, `L` |
 | Undo last pick | **Undo** | `Ctrl+Z`, `Backspace` |
 | Zoom (both images) | Mouse wheel (zooms toward the cursor) | `+` / `-` |
 | Pan (both images) | Click and drag | |
@@ -138,6 +140,7 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
   - *Leave in place*, if you only want to find a favorite.
 - **If the loser can't be handled** (it is open in another program, or its drive isn't connected), the app tells you and the pick isn't recorded.
 - **Undo** works for *Move* and *Leave in place*, and moves the file back. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it. If you deleted the image from the Losers folder yourself, the app asks whether to undo the pick without it. The undo history ends when you close the app.
+- **Decide later** puts the pair at the end of the round, and **Keep both** sends both images to the next round. They touch no files, don't count as decided matches, and can be undone. Decide later is off for the round's last match, Keep both in the final. Both take effect only once the changed tournament is saved, so a crash can't lose track of later picks; if it can't be saved, the app says so and nothing changes.
 - If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched. On network drives that can't tell files apart this way, two images with the same name, size and date count as the same file, so such a loser is left in place too.
 - **Subfolders** scans folders recursively. It skips the Losers folder and hidden folders (such as `$RECYCLE.BIN` on a drive's root), and it scans each folder only once even when a link or junction leads back to it.
 - **Shuffle** randomizes the order of newly added images.

@@ -23,7 +23,7 @@ namespace RulZ.ImageTournament
         ComboBox _cmbAction;
         TextBox _txtLosers;
         CheckBox _chkSubfolders, _chkShuffle, _chkKeepZoom, _chkLight, _tglSide, _tglSplit;
-        bool _syncing, _match;
+        bool _syncing, _match, _canLater, _canBoth;
         ThemedMenu _moreMenu;
 
         // Themed controls by role, re-colored by ApplyTheme.
@@ -134,7 +134,7 @@ namespace RulZ.ImageTournament
                     Anchor = AnchorStyles.Left,
                     Margin = new Padding(2, 3, 8, 3),
                 });
-            _btnMore = MakeButton("More ▾", "Flip view and blind mode");
+            _btnMore = MakeButton("More ▾", "Decide later, keep both, flip view and hidden names");
             _btnMore.Click += delegate { ShowMore(); };
             bar.Controls.AddRange(new Control[]
             {
@@ -197,6 +197,9 @@ namespace RulZ.ImageTournament
             _moreMenu.AddOption("Flip view (hold X for the other image)", "X", Form.Mode == ViewMode.Flip,
                 delegate { if (Form.Mode == ViewMode.Flip) Form.LeaveFlip(); else Form.SetMode(ViewMode.Flip); });
             _moreMenu.AddOption("Hide names until there is a champion", null, Form.Blind, delegate { Form.SetBlind(!Form.Blind); });
+            _moreMenu.AddLine();
+            _moreMenu.Add("Decide later in this round", "Down or L", delegate { Form.DecideLater(); }).Enabled = _canLater;
+            _moreMenu.Add("Keep both for the next round", "Up or B", delegate { Form.KeepBoth(); }).Enabled = _canBoth;
             _moreMenu.Closed += delegate { Form.FocusView(); };
             _moreMenu.Show(_btnMore, new Point(0, _btnMore.Height));
         }
@@ -380,6 +383,8 @@ namespace RulZ.ImageTournament
 
             _btnLeft.Enabled = _btnRight.Enabled = !s.IsEmpty;
             _match = s.HasMatch;
+            _canLater = s.CanDecideLater;
+            _canBoth = s.CanKeepBoth;
             ColorBigButtons();
             _btnUndo.Enabled = s.CanUndo;
         }

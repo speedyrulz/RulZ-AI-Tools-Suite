@@ -4,6 +4,8 @@
 |---|---|---|
 | Keep left image | **Keep Left** | `←`, `A`, `1` |
 | Keep right image | **Keep Right** | `→`, `D`, `2` |
+| Keep both for the next round | **More > Keep both** (**Keep both** in the new look) | `↑`, `B` |
+| Decide this pair later in the round | **More > Decide later** (**Decide later** in the new look) | `↓`, `L` |
 | Undo last pick | **Undo** | `Ctrl+Z`, `Backspace` |
 | Zoom both images | Mouse wheel (zooms toward the cursor) | `+` / `-` (zoom toward the middle of each pane) |
 | Pan both images | Click and drag | |
@@ -37,7 +39,7 @@ From left to right:
 | **Keep zoom** | Keep zoom and position from one match to the next |
 | **Undo** | Undo the last pick |
 | **New Tournament** | Throw away the current tournament and start over. It asks first while matches are left; images that already lost stay where they were moved. |
-| **More** | **Flip view**, and **Hide names until there is a champion** |
+| **More** | **Flip view**, **Hide names until there is a champion**, **Decide later** and **Keep both** |
 | **Light mode** | Switch between the dark and light looks |
 | **Try the new UI** | Switch to the new RulZ look (a preview). Your tournament and options stay as they are. |
 

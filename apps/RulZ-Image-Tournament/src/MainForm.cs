@@ -29,7 +29,7 @@ namespace RulZ.ImageTournament
         sealed class UndoEntry
         {
             public Tournament.Snapshot Before;
-            public string Loser;
+            public string Loser; // null: the pair was put off or both were kept (see ChangePair)
             public string MovedTo;
         }
 
@@ -358,7 +358,8 @@ namespace RulZ.ImageTournament
             _layout.ShowOptions();
             SaveOptions();
             UpdateStatus();
-            if (!on || _t.MatchesPlayed > 0 || !_t.HasMatch) return;
+            // A pair put off or kept is a choice made too: the shuffle would drop it, and its undo.
+            if (!on || _t.MatchesPlayed > 0 || _history.Count > 0 || !_t.HasMatch) return;
             // Undo would bring the old order back, and with it the names' order.
             if (await ChangeOrder(t => t.ShuffleBeforeFirstPick(_random), "The images were not shuffled")) ClearHistory();
             else if (!Stopping)
@@ -671,16 +672,19 @@ namespace RulZ.ImageTournament
         {
             _history.RemoveAt(_history.Count - 1);
             Interlocked.Increment(ref _undos);
-            _t.Restore(last.Before); // images added since the pick stay in
-            if (last.MovedTo != null) _t.Remove(last.MovedTo);
-            if (_undoneWithout.Count > 0)
-            {
-                _undoneWithout.RemoveWhere(File.Exists); // put back by the user meanwhile
-                _t.RemoveAll(_undoneWithout);
-            }
+            TakeBack(_t, last);
             _lostInScan.Remove(last.Loser);
             // A scan of the Losers folder may have listed the image there before it moved back.
             if (_collecting && last.MovedTo != null) _lostInScan[last.MovedTo] = true;
+        }
+
+        void TakeBack(Tournament t, UndoEntry last)
+        {
+            t.Restore(last.Before); // images added since stay in
+            if (last.MovedTo != null) t.Remove(last.MovedTo);
+            if (_undoneWithout.Count == 0) return;
+            _undoneWithout.RemoveWhere(File.Exists); // put back by the user meanwhile
+            t.RemoveAll(_undoneWithout);
         }
 
         void StoreOptions()
@@ -1536,6 +1540,8 @@ namespace RulZ.ImageTournament
                 s.Bye = _blind && _t.ByeThisRound != null ? "name hidden" : _t.ByeThisRound;
                 s.Remaining = _t.Remaining;
                 s.TotalMatches = _t.TotalMatches;
+                s.CanDecideLater = _t.CanDecideLater;
+                s.CanKeepBoth = _t.CanKeepBoth;
                 Text = string.Format("{0} — Round {1}, {2} left", AppName, _t.Round, _t.Remaining);
             }
             else if (s.Champion != null)
@@ -1725,12 +1731,34 @@ namespace RulZ.ImageTournament
             });
         }
 
+        internal void DecideLater() { ChangePair(t => t.DecideLater(), "The match was not put off"); }
+
+        internal void KeepBoth() { ChangePair(t => t.KeepBoth(), "Keeping both was not recorded"); }
+
+        // Goes on without deciding the match. No file is touched, whatever happens to losing images.
+        async void ChangePair(Func<Tournament, bool> change, string failed)
+        {
+            if (!_t.HasMatch) return;
+            _view.Focus();
+            if (!_ready || JustShown) return;
+            var before = new UndoEntry { Before = _t.TakeSnapshot() };
+            if (!await ChangeOrder(change, failed)) return;
+            AddUndo(before);
+            ShowCurrent();
+        }
+
         // A pick that finished after closing (for a Windows shutdown) already saved: recorded and saved at once,
         // without showing anything.
         void RecordWhileClosing(PendingPick pick, LoserFiles files)
         {
             string error;
             if (RecordPick(pick, files)) SaveState(out error);
+        }
+
+        void AddUndo(UndoEntry entry)
+        {
+            _history.Add(entry);
+            if (_history.Count > MaxUndo) _history.RemoveAt(0);
         }
 
         // Records a pick whose file work is done, if the match it was made on is still the current one.
@@ -1740,8 +1768,7 @@ namespace RulZ.ImageTournament
             if (!_t.HasMatch || _t.Left != pick.Left || _t.Right != pick.Right) return false;
             if (files.Action == LoserAction.Move || files.Action == LoserAction.Keep)
             {
-                _history.Add(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo });
-                if (_history.Count > MaxUndo) _history.RemoveAt(0);
+                AddUndo(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo });
             }
             else ClearHistory(); // recycled or deleted: neither this pick nor any before it can be undone
             _t.Choose(pick.KeepLeft);
@@ -1851,6 +1878,14 @@ namespace RulZ.ImageTournament
         {
             if (_history.Count == 0 || _busy || Stopping) return;
             var last = _history[_history.Count - 1];
+            if (last.Loser == null)
+            {
+                if (!await ChangeOrder(t => { TakeBack(t, last); return true; }, "The undo was not done")) return;
+                _history.Remove(last);
+                ShowCurrent();
+                _view.Focus();
+                return;
+            }
             // Like a pick: the move back runs on a worker thread, and nothing else may change the tournament
             // until the undo is recorded.
             _busy = true;
@@ -2133,6 +2168,16 @@ namespace RulZ.ImageTournament
                 case Keys.D2:
                 case Keys.NumPad2:
                     if (_t.HasMatch && !KeyRouting.IsRepeat(msg)) { _layout.PickKeyPressed(false); Choose(false); }
+                    return true;
+                case Keys.Down:
+                case Keys.L:
+                    if (!_t.HasMatch) break; // the arrows then move between the buttons
+                    if (!KeyRouting.IsRepeat(msg)) DecideLater();
+                    return true;
+                case Keys.Up:
+                case Keys.B:
+                    if (!_t.HasMatch) break;
+                    if (!KeyRouting.IsRepeat(msg)) KeepBoth();
                     return true;
                 case Keys.Control | Keys.Z:
                 case Keys.Back:
