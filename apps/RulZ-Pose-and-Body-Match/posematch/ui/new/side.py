@@ -172,6 +172,8 @@ _HELP = [
         "in profile. The pose stays the same.",
         "Compare: turn arms, legs or head off to leave them out of the score. A part stays on when "
         "too little of the input would be left to compare.",
+        "Check everyone in a photo: rank each picture by the best matching person in it, not only "
+        "the main one. A result matched by someone else outlines that person.",
         "Show only: hide results by the way they face, by how many limbs were compared, or when "
         "their arms or legs are not in frame. In frame means inside the picture. With the NLF "
         "engine, a limb hidden behind something still counts.",
