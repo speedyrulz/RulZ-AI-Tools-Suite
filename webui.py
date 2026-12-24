@@ -1891,6 +1891,15 @@ def slow_notify() -> None:
         print(f"[notify] {type(e).__name__}", flush=True)
 
 
+def autostop_tick() -> tuple[bool, str] | None:
+    """One look for "stop this instance when the runs are done": a LoRA test and a Score sample folders run hold it
+    off (as they do for after_queue_blockers), else the instance would stop in the middle of one."""
+    if not AUTOSTOP.armed:
+        return None  # (looking for a test reads files: only while it matters)
+    testing = lt_live_test() is not None or scoreruns.holder(sf_root()) is not None
+    return AUTOSTOP.tick(_running(), _queue_waiting(), testing=testing)
+
+
 def queue_loop() -> None:
     reattach_job()
     started = False
@@ -1912,7 +1921,7 @@ def queue_loop() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"[after queue] {type(e).__name__}: {e}", flush=True)
         try:
-            stopped = AUTOSTOP.tick(_running(), _queue_waiting())
+            stopped = autostop_tick()
             if stopped is not None:
                 print(f"[autostop] {stopped[1]}", flush=True)
         except Exception as e:  # noqa: BLE001

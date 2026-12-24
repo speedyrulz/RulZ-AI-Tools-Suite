@@ -2244,14 +2244,15 @@ class Fleet:
 
     def idle(self, inst: dict, snap: dict | None) -> bool:
         """Free for the next queued run: reachable, its WebUI up (it starts the runs), nothing running or waiting
-        there, and no dispatch of ours on its way."""
+        there, no LoRA test on (it holds the GPU: the instance would refuse the run), and no dispatch of ours on its
+        way."""
         if not inst.get("enabled", True) or inst.get("gone") or inst.get("accept") is False:
             return False
         if self._rebooting(inst) or self._updating(inst, snap):
             return False
         if not snap or not snap.get("ok") or not snap.get("webui_running") or snap.get("job_running"):
             return False
-        if (snap.get("queue") or {}).get("waiting"):
+        if (snap.get("queue") or {}).get("waiting") or snap.get("tests_running"):
             return False
         sending = inst.get("dispatching")
         if sending and self.now() - sending.get("since", 0) < DISPATCH_STALE:
