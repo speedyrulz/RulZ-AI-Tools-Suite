@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import logging
 import os
@@ -210,13 +209,14 @@ def main(argv: list[str] | None = None) -> None:
 
     from nicegui import app, ui
 
-    from . import hub, power, transfers
+    from . import hub, power
+    from .jobs import manager
+    app.on_shutdown(manager.close)  # first, before those of the pages: no waiting job may start any more
     from .ui import browser, dashboard, settings_page, theme, vast_page  # noqa: F401  (registers the pages)
 
     theme.setup()
     app.on_startup(power.start)
     app.on_shutdown(power.stop)
-    app.on_shutdown(lambda: asyncio.to_thread(transfers.stop_all))  # off the loop, where their jobs end meanwhile
 
     # Only this computer's own names may reach a server that listens on this computer only (DNS rebinding:
     # see hostcheck.py). Listening on the network is the user's explicit choice and is left open.
@@ -258,6 +258,9 @@ def main(argv: list[str] | None = None) -> None:
         show=show,
         show_welcome_message=False,
         reconnect_timeout=10.0,
+        # Quit does not wait for a big file on its way to the browser: until that ended, transfers went on, and the
+        # tray ends everything after 10 s. With the 6 s of JobManager.close this stays under it.
+        timeout_graceful_shutdown=2,
     )
 
 

@@ -15,11 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
-from fake_hub import FakeHub
+from fake_hub import FakeHub, blob_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from rulz_hf_manager import config, hub, transfers  # noqa: E402
+from rulz_hf_manager import config, hub, transfer_child, transfers  # noqa: E402
 from rulz_hf_manager.jobs import Job, JobCancelled  # noqa: E402
 
 TOKEN = 'hf_abcdefghijklmnopqrstuvwxyz'
@@ -33,6 +33,10 @@ def real_child(monkeypatch, tmp_path):
     monkeypatch.setattr(config, '_settings', config.Settings(token=TOKEN))
     monkeypatch.setattr(config, 'settings_path', lambda: tmp_path / 'settings.json')
     monkeypatch.setenv('NO_PROXY', '*')
+    yield
+    for child in list(transfers._children):  # of a test that failed half way: not into the next one
+        child.cancel()
+    until(lambda: not transfers._children)
 
 
 @pytest.fixture
@@ -129,6 +133,18 @@ def test_a_spec_takes_nothing_it_does_not_know():
         transfers.make('sync_up', 'bucket', 'u/b', None, plan_file='p', token=TOKEN)
 
 
+@pytest.mark.parametrize('folder', ['', '.', 'run', Path('')])
+def test_a_push_is_never_made_of_the_app_s_own_folder(folder, tmp_path):
+    args = {'dest': '', 'message': 'm', 'mirror': True, 'create_pr': False}
+    with pytest.raises(ValueError, match='needs the full path of a local folder'):
+        transfers.make('push', 'model', 'u/m', None, local_dir=folder, **args)
+    spec = transfers.make('push', 'model', 'u/m', None, local_dir=tmp_path, **args)
+    assert spec['args']['local_dir'] == str(tmp_path)
+    spec['args']['local_dir'] = str(folder)  # a spec from somewhere else
+    with pytest.raises(ValueError, match='needs the full path'):
+        transfers.perform(spec, None)
+
+
 # ---------------------------------------------------------------- a download
 
 def test_a_download_reports_and_ends_as_in_this_process(fake, tmp_path):
@@ -172,9 +188,82 @@ def test_unfinished_files_stay_while_another_download_writes_into_the_folder(fak
         r.end()
         assert len(list(notes.parent.rglob('*.incomplete'))) == 2
     finally:
-        transfers._leave(folder, 'other', None)  # the last one tidies up, but only what is not older
+        transfers._leave(folder, [], None)  # the last one tidies up, but only what is not older
     assert [p.name for p in notes.parent.rglob('*.incomplete')] == ['old.incomplete']
     assert not transfers._folders and not transfers._leftovers
+
+
+def test_a_download_of_one_file(fake, tmp_path):
+    entry = hub.Entry('d/b.bin', False, size=len(BIG), raw=True)
+    r = Running(transfers.make('download', 'model', 'u/m', None, entries=[entry], target=tmp_path / 'dl')).end()
+    size = hub.human_size(len(BIG))
+    assert r.error is None and (tmp_path / 'dl/d/b.bin').read_bytes() == BIG
+    assert (r.job.progress, r.job.detail, r.job.files_done) == (1.0, f'{size} of {size}', 1)
+    fake.hold['d/b.bin'] = threading.Event()
+    r = Running(transfers.make('download', 'model', 'u/m', None, entries=[entry], target=tmp_path / 'dl2'))
+    assert fake.held.wait(30)
+    r.cancel()
+    assert str(r.end().error) == 'Cancelled.' and not r.error.changed
+    assert not [p for p in files_in(tmp_path / 'dl2') if p.endswith(('b.bin', '.incomplete'))]
+
+
+def test_the_first_finished_file_is_told_at_once(monkeypatch):
+    # A cancel ends the child without a word, so what it still wanted to say must not matter.
+    monkeypatch.setattr(transfer_child, 'EVERY', 60)
+    sent = []
+    report = transfer_child.Report(NS(send=lambda event, **data: sent.append((event, data.get('files_done')))), 'm')
+    report.set(message='0/3 files')
+    until(lambda: sent)
+    report.set(detail='half of it')
+    assert sent == [('state', 0)]
+    report.files_done = 1
+    report.set(progress=0.3)
+    assert sent == [('state', 0), ('state', 1)]
+    report.files_done = 2
+    report.set(progress=0.6)
+    assert len(sent) == 2
+
+
+# What stands for a bucket: the small Hub here has no Xet storage. Read by the child as it starts.
+BUCKET = '''
+import time
+from pathlib import Path
+from types import SimpleNamespace as NS
+from huggingface_hub import HfApi
+
+def download(self, bucket_id, files, **kw):
+    for path, dest in files:
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Path(dest).write_bytes(b'half')
+        if path == 'slow.bin':
+            time.sleep(60)
+HfApi.get_bucket_paths_info = lambda self, bucket_id, paths, **kw: [NS(path=p) for p in paths]
+HfApi.download_bucket_files = download
+'''
+
+
+@posix
+@pytest.mark.parametrize('killed', [False, True])
+def test_a_bucket_download_that_is_cut_off_leaves_no_unfinished_file(monkeypatch, tmp_path, killed):
+    (tmp_path / 'site').mkdir()
+    (tmp_path / 'site/sitecustomize.py').write_text(BUCKET)
+    monkeypatch.setenv('PYTHONPATH', str(tmp_path / 'site'))
+    drive, folder = tmp_path / 'drive', tmp_path / 'dl'
+    drive.mkdir()
+    folder.mkdir()
+    (folder / 'slow.bin').symlink_to(drive / 'real.bin')
+    entries = [hub.Entry('a.bin', False, size=4, raw=True), hub.Entry('slow.bin', False, size=2 * 1024 ** 3, raw=True)]
+    r = Running(transfers.make('download', 'bucket', 'u/b', None, entries=entries, target=folder))
+    part = drive / f'real.bin.rulz-{r.job.mark}.part'  # the job's own mark, and beside the real file
+    until(part.exists)
+    assert r.job.files_done == 1 and r.job.unfinished == [str(part)] and part.match(hub.PART_FILES)
+    if killed:
+        os.kill(r.pid(), signal.SIGKILL)
+        assert 'ended unexpectedly' in str(r.end().error)
+    else:
+        r.cancel()
+        assert str(r.end().error) == 'Cancelled. Files already finished stay in the folder.' and r.error.changed
+    assert files_in(folder) == ['a.bin'] and not files_in(drive) and (folder / 'slow.bin').is_symlink()
 
 
 def test_a_cancelled_browser_download_leaves_no_temp_folder(fake, monkeypatch, tmp_path):
@@ -222,6 +311,33 @@ def test_a_push_arrives_and_a_cancelled_one_always_warns(fake, tmp_path):
     assert fake.held.wait(30)
     r.cancel()
     assert 'may already have saved part of it' in str(r.end().error)
+
+
+def test_a_mirror_push_deletes_what_is_gone_and_leaves_out_unfinished_files(fake, tmp_path):
+    folder = tmp_path / 'run'
+    folder.mkdir()
+    (folder / 'a.txt').write_bytes(b'new')
+    (folder / 'x.bin.rulz-0123abcd.part').write_bytes(b'half')
+    spec = transfers.make('push', 'model', 'u/m', None, local_dir=folder, dest='d', message='Push', mirror=True,
+                          create_pr=False)
+    assert Running(spec).end().error is None
+    sent = [[(line['key'], line['value'].get('path')) for line in lines if line['key'] != 'header']
+            for _repo, lines in fake.commits]
+    assert sent == [[('file', 'd/a.txt')], [('deletedFile', 'd/b.bin'), ('deletedFile', 'd/c.txt')]]
+
+
+def test_a_copy_to_another_repo(fake):
+    fake.files['u/n'] = {}
+    entries = [hub.Entry('d/a.txt', False, size=300, blob_id=blob_id(b'a' * 300), raw=True)]
+    spec = transfers.make('copy_to', 'model', 'u/m', None, entries=entries, dest_kind='model', dest_id='u/n',
+                          dest_folder='z', dest_revision=None)
+    assert Running(spec).end().error is None
+    assert fake.commits[-1][0] == 'u/n' and fake.committed() == {None: [], 'z/a.txt': b'a' * 300}
+    fake.hold['commit'] = threading.Event()
+    r = Running(spec)
+    assert fake.held.wait(30)
+    r.cancel()
+    assert 'may already have saved part of it' in str(r.end().error) and r.error.changed
 
 
 def test_the_temp_folder_of_a_bucket_to_repo_copy_goes_however_it_ends(monkeypatch, tmp_path):
@@ -341,6 +457,28 @@ def test_without_a_token_no_other_one_is_looked_for(fake, tmp_path, monkeypatch)
     assert fake.auth == {None}
 
 
+@pytest.mark.parametrize('own, disabled, expected', [
+    ('', False, 'hf_login'), ('', True, None), ('hf_app', True, 'hf_app')])
+def test_a_login_that_the_user_switched_off_is_not_used(monkeypatch, own, disabled, expected):
+    monkeypatch.setattr(config, '_settings', config.Settings(token=own))
+    monkeypatch.setattr(hub, 'get_token', lambda: 'hf_login')
+    monkeypatch.setattr(hub.hf_constants, 'HF_HUB_DISABLE_IMPLICIT_TOKEN', disabled)
+    assert hub.current_token() == expected
+    sent = hub.HfApi(token=own or None)._build_hf_headers().get('authorization')  # as the app's own requests
+    assert sent == ('Bearer hf_app' if own else None) or not disabled
+
+
+def test_a_token_typed_wrong_does_not_empty_the_environment(monkeypatch):
+    monkeypatch.setenv('HF_HOME', '/data/hf_home')
+    monkeypatch.setenv('MY_TOKEN', f'x{TOKEN}')
+    for token in ('hf_', 'a', '/'):
+        env = transfers._environment(token)
+        assert env['HF_HOME'] == '/data/hf_home' and env['PATH'] == os.environ['PATH']
+    assert 'MY_TOKEN' not in transfers._environment(TOKEN)
+    child = NS(token='a', job=NS(id=1))
+    assert transfers._Child._safe(child, 'a bad day') == 'a bad day'
+
+
 def test_the_child_leaves_the_settings_file_alone(fake, tmp_path):
     folder = Path(os.environ['RULZ_HF_CONFIG_DIR'])
     folder.mkdir(parents=True)
@@ -357,7 +495,7 @@ def test_closing_the_app_ends_the_transfers_and_starts_no_more(fake, tmp_path, m
     r = Running(folder_spec(tmp_path / 'dl'))
     until(lambda: r.job.files_done == 2)
     began = time.monotonic()
-    transfers.stop_all()
+    transfers.stop_all(6)
     assert time.monotonic() - began < 3
     assert isinstance(r.end().error, JobCancelled)
     assert isinstance(Running(folder_spec(tmp_path / 'dl')).end().error, JobCancelled)

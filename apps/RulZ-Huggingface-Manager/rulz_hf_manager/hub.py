@@ -7,11 +7,13 @@ Everything in here is blocking I/O and is meant to be called from a worker threa
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import glob
 import hashlib
 import io
 import itertools
 import json
+import ntpath
 import os
 import posixpath
 import re
@@ -30,6 +32,7 @@ from urllib.parse import quote, unquote, urlparse
 
 import httpx2
 from huggingface_hub import CommitOperationAdd, CommitOperationCopy, CommitOperationDelete, HfApi, get_token, hf_hub_url
+from huggingface_hub import constants as hf_constants
 from huggingface_hub import errors as hf_errors
 from huggingface_hub import set_client_factory
 from huggingface_hub.utils._http import default_client_factory
@@ -171,8 +174,9 @@ def external_token() -> str | None:
 
 
 def current_token() -> str | None:
-    """The token ``api()`` works with right now, itself (may refresh a browser login, so call it in a worker thread)."""
-    return configured_token() or external_token()
+    """The token ``api()`` works with right now, itself (may refresh a browser login, so call it in a worker thread).
+    With HF_HUB_DISABLE_IMPLICIT_TOKEN=1 the library uses no token but the one it is given: the app's."""
+    return configured_token() or (None if hf_constants.HF_HUB_DISABLE_IMPLICIT_TOKEN else external_token())
 
 
 @dataclass
@@ -760,6 +764,7 @@ def local_target(root: Path, remote_path: str) -> Path:
 
 
 def _has_size(path: Path, size: int | None) -> bool:
+    path = Path(long_path(path))
     try:
         return size is not None and path.is_file() and path.stat().st_size == size
     except OSError:
@@ -768,6 +773,18 @@ def _has_size(path: Path, size: int | None) -> bool:
 
 def _on_windows() -> bool:
     return os.name == 'nt'
+
+
+def long_path(path: str | Path, limit: int = 247) -> str:
+    """On Windows, for a path longer than ``limit``: the form that is allowed to be (``\\\\?\\C:\\...``). Without it a
+    file's path ends at 259 characters and a folder's at 247. Any other path comes back as it is."""
+    text = os.fspath(path)
+    if not _on_windows() or text.startswith('\\\\?\\'):
+        return text
+    full = ntpath.abspath(text)
+    if len(full) <= limit:
+        return text
+    return '\\\\?\\UNC\\' + full[2:] if full.startswith('\\\\') else '\\\\?\\' + full
 
 
 _WINDOWS_BAD_CHARS = set('<>:"|?*')
@@ -830,6 +847,11 @@ def _unreadable_folder(e: OSError) -> None:
     raise RuntimeError(f'Cannot read the folder "{path}" ({e.strerror or e}). Nothing was uploaded.') from e
 
 
+# The unfinished files of a bucket download (see part_suffix). When the app itself is killed they stay, and are not the
+# user's files: a folder is uploaded without them, and no sync deletes them (one may be written right now).
+PART_FILES = f'*.rulz-{"[0-9a-f]" * 8}.part'
+
+
 def local_items_to_uploads(local_paths: list[str | Path], dest_folder: str) -> list[tuple[Path, str]]:
     """Expand local files/folders into (local file, remote path) pairs under dest_folder."""
     pairs: list[tuple[Path, str]] = []
@@ -847,6 +869,8 @@ def local_items_to_uploads(local_paths: list[str | Path], dest_folder: str) -> l
                            and not (d == 'huggingface' and os.path.basename(root) == '.cache')]
                 rel_root = Path(root).relative_to(base).as_posix()
                 for f in files:
+                    if fnmatch.fnmatchcase(f, PART_FILES):
+                        continue
                     pairs.append((Path(root) / f, join(dest_folder, f if rel_root == '.' else f'{rel_root}/{f}')))
     return pairs
 
@@ -1703,7 +1727,7 @@ class RepoFS(RemoteFS):
         ops = [CommitOperationAdd(path_in_repo=path, path_or_fileobj=data)]
         return self._commit(ops, message, create_pr, parent_commit)
 
-    _PUSH_IGNORE = ['.git/*', '.cache/huggingface/*']
+    _PUSH_IGNORE = ['.git/*', '.cache/huggingface/*', PART_FILES]
 
     def upload_folder(self, local_dir: Path, dest_folder: str, message: str, mirror: bool,
                       create_pr: bool = False) -> Any:
@@ -2004,16 +2028,12 @@ def download_groups(files: list[Entry]) -> list[list[Entry]]:
 
 
 def part_suffix(mark: str) -> str:
-    """How the name of every unfinished file of one download ends (``Job.mark``)."""
+    """How the name of every unfinished file of one download ends (``Job.mark``). PART_FILES matches them all."""
     return f'.rulz-{mark}.part'
 
 
 def _part_paths(targets: list[Path], mark: str) -> list[Path]:
     """Where each target is written until it is whole: beside it, "<name>.rulz-<mark>.part"."""
-    try:
-        from huggingface_hub.utils._paths import as_extended_path  # Windows: the longer name must not make it too long
-    except ImportError:
-        as_extended_path = str
     parts: list[Path] = []
     used: set[str] = set()
     for i, target in enumerate(targets):
@@ -2022,11 +2042,23 @@ def _part_paths(targets: list[Path], mark: str) -> list[Path]:
         if len(os.fsencode(part.name)) > 255 or str(part).lower() in used:
             part = target.with_name(f'{i}{part_suffix(mark)}')
         used.add(str(part).lower())
-        parts.append(Path(as_extended_path(part)))
+        parts.append(Path(long_path(part)))
     return parts
 
 
+def _real_target(target: Path) -> Path:
+    """The file to write for ``target``. A link stays one, and what it points to gets the new content: a model that was
+    moved to another drive. Its unfinished file goes beside the real one, as a move into place cannot change drives."""
+    if not os.path.islink(long_path(target)):
+        return target
+    real = os.path.realpath(long_path(target))
+    if os.path.islink(long_path(real)) or not os.path.isdir(long_path(os.path.dirname(real))):
+        raise ValueError(f'"{target}" is a link to "{real}", and that folder is not there. Nothing was downloaded.')
+    return Path(real)
+
+
 def _put_in_place(part: Path, target: Path) -> None:
+    target = Path(long_path(target))  # also when only the longer name of the part needed it
     for attempt in range(5):  # a virus scanner may hold a file that was just written for a moment
         try:
             os.replace(part, target)
@@ -2114,7 +2146,7 @@ class BucketFS(RemoteFS):
         files = list({f.path: f for f in self.expand(entries)}.values())
         if not files:
             raise ValueError('Nothing to download: the selection holds no files. Refresh the list and try again.')
-        targets = {f.path: local_target(local_dir, f.path) for f in files}
+        targets = {f.path: _real_target(local_target(local_dir, f.path)) for f in files}
         local_dir.mkdir(parents=True, exist_ok=True)
         total = sum(f.size or 0 for f in files)
         if job:
@@ -2128,19 +2160,20 @@ class BucketFS(RemoteFS):
         mark = job.mark if job else uuid.uuid4().hex[:8]
         count = done = 0
         for group in groups:
-            new = self._download_group(group, [targets[f.path] for f in group], mark)
+            new = self._download_group(group, [targets[f.path] for f in group], mark, job)
             count, done = count + len(group), done + sum(f.size or 0 for f in group)
             if job:
                 job.written_bytes += new
-                job.files_done = count
                 job.set(progress=done / total if total else 1.0,
                         detail=f'{count}/{len(files)} files, {human_size(done)} of {human_size(total)}')
         return local_dir
 
-    def _download_group(self, files: list[Entry], targets: list[Path], mark: str) -> int:
+    def _download_group(self, files: list[Entry], targets: list[Path], mark: str, job: Job | None) -> int:
         """Download ``files`` beside their targets, then move them all into place. Returns the bytes that are new on the
         disk: a file of the same size was there already (as ``space.bucket_need`` counts it)."""
         parts = _part_paths(targets, mark)
+        if job:
+            job.writing([str(part) for part in parts])
         try:
             # Paths, not the BucketFile from the listing: raise_on_missing_files only checks string paths.
             self.api.download_bucket_files(self.repo_id, files=[(f.path, part) for f, part in zip(files, parts)],
@@ -2148,6 +2181,9 @@ class BucketFS(RemoteFS):
             new = sum(f.size or 0 for f, target in zip(files, targets) if not _has_size(target, f.size))
             for part, target in zip(parts, targets):
                 _put_in_place(part, target)
+                if job:  # each one: a cancel between two of them must know that files stay
+                    job.files_done += 1
+                    job.set()
         except BaseException:
             for part in parts:
                 with contextlib.suppress(OSError):
@@ -2166,7 +2202,7 @@ class BucketFS(RemoteFS):
              apply_file: str | None = None) -> Any:
         """direction: 'up' (local -> bucket) or 'down' (bucket -> local). Going up, the model card's helper files
         (card.json, civitai.txt) are excluded: exclude wins over include, and with delete on an excluded file already in
-        the bucket is neither uploaded nor deleted."""
+        the bucket is neither uploaded nor deleted. The same goes for unfinished files, in both directions."""
         if apply_file:  # the plan was built (with the excludes) by an earlier call: nothing to walk here
             return self.api.sync_bucket(apply=apply_file, quiet=True)
         # Like Push: "", "." or ".." once meant the app's own folder (synced up, or with delete, emptied going down).
@@ -2175,12 +2211,13 @@ class BucketFS(RemoteFS):
         if direction == 'up' and not Path(local_dir).is_dir():  # on the path as given, before full_path
             raise ValueError(f'Local folder not found: {local_dir}')
         local_dir = full_path(local_dir)
+        exclude = [*(exclude or []), PART_FILES]
         if direction == 'up':
             # sync_bucket walks every folder (.git too), so nothing is skipped while looking for helper files
-            exclude = [*(exclude or []), *card_helper_patterns(Path(local_dir), skip_ignored=False)]
+            exclude += card_helper_patterns(Path(local_dir), skip_ignored=False)
         remote = self.uri(remote_folder.strip('/'))
         src, dst = (local_dir, remote) if direction == 'up' else (remote, local_dir)
-        return self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude or None,
+        return self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude,
                                     plan=plan_file, quiet=True)
 
 
