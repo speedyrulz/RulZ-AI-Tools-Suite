@@ -6,11 +6,8 @@ import {
   collectChanges,
   findingLines,
   fixReviewTask,
-  HIDDEN_LINE,
-  isSensitivePath,
   MAX_REVIEW_FILES,
   nothingToReview,
-  privateStrings,
   reviewNotice,
   parseReview,
   REVIEW_SYSTEM,
@@ -18,6 +15,7 @@ import {
   reviewReplyTokens,
   type ReviewReport
 } from '../src/main/agent/secondLook'
+import { HIDDEN_LINE, isSensitivePath, maskText, privateText } from '../src/main/agent/privateText'
 import { SECOND_LOOK_CASES, type SecondLookCase } from './helpers/secondLookCases'
 
 type Contents = Record<string, Partial<FileDiff>>
@@ -45,25 +43,82 @@ describe('collectChanges', () => {
   })
 
   it('tells source files about passwords from files that hold them', () => {
-    for (const p of ['src/tokenizer.js', 'src/LoginPassword.jsx', 'src/design-tokens.css', 'src/tokens/colors.css', 'id_utils.py', 'password-reset.html', 'tokenizer.js'])
+    for (const p of ['src/tokenizer.js', 'src/LoginPassword.jsx', 'src/design-tokens.css', 'src/tokens/colors.css', 'id_utils.py', 'password-reset.html', 'secret-santa.js', 'keys.js', 'config.js', 'settings.py', 'auth.js', 'environment.js', 'node_modules/a/index.js'])
       expect(isSensitivePath(p), p).toBe(false)
-    for (const p of ['src/secrets.js', 'app-secrets.ts', 'credentials.py', 'api_keys.js', 'creds.js', 'passwords.txt', 'token.json', 'id_rsa', 'secrets/app.js', '.ssh/tool.js', 'node_modules/a/.env', 'node_modules/a/prod.env', 'node_modules/a/release.keystore', 'venv/.envrc', 'node_modules/a/data.db'])
+    for (const p of [
+      ...['src/secrets.js', 'app-secrets.ts', 'credentials.py', 'api_keys.js', 'creds.js', 'passwords.txt', 'token.json', 'id_rsa', 'secrets/app.js', '.ssh/tool.js'],
+      ...['config.secret.js', 'secrets.production.js', 'secret_key.py', 'auth_secrets.py', 'client_secret.js', 'db_password.py', 'firebaseCredentials.js', 'serviceAccountKey.json'],
+      ...['.env-local', '.env_prod', 'env.local', '.env - Copy', 'server/.env'],
+      ...['node_modules/a/.env', 'node_modules/a/prod.env', 'node_modules/a/release.keystore', 'venv/.envrc', 'node_modules/a/data.db']
+    ])
       expect(isSensitivePath(p), p).toBe(true)
-    expect(isSensitivePath('node_modules/a/index.js')).toBe(false)
   })
 
-  it('hides what stands in a file with keys under every other name, and keys it recognises', async () => {
-    const secret = privateStrings(['# comment line here\nDB_PASS=correct-horse-9\nMODE=development\nURL=http://localhost:3000\n'])
-    const key = `sk_live_${'4eC39HqLyjWDarjtT1zdp7dc'}`
-    const after = `const a = 1\nDB_PASS=correct-horse-9\nconst pass = { p: "correct-horse-9" }\nconst mode = 'development'\nconst stripe = '${key}'\n-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----\nconst z = 2\n`
-    const out = await collectChanges(created('settings.js'), differ({ 'settings.js': { after } }), 10_000, signal, secret)
-    for (const s of ['correct-horse-9', key, 'MIIabc']) expect(out.text).not.toContain(s)
-    for (const s of ['const a = 1', "'development'", 'const z = 2', HIDDEN_LINE]) expect(out.text).toContain(s)
+  const SECRET = 's3cret-Horse-9x!'
+  const other = `line one\nconst p = '${SECRET}'\nline three\nline four`
+  it.each([
+    ['a setting with a remark', `PW=${SECRET} # prod`],
+    ['a program', `const KEY = "${SECRET}"; // prod`],
+    ['an object on one line', `module.exports = { apiKey: "${SECRET}" }`],
+    ['JSON on one line', `{"a":{"user":"bob","pass":"${SECRET}"}}`],
+    ['a list', `[\n  "${SECRET}",\n]`],
+    ['YAML', `keys:\n  - ${SECRET}`],
+    ['netrc', `machine x login bob password ${SECRET}`],
+    ['an address', `DB=postgres://bob:${SECRET}@db.example.com/x`],
+    ['Windows line ends and a BOM', `\uFEFFPW=${SECRET}\r\nB=2\r\n`]
+  ])('hides a value from %s in another file, and names that file', async (_name, content) => {
+    const out = await collectChanges(created('conf.js'), differ({ 'conf.js': { after: other } }), 10_000, signal, privateText([content]))
+    expect(out.text).not.toContain(SECRET)
+    expect(out.text).toContain(HIDDEN_LINE)
+    expect(out.text).toContain('line three')
+    expect(out.leftOut).toEqual([{ path: 'conf.js', why: 'lines hidden' }])
+    expect(maskText(`Use ${SECRET} please`, privateText([content]))).toBe(HIDDEN_LINE)
+  })
+
+  it('leaves out a file that is mostly a copy of a private one, also with short secrets', async () => {
+    const env = 'A_PASSWORD=ab12\nB_PIN=9917\nNAME=Shop\n'
+    const out = await collectChanges(created('settings.txt'), differ({ 'settings.txt': { after: env } }), 10_000, signal, privateText([env]))
+    expect(out).toEqual({ text: '', shown: [], leftOut: [{ path: 'settings.txt', why: 'sensitive' }] })
+  })
+
+  it('does not hide ordinary code because of ordinary lines in a private file', async () => {
+    const secret = privateText([
+      "require('dotenv').config()\nmodule.exports = {\n  apiKey: process.env.API_KEY,\n  mode: 'development'\n}\nexport default {\n",
+      'VITE_API_URL=https://api.example.com/v1\nAPP_NAME=Recipe Box\nASSET_PATH=/assets/\nMODE=production\nLOCAL=http://localhost:3000\n'
+    ])
+    const after = "require('dotenv').config()\nmodule.exports = {\n  name: 'Recipe Box',\n  mode: 'production',\n  icon: '/assets/a.png',\n  url: 'https://api.example.com/v1/list'\n}\nexport default {\n"
+    const out = await collectChanges(created('app.js'), differ({ 'app.js': { after } }), 10_000, signal, secret)
+    expect(out.text).not.toContain(HIDDEN_LINE)
     expect(out.leftOut).toEqual([])
-    // A changed key still shows as a changed line.
-    const changed = await collectChanges([{ path: 'a.js', change: 'changed' }], differ({ 'a.js': { before: 'k = "correct-horse-9"', after: 'k = "other"' } }), 10_000, signal, secret)
+  })
+
+  it('hides keys it recognises and whole private keys, but not what only mentions one', async () => {
+    const key = `sk_live_${'4eC39HqLyjWDarjtT1zdp7dc'}`
+    const pad = Array.from({ length: 8 }, (_, i) => `const n${i} = ${i}`).join('\n')
+    const after = `${pad}\nconst stripe = '${key}'\n-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----\nconst z = 2\n`
+    const out = await collectChanges(created('a.js'), differ({ 'a.js': { after } }), 10_000, signal)
+    for (const s of [key, 'MIIabc']) expect(out.text).not.toContain(s)
+    expect(out.text).toContain('const z = 2')
+    const mention = `${pad}\nif (s.startsWith('-----BEGIN PRIVATE KEY-----')) {\n  const more = 1\n  return more\n}\n`
+    const shown = await collectChanges(created('b.js'), differ({ 'b.js': { after: mention } }), 10_000, signal)
+    expect(shown.text).toContain('const more = 1')
+  })
+
+  it('hides through doubled line ends, and still shows that a private line changed', async () => {
+    const secret = privateText([`PW=${SECRET}`])
+    const crcrlf = await collectChanges(created('a.txt'), differ({ 'a.txt': { after: `one\r\r\nx ${SECRET}\r\r\nthree\r\r\nfour` } }), 10_000, signal, secret)
+    expect(crcrlf.text).not.toContain(SECRET)
+    const changed = await collectChanges([{ path: 'a.js', change: 'changed' }], differ({ 'a.js': { before: `k = "${SECRET}"\nb\nc`, after: 'k = "other"\nb\nc' } }), 10_000, signal, secret)
     expect(changed.text).toContain(`-     | ${HIDDEN_LINE}`)
     expect(changed.text).toContain('k = "other"')
+  })
+
+  it('stays quick with many private values and a large file', async () => {
+    const secret = privateText([Array.from({ length: 5000 }, (_, i) => `K${i}=value-${i}-${i * 7919}`).join('\n')])
+    const after = Array.from({ length: 6000 }, (_, i) => `const value_${i} = compute(${i}, 'value-x', other)`).join('\n')
+    const at = Date.now()
+    await collectChanges(created('big.js'), differ({ 'big.js': { after } }), 10_000, signal, secret)
+    expect(Date.now() - at).toBeLessThan(1500)
   })
 
   it('drops the contents when the diff names a sensitive file', async () => {
@@ -228,6 +283,8 @@ describe('parseReview', () => {
     expect(report(good)).toEqual({ at: 7, status: 'done', text: good, findings: 2, leftOut: [] })
     expect(report('Done: all there.\nFINDINGS: 0')).toMatchObject({ status: 'done', findings: 0 })
     expect(report('Done: a list was added. I cannot tell how it looks.\nFINDINGS: 0')).toMatchObject({ status: 'done', findings: 0 })
+    for (const t of ["I can't run the app, but the code adds the list.", "I couldn't find anything missing.", 'It is impossible to add the same entry twice now, as asked.'])
+      expect(report(`Done: ${t}\nFINDINGS: 0`), t).toMatchObject({ status: 'done', findings: 0 })
   })
 
   it('accepts other marks, bold, backticks and case', () => {
@@ -258,6 +315,9 @@ describe('parseReview', () => {
     ['only the count', 'FINDINGS: 0', 'stop'],
     ['a refusal', "I'm sorry, I can't review this.\nFINDINGS: 0", 'stop'],
     ['giving up', 'Done: I cannot tell what was built from what is shown.\nFINDINGS: 0', 'stop'],
+    ['unable', "I'm unable to review this work.\nFINDINGS: 0", 'stop'],
+    ['not able', 'I’m not able to judge these changes.\nFINDINGS: 0', 'stop'],
+    ['unable, without I', 'Done: Unable to review the changes.\nFINDINGS: 0', 'stop'],
     ['giving up in bold', '**Done:** Unfortunately, it is not possible to judge this.\nFINDINGS: 0', 'stop'],
     ['zero with lines', 'Done: ok\n- Bug: broken (a.js:1)\nFINDINGS: 0', 'stop'],
     ['a number without lines', 'Done: ok\nFINDINGS: 3', 'stop'],

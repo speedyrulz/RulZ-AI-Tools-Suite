@@ -1,6 +1,7 @@
 // One open project: its conversation with the model, the agent loop, approvals, undo and diffs.
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
 import type {
   AgentEvent,
   AgentStatus,
@@ -73,7 +74,9 @@ import { selectImages } from './imageMessages'
 import { runReadPdf, type PdfTools } from './readPdf'
 import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, SAVE_CHECK_DEF, SAVE_CHECK_TOOL, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES, withScreenshotOption } from './tools'
 import { readSkills, runLoadSkill } from './reSkills'
-import { changesBudget, collectChanges, FIX_REVIEW_SHOWN, fixReviewTask, isSensitivePath, nothingToReview, parseReview, privateStrings, reviewMessages, reviewNotice, reviewRequest } from './secondLook'
+import { changesBudget, collectChanges, FIX_REVIEW_SHOWN, fixReviewTask, nothingToReview, parseReview, reviewMessages, reviewNotice, reviewRequest } from './secondLook'
+import { textEncoding } from '../github/secrets'
+import { isSensitivePath, maskText, PACKAGE_FOLDER, privateText } from './privateText'
 import {
   APP_START_WAIT_MS,
   CHECK_LIMIT_MS,
@@ -159,6 +162,9 @@ export interface SessionDeps {
 const CLOSED_MESSAGE = 'That project was closed.'
 /** The status line while "Second look" waits for the model's answer. */
 const REVIEW_STATUS = 'Taking a second look…'
+
+/** What can change files that a copying restore point doesn't hear of. */
+const COMMAND_TOOLS = new Set(['run_command', 'start_background_command'])
 
 /** What start() takes besides the text. */
 type StartOptions = {
@@ -1560,11 +1566,11 @@ export class ProjectSession {
     const nCtx = await this.prepareModel(model, signal, { beside: { headers, loading } })
     signal.throwIfAborted()
     say(REVIEW_STATUS)
-    const input = this.reviewInput(task)
-    // The copying restore point knows only the files the agent's own tools changed.
-    const unlisted = task.snapshot?.kind === 'copy' && task.steps.some((s) => s.tool === 'run_command' || s.tool === 'start_background_command')
+    const secret = privateText(await this.privateContents(task, signal))
+    const input = this.reviewInput(task, (text) => maskText(text, secret))
+    // The copying restore point knows only the files the agent's own tools changed, not those of commands and tool servers.
+    const unlisted = task.snapshot?.kind === 'copy' && task.steps.some((s) => COMMAND_TOOLS.has(s.tool) || !(TOOL_NAMES.has(s.tool) || EXTRA_TOOL_NAMES.has(s.tool)))
     const known = (r: ReviewReport): ReviewReport => (unlisted ? { ...r, unlisted } : r)
-    const secret = privateStrings(await this.privateContents(task, signal))
     const sampling = taskSamplingFields(model, this.deps.settings().modelSampling[model], 'coding', modes)
     // The token-count correction learnt on this model is used, never changed.
     let budget = Math.floor(changesBudget(nCtx, input) / (this.scaleModel === model ? Math.max(1, this.scale) : 1))
@@ -1591,7 +1597,7 @@ export class ProjectSession {
   }
 
   /** What the reviewer is told besides the changes: the owner's words, what they added, and the builder's last reply. */
-  private reviewInput(task: TaskRecord): Omit<Parameters<typeof reviewMessages>[0], 'changes' | 'leftOut'> {
+  private reviewInput(task: TaskRecord, mask: (text: string) => string): Omit<Parameters<typeof reviewMessages>[0], 'changes' | 'leftOut'> {
     const timeline = this.data.timeline
     const asked = requestItem(timeline, task.id)
     const plan = task.request?.approvedPlan
@@ -1609,32 +1615,48 @@ export class ProjectSession {
       .slice(-3)
     return {
       // The conversation shows only a button's words for "Fix this" and the like; what was asked is kept on the task.
-      request: task.request?.text || asked?.text || task.title,
-      ...(plan ? { approvedPlan: plan } : {}),
-      said,
-      before,
-      memory: this.data.memory,
-      finalReply: this.lastReport(task.id)
+      request: mask(task.request?.text || asked?.text || task.title),
+      ...(plan ? { approvedPlan: mask(plan) } : {}),
+      said: said.map(mask),
+      before: before.map(mask),
+      memory: mask(this.data.memory),
+      finalReply: mask(this.lastReport(task.id))
     }
   }
 
   /**
-   * What stands in the files that hold keys: those the task touched, before and after, and those at the top of the
-   * project. Never sent: a command may have renamed or copied one, and its lines are then hidden (privateStrings).
+   * What stands in the files that hold keys, before and after the task, in the whole project. Never sent: a command may
+   * have renamed or copied one, so its values are hidden everywhere (privateText).
    */
   private async privateContents(task: TaskRecord, signal: AbortSignal): Promise<string[]> {
-    const MAX = 64 * 1024
+    const MAX_BYTES = 1024 * 1024
     const touched = task.files.map((f) => f.path).filter(isSensitivePath)
-    const top = (await fs.readdir(this.root, { withFileTypes: true }).catch(() => [])).filter((e) => e.isFile() && isSensitivePath(e.name)).map((e) => e.name)
+    const names = new Set(touched)
+    const folders = ['']
+    for (let seen = 0; folders.length && seen < 50_000; ) {
+      signal.throwIfAborted()
+      const dir = folders.shift()!
+      for (const e of await fs.readdir(join(this.root, dir), { withFileTypes: true }).catch(() => [])) {
+        seen++
+        const rel = dir ? `${dir}/${e.name}` : e.name
+        if (e.isDirectory()) {
+          if (e.name !== '.git' && !PACKAGE_FOLDER.test(e.name)) folders.push(rel)
+        } else if (isSensitivePath(rel)) names.add(rel)
+      }
+    }
     const snap = touched.length && task.snapshot ? await this.deps.snapshotter(task.snapshot.kind, this.root) : null
     const out: string[] = []
-    for (const rel of new Set([...touched, ...top].slice(0, 50))) {
+    for (const rel of [...names].slice(0, 200)) {
       signal.throwIfAborted()
-      const before = snap && touched.includes(rel) ? await snap.fileBefore(task.snapshot!, rel, MAX).catch(() => null) : null
+      const before = snap && touched.includes(rel) ? await snap.fileBefore(task.snapshot!, rel, MAX_BYTES).catch(() => null) : null
+      // Only read to know what to hide, but still nothing outside the project.
       const abs = await resolveInProject(this.root, rel).then((t) => t.abs, () => null)
-      const now = abs && (await fs.stat(abs).then((s) => s.isFile() && s.size <= MAX, () => false)) ? await fs.readFile(abs).catch(() => null) : null
-      // Not text (a database, a key store): it could not be shown under another name either.
-      for (const buf of [before, now]) if (buf && !buf.includes(0)) out.push(buf.toString('utf8'))
+      const now = abs && (await fs.stat(abs).then((s) => s.isFile() && s.size <= MAX_BYTES, () => false)) ? await fs.readFile(abs).catch(() => null) : null
+      for (const buf of [before, now]) {
+        // PowerShell writes UTF-16. What is not text (a database, a key store) could not be shown under another name either.
+        const text = buf && textEncoding(buf)
+        if (text) out.push(new TextDecoder(text.enc === 'utf8' ? 'utf-8' : text.enc === 'utf16le' ? 'utf-16le' : 'utf-16be').decode(buf.subarray(text.skip)))
+      }
     }
     return out
   }

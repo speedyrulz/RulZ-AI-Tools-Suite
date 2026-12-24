@@ -17,6 +17,7 @@ const LOOKING = <ScanEye size={13} />
 const LEFT_OUT_WHY: Record<LeftOut['why'], string> = {
   binary: 'not a text file',
   sensitive: "may hold passwords or keys, so I didn't send it to the model",
+  'lines hidden': 'has a line that may hold a password or key, which I kept from the model',
   'too big': 'too big, so not read in full',
   'no room': "didn't fit, so not read in full",
   unreadable: "couldn't be read"

@@ -399,7 +399,7 @@ export interface TaskRecord {
 // ---------- "Second look" ----------
 
 /** A file the second look did not show to the model, or only in part. */
-export type LeftOut = { path: string; why: 'binary' | 'sensitive' | 'too big' | 'no room' | 'unreadable' }
+export type LeftOut = { path: string; why: 'binary' | 'sensitive' | 'lines hidden' | 'too big' | 'no room' | 'unreadable' }
 
 export type ReviewReport = {
   at: number

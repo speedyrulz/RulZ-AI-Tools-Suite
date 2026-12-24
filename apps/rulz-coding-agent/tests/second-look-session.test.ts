@@ -243,20 +243,27 @@ describe('"Second look": what a command did', () => {
     root = h.root
     return h
   }
-  const SECRET = 'APP_LOGIN=correct-horse-9-battery'
+  const SECRET = 'APP_LOGIN=correct-horse-9-battery\nNAME=Shop\n'
+  const at = (root: string, rel: string) => join(root, rel)
 
   it.skipIf(!hasGit).each([
-    ['renamed', (root: string) => renameSync(join(root, '.env'), join(root, 'settings.txt'))],
-    ['copied', (root: string) => copyFileSync(join(root, '.env'), join(root, 'settings.txt'))]
-  ])('a %s private file is not sent under its new name', async (_name, act) => {
+    ['renamed', '.env', (root: string) => renameSync(at(root, '.env'), at(root, 'settings.txt')), SECRET],
+    ['copied', '.env', (root: string) => copyFileSync(at(root, '.env'), at(root, 'settings.txt')), SECRET],
+    ['copied from a subfolder', 'server/.env', (root: string) => copyFileSync(at(root, 'server/.env'), at(root, 'settings.txt')), SECRET],
+    ['copied and rewritten', '.env', (root: string) => writeFileSync(at(root, 'settings.txt'), 'a\nb\nlogin: "correct-horse-9-battery"\nc\n'), SECRET],
+    ['UTF-16', '.env', (root: string) => writeFileSync(at(root, 'settings.txt'), SECRET), Buffer.from(`\uFEFF${SECRET}`, 'utf16le')]
+  ])('a %s private file is not sent under another name', async (_name, file, act, content) => {
     const h = await setup(act)
-    writeFileSync(join(h.root, '.env'), `${SECRET}\n`)
-    const task = await h.run('Tidy the settings')
+    mkdirSync(join(h.root, 'server'), { recursive: true })
+    writeFileSync(join(h.root, file), content)
+    const task = await h.run('Tidy the settings, the login is correct-horse-9-battery')
     expect(task.files.map((f) => f.path)).toContain('settings.txt')
     await h.session.secondLook(task.id)
     expect(reviews(h)).toHaveLength(1)
     expect(sentText(reviews(h)[0])).toContain('settings.txt')
     expect(sentText(reviews(h)[0])).not.toContain('correct-horse-9')
+    expect(task.review!.leftOut.map((f) => f.path)).toContain('settings.txt')
+    expect(lastNotice(h).tone).toBe('warn')
     await h.close()
   })
 

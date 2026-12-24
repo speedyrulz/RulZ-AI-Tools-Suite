@@ -4,84 +4,12 @@ import { diffLines, withContext } from '@shared/diff'
 import { UNLISTED } from '@shared/history'
 import { splitThink } from '@shared/think'
 import type { ChangedFile, FileDiff, LeftOut, ReviewReport, WireMessage } from '@shared/types'
-import { fixedExcludeOf, MAX_HITS_PER_FILE, scanText } from '../github/secrets'
-import { isBlockedName } from '../project/projectFiles'
 import { CHARS_PER_TOKEN, estimateTokens, headChars, tailChars } from './context'
+import { HIDDEN_LINE, hiddenLines, isSensitivePath, NOTHING_PRIVATE, type PrivateText } from './privateText'
 
 export type { LeftOut, ReviewReport }
 
 // ---------- the changes ----------
-
-/** Not secret, only never saved to GitHub: a task that edits one of these should have it reviewed. */
-const NOT_SECRET = new Set(['node_modules/', '.venv/', 'venv/', '__pycache__/', '.DS_Store', 'Thumbs.db', '.github/workflows/'])
-const NOT_SECRET_FOLDER = /^(node_modules|\.venv|venv|__pycache__)$/i
-
-/** Program, page and style files: "PasswordReset.jsx" or "tokenizer.js" is work to review, not a place for keys. */
-const SOURCE = /\.(m?[jt]s|c[jt]s|[jt]sx|css|s[ac]ss|less|html?|vue|svelte|astro|py|rb|php|java|kt|cs|go|rs|swift|dart|lua|c|cc|cpp|h|hpp)$/i
-/** Except those whose whole name says that they are one. */
-const KEYS_FILE = /^\.?(my|app|api|dev|prod|local)?[-_.]?(secrets?|credentials?|creds|passwords?|api[-_]?keys?)([-_.]?(local|dev|prod|private))?\.[^.]+$/i
-const SECRET_WORD_NAME = /secret|credential|token|password|^id_/i
-
-/** Whether a file may hold keys or passwords, judged by its name alone, so that its content is never sent. */
-export function isSensitivePath(path: string): boolean {
-  const p = path.replace(/\\/g, '/')
-  const parts = p.split('/')
-  // The fixed list answers with its first match only, and "node_modules/" would hide a ".env" inside it.
-  const excluded = fixedExcludeOf(p) && fixedExcludeOf(parts.filter((s) => !NOT_SECRET_FOLDER.test(s)).join('/'))
-  if (excluded && !NOT_SECRET.has(excluded)) return true
-  return parts.some((name, i) => {
-    if (i === parts.length - 1 && KEYS_FILE.test(name)) return true
-    if (i === parts.length - 1 && SOURCE.test(name) && SECRET_WORD_NAME.test(name)) return false
-    // A folder of design tokens or password pages.
-    if (i < parts.length - 1 && /token|password/i.test(name) && !/secret|credential/i.test(name) && !name.startsWith('.')) return false
-    return isBlockedName(name)
-  })
-}
-
-export const HIDDEN_LINE = '[this line may hold a password or key, so it is not shown]'
-/** Shorter lines and values say nothing about where they come from. */
-const MIN_PRIVATE_CHARS = 8
-
-/**
- * What must not be sent from elsewhere either, out of the contents of files that hold keys: a command may have renamed
- * or copied such a file. Its lines, and the values in them.
- */
-export function privateStrings(contents: string[]): string[] {
-  const out = new Set<string>()
-  for (const content of contents) {
-    for (const raw of content.split(/\r\n|\n|\r/)) {
-      const line = raw.trim()
-      if (line.length < MIN_PRIVATE_CHARS || /^(#|\/\/)/.test(line)) continue
-      out.add(line)
-      const value = /[=:]\s*["'`]?(.+?)["'`]?[,;]?$/.exec(line)?.[1].trim() ?? ''
-      // An ordinary word ("development") would hide lines that have nothing to do with it.
-      if (value.length >= MIN_PRIVATE_CHARS && !/^[a-z]+$/i.test(value) && !/^https?:\/\/(localhost|127\.0\.0\.1)\b/i.test(value)) out.add(value)
-    }
-  }
-  return [...out]
-}
-
-/** The lines of a file that may hold a password or key; null when there are too many to be sure of the rest. */
-function hiddenLines(path: string, texts: (string | null)[], secret: string[]): Set<string> | null {
-  const hidden = new Set<string>()
-  for (const text of texts) {
-    if (!text) continue
-    const lines = text.split(/\r\n|\n|\r/)
-    const hits = scanText(text, path)
-    if (hits.length > MAX_HITS_PER_FILE) return null
-    for (const h of hits) hidden.add(lines[h.line - 1])
-    let key = false
-    for (const line of lines) {
-      // Of a private key only the first line is recognised.
-      if (/-----BEGIN [A-Z ]*PRIVATE KEY/.test(line)) key = true
-      if (key || secret.some((s) => line.includes(s))) hidden.add(line)
-      if (/-----END [A-Z ]*PRIVATE KEY/.test(line)) key = false
-    }
-  }
-  // An empty line inside a key is no secret.
-  hidden.delete('')
-  return hidden
-}
 
 /** Files a tool wrote: they get only the room the others leave. */
 const GENERATED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|cargo\.lock|composer\.lock|gemfile\.lock)$|\.min\.(js|css)$|\.(map|lock)$|\.bundle\.js$|(^|\/)(dist|build)\//i
@@ -104,6 +32,7 @@ interface Block {
   body: string[]
   generated: boolean
   lineCut: boolean
+  lineHidden: boolean
 }
 
 /** A fence longer than any run of backticks inside, so a file can't close its own block. */
@@ -126,8 +55,13 @@ function makeBlock(file: ChangedFile, d: FileDiff, index: number, hidden: Set<st
   if (file.change !== 'deleted' && after === null) return null
   const notes: string[] = []
   let lineCut = false
+  let lineHidden = false
   const clip = (text: string): string => {
-    if (hidden.has(text)) return HIDDEN_LINE
+    // A diff line may hold a lone line break, which hiddenLines counts as the end of a line.
+    if (hidden.size && text.split('\r').some((part) => hidden.has(part))) {
+      lineHidden = true
+      return HIDDEN_LINE
+    }
     if (text.length <= MAX_LINE_CHARS) return text
     lineCut = true
     return `${headChars(text, MAX_LINE_CHARS)} …[rest of this line not shown]`
@@ -155,7 +89,7 @@ function makeBlock(file: ChangedFile, d: FileDiff, index: number, hidden: Set<st
     } else if (!now) notes.push('The file is now empty.')
   }
   const head = `### ${cleanPath(file.path)} (${kind})${notes.length ? `\n${notes.join(' ')}` : ''}`
-  return { index, path: file.path, head, body, generated: GENERATED.test(file.path.replace(/\\/g, '/')), lineCut }
+  return { index, path: file.path, head, body, generated: GENERATED.test(file.path.replace(/\\/g, '/')), lineCut, lineHidden }
 }
 
 /** The start and end of a block within `max` characters, with a line saying how much is missing; null when too little fits. */
@@ -185,7 +119,7 @@ function cutBlock(b: Block, max: number): string | null {
 /**
  * What the task changed, as text for the reviewer, in at most `budgetTokens` (estimated) tokens. Every file that is not
  * shown whole is named in `leftOut`. `shown` has the files of which at least a part is in the text.
- * Lines that may hold a password or key are replaced, also those of `secret` (see privateStrings).
+ * Lines that may hold a password or key are replaced, also those of `secret` (see privateText).
  * `diff` answers 'sensitive' for a file whose real place (behind a link) must not be read.
  */
 export async function collectChanges(
@@ -193,7 +127,7 @@ export async function collectChanges(
   diff: (path: string) => Promise<FileDiff | 'sensitive'>,
   budgetTokens: number,
   signal: AbortSignal,
-  secret: string[] = []
+  secret: PrivateText = NOTHING_PRIVATE
 ): Promise<{ text: string; shown: string[]; leftOut: LeftOut[] }> {
   const leftOut: (LeftOut & { index: number })[] = []
   const blocks: Block[] = []
@@ -251,6 +185,7 @@ export async function collectChanges(
         return
       }
       if (!whole) leftOut.push({ path: b.path, why: 'no room', index: b.index })
+      else if (b.lineHidden) leftOut.push({ path: b.path, why: 'lines hidden', index: b.index })
       else if (b.lineCut) leftOut.push({ path: b.path, why: 'too big', index: b.index })
       taken.push({ index: b.index, path: b.path, text })
       remaining -= text.length + 2
@@ -401,8 +336,9 @@ export function findingLines(text: string): string[] {
     .map((l) => l.trim())
 }
 
-/** An answer that opens by giving up ("I'm sorry, I can't review this") judged nothing. */
-const GAVE_UP = /^(?:\s|[*_`#>-]|done\s*:|i(?:'|’)?m sorry[,.]?|i am sorry[,.]?|sorry[,.]?|unfortunately,?|but|as an ai[^,.]*,)*(?:i|it is|it's|there is)\s+(?:(?:am|was)\s+)?(?:can(?:no|['’])?t|cannot|can not|could(?:n['’]t| not)|(?:un|not )able to|not possible to|impossible to|no way to|won['’]t|will not)\b/i
+/** An answer that opens by giving up ("I'm sorry, I can't review this") judged nothing. "I can't run the app, but ..." did. */
+const GAVE_UP =
+  /^(?:[\s*_`#>-]|done\s*:|i(?:['’]m| am) sorry[,.]?|sorry[,.]?|unfortunately,?|but\b|as an ai[^,.]*,)*(?:i\s+|i['’]m\s+|i am\s+|it is\s+|it['’]s\s+|there is\s+)?(?:can(?:['’]t|not| not)|could(?:n['’]t| not)|won['’]t|will not|(?:un|not )able to|not possible to|impossible to|no way to)\s+(?:\w+ly\s+)?(?:review|judge|assess|check|verify|tell|say|determine|evaluate|analy[sz]e|help|assist|see any)\b/i
 
 const MAX_REPORT_CHARS = 20_000
 
