@@ -408,6 +408,12 @@ def test_a_stopped_browser_is_started_again_for_the_next_run():
         def is_connected(self):
             return self.up
 
+        async def new_context(self):  # asked before each search whether the browser still answers
+            return self
+
+        async def close(self):
+            pass
+
     launched: list[Browser] = []
 
     async def relaunch():

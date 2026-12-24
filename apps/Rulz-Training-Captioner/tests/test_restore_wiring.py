@@ -1086,3 +1086,12 @@ def test_both_looks_offer_review_and_restore(w, tmp_path):
         assert shown(w)
     finally:
         w.switch_look(False)
+
+
+def test_a_cancelled_compare_save_logs_no_caption_as_not_saved(w, tmp_path, monkeypatch):
+    """The window stays open with its captions then."""
+    add(w, tmp_path, {"a": "old a"})
+    said = []
+    monkeypatch.setattr(w, "_log", said.append)
+    monkeypatch.setattr(w, "_apply_changes", lambda changes, label: None)
+    assert w._save_compared([(0, "new a")], "compare prompts") is None and not said

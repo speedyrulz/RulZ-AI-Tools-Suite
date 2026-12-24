@@ -1,6 +1,9 @@
 @echo off
-setlocal enabledelayedexpansion
+setlocal
+rem Both before delayed expansion is on: that would drop a "!" in the folder's name.
+set "HERE=%~dp0"
 cd /d "%~dp0"
+setlocal enabledelayedexpansion
 rem Double-click to start the model, the app, and open it in your browser.
 rem By default it runs with a system tray icon and no console window (rulz_tray.py): right-click the icon for Open in
 rem browser, Open log and Quit. --console (or the environment variable RULZ_CONSOLE=1) runs it in this console window as
@@ -40,5 +43,5 @@ if "%TRAY%"=="1" (
 )
 
 title RulZ Image Crawler
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start_app.ps1" %ARGS%
+powershell -NoProfile -ExecutionPolicy Bypass -File "!HERE!start_app.ps1" %ARGS%
 if errorlevel 1 pause
