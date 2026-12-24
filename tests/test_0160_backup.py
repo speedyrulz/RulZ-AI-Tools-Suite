@@ -455,8 +455,8 @@ def test_the_drive_is_swapped_between_the_copy_and_the_record(world, monkeypatch
     monkeypatch.setattr(backups, '_flush', flush)
     last = world.backup(world.face)
     monkeypatch.setattr(backups, '_flush', real)
-    assert last['code'] == 'not_connected' and world.item(world.face)['status'] == 'none'
-    assert sha_of(world.face) not in world.place()['items']
+    assert last['code'] == 'not_connected' and world.item(world.face)['status'] == 'unconfirmed'
+    assert not world.place()['items'][sha_of(world.face)]['finished']
     swap_back(world)
     last = world.backup(world.face)
     assert last['ok'] and last['done'][0]['adopted'] and lib.backup_look()['leftovers'] == []
@@ -540,9 +540,10 @@ def test_pulled_out_during_the_flush(world, monkeypatch):
     monkeypatch.setattr(backups, '_flush', flush)
     last = world.backup(world.face, world.other)
     assert last['code'] == 'not_connected' and 'does not count' in last['message']
-    assert world.item(world.face)['status'] == 'none' and len(last['not_done']) == 2
+    assert world.item(world.face)['status'] == 'unconfirmed' and len(last['not_done']) == 2
     monkeypatch.setattr(backups, '_flush', real)
     world.plug()
+    assert world.check()['ok'] and world.item(world.face)['status'] == 'unconfirmed'  # a check does not finish it
     assert world.backup(world.face)['done'][0]['adopted']
 
 
@@ -677,7 +678,7 @@ elif where == 'model':
 elif where == 'manifest':
     before(backups, '_flush')
 elif where == 'store':
-    before(backups.BackupStore, 'put')
+    before(backups.BackupStore, 'put', lambda st, bid, sha, item, *a: item['finished'])
 lib = Library(Settings(roots=[Root('win-a', 'Models A', 'win', src, 'custom')], hash_auto=False, backup_path=bpath,
                        backup_id=bid), data_dir=Path(data))
 lib._ready.wait(20)
@@ -729,7 +730,8 @@ def test_a_crash_after_the_copy_is_read_again_and_recorded(world, where, manifes
     crash(world, where, world.face)
     home = world.home(world.face)
     assert (home / 'face.safetensors').exists() and (home / backups.MANIFEST).exists() is manifest
-    assert world.item(world.face)['status'] == 'none'
+    assert world.item(world.face)['status'] == 'unconfirmed'
+    assert world.check()['ok'] and world.item(world.face)['status'] == 'unconfirmed'  # a check does not finish it
     ino = os.stat(home / 'face.safetensors').st_ino
     plan = world.lib.backup_plan([sha_of(world.face)])
     assert plan['items'][0]['already_there'] and 'read first' in plan['items'][0]['warnings'][0]
@@ -1577,3 +1579,22 @@ def test_a_check_writes_the_list_once_and_keeps_what_it_did_before_a_stop(world,
     monkeypatch.setattr(backups, '_check_item', second_stops)
     assert not world.check()['ok']
     assert sum(world.item(p)['checked_at'] > t for p, t in before.items()) == 1
+
+
+def test_reading_the_drive_never_replaces_a_record_made_meanwhile(world, monkeypatch):
+    lib = world.ready()
+    world.backup(world.other)
+    real = backups.read_manifests
+
+    def slow(path):
+        found = real(path)
+        with monkeypatch.context() as m:  # a backup that does not finish, between the look and the write
+            m.setattr(backups, 'read_manifests', real)
+            m.setattr(backups, '_flush', fail)
+            assert world.backup(world.face)['code'] == 'unconfirmed'
+        return real(path) or found
+
+    with monkeypatch.context() as m:
+        m.setattr(backups, 'read_manifests', slow)
+        backups._learn(lib, backups.current_place(lib))
+    assert world.item(world.face)['status'] == 'unconfirmed' and world.item(world.other)['status'] == 'backed_up'

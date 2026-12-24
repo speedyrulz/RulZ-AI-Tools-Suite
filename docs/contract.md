@@ -2744,13 +2744,12 @@ A refusal is a `ValueError` whose text can be shown. `PlanChanged`: show a new p
 | 1. The right drive is there; `mkdir` of the content folder (never its parents) | An empty folder | It is skipped, the next name is used |
 | 2. Partial names recorded in `backups.json` | The same, with names recorded | As above |
 | 3. `op_copy`: every file to a partial, read back, then renamed (side files first, the model last) | Partials, maybe some side files under their final names | Partials are listed as leftovers |
-| 4. Manifest written | A complete copy without a manifest or record | Read, compared and adopted |
-| 5. Files flushed (folders too on Linux) | A complete copy with a manifest, no record | Adopted |
+| 4. Recorded as `unconfirmed` (`finished` False), its partials taken off the list; manifest written | A complete copy, `unconfirmed`, with or without a manifest | Read, compared and adopted |
+| 5. Files flushed (folders too on Linux) | A complete copy with a manifest, `unconfirmed` | Adopted |
 | 6. The right drive again, every file seen with its size | The same | Adopted |
-| 7. Record stored, its partials taken off the list | Recorded | Nothing to do |
+| 7. Recorded as `ok` | Recorded | Nothing to do |
 
-- A failure in steps 4 to 6 with the right drive there stores `unconfirmed` and stops. With the drive gone, nothing is
-  stored.
+- A failure in steps 4 to 6 leaves the record `unconfirmed` and stops, also when the drive is gone.
 - A failed copy (step 3): the folder is removed only when empty. `op_copy`'s word that a partial is gone counts only when
   the right drive can be looked at afterwards.
 - A copy that does not match the SHA-256 (`backup-mismatch`) records nothing; the page offers a re-check of the original,

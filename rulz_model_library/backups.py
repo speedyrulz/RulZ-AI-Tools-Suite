@@ -349,6 +349,11 @@ class BackupStore:
         """Store several records in one write."""
         self._change(bid, lambda place: place['items'].update({s: _copy_item(i) for s, i in items.items()}))
 
+    def put_new(self, bid: str, items: dict) -> None:
+        """Store the records of contents the list does not have; the ones it has stay, whenever they were made."""
+        self._change(bid, lambda place: place.update(items=dict({s: _copy_item(i) for s, i in items.items()},
+                                                                **place['items'])))
+
     def add_partials(self, bid: str, rels) -> None:
         self._change(bid, lambda place: place.update(partials=place['partials'] + [r for r in rels
                                                                                     if r not in place['partials']]))
@@ -696,7 +701,7 @@ def _learn(lib, place: dict) -> None:
         new = {s: i for s, i in read_manifests(place['path']).items() if s not in known}
         if lib._backups.knows(place['id']):
             if new and connection(lib, place) in USABLE:
-                lib._backups.put_many(place['id'], new)
+                lib._backups.put_new(place['id'], new)
             return
         volume = volume_of(place['path'])
         if connection(lib, place) in USABLE:
@@ -1351,6 +1356,7 @@ def do_backup(lib, info: dict) -> tuple:
             'finished': True, 'error': ''}
     with lib._lock:
         lib._act['phase'] = 'confirming'
+    _record(lib, place, sha, _unfinished(item), rels)
     try:
         _write_new(os.path.join(folder, MANIFEST), _manifest(sha, item, source['mtime_ns']))
         _flush(folder, [c['name'] for c in copied])
@@ -1393,11 +1399,19 @@ def _seen_again(lib, place: dict, item: dict) -> None:
             raise OpFailed('unconfirmed', '%s is not there with its size any more' % f['name'])
 
 
+def _unfinished(item: dict) -> dict:
+    """What is recorded before the last steps: whatever ends them (a crash, the drive pulled out), no later check takes
+    this for a finished backup."""
+    return dict(item, state='unconfirmed', finished=False, checked_at=0.0,
+                error='The last steps of this backup did not finish. Back it up again: the copy is then read and '
+                      'recorded.')
+
+
 def _record(lib, place: dict, sha: str, item: dict, rels) -> None:
     try:
         lib._backups.put(place['id'], sha, item, rels)
     except ValueError as e:
-        raise OpFailed('store', 'The file is on the backup drive and was confirmed, but it could not be recorded: %s '
+        raise OpFailed('store', 'The file is on the backup drive, but it could not be recorded: %s '
                                 'Back it up again later: the copy is then read and recorded.' % e)
 
 
@@ -1492,6 +1506,7 @@ def _adopt(lib, info: dict):
                 'origin': {'side': info['row']['side'], 'path': _clean_text(info['row']['path'])},
                 'copied_at': time.time(), 'checked_at': time.time(), 'state': 'ok', 'uncached': uncached,
                 'finished': True, 'error': ''}
+        _record(lib, place, sha, _unfinished(item), ())
         try:
             old = read_manifest(folder)
             if old is not None and old['sha256'] == sha:
