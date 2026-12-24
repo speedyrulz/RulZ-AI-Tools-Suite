@@ -57,12 +57,15 @@ class Fake:
         self.allowed = True
         self.port_held = False
         self.answer = NOW
+        self.latest: dict[str, tuple[int, bool]] = {}   # the latest answered reading: (run, busy)
         self.during_question = None
         self.problems: list[str] = []
         self.look_later = False
         self.pending_looks: list = []
         self.prepare_later = False
         self.pending_prepare: list = []
+        self.prepares = 0
+        self.started_with = None
         self.on_stop = None
         self.questions: list = []
         self.stops: list[str] = []
@@ -88,9 +91,23 @@ class Fake:
     def may_act(self):
         return self.allowed
 
+    def rendering(self, pid):
+        return pid in self.recs and self.latest.get(pid) == (self.recs[pid].run, True)
+
+    def read(self, switcher, pid, busy):
+        """A regular reading of a running server."""
+        if busy is not None:
+            self.latest[pid] = (self.recs[pid].run, busy)
+        switcher.reading(pid, busy)
+
     def look(self, ids, done):
+        # The answer is what was true when the look went out, however late it arrives.
+        said = {i for i in ids if i in self.recs and self.recs[i].busy}
+        for i in said:
+            self.latest[i] = (self.recs[i].run, True)
+
         def answer():
-            done({i for i in ids if i in self.recs and self.recs[i].busy})
+            done(said | {i for i in ids if self.rendering(i)})
         if self.look_later:
             self.pending_looks.append(answer)
         else:
@@ -132,12 +149,15 @@ class Fake:
         return self.port_held
 
     def prepare(self, payload, done):
+        self.prepares += 1
+        said = f"reading {self.prepares}"
         if self.prepare_later:
-            self.pending_prepare.append(done)
+            self.pending_prepare.append(lambda: done(said))
         else:
-            done()
+            done(said)
 
-    def start(self, payload):
+    def start(self, payload, reading):
+        self.started_with = reading
         self.starts.append((payload, sorted(self.recs)))
         return list(self.problems)
 
@@ -157,7 +177,7 @@ class Fake:
             if readings:
                 for pid, rec in list(self.recs.items()):
                     if rec.state == RUNNING:
-                        switcher.reading(pid, rec.busy)
+                        self.read(switcher, pid, rec.busy)
             switcher.tick()
 
 
@@ -644,6 +664,102 @@ def test_a_reading_before_the_start_that_never_answers(fake, sw):
     assert not fake.starts
 
 
+# ---------------------------------------------------------------- answers that are out of date
+def box_while_the_look_is_answered(fake, sw, then):
+    """A look goes out, a question opens, the look answers, ``then()`` happens, the question closes."""
+    fake.allowed = False
+    fake.pending_looks.pop()()
+    then()
+    sw.tick()
+    fake.allowed = True
+    fake.look_later = False
+    sw.tick()
+
+
+def test_a_queue_look_answered_during_a_question_is_not_used_after_it(fake, sw):
+    a = fake.add("a", 8001, busy=True)
+    fake.answer = LATER
+    begin(sw)
+    a.busy = False
+    fake.look_later = True
+    fake.advance(sw, 16)
+    assert fake.pending_looks
+
+    def job():
+        a.busy = True
+        fake.read(sw, "a", True)
+
+    box_while_the_look_is_answered(fake, sw, job)
+    assert not fake.stops and sw.status().text == "Waiting for A's queue"
+
+
+def test_an_idle_look_answered_during_a_question_is_not_used_after_it(fake, sw):
+    c = fake.add("c", 8001)
+    fake.add("a", 8002, busy=True)
+    fake.look_later = True
+    begin(sw)
+    fake.pending_looks.pop()()                   # the first look, then "Switch now" for a
+    assert fake.stops == ["a"] and fake.pending_looks
+
+    def job():
+        c.busy = True                            # no regular reading tells of it
+
+    box_while_the_look_is_answered(fake, sw, job)
+    assert "c" not in fake.stops and sw.status().text == "Waiting for C's queue"
+
+
+def test_a_newer_busy_reading_wins_over_the_look_just_before_a_stop(fake, sw):
+    fake.add("a", 8001)
+    c = fake.add("c", 8002)
+
+    def job():                                   # arrives while the first of the two is told to stop
+        fake.on_stop = None
+        c.busy = True
+        fake.read(sw, "c", True)
+
+    fake.on_stop = job
+    begin(sw)
+    fake.advance(sw, 10)
+    assert fake.stops == ["a"] and sw.status().text == "Waiting for C's queue"
+
+
+@pytest.mark.parametrize("answer", [NOW, LATER])
+def test_switch_now_covers_only_the_run_that_was_asked_about(fake, sw, answer):
+    a = fake.add("a", 8001, busy=True)
+    fake.answer = answer
+    fake.during_question = lambda: setattr(a, "run", a.run + 1)   # crashed, started again, rendering again
+    begin(sw)
+    fake.advance(sw, 20)
+    assert not fake.stops and sw.status().text == "Waiting for A's queue"
+
+
+def test_the_reading_before_the_start_is_made_again_after_a_question(fake, sw):
+    fake.add("a", 8001)
+    fake.prepare_later = True
+    begin(sw)
+    fake.advance(sw, 3)
+    fake.allowed = False
+    sw.tick()
+    fake.allowed = True
+    sw.tick()
+    old, new = fake.pending_prepare
+    old()
+    assert not fake.starts
+    new()
+    assert only_result(fake).kind == STARTED and fake.started_with == "reading 2"
+
+
+def test_cancel_while_its_own_question_is_open_leaves_every_server_alone(fake, sw):
+    a = fake.add("a", 8001, busy=True)
+    a.restart_asked = True
+    fake.add("c", 8002)
+    fake.answer = LATER
+    fake.during_question = lambda: sw.cancel("Stop all was pressed.")
+    begin(sw)
+    assert not fake.stops and not fake.dropped and not any(r.held for r in fake.recs.values())
+    assert not any("Stops when its queue is done" in message for _pid, message in fake.logs)
+
+
 # ---------------------------------------------------------------- random walks
 def _walk(seed):
     rnd = random.Random(seed)
@@ -671,26 +787,51 @@ def _walk(seed):
 
     stop = fake.stop
 
+    now_for: set[tuple[str, int]] = set()         # the runs the user chose "Switch now" for
+    ask = fake.ask
+
+    def noted_ask(question):
+        runs = {(s.id, s.run) for s in question.rendering}
+        answer = ask(question)
+        if answer == NOW:
+            now_for.update(runs)
+        return answer
+
+    fake.ask = noted_ask
+
     def checked_stop(pid):
         assert pid in asked, (seed, "stopped a server nobody was asked about", pid)
         assert not over, (seed, "stop after cancel")
+        rec = fake.recs.get(pid)
+        if rec is not None and rec.state not in (QUEUED, STOPPING) and fake.rendering(pid):
+            assert (pid, rec.run) in now_for, (seed, "stopped a busy server", pid)
         stop(pid)
 
     start = fake.start
 
-    def checked_start(payload):
+    def checked_start(payload, reading):
+        assert reading == f"reading {fake.prepares}", (seed, "an old reading used", reading)
         assert not over, (seed, "start after cancel")
         assert not in_the_way(target, fake.servers()), (seed, "start with a server in the way")
-        return start(payload)
+        return start(payload, reading)
 
     def cancel():
         if sw.active:
             sw.cancel("x")
             over.append(True)
 
+    def box():
+        """Someone else's question: the world goes on behind it, the switch is ticked and answers arrive."""
+        fake.allowed = False
+        for _ in range(rnd.randrange(1, 30)):
+            chaos(True)
+            fake.allowed = False
+            turn()
+        fake.allowed = True
+
     def chaos(inside_question=False):
-        kind = rnd.choice(["add", "busy", "idle", "crash", "run", "restart", "cancel", "port", "block", "nothing",
-                           "nothing", "nothing"])
+        kind = rnd.choice(["add", "busy", "busy", "idle", "crash", "run", "restart", "cancel", "port", "block",
+                           "box", "read", "nothing", "nothing", "nothing"])
         pid = rnd.choice(list(fake.recs)) if fake.recs else None
         rec = fake.recs.get(pid)
         if kind == "add" and rnd.random() < 0.4:
@@ -716,6 +857,10 @@ def _walk(seed):
             fake.port_held = rnd.random() < 0.3
         elif kind == "block":
             fake.allowed = inside_question or rnd.random() < 0.7
+        elif kind == "read" and rec and rec.state == RUNNING:
+            fake.read(sw, pid, rnd.choice([rec.busy, rec.busy, None]))
+        elif kind == "box" and not inside_question and rnd.random() < 0.5:
+            box()
 
     fake.stop, fake.start = checked_stop, checked_start
     fake.answer = rnd.choice([NOW, LATER, LATER, CANCEL])

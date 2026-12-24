@@ -617,6 +617,59 @@ def test_run_numbers_count_processes(make):
     assert s.r.manager.run_number(a.id) == 2
 
 
+# ================================================================ answers and looks that are out of date
+def test_a_look_answered_while_a_question_is_open_is_not_used_after_it(make):
+    s, a, t = waiting(make)
+    s.r.finish_queue(a)
+    s.step()                                                  # the last look is out
+    s.w._start_questions = 1                                  # a question opens, the look answers
+    s.look()
+    s.r.read(a, True)                                         # and a job arrives
+    s.w._start_questions = 0
+    s.step()
+    assert s.inst(a).stops == 0 and row_text(s, t) == "Waiting for A's queue"
+
+
+def test_the_old_look_at_the_port_does_not_fail_the_start(make, monkeypatch):
+    a, t = card("A", 8188), card("T", 8188)
+    s = make([a, t])
+    s.start(a)
+    s.go(t)
+    s.look()
+    monkeypatch.setattr(s.w.watcher, "is_open", lambda port: True)   # it has not looked since A let go
+    s.end(a)
+    assert s.state(t) == State.STARTING
+
+
+def test_a_waiting_restart_counts_where_it_will_be(make):
+    a, t = card("A", 8188, uuid="GPU-bbbb"), card("T", 8189)
+    s = make([a, t])
+    s.start(a, busy=True)
+    a.gpus = [GpuRef(uuid="GPU-aaaa", name="GPU-aaaa")]       # saved: it is to move to T's card
+    s.r.boxes.answers = [LATER, NOW]
+    s.w._restart_profile(a)
+    assert s.r.guard.pending(a.id).kind == "restart"
+    s.go(t)
+    assert s.control.active and s.state(t) == State.STOPPED
+    assert s.r.guard.pending(a.id) is None and s.inst(a).stops == 1
+    s.end(a)
+    assert s.state(t) == State.STARTING
+
+
+def test_a_restart_asked_during_the_switch_that_moves_onto_the_target_ends_it(make):
+    a, b, t = card("A", 8188), card("B", 8190, uuid="GPU-bbbb"), card("T", 8189)
+    s = make([a, b, t], answers=[True])                         # "Restart anyway?"
+    s.start(a, busy=True)
+    s.start(b, busy=True)
+    s.r.boxes.answers = [LATER, LATER]                        # the switch and the restart: when the queue is done
+    s.go(t)
+    b.gpus = [GpuRef(uuid="GPU-aaaa", name="GPU-aaaa")]
+    s.w._restart_profile(b)
+    s.step()
+    assert not s.control.active and s.inst(a).stops == 0
+    assert "A restart of 'B' was asked for that would use the same GPU or port." in log_text(s.r, t)
+
+
 # ================================================================ the menus
 def entries(menu):
     return {a.text(): a.isEnabled() for a in menu.actions() if a.text()}
@@ -647,6 +700,35 @@ def test_the_entries_follow_the_buttons(make):
     assert entries(menu_for(s, a))["Force stop"] is True
     action(menu_for(s, a), "Force stop").trigger()
     assert s.inst(a).kills == 1
+
+
+def test_an_entry_never_does_something_else_than_it_says(make):
+    a, t = card("A", 8188), card("T", 8189)
+    s = make([a, t])
+    start = menu_for(s, a)
+    s.start(a)
+    action(start, "Start").trigger()                          # no "already running" box either
+    running = menu_for(s, a)
+    s.w.manager.stop(a.id)
+    for text in ("Stop", "Restart", "Open in browser"):
+        action(running, text).trigger()
+    assert s.inst(a).kills == 0 and s.inst(a).stops == 1 and s.r.boxes.shown == [] and s.shown == []
+    assert "has changed since the menu was opened" in s.w.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize("what", ["_boxes_open", "_start_questions"])
+def test_switch_is_greyed_out_while_a_question_is_open(make, what):
+    a, t = card("A", 8188), card("T", 8189)
+    s = make([a, t])
+    s.start(a)
+    before = menu_for(s, t)
+    owner = s.w.guard if what == "_boxes_open" else s.w
+    setattr(owner, what, 1)
+    entry = action(menu_for(s, t), "Switch to this server")
+    assert not entry.isEnabled() and "A question is open" in entry.toolTip()
+    action(before, "Switch to this server").trigger()         # built before the question opened
+    assert not s.control.active and s.r.looks == [] and s.inst(a).stops == 0
+    assert "A question is open" in s.w.statusBar().currentMessage()
 
 
 def test_an_entry_acts_on_its_own_configuration(make):

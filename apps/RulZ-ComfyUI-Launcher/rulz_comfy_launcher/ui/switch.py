@@ -27,7 +27,6 @@ class SwitchControl(QObject):
         self._window = window
         self.switcher = Switcher(self)
         self._shown: Status | None = None    # what the rows and the header show
-        self._drives: list = []              # the reading right before the start
         self._timer = QTimer(self)
         self._timer.setInterval(TICK_MS)
         self._timer.timeout.connect(self.tick)
@@ -59,6 +58,8 @@ class SwitchControl(QObject):
         status = self.status()
         if status is not None:
             return f"A switch to '{status.target_name}' is under way. Cancel it first."
+        if not self._window.guard.may_ask():
+            return "A question is open or Stop all is under way. Finish that first."
         return logic.refusal(profile, self.servers())
 
     def tick(self) -> None:
@@ -84,7 +85,9 @@ class SwitchControl(QObject):
     def switch_to(self, profile: Profile) -> None:
         """The menu command. Everything uses the settings of this moment."""
         window = self._window
-        if self.refusal(profile) or window.guard._boxes_open:
+        why = self.refusal(profile)
+        if why:
+            window.statusBar().showMessage(why, 10000)
             return
         if not logic.in_the_way(profile, self.servers()):
             window._start_profiles([profile])   # nothing to stop: an ordinary start
@@ -143,6 +146,8 @@ class SwitchControl(QObject):
             if state != logic.QUEUED and window._is_checking(server_id):
                 state = logic.CHECKING if state != logic.STOPPING else state
             waits = window.guard.pending(server_id)
+            if waits is not None and waits.kind == "restart":
+                settings += (waits.payload[0],)   # where it will be once its queue is done
             found.append(Server(server_id, window._profile_name(server_id), state, settings,
                                 manager.run_number(server_id), stop_timeout,
                                 manager.restart_pending(server_id) or (waits is not None
@@ -161,6 +166,9 @@ class SwitchControl(QObject):
             self._sync()
 
         self._window.guard.look(server_ids, looked)
+
+    def rendering(self, server_id: str) -> bool:
+        return self._window.guard.tracker.busy(server_id)
 
     def ask(self, question) -> str:
         return self._window.guard.ask_switch(question)
@@ -182,28 +190,30 @@ class SwitchControl(QObject):
         from . import main_window   # looked up when it runs, so tests can replace it
         return main_window.probe_port(port)
 
-    def prepare(self, payload, done: Callable[[], None]) -> None:
+    def prepare(self, payload, done: Callable[[list], None]) -> None:
         """Drives and folders are read again, in the background, right before the start."""
         wanted, catalog, _accepted = payload
-        self._drives = []
         reading = self._window._begin_drive_check([(wanted, catalog)], drive_check.UNATTENDED_LIMIT)
 
         def ready() -> None:
-            self._drives = reading.findings().get(wanted.id, [])
-            done()
+            done(reading.findings().get(wanted.id, []))
             self._sync()
 
         reading.when_done(self, ready)
 
-    def start(self, payload) -> list[str]:
+    def start(self, payload, drives: list) -> list[str]:
         """No question any more: an error or a drive refusal stops it, warnings go into its log."""
         window = self._window
         wanted, catalog, accepted = payload
         errors, warnings = window._start_problems([wanted])
-        errors += drive_check.refusals(wanted, self._drives)
+        # The watcher's last look at the port may date from before the old server let go of it. The switcher has
+        # just looked at the port itself.
+        outside = window._external_port_text(wanted)
+        errors = [text for text in errors if text != outside]
+        errors += drive_check.refusals(wanted, drives)
         if errors:
             return errors
-        notes = drive_check.warnings(self._drives) + [text for text in warnings if text not in accepted]
+        notes = drive_check.warnings(drives) + [text for text in warnings if text not in accepted]
         memory = window._ram_warning(wanted)
         if memory:
             notes.append(memory)

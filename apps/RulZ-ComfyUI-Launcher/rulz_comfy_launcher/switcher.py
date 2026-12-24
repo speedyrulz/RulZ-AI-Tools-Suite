@@ -16,6 +16,9 @@ Rules:
 * A server that may be rendering goes through one question for all of them: now, when the queue is done, or
   cancel. Starts that have not happened yet are dropped with the answer. Running servers that are not rendering
   are stopped last, once no queue is waited for, so a cancel during a long wait costs nothing.
+* An answer about a queue or a drive counts only while nothing has happened since. While a question is open it is
+  thrown away and read again. A server whose latest reading
+  is busy is never stopped unless the user chose "Switch now" for that very run of it.
 * A second switch is refused while one is under way: replacing it would silently drop a wait the user was
   promised, with some servers already stopped for it.
 * Nothing is ever force-stopped from here.
@@ -120,6 +123,9 @@ class Host(Protocol):
         """A fresh reading of these servers, then ``done(ids that may be rendering)`` by step 1's rule. ``done``
         may be called at once."""
 
+    def rendering(self, server_id: str) -> bool:
+        """Busy at its latest reading."""
+
     def ask(self, question: Question) -> str:
         """NOW, LATER or CANCEL. May run its own event loop."""
 
@@ -138,11 +144,11 @@ class Host(Protocol):
     def port_in_use(self, port: int) -> bool:
         """Something accepts connections on this port now."""
 
-    def prepare(self, payload: Any, done: Callable[[], None]) -> None:
-        """Everything has stopped: read what ``start`` needs and takes a while, then ``done()``. ``done`` may
-        be called at once."""
+    def prepare(self, payload: Any, done: Callable[[Any], None]) -> None:
+        """Everything has stopped: read what ``start`` needs and takes a while, then ``done(reading)``. ``done``
+        may be called at once."""
 
-    def start(self, payload: Any) -> list[str]:
+    def start(self, payload: Any, reading: Any) -> list[str]:
         """Check and start the target with the settings from the click, without any question. Returns why it
         was not started (empty: started)."""
 
@@ -219,6 +225,8 @@ class _Switch:
         self.port_deadline: float | None = None
         self.prepared: bool | None = None               # None: not asked for yet
         self.prepare_since = 0.0
+        self.prepare_serial = 0
+        self.reading: Any = None                        # what ``prepare`` answered
 
 
 class Switcher:
@@ -322,8 +330,12 @@ class Switcher:
 
     # -- the steps ----------------------------------------------------------
     @staticmethod
-    def _new_text(names: list[str]) -> str:
-        return f"{_names(names)} started meanwhile and {'are' if len(names) > 1 else 'is'} in the way."
+    def _new_text(servers: list[Server]) -> str:
+        names = [s.name for s in servers]
+        many = len(names) > 1
+        if all(s.restart_asked for s in servers):
+            return (f"A restart of {_names(names)} was asked for that would use the same GPU or port.")
+        return f"{_names(names)} started meanwhile and {'are' if many else 'is'} in the way."
 
     def _step(self, sw: _Switch) -> None:
         host = self._host
@@ -336,7 +348,7 @@ class Switcher:
             return
         new = [s for s in in_the_way(sw.target, servers.values()) if s.id not in sw.names]
         if new:
-            self._end(sw, FAILED, self._new_text([s.name for s in new]))
+            self._end(sw, FAILED, self._new_text(new))
             return
         if sw.phase == LOOKING:
             self._first_look(sw, servers)
@@ -360,10 +372,11 @@ class Switcher:
             sw.look = None
         if not self._host.may_act():
             return   # looked at again when the question that is open has been answered
-        rendering = [servers[i] for i in sw.names if i in busy and i in servers
-                     and servers[i].state in (RUNNING, CHECKING)]
+        rendering = [servers[i] for i in sw.names if i in servers and servers[i].state in (RUNNING, CHECKING)
+                     and (i in busy or self._host.rendering(i))]
         ids = {s.id for s in rendering}
         answer = NOW
+        runs = {s.id: s.run for s in rendering}   # "Switch now" covers these runs and no later one
         if rendering:
             others = [servers[i] for i in sw.names if i in servers and i not in ids]
             sw.phase = ASKING
@@ -377,13 +390,13 @@ class Switcher:
                 self._end(sw, CANCELLED, "You chose Cancel.")
                 return
             # Everything has gone on while the box was open: check it all again before the first stop.
-            self._confirm_after_question(sw, ids, answer)
+            self._confirm_after_question(sw, runs, answer)
             return
-        self._confirm(sw, servers, ids, answer)
+        self._confirm(sw, servers, runs, answer)
 
-    def _confirm_after_question(self, sw: _Switch, rendering: set[str], answer: str) -> None:
+    def _confirm_after_question(self, sw: _Switch, asked: dict[str, int], answer: str) -> None:
         servers = {s.id: s for s in self._host.servers()}
-        new = [s.name for s in in_the_way(sw.target, servers.values()) if s.id not in sw.names]
+        new = [s for s in in_the_way(sw.target, servers.values()) if s.id not in sw.names]
         if not self._host.exists(sw.target.id):
             self._end(sw, CANCELLED, f"'{sw.target.name}' was deleted.")
         elif sw.target.id in servers:
@@ -393,9 +406,9 @@ class Switcher:
         elif not self._host.may_act():
             self._end(sw, CANCELLED, "The launcher is closing or waiting for another answer.")
         else:
-            self._confirm(sw, servers, rendering, answer)
+            self._confirm(sw, servers, asked, answer)
 
-    def _confirm(self, sw: _Switch, servers: dict[str, Server], rendering: set[str], answer: str) -> None:
+    def _confirm(self, sw: _Switch, servers: dict[str, Server], asked: dict[str, int], answer: str) -> None:
         """The answer is there (or none was needed): from here on servers are stopped."""
         sw.phase = WAITING_STOP
         stop_now: list[str] = []
@@ -409,8 +422,8 @@ class Switcher:
                 self._host.drop_restart(server_id, f"Switching to '{sw.target.name}', so the restart is dropped.")
             if not server.active or server.state == STOPPING:
                 stop_now.append(server_id)
-            elif server_id not in rendering:
-                sw.idle.append(server_id)
+            elif server_id not in asked or (answer == NOW and asked[server_id] != server.run):
+                sw.idle.append(server_id)   # looked at again before it is stopped
             elif answer == NOW:
                 stop_now.append(server_id)
             else:
@@ -428,6 +441,18 @@ class Switcher:
         sw.queue.append(server_id)
         sw.after.arm(server_id, STOP)
         self._host.log(server_id, f"Stops when its queue is done: switching to '{sw.target.name}'.")
+
+    def _stop_unasked(self, sw: _Switch, server: Server) -> None:
+        """Stop a server the user did not choose "Switch now" for: never one that is busy by now."""
+        if server.active and server.state != STOPPING and self._host.rendering(server.id):
+            if server.id in sw.queue:
+                sw.after.reading(server.id, True)
+            else:
+                self._wait_for_queue(sw, server.id)
+            return
+        if server.id in sw.queue:
+            sw.queue.remove(server.id)
+        self._stop(sw, server)
 
     def _stop(self, sw: _Switch, server: Server) -> None:
         self._time_limit(sw, server)
@@ -475,14 +500,16 @@ class Switcher:
             if server.active and server_id in sw.held:
                 self._host.hold(server_id)
 
+        if not self._host.may_act():
+            # A question is open: what was read before it, or is still on its way, is not used after it.
+            sw.look, sw.prepared, sw.port_deadline, sw.fresh = None, None, None, False
+            return
         if sw.look is not None:
             _serial, ids, since, result = sw.look
             if result is None:
                 if now - since > LOOK_LIMIT:
                     self._end(sw, FAILED, "A server in the way could not be read.")
                 return
-        if not self._host.may_act():
-            return
         if sw.look is not None:
             _serial, ids, _since, result = sw.look
             sw.look = None
@@ -497,7 +524,7 @@ class Switcher:
                 for server_id in ids:
                     if self._switch is not sw:
                         return
-                    self._stop(sw, servers[server_id])
+                    self._stop_unasked(sw, servers[server_id])
                 self._again = True
             else:
                 self._look(sw, list(sw.idle))
@@ -513,15 +540,14 @@ class Switcher:
             if server_id in sw.queue:
                 if server_id in busy:
                     sw.after.reading(server_id, True)   # a job arrived: the wait starts again
-                else:
-                    sw.queue.remove(server_id)
-                    self._stop(sw, servers[server_id])
+                elif sw.after.due(server_id):           # still idle by the regular readings
+                    self._stop_unasked(sw, servers[server_id])
             elif server_id in sw.idle:
                 sw.idle.remove(server_id)
                 if server_id in busy:
                     self._wait_for_queue(sw, server_id)   # nobody was asked about this render
                 else:
-                    self._stop(sw, servers[server_id])
+                    self._stop_unasked(sw, servers[server_id])
         self._again = True
 
     def _look(self, sw: _Switch, ids: list[str]) -> None:
@@ -559,7 +585,7 @@ class Switcher:
             return
         self._switch = None   # before the start: what it sets off must not be taken for someone else's
         stopped = self._stopped(sw)
-        problems = self._host.start(sw.payload)
+        problems = self._host.start(sw.payload, sw.reading)
         if problems:
             self._report(sw, FAILED, " ".join(problems), stopped)
             return
@@ -568,9 +594,12 @@ class Switcher:
         self._host.ended(Result(STARTED, sw.target.id, sw.target.name, message, stopped))
 
     def _prepare(self, sw: _Switch) -> None:
-        def done() -> None:
-            if self._switch is sw:
-                sw.prepared = True
+        sw.prepare_serial += 1
+        serial = sw.prepare_serial
+
+        def done(reading: Any) -> None:
+            if self._switch is sw and sw.prepare_serial == serial and sw.prepared is False:
+                sw.prepared, sw.reading = True, reading
                 self.tick()   # everything is checked again before the start
 
         self._host.prepare(sw.payload, done)
