@@ -1,8 +1,9 @@
-"""vast.ai side of the app: find your instances, attach to one over ssh, and send Hugging Face files to it.
+"""vast.ai side of the app: find your instances, attach to one over ssh, send Hugging Face files to it and save files
+from it to Hugging Face.
 
 The files never pass through this computer. The app plans the transfer here (which files, how big, where each one
-goes), then hands the plan to ``remote_agent.py`` on the instance, which downloads straight from Hugging Face in a
-background process that keeps going when the app closes.
+goes), then hands the plan to ``remote_agent.py`` on the instance, which downloads straight from Hugging Face (or
+uploads straight to it) in a background process that keeps going when the app closes.
 
 Everything in here is blocking I/O: call it from ``nicegui.run.io_bound`` or a background job.
 """
@@ -33,7 +34,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import config, hub
+from huggingface_hub import errors as hf_errors
+
+from . import __version__, config, hub, remote_agent
 from .platform_utils import IS_WINDOWS, config_dir, is_wsl, windows_home_in_wsl
 
 if TYPE_CHECKING:
@@ -86,6 +89,17 @@ class InstanceMoved(VastError):
     """The attached address answered with a changed host key, vast.ai lists the instance at a new address, and that
     one does not answer yet. Not a ``HostKeyChanged``: the old address is probably another rental's now, so no page
     may offer to forget its key; nothing is saved, and the next call looks the instance up again."""
+
+
+class UploadNeedsOk(VastError):
+    """A save was not started: the user has to agree to something first. The message says to what. ``public``: the
+    target is public (or that could not be found out), start again with ``public_ok=True``; ``normal_token``: the
+    limited upload token is gone, so the normal one would go to the instance, start again with
+    ``normal_token_ok=True``."""
+
+    def __init__(self, message: str, public: bool = False, normal_token: bool = False) -> None:
+        super().__init__(message)
+        self.public, self.normal_token = public, normal_token
 
 
 class TransferCancelled(VastError):
@@ -1160,6 +1174,62 @@ def list_source_files(source: Source) -> list[tuple[str, int, str, Checksum]]:
     return out
 
 
+def list_kit_files(source: Source) -> tuple[list[tuple[str, int, str, Checksum]], list[str]]:
+    """``list_source_files`` for a setup kit, saved some time ago: a picked file or folder that is gone does not fail
+    the whole source. (The rows of what is there, the picked paths that are not.) Raises when the repo or bucket cannot
+    be listed at all."""
+    gone: set[str] = set()
+    try:
+        rows = list_source_files(source)
+    except (VastError, hf_errors.EntryNotFoundError) as e:
+        if source.whole or isinstance(e, hf_errors.LocalEntryNotFoundError):
+            raise
+        gone = _gone_paths(source)  # asked only now: a source that is all there costs no extra request
+        if not gone:
+            raise
+        left = without_paths(source, gone)
+        rows = [] if left is None else list_source_files(left)
+    if source.dirs and not source.whole:  # a bucket folder that is gone lists as nothing, without an error
+        with_files = _folders_of(rows)
+        gone |= {d for d in source.dirs if d.rstrip('/') not in with_files}
+    return rows, [p for p in source.paths if p in gone]
+
+
+def _gone_paths(source: Source) -> set[str]:
+    """The picked paths that are not there any more, or that were a folder and are a file now: one request per 500.
+    A bucket answers for files only; its folders show it when they are listed."""
+    commit = _listing_commit(source)
+    fs = hub.open_fs(source.kind, source.repo_id, commit or source.revision)
+    dirs = set(source.dirs)
+    ask = [p for p in source.paths if not (fs.is_bucket and p in dirs)]
+    info = _paths_info(fs, ask) if ask else {}
+    return {p for p in ask if (found := info.get(p.rstrip('/'))) is None or (p in dirs and found[0] is not None)}
+
+
+def _folders_of(rows: list[tuple]) -> set[str]:
+    """Every folder above a listed file, collected once: asking each picked folder of each row takes seconds with
+    thousands of both."""
+    seen: set[str] = set()
+    for row in rows:
+        path = row[0]
+        cut = path.rfind('/')
+        while cut >= 0 and path[:cut] not in seen:
+            seen.add(path[:cut])
+            cut = path.rfind('/', 0, cut)
+    return seen
+
+
+def without_paths(source: Source, gone: set[str] | list[str]) -> Source | None:
+    """The source without these picked paths; None when nothing is left, since an empty list means everything."""
+    out = set(gone)
+    if not out:
+        return source
+    paths = [p for p in source.paths if p not in out]
+    if not paths:
+        return None
+    return Source(source.kind, source.repo_id, source.revision, paths, [d for d in source.dirs if d not in out])
+
+
 def _paths_info(fs: hub.RemoteFS, paths: list[str]) -> dict[str, tuple[int | None, Checksum]]:
     """Size (None for a folder) and checksum of each path that exists."""
     found: dict[str, tuple[int | None, Checksum]] = {}
@@ -1349,7 +1419,267 @@ def token_was_sent(st: dict) -> bool:
 def offers_token_retry(st: dict) -> bool:
     """A failed transfer that ran without the token gets a Retry with token button. Not a stopped one: its runner died
     (the instance restarted, the process was killed), which a token cannot cause (live test 2026-12-09)."""
-    return st.get('state') == 'error' and st.get('token_sent') is False
+    return st.get('state') == 'error' and st.get('token_sent') is False and not is_upload(st)
+
+
+# --------------------------------------------------------------------------------------------------
+# Save from the instance: it uploads its own files to Hugging Face
+# --------------------------------------------------------------------------------------------------
+
+# Why files are left out (remote_agent.Scan), in the words of the dialog and the card.
+LEFT_OUT = {
+    'protected': 'keys, logins or system files, which are never uploaded',
+    'secret': 'files with a Hugging Face token or a private key written in them (take it out, then save again)',
+    'linked': 'links to folders',
+    'hidden': 'hidden files or folders',
+    'half': 'unfinished downloads',
+    'unreadable': 'files or folders that cannot be read',
+    'odd': 'names Hugging Face cannot store',
+    'special': 'not regular files',
+    'internal': '.git or download cache folders',
+}
+
+
+def is_upload(st: dict) -> bool:
+    """Whether a transfer saves files from the instance (a job without a direction is a download)."""
+    return st.get('direction') == 'up'
+
+
+def scan_instance(conn: Conn, paths: list[str], hidden: bool = False) -> dict:
+    """What a save of the ticked ``paths`` (absolute, on the instance) would send: {'files': [{'src', 'rel', 'size',
+    'mtime'}], 'count', 'bytes', 'at': when the list was made, 'left_out': {reason: {'count', 'names'}}
+    (``left_out_notes``), 'blocked': [{'path', 'why'}] for ticked items that are left out as a whole}."""
+    _refuse_if_switched(conn, 'nothing was read', 'Open it again.')
+    return Remote(conn).call('scan', timeout=300, paths=list(paths), hidden=hidden)
+
+
+def left_out_notes(left_out: dict | None) -> list[str]:
+    """One line per reason: '3 hidden files or folders: out/.cache/, out/.x, ...'."""
+    notes = []
+    for why, entry in (left_out or {}).items():
+        count, names = int(entry.get('count') or 0), list(entry.get('names') or [])
+        if count:
+            more = ', ...' if count > len(names) else ''
+            notes.append(f'{count} {LEFT_OUT.get(why, why)}: {", ".join(names)}{more}')
+    return notes
+
+
+def _clock(at: float) -> str:
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(at))
+
+
+def newer_note(st: dict) -> str:
+    """What a save says about files that came after its list was made ('' when there are none). The instance looks for
+    them at the end; a finished save that does not say that it did gets a warning too."""
+    newer = st.get('newer') if isinstance(st.get('newer'), dict) else {}
+    since = f'after the list was made ({_clock(st["listed_at"])})' if st.get('listed_at') else 'after the list was made'
+    if 'count' not in newer:
+        return (f'New files could not be checked: any file made {since} is NOT saved.'
+                if newer.get('error') or upload_proven(st) else '')
+    if not newer['count']:
+        return ''
+    names = list(newer.get('names') or [])
+    more = ', ...' if newer['count'] > len(names) else ''
+    files = '1 newer file' if newer['count'] == 1 else f'{newer["count"]:,} newer files'
+    return f'NOT saved: {files}, made or finished {since}: {", ".join(names)}{more}. Start a new save for them.'
+
+
+def not_saved(st: dict) -> str:
+    """The warning of a save's card when files are not in it, a line for the newer ones and one for the ones left out
+    ('' when none)."""
+    notes = left_out_notes(st.get('left_out'))
+    return '\n'.join(x for x in (newer_note(st), 'NOT saved: ' + '; '.join(notes) if notes else '') if x)
+
+
+def upload_items(files: list[dict], kind: str, folder: str = '') -> list[dict]:
+    """The scanned files (``scan_instance``'s rows) with the name each gets on the Hub, under ``folder`` there. Raises
+    ``VastError`` when that cannot work."""
+    folder = folder.strip().strip('/')
+    if any(part in {'', '.', '..'} for part in folder.split('/')) and folder:
+        raise VastError(f'"{folder}" is not a folder name Hugging Face can use.')
+    items = [{'src': f['src'], 'dest': f'{folder}/{f["rel"]}' if folder else f['rel'], 'size': int(f['size']),
+              'mtime': f.get('mtime')} for f in files]
+    dests: set[str] = set()
+    for i in items:
+        if i['dest'] in dests:
+            raise VastError(f'Two of the ticked files would get the same name ({i["dest"]}). Save them one after the '
+                            'other, into different folders.')
+        dests.add(i['dest'])
+    for d in dests:
+        parts = d.split('/')
+        if any('/'.join(parts[:n]) in dests for n in range(1, len(parts))):
+            raise VastError(f'A ticked file has the name of the folder of another one ({d}). Save them into different '
+                            'folders.')
+        if kind != 'bucket' and any(p in {'.git', '.cache'} for p in parts):
+            raise VastError(f'A model or dataset repo takes no files in a .git or .cache folder ({d}). Leave them out, '
+                            'or pick a bucket.')
+    return items
+
+
+def upload_token() -> tuple[str, str]:
+    """The token a save sends to the instance and its kind: 'limited' (the upload token from Settings), else 'normal'
+    (the one this app uses), or ('', '') when there is none."""
+    if limited := config.get().vast_upload_token.strip():
+        return limited, 'limited'
+    normal = hf_token()
+    return (normal, 'normal') if normal else ('', '')
+
+
+def upload_token_note() -> str:
+    """The line the Save dialog shows before Start: which token goes to the instance."""
+    kind = upload_token()[1]
+    if kind == 'limited':
+        return 'The upload token from Settings goes to the instance.'
+    if kind == 'normal':
+        return ('Your normal Hugging Face token goes to the instance: whoever controls that machine could use it for '
+                'everything it can do. Set an upload token in Settings that can only write to this place.')
+    return 'No Hugging Face token is set: add one in Settings first.'
+
+
+_token_roles: dict[str, tuple[float, str, str]] = {}  # token -> (when asked, its name, its permission)
+
+
+def token_role(token: str, force: bool = False) -> tuple[str, str]:
+    """(name, permission) of a token that is not the app's own ('read', 'write' or 'fineGrained'). Raises when the Hub
+    refuses it or cannot be asked. Kept for a few minutes: the Hub limits this request heavily."""
+    kept = _token_roles.get(token)
+    if kept and not force and time.time() - kept[0] < 300:
+        return kept[1:]
+    info = hub.HfApi(token=token, library_name='rulz-hf-manager', library_version=__version__).whoami()
+    access = (info.get('auth') or {}).get('accessToken') or {}
+    found = str(access.get('displayName') or ''), str(access.get('role') or '')
+    _token_roles.clear()  # there is one upload token: a replaced one is not kept
+    _token_roles[token] = (time.time(), *found)
+    return found
+
+
+def upload_token_problem(force: bool = False) -> tuple[str, str]:
+    """(kind of the token a save sends now, why it cannot save anything, '' when nothing speaks against it). A lookup
+    that fails says nothing: the instance reports what the Hub answers. ``force`` asks anew: the user may just have
+    changed what the token may do."""
+    token, kind = upload_token()
+    if not token:
+        return '', upload_token_note()
+    try:
+        role = token_role(token, force)[1] if kind == 'limited' else getattr(hub.whoami(force), 'token_role', '')
+    except Exception as e:  # noqa: BLE001
+        if getattr(getattr(e, 'response', None), 'status_code', None) != 401:
+            return kind, ''
+        return kind, ('Hugging Face does not accept the upload token in Settings (any more). Replace or remove it '
+                      'there.' if kind == 'limited' else
+                      'Hugging Face does not accept your token (any more). Check it in Settings.')
+    if role != 'read':
+        return kind, ''
+    return kind, ('The upload token in Settings can only read, so nothing can be saved with it. Replace or remove it '
+                  'there.' if kind == 'limited' else
+                  'Your Hugging Face token can only read, so nothing can be saved with it. Add one that can write, or '
+                  'an upload token, in Settings.')
+
+
+def target_privacy(kind: str, repo_id: str) -> bool | None:
+    """True / False when the model, dataset or bucket is known to be private / public, None when that is not known."""
+    try:
+        private = hub.repo_summary(kind, repo_id).get('private')
+    except Exception:  # noqa: BLE001  (any failure: unknown, which is asked about like public)
+        return None
+    return private if isinstance(private, bool) else None
+
+
+def existing_files(kind: str, repo_id: str, dests: list[str]) -> dict[str, str]:
+    """{name: what the Hub has there now} for the names that are taken: how many a save would replace, and what the
+    instance compares with, so that a file changed after this look is not replaced. Raises when the Hub cannot say."""
+    a = hub.api()
+
+    def ask(some: list[str]) -> list:
+        if kind == 'bucket':
+            return list(a.get_bucket_paths_info(repo_id, some))
+        return list(a.get_paths_info(repo_id, some, repo_type=kind, revision='main'))
+    try:
+        return {x.path.rstrip('/'): remote_agent.fingerprint(x)
+                for infos in hub.each(ask, hub.chunks(dests, 500), workers=4) for x in infos}
+    except Exception as e:
+        raise VastError(f'Could not look up which files {repo_id} has already. '
+                        f'{remote_agent.scrub(remote_agent.tidy(hub.friendly_error(e)))}') from e
+
+
+def _ask_about(repo_id: str, private: bool | None, public_ok: bool, normal_token: bool) -> None:
+    """Raise ``UploadNeedsOk`` when the user has to agree first."""
+    public = private is not True and not public_ok
+    texts = []
+    if public:
+        texts.append(f'{repo_id} is public: anyone can see the files saved there.' if private is False else
+                     f'Could not check whether {repo_id} is public. If it is, anyone can see the files saved there.')
+    if normal_token:
+        texts.append('This save used your upload token, which is not in Settings any more: your normal Hugging Face '
+                     'token would go to the instance.')
+    if texts:
+        raise UploadNeedsOk(' '.join(texts), public, normal_token)
+
+
+def start_upload(items: list[dict], kind: str, repo_id: str, title: str, conn: Conn, *, folder: str = '',
+                 left_out: dict | None = None, replace: bool = False, public_ok: bool = False,
+                 existing: dict[str, str] | None = None, paths: list[str] | None = None, hidden: bool = False,
+                 listed_at: float | None = None) -> dict:
+    """Have the instance ``conn`` reaches save ``items`` (``upload_items``) to a model, dataset or bucket. ``existing``
+    is what ``existing_files`` gave when the dialog showed how many names are taken (looked up now when None);
+    ``left_out`` is the scan's. ``paths`` and ``hidden`` are what was scanned and ``listed_at`` its 'at': at the end the
+    instance lists them again, to say which files came later and are not saved. Raises ``UploadNeedsOk``
+    when the target is not known to be private and ``public_ok`` is not True. Returns the job's first status."""
+    if not items:
+        raise VastError('Nothing to save: no file is left.')
+    if kind not in {'model', 'dataset', 'bucket'}:
+        raise VastError('Files can be saved to a model, a dataset or a bucket.')
+    token, token_kind = upload_token()
+    if not token:
+        raise VastError(upload_token_note())
+    _refuse_if_switched(conn, 'nothing was saved', 'Open it again.')
+    _ask_about(repo_id, target_privacy(kind, repo_id), public_ok is True, False)
+    if existing is None:
+        existing = existing_files(kind, repo_id, [i['dest'] for i in items])
+    job = {'title': title, 'direction': 'up', 'target': {'kind': kind, 'repo': repo_id}, 'folder': folder.strip(' /'),
+           'replace': replace is True, 'public_ok': public_ok is True, 'left_out': left_out or {},
+           'paths': list(paths or []), 'hidden': hidden is True, 'listed_at': listed_at,
+           'items': [{**i, 'seen': existing.get(i['dest'], '')} for i in items]}
+    return Remote(conn).call('start', timeout=120, job=job, token=token, token_kind=token_kind, source=runner_source())
+
+
+def retry_upload(st: dict, conn: Conn, public_ok: bool = False, normal_token_ok: bool = False) -> dict:
+    """Go on with a save (``st`` is its status). The target's privacy is looked up again, and ``UploadNeedsOk`` raised
+    when it is not known to be private, or when the limited token it was started with is gone: ask the user, then call
+    again with the matching ``..._ok=True``."""
+    target = st.get('target') or {}
+    token, token_kind = upload_token()
+    if not token:
+        raise VastError(upload_token_note())
+    _refuse_if_switched(conn, 'nothing was retried', _RELOAD)
+    _ask_about(target.get('repo') or '?', target_privacy(target.get('kind') or '', target.get('repo') or ''),
+               public_ok is True, st.get('token_kind') == 'limited' and token_kind == 'normal'
+               and normal_token_ok is not True)
+    return Remote(conn).call('retry', timeout=120, id=st['id'], token=token, token_kind=token_kind,
+                             public_ok=public_ok is True, source=runner_source())
+
+
+def upload_proven(st: dict) -> bool:
+    """Whether the instance says that every file of a save was compared with its copy on the Hub. "done" alone is not
+    enough for the card to say so."""
+    total = st.get('files_total') or 0
+    return bool(st.get('state') == 'done' and total and st.get('verified') == total and st.get('verified_at'))
+
+
+def verified_note(st: dict) -> str:
+    """The line of a finished save's card ('' while it is not proven): which files were checked and when, never that
+    the instance can go. Not included is said here in general, and what it is in ``not_saved``."""
+    if not is_upload(st) or not upload_proven(st):
+        return ''
+    listed = f' listed at {_clock(st["listed_at"])}' if st.get('listed_at') else ''
+    return (f'All {st["files_total"]} files{listed} ({hub.human_size(st.get("bytes_total") or 0)}) are on the Hub and '
+            f'match the instance, checked {_clock(st["verified_at"])}. Files made after the list, or changed after the '
+            'check, are not included.')
+
+
+def remember_upload_target(kind: str, repo_id: str, folder: str = '') -> None:
+    config.get().vast_upload_target = {'kind': kind, 'repo': repo_id, 'folder': folder.strip(' /')}
+    config.save()
 
 
 # (host, port, user, transfer id) -> the newest status a follow received over its open stream. By the full address,
@@ -1446,6 +1776,8 @@ def report(job: Job, st: dict) -> None:
     speed = st.get('speed') or 0
     detail = ' | '.join(x for x in (size, f'{hub.human_size(speed)}/s' if speed > 1024 else '') if x)
     state = st.get('state')
+    if is_upload(st) and (doing := st.get('message')) not in {None, '', 'Uploading', 'Done'}:
+        files += f' saved. {doing}'  # comparing big files takes minutes in which the bar stands still
     message = {'installing': st.get('message') or 'Preparing the instance...', 'queued': 'Starting on the instance...',
                'starting': 'Starting on the instance...'}.get(state or '', files)
     job.set(progress=progress, message=message, detail=detail)
@@ -1469,6 +1801,13 @@ def already_there(st: dict) -> str:
 
 def describe_outcome(st: dict) -> str:
     state = st.get('state')
+    if is_upload(st):
+        if state == 'done' and upload_proven(st):
+            return '\n'.join(x for x in (f'{verified_note(st)} They are in {st.get("dest")}.', not_saved(st)) if x)
+        if state == 'cancelled':
+            raise TransferCancelled('Cancelled. Files already saved stay on the Hub; Retry sends the rest.')
+        if state == 'done':
+            raise VastError('The instance says it is done, but not that every file was checked. Press Retry.')
     n, total = st.get('files_done', 0), st.get('files_total', 0)
     there = already_there(st)
     extra = f' ({there})' if there else ''
