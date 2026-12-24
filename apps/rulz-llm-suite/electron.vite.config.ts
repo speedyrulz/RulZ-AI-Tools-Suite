@@ -57,6 +57,8 @@ export default defineConfig({
         '@renderer': resolve(__dirname, 'src/renderer/src')
       }
     },
-    plugins: [react(), tailwindcss(), productionCsp()]
+    plugins: [react(), tailwindcss(), productionCsp()],
+    // The Mermaid worker (lib/mermaid.worker.ts) loads each kind of diagram when it is needed: that takes module chunks.
+    worker: { format: 'es' }
   }
 })

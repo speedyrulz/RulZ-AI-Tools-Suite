@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { shell } from 'electron'
 import { STALE_COPY_TEXT } from '@shared/batch'
 import { type ChatSearchHit, type ChatSearchResult, SEARCH_HITS_PER_CHAT, SEARCH_MAX_CHATS, type SearchPlace, searchPattern, searchPlaces, snippetAt } from '@shared/chatSearch'
-import type { Conversation, ConversationSummary } from '@shared/types'
-import { parseChatAdapters, parseSampling } from '../settings/schema'
-import { readJson, writeJsonAtomic } from '../util/jsonFile'
+import type { Conversation, ConversationSummary, FolderProject, FolderProjectEntry } from '@shared/types'
+import { parseChatAdapters, parseFolderProject, parseFolderSettings, parseSampling } from '../settings/schema'
+import { corruptName, readJson, writeJsonAtomic } from '../util/jsonFile'
 
 const ID_RE = /^[\w-]{1,64}$/
 
@@ -58,7 +58,7 @@ export class StaleConversationError extends Error {
 }
 
 /**
- * One JSON file per conversation, plus a list of folder names. Summaries are kept in an index
+ * One JSON file per conversation, plus a list of folder names and the folders' project settings. Summaries are kept in an index
  * checked against each file's size and mtime, so listing chats doesn't read every chat (images
  * included) in full.
  */
@@ -77,11 +77,18 @@ export class ConversationStore {
   private searchTexts = new Map<string, SearchText>()
   private searchSeq = 0
   private foldersUnreadable = false
+  /** The folders' project settings as they are on disk; null until they are read. A Map, so names like '__proto__' are plain keys. */
+  private projects: Map<string, FolderProject> | null = null
+  private projectsUnreadable = false
+  private projectsChain: Promise<unknown> = Promise.resolve()
   private readonly foldersPath: string
+  /** Its own file, so older versions keep reading folders.json. */
+  private readonly projectsPath: string
   private readonly indexPath: string
 
   constructor(private readonly dir: string) {
     this.foldersPath = join(dir, '..', 'folders.json')
+    this.projectsPath = join(dir, '..', 'folder-settings.json')
     this.indexPath = join(dir, '..', 'conversations-index.json')
   }
 
@@ -302,6 +309,56 @@ export class ConversationStore {
       throw new Error("The folder list couldn't be read when RulZ LLM Suite started, so it wasn't overwritten. Restart the app to load it.")
     }
     await writeJsonAtomic(this.foldersPath, [...new Set(folders.filter((f) => f.trim()))])
+  }
+
+  /** Every folder's project settings. Throws when the file cannot be read: no settings are saved then until a later call has read it. */
+  folderSettings(): Promise<FolderProjectEntry[]> {
+    return this.projectsTurn(async () => [...(await this.loadProjects())])
+  }
+
+  /** Saves one folder's project settings; null, or settings that set nothing, forgets them. Memory only changes when the file was written. */
+  saveFolderSettings(folder: string, project: FolderProject | null): Promise<void> {
+    return this.projectsTurn(async () => {
+      if (typeof folder !== 'string' || !folder.trim()) throw new Error('A folder needs a name.')
+      if (this.projectsUnreadable) throw new Error("The project settings of the chat folders couldn't be read, so they weren't overwritten.")
+      const next = new Map(await this.loadProjects())
+      const parsed = parseFolderProject(project)
+      if (parsed) next.set(folder, parsed)
+      else if (!next.delete(folder)) return
+      await writeJsonAtomic(this.projectsPath, Object.fromEntries(next))
+      this.projects = next
+    })
+  }
+
+  /** Reads and changes of the settings go one after another, so none is lost. */
+  private projectsTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.projectsChain.then(fn)
+    this.projectsChain = run.catch(() => undefined)
+    return run
+  }
+
+  private async loadProjects(): Promise<Map<string, FolderProject>> {
+    if (this.projects) return this.projects
+    try {
+      const raw = await readJson<unknown>(this.projectsPath, undefined)
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) this.projects = new Map(parseFolderSettings(raw))
+      else {
+        // Missing, or damaged and moved aside by readJson. Valid JSON of another kind is moved aside here.
+        if (raw !== undefined) await fs.rename(this.projectsPath, corruptName(this.projectsPath))
+        const gone = await fs.stat(this.projectsPath).then(
+          () => false,
+          (err: NodeJS.ErrnoException) => err.code === 'ENOENT'
+        )
+        if (!gone) throw new Error('The file is damaged and could not be moved aside.')
+        this.projects = new Map()
+      }
+      this.projectsUnreadable = false
+      return this.projects
+    } catch (err) {
+      console.error(`Could not read ${this.projectsPath}:`, err)
+      this.projectsUnreadable = true
+      throw new Error("The project settings of the chat folders couldn't be read. The file was left as it is.")
+    }
   }
 
   private async ensureLoaded(): Promise<Map<string, ConversationSummary>> {

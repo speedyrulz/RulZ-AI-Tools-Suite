@@ -8,8 +8,29 @@ The Chat page (Ctrl+1) has your chats on the left, the conversation in the middl
 
 - **New chat** (Ctrl+N) starts an empty chat with your default system prompt and sampling settings, or the selected model's own [Chat settings](LLM-Suite-Loading-Models#settings-per-mode). A chat is saved as you go.
 - Each chat has a **⋯** button with rename, pin, move to a folder, duplicate, export and delete. Double-clicking the chat also renames it. **Delete moves the chat to the Recycle Bin.**
-- Use **New folder** to group chats, and the search box to find one. Pinned chats stay at the top. A folder's **⋯** menu has **Delete folder (keeps chats)**.
+- Use **New folder** to group chats, and the search box to find one. Pinned chats stay at the top. A folder's **⋯** menu has **Project settings**, **Rename** (both 0.104.0+) and **Delete folder (keeps chats)**.
 - Click the chat's title above the conversation to rename it.
+
+## Project folders
+
+*(0.104.0)* **Project settings** in a folder's **⋯** menu gives the folder:
+
+- **instructions**, added after the preset's or the model's own system prompt;
+- a **preset**, for the system prompt and sampling settings;
+- **[document folders](#document-folders-0800)** the chats draw on;
+- a **preferred model**.
+
+The **+** on the folder starts a chat with these settings. They are copied into the chat, so changing the project later doesn't change chats you already have (only an open, empty one that you haven't changed). **Apply project settings** in a chat's menu gives a chat the current ones, with **Undo**; its messages stay as they are.
+
+<details>
+<summary>Moving chats, the preferred model, and renaming</summary>
+
+- Moving a chat with messages into a project changes only its folder. The pop-up offers **Apply project settings**.
+- With nothing loaded, a new project chat uses the preferred model, and your first message loads it. With another model loaded, the message box offers **Load** or **Use** instead of switching by itself. A preferred model at OpenRouter is never connected by itself: the message box offers **Connect**.
+- Renaming a folder takes its chats and settings along. Deleting it keeps the chats with the settings they have; only its project settings are gone.
+- The settings are kept in `folder-settings.json` beside the chats.
+
+</details>
 
 ## Search
 
@@ -100,6 +121,21 @@ The **Thinking** section of the chat settings panel controls how much a reasonin
 | **Budget message** | Shown once a budget is set: text added when the budget runs out, such as "Okay, time to give the answer." |
 
 With **Thinking** set to **Off**, the effort and budget settings are hidden and not sent. Presets save these settings along with sampling, and **Settings → New chats** sets them for new chats. Models that don't support a setting simply ignore it.
+
+</details>
+
+### Diagrams
+
+*(0.105.0)* A finished **Mermaid** code block (a flowchart, sequence diagram, Gantt chart, pie chart and so on) has a **Draw** button beside **Copy**. It shows the diagram in place of the code; **Code** switches back. Nothing is drawn until you press it. Drawing works without internet.
+
+<details>
+<summary>Looks and limits</summary>
+
+- The diagram uses the app's dark or light theme, also when the text asks for another one. A wide or tall diagram scrolls inside its block.
+- If a diagram can't be drawn, the reason stands above the code.
+- Very big diagrams are refused, because they could freeze the window: more than 20,000 characters or 300 connections, for example. One that takes longer than 5 seconds is stopped.
+- Pictures inside a diagram and animated lines are not drawn.
+- A search that finds words inside a drawn diagram switches it back to code to show them.
 
 </details>
 

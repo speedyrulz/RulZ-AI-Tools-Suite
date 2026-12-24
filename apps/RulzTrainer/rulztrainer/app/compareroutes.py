@@ -25,10 +25,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import Depends
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer import averaging, history
 
+from .answers import JSONResponse
 from .runs import Run, contained
 from .security import ApiError
 from .subruns import NO_SETTINGS, RELAY_SOUP, is_subrun, output_name_ok, race_facts

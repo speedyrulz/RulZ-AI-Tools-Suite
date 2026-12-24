@@ -226,6 +226,10 @@ export function validateGridRequest(v: unknown): GridRequest {
   if (r.rowKind !== undefined) req.rowKind = oneOf(r.rowKind, ROW_KINDS, 'The kind of rows')
   if (r.seeds !== undefined) req.seeds = array(r.seeds, 'The seeds', GRID_MAX_SEEDS).map((s) => finite(s, 'A seed'))
   if (r.twoGpus !== undefined && r.twoGpus !== null) req.twoGpus = validateTwoGpus(r.twoGpus)
+  if (r.clips !== undefined) {
+    if (typeof r.clips !== 'boolean') fail('The setting for video clips is not valid.')
+    req.clips = r.clips as boolean
+  }
   return req
 }
 
