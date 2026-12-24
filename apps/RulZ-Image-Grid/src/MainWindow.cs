@@ -1474,6 +1474,7 @@ namespace RulZImageGrid
                         return;
                     }
                     if (generation != loadGeneration || closed) return;
+                    if (grid != null) generation = ++loadGeneration; // loads from before would fill the new grid's empty slots
                 }
                 else if (foldersAsked)
                 {
@@ -1607,7 +1608,7 @@ namespace RulZImageGrid
 
         int loading; // AddFiles calls still reading files; they can overlap
         internal static Action AfterFilesRead = null; // test seam: runs when a load has read its files, before they are added
-        int loadGeneration; // bumped by Clear All; a load that started before it is stale and adds nothing
+        int loadGeneration; // bumped by Clear All and by a grid from folders; a load that started before it is stale and adds nothing
 
         void LoadingStarted()
         {
@@ -1679,6 +1680,13 @@ namespace RulZImageGrid
         void ForgetPlaces()
         {
             S.KeepPlaces = false;
+            if (cells.Count == 0)
+            {
+                // Its number of columns belonged to that grid as well.
+                var remembered = new GridSettings();
+                LayoutOptions.Read(settings, remembered);
+                S.Columns = remembered.Columns;
+            }
             ShowSettings();
         }
 

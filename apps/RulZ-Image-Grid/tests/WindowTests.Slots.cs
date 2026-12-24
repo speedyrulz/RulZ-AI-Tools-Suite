@@ -25,6 +25,7 @@ static partial class WindowTests
         FromFolders(dir);
         FromFoldersChoices(dir);
         FromFoldersStopped(dir);
+        FromFoldersWhileLoading(dir);
         KeepIsNotRemembered();
     }
 
@@ -511,6 +512,51 @@ static partial class WindowTests
         {
             timer.Stop();
             ImageLoader.ReadOne = ImageLoader.ReadInfo;
+            w.SwitchLook(false);
+            w.Close();
+        }
+        Directory.Delete(root, true);
+    }
+
+    // A load that was still running when the folders were chosen doesn't fill their empty slots, and the number of columns
+    // goes with the grid.
+    static void FromFoldersWhileLoading(string dir)
+    {
+        string root = Path.Combine(dir, "while loading"), loose = Path.Combine(root, "loose");
+        string[] two = { Path.Combine(root, "1"), Path.Combine(root, "2") };
+        foreach (var f in new[] { "a.png", "b.png", "c.png", "d.png" }) Solid(two[0], f, Colors.Red);
+        foreach (var f in new[] { "a.png", "b.png" }) Solid(two[1], f, Colors.Blue);
+        Solid(loose, "late.png", Colors.Lime);
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        int usual = Now(w).Columns;
+        var go = new ManualResetEventSlim();
+        ImageLoader.ReadOne = path => { if (path.EndsWith("late.png")) go.Wait(20000); return ImageLoader.ReadInfo(path); };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+        timer.Tick += (s, e) => { foreach (var f in Application.Current.Windows.OfType<FolderWindow>().Where(d => d.IsLoaded).ToList()) Ok(f); };
+        timer.Start();
+        try
+        {
+            w.AddFiles(new[] { Path.Combine(loose, "late.png") });
+            Pump(100);
+            w.AddFiles(two);
+            Check(PumpUntil(() => Cells(w).Count == 8, 20000), "the folders are done first");
+            string grid = Shown(w);
+            go.Set();
+            Check(PumpUntil(() => Get<int>(w, "loading") == 0, 20000), "then the image from before");
+            Check(Shown(w) == grid && Cells(w).Count(c => c.IsEmpty) == 2, "which stays out of the folders' empty slots");
+            Check(Now(w).Columns == 4 && usual != 4, "the grid has a column per name");
+            w.ClearAllNow();
+            Check(Now(w).Columns == usual && w.columnsBox.Value == usual, "the next grid starts with the usual columns: " + Now(w).Columns);
+            w.Undo();
+            Check(Shown(w) == grid, "and an undo brings the grid back with its own");
+        }
+        finally
+        {
+            go.Set();
+            timer.Stop();
+            ImageLoader.ReadOne = ImageLoader.ReadInfo;
+            PumpUntil(() => PreviewsLoaded(w), 10000);
             w.SwitchLook(false);
             w.Close();
         }

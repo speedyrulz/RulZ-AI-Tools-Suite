@@ -73,7 +73,7 @@ namespace RulZImageGrid
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             ShowInTaskbar = false;
             ShowActivated = owner.ShowActivated; // opened without taking the focus when the app was
-            MaxHeight = SystemParameters.WorkArea.Height;
+            MaxHeight = Theme.RoomFor(owner).Height;
             bool newLook = Theme.NewLook;
 
             RadioButton Radio(Panel into, string text, string tip = null)

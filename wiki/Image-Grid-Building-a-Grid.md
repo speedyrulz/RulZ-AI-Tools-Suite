@@ -8,7 +8,8 @@
 - **Drag and drop** files or folders onto the window. Over the grid, a red outline shows the spot they'll go in;
   dropped anywhere else, they go at the end.
 - A folder's pictures are added in file-name order, the way people count: `img2` comes before `img10`. Only the
-  pictures directly inside the folder are added; its subfolders are skipped.
+  pictures directly inside the folder are added; its subfolders are skipped, unless the folder opens
+  [From folders](#grids-from-folders).
 - Big batches load several pictures at once, and the bar at the bottom counts them in ("Loading images… 37 of 500").
   Folders are read in the background ("Looking for images…"), so the window keeps working even for a big folder or
   a network drive.
@@ -20,26 +21,74 @@ If some files or folders can't be opened (damaged, not a supported picture, gone
 the app lists them and adds the rest. Files of other types, such as text files, are skipped without a pop-up. If nothing
 else was dropped, the status line says *No supported image files found.*
 
+## Grids from folders
+
+To compare sets of pictures, keep each set in its own folder. Then:
+
+- drop two or more folders onto the window, or
+- click **Arrange** > **From folders…** and pick the folders, or the folder they are in.
+
+One folder that holds no pictures itself, only subfolders with pictures, works the same way. (With **From folders…**, a
+folder's own pictures are left out and its subfolders are used.) The **From folders** window asks what to do and draws
+the result:
+
+- **Each folder is a row**, **Each folder is a column**, or **Just add the images**.
+- **By file name:** pictures with the same name go together, whatever their extension. **By position:** the first
+  picture of every folder goes together, then the second, and so on.
+
+A picture that a folder doesn't have leaves an empty slot. The folder names become labels. With **By file name**, the
+file names label the other side if all of them are 24 characters or shorter.
+
+The new grid replaces the pictures and labels you had (**Undo** brings them back) and has
+[Keep rows and columns](#empty-slots-and-keep-rows-and-columns) on. Folders without pictures are left out. If you drop
+loose pictures along with the folders, everything is just added. A grid has at most 100 columns; if one direction needs
+more, choose the other.
+
 ## Arranging them
 
 - **Drag a picture** to a new place in the grid. Press **Esc** while dragging to cancel.
-- **Sort A–Z** puts them in file-name order, the way people count: `img2` comes before `img10`. It goes by file name, even where you changed the text under a picture.
+- **Arrange** (**Arrange ▾** in the toolbar, or **Arrange** in the new look's header) has:
+  - **From folders…** (see above).
+  - **Swap rows and columns:** turns the grid on its side, labels included. It's greyed out for a grid with more than
+    100 rows.
+  - **Sort A–Z:** puts the pictures in file-name order, the way people count (`img2` comes before `img10`), and closes
+    any gaps. It goes by file name, even where you changed the text under a picture.
 - Click a picture to select it. The bar at the bottom shows its name, size and where it is on your PC. Click an
   empty spot to deselect.
 - **Remove** (or **Delete**) takes the selected picture out of the grid. **Delete** does nothing while you're
-  holding a picture to drag it. **Right-click** a picture for *Edit text*, *Remove from grid* and *Show in File Explorer*
-  (which tells you if the file has gone).
+  holding a picture to drag it. **Right-click** a picture for *Edit text*, *Remove from grid*, *Remove and leave a gap*
+  and *Show in File Explorer* (which tells you if the file has gone).
 - Adding pictures in front of the selected one keeps the same picture selected.
 - **Clear All** empties the grid (it asks first). Pictures that were still loading are dropped too. **Undo** brings the grid back.
 
 Removing a picture only takes it out of the grid. Your files are never changed or deleted.
+
+## Empty slots and Keep rows and columns
+
+**Right-click** a picture and pick **Remove and leave a gap** to take it out without moving the others. The empty slot
+shows a dashed outline on screen and is blank in the saved picture.
+
+- **Right-click** the empty slot and pick **Remove gap**, or select it and press **Delete**, to close it.
+- Drag a picture onto an empty slot to move it there. Drop a single file on an empty slot to fill it.
+
+**Keep rows and columns** (in the side panel) keeps every picture in its row and column, so it stays under its own
+labels. While it's on:
+
+- removing a picture always leaves a gap (the right-click menu shows only **Remove and leave a gap**), and gaps can't be
+  closed;
+- dragging a picture onto another swaps the two;
+- added pictures fill the empty slots, starting where you drop them, and the rest start a new row;
+- changing **Columns** or using **Sort A–Z** asks first, then switches it off.
+
+**Clear All**, or removing the last picture, switches it off too.
 
 ## Undo and redo
 
 **Ctrl+Z** undoes the last change to the grid. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. Both are also in the **Grid**
 menu (**Grid ▾** in the toolbar, or **Grid** in the new look's header), which names what will be undone.
 
-- It covers adding, moving, removing, sorting, clearing, the text under pictures, labels and layout options.
+- It covers adding, moving, removing, sorting, swapping rows and columns, grids from folders, clearing, the text under
+  pictures, labels and layout options.
 - It keeps up to 50 steps, until you close the app. Typing a label, or holding a number button, counts as one step.
 - While you're typing in a box, **Ctrl+Z** undoes your typing in that box instead.
 - A picture that undo brings back is read from its file again. If the file is gone, its tile says *File not found*.
@@ -60,6 +109,7 @@ screen load a sharper copy in the background, so they may look soft for a moment
 | Setting | What it does | Default |
 | --- | --- | --- |
 | Columns | How many pictures across (1 to 100). The rows follow from how many pictures there are. | 3 |
+| Keep rows and columns | Every picture stays in its row and column (see [above](#empty-slots-and-keep-rows-and-columns)). On for a grid from folders. | Off |
 | Padding (px) | The space between pictures and around the edge (0 to 5000). | 20, then set by **Auto-size** (below) when you add the first pictures, unless you set the padding or a text size yourself |
 | Background | White, Light gray, Dark gray, Black, or Transparent (PNG). Transparent shows as a checkerboard in the editor. | White |
 | Text color | **Auto** picks black or white to stand out on the background, or choose Black, White or Gray. | Auto |
@@ -97,8 +147,8 @@ set, so later grids get sizes of their own again.
 
 ### Output
 
-Shows how many pictures there are and the grid's columns × rows, then the tile size and the size of the saved image
-at 100%, in pixels.
+Shows how many pictures (and empty slots) there are and the grid's columns × rows, then the tile size and the size of
+the saved image at 100%, in pixels.
 
 > Sizes (padding and text) are in pixels of the **exported** image at 100%. On screen you usually see the grid
 > scaled down, so the text may look smaller than it will be in the file.
