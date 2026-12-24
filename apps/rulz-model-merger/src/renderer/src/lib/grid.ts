@@ -699,6 +699,8 @@ export interface GridFormState {
   axisY?: AxisOption | null
   valuesTextY?: string
   blockKeysY?: string[]
+  /** "Keep video clips"; absent when the workflow makes no video. */
+  clips?: boolean
 }
 
 /** The axis the request carries for a setting and its value list (a sweep over files lists its files instead). */
@@ -724,11 +726,12 @@ export function buildGridRequest(s: GridFormState): GridRequest {
   // A Model file sweep never carries a second setting.
   const axisY = s.axisY && s.axis.axis.kind !== 'modelFile' ? requestAxis(s.axisY, s.valuesTextY ?? '', [], s.blockKeysY ?? []) : null
   const second = axisY ? { axisY } : {}
+  const clips = s.clips !== undefined ? { clips: s.clips } : {}
   if (s.rowKind === 'seeds') {
     const prompt = (s.prompts[0] ?? '').trim()
-    return { recipe, axis, ...second, rowKind: 'seeds', prompts: [prompt], seed: s.seeds[0] ?? s.seed, seeds: s.seeds.slice(), templatePath: s.templatePath }
+    return { recipe, axis, ...second, rowKind: 'seeds', prompts: [prompt], seed: s.seeds[0] ?? s.seed, seeds: s.seeds.slice(), templatePath: s.templatePath, ...clips }
   }
-  return { recipe, axis, ...second, rowKind: 'prompts', prompts: activePrompts(s.prompts), seed: s.seed, templatePath: s.templatePath }
+  return { recipe, axis, ...second, rowKind: 'prompts', prompts: activePrompts(s.prompts), seed: s.seed, templatePath: s.templatePath, ...clips }
 }
 
 /** What the Sweep form holds after Reopen of a request. `seeds` is null when the request has none (the form keeps its own). */
@@ -757,6 +760,8 @@ export interface GridFormFields {
   prompts: string[]
   seeds: number[] | null
   seed: number
+  /** A sweep that kept no clips keeps none when it is made again, an older one too. */
+  clips: boolean
 }
 
 /** What a form holds for a second setting that is off: the defaults of a fresh one. */
@@ -798,7 +803,8 @@ export function formFromRequest(req: GridRequest): GridFormFields {
     rowKind: kind,
     prompts: prompts.length > 0 ? prompts : [''],
     seeds: seeds && seeds.length > 0 ? seeds : null,
-    seed: kind === 'seeds' ? (seeds?.[0] ?? req.seed) : req.seed
+    seed: kind === 'seeds' ? (seeds?.[0] ?? req.seed) : req.seed,
+    clips: req.clips === true
   }
 }
 

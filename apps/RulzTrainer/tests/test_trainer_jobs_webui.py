@@ -308,3 +308,43 @@ def test_only_numbered_states_are_states(tmp_path):
     assert jt.stop_seen(tmp_path) == 9
     (tmp_path / "train.log").write_text("stopping at step 3\n", encoding="utf-8")
     assert jt.stop_seen(tmp_path) is None
+
+
+def _held_queue(tmp_path, monkeypatch, times):
+    from rulztrainer import train_queue
+
+    monkeypatch.setattr(jc, "ROOT", tmp_path)
+    (tmp_path / "output").mkdir()
+    for name in ("webui_run", "live_test"):
+        monkeypatch.setattr(jc, name, lambda **k: None)
+    monkeypatch.setattr(jc, "scoring", lambda: False)
+    left, real = [times], train_queue.read_object
+
+    def read(path):
+        if left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "held", str(path))
+        return real(path)
+
+    monkeypatch.setattr(train_queue, "read_object", read)
+    return _Job()
+
+
+def test_a_queue_file_that_is_held_for_a_moment_does_not_end_the_wait(tmp_path, monkeypatch):
+    job = _held_queue(tmp_path, monkeypatch, 3)
+    assert jc.take_card(job, lambda q: "started") == "started"
+    assert job.waits == [jc.LOOK] * 3 + [jc.CLEAR]  # (a look that saw nothing is no clear look)
+
+
+def test_a_queue_file_that_stays_held_ends_the_step_so_that_it_can_be_tried_again(tmp_path, monkeypatch):
+    job = _held_queue(tmp_path, monkeypatch, 10 ** 6)
+    with pytest.raises(jc.rj.JobError, match="cannot be read") as e:
+        jc.take_card(job, lambda q: "started")
+    assert e.value.retry and len(job.waits) == jc.LOCK_TRIES - 1
+
+
+def test_the_wait_leaves_a_damaged_queue_file_where_it_is(tmp_path, monkeypatch):
+    job = _held_queue(tmp_path, monkeypatch, 0)
+    (tmp_path / "output" / "_queue.json").write_text("{broken", encoding="utf-8")
+    assert jc.take_card(job, lambda q: "started") == "started"
+    assert (tmp_path / "output" / "_queue.json").read_text(encoding="utf-8") == "{broken"

@@ -42,10 +42,11 @@ from pathlib import Path
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, Response
 
 from rulztrainer import hfzip, storage
 
+from .answers import JSONResponse
 from . import state
 from .fleet import ROOT
 from .security import ApiError, is_local_viewer
@@ -137,13 +138,17 @@ def start_key_of(body: dict) -> str:
 
 
 def finite(value, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if number_or_none(value) is None:
         raise bad(f"{what} is a number.")
     return float(value)
 
 
 def number_or_none(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+    try:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:  # an integer too large for a float
+        ok = False
+    return value if ok else None
 
 
 # ---------------------------------------------------------------- planned adds and background jobs
@@ -852,14 +857,24 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
     # ---------------------------------------------------------------- past runs
 
     def run_row(f, rec: dict, going: set, roots: list) -> dict:
+        from .draft import json_safe
+
         line = f.run_line(rec)
         line.pop("folder", None)
         folder = f.run_folder(rec, roots)
         line["key"] = rec["key"]
         line["has_files"] = bool(folder is not None and folder.is_dir())
         line["downloading"] = rec["key"] in going
+        for k in ("step", "total", "avg_loss", "best", "best_step", "elapsed", "cost", "ended"):
+            if k in line and number_or_none(line[k]) is None:  # one odd number must not take the whole list down
+                del line[k]
+        for k in ("preset", "optimizer", "learning_rate", "network_type", "lora_rank"):
+            if k in line:
+                line[k] = json_safe(line[k])  # (from the run's settings: a number that is not finite as text)
         for k in ("error", "job", "gpu"):
-            if isinstance(line.get(k), str):
+            if k in line and not isinstance(line[k], str):
+                del line[k]
+            elif k in line:
                 line[k] = redact(line[k], 300)
         return line
 

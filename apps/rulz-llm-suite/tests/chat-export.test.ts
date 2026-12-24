@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { REPLACED_REPLIES_MAX, editedReply, replacedRepliesOf, type ChatMessage, type Conversation } from '@shared/types'
+import { REPLACED_REPLIES_MAX, editedReply, replacedRepliesOf, versionOf, withVersion, type ChatMessage, type Conversation } from '@shared/types'
 
 vi.mock('electron', () => ({ shell: { trashItem: () => Promise.reject(new Error('no shell')) } }))
 const { chatRows, chatToJsonObject, chatToMarkdown, exportChatDocuments, exportChatTraining, prepareNewFolder, safeFileName, writeUniqueFile } = await import('../src/main/chat/export')
@@ -421,6 +421,53 @@ describe('review fixes', () => {
     const dir = join(fresh(), 'out')
     await exportChatTraining([chat([])], dir, { forbid: [], appVersion: '1', label: 'x', unreadable: [{ id: 'bad', reason: 'locked' }] })
     expect(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).unreadable).toEqual([{ id: 'bad', reason: 'locked' }])
+  })
+})
+
+describe('a reply swapped for another of its versions', () => {
+  it('flips which one is trained on and which one is rejected', () => {
+    const first = m('assistant', ANSWER_A, { stats: { modelName: 'Model A', stopReason: 'stop' } })
+    const second = m('assistant', ANSWER_B, { stats: { modelName: 'Model B', stopReason: 'stop' }, replacedReplies: replacedRepliesOf(first) })
+    const before = chatRows(chat([m('user', 'q'), second]))
+    expect(before.train.map((t) => [t.messages.at(-1)?.content, t.meta.model, t.meta.rules])).toEqual([[ANSWER_B, 'Model B', ['keptAfterRegenerate']]])
+    expect(before.pairs).toMatchObject([{ chosen: ANSWER_B, rejected: ANSWER_A, meta: { id: `c1:${second.id}`, rejectedId: `c1:${first.id}` } }])
+    const after = chatRows(chat([m('user', 'q'), withVersion(second, first.id)]))
+    expect(after.train.map((t) => [t.messages.at(-1)?.content, t.meta.model, t.meta.rules])).toEqual([[ANSWER_A, 'Model A', ['keptAfterRegenerate']]])
+    expect(after.pairs).toMatchObject([{ chosen: ANSWER_A, rejected: ANSWER_B, meta: { id: `c1:${first.id}`, rejectedId: `c1:${second.id}` } }])
+  })
+
+  it('never trains on a restored reply that was cut off, also one saved before versions kept their stats', () => {
+    for (const cut of [{ incomplete: true }, { incomplete: true, stats: { stopReason: 'length' } }, { incomplete: true, error: 'boom' }, { incomplete: true, interrupted: true }]) {
+      const back = withVersion(m('assistant', ANSWER_B, { replacedReplies: [{ id: 'old', content: ANSWER_A, createdAt: 1, ...cut }] }), 'old')
+      const r = chatRows(chat([m('user', 'q'), back, m('user', 'more?'), m('assistant', ANSWER_C, { rating: 'up' })]))
+      expect(r.train).toEqual([])
+      expect(r.pairs).toEqual([])
+      expect(r.dropped.badEarlierReply).toBe(1)
+    }
+  })
+
+  it('makes no pair with a cut-off reply it replaced, and drops a restored one rated down', () => {
+    const cut = m('assistant', ANSWER_B, { stats: { stopReason: 'length' }, replacedReplies: [{ id: 'old', content: ANSWER_A, createdAt: 1 }] })
+    const r = chatRows(chat([m('user', 'q'), withVersion(cut, 'old')]))
+    expect(r.train).toHaveLength(1)
+    expect(r.pairs).toEqual([])
+    expect(r.dropped).toEqual({ pairAltIncomplete: 1 })
+    const down = m('assistant', ANSWER_B, { replacedReplies: [{ id: 'old', content: ANSWER_A, rating: 'down', createdAt: 1 }] })
+    expect(chatRows(chat([m('user', 'q'), withVersion(down, 'old')]))).toMatchObject({ train: [], pairs: [], dropped: { ratedDown: 1 } })
+  })
+
+  it('rejects the model\'s own text of a version the user had edited, not the correction', () => {
+    const edited = editedReply(m('assistant', ANSWER_A), 'My own correction of the answer.')
+    const r = chatRows(chat([m('user', 'q'), m('assistant', ANSWER_B, { replacedReplies: replacedRepliesOf(edited) })]))
+    expect(r.pairs.map((p) => [p.chosen, p.rejected])).toEqual([[ANSWER_B, ANSWER_A]])
+    // The kept text being the same as the model's own makes no pair.
+    expect(chatRows(chat([m('user', 'q'), m('assistant', ANSWER_A, { replacedReplies: replacedRepliesOf(edited) })])).dropped).toEqual({ pairAltSame: 1 })
+  })
+
+  it('adds the model, the stop reason and the original text of a version to the JSON export', () => {
+    const old = versionOf(m('assistant', ANSWER_A, { originalContent: ANSWER_C, reasoningMs: 5, stats: { modelName: 'Model A', stopReason: 'length', tokensPerSecond: 3 } }))
+    const json = chatToJsonObject(chat([m('user', 'q'), m('assistant', ANSWER_B, { replacedReplies: [old] })])) as { messages: Record<string, unknown>[] }
+    expect(json.messages[1].replacedReplies).toEqual([{ content: ANSWER_A, originalContent: ANSWER_C, incomplete: true, model: 'Model A', stopReason: 'length' }])
   })
 })
 

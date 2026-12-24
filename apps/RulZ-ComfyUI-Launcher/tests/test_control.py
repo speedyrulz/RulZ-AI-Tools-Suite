@@ -215,12 +215,16 @@ class FakePoller(QObject):
     status = Signal(str, object)
     responding = Signal(str, bool)
     round_failed = Signal(str)
+    jobs = Signal(str, object)
 
     def __init__(self, *args, **kwargs):
         super().__init__(kwargs.get("parent"))
 
     def watch(self, profile_id, url):
         pass
+
+    def read_jobs(self, profile_id):
+        return False
 
     def unwatch(self, profile_id):
         pass

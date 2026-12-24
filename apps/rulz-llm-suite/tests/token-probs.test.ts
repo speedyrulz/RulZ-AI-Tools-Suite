@@ -147,6 +147,10 @@ describe('the chat keeps them', () => {
     ])
     expect(joinTokens(m.tokenProbs!)).toBe(m.content)
     expect(messageWithPick({ ...reply, content: 'edited' }, 1, { t: ' dog', p: 0.25 })).toBeNull()
+    // The text is the model's again, so nothing of an edit made before stays.
+    const edited = messageWithPick({ ...reply, originalContent: 'x', originalIncomplete: true }, 1, { t: ' dog', p: 0.25 })
+    expect(edited).not.toHaveProperty('originalContent')
+    expect(edited).not.toHaveProperty('originalIncomplete')
   })
 
   it('an edited reply drops its probabilities; an unchanged one keeps them', () => {

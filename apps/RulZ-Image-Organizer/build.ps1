@@ -1,6 +1,7 @@
 # Builds dist\RulZ Image Organizer\RulZ Image Organizer.exe
 # Usage:  powershell -ExecutionPolicy Bypass -File .\build.ps1 [-Test]
-# -Test runs the test suite first (always on in GitHub Actions, where a failure stops the release).
+# -Test runs the test suite first. It is also on in GitHub Actions, where a failure stops the release, unless the workflow
+# says this code already passed (TESTED_BEFORE, see .github/scripts/tested_before.py).
 param([switch]$Test)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -31,7 +32,7 @@ if (-not (Test-Path "$models\emotion-ferplus-8.onnx")) {
     Invoke-WebRequest "https://media.githubusercontent.com/media/onnx/models/main/validated/vision/body_analysis/emotion_ferplus/model/emotion-ferplus-8.onnx" -OutFile "$models\emotion-ferplus-8.onnx"
 }
 
-if ($Test -or $env:GITHUB_ACTIONS -eq "true") {
+if ($Test -or ($env:GITHUB_ACTIONS -eq "true" -and $env:TESTED_BEFORE -ne "true")) {
     .\.venv\Scripts\python.exe -m pip install --quiet pytest
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests
