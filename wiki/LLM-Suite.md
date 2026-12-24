@@ -35,6 +35,7 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.102.0** | **A judge for [Datasets](LLM-Suite-Datasets#suggestions-from-a-judge-model).** A model reads the undecided outputs and suggests Keep or Reject with a reason. You accept the suggestions one by one or all at once, with Undo. |
 | **0.97.0** | **Cleaner training data from [Datasets](LLM-Suite-Datasets).** Outputs that repeat another, open like a refusal or were cut off are flagged, and refusals can be rejected together. The export no longer uses cut-off outputs as the bad side of a pair and writes the same text for one input only once. |
 | **0.96.0** | **Word, Excel and PowerPoint files in chats and document folders.** [Attach](LLM-Suite-Chat#attachments) a `.docx`, `.xlsx` or `.pptx` and the model gets its text, as with a PDF. [Document folders](LLM-Suite-Chat#document-folders-0800) index these files too, and sources name the slide. Before, some Word files were attached as unreadable data. |
 | **0.95.10** | **Less memory for small embedding models.** The server for [document folders](LLM-Suite-Chat) is sized for the chosen embedding model's own context instead of always for 8192 tokens, so a small model with GPU layers set reserves less VRAM. The search results stay the same, and folders are not indexed again. |

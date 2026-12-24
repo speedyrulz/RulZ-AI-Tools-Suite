@@ -255,6 +255,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   the undecided outputs can be included as training rows. Cut-off outputs are left out on both sides of a pair (0.97.0), the same text for
   one input is at most one training row, and email addresses are replaced. Outputs that repeat another of the same input, open like a
   refusal or were cut off are flagged (0.97.0), and the refusals can be rejected together, with Undo.
+  **Judge…** (0.102.0) lets a model read the undecided outputs and suggest Keep or Reject with a reason. A suggestion is
+  never a verdict: you accept them one by one or all at once, with Undo. An OpenRouter judge first shows how many outputs
+  would be sent.
   Runs are kept in `%APPDATA%\RulZ LLM Suite\datasets\`, and a run stopped (or cut short by closing the app) continues
   where it left off.
 - **Chat handoff** — at 85% context (or any time via the header button) the model writes a handoff summary and

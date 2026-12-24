@@ -18,6 +18,8 @@ import {
   type DatasetRun
 } from '@shared/dataset'
 import { datasetFlags, undecidedRefusals } from '@shared/datasetFlags'
+import { criteriaHash, suggestions } from '@shared/datasetJudge'
+import { DatasetJudgeBar, JudgedLine, judgeFilters } from '../components/dataset/DatasetJudge'
 import { Badge, Button, Dialog, Field, IconButton, Input, NumberInput, ProgressBar, Select, Switch, Textarea } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
@@ -208,7 +210,7 @@ function NewRun() {
   )
 }
 
-type Filter = 'all' | 'undecided' | 'keep' | 'reject' | 'problems' | 'flagged'
+type Filter = 'all' | 'undecided' | 'keep' | 'reject' | 'problems' | 'flagged' | 'sugKeep' | 'sugReject' | 'outdated'
 
 function RunView({ run }: { run: DatasetRun }) {
   const models = useModels((s) => s.models)
@@ -219,14 +221,19 @@ function RunView({ run }: { run: DatasetRun }) {
   const name = (id: string): string => models.find((m) => m.id === id)?.name ?? id
   const done = run.items.filter((i) => i.state === 'done' || i.state === 'error').length
   const running = run.status === 'running' || run.status === 'waiting'
+  const judging = !!run.judging && !run.judging.ended
   const flags = useMemo(() => datasetFlags(run.items), [run.items])
   const refusals = useMemo(() => undecidedRefusals(run.items, flags), [run.items, flags])
+  const hash = useMemo(() => (run.judge ? criteriaHash(run.judge.criteria) : null), [run.judge])
+  const found = useMemo(() => suggestions({ items: run.items, judge: run.judge }), [run.items, run.judge])
+  const outdated = useMemo(() => new Set(found.outdated), [found])
+  const suggested = useMemo(() => (filter === 'sugKeep' ? new Set(found.keep) : filter === 'sugReject' ? new Set(found.reject) : outdated), [found, outdated, filter])
   const shown = useMemo(
     () =>
       run.items.filter((i) =>
-        filter === 'all' ? true : filter === 'undecided' ? i.state === 'done' && i.verdict === null : filter === 'problems' ? i.state === 'error' || i.stopReason === 'length' : filter === 'flagged' ? flags.cutOff.has(i.id) || flags.duplicate.has(i.id) || flags.refusal.has(i.id) : i.verdict === filter
+        filter === 'sugKeep' || filter === 'sugReject' || filter === 'outdated' ? suggested.has(i.id) : filter === 'all' ? true : filter === 'undecided' ? i.state === 'done' && i.verdict === null : filter === 'problems' ? i.state === 'error' || i.stopReason === 'length' : filter === 'flagged' ? flags.cutOff.has(i.id) || flags.duplicate.has(i.id) || flags.refusal.has(i.id) : i.verdict === filter
       ),
-    [run.items, filter, flags]
+    [run.items, filter, flags, suggested]
   )
   const byInput = useMemo(() => {
     const m = new Map<number, DatasetItem[]>()
@@ -255,13 +262,13 @@ function RunView({ run }: { run: DatasetRun }) {
           </>
         ) : (
           run.status !== 'done' && (
-            <Button size="sm" variant="primary" onClick={() => void start()}>
+            <Button size="sm" variant="primary" disabled={judging} title={judging ? 'Stop the judge first.' : undefined} onClick={() => void start()}>
               <Play size={12} /> {done ? 'Continue' : 'Start'}
             </Button>
           )
         )}
         {failed.length > 0 && !running && (
-          <Button size="sm" variant="ghost" onClick={() => void retry(failed.map((i) => i.id))}>
+          <Button size="sm" variant="ghost" title={judging ? 'Stops the judge first.' : undefined} onClick={() => void retry(failed.map((i) => i.id))}>
             <RotateCcw size={12} /> Write {failed.length} failed or cut-off again
           </Button>
         )}
@@ -279,6 +286,7 @@ function RunView({ run }: { run: DatasetRun }) {
         </span>
       </div>
       {run.note && <p className="mt-1 text-xs text-muted">{run.note}</p>}
+      <DatasetJudgeBar key={run.id} run={run} found={found} writing={running} />
       <div className="mt-4 flex flex-wrap items-center gap-1 text-xs">
         {(
           [
@@ -287,7 +295,8 @@ function RunView({ run }: { run: DatasetRun }) {
             ['keep', 'Kept'],
             ['reject', 'Rejected'],
             ['problems', 'Failed or cut off'],
-            ['flagged', 'Flagged']
+            ['flagged', 'Flagged'],
+            ...judgeFilters(!!run.judge, outdated.size > 0, filter)
           ] as [Filter, string][]
         ).map(([k, label]) => (
           <button key={k} onClick={() => setFilter(k)} className={cn('rounded px-2 py-1', filter === k ? 'bg-hover text-text' : 'text-muted hover:text-text')}>
@@ -311,14 +320,14 @@ function RunView({ run }: { run: DatasetRun }) {
             </div>
             <div className="divide-y divide-border">
               {items.map((it) => (
-                <OutputRow key={it.id} item={it} model={name(it.modelId)} many={run.config.models.length > 1 || run.config.samples > 1} duplicate={flags.duplicate.has(it.id)} refusal={flags.refusal.has(it.id)} />
+                <OutputRow key={it.id} item={it} model={name(it.modelId)} many={run.config.models.length > 1 || run.config.samples > 1} duplicate={flags.duplicate.has(it.id)} refusal={flags.refusal.has(it.id)} judge={it.judged ? name(it.judged.model) : ''} outdated={!!it.judged && it.judged.criteria !== hash} />
               ))}
             </div>
           </div>
         ))}
         {byInput.length > 200 && <p className="text-center text-xs text-muted">Showing the first 200 inputs. Use the filters to narrow the list.</p>}
       </div>
-      <ExportDialog run={run} open={exportOpen} onClose={() => setExportOpen(false)} />
+      <ExportDialog run={run} suggestedRejects={found.reject.length} open={exportOpen} onClose={() => setExportOpen(false)} />
       <Dialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
@@ -346,7 +355,7 @@ function RunView({ run }: { run: DatasetRun }) {
 }
 
 /** Memoized: every finished output and every verdict makes a new run object, but only the changed item is new in it. */
-const OutputRow = memo(function OutputRow({ item, model, many, duplicate, refusal }: { item: DatasetItem; model: string; many: boolean; duplicate: boolean; refusal: boolean }) {
+const OutputRow = memo(function OutputRow({ item, model, many, duplicate, refusal, judge, outdated }: { item: DatasetItem; model: string; many: boolean; duplicate: boolean; refusal: boolean; judge: string; outdated: boolean }) {
   const live = useDataset((s) => s.live[item.id])
   const mark = useDataset((s) => s.mark)
   const [editing, setEditing] = useState<string | null>(null)
@@ -394,6 +403,7 @@ const OutputRow = memo(function OutputRow({ item, model, many, duplicate, refusa
           {refusal && <Badge tone="warn">Looks like a refusal</Badge>}
           {item.state === 'stopped' && <Badge>Stopped</Badge>}
         </div>
+        {editing === null && <JudgedLine item={item} judge={judge} outdated={outdated} />}
       </div>
       {item.state === 'done' && editing === null && (
         <div className="flex shrink-0 items-start gap-0.5">
@@ -412,7 +422,7 @@ const OutputRow = memo(function OutputRow({ item, model, many, duplicate, refusa
   )
 })
 
-function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; onClose: () => void }) {
+function ExportDialog({ run, suggestedRejects, open, onClose }: { run: DatasetRun; suggestedRejects: number; open: boolean; onClose: () => void }) {
   const [undecided, setUndecided] = useState(false)
   const kept = run.items.filter((i) => i.verdict === 'keep').length
   const und = run.items.filter((i) => i.state === 'done' && i.verdict === null).length
@@ -455,6 +465,7 @@ function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; 
         <Field inline label="Also export the undecided outputs" hint="As training rows, except copies of a text you rejected. Pairs still need a kept and a rejected output, or an edit.">
           <Switch checked={undecided} onCheckedChange={setUndecided} />
         </Field>
+        {undecided && suggestedRejects > 0 && <p className="text-xs text-muted">{suggestedRejects.toLocaleString()} of the undecided outputs {suggestedRejects === 1 ? 'is' : 'are'} suggested to be rejected and would be exported too: a suggestion counts only once you accept it.</p>}
       </div>
     </Dialog>
   )

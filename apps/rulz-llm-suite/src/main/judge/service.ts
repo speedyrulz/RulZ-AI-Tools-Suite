@@ -2,11 +2,10 @@
 // pair (two with both orders), each taking the model gate on its own, so chats get the model between pairs. Verdicts go
 // to the window as they come; the window keeps them in the compare session or benchmark run.
 import { randomUUID } from 'node:crypto'
-import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { cleanJob, combineOrders, judgeMessages, parseJudgeAnswer, winnerOf, type JudgeJob, type JudgeProgress, type JudgeVerdict, type JudgeVerdictEvent, type JudgeWinner } from '@shared/judge'
-import type { StreamEvent } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
 import type { WritingChat, WritingModels } from '../writing/runs'
+import { askJudge } from './ask'
 
 export interface JudgeDeps {
   chat: WritingChat
@@ -27,9 +26,6 @@ interface Running {
   abort: (() => void) | null
   done: Promise<void>
 }
-
-/** The most a judge may write (thinking included) for one verdict. */
-const JUDGE_MAX_TOKENS = 4096
 
 export class JudgeService {
   private jobs = new Map<string, Running>()
@@ -120,7 +116,7 @@ export class JudgeService {
             const [first, second] = swapped ? [item.b, item.a] : [item.a, item.b]
             // One more try when the answer has no verdict in it.
             for (let attempt = 0; attempt < 2 && !r.stop; attempt++) {
-              const text = await this.ask(r, instanceId, judgeMessages(item.task, first, second, r.job.criteria))
+              const text = await askJudge(this.deps.chat, { requestId: this.newId(), modelId: r.job.modelId, instanceId, messages: judgeMessages(item.task, first, second, r.job.criteria), resumeKey: `${r.job.source}:${r.job.sourceId}` }, r)
               const parsed = text === null ? null : parseJudgeAnswer(text)
               if (parsed) return { winner: winnerOf(parsed.pick, swapped), reason: parsed.reason }
             }
@@ -153,39 +149,5 @@ export class JudgeService {
       r.progress.ended = ended
       this.deps.onProgress({ ...r.progress })
     }
-  }
-
-  /** One judge request; the answer's text, or null when it was stopped. Throws on an error. */
-  private ask(r: Running, instanceId: string, messages: ReturnType<typeof judgeMessages>): Promise<string | null> {
-    const requestId = this.newId()
-    let text = ''
-    return new Promise<string | null>((resolve, reject) => {
-      let settled = false
-      const finish = (fn: () => void): void => {
-        if (settled) return
-        settled = true
-        off()
-        r.abort = null
-        fn()
-      }
-      const off = this.deps.chat.subscribe(requestId, (e: StreamEvent) => {
-        if (e.type === 'delta' && e.content) text += e.content
-        else if (e.type === 'error') finish(() => reject(new Error(e.error)))
-        else if (e.type === 'done') finish(() => resolve(e.stats.stopReason === 'stopped' ? null : text))
-      })
-      r.abort = () => this.deps.chat.abort(requestId)
-      this.deps.chat
-        .start({
-          requestId,
-          modelId: r.job.modelId,
-          instanceId,
-          messages,
-          sampling: { ...DEFAULT_SAMPLING, temperature: 0, maxTokens: JUDGE_MAX_TOKENS, seed: 1 },
-          adapters: null,
-          overflow: 'truncateMiddle',
-          resumeKey: `${r.job.source}:${r.job.sourceId}`
-        })
-        .catch((err) => finish(() => reject(err as Error)))
-    })
   }
 }
