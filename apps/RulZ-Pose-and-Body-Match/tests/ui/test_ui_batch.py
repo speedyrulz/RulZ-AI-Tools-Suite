@@ -122,6 +122,19 @@ def test_several_dropped_images_open_it_and_one_is_a_search(qapp, ready, tmp_pat
     assert batch.notice.text() == "1 file that is not an image was left out."
 
 
+def test_a_path_is_listed_the_way_this_system_writes_it(qapp, ready, tmp_path):
+    """Qt's own spelling (forward slashes on Windows) and doubled slashes do not reach the list."""
+    window = ready()
+    window.open_batch([])
+    path = images(tmp_path, 1)[0]
+    odd = "//".join(path.replace("\\", "/").rsplit("/", 1))
+    batch = window.batch_window
+    batch.add_files([odd])
+    assert batch.list.batch.paths() == [path]
+    batch.add_files([path])
+    assert batch.list.batch.paths() == [path]
+
+
 def test_a_dropped_folder_is_refused_as_before(qapp, ready, tmp_path):
     window = ready()
     window.input_panel.drop_zone.filesDropped.emit([str(tmp_path / "refs")])
