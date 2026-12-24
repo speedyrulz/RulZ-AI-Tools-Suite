@@ -9,6 +9,7 @@ import json
 import logging
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -367,9 +368,9 @@ def test_a_run_records_its_times_and_its_gpu(tmp_path, monkeypatch):
                 "train": {"steps": 30, "grad_accum": 2, "timestep_mode": "uniform"},
                 "samples": {"every": 0, "seconds": 2.0, "steps": 4}}
 
-    def record(cfg):
+    def record(cfg, stage=RenderingStage):
         job = Path(cfg["output_dir"])
-        cli.run(cli.RunConfig.from_dict(cfg), family_factory=lambda c: (FAMILY, RenderingStage()), job_dir=job)
+        cli.run(cli.RunConfig.from_dict(cfg), family_factory=lambda c: (FAMILY, stage()), job_dir=job)
         return json.loads((job / "status.json").read_text(encoding="utf-8"))
 
     first = record(config("a"))
@@ -380,6 +381,26 @@ def test_a_run_records_its_times_and_its_gpu(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.torch.cuda, "get_device_name", lambda device: "Card")
     second = record(config("b"))
     assert second["gpu"] == "Card" and "encode_song" not in second["timing"]  # every song came from the cache
+    assert "gpu_gb" not in second  # there is no such card here to ask for its memory
+    monkeypatch.setattr(cli.torch.cuda, "get_device_properties",
+                        lambda device: types.SimpleNamespace(total_memory=16 * 2 ** 30 - 5_000_000))
+    assert record(config("d"))["gpu_gb"] == 16.0
+
+    # the first song a run encodes loads the encoders, so its time is not the time of a song
+    calls = []
+
+    class Loading(RenderingStage):
+        def build_cache(self, item):
+            time.sleep(0.02 if calls else 1.0)
+            calls.append(item)
+            return super().build_cache(item)
+
+    _song(tmp_path / "data", "s1", caption="one edited caption")
+    assert "encode_song" not in record(config("e"), Loading)["timing"] and len(calls) == 1
+    calls.clear()
+    for i in range(2):
+        _song(tmp_path / "data", f"s{i}", caption=f"both edited {i}")
+    assert 0 < record(config("f"), Loading)["timing"]["encode_song"] < 0.9 and len(calls) == 2
 
     def broken(device):
         raise RuntimeError("driver")

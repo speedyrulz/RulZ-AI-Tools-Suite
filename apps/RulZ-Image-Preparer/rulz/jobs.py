@@ -17,9 +17,13 @@ CLEAN_UP = {"none": None, "light": {"color": 20, "jpeg": 20, "detail": 0},
 NO_CLEAN_UP = {"color": 0, "jpeg": 0, "detail": 0}
 # How much bigger a picture can get when it is written again: quality 97 and lossless WebP take far more room than the
 # usual web picture (measured: up to 3.5 times for JPEG, 15 for a lossy WebP; the disk check stops a step, so not more).
-# A TIFF is always written again, as PNG, and one with JPEG inside grows about as much as a lossy WebP.
-CONVERTED = (".tif", ".tiff")
-GROWS = {".jpg": 4, ".jpeg": 4, ".jpe": 4, ".jfif": 4, ".webp": 10, ".tif": 10, ".tiff": 10}
+# A TIFF is always written again, as PNG, and one with JPEG inside grows about as much as a lossy WebP. So are HEIC
+# and AVIF, as JPEG (up to 5.5 and 8.3 times at the usual phone and web qualities), or as PNG with transparency (up to
+# 15 and 25 times).
+CONVERTED = (".tif", ".tiff", ".heic", ".heif", ".avif")
+GROWS = {".jpg": 4, ".jpeg": 4, ".jpe": 4, ".jfif": 4, ".webp": 10, ".tif": 10, ".tiff": 10,
+         ".heic": 6, ".heif": 6, ".avif": 9}
+GROWS_AS_PNG = {".heic": 15, ".heif": 15, ".avif": 25}
 NEEDS_SETUP = "Open Auto crop in RulZ Image Preparer once to set it up."
 
 
@@ -65,13 +69,17 @@ class Prepare(rj.Step):
             problems += _crop_problems()
         disk = 0
         if source is not None:
+            from . import heif
+
             size = 0
             again = bool(words) or CLEAN_UP[request["settings"]["cleanUp"]] is not None  # else copied as they are
             for item in source.items:
                 try:
-                    ext = Path(item.file).suffix.lower()
-                    size += ((source.folder / Path(*item.file.split("/"))).stat().st_size
-                             * (GROWS.get(ext, 2) if again or ext in CONVERTED else 2))
+                    ext, path = Path(item.file).suffix.lower(), source.folder / Path(*item.file.split("/"))
+                    grows = GROWS.get(ext, 2) if again or ext in CONVERTED else 2
+                    if ext in GROWS_AS_PNG and heif.has_alpha(path):
+                        grows = GROWS_AS_PNG[ext]
+                    size += path.stat().st_size * grows
                 except OSError:
                     pass
             disk = -(-size // 2 ** 20)
@@ -123,11 +131,13 @@ class Prepare(rj.Step):
             left = (time.monotonic() - started) / made * (total - n) if made else None
             job.progress(f"Preparing picture {n + 1} of {total}", n, total, left)
             ext = Path(item.file).suffix.lower()
-            name = item.id + batch.output_ext(ext)  # always a type the Captioner and the Trainer take
-            tmp = job.work / name
+            tmp = None
             try:
                 # in a list, to hand the only reference to the last step that reads the file's bytes
                 data = [np.frombuffer(job.source.read(item), np.uint8)]
+                # Always a type the Captioner and the Trainer take. By content: a HEIC can be named .jpg.
+                name = item.id + (".png" if batch.becomes_png(data[0], item.file) else batch.output_ext(ext))
+                tmp = job.work / name
                 found = True
                 if find is not None:
                     keep = s["notFound"] != "leave-out"  # the bytes are wanted again for the whole picture
@@ -147,7 +157,8 @@ class Prepare(rj.Step):
                 job.done(item.id, name, item)
             finally:
                 try:
-                    tmp.unlink(missing_ok=True)
+                    if tmp is not None:
+                        tmp.unlink(missing_ok=True)
                 except OSError:  # a virus scanner has it open: the picture is placed, and .work is emptied later
                     pass
             made += 1
@@ -156,7 +167,11 @@ class Prepare(rj.Step):
 
 
 def _reason(e: BaseException) -> str:
+    from . import heif
+
     text = str(e)
+    if isinstance(e, heif.Missing):
+        return e.why
     if isinstance(e, MemoryError) or getattr(e, "code", None) == -4:  # -4: OpenCV had too little memory
         return "This picture is too big for the memory of this PC."
     if text.startswith("Can't encode"):

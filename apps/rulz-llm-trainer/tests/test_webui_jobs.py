@@ -495,3 +495,76 @@ def test_free_names(tmp_path):
     (tmp_path / "run-2").mkdir()
     (tmp_path / "run-2" / "f").write_text("x")
     assert jobs.suggest_free_name(tmp_path, "run-2") == "run-3"
+
+
+# ---------------------------------------------------------------------------------------------- what the run queue uses
+
+def test_busy_and_taken_are_job_errors_of_their_own_with_the_same_texts(tmp_path):
+    m = manager(tmp_path, "wait")
+    fit = jobs.FitCheckJob(folder=tmp_path, command=tool_cmd("fit"), cwd=tmp_path)
+    fit.siblings = [m]
+    assert issubclass(jobs.JobBusy, jobs.JobError) and issubclass(jobs.JobTaken, jobs.JobError)
+    with m._start_lock():
+        with pytest.raises(jobs.JobBusy, match="Another WebUI is starting a training job right now."):
+            m.start(tmp_path / "a", "x: 1")
+    m.start(tmp_path / "a", "x: 1")
+    try:
+        with pytest.raises(jobs.JobBusy, match="A training job is already running. Wait for it to end"):
+            m.start(tmp_path / "b", "x: 1")
+        with pytest.raises(jobs.JobBusy, match="A training job is running. .* one job at a time uses the GPU."):
+            fit.start(tmp_path / "_checks" / "fit-1", "x: 1")
+    finally:
+        jobs.request_stop(tmp_path / "a")
+    assert wait_for(lambda: not m.is_running())
+    with pytest.raises(jobs.JobTaken, match=r"already holds a run \(it is not empty\). Use another run name."):
+        m.start(tmp_path / "a", "x: 1")
+
+
+def test_reserved_keeps_a_kind_of_job_out_while_it_is_held(tmp_path):
+    ts = jobs.TaskScoresJob(folder=tmp_path, command=tool_cmd("wait"), cwd=tmp_path)
+    args = {"run_dir": "r", "adapter": "a", "model": "m"}
+    train = manager(tmp_path, "quick")
+    with ts.reserved():
+        with pytest.raises(jobs.JobBusy):
+            ts.start(tmp_path / "ts", **args)
+        train.start(tmp_path / "a", "x: 1")  # another lock: this is how the queue starts a run
+    assert not (tmp_path / "ts").exists()
+    ts.start(tmp_path / "ts", **args)
+    try:
+        with pytest.raises(jobs.JobBusy, match="A task scores job is running."), ts.reserved():
+            raise AssertionError("not while one runs")
+    finally:
+        jobs.request_stop(tmp_path / "ts")
+    assert wait_for(lambda: not ts.is_running() and not train.is_running())
+    with pytest.raises(KeyError), ts.reserved():
+        raise KeyError
+    with ts.reserved():  # given back after an error
+        pass
+
+
+def test_a_listener_hears_of_each_start_and_cannot_break_it(tmp_path):
+    m = manager(tmp_path, "quick")
+    heard = []
+
+    def listen(rec):
+        heard.append(rec["job_dir"])
+        raise RuntimeError("odd")
+
+    m.on_start = listen
+    assert m.start(tmp_path / "a", "x: 1")["pid"]
+    assert wait_for(lambda: not m.is_running())
+    with pytest.raises(jobs.JobTaken):
+        m.start(tmp_path / "a", "x: 1")
+    assert heard == [str(tmp_path / "a")]
+
+
+def test_a_free_name_steps_over_the_names_that_are_spoken_for(tmp_path):
+    assert jobs.suggest_free_name(tmp_path, "run-a", {"run-b"}) == "run-a"
+    assert jobs.suggest_free_name(tmp_path, "Run-A", {"run-a"}) == "Run-A-2"
+    assert jobs.suggest_free_name(tmp_path, "run-a", ["RUN-A", "run-a-2"]) == "run-a-3"
+    assert jobs.suggest_free_name(tmp_path, "run-a-2", {"run-a", "run-a-2"}) == "run-a-3"
+    (tmp_path / "run-a").mkdir()
+    (tmp_path / "run-a" / "config.yaml").write_text("x", encoding="utf-8")
+    assert jobs.suggest_free_name(tmp_path, "run-a", {"run-a-2"}) == "run-a-3"  # a folder and a queued run together
+    assert jobs.suggest_free_name(tmp_path, "run-a-2", {"run-a-2"}) == "run-a-3"
+    assert jobs.suggest_free_name(tmp_path, "run-20261222", {"run-20261222"}) == "run-20261222-2"

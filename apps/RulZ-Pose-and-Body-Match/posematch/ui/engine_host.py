@@ -2,9 +2,11 @@
 
 Threads (plain Python threads, no QThread; results travel through one queued Qt signal):
 
-* the engine thread owns the runner. It analyses search inputs, runs library indexing and
-  serves the queued runner calls. A runner is made lazily on first use by the runner factory.
-* the scoring thread loads reference sets and ranks them (read-only, no runner).
+* the engine thread owns the runner. It analyses search inputs, runs library indexing and batch
+  matching, and serves the queued runner calls. A runner is made lazily on first use by the runner
+  factory.
+* the scoring thread loads reference sets and ranks them (read-only, no runner), also a batch row
+  whose person was changed.
 * the UI thread calls the public methods, gets every signal, and runs the 1-second status timer.
 
 Rules:
@@ -25,25 +27,35 @@ Rules:
   waits for that thread before it makes a runner or starts a search: two models must not need the
   card's memory at once, and an unload must not end work that was asked for after it.
 * ``shutdown`` stops everything and joins both threads.
+* A batch (``start_batch``, ``posematch.batch``) and an index run never run at the same time:
+  starting one while the other runs returns False and changes nothing. A search is served between
+  the batch's images, as in an index run. The batch also ranks on the engine thread, one input at a
+  time, so the scoring thread stays free for the window's sliders. A batch that was started always
+  ends in ``batch_finished`` or ``batch_failed``, also after ``set_engine`` and at ``shutdown``.
 
 Dialogs are never opened with ``exec()`` anywhere in this package.
 """
 
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
+from posematch.batch import BatchRow, BatchSettings, BatchSummary, analyse_row, match_row
 from posematch.engine.errors import EngineLoadError, NotEnoughVramError, WorkerStopped
 from posematch.engine.prominence import sort_by_prominence
 from posematch.engine.registry import create_engine
 from posematch.engine.worker_client import EngineWorker
-from posematch.library import IndexSummary, InputAnalysis, index_library, load_reference_set, rank_references
+from posematch.library import (
+    IndexSummary, InputAnalysis, LibraryError, index_library, load_reference_set, rank_references,
+)
+from posematch.library.index import MAX_CONSECUTIVE_ENGINE_ERRORS
 from posematch.library.rank import LastComparison
 
 from .errors import HostError
@@ -51,6 +63,8 @@ from .errors import HostError
 RunnerFactory = Callable[[str, str, "float | None"], Any]
 
 STATUSES = ("starting", "loading", "loaded", "not loaded", "analysing")
+NOTHING_SCORED = "Nothing in this library could be scored yet. Analyse the library first."
+NO_IMAGES = "This library has no images. Add a folder or files to it and analyse it first."
 
 
 def default_runner_factory(engine_name: str, device: str, idle_unload_s: float | None):
@@ -76,6 +90,27 @@ class _Run:
         self.library = library
         self.generation = generation
         self.stop = threading.Event()
+        self.ended = False  # its end has been sent: nothing more is analysed or saved
+
+
+class _BatchRun:
+    """One batch: what was asked for, its stop flag and, once loaded, its reference set."""
+
+    def __init__(
+        self, token: Any, library: str, paths: tuple[str, ...], settings: BatchSettings,
+        generation: int, engine_id: str, has_joint_conf: bool,
+    ) -> None:
+        self.token = token
+        self.library = library
+        self.paths = paths
+        self.settings = settings
+        self.generation = generation
+        self.engine_id = engine_id
+        self.has_joint_conf = has_joint_conf
+        self.stop = threading.Event()
+        self.refset: Any = None  # set once by the engine thread, before the first row
+        self.started = time.perf_counter()
+        self.seen: Counter = Counter()  # the statuses of the rows given out (UI thread only)
 
 
 class _Observed:
@@ -107,6 +142,12 @@ class EngineHost(QObject):
     references_failed = Signal(object, object)  # token, HostError
     ranked = Signal(object, object)  # token, RankResult
     rank_failed = Signal(object, object)  # token, HostError
+    batch_progress = Signal(object, int, int)  # token, done, total
+    batch_row = Signal(object, int, object)  # token, index, BatchRow
+    batch_finished = Signal(object, object)  # token, BatchSummary (stopped is True if cut short)
+    batch_failed = Signal(object, object)  # token, HostError (the rows given out stay)
+    batch_ranked = Signal(object, int, object)  # token, index, the BatchRow of the person asked for
+    batch_rank_failed = Signal(object, int, object)  # token, index, HostError
 
     _inbox = Signal(object)  # every thread posts here; delivered on the UI thread
 
@@ -135,6 +176,7 @@ class EngineHost(QObject):
         self._search_slot: tuple[Any, str, int] | None = None
         self._index_req: _Run | None = None
         self._active_run: _Run | None = None
+        self._batch_req: _BatchRun | None = None
         self._commands: list[tuple[str, Any]] = []
         self._closing: list[threading.Thread] = []  # each unloads a runner, or closes an earlier engine's
         self._shutdown = False
@@ -142,11 +184,16 @@ class EngineHost(QObject):
         self._score_cond = threading.Condition()
         self._load_slot: tuple[Any, str, int, str, bool] | None = None
         self._score_slot: tuple[Any, ...] | None = None
+        self._picks: dict[int, tuple] = {}  # batch row index -> the person asked for, latest only
         self._last_comparison = LastComparison()  # used by the scoring thread only
         # UI-thread state
         self._current: dict[str, Any] = {}
         self._status = "not loaded"
         self._closed = False
+        self._batch: _BatchRun | None = None  # running: until its end has been emitted
+        self._batch_kept: _BatchRun | None = None  # whose rows can be matched again
+        self._pick_latest: dict[int, int] = {}  # batch row index -> the number of its latest request
+        self._pick_numbers = itertools.count(1)
 
         self._inbox.connect(self._on_inbox, Qt.ConnectionType.QueuedConnection)
         self._timer = QTimer(self)
@@ -176,6 +223,17 @@ class EngineHost(QObject):
     def generation(self) -> int:
         return self._generation
 
+    @property
+    def batch_running(self) -> bool:
+        """True from ``start_batch`` until the batch's end has been emitted."""
+        return self._batch is not None
+
+    @property
+    def index_running(self) -> bool:
+        """True while an index run is asked for or going."""
+        with self._cond:
+            return self._active_run is not None and not self._active_run.ended
+
     def poll_status(self) -> None:
         """The 1-second timer: read ``runner.is_loaded`` so an idle unload shows as "not loaded".
         Only changes a resting status; a busy one is left to the engine thread."""
@@ -194,10 +252,11 @@ class EngineHost(QObject):
             self._search_slot = (token, str(input_path), self._generation)
             self._cond.notify_all()
 
-    def start_index(self, token: Any, library: str) -> None:
-        """Analyse the library's new and changed files (a run that was stopped resumes)."""
-        if self._closed:
-            return
+    def start_index(self, token: Any, library: str) -> bool:
+        """Analyse the library's new and changed files (a run that was stopped resumes). False,
+        with nothing changed, while a batch runs."""
+        if self._closed or self._batch is not None:
+            return False
         self._current["index"] = token
         with self._cond:
             if self._active_run is not None:
@@ -206,6 +265,7 @@ class EngineHost(QObject):
             self._index_req = run
             self._active_run = run
             self._cond.notify_all()
+        return True
 
     def stop_index(self) -> None:
         """End the index run after the current image (the summary says ``stopped``)."""
@@ -214,6 +274,38 @@ class EngineHost(QObject):
             if run is not None:
                 run.stop.set()
             self._cond.notify_all()
+
+    def start_batch(
+        self, token: Any, library: str, paths: Iterable[str | Path], settings: BatchSettings,
+    ) -> bool:
+        """Match each image of ``paths`` against ``library`` with ``settings``. Emits batch_row and
+        batch_progress for each, then batch_finished or batch_failed. False, with nothing changed,
+        while another batch or an index run is running. The earlier batch's reference set is
+        dropped."""
+        if self._closed or self._batch is not None or self.index_running:
+            return False
+        self.forget_batch()
+        with self._cond:
+            run = _BatchRun(
+                token, library, tuple(str(p) for p in paths), settings, self._generation,
+                self.engine_id, self.has_joint_conf,
+            )
+            self._batch = self._batch_kept = self._batch_req = run
+            self._cond.notify_all()
+        return True
+
+    def stop_batch(self) -> None:
+        """End the batch after the current image (the summary says ``stopped``)."""
+        if self._batch is not None:
+            self._batch.stop.set()
+
+    def forget_batch(self) -> None:
+        """Drop the last batch's reference set and the waiting ``rank_batch_row`` requests, to free
+        their memory. Its rows can then not be matched again. A running batch goes on."""
+        self._batch_kept = None
+        self._pick_latest.clear()
+        with self._score_cond:
+            self._picks.clear()
 
     def unload_now(self) -> None:
         """Unload the engine at once, even during an index run (which then ends as stopped). A
@@ -230,6 +322,7 @@ class EngineHost(QObject):
             run = self._active_run
             if run is not None:
                 run.stop.set()  # so the run does not quietly restart the engine for the next image
+            self.stop_batch()  # the same for a batch
             if runner is None:
                 return
             if not is_thread_safe_runner(runner):
@@ -252,6 +345,7 @@ class EngineHost(QObject):
             if self._active_run is not None:
                 self._active_run.stop.set()
             self._active_run = None
+            self.stop_batch()  # it stays in its slot, so the engine thread still sends its end
             old, self._runner = self._runner, None
             if old is not None:
                 if is_thread_safe_runner(old):
@@ -295,6 +389,22 @@ class EngineHost(QObject):
             self._score_slot = (token, refset, query, weights, allow_mirror, everyone, self._generation)
             self._score_cond.notify_all()
 
+    def rank_batch_row(self, token: Any, row: BatchRow, person: int) -> bool:
+        """Match person ``person`` of a row of batch ``token`` with that batch's reference set and
+        settings; the engine is not used. Latest only for each row; several rows may wait, behind
+        the window's own scoring. Emits batch_ranked or batch_rank_failed. False when the batch's
+        reference set is gone (another batch, ``forget_batch``) or the row has no such person."""
+        run = self._batch_kept
+        if (self._closed or run is None or run.token != token or run.refset is None
+                or not 0 <= person < len(row.people)):
+            return False
+        number = next(self._pick_numbers)
+        self._pick_latest[row.index] = number
+        with self._score_cond:
+            self._picks[row.index] = (run, number, row, person)
+            self._score_cond.notify_all()
+        return True
+
     # -- public: shutdown ---------------------------------------------------------------------
     def shutdown(self, timeout_s: float = 10.0) -> None:
         """Stop everything and join both threads. No worker process is left afterwards."""
@@ -307,6 +417,7 @@ class EngineHost(QObject):
             self._shutdown = True
             if self._active_run is not None:
                 self._active_run.stop.set()
+            self.stop_batch()
             runner = self._runner
             if runner is not None and is_thread_safe_runner(runner):
                 direct = runner
@@ -319,6 +430,10 @@ class EngineHost(QObject):
         self._score_thread.join(timeout_s)
         for closing in list(self._closing):
             closing.join(timeout_s)
+        batch, self._batch = self._batch, None
+        self.forget_batch()
+        if batch is not None:  # nothing is delivered from the threads any more: say here that it ended
+            self.batch_finished.emit(batch.token, self._batch_summary(batch, stopped=True))
 
     # -- UI-thread delivery -----------------------------------------------------------------
     def _post(self, kind: str, token: Any, generation: int, signal: str | None, *args: Any) -> None:
@@ -333,6 +448,12 @@ class EngineHost(QObject):
         if kind == "old_run_ended" and not self._closed:
             self.old_run_ended.emit()
             return
+        if kind == "batch" and not self._closed:
+            self._deliver_batch(token, generation, signal, args)
+            return
+        if kind == "batch_pick" and not self._closed:
+            self._deliver_pick(*token, signal, args[0])
+            return
         if self._closed or generation != self._generation:
             return  # a reply from before set_engine, or after shutdown
         if kind == "status":
@@ -341,6 +462,37 @@ class EngineHost(QObject):
         if self._current.get(kind) != token:
             return  # a newer request replaced this one
         getattr(self, signal).emit(token, *args)
+
+    def _batch_summary(self, run: _BatchRun, *, stopped: bool) -> BatchSummary:
+        done = sum(run.seen.values())
+        return BatchSummary(len(run.paths), done, dict(run.seen), stopped, time.perf_counter() - run.started)
+
+    def _deliver_batch(self, run: _BatchRun, generation: int, signal: str, args: tuple) -> None:
+        """A batch's row, progress or end. After ``set_engine`` rows and progress are dropped, but
+        the end still arrives, as finished and stopped."""
+        if run is not self._batch:
+            return
+        replaced = generation != self._generation
+        if signal == "end":
+            stopped, error = args
+            self._batch = None
+            if error is not None and not replaced:
+                self.batch_failed.emit(run.token, error)
+                return
+            cut = replaced and (error is not None or sum(run.seen.values()) < len(run.paths))
+            self.batch_finished.emit(run.token, self._batch_summary(run, stopped=stopped or cut))
+        elif not replaced:
+            if signal == "batch_row":
+                run.seen[args[0].status] += 1
+                args = (args[0].index, args[0])
+            getattr(self, signal).emit(run.token, *args)
+
+    def _deliver_pick(self, run: _BatchRun, index: int, number: int, signal: str, value: Any) -> None:
+        """A row matched again: not tied to the engine, only to its batch and its latest request."""
+        if run is not self._batch_kept or self._pick_latest.get(index) != number:
+            return
+        del self._pick_latest[index]
+        getattr(self, signal).emit(run.token, index, value)
 
     def _post_event(self, generation: int, name: str) -> None:
         """A runner's load event as the status. The work goes on after "loaded"."""
@@ -401,7 +553,8 @@ class EngineHost(QObject):
         try:
             while True:
                 with self._cond:
-                    while not (self._shutdown or self._commands or self._search_slot or self._index_req):
+                    while not (self._shutdown or self._commands or self._search_slot or self._index_req
+                               or self._batch_req):
                         self._cond.wait()
                     if self._shutdown:
                         break
@@ -419,6 +572,7 @@ class EngineHost(QObject):
                     run, self._index_req = self._index_req, None
                 if run is not None:
                     self._do_index(run)
+                self._serve_batch()
         finally:
             with self._cond:
                 runner, self._runner = self._runner, None
@@ -523,6 +677,7 @@ class EngineHost(QObject):
             summary = index_library(
                 self._data_dir, run.library, runner=observed, should_stop=should_stop, on_progress=on_progress
             )
+            run.ended = True
             self._post("index", token, generation, "index_finished", summary)
         except WorkerStopped:
             # Unload now, an engine change or shutdown ended the run mid-image: stopped, not failed.
@@ -530,9 +685,11 @@ class EngineHost(QObject):
             for status, count in seen.items():
                 if status in partial.analysed:
                     partial.analysed[status] = count
+            run.ended = True
             self._post("index", token, generation, "index_finished", partial)
         except Exception as exc:  # noqa: BLE001
             self._drop_runner_after_load_failure(runner, exc)
+            run.ended = True
             self._post("index", token, generation, "index_failed", HostError.from_exception(exc))
         finally:
             with self._cond:
@@ -547,6 +704,117 @@ class EngineHost(QObject):
                 self._serve_search(runner, generation)
             self._post_status(generation, self._resting_status(self._runner))
 
+    def _serve_batch(self) -> None:
+        """Run the batch that waits, if any. A call of its own, so the engine thread keeps no
+        reference set in its variables."""
+        with self._cond:
+            run, self._batch_req = self._batch_req, None
+        if run is not None:
+            self._do_batch(run)
+
+    def _do_batch(self, run: _BatchRun) -> None:
+        generation = run.generation
+        runner = None
+        stopped, error = False, None
+
+        def replaced() -> bool:
+            return self._shutdown or generation != self._generation
+
+        def over() -> bool:
+            return run.stop.is_set() or replaced()
+
+        def should_stop() -> bool:
+            self._serve_search(runner, generation)  # a search during the batch, between images
+            return over()
+
+        try:
+            if over():
+                stopped = True
+                return
+            refset = self._load_for_batch(run, over)
+            if refset is None:
+                stopped = True
+                return
+            if not refset.scored:
+                raise LibraryError(NOTHING_SCORED if refset.members else NO_IMAGES)
+            run.refset = refset
+            if over():
+                stopped = True
+                return
+            if self._closing:
+                self._post_status(generation, "starting")
+            runner = self._runner_for(generation)
+            if runner is None:
+                stopped = True
+                return
+            self._post_status(generation, "analysing")
+            stopped = self._batch_images(runner, run, refset, should_stop)
+        except WorkerStopped:
+            stopped = True  # Unload now, an engine change or shutdown ended it mid-image
+        except Exception as exc:  # noqa: BLE001
+            if replaced():
+                stopped = True  # the earlier engine's runner was closed under it
+            else:
+                self._drop_runner_after_load_failure(runner, exc)
+                error = HostError.from_exception(exc)
+        finally:
+            self._post("batch", run, generation, "end", stopped, error)
+            self._post_status(generation, self._resting_status(self._runner))
+
+    def _load_for_batch(self, run: _BatchRun, over: Callable[[], bool]) -> Any:
+        """The batch's reference set, None when the batch is over first. Every file of the library is
+        looked at, which takes long on a slow drive. So it is loaded on a thread of its own, and
+        a stop and a search are answered meanwhile. A load that is not waited for any more only reads."""
+        ended = threading.Event()
+        found: list[Any] = [None, None]  # the set, the exception
+
+        def load() -> None:
+            try:
+                found[0] = load_reference_set(self._data_dir, run.library, run.engine_id, run.has_joint_conf)
+            except Exception as exc:  # noqa: BLE001 - raised again on the engine thread
+                found[1] = exc
+            ended.set()
+
+        threading.Thread(target=load, name="posematch-batch-load", daemon=True).start()
+        while not ended.wait(0.05):
+            if over():
+                return None
+            self._serve_search(None)
+        refset, error = found
+        if error is not None:
+            raise error
+        return refset
+
+    def _batch_images(
+        self, runner: Any, run: _BatchRun, refset: Any, should_stop: Callable[[], bool],
+    ) -> bool:
+        """Analyse and match the batch's images one by one. True when stopped before the last one.
+        Errors that are not one image's fault are raised, and so is the last of too many engine
+        errors in a row, as in an index run."""
+        generation, total, failures = run.generation, len(run.paths), 0
+        for index, path in enumerate(run.paths):
+            if should_stop():
+                return True
+            row, cause = analyse_row(
+                runner, index, path, run.paths[index + 1] if index + 1 < total else None,
+                should_stop=should_stop, on_event=lambda name: self._post_event(generation, name),
+                describe=lambda exc: HostError.from_exception(exc).message,
+            )
+            if row.people:
+                row = match_row(refset, row, 0, run.settings)
+            self._post("batch", run, generation, "batch_row", row)
+            self._post("batch", run, generation, "batch_progress", index + 1, total)
+            if cause is not None:
+                failures += 1
+                if failures >= MAX_CONSECUTIVE_ENGINE_ERRORS:
+                    try:
+                        raise cause
+                    finally:
+                        cause = None  # its traceback holds this frame, and so the reference set
+            elif row.status not in ("unreadable", "engine_error"):
+                failures = 0  # a file that could not be read says nothing about the engine
+        return False
+
     # -- the scoring thread -------------------------------------------------------------------
     def _score_loop(self) -> None:
         while self._score_once():
@@ -556,7 +824,7 @@ class EngineHost(QObject):
         """Wait for one request and answer it. False at shutdown. A call per request, so the
         waiting thread keeps no reference set or result of the last one in its variables."""
         with self._score_cond:
-            while not (self._shutdown or self._load_slot or self._score_slot):
+            while not (self._shutdown or self._load_slot or self._score_slot or self._picks):
                 self._score_cond.wait()
             if self._shutdown:
                 return False
@@ -564,6 +832,9 @@ class EngineHost(QObject):
             score = None if load is not None else self._score_slot
             if score is not None:
                 self._score_slot = None
+            pick = None  # a batch row waits until the window's own requests are done; one at a time
+            if load is None and score is None:
+                pick = self._picks.pop(next(iter(self._picks)))
         if load is not None:
             token, library, generation, engine_id, has_conf = load
             try:
@@ -580,4 +851,12 @@ class EngineHost(QObject):
                 self._post("rank", token, generation, "ranked", result)
             except Exception as exc:  # noqa: BLE001
                 self._post("rank", token, generation, "rank_failed", HostError.from_exception(exc))
+        elif pick is not None:
+            run, number, row, person = pick
+            key = (run, row.index, number)
+            try:
+                found = match_row(run.refset, row, person, run.settings)
+                self._post("batch_pick", key, 0, "batch_ranked", found)
+            except Exception as exc:  # noqa: BLE001
+                self._post("batch_pick", key, 0, "batch_rank_failed", HostError.from_exception(exc))
         return True

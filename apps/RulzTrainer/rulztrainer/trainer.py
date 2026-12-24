@@ -27,6 +27,7 @@ from PIL import Image
 from . import atomic
 from . import attention
 from . import capabilities
+from . import cep
 from . import checkpointing as ckpt
 from . import clarity as clarity_mod
 from . import compiling
@@ -3185,6 +3186,9 @@ class Trainer(RaceParallelMixin):
                     step_images += len(batch)
                     loaded = load_batch(batch, cfg, rng, **({"small": True} if high_noise.past_start(cfg, step, cfg.steps) else {}))
                     latents, embeds, mask, regions = loaded
+                    if cfg.cep_gamma > 0:  # noise on the text features, from its own generator (`gen` is untouched)
+                        embeds = cep.perturb(embeds, cfg.cep_gamma, torch.Generator().manual_seed(
+                            cep.draw_seed(cfg.seed, step + 1, bk)), self.arch.text_parts)
                     if cfg.element_boost and regions is not None:  # Fizgig counts batches: each has its own place
                         regions.batch_index = step * self.boost_per_step + bk
                     refs = loaded.ref_latents

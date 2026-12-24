@@ -83,6 +83,8 @@ class DownloadHub:
 
 
 class FakeJob:
+    written_bytes = 0
+
     def __init__(self) -> None:
         self.progress = None
         self.message = ''

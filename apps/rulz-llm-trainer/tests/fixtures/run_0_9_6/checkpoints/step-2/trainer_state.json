@@ -1,0 +1,178 @@
+{
+  "format": "rulzllm-checkpoint-1",
+  "epoch": 0,
+  "index": 1,
+  "steps_in_epoch": 6,
+  "epoch_progress": 0.3333,
+  "total_steps": 4,
+  "kept_blocks": 0,
+  "keep_blocks": "auto",
+  "kept_source": "calibrated",
+  "calibration": {
+    "kept": 0,
+    "reason": "no calibration on the CPU"
+  },
+  "vram_limit": null,
+  "data_fingerprint": "184e64dcdb47e4469a4176a104e43fbf4e183c7fbb87d39aff0af1fb0abfcf7d",
+  "training_hash": "92dc971fedbc3fab2244a9ce2c1c49a64dee5e1b54e9295d55b60d860c7078a0",
+  "base": {
+    "path": "run_0_9_6/model",
+    "base_format": "bf16",
+    "kind": "local",
+    "config_sha256": "cfbbe1327f1161ca57fa8298c92b4a4d31e555339f44c131937d8c6a6628b313",
+    "shards": {
+      "model.safetensors": {
+        "size": 82552,
+        "sha256": "908638cc675983a4ca55d29558faea67058b455e68af69bd393ec57777420798"
+      }
+    }
+  },
+  "config": {
+    "name": "tiny",
+    "output_dir": "job096",
+    "model": {
+      "path": "run_0_9_6/model",
+      "base_format": "bf16",
+      "prepared_dir": null,
+      "revision": null
+    },
+    "data": {
+      "sources": [
+        {
+          "path": "run_0_9_6/train.jsonl",
+          "kind": "auto"
+        }
+      ],
+      "max_tokens": 1024,
+      "long_sessions": "cut",
+      "held_out": {
+        "every": 4,
+        "ids": []
+      },
+      "text_window": 4096,
+      "text_overlap": 256
+    },
+    "lora": {
+      "rank": 4,
+      "alpha": 8,
+      "rslora": false,
+      "targets": "all-linear",
+      "exclude": []
+    },
+    "train": {
+      "epochs": 2,
+      "max_steps": 4,
+      "tokens_per_step": 2000,
+      "lr": 0.001,
+      "warmup_steps": 4,
+      "schedule": "cosine",
+      "weight_decay": 0.0,
+      "max_grad_norm": 1.0,
+      "seed": 7,
+      "eval_every": 2,
+      "save_every": 5,
+      "keep_checkpoints": 3
+    },
+    "memory": {
+      "tile_mlp": 0,
+      "activation_offload": true,
+      "keep_blocks": "auto",
+      "block_swap": 0,
+      "loss": "chunked",
+      "ce_chunk": 64,
+      "vram_limit_gb": null
+    },
+    "export": {
+      "gguf": false,
+      "llama_cpp_dir": null,
+      "logits_check": false
+    },
+    "gpus": {
+      "mode": "one",
+      "devices": [
+        0
+      ],
+      "balance": "auto",
+      "split_plan": ""
+    },
+    "eval": {
+      "probes": "",
+      "probe_every": 1,
+      "max_new_tokens": 256,
+      "pairs": [],
+      "pairs_every": 0
+    }
+  },
+  "train_samples": 11,
+  "held_out_samples": 1,
+  "losses": [
+    [
+      1,
+      6.181041849070582
+    ],
+    [
+      2,
+      6.1804817708333335
+    ]
+  ],
+  "held_out": [
+    [
+      0,
+      6.180594889322917
+    ],
+    [
+      2,
+      6.180286865234375
+    ]
+  ],
+  "held_out_errors": [],
+  "oom_stop": false,
+  "lr": 0.0006,
+  "tokens_seen": 2792,
+  "trained_tokens": 764,
+  "versions": {
+    "rulzllm": "0.9.6",
+    "python": "3.12.3",
+    "torch": "2.16.0+cpu",
+    "transformers": "5.25.1",
+    "peft": "0.22.0",
+    "liger-kernel": "0.8.5",
+    "safetensors": "0.8.0"
+  },
+  "device": "cpu",
+  "dtype": "float32",
+  "loss_head": "chunked",
+  "gpus": {
+    "mode": "one",
+    "balance": "auto",
+    "split_plan": "",
+    "devices": [
+      {
+        "device": "cpu",
+        "index": null,
+        "name": null,
+        "total_gb": null
+      }
+    ],
+    "speeds": null,
+    "decided_at": null,
+    "checked_at": null,
+    "kept_blocks": [
+      0
+    ],
+    "calibration": [
+      {
+        "kept": 0,
+        "reason": "no calibration on the CPU"
+      }
+    ],
+    "roles": [
+      "primary"
+    ],
+    "layers": [
+      null
+    ]
+  },
+  "step": 2,
+  "saved": 1798072060.3065712
+}

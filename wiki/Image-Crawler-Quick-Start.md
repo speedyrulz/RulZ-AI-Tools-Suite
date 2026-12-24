@@ -48,6 +48,9 @@ stop wrong matches. Happy with it? **Save checklist** keeps it for next time
 
 ## 4. Start
 
+Not sure about the checklist? **Test on 20 pictures** shows the answer for the first 20 pictures and saves nothing
+([how](Image-Crawler-Searches-and-Settings#test-on-20-pictures)).
+
 Click **Crawl & Download** (website) or **Scan & Copy matches** (folder). Matches appear as they're found, each with
 how sure the model is. You can **Pause**, **Resume** or **Cancel** at any time. Expect about 1 to 2 seconds per
 new picture; pictures it has checked before are instant.

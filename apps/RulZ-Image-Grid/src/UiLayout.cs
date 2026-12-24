@@ -54,7 +54,14 @@ namespace RulZImageGrid
     sealed class GridInfo
     {
         public int Count, Gaps, Cols, Rows; // Count: the images, without the empty slots (Gaps)
-        public double CellW, CellH, SavedW, SavedH;
+        public double CellW, CellH, LowH, SavedW, SavedH; // LowH: the lowest row's tiles, when the rows differ in height
+
+        /// <summary>The size of the tiles in words, or from which to which height they go.</summary>
+        public string Tiles(string number)
+        {
+            string w = CellW.ToString(number), h = CellH.ToString(number);
+            return LowH < CellH ? $"{w} px wide, {LowH.ToString(number)} to {h} px high" : $"{w} × {h} px";
+        }
     }
 
     /// <summary>Questions and messages in the look in use: Windows' message box in the old one, a themed dialog in the new one.</summary>

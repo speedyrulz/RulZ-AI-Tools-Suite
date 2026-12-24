@@ -184,7 +184,7 @@ def test_a_move_within_one_frame_draws_nothing(window, video, monkeypatch):  # n
 
 @needs_ffmpeg
 def test_a_seek_after_a_failed_one_draws_the_frame_it_lands_on(window, video, monkeypatch):  # noqa: F811
-    """A read error halfway leaves the decoder on a frame that was never drawn."""
+    """A read error halfway leaves the decoder on another frame: that one is drawn, and so is the next seek's."""
     w = window
     _open(w, video)
     w.seek_to(0.4)
@@ -198,9 +198,9 @@ def test_a_seek_after_a_failed_one_draws_the_frame_it_lands_on(window, video, mo
         return real(dec)
 
     monkeypatch.setattr(Decoder, "_next_raw", bad)
-    with pytest.raises(OSError):
-        w.seek_to(1.0)
-    assert w.dec.time > 0.41 and w.timeline.position == pytest.approx(0.4, abs=1e-3)
+    w.seek_to(1.0)
+    assert "can't be read" in w.status.currentMessage()
+    assert w.dec.time > 0.41 and w.timeline.position == pytest.approx(w.dec.time, abs=1e-6)   # (what it got to)
     w.seek_to(1.0)
     assert w.timeline.position == pytest.approx(w.dec.time, abs=1e-6)
 

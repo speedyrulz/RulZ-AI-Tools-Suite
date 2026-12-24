@@ -473,7 +473,8 @@ class NewFrame:
                 self._inbox_place.set_visibility(on)
 
     async def refresh_meters(self) -> None:
-        """One meter per disk that holds a turned-on folder: free space in words, the bar filled with what is used."""
+        """One meter per disk that holds a turned-on folder: free space in words, the bar filled with what is used.
+        WSL's entry also says the free space of the Windows drive holding its disk file, when that is known."""
         get = getattr(self.library, 'disk_space', None)
         if self._meters is None:
             return
@@ -485,7 +486,8 @@ class NewFrame:
         except Exception:
             log.debug('reading free space failed', exc_info=True)
             disks = []
-        sig = [(d.get('label'), d.get('free') // 2**30, d.get('total')) for d in disks or []]
+        sig = [(d.get('label'), d.get('free') // 2**30, d.get('total'), d.get('host_label'),
+                None if d.get('host_free') is None else d['host_free'] // 2**30) for d in disks or []]
         if sig == self._meters_sig:
             return
         self._meters_sig = sig
@@ -497,13 +499,21 @@ class NewFrame:
                 if total <= 0:
                     continue
                 used = max(0.0, min(1.0, 1 - free / total))
-                low = free / total < LOW_FREE
+                host, host_low = '', False
+                if d.get('host_free') is not None and d.get('host_total'):
+                    host_low = d['host_free'] / d['host_total'] < LOW_FREE
+                    host = f'{d.get("host_label")} {fmt_size(d["host_free"])} free' + (', low' if host_low else '')
+                low = free / total < LOW_FREE or host_low
                 with ui.element('div').props(
                         f'role=meter aria-valuemin=0 aria-valuemax=100 aria-valuenow={round(used * 100)} '
-                        f'aria-label="{d.get("label")}: {fmt_size(free)} free of {fmt_size(total)}"'):
+                        f'aria-label="{d.get("label")}: {fmt_size(free)} free of {fmt_size(total)}'
+                        f'{". " + host if host else ""}"'):
                     with ui.element('div').classes('rz-meter-row'):
                         ui.label(str(d.get('label') or '')).classes('rz-meter-name')
                         ui.label(f'{fmt_size(free)} free').classes('rz-meter-free')
+                    if host:
+                        with ui.element('div').classes('rz-meter-row').style('justify-content: flex-end'):
+                            ui.label(host).classes('rz-meter-free')
                     with ui.element('div').classes('rz-meter-bar' + (' rz-low' if low else '')):
                         ui.element('div').style(f'width: {used * 100:.1f}%')
         self._meters.set_visibility(bool(disks))

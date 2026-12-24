@@ -42,10 +42,14 @@ def masked_ce(logits: torch.Tensor, targets: torch.Tensor, mask: torch.Tensor) -
         keep = keep.unsqueeze(-1).expand_as(targets)
     safe = torch.where(keep, targets, torch.zeros_like(targets)).long().reshape(-1)
     rows, keep = logits.reshape(-1, logits.shape[-1]), keep.reshape(-1)
-    if torch.is_grad_enabled() and rows.requires_grad and rows.shape[0] > CE_CHUNK:
-        # the float32 copies of a long song's logits are several GB: make them again per chunk in the backward
-        ce = torch.cat([checkpoint(_row_ce, r, t, k, use_reentrant=False, preserve_rng_state=False)
-                        for r, t, k in zip(rows.split(CE_CHUNK), safe.split(CE_CHUNK), keep.split(CE_CHUNK))])
+    if rows.shape[0] > CE_CHUNK:
+        # the float32 copies of a long song's logits are several GB: one chunk at a time, made again in the backward
+        chunks = zip(rows.split(CE_CHUNK), safe.split(CE_CHUNK), keep.split(CE_CHUNK))
+        if torch.is_grad_enabled() and rows.requires_grad:
+            ce = torch.cat([checkpoint(_row_ce, *chunk, use_reentrant=False, preserve_rng_state=False)
+                            for chunk in chunks])
+        else:
+            ce = torch.cat([_row_ce(*chunk) for chunk in chunks])
     else:
         ce = _row_ce(rows, safe, keep)
     return ce.sum() / keep.sum().clamp(min=1)
