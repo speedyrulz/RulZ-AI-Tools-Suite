@@ -123,6 +123,15 @@ notification and in its news list. A run that ends after the WebUI was restarted
 
 </details>
 
+### Looking into the data
+
+Below the result of **Check data** you can open every sample as training sees it, with the trained text marked. Filter by
+file, train or held out, cut or whole, or a task ID, and see which rows were refused or cut and why.
+
+For sessions exported from RulZ LLM Suite it also counts the trained turns that answered a tool result LLM Suite shortened
+later: the model learns to answer there from text it can no longer see. The newest check's samples are kept in the app's
+`data_inspection` folder on your PC, as plain readable data.
+
 ### Keeping the right checkpoint
 
 A run keeps its newest checkpoints (**Checkpoints kept**, 3 by default) and deletes older ones. These stay as well:
@@ -170,6 +179,7 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 | Model | `model.path` | none | A Hugging Face repo id or a model folder |
 | Revision (optional) | `model.revision` | empty (`main`) | The branch, tag or commit a new run starts on |
 | File or folder, Kind | `data.sources` | none, `auto` | The files to train on (`path`) and their `kind` |
+| (no field) | `data.detect` | `head` (`all` for new runs from the page) | How **auto** finds task IDs: in a file's first rows, or anywhere in it |
 | Longest sample (tokens) | `data.max_tokens` | 16384 | The token limit of a sample, at least 256 |
 | Longer sessions | `data.long_sessions` | `cut` | `cut`, `drop` or `middle` (drops middle turns) |
 | Hold out one in | `data.held_out.every` | 8 | Holds out about 1 in this many tasks, documents or rows. 0 turns it off |
@@ -245,7 +255,8 @@ A setting the trainer cannot use is refused, and the message names its key: an u
 
 ## What it trains on
 
-Each source is one file or folder, with a kind. **auto** reads the first rows and decides.
+Each source is one file or folder, with a kind. **auto** reads the first rows and decides; a new
+run also searches the whole file for task IDs.
 
 | Kind | What it is |
 | --- | --- |
@@ -287,6 +298,15 @@ The trainer renders each turn with the model's own chat template. A turn the tem
 follow (Qwen3 drops the reasoning of earlier turns, for one) cannot be trained from the whole session without
 teaching the model something the template never shows it. It is left untrained and counted as **Not prefix-stable**
 on the Data page.
+
+</details>
+
+<details>
+<summary>How task IDs are found</summary>
+
+With the format on **Auto**, a new run searches each whole file for task IDs, so an RE export merged behind other chats
+keeps its tasks together when samples are held out. Runs made before 0.12.0 looked at the first 50 rows only and go on
+doing so when you resume them. In a config of your own, set `data.detect: all`.
 
 </details>
 
@@ -540,12 +560,15 @@ The other GPU modes run the probes and pairs on the training card between steps.
 as a dashed line), which checkpoints have probe answers, the helper's state, any skipped checkpoints, and how long the
 run paused for evaluation.
 
-**The Compare page** (in the top bar) has two tabs:
+**The Compare page** (in the top bar) has three tabs:
 
 - **Probe answers** shows two checkpoints (or the base and a checkpoint) side by side for each probe. With **Blind mode**
   on, the sides are shuffled and hidden until you vote, then it tells you which was which.
 - **Task scores** runs the base model on a set of practice tasks, then the base model plus your adapter on the same set,
   and shows both scoreboards side by side.
+- **Runs** lays 2 to 5 runs side by side: their held-out loss in one chart, their best and last loss, and only the
+  settings that differ. A loss can only be compared on the same held-out samples, so a run that held out others is left
+  off the chart, with the reason.
 
 <details>
 <summary>Blind votes</summary>
@@ -784,6 +807,8 @@ venv\Scripts\python -m rulzllm.train config.yaml --check
 venv\Scripts\python -m rulzllm.train config.yaml --fit-check --out fit.json
 venv\Scripts\python -m rulzllm.train config.yaml --resume
 venv\Scripts\python -m rulzllm.prepare config.yaml --out report.json
+rem The same, and also save every sample as text for the Data page
+venv\Scripts\python -m rulzllm.prepare config.yaml --inspect data_inspection
 venv\Scripts\python -m rulzllm.fitplan config.yaml
 venv\Scripts\python -m rulzllm.export <run folder> --step 75 --gguf --check --out <folder>
 venv\Scripts\python -m rulzllm.taskscores <run folder> --model <base model> --adapter <adapter>

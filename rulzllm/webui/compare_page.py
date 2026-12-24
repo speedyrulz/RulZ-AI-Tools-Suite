@@ -3,7 +3,8 @@
 Modeled on RulZ Music Trainer's `compare_page.py`. Reads `<job>/probes/step-<N>.jsonl` (base = step 0; each row is
 `{id, step, text, tokens, seconds, finish, prompt_tokens, reason?}`: the evaluation engine does not copy the prompt into
 the rows, so the prompts are read from the probes file the run's config.yaml names), writes blind votes atomically to
-`<job>/votes.json` via `votes.py`, and embeds the Task scores section (`taskscores_page.py`).
+`<job>/votes.json` via `votes.py`, and embeds the Task scores section (`taskscores_page.py`) and the Runs tab that
+overlays several runs (`compare_runs.py`).
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from typing import Any
 
 from nicegui import ui
 
-from . import state, taskscores_page, votes
+from . import compare_runs, state, taskscores_page, votes
 from .frame import frame, notify_error, notify_ok
 from .jobs import list_runs
 from .theme import button
@@ -230,10 +231,11 @@ def build() -> None:
         "slots": (0, 0), "voted": False, "quiet": False,
     }
 
-    with frame("compare"):
-        page_title("Compare", "Read probe answers side by side, vote blind, and run LLM Suite task scores.")
+    with frame("compare") as look:
+        page_title("Compare", "Read probe answers side by side, vote blind, run LLM Suite task scores, and compare "
+                              "runs.")
 
-        with card("Run", "folder_open"):
+        with card("Run", "folder_open") as run_card:
             if not run_names:
                 ui.label("No runs in the output folder yet. Start a run on the Train page.").classes("rz-hint")
             run_sel = ui.select(run_names, label="Run", value=default_run or None) \
@@ -242,6 +244,9 @@ def build() -> None:
         with ui.tabs().classes("rz-tabs w-full") as tabs:
             tab_probes = ui.tab("probes", label="Probe answers", icon="compare")
             tab_scores = ui.tab("taskscores", label="Task scores", icon="leaderboard")
+            tab_runs = ui.tab("runs", label="Runs", icon="stacked_line_chart")
+        # the Runs tab picks its own runs: the one picked above means nothing there
+        run_card.bind_visibility_from(tabs, "value", backward=lambda v: v not in ("runs", tab_runs))
 
         with ui.tab_panels(tabs, value=tab_probes).classes("w-full bg-transparent p-0"):
             with ui.tab_panel(tab_probes).classes("p-0 gap-4 flex flex-col"):
@@ -271,6 +276,9 @@ def build() -> None:
                 refresh_taskscores = taskscores_page.build_section(
                     st, lambda: Path(run_sel.value) if run_sel.value else None
                 )
+
+            with ui.tab_panel(tab_runs).classes("p-0 gap-4 flex flex-col"):
+                compare_runs.build_section(st, look)
 
         # ----------------------------------------------------------------------------------------------------------
         def current_run_dir() -> Path | None:

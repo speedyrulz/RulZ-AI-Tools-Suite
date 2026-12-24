@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import unicodedata
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 IGNORE = -100
 
@@ -245,6 +245,7 @@ class Labelled:
     turns_trained: int
     turns_unstable: int   # not prefix-stable (or a prefix the template refused): left untrained
     ids: list[int] | None = None   # the tokens the labels are for when they are not `full` itself (label_turns)
+    spans: list[tuple[int, int, int]] = field(default_factory=list)  # (message index, start, end) per trained turn
 
 
 def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int | None = None) -> Labelled:
@@ -260,6 +261,7 @@ def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int
     full = as_ids(full)  # the prefix checks compare arrays with arrays (an array never equals a list)
     labels = [IGNORE] * len(full)
     ids = None
+    spans = []
     trained = unstable = 0
     for i in renderer.assistant_indices(upto):
         try:
@@ -273,14 +275,16 @@ def label_turns(renderer: Renderer, full, upto: int | None = None, *, limit: int
         start, block = found
         labels[start:len(b)] = full[start:len(b)]
         trained += 1
+        spans.append((i, start, len(b)))
         if len(block) and len(b) == len(full) and (limit is None or len(full) + len(block) <= limit):
             ids = list(full[:start] + block + full[start:])
             labels[start:start] = [IGNORE] * len(block)
+            spans[-1] = (i, start + len(block), len(b) + len(block))
     if labels:
         labels[0] = IGNORE
     n_trained = sum(1 for x in labels[1:] if x != IGNORE)
     return Labelled(labels=labels, n_trained=n_trained, turns_trained=trained, turns_unstable=unstable,
-                    ids=ids)
+                    ids=ids, spans=spans)
 
 
 def refusal_reason(lab: Labelled) -> str:

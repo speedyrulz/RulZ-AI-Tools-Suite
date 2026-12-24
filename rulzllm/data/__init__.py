@@ -28,12 +28,14 @@ import sys
 from array import array
 from dataclasses import dataclass
 
+from ..config import without_default_detect
 from . import cutting, formats, heldout, report
 from .batching import step_plan
 from .formats import DataError
 from .template import Pieces
 
-__all__ = ["Sample", "DatasetBuild", "DataError", "build_dataset", "step_plan", "fingerprint", "sample_id"]
+__all__ = ["Sample", "DatasetBuild", "DataError", "build_dataset", "step_plan", "fingerprint", "held_out_key",
+           "sample_id"]
 
 log = logging.getLogger("rulzllm")
 
@@ -102,11 +104,12 @@ def _int_bytes(values) -> bytes:
 def _config_without_paths(cfg_data) -> dict:
     """The data config as a dict with each source reduced to its kind. Where the files sit does not change a token
     (sample ids use file names, and the samples' ids, tokens and labels are hashed anyway), so the same data copied to
-    a rental keeps its fingerprint; rulzllm.config.training_hash leaves the paths out the same way."""
+    a rental keeps its fingerprint; rulzllm.config.training_hash leaves the paths out the same way. `detect` is only in
+    it when it is not "head", so data built before that setting existed keeps its fingerprint."""
     data = dict(dataclasses.asdict(cfg_data) if dataclasses.is_dataclass(cfg_data) else cfg_data)
     data["sources"] = [{"kind": s.get("kind", "auto") if isinstance(s, dict) else "auto"}
                        for s in data.get("sources") or []]
-    return data
+    return without_default_detect(data)
 
 
 def fingerprint(train: list[Sample], held_out: list[Sample], cfg_data, chat_template, *, max_tokens: int) -> str:
@@ -129,6 +132,25 @@ def fingerprint(train: list[Sample], held_out: list[Sample], cfg_data, chat_temp
     return h.hexdigest()
 
 
+def _held_out_hash(items) -> str:
+    """sha256 over (sample id, input_ids bytes, labels bytes) of the held-out samples in order (_int_bytes' form)."""
+    h = hashlib.sha256(b"rulzllm-held-out-1\x00")
+    for sid, ids, labels in items:
+        h.update(sid.encode("utf-8") + b"\x00" + len(ids).to_bytes(8, "little"))
+        h.update(ids)
+        h.update(labels)
+    return h.hexdigest()
+
+
+def held_out_key(held_out: list[Sample]) -> str | None:
+    """A sha256 of the held-out set (ids, tokens and labels, in order), None when nothing is held out. Two runs of one
+    base model with the same key measured their held-out loss on the same tokens, so the losses can be compared.
+    cache.held_out_key gives the same key from a run's data cache."""
+    if not held_out:
+        return None
+    return _held_out_hash((s.sample_id, _int_bytes(s.input_ids), _int_bytes(s.labels)) for s in held_out)
+
+
 def build_dataset(cfg_data, tokenizer, *, max_tokens: int, cache_dir=None, cache_write: bool = True) -> DatasetBuild:
     """Read every source of `cfg_data` (a DataConfig or a `data:` mapping), render and label the conversations with
     the tokenizer's chat template, fit them into `max_tokens` (`long_sessions`), window plain text, split train /
@@ -143,8 +165,10 @@ def build_dataset(cfg_data, tokenizer, *, max_tokens: int, cache_dir=None, cache
     return _build(cfg_data, tokenizer, max_tokens=max_tokens)
 
 
-def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
-    """build_dataset without the cache."""
+def _build(cfg_data, tokenizer, *, max_tokens: int, collector=None) -> DatasetBuild:
+    """build_dataset without the cache. `collector` (rulzllm.datainspect.Collector) is told what became of every row:
+    source(src) as each source starts, then keep_conversation / keep_window per sample and refuse per refused row or
+    document. It only watches: samples, report and fingerprint are the same with and without it."""
     cfg = _data_config(cfg_data)
     max_tokens = int(max_tokens)
     if max_tokens < 2:
@@ -159,11 +183,16 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
     ints = SharedInts()
     reports: list[report.SourceReport] = []
     for src_cfg in cfg.sources:
-        src = formats.read_source(src_cfg.path, src_cfg.kind)
+        src = formats.read_source(src_cfg.path, src_cfg.kind, cfg.detect)
         rep = report.SourceReport(str(src.path), str(src.file), src.kind, src.detected)
         reports.append(rep)
         rep.counts["read"] = src.read
         rep.extra = src.extra
+        rep.first_task_row = src.first_task_row
+        if collector is not None:
+            collector.source(src)
+            for where, reason in src.refused_rows:
+                collector.refuse(where, reason)
         for reason, n in src.refused.items():
             for _ in range(n):
                 rep.refuse(reason)
@@ -173,10 +202,10 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
                 raise DataError(f"data.text_overlap ({overlap}) must be below the text window ({window}: "
                                 f"text_window capped at max_tokens)")
             new = _text_samples(src, tokenizer, rep, seen, window=window, overlap=overlap,
-                                ints=ints)
+                                ints=ints, collector=collector)
         else:
             new = _conversation_samples(src, kind, tokenizer, rep, seen, max_tokens=max_tokens,
-                                        long_sessions=cfg.long_sessions, ints=ints)
+                                        long_sessions=cfg.long_sessions, ints=ints, collector=collector)
         samples += [s for s, _ in new]
         documents += [doc for _, doc in new]
         owner += [rep] * len(new)
@@ -205,37 +234,50 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
 
 
 def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: report.SourceReport, seen: set[str],
-                          *, max_tokens: int, long_sessions: str, ints: SharedInts) -> list[tuple[Sample, None]]:
+                          *, max_tokens: int, long_sessions: str, ints: SharedInts,
+                          collector=None) -> list[tuple[Sample, None]]:
     """(sample, None) per kept row: a conversation has no text document."""
+    def refuse(row, reason: str, full_length: int | None = None) -> None:
+        rep.refuse(reason, full_length)
+        if collector is not None:
+            collector.refuse(row.index, reason, full_length)
+
     out = []
     pieces = Pieces(tokenizer)
     for row in src.rows:
         sid = sample_id(src.name, row.index, row.content_hash)
         if sid in seen:
-            rep.refuse(REFUSE_DUPLICATE)
+            refuse(row, REFUSE_DUPLICATE)
             continue
         enc = cutting.encode_conversation(tokenizer, row.messages, row.tools, max_tokens=max_tokens,
                                           long_sessions=long_sessions, pieces=pieces)
         if isinstance(enc, cutting.Refusal):
-            rep.refuse(enc.reason, enc.full_length)
+            refuse(row, enc.reason, enc.full_length)
             continue
         seen.add(sid)
         rep.keep_conversation(enc)
         out.append((Sample(sample_id=sid, source=str(src.file), kind=kind, task_id=row.task_id,
                            input_ids=ints(enc.input_ids), labels=ints(enc.labels), n_trained=enc.n_trained,
                            cut=enc.cut), None))
+        if collector is not None:
+            collector.keep_conversation(out[-1][0], row.index, enc)
     return out
 
 
 def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, seen: set[str], *, window: int,
-                  overlap: int, ints: SharedInts) -> list[tuple[Sample, str]]:
+                  overlap: int, ints: SharedInts, collector=None) -> list[tuple[Sample, str]]:
     """(window sample, document name) per window; the document name is the held-out group of all its windows."""
+    def refuse(doc, reason: str, full_length: int) -> None:
+        rep.refuse(reason, full_length)
+        if collector is not None:
+            collector.refuse(doc.name, reason, full_length)
+
     out = []
     for doc in src.docs:
         ids = cutting.document_ids(tokenizer, doc.text)
         wins = cutting.text_windows(ids, window=window, overlap=overlap)
         if not wins:
-            rep.refuse(cutting.REFUSE_TOO_SHORT, len(ids))
+            refuse(doc, cutting.REFUSE_TOO_SHORT, len(ids))
             continue
         made = []
         for w, (_, chunk, labels) in enumerate(wins):
@@ -243,11 +285,15 @@ def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, 
             n_trained = sum(1 for x in labels[1:] if x != cutting.IGNORE)
             made.append(Sample(sample_id=sid, source=str(doc.path), kind="text", task_id=None,
                                input_ids=ints(chunk), labels=ints(labels), n_trained=n_trained, cut=None))
-        made = [s for s in made if s.sample_id not in seen]
+        new = [(w, s) for w, s in enumerate(made, 1) if s.sample_id not in seen]
+        made = [s for _, s in new]
         if not made:
-            rep.refuse(REFUSE_DUPLICATE, len(ids))
+            refuse(doc, REFUSE_DUPLICATE, len(ids))
             continue
         seen.update(s.sample_id for s in made)
+        if collector is not None:
+            for w, s in new:
+                collector.keep_window(s, doc.name, w)
         rep.keep_document(len(ids), [(len(s.input_ids), s.n_trained) for s in made])
         out += [(s, doc.name) for s in made]
     return out

@@ -520,6 +520,7 @@ def config_changes(saved: dict, cfg) -> list[str]:
         if isinstance(out.get("data.sources"), list):  # only the kinds count, as in training_hash: a file may move
             out["data.sources"] = [{"kind": s.get("kind") if isinstance(s, dict) else None}
                                    for s in out["data.sources"]]
+        out.setdefault("data.detect", rcfg.DataConfig.detect)  # (left out of a config at its default)
         return out
 
     now = flat(json.loads(json.dumps(rcfg.to_dict(cfg), default=str)))
@@ -1072,9 +1073,10 @@ class Trainer:
                    f"loss is measured"
             log.info(note)
             st.update(held_out_note=note)
-        warning = rcfg.held_out_warning(self.cfg, len(build.held_out))
-        if warning:
-            log.warning("%s", warning)
+        for warning in (rcfg.held_out_warning(self.cfg, len(build.held_out)),
+                        rcfg.task_ids_warning(self.cfg, build.report.get("sources") or [])):
+            if warning:
+                log.warning("%s", warning)
         self.total = self.planned = total_steps(lambda e: len(self.plan(e)), epochs=float(self.cfg.train.epochs or 0),
                                  max_steps=self.cfg.train.max_steps)
         st.update(force=True, steps=self.total, steps_per_epoch=len(self.plan(0)), epochs=self.cfg.train.epochs)
@@ -3276,7 +3278,7 @@ def check(config_path, job_dir=None) -> dict:
     tokens_per_step, training_hash, warnings, data (the summary)} or {"ok": False, "error"}. `warnings`: what the
     config allows but should not be left as it is (config.two_copies_warning: Two copies with steps of one sample;
     prepare.unmatched_ids: held-out ids that match nothing; config.held_out_warning: early stop or the best checkpoint
-    without held-out samples).
+    without held-out samples; config.task_ids_warning: task ids that data.detect "head" missed).
     Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
     written."""
     from rulzllm.data import DataError, step_plan
@@ -3290,7 +3292,8 @@ def check(config_path, job_dir=None) -> dict:
         if build.report.get("cache"):
             summ["cache"] = build.report["cache"]
         warnings = [w for w in (rcfg.two_copies_warning(cfg), prepare.unmatched_ids(build.report),
-                                rcfg.held_out_warning(cfg, len(build.held_out))) if w]
+                                rcfg.held_out_warning(cfg, len(build.held_out)),
+                                rcfg.task_ids_warning(cfg, build.report.get("sources") or [])) if w]
         out = {"ok": True, "name": cfg.name, "model": cfg.model.path, "base_format": cfg.model.base_format,
                "job_dir": str(job_dir or cfg.output_dir), "epochs": cfg.train.epochs, "max_steps": cfg.train.max_steps,
                "tokens_per_step": cfg.train.tokens_per_step, "training_hash": rcfg.training_hash(cfg),
