@@ -110,6 +110,7 @@ namespace RulZImageGrid
         public int PixelW, PixelH;   // display size (after EXIF orientation)
         public int Orientation = 1;  // EXIF orientation tag
         public BitmapSource Thumb;
+        internal bool Refused;       // see ImageRecord.Refused
 
         /// <summary>What is written under the image.</summary>
         public string Caption => Text ?? Name;
@@ -364,31 +365,38 @@ namespace RulZImageGrid
         {
             var results = new ImageItem[files.Count];
             var errors = new string[files.Count];
-            int next = -1, done = 0;
+            int done = 0;
+            await OnWorkers(files.Count, i =>
+            {
+                try { results[i] = ReadOne(files[i]); }
+                catch (Exception ex) { errors[i] = $"{System.IO.Path.GetFileName(files[i])}: {ex.Message}"; }
+                progress?.Invoke(Interlocked.Increment(ref done));
+            }, stop);
+            return (results.Where(r => r != null).ToList(), errors.Where(e => e != null).ToList());
+        }
+
+        /// <summary>Does the work for each number under <paramref name="count"/>, in order, on several background threads at once.</summary>
+        internal static Task OnWorkers(int count, Action<int> work, Func<bool> stop)
+        {
+            int next = -1;
             // A few threads give most of the speed-up; more would mostly add memory for big PNGs decoded at once.
-            int workers = Math.Max(1, Math.Min(Math.Min(Environment.ProcessorCount, 6), files.Count));
+            int workers = Math.Max(1, Math.Min(Math.Min(Environment.ProcessorCount, 6), count));
             var tasks = new Task<bool>[workers];
             for (int w = 0; w < workers; w++)
                 tasks[w] = Renderer.RunSta(() =>
                 {
                     int i;
-                    while (!(stop?.Invoke() ?? false) && (i = Interlocked.Increment(ref next)) < files.Count)
-                    {
-                        try { results[i] = ReadOne(files[i]); }
-                        catch (Exception ex) { errors[i] = $"{System.IO.Path.GetFileName(files[i])}: {ex.Message}"; }
-                        progress?.Invoke(Interlocked.Increment(ref done));
-                    }
+                    while (!(stop?.Invoke() ?? false) && (i = Interlocked.Increment(ref next)) < count) work(i);
                     return true;
                 });
-            await Task.WhenAll(tasks);
-            return (results.Where(r => r != null).ToList(), errors.Where(e => e != null).ToList());
+            return Task.WhenAll(tasks);
         }
 
         /// <summary>Reads the size as shown (after the EXIF orientation) and the orientation, without decoding the picture.</summary>
-        static (int w, int h, int orientation) ReadHeader(string path)
+        internal static (int w, int h, int orientation) ReadHeader(string path)
         {
             int w, h, orient = 1;
-            using (var fs = File.OpenRead(path))
+            using (var fs = Disk.OpenRead(path))
             {
                 var dec = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
                 var f = dec.Frames[0];
@@ -424,18 +432,27 @@ namespace RulZImageGrid
         /// old one would turn the picture twice. A file that has another shape by now (cropped, replaced) is an error:
         /// drawn in its old place it would be stretched. The same shape in another size is fine.
         /// </summary>
-        internal static int CurrentOrientation(ImageItem it) => CurrentOrientation(it.Path, it.PixelW, it.PixelH);
+        internal static int CurrentOrientation(ImageItem it) =>
+            it.Refused ? throw new IOException(RefusedText) : CurrentOrientation(it.Path, it.PixelW, it.PixelH);
+
+        /// <summary>What an image says that is on a network share the user chose not to look at.</summary>
+        internal const string RefusedText = "it is on the network, and you chose not to look for it there.";
 
         /// <param name="wasW">The size as shown when the image was added.</param>
         internal static int CurrentOrientation(string path, int wasW, int wasH)
         {
             var (w, h, orientation) = ReadHeader(path);
-            // The same shape: the height that goes with the width (or the other way round) is right to a pixel.
-            double sameH = (double)w * wasH / wasW, sameW = (double)h * wasW / wasH;
-            if (Math.Abs(h - sameH) > 1 && Math.Abs(w - sameW) > 1)
+            if (!SameShape(w, h, wasW, wasH))
                 throw new ShapeChangedException($"its shape changed after it was added (from {wasW} × {wasH} to {w} × {h} px). " +
                     "Remove it from the grid and add it again.");
             return orientation;
+        }
+
+        /// <summary>The same shape, in any size: the height that goes with the width (or the other way round) is right to a pixel.</summary>
+        internal static bool SameShape(int w, int h, int wasW, int wasH)
+        {
+            double sameH = (double)w * wasH / wasW, sameW = (double)h * wasW / wasH;
+            return Math.Abs(h - sameH) <= 1 || Math.Abs(w - sameW) <= 1;
         }
 
         /// <summary>Reads dimensions and EXIF orientation, then loads a small thumbnail.</summary>
@@ -493,7 +510,7 @@ namespace RulZImageGrid
         internal static BitmapSource LoadForDrawing(string path, int orientation, int displayWidth)
         {
             var bi = new BitmapImage();
-            using (var fs = File.OpenRead(path))
+            using (var fs = Disk.OpenRead(path))
             {
                 bi.BeginInit();
                 bi.CacheOption = BitmapCacheOption.OnLoad;

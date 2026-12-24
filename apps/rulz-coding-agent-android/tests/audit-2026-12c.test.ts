@@ -161,9 +161,12 @@ describe('a reply that cannot be drawn as Markdown', () => {
     const { PlainOnError } = await import('../src/components/Markdown')
     const { renderToString } = await import('react-dom/server')
     const { Markdown } = await import('../src/components/Markdown')
+    const { default: ReactMarkdown } = await import('react-markdown')
     const { createElement } = await import('react')
-    // What it is for: this nesting really does overflow.
-    expect(() => renderToString(createElement(Markdown, { text: `${'1. '.repeat(1500)}a` }))).toThrow()
+    // What it is for: this nesting really does overflow. It is caught before drawing (nesting.test.ts); this is the net below.
+    const deep = `${'1. '.repeat(1500)}a`
+    expect(() => renderToString(createElement(ReactMarkdown, { children: deep }))).toThrow()
+    expect(renderToString(createElement(Markdown, { text: deep }))).toContain(deep)
 
     const step = (text: string, s: any) => ({ ...s, ...PlainOnError.getDerivedStateFromProps({ text } as any, s) })
     let s: any = step('1. 1.', { broken: false, failed: null })

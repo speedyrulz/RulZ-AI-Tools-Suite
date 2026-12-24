@@ -1,5 +1,5 @@
 import type { TestStatus } from '@shared/types'
-import { FlaskConical, Images, LayoutGrid, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react'
+import { FlaskConical, Grid2x2Plus, Images, LayoutGrid, Puzzle, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { cn, formatDateTime } from '../../lib/format'
@@ -19,6 +19,7 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
   const drawing = useTests((s) => !!s.gridDrawing[status.run.id])
   const showPictures = useGallery((s) => s.showTest)
   const setUpAgain = useTests((s) => s.setUpAgain)
+  const extend = useTests((s) => s.extend)
   const [confirm, setConfirm] = useState(false)
   const ref = useRef<HTMLLIElement>(null)
   const p = testProgress(status)
@@ -92,6 +93,18 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
             <RotateCcw size={14} />
             Set up again
           </Button>
+          {finished && p.done > 0 && (
+            <Button size="sm" onClick={() => void extend(run.id)}>
+              <Grid2x2Plus size={14} />
+              Extend
+            </Button>
+          )}
+          {finished && p.failed + p.lost > 0 && (
+            <Button size="sm" onClick={() => void extend(run.id)}>
+              <Puzzle size={14} />
+              Fill the gaps
+            </Button>
+          )}
           {p.active > 0 && (
             <Button size="sm" onClick={() => void cancel(run.id)}>
               <X size={14} />

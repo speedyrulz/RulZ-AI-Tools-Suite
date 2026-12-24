@@ -119,7 +119,7 @@ def is_protected() -> bool:
 
 # the entries of `last` and their types (a hand-edited file may hold anything)
 _LAST_TYPES = {"model": str, "trigger": str, "goal": str, "focus": str, "target": str, "base_config": str,
-               "folders": list, "vram_gb": (int, float, type(None))}
+               "folders": list, "vram_gb": (int, float, type(None)), "variants": dict}
 
 
 def _clean(settings: Settings) -> None:
@@ -132,6 +132,8 @@ def _clean(settings: Settings) -> None:
                      if isinstance(v, _LAST_TYPES.get(k, object)) and not (k == "vram_gb" and isinstance(v, bool))}
     if "folders" in settings.last:
         settings.last["folders"] = [p for p in settings.last["folders"] if isinstance(p, str)]
+    if "variants" in settings.last:  # {model id: variant id}
+        settings.last["variants"] = {m: v for m, v in settings.last["variants"].items() if isinstance(v, str)}
 
 
 def _load() -> Settings:

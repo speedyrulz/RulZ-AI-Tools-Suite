@@ -8,7 +8,7 @@ import re
 from .knowledge import Fix, Knowledge
 from .recommend import Goals, apply_operation, recommend
 from .trainer_keys import DEFAULTS
-from .runs import OOM_LINE, Run, _number, recorded_best_point
+from .runs import OOM_LINE, ProbePoint, Run, _number, recorded_best_point
 
 # Normalized scores below 20 indicate little likeness.
 NO_LIKENESS = 20.0
@@ -29,6 +29,8 @@ DRIFT_SHARE = 0.3
 MEMORIZED_LIMIT = 1.0
 # Copy scores of 0.6–0.7 marked memorized rows in our runs.
 COPY_LIMIT = 0.6
+# Photos of one person already match each other: a copy must be this much closer (as RulZ AI Trainer's copycheck.py).
+COPY_MARGIN = 0.1
 # An automagic rate below 1e-5 for a majority of recorded steps is collapsed.
 COLLAPSED_LR = 1e-5
 # Losses above 100 are treated as divergent.
@@ -114,6 +116,44 @@ def _race_findings(run: Run, racers: set[str], single) -> list[Finding]:
     return findings + [f for f in single(_shared_run(run, racers)) if f.symptom != 'no_likeness_probes']
 
 
+def copy_limit(run: Run, point: ProbePoint) -> float:
+    """The copy score above which a probe copies a training photo: the highest of COPY_LIMIT, the run's copy_max and
+    the photos' own best match (copy_baseline) + COPY_MARGIN."""
+    limits = [COPY_LIMIT]
+    copy_max = _float(run.config.get('copy_max'))
+    if copy_max is not None and 0 < copy_max <= 1:
+        limits.append(copy_max)
+    if point.copy_baseline is not None:
+        limits.append(point.copy_baseline + COPY_MARGIN)
+    return max(limits)
+
+
+def is_copying(run: Run, point: ProbePoint) -> bool:
+    """Step 0 is the base model without the LoRA, so it cannot copy. At the fixed floor itself a score equal to the
+    limit counts; a limit raised by the run has to be exceeded, as in the trainer."""
+    if point.step <= 0 or point.copy is None:
+        return False
+    limit = copy_limit(run, point)
+    return point.copy >= limit if limit == COPY_LIMIT else point.copy > limit
+
+
+def _memorized(run: Run) -> Finding | None:
+    copies = [p for p in run.probes if is_copying(run, p)]
+    if copies:
+        worst = max(copies, key=lambda p: p.copy - copy_limit(run, p))
+        limit = copy_limit(run, worst)
+        verb = 'reached' if worst.copy == limit else 'is above'
+        return Finding('memorized', f'Copy score {worst.copy:.2f} at step {worst.step} {verb} the limit {limit:.2f}.',
+                       {'step': worst.step, 'copy': worst.copy, 'limit': limit}, 'warn')
+    over = [(v, p.step) for p in run.probes if p.step > 0 for v in (p.face_over, p.body_over)
+            if v is not None and v > MEMORIZED_LIMIT]
+    if over:
+        value, step = max(over)
+        return Finding('memorized', f'Overfit score {value:.2f} at step {step} is above the limit {MEMORIZED_LIMIT:.2f}.',
+                       {'step': step, 'over': value, 'limit': MEMORIZED_LIMIT}, 'warn')
+    return None
+
+
 def detect(run: Run) -> list[Finding]:
     racers = {p.racer for p in run.probes if p.racer}
     if racers:
@@ -141,8 +181,8 @@ def detect(run: Run) -> list[Finding]:
     # (step 0 is the base model without the LoRA)
     if sum(p.step > 0 and (p.body_missing or 0) > 0 for p in run.probes) >= 2 or (best and ((best.kept_share is not None and best.kept_share < KEPT_SHARE) or (best.drift_share is not None and best.drift_share >= DRIFT_SHARE))):
         add('lost_framing', 'Body probes were missing or prompt checks drifted.', {})
-    if any((p.copy is not None and p.copy >= COPY_LIMIT) or any(v is not None and v > MEMORIZED_LIMIT for v in (p.face_over, p.body_over)) for p in run.probes):
-        add('memorized', 'A copy or overfit score exceeded its limit.', {})
+    if memorized := _memorized(run):
+        findings.append(memorized)
     optimizer = str(run.config.get('optimizer', '')).lower()
     if optimizer.startswith(('automagic', 'keel')) and run.lr_series and sum(v < COLLAPSED_LR for _, v in run.lr_series) > len(run.lr_series) / 2:
         add('lr_collapsed', 'Automagic learning rate was below 1e-5 for most logged steps.', {})
