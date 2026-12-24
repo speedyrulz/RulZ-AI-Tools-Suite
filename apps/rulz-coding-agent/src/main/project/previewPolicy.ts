@@ -242,14 +242,14 @@ export interface PreviewRequest {
 
 /**
  * A frame that shows a page from elsewhere. Once there was one, whoever can't be told from it gets no project files: it
- * can start a worker, whose requests say nothing about who asks, or turn itself into a data: page without an origin.
+ * can turn itself, or a worker it starts, into a page without an origin (data:, sandbox).
  */
 export const isStranger = (url: string, app: PreviewApp): boolean => /^https?:/i.test(url) && !isAppUrl(url, app)
 
 /**
  * Whether a request may go out. The internet is open, as in the owner's browser. The project's files are only for the
  * app's own pages: not for a page on a server, and not for a frame from the internet inside the app.
- * (A worker's requests for project files never come by here: see serveFile in previewWindow.ts.)
+ * A worker's requests have no frames, only the origin of the page that started it.
  */
 export function mayRequest(r: PreviewRequest, app: PreviewApp): boolean {
   const scheme = parse(r.url)?.protocol
@@ -259,6 +259,8 @@ export function mayRequest(r: PreviewRequest, app: PreviewApp): boolean {
     if (app.kind !== 'file' || !isAppUrl(r.url, app)) return false
     // A script is run, never shown: the page around a frame could read its text there.
     if (/^(subFrame|object)$/.test(r.resourceType) && /^[mc]?js$/.test(extOf(parse(r.url)!.pathname))) return false
+    // Nothing says who asks.
+    if (r.strangers && !r.initiatorOrigin && !r.frames?.length) return false
     if (r.initiatorOrigin && r.initiatorOrigin !== PREVIEW_ORIGIN && (r.initiatorOrigin !== 'null' || r.strangers)) return false
     return !r.frames?.some((f) => /^https?:/i.test(f))
   }
@@ -541,7 +543,7 @@ export function refusedProblem(url: string, app: PreviewApp): Omit<PreviewProble
 /** Said once, whatever was asked for: a frame from the internet may be the one that asks. */
 export const STRANGERS_PROBLEM: Omit<PreviewProblem, 'count'> = {
   kind: 'missing',
-  message: 'A worker (or a sandboxed frame) asked for a file of the project and did not get it: the preview gives them none once the page has shown a frame from the internet, which could read them that way. Take one of the two out, then close the preview and open it again.'
+  message: 'A sandboxed frame (or a worker in one) asked for a file of the project and did not get it: the preview gives it none once the page has shown a frame from the internet, which could read them that way. Take one of the two out, then close the preview and open it again.'
 }
 
 /** A form that is sent to a page opened as a file. */

@@ -57,12 +57,17 @@ const TELL_EVERY_MS = 100
 const MAX_DIALOG_TEXT = 4_000
 /** A page that makes more happen than this within two seconds is ended: all of it passes through this process. */
 const MAX_EVENTS = 10_000
+/** The same while it closes: what is still waiting when it is ended has to be worked through before the window goes. */
+const MAX_CLOSING_EVENTS = 2_000
 /** How often it is checked that this process still gets its turn, how late that may be, and what is much too late. */
 const BEAT_MS = 250
 const LATE_MS = 150
 const VERY_LATE_MS = 1_000
 /** This process grows by more than this (bytes) when messages of a page pile up in it. */
 const PILE = 30_000_000
+/** Growing by this much within a few seconds while the page is busy is a pile too, even if this process hardly runs late. */
+const BIG_PILE = 200_000_000
+const PILE_WINDOW_MS = 5_000
 
 /**
  * Parts of the web the page does without (Chromium's names): files and folders of the computer, a window that floats
@@ -131,7 +136,7 @@ interface Guarded {
   ses: Electron.Session
   /** The preview that uses the session now. Without one every request is refused: a worker can outlive its window. */
   holder: Holder | null
-  /** Put on every request that mayLoad() let through. A worker's requests never pass it, and no page can see this. */
+  /** Put on every request that mayLoad() let through, and no page can see it. Older Electron versions sent a worker's requests past it. */
   stamp: string
 }
 
@@ -147,7 +152,7 @@ const answer = (status: number, text = ''): Response =>
 async function serveFile({ holder, stamp }: Guarded, request: Request): Promise<Response> {
   const app = holder?.app
   if (!holder || app?.kind !== 'file') return answer(403)
-  // Without the stamp it is a worker that asks, and nothing says whose.
+  // Without the stamp mayLoad() has not seen it, and nothing says who asks.
   if (holder.strangers && request.headers.get(STAMP_HEADER) !== stamp) {
     holder.addProblem(STRANGERS_PROBLEM)
     return answer(403, 'The preview does not open this file.')
@@ -277,7 +282,7 @@ export class PreviewWindow {
   /** What the page made happen in the last two seconds. */
   private events = { since: 0, count: 0 }
   /** Checks that the page leaves this process some time. `late`: how things stood at the last beat, when that was late. */
-  private beat: { timer: ReturnType<typeof setInterval>; at: number; late: { ms: number; cpu: number; memory: number } | null } | null = null
+  private beat: { timer: ReturnType<typeof setInterval>; at: number; late: { ms: number; cpu: number; memory: number } | null; pile: { at: number; memory: number; cpu: number | null } } | null = null
   /** Why we ended the page, said instead of "crashed". */
   private stoppedFor: string | null = null
 
@@ -515,7 +520,7 @@ export class PreviewWindow {
   private busy(wc: Electron.WebContents): void {
     const now = Date.now()
     if (now - this.events.since > 2_000) this.events = { since: now, count: 0 }
-    if (++this.events.count < MAX_EVENTS && !(this.closing && now > this.closing.until)) return
+    if (++this.events.count < (this.closing ? MAX_CLOSING_EVENTS : MAX_EVENTS) && !(this.closing && now > this.closing.until)) return
     this.events.count = -Infinity // once is enough
     this.stop(wc)
   }
@@ -530,7 +535,8 @@ export class PreviewWindow {
   /**
    * Not everything a page can send without end is an event (messages between its workers, window.name ...). So the page is
    * also ended when this process gets its turn late twice in a row while the page's own processes are busy, and its
-   * memory fills up or it is very late. Late alone may only mean a busy computer.
+   * memory fills up or it is very late. Late alone may only mean a busy computer. Memory that fills up fast is enough
+   * without that: where messages are taken in as fast as they come, this process is hardly late.
    */
   private watch(wc: Electron.WebContents): void {
     const timer = setInterval(() => {
@@ -542,13 +548,30 @@ export class PreviewWindow {
       const before = beat.late
       const cpu = ms > LATE_MS ? this.cpuOf(wc) : null
       beat.at = now
+      if (this.pilesUp(wc, beat, now)) return this.stop(wc)
       beat.late = cpu === null ? null : { ms, cpu, memory: process.memoryUsage.rss() }
       if (!before || !beat.late || beat.late.cpu - before.cpu < passed / 2 / 1000) return
       if (beat.late.memory - before.memory < PILE && Math.min(ms, before.ms) < VERY_LATE_MS) return
       beat.late = null
       this.stop(wc)
     }, BEAT_MS)
-    this.beat = { timer, at: Date.now(), late: null }
+    this.beat = { timer, at: Date.now(), late: null, pile: { at: Date.now(), memory: process.memoryUsage.rss(), cpu: null } }
+  }
+
+  /** Whether this process grew by BIG_PILE within the last few seconds while the page's processes were busy. */
+  private pilesUp(wc: Electron.WebContents, beat: NonNullable<PreviewWindow['beat']>, now: number): boolean {
+    const memory = process.memoryUsage.rss()
+    const from = beat.pile
+    if (memory < from.memory || now - from.at > PILE_WINDOW_MS) beat.pile = { at: now, memory, cpu: null }
+    else if (from.cpu === null) {
+      // The page's processor time is only looked at (and counted from here) once there is some growth.
+      if (memory - from.memory > PILE) beat.pile = { at: now, memory, cpu: this.cpuOf(wc) }
+    } else if (memory - from.memory > BIG_PILE) {
+      const cpu = this.cpuOf(wc)
+      beat.pile = { at: now, memory, cpu: null }
+      return cpu !== null && cpu - from.cpu > (now - from.at) / 2 / 1000
+    }
+    return false
   }
 
   private endWatch(): void {
@@ -587,7 +610,10 @@ export class PreviewWindow {
     } catch {
       return d.initiatorOrigin === app.origin
     }
-    return mayRequest({ url: d.url, resourceType: d.resourceType, initiatorOrigin: d.initiatorOrigin, frames, strangers: this.holder.strangers }, app)
+    const ok = mayRequest({ url: d.url, resourceType: d.resourceType, initiatorOrigin: d.initiatorOrigin, frames, strangers: this.holder.strangers }, app)
+    // It may well be a frame of the app itself, so the owner hears why. (A page from the internet has no business here.)
+    if (!ok && this.holder.strangers && (d.initiatorOrigin ?? 'null') === 'null' && isAppUrl(d.url, app)) this.holder.addProblem(STRANGERS_PROBLEM)
+    return ok
   }
 
   /** A link that leads out of the app: to the owner's browser after a click, otherwise nowhere. */
