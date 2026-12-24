@@ -15,6 +15,7 @@ import { formatPageReport, pageCheckFailed, type PageAction } from '../../src/ma
 import type { DesktopTarget } from '../../src/main/project/desktopApp'
 import { checkDesktopApp, type CheckDesktopOptions, type DesktopReport } from '../../src/main/project/desktopDriver'
 import { APPS, writeApp } from '../helpers/desktopApps'
+import { notedPids, stillRunning } from '../helpers/running'
 
 const appRoot = resolve(__dirname, '../..')
 const program = realpathSync.native(createRequire(import.meta.url)('electron') as string)
@@ -26,15 +27,8 @@ const forTests = { args: process.platform === 'linux' && process.getuid?.() === 
 const target = (name: string, more: Partial<DesktopTarget> = {}): DesktopTarget => ({ root: dirs[name], entry: dirs[name], program, onlyOneCopy: false, movesData: false, ...more })
 const run = (name: string, actions: PageAction[] = [], opts: CheckDesktopOptions = {}, waitMs = 200): Promise<DesktopReport> => checkDesktopApp(target(name), waitMs, undefined, actions, { ...opts, forTests })
 const click = (t: string): PageAction => ({ do: 'click', target: t })
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0)
-    return process.platform !== 'linux' || !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))
-  } catch {
-    return false
-  }
-}
-const pids = (name: string): number[] => (existsSync(join(dirs[name], 'pids')) ? readFileSync(join(dirs[name], 'pids'), 'utf8').trim().split('\n').map(Number) : [])
+const pids = (name: string): number[] => notedPids(join(dirs[name], 'pids'))
+const left = (name: string): number[] => stillRunning(join(dirs[name], 'pids'))
 /** Reads only the size, so this needs no Electron. */
 const decoder: ImageDecoder = {
   decode: async (bytes, format) => {
@@ -48,7 +42,7 @@ beforeAll(() => {
   for (const [name, files] of Object.entries(APPS)) dirs[name] = writeApp(base, name, files)
 })
 afterEach(() => {
-  for (const name of Object.keys(dirs)) expect(pids(name).filter(alive), name).toEqual([])
+  for (const name of Object.keys(dirs)) expect(left(name), name).toEqual([])
   expect(readdirSync(realpathSync.native(tmpdir())).filter((f) => /^rulz-app-check-[0-9a-f]{32}$/.test(f))).toEqual([])
 })
 afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }))
@@ -240,7 +234,7 @@ describe('nothing is left', () => {
     await run('Restarts', [click('Hard')])
     await new Promise((ok) => setTimeout(ok, 2500))
     // Also the copy, if it got as far as running its code (afterEach looks at all of them).
-    expect(pids('Restarts').filter(alive)).toEqual([])
+    expect(left('Restarts')).toEqual([])
   })
 
   it("leaves the owner's open copy alone", async () => {
