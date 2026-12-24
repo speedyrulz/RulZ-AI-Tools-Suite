@@ -15,8 +15,8 @@ pytest
 sentencepiece
 protobuf
 # the WebUI (python webui.py)
-nicegui>=3
+nicegui>=4.1
 psutil
 # the system tray icon of rulz_tray.py (run_webui.bat); without them the WebUI keeps its console window
 pystray>=0.19; sys_platform == "win32"
-Pillow>=10; sys_platform == "win32"
+Pillow>=13; sys_platform == "win32"
