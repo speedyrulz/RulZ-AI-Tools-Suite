@@ -82,6 +82,12 @@ first, instead of "Saved to …". On Windows, a file whose name Windows cannot s
 containing `< > : " | ? *`) stops the download before anything is saved, with a message naming the first such file;
 download the other files by ticking them.
 
+Since 1.16.0 the app checks the free space before a download starts, and asks when it will not fit: **Cancel**, or
+**Download anyway**. The question shows what is needed, what is free, and what is already there or still to come from
+other running downloads. A download through the browser needs room on the drive of your temporary folder (usually `C:`),
+about twice its size when it is zipped. **Run sync** down to this computer and **Copy to…** from a bucket to a repo are
+checked too. A file that is there with the same size counts as already there, also if its content differs.
+
 Each row also has its own buttons: preview (text and image files), rename, download to your download folder, and
 delete.
 
@@ -141,3 +147,7 @@ Uploads, downloads, moves and syncs run in the background, so you can keep worki
 top right opens the panel (it opens by itself when something starts) with progress, time taken, any error in plain
 words, and **Open folder** for finished downloads. **Clear finished** tidies it up. Up to three jobs run at once;
 the rest wait as *queued*. The number on the Activity button counts the running and queued ones.
+
+Since 1.16.0 a **Windows notification** tells you when one failed, or finished after 30 seconds or more, also when every
+browser tab is closed. The PC does not go to sleep by itself while files transfer. Both can be turned off: see
+[Settings](HF-Manager-Settings-and-Troubleshooting).
