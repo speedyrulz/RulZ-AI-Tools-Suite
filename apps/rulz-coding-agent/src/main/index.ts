@@ -446,6 +446,8 @@ async function main(): Promise<void> {
   let shuttingDown = false
 
   // Opening and closing run one at a time (a double click, or the desktop and the phone together).
+  /** The clean-up of old practice folders at the start. */
+  let startCleanup: Promise<unknown> = Promise.resolve()
   const switcher = new ProjectSwitcher<ProjectSession, AppRunner, ProjectState>({
     current: () => ({ session, runner }),
     release: () => {
@@ -458,8 +460,11 @@ async function main(): Promise<void> {
       batch.assertIdle()
       queue.assertIdle()
       github.assertIdle()
+      // An open that waited (see settled) while the owner quit must not close the project a second time.
+      if (owner !== CODING_OWNER && shuttingDown) throw new Error('The app is closing.')
       if (owner !== CODING_OWNER) coding.assertIdle()
     },
+    settled: () => startCleanup,
     // Uploads under way for this project are cancelled (a phone's half-sent file), and PDFs and pictures a phone uploaded but never sent are removed.
     dropUploads: (s) => void attachments.dropProject(s.root).catch(() => undefined),
     already: (abs) => (session && current && resolve(session.root).toLowerCase() === abs.toLowerCase() ? session.state(current.name, current.lastOpened) : null),
@@ -1015,7 +1020,7 @@ async function main(): Promise<void> {
   await coding.recover().catch((e) => console.error('[coding] could not reopen the project after a cut-off run:', e))
   // Practice folders older than 30 days go, with their project data and Undo snapshots. Project switches wait
   // (whileRemoving), and the open project's folder is never one of them.
-  void coding.whileRemoving(() => cleanupPractice({
+  startCleanup = coding.whileRemoving(() => cleanupPractice({
     userData,
     practiceRoot,
     now: Date.now(),
