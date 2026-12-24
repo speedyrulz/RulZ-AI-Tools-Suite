@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QP
 
 from .. import clustering
 from ..db import Companion
+from ..scanner import unparked
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
 from .common import (SelectionBar, Segmented, button, button_text, circle_pixmap, ctx_items, face_image, h_scroll,
@@ -703,7 +704,7 @@ class PersonPage(QWidget):
         menu_action(m, "photos", "Open with default app", lambda: open_default(tile.data.path))
         m.addSeparator()
         menu_action(m, "tag", "Copy path" if len(picked) == 1 else "Copy paths",
-                    lambda: QGuiApplication.clipboard().setText("\n".join(t.data.path for t in picked)))
+                    lambda: QGuiApplication.clipboard().setText("\n".join(unparked(t.data.path) for t in picked)))
         menu_action(m, "open_folder", "Copy to folder…", lambda: self._transfer(picked))
         menu_action(m, "heart_fill" if all_fav else "heart", "Remove from favourites" if all_fav else
                     "Add to favourites", lambda: self._favorite(picked))

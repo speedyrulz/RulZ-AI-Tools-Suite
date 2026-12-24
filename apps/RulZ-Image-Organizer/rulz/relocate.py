@@ -60,6 +60,7 @@ class _Plan:
     gone: set[int] = field(default_factory=set)               # the others: no file, or that of another photo
     names: dict[int, str] = field(default_factory=dict)       # photo id -> its path below the folder
     pending: set[int] = field(default_factory=set)            # photos on their way to the Recycle Bin
+    kept: set[int] = field(default_factory=set)               # photos that were missing already at the old place
     disk: dict[str, tuple[int, float]] = field(default_factory=dict)  # path below the new folder -> (size, date)
     spelled: dict[str, list[str]] = field(default_factory=dict)       # _key(path) -> how the disk spells it
 
@@ -151,15 +152,23 @@ def _examine(db: Database, folder_id: int, new_root: str, progress, should_stop)
         plan.spelled.setdefault(_key(rel), []).append(rel)
 
     plan.pending = {r[0] for r in db.q("SELECT photo_id FROM recycle_guards")}
+    held = next((h.ids for h in scanner.held_folders(db) if h.folder_id == folder_id), frozenset())
+    plan.kept = {r["id"] for r in rows if r["id"] in held or _is_parked(r)}
     _match(rows, out, plan, should_stop)
     for look in (None, _compare):
         if look is not None:
             out.problem = look([r for r in rows if r["id"] in plan.found and r["fp"]], out, plan, progress, should_stop)
         out.found = len(plan.found)
         out.missing = [plan.names[r["id"]] for r in rows if r["id"] in plan.gone]
-        if out.problem is None and out.found * 2 < out.total:
-            out.problem = (f"Only {out.found:,} of the {out.total:,} photos and videos are there. Choose the folder "
-                           f"that has everything that was in {out.old}.")
+        # A photo that was missing before the move can't be expected there: it says nothing about the place.
+        before = len(plan.kept & plan.gone)
+        expected = out.total - before
+        if out.problem is None and (out.found * 2 < expected or (out.total and not out.found)):
+            out.problem = ((f"Only {out.found:,} of the {expected:,} photos and videos are there" if expected else
+                            "None of your photos and videos are there")
+                           + (f", not counting {before:,} that {'was' if before == 1 else 'were'} missing before"
+                              if before and expected else "")
+                           + f". Choose the folder that has everything that was in {out.old}.")
         if out.problem:
             break
     return out, plan
@@ -264,33 +273,51 @@ def _not_there(r, c: Check, plan: _Plan) -> None:
     plan.targets[r["id"]] = path
 
 
+UNREADABLE = "Most of the photos there can't be read right now. Try again when the drive is ready."
+OTHERS = "The files there have the same names, but they are other photos."
+
+
 def _compare(rows, c: Check, plan: _Plan, progress, should_stop) -> str | None:
     """Names like IMG_0001.jpg are on every camera card, so for some of the photos the content is compared as well. As
-    soon as one of those is another photo, all of them are: each one that differs isn't there."""
-    def differing(some: list) -> tuple[list, int]:
-        """(rows whose file is another photo, how many files could be read)"""
-        other, read = [], 0
+    soon as one of those is another photo, all of them are: each one that differs isn't there.
+
+    A photo that was missing already is always compared, and is only there when its file can be read: another photo can
+    have got its name long ago. For the same reason those that differ say nothing about the place."""
+    def differing(some: list) -> tuple[list, list]:
+        """(rows whose file is another photo, rows whose file can't be read)"""
+        other, unread = [], []
         for i, r in enumerate(some):
             if should_stop():
                 raise Cancelled
             if i % 10 == 0:
                 progress(i, len(some), f"Comparing photos… {i:,} of {len(some):,}")
             fp = imaging.fingerprint(plan.targets[r["id"]], r["size"])
-            read += bool(fp)
-            if fp and fp != r["fp"]:
+            if not fp:
+                unread.append(r)
+            elif fp != r["fp"]:
                 other.append(r)
-        return other, read
+        return other, unread
 
+    kept = [r for r in rows if r["id"] in plan.kept]
+    rows = [r for r in rows if r["id"] not in plan.kept]
     n = min(SAMPLE, len(rows))
     sample = [rows[i * len(rows) // n] for i in range(n)]
-    other, read = differing(sample)
+    other, unread = differing(sample)
+    read = n - len(unread)
     if read * 2 < n:
-        return "Most of the photos there can't be read right now. Try again when the drive is ready."
+        return UNREADABLE
     if read - len(other) < SAME * read:
-        return "The files there have the same names, but they are other photos."
+        return OTHERS
     if other and n < len(rows):
         done = {r["id"] for r in sample}
         other += differing([r for r in rows if r["id"] not in done])[0]
+    if kept:
+        kept_other, unread = differing(kept)
+        if not rows and len(unread) * 2 > len(kept):
+            return UNREADABLE
+        if not rows and len(kept_other) + len(unread) == len(kept):
+            return OTHERS
+        other += kept_other + unread
     for r in other:
         _not_there(r, c, plan)
     return None

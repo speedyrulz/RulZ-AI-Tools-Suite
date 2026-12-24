@@ -730,7 +730,8 @@ class MainWindow(QMainWindow):
         self._send_videos_left = videos_left_out
         # The text rule and the count come first: they ask no drive anything. Only then the files are looked at, on a
         # thread of their own (a sleeping or dead drive would hang the window), and the rest goes on in _send_checked.
-        sendable = [p for p in paths if rulz_sendto.path_problem("pictures", p) is None]
+        # A photo that is missing and has lost its name (scanner.parked) is gone, not one Send to can't take.
+        sendable = [p for p in paths if rulz_sendto.path_problem("pictures", folder_scan.unparked(p)) is None]
         refused = len(paths) - len(sendable)
         if len(sendable) > rulz_sendto.MAX_PICTURES:
             dialogs.info(self, "Send to Image Preparer", f"Send to takes up to {rulz_sendto.MAX_PICTURES:,} photos at a "

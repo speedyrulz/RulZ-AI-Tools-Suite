@@ -303,6 +303,70 @@ def test_a_yes_for_the_old_place_is_not_a_yes_for_the_new_one(db, tmp_path):
     assert not lib.deleted and scanner.held_folders(db)[0].missing == 1
 
 
+def test_photos_that_were_missing_before_say_nothing_about_the_place(db, tmp_path):
+    lib = Library(db, tmp_path / "old", [f"{i:03d}.jpg" for i in range(100)])
+    for i in range(60):
+        (lib.root / f"{i:03d}.jpg").unlink()
+    lib.scan()
+    write(lib.root / "000.jpg", b"another photo with that name")
+    lib.scan()  # one of the 60 has lost its name to that one
+    scanner.mark_asked(db, lib.fid)
+    assert scanner.held_folders(db)[0].missing == 60 and len(lib.paths()) == 101
+    new, part = tmp_path / "new", tmp_path / "part"
+    shutil.copytree(lib.root, part)
+    for i in range(70, 100):
+        (part / f"{i:03d}.jpg").unlink()
+    c = refused(lib, part, "Only 11 of the 41 photos and videos", "not counting 60 that were missing before")
+    assert (c.found, c.total) == (11, 101)
+    (tmp_path / "empty").mkdir()
+    refused(lib, tmp_path / "empty", "Only 0 of the 41 photos and videos", "not counting 60")
+    lib.root.rename(new)
+    c = lib.check(new)
+    assert (c.problem, c.found, c.total, len(c.missing)) == (None, 41, 101, 60)
+    assert relocate.relocate(db, c) == 41
+    lib.scan()
+    assert not lib.deleted and scanner.held_folders(db)[0].missing == 60
+
+
+def test_a_place_with_none_of_the_missing_photos(db, tmp_path):
+    lib = Library(db, tmp_path / "old", [f"{i}.jpg" for i in range(12)])
+    for p in lib.root.iterdir():
+        p.unlink()
+    lib.scan()
+    (tmp_path / "new").mkdir()
+    refused(lib, tmp_path / "new", "None of your photos")
+    for i in range(12):
+        write(tmp_path / "new" / f"{i}.jpg", f"PHOTO {i}.jpg".encode())
+    refused(lib, tmp_path / "new", "other photos")
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_missing_photos_are_always_compared(db, tmp_path, monkeypatch, readable):
+    """A file with the name and size of a photo that was missing already is another one. (Of the 401 found by name and
+    size it isn't one of the 200 in the sample.)"""
+    lib = Library(db, tmp_path / "old", [f"{i:03d}.jpg" for i in range(599)])
+    was, new = _shows(lib), tmp_path / "new"
+    pid = lib.id("303.jpg")
+    db.set_favorite([pid])
+    for i in range(201, 401):
+        (lib.root / f"{i:03d}.jpg").unlink()
+    lib.scan()
+    assert scanner.held_folders(db)[0].missing == 200
+    lib.root.rename(new)
+    write(new / "303.jpg", b"PHOTO 303.jpg")
+    write(new / "304.jpg", b"photo 304.jpg")  # and this one is back
+    real = imaging.fingerprint
+    with monkeypatch.context() as m:
+        if not readable:
+            m.setattr(imaging, "fingerprint", lambda p, s: "" if str(p).endswith("303.jpg") else real(p, s))
+        assert lib.go(new) == 400
+    for _ in range(2):
+        assert all(_shows(lib)[i] in (None, was[i]) for i in was)
+        assert pid in scanner.held_folders(db)[0].ids and len(scanner.held_folders(db)[0].ids) == 199
+        lib.scan()
+    assert not lib.deleted and db.favorite_ids() == {pid}
+
+
 def test_undo_still_works_after_it(lib, db, tmp_path):
     db.upgrade_ids(backup=False)
     assert db.enable_undo()

@@ -8,7 +8,7 @@ from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QPushButton
 
-from rulz import scanner
+from rulz import duplicates, scanner
 from rulz.ui import dialogs
 
 
@@ -232,3 +232,100 @@ def test_each_folder_is_asked_about_once(qapp, window, asked, tmp_path):
     assert str(first) in asked.seen[0][1] and str(second) in asked.seen[1][1]
     window.navigate(window.LIBRARY)
     assert len(window.library.held_rows) == 2
+
+
+# ---- a missing photo whose name another file has ---------------------------------------------------------------------
+@pytest.fixture
+def nameless(qapp, window, asked, tmp_path):
+    """The id of a kept photo whose name another file has now."""
+    folder = _library(qapp, window, tmp_path)
+    pid = window.db.one("SELECT id FROM photos WHERE path=?", (str(folder / "q00.jpg"),))[0]
+    _lose(folder)
+    asked.answers = ["Not now", "Not now"]
+    _scan(qapp, window)
+    rng = np.random.default_rng(99)
+    Image.fromarray(rng.integers(0, 255, (60, 80, 3), np.uint8)).save(folder / "q00.jpg")
+    _scan(qapp, window)
+    path = window.db.photo(pid).path
+    assert ".missing" in path and scanner.unparked(path) == str(folder / "q00.jpg")
+    return pid
+
+
+def test_the_viewer_shows_where_it_was(qapp, window, nameless, tmp_path):
+    window.open_viewer([nameless], 0)
+    viewer = window.viewer
+    _wait(qapp, lambda: not viewer._loading, 10)
+    assert viewer.title.text() == "q00.jpg"
+    assert str(tmp_path / "pics") in viewer.details.text() and ".missing" not in viewer.details.text()
+    message = viewer.canvas.message
+    assert message.startswith("Can't open this photo") and str(tmp_path / "pics" / "q00.jpg") in message
+
+
+def test_show_in_folder_opens_the_folder_it_was_in(window, nameless, tmp_path, monkeypatch):
+    from rulz.ui import common
+
+    opened, said = [], []
+    path = window.db.photo(nameless).path
+    monkeypatch.setattr(common.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(common.subprocess, "Popen", lambda *a, **k: pytest.fail("the file there is another photo"))
+    monkeypatch.setattr(dialogs, "info", lambda parent, title, text: said.append(text))
+    common.show_in_explorer(path)
+    assert opened == [str(tmp_path / "pics")] and not said
+    (tmp_path / "pics").rename(tmp_path / "away")
+    common.show_in_explorer(path)
+
+    def startfile(_path):
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    monkeypatch.setattr(common.os, "startfile", startfile, raising=False)
+    common.open_default(path)
+    assert len(said) == 2 and all(f"\n{tmp_path / 'pics' / 'q00.jpg'}\n" in s and "can't be found" in s for s in said)
+
+
+def test_copied_paths_and_duplicates_have_the_name_it_had(qapp, window, nameless, tmp_path):
+    from PySide6.QtGui import QGuiApplication
+    from rulz.ui.duplicates_page import _View
+
+    was = str(tmp_path / "pics" / "q00.jpg")
+    window.navigate(window.PHOTOS)
+    page = window.photos
+    _wait(qapp, lambda: any(t.key == nameless for t in page.grid.flat), 10)
+    page.grid.selected = {nameless}
+    page._copy_paths()
+    assert QGuiApplication.clipboard().text() == was
+    member = duplicates.Member(nameless, window.db.photo(nameless).path, 10, 80, 60, None, 0.0, "x")
+    section = _View._section(None, duplicates.Group(duplicates.IDENTICAL, [member]))
+    assert section.title == "q00.jpg" and section.tiles[0].caption == "pics"
+    assert section.tiles[0].tip.startswith(was + "\n")
+
+
+def test_send_to_says_that_it_is_gone(qapp, window, nameless, monkeypatch):
+    from rulz import rulz_sendto
+
+    said = []
+    monkeypatch.setattr(rulz_sendto, "path_problem", lambda kind, p: "not allowed" if "?" in p else None)
+    monkeypatch.setattr(dialogs, "info", lambda parent, title, text, **k: said.append(text))
+    window.send_to_preparer([window.db.photo(nameless).path])
+    _wait(qapp, lambda: said, 10)
+    assert "1 photo left out because the file is gone" in said[0]
+
+
+def test_dragging_it_out_gives_no_made_up_path(window, nameless, monkeypatch):
+    from rulz.ui import dragout
+
+    dragged = []
+
+    class Drag:
+        def __init__(self, _source):
+            pass
+
+        def __getattr__(self, name):
+            return lambda *a: dragged.append(a[0].urls()) if name == "setMimeData" else None
+
+    monkeypatch.setattr(dragout, "QDrag", Drag)
+    path = window.db.photo(nameless).path
+    dragout.drag_files(window, [path])
+    assert not dragged
+    real = window.db.one("SELECT path FROM photos WHERE path=?", (scanner.unparked(path),))[0]
+    dragout.drag_files(window, [path, real])
+    assert [u.toLocalFile() for u in dragged[0]] == [real]

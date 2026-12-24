@@ -557,9 +557,10 @@ def _large_loss(gone: int, total: int) -> bool:
 def _match_kept(db: Database, fid: int, known: dict, found: dict[str, tuple[int, float]], skip: set[int],
                 fingerprint: Callable[[str, int], str]) -> tuple[int, set[int]]:
     """There can be a file again under the name of a photo that was kept without one. It is that photo when it has the
-    same content, or when it looks like an edited copy; then the row goes on with it. Any other file is a new photo, and
-    the kept row lets go of the name (``parked``). Returns how many rows got an edited file, and the ids of those that
-    can't be told now, because the file can't be read. ``skip``: rows to leave alone.
+    same content, or when it looks like an edited copy and the photo itself isn't back under another name; then the row
+    goes on with it. Any other file is a new photo, and the kept row lets go of the name (``parked``). Returns how many
+    rows got an edited file, and the ids of those that can't be told now, because a file can't be read. ``skip``: rows
+    to leave alone.
 
     What was found out is saved in between, so a stopped scan doesn't have to read all of it again."""
     kept = (_read_held(db).get(fid) or _Hold()).missing
@@ -574,6 +575,18 @@ def _match_kept(db: Database, fid: int, known: dict, found: dict[str, tuple[int,
     edits: list[tuple] = []  # (path, its size, date and fingerprint, row)
     back: set[int] = set()
     taken: set[str] = set()  # paths given to a row here
+    by_size: dict[tuple[int, int], list[str]] = {}  # (kind, size) -> the files that aren't as a row knows them
+
+    def elsewhere(r, at: str) -> bool | None:
+        """Is the photo of ``r``, byte for byte, in another file that no row has? None: that can't be told now. Such
+        files are read by every scan anyway, so this costs nothing more."""
+        if not by_size:
+            for p, now in found.items():
+                if p not in known or _is_changed(known[p], *now):
+                    by_size.setdefault((int(video.is_video(p)), now[0]), []).append(p)
+        fps = {fingerprint(p, r["size"]) for p in by_size.get((r["kind"], r["size"]), ())
+               if p != at and (p not in known or known[p]["fp"] != r["fp"])}
+        return True if r["fp"] in fps else None if "" in fps else False
 
     def save():
         nonlocal changed
@@ -621,6 +634,8 @@ def _match_kept(db: Database, fid: int, known: dict, found: dict[str, tuple[int,
                 continue  # else it is found like every photo that was moved
             # A picture that another row is about is that photo, however much the two look alike.
             edit = kind == r["kind"] == 0 and (kind, fp) not in photos and _edited(db, r, at)
+            if edit and (own := elsewhere(r, at)) is not False:
+                edit = None if own is None else False  # its own file comes first: sync_files gives it that one
             if edit is None:
                 unsure.add(r["id"])
             elif edit:
@@ -854,6 +869,8 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                     if not fp:
                         unsure_sizes.add(size)
                         continue  # can't read it right now: leave it (and its tags) for the next scan
+                    if row["id"] in unsure:
+                        continue  # a kept row: _match_kept couldn't tell yet whether that is its photo
                     if fp == row["fp"] and row["size"] == size and not _uncompressed(path):
                         # Only the file date moved (a copy or backup tool, a DST shift on a FAT32 card):
                         # the picture is the same, so its faces and the user's corrections stay.
@@ -1098,17 +1115,52 @@ def _twins(engine_factory: Callable[[], FaceEngine]) -> Callable[[], FaceEngine]
     return make
 
 
-def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
-    """Runs on a pool thread: decode, thumbnail, metadata, face detection and face crops.
+def _file_now(path: str) -> tuple | None:
+    """(size, date) of the file; None when it can't be reached."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _is_its_file(row, now: tuple) -> bool:
+    """Is the file at the row's path, with this (size, date), the one the row is about? Another photo can have got there
+    since the files were looked at, or while the row was kept without its own (the scan guard)."""
+    if row["size"] is not None and row["size"] != now[0]:
+        return False
+    if row["fp"]:
+        return imaging.fingerprint(row["path"], now[0]) == row["fp"]
+    return row["mtime"] is None or abs(row["mtime"] - now[1] / 1e9) <= 1
+
+
+def _prepare(row: dict, engine_factory: Callable[[], FaceEngine]) -> tuple:
+    """Runs on a pool thread: decode, thumbnail, metadata, face detection and face crops. Only of the file the row is
+    about: any other one is left for the next scan, which finds out whose it is.
 
     Each pool thread keeps its own FaceEngine (they're not thread-safe); the scan thread only writes.
     """
+    later = row, None, None, None, [], [], _UNREACHABLE  # stays pending, so the next scan tries again
+    now = _file_now(row["path"])
+    its_file = now is not None and ("size" not in row or _is_its_file(row, now))
+    if (now is not None and not its_file and not row.get("kept") and row["fp"] and row["size"] == now[0]
+            and row["mtime"] is not None and abs(row["mtime"] - now[1] / 1e9) <= 1):
+        # Changed in place with the same size and date (a program that keeps the date): no scan sees that as a change,
+        # so the photo would wait for ever. It is analyzed as it is now, and the row gets the new fingerprint.
+        row = {**row, "new_fp": imaging.fingerprint(row["path"], now[0])}
+        its_file = bool(row["new_fp"])
+    # A damaged file is noted for any other photo: the next scan sees that the file changed and starts anew. A kept one
+    # can get its own file back, which is no change.
+    if now is None or (row.get("kept") and not its_file):
+        return later
     try:
         li = imaging.load(row["path"], config.DETECT_MAX_SIDE)
+        if not its_file or _file_now(row["path"]) != now:
+            return later
         imaging.save_thumbnail(li.image, config.thumb_path(row["id"]))
     except Exception as e:  # unreadable / corrupt / unsupported
-        if _passing(e, row["path"]):  # stays pending, so the next scan tries again
-            return row, None, None, None, [], [], _UNREACHABLE
+        if _passing(e, row["path"]) or _file_now(row["path"]) != now:
+            return later
         return row, None, None, None, [], [], f"{type(e).__name__}: {e}"
     engine = getattr(_local, "engine", None)
     if engine is None:  # model loading errors are real failures: let them end the scan
@@ -1118,7 +1170,7 @@ def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
         found = engine.detect(li.bgr())
     except Exception as e:  # pragma: no cover - defensive
         if _passing(e, row["path"]):
-            return row, None, None, None, [], [], _UNREACHABLE
+            return later
         found, err = [], f"Face detection failed: {e}"
     crops = [imaging.face_crop(li.image, f.box) for f in found]
     return row, li.full_size, li.taken_at, _meta(li), found, crops, err
@@ -1168,8 +1220,10 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
     _retry_passing_errors(db)
     _retry_long_text(db)
     away = _away(db)
-    pending = [r for r in db.q("SELECT id, folder_id, path, mtime, width, height FROM photos WHERE faces_done=0 "
-                               f"AND kind=0 AND id NOT IN ({recycle.HELD}) ORDER BY id")
+    kept = set().union(*(h.ids for h in held_folders(db)))
+    pending = [{**r, "kept": r["id"] in kept}
+               for r in db.q("SELECT id, folder_id, path, size, mtime, fp, width, height FROM photos WHERE "
+                             f"faces_done=0 AND kind=0 AND id NOT IN ({recycle.HELD}) ORDER BY id")
                if r["folder_id"] not in away]
     total = len(pending)
     if not total:
@@ -1221,6 +1275,8 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
                 w, h = full_size
                 with db.transaction():
                     new_faces += _replace_faces(db, row, full_size, found, crops)
+                    if row.get("new_fp"):
+                        db.x("UPDATE photos SET fp=? WHERE id=?", (row["new_fp"], row["id"]))
                     db.x("UPDATE photos SET width=?, height=?, taken_at=?, faces_done=1, error=?, phash=?, dhash=?, "
                          "lat=?, lon=?, meta_done=1 WHERE id=?",
                          (w, h, taken_at or row["mtime"], err, *meta, row["id"]))

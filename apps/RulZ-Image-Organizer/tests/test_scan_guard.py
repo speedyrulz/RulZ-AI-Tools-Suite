@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from rulz import backup, export, imaging, recycle, scanner, transfer, video, xmp
+from rulz import backup, config, export, imaging, recycle, scanner, transfer, video, xmp
 from rulz.db import Database
 from test_scanner import _tagged_face
 
@@ -733,6 +733,143 @@ def test_another_picture_is_not_taken_for_an_edit(pictures):
     assert lib.ids()["?000.jpg"] == before["000.jpg"] and lib.ids()["?001.jpg"] == before["001.jpg"]
 
 
+@pytest.mark.parametrize("over_another", [False, True])
+def test_the_photo_itself_comes_before_an_edited_copy(pictures, db, over_another):
+    """It is back under another name, and the next shot of the burst has its old one."""
+    lib, before = pictures, pictures.ids()
+    db.set_favorite([before["000.jpg"]])
+    to = "zoo.jpg"
+    if over_another:
+        to = "005.jpg"
+        _picture(lib.root / to, 5)
+        lib.scan()
+        assert lib.held() == (11, 12, False)
+    _picture(lib.root / to, 0, date=1_600_009_000)
+    _picture(lib.root / "000.jpg", 0, brighter=12, date=1_600_005_000)
+    own = (lib.root / to).read_bytes()
+    lib.scan()
+    assert lib.ids()[to] == before["000.jpg"] and lib.shows()[before["000.jpg"]] == own
+    assert lib.ids()["000.jpg"] not in before.values() and lib.held() == (11, 13, False)
+    assert not lib.deleted
+
+
+def test_a_file_that_may_be_the_photo_itself_is_waited_for(pictures, db, monkeypatch):
+    lib, before = pictures, pictures.ids()
+    _picture(lib.root / "zoo.jpg", 0)
+    _picture(lib.root / "000.jpg", 0, brighter=12, date=1_600_005_000)
+    real = imaging.fingerprint
+    with monkeypatch.context() as m:
+        m.setattr(imaging, "fingerprint", lambda p, size: "" if str(p).endswith("zoo.jpg") else real(p, size))
+        lib.scan()
+    assert lib.held() == (12, 12, False)
+    lib.scan()
+    assert lib.ids()["zoo.jpg"] == before["000.jpg"] and lib.held() == (11, 13, False)
+
+
+def test_a_picture_that_cannot_be_judged_now_does_not_get_the_row(pictures, db, monkeypatch):
+    lib, before = pictures, pictures.ids()
+    pid = before["000.jpg"]
+    was = tuple(db.one("SELECT size, fp FROM photos WHERE id=?", (pid,)))
+    _picture(lib.root / "000.jpg", 99)
+    with monkeypatch.context() as m:
+        m.setattr(scanner, "_edited", lambda *_a: None)  # the drive or the memory failed
+        lib.scan()
+    assert tuple(db.one("SELECT size, fp FROM photos WHERE id=?", (pid,))) == was and lib.held() == (12, 12, False)
+    lib.scan()
+    assert lib.ids()["?000.jpg"] == pid and lib.held() == (12, 13, False)
+
+
+# ---- photos that were kept before they were analyzed ---------------------------------------------------------------
+class _NoFaces:
+    body = None
+
+    def detect(self, _bgr):
+        return []
+
+
+def _analyze(db):
+    return scanner.process_pending(db, _quiet, lambda: None, _never, _NoFaces)
+
+
+@pytest.fixture
+def pending(db, tmp_path):
+    """12 real pictures that no scan has got to analyzing yet."""
+    lib = Library(db, tmp_path / "pics", 0)
+    for i in range(12):
+        _picture(lib.root / f"{i:03d}.jpg", i)
+    lib.scan()
+    db.x("UPDATE photos SET faces_done=0")
+    return lib
+
+
+def _facts(db, pid):
+    return tuple(db.one("SELECT faces_done, error, width, phash FROM photos WHERE id=?", (pid,)))
+
+
+@pytest.mark.parametrize("same_size", [False, True])
+@pytest.mark.parametrize("other", ["picture", "damaged"])
+def test_a_kept_photo_is_not_analyzed_from_another_file(pending, db, other, same_size):
+    lib, pid = pending, pending.ids()["003.jpg"]
+    db.set_favorite([pid])
+    path = lib.root / "003.jpg"
+    size = path.stat().st_size
+    lib.lose(range(12))
+    scanner.sync_files(db, _quiet, _never)
+    assert lib.held() == (12, 12, False)
+    _picture(path, 200)  # while the scan goes on
+    if other == "damaged":
+        path.write_bytes(b"no picture at all")
+    if same_size:
+        path.write_bytes(path.read_bytes()[:size].ljust(size, b"\0"))
+    assert _analyze(db) == 0
+    assert _facts(db, pid) == (0, None, None, None) and not config.thumb_path(pid).exists()
+    scanner.sync_files(db, _quiet, _never)
+    assert lib.ids()["?003.jpg"] == pid and lib.held() == (12, 13, False) and db.favorite_ids() == {pid}
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_file_that_changes_while_it_is_read_is_left_for_the_next_scan(pending, db, monkeypatch, damaged):
+    lib, pid = pending, pending.ids()["003.jpg"]
+    real = imaging.load
+
+    def load(path, *a, **kw):
+        li = real(path, *a, **kw)
+        if str(path).endswith("003.jpg"):
+            _picture(lib.root / "003.jpg", 200, date=1_600_005_000)
+            if damaged:
+                raise ValueError("half a picture")
+        return li
+
+    with monkeypatch.context() as m:
+        m.setattr(imaging, "load", load)
+        assert _analyze(db) == 11
+    assert _facts(db, pid) == (0, None, None, None) and not config.thumb_path(pid).exists()
+
+
+def test_new_and_edited_photos_are_analyzed(pending, db):
+    lib, pid = pending, pending.ids()["003.jpg"]
+    db.x("UPDATE photos SET fp=NULL WHERE id=?", (lib.ids()["004.jpg"],))  # as very old libraries have
+    assert _analyze(db) == 12
+    before = _facts(db, pid)
+    _picture(lib.root / "003.jpg", 200, date=1_600_005_000)
+    assert scanner.sync_files(db, _quiet, _never) == 1 and _analyze(db) == 1
+    assert _facts(db, pid)[:3] == (1, None, 320) and _facts(db, pid) != before
+
+
+def test_a_photo_changed_in_place_with_the_same_size_and_date_is_analyzed(pending, db):
+    lib, pid = pending, pending.ids()["003.jpg"]
+    path = lib.root / "003.jpg"
+    st, fp = path.stat(), db.one("SELECT fp FROM photos WHERE id=?", (pid,))[0]
+    Image.new("RGB", (64, 48), "navy").save(path)
+    assert path.stat().st_size < st.st_size
+    path.write_bytes(path.read_bytes().ljust(st.st_size, b"\0"))
+    os.utime(path, (st.st_atime, st.st_mtime))
+    assert scanner.sync_files(db, _quiet, _never) == 0 and _analyze(db) == 12
+    now = db.one("SELECT fp FROM photos WHERE id=?", (pid,))[0]
+    assert _facts(db, pid)[:3] == (1, None, 64) and now != fp and now == imaging.fingerprint(str(path), st.st_size)
+
+
+# ---- names, and files that can't be read ---------------------------------------------------------------------------
 def test_a_renamed_photo_is_found_beside_another_one_with_its_old_name(lib):
     """The same name and size in another folder, as pictures without compression have, don't make it the same photo."""
     before = lib.ids()
