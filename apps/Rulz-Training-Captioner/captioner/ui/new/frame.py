@@ -311,7 +311,8 @@ class NewFrame(QObject):
         titles.addWidget(self.sub)
         h.addLayout(titles)
         h.addSpacing(px(16))
-        self.note = _label("", "pageNote")  # the status bar's messages: the new look shows no status bar
+        # the status bar's messages (the new look shows no status bar), on two lines in a narrow window
+        self.note = _label("", "pageNote", True)
         self.note.setTextFormat(Qt.PlainText)  # part of it can come from a rented machine: never read as HTML
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.note, 1)
@@ -869,16 +870,18 @@ class NewFrame(QObject):
         running = w.a_stop.isEnabled()
         value, maximum = w.progress.value(), w.progress.maximum()
         if running:
-            self.act_state.setText(f"Captioning: {max(0, value):,} of {maximum:,} done" if maximum > 0 else
-                                   "Working…")
+            left = w.eta_text()
+            self.act_state.setText(f"Captioning: {max(0, value):,} of {maximum:,} done"
+                                   + (f", {left}" if left else "") if maximum > 0 else "Working…")
         else:
             self.act_state.setText("Nothing is running. Caption all starts a run.")
         self.act_bar.setVisible(running)
         self.act_bar.setRange(0, max(0, maximum))
         if maximum > 0:
             self.act_bar.setValue(max(0, value))
-        self.act_now.setText(self.note.text())
-        self.act_now.setVisible(bool(self.note.text()))
+        note = self.note.text()
+        self.act_now.setText(note)
+        self.act_now.setVisible(bool(note) and note != w.progress_line)  # the line above says that already
         fails = []
         if w.failures:
             fails.append(f"{w.failures} failed")

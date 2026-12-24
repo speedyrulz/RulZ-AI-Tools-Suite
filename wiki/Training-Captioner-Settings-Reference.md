@@ -73,6 +73,7 @@ check finds.
 | **Flagged words** | empty | Comma-separated. A caption containing one as a whole word, in any case, is marked |
 | **Required words** | empty | Since 1.11.0. Comma-separated. A caption that lacks one (whole words, any case; the prefix counts) is marked *missing word*. Placeholders work: `{trigger}` checks every caption has the trigger word |
 | **Banned words** | empty | Since 1.11.0. Comma-separated. A caption containing one is marked *banned word*; **Edit ▸ Remove banned words** takes them out after a preview |
+| **Training for** | Off | Since 2.10.0. **SDXL (77 tokens)**, **MGIT (256 tokens)** or **Custom**: a caption estimated to be longer is marked *too long* |
 
 ## vast.ai machines tab
 
