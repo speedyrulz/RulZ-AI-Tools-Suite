@@ -235,3 +235,50 @@ export interface RecipeRecord {
   /** SHA-256 of each readable source's header bytes (identifies the file without hashing gigabytes). */
   sourceHeaderSha256: { a: string | null; b: string | null; c: string | null; loras: Array<string | null> }
 }
+
+/**
+ * What the check says about each LoRA of a recipe, by itself and against model A. `when`: where it is said, the Merge page
+ * (before a bake) or a sweep.
+ */
+export function loraRules(loras: LoraFileInfo[], kind: MergeSourceKind, when: 'bake' | 'sweep' = 'bake'): { problems: string[]; warnings: string[] } {
+  const problems: string[] = []
+  const warnings: string[] = []
+  const later =
+    when === 'bake'
+      ? 'so the app cannot check it before baking. After the bake it reports any weights ComfyUI skipped.'
+      : 'so the app cannot check it before the sweep. It counts the LoRA weights ComfyUI skips while the sweep runs.'
+  for (const l of loras) {
+    if (!l.readable) {
+      const why = l.error ? ` (${l.error})` : ''
+      warnings.push(`${l.name} could not be read${why}, so it was not checked.`)
+      continue
+    }
+    if (l.blockedReason) {
+      problems.push(`${l.name}: ${l.blockedReason}`)
+      continue
+    }
+    if (l.modules === 0) {
+      // A checkpoint's LoraLoader can apply a text-encoder-only LoRA; a diffusion-model file has nothing for it.
+      if (kind === 'checkpoint' && l.textEncoderModules > 0) {
+        warnings.push(`${l.name} only changes the text encoder (${l.textEncoderModules} layers).`)
+      } else {
+        problems.push(`${l.name} has no layers for the diffusion model.`)
+      }
+      continue
+    }
+    if (l.match === null && (l.keyStyle === 'diffusers' || l.keyStyle === 'unknown')) {
+      warnings.push(`${l.name} uses ${l.keyStyle === 'diffusers' ? 'diffusers' : 'unrecognised'} layer names, ${later}`)
+    }
+    if (l.match === 0) {
+      problems.push(`${l.name} does not fit model A: none of its ${l.modules} layers are in A. It is probably for another model type.`)
+    } else if (l.match !== null && l.match < 0.9) {
+      warnings.push(`${l.name} fits only ${Math.round(l.match * 100)}% of model A's layers; the rest is skipped.`)
+    }
+    if (l.textEncoderModules > 0 && kind === 'diffusion') {
+      warnings.push(
+        `${l.name} also changes the text encoder (${l.textEncoderModules} layers); a diffusion-model file has none, so that part is left out.`
+      )
+    }
+  }
+  return { problems, warnings }
+}

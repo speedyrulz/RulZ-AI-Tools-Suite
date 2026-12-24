@@ -1,5 +1,5 @@
 // Pure checks for a merge: what a safetensors header says about a model, and whether two or three files can be merged.
-import type { BlockNodeOption, LoraFileInfo, MergeCheck, MergeMode, MergeSourceKind, ModelFileInfo } from '@shared/merge'
+import { loraRules, type BlockNodeOption, type LoraFileInfo, type MergeCheck, type MergeMode, type MergeSourceKind, type ModelFileInfo } from '@shared/merge'
 import type { SafetensorsHeader, SafetensorsTensor } from '../models/safetensors'
 
 const CHECKPOINT_PREFIX = 'model.diffusion_model.'
@@ -637,42 +637,10 @@ export function checkMerge(input: {
   }
 
   if (bake && input.loras.length === 0) problems.push('Add at least one LoRA to bake.')
-  for (const l of input.loras) {
-    if (!l.readable) {
-      anyUnreadable = true
-      const why = l.error ? ` (${l.error})` : ''
-      warnings.push(`${l.name} could not be read${why}, so it was not checked.`)
-      continue
-    }
-    if (l.blockedReason) {
-      problems.push(`${l.name}: ${l.blockedReason}`)
-      continue
-    }
-    if (l.modules === 0) {
-      // A checkpoint's LoraLoader can apply a text-encoder-only LoRA; a diffusion-model file has nothing for it.
-      if (input.kind === 'checkpoint' && l.textEncoderModules > 0) {
-        warnings.push(`${l.name} only changes the text encoder (${l.textEncoderModules} layers).`)
-      } else {
-        problems.push(`${l.name} has no layers for the diffusion model.`)
-      }
-      continue
-    }
-    if (l.match === null && (l.keyStyle === 'diffusers' || l.keyStyle === 'unknown')) {
-      warnings.push(
-        `${l.name} uses ${l.keyStyle === 'diffusers' ? 'diffusers' : 'unrecognised'} layer names, so the app cannot check it before baking. After the bake it reports any weights ComfyUI skipped.`
-      )
-    }
-    if (l.match === 0) {
-      problems.push(`${l.name} does not fit model A: none of its ${l.modules} layers are in A. It is probably for another model type.`)
-    } else if (l.match !== null && l.match < 0.9) {
-      warnings.push(`${l.name} fits only ${Math.round(l.match * 100)}% of model A's layers; the rest is skipped.`)
-    }
-    if (l.textEncoderModules > 0 && input.kind === 'diffusion') {
-      warnings.push(
-        `${l.name} also changes the text encoder (${l.textEncoderModules} layers); a diffusion-model file has none, so that part is left out.`
-      )
-    }
-  }
+  const loraSays = loraRules(input.loras, input.kind)
+  problems.push(...loraSays.problems)
+  warnings.push(...loraSays.warnings)
+  if (input.loras.some((l) => !l.readable)) anyUnreadable = true
 
   const readableSources = needed.map(([, s]) => s).filter(readable)
   const loraBytes = input.loras.filter((l) => l.readable).reduce((n, l) => n + (l.sizeBytes ?? 0), 0)

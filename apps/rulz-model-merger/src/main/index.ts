@@ -514,17 +514,19 @@ async function main(): Promise<void> {
   void secondServer.cleanStale(settings.get().ownServer)
   ownServer.on('exited', (url: string) => mergeRunner.ownServerExited(url))
 
+  const onOwnServerLog = (listener: (text: string) => void): (() => void) => {
+    ownServer.on('log', listener)
+    return () => {
+      ownServer.off('log', listener)
+    }
+  }
+
   mergeRunner = new MergeRunner({
     client: (url) => new ComfyClient(url),
     getConnection: () => connectionStatus(),
     getOwnRecord: () => ownServer.record(),
     ownSettings: () => settings.get().ownServer,
-    onServerLog: (listener) => {
-      ownServer.on('log', listener)
-      return () => {
-        ownServer.off('log', listener)
-      }
-    },
+    onServerLog: onOwnServerLog,
     appVersion: app.getVersion(),
     objectInfoCache
   })
@@ -694,7 +696,8 @@ async function main(): Promise<void> {
       if (err) throw new Error(err)
     },
     second: secondServer,
-    ownFolders: () => ownFoldersOf(ownServer.launchSettings())
+    ownFolders: () => ownFoldersOf(ownServer.launchSettings()),
+    onServerLog: onOwnServerLog
   })
   grids.on('job', (job: GridJob) => broadcast('grid:job', job))
   grids.on('twoGpuState', (state: GridTwoGpuState | null) => broadcast('grid:twoGpuState', state))

@@ -50,12 +50,14 @@ import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
 import { applyInputNames, modelRecords, stageInputs, type InputRename, type OwnFolders } from './inputs'
+import { checkSweepLoras } from './loraCheck'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
 import { ScoreStore } from './scoreStore'
 import { filesOf, ONE_PAGE, pageCountOf, sameCard, serverDifference, twoCardRecordReadable, twoGpuProblems } from './twoGpu'
-import { blockNodeOptions } from '../merge/inspect'
+import { blockNodeOptions, isTextEncoderLoraKey } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
+import { LoraLogReader } from '../merge/loraLog'
 import type { MergeConnection } from '../merge/runner'
 import { BusyError, TargetError } from '../queue/busy'
 import { sourcePath } from '../merge/modelFiles'
@@ -107,6 +109,8 @@ export interface GridServiceDeps {
   second?: SecondServer
   /** The folders of the own server that runs, or null. Absent: sweeps bring no input files over and record no files. */
   ownFolders?: () => OwnFolders | null
+  /** Subscribes to the own server's log text; returns the unsubscribe function. Used to count the LoRA weights ComfyUI skipped. */
+  onServerLog?: (listener: (text: string) => void) => () => void
 }
 
 export const GRID_TEMPLATE_MAX_BYTES = 5 * 1024 * 1024
@@ -140,6 +144,8 @@ interface Ctx {
   /** Two cards: the reference images rendered so far, by page, and why the set cannot be complete (null: nothing wrong). */
   refs: Map<number, { temp: string; file: string; card: GridCard }>
   refError: string | null
+  /** Stops listening to the server logs; null when the sweep does not listen (any more). */
+  stopLog: (() => void) | null
 }
 
 /** One server's part of a sweep: its prompts, its websocket and its own cancel (RenderState). */
@@ -274,6 +280,8 @@ export class GridService extends EventEmitter {
   /** The app is closing: no new sweep starts and no further image is sent to the server. */
   close(): void {
     this.closing = true
+    // A sweep that runs now is not ended any more, so its log listeners go here.
+    for (const ctx of this.jobs) ctx.stopLog?.()
     this.abortStart(new Error('The app is closing.'))
   }
 
@@ -810,8 +818,23 @@ export class GridService extends EventEmitter {
     const serverNames = new Map(unetNames.map((n) => [normalizeModelName(n), n]))
     const template = recOf(json)
 
-    // The own server has its own input folder: what the workflow reads is brought over before anything else is made.
     const folders = conn.own ? (this.d.ownFolders?.() ?? null) : null
+
+    // A LoRA for another model changes nothing and the columns come out the same: refused like on the Merge page, before
+    // anything is copied, started or written.
+    let notes: string[] = []
+    if (!modelFile && (req.recipe.loras ?? []).length > 0) {
+      if (!conn.own) notes = ['The app could not check whether the LoRAs fit: it did not start this server, so it does not read its files.']
+      else if (!folders) notes = ['The app could not check whether the LoRAs fit: the folders of the own server are not known.']
+      else {
+        const loraCheck = await checkSweepLoras(req.recipe, folders)
+        this.checkpoint(start)
+        if (loraCheck.problems.length) throw new Error(loraCheck.problems.join(' '))
+        notes = loraCheck.notes
+      }
+    }
+
+    // The own server has its own input folder: what the workflow reads is brought over before anything else is made.
     let inputs: InputRename[] = []
     let files: GridFileRecord[] | undefined
     if (folders) {
@@ -847,6 +870,7 @@ export class GridService extends EventEmitter {
       progress: null,
       error: null,
       ...(files ? { files } : {}),
+      ...(notes.length ? { notes } : {}),
       ...(two ? { lanes: two.lanes, referencesError: null } : {})
     }
     const ctx: Ctx = {
@@ -865,7 +889,8 @@ export class GridService extends EventEmitter {
       finishPromise: null,
       cancelling: null,
       refs: new Map(),
-      refError: null
+      refError: null,
+      stopLog: null
     }
     this.startingId = id
     // undefined: the folder was there before, so it is not this start's to remove.
@@ -891,6 +916,8 @@ export class GridService extends EventEmitter {
     this.pendingStart = null
     this.startingId = null
     this.jobs.push(ctx)
+    // ComfyUI only says in its log that it skipped LoRA weights, and only the own server's log is seen.
+    if (conn.own) this.watchLoraLog(ctx)
     this.emitJob(ctx)
     const snapshot = structuredClone(job)
     void this.run(ctx)
@@ -898,6 +925,47 @@ export class GridService extends EventEmitter {
   }
 
   // ---------------------------------------------------------------- running
+
+  /**
+   * Counts the LoRA weights ComfyUI reports as not loaded, on every server of the sweep, until ctx.stopLog. The lines name
+   * no job, so another job on the same server (a merge, say) counts too; the text the user sees says so.
+   */
+  private watchLoraLog(ctx: Ctx): void {
+    const sources: Array<(listener: (text: string) => void) => () => void> = []
+    if (this.d.onServerLog) sources.push(this.d.onServerLog)
+    const second = this.d.second
+    if (ctx.lanes.length > 1 && second) {
+      sources.push((listener) => {
+        second.on('log', listener)
+        return () => {
+          second.off('log', listener)
+        }
+      })
+    }
+    // A diffusion model has no text encoder, so those keys are always left out (as a merge does).
+    const { axis, recipe } = ctx.job.request
+    const countTextEncoder = axis.kind !== 'modelFile' && recipe.kind === 'checkpoint'
+    // One reader per server: their logs must not be joined in the middle of a line.
+    const readers = sources.map(() => new LoraLogReader())
+    const count = (): void => {
+      const all = readers.flatMap((r) => [...r.keys]).filter((k) => countTextEncoder || !isTextEncoderLoraKey(k))
+      const keys = [...new Set(all)]
+      if (keys.length) ctx.job.loraNotLoaded = { count: keys.length, sample: keys.slice(0, 5) }
+    }
+    const offs = sources.map((subscribe, i) =>
+      subscribe((text) => {
+        const had = readers[i].keys.size
+        readers[i].feed(text)
+        if (readers[i].keys.size > had) count()
+      })
+    )
+    ctx.stopLog = () => {
+      ctx.stopLog = null
+      for (const off of offs) off()
+      for (const r of readers) r.flush()
+      count()
+    }
+  }
 
   private persist(ctx: Ctx, job: GridJob = ctx.job): Promise<void> {
     const version = gridRecordVersion(job.request)
@@ -1185,6 +1253,8 @@ export class GridService extends EventEmitter {
 
   private async finishInner(ctx: Ctx, status: 'done' | 'error' | 'cancelled', error: string | null): Promise<void> {
     const job = ctx.job
+    // Before the copy below, so the count is in what is saved.
+    ctx.stopLog?.()
     const next = structuredClone(job)
     if (status !== 'done') cancelUnfinished(next)
     next.status = status === 'done' && next.cells.every((c) => c.status === 'error') ? 'error' : status

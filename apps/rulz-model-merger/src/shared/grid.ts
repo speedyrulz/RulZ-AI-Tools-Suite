@@ -190,6 +190,11 @@ export interface GridJob {
   /** The models, LoRAs and input files of a sweep on the own server (absent in older grids and on other servers). A file
    *  that could not be read has no record. */
   files?: GridFileRecord[]
+  /** What the app found before the start that did not stop the sweep, in plain sentences (about its LoRAs). */
+  notes?: string[]
+  /** LoRA weights ComfyUI said it did not load while the sweep ran (own server only). Absent: no such line was seen, which
+   *  does not mean that every weight was applied (ComfyUI keeps a loaded LoRA). */
+  loraNotLoaded?: { count: number; sample: string[] }
 }
 
 export interface GridCellRef {

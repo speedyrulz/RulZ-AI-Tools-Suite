@@ -18,7 +18,9 @@ vi.mock('../src/main/merge/graph', () => ({
 }))
 // The inputs of the block node the server reports; null = the server gives none (the node is not listed).
 let blockInputsReported: string[] | null = ['input', 'middle', 'out']
-vi.mock('../src/main/merge/inspect', () => ({
+vi.mock('../src/main/merge/inspect', async (importOriginal) => ({
+  // A sweep with LoRAs on the own server reads their headers: the real reader of them.
+  describeLoraFile: (await importOriginal<typeof import('../src/main/merge/inspect')>()).describeLoraFile,
   blockNodeOptions: () => (blockInputsReported ? [{ node: 'ModelMergeBlocks', inputs: blockInputsReported }] : [])
 }))
 
