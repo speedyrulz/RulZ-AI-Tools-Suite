@@ -1,7 +1,20 @@
 # LLM Suite: plan for nine new features (December 2026)
 
-Status: **plan only, nothing built.** Written 2026-12-13 against LLM Suite 0.61.0 (the app folder is identical to
-`origin/main` at `cdfc21e9`). Reviewed by the advisor; its corrections are folded in.
+Status: **all nine features shipped, in 0.62.0 to 0.81.0** (table below). Written 2026-12-13 against LLM Suite 0.61.0
+(`origin/main` at `cdfc21e9`), before anything was built, and reviewed by the advisor. The sections further down are the
+plan as it was then; where the shipped feature differs, the table says so.
+
+| Feature | Shipped in | Code | Differs from the plan |
+| --- | --- | --- | --- |
+| 1 Discover and download | 0.65.0 | `src/main/discover/`, `pages/DiscoverPage.tsx` | |
+| 2 llama.cpp updater | 0.66.0 | `src/main/engine/updater.ts` | Builds the newest `b<N>` release tag, not upstream master |
+| 3 Side-by-side compare | 0.67.0 | `src/main/compare/store.ts`, `src/shared/compare.ts` | |
+| 4 Chat export | 0.63.0 | `src/main/chat/export.ts` | |
+| 5 Fast resume | 0.68.0 | `src/main/engine/promptCache.ts` | llama-server's own disk prompt cache, not slot files; no `slotCache.ts` |
+| 6 Document folders (RAG) | 0.80.0 | `src/main/rag/` | Folders attach to chats only, not to Writing projects |
+| 7 Command-line tool | 0.62.0 | `cli/` | |
+| 8 VRAM-aware auto-unload | 0.64.0 | `src/main/engine/instances.ts` | |
+| 9 Voice | 0.81.0 | `src/main/voice/` | Read-aloud uses llama.cpp's `llama-tts` with an OuteTTS model |
 
 The nine features come from the feature review of the same day. This plan says, for each one, what it does, where it
 goes in the code, what has to be decided first, who builds and reviews it, how it is tested, and when it counts as
@@ -28,14 +41,24 @@ touch them are run one after the other, so no two agents edit the same file.
 
 ## 2. Decisions needed from the owner before building
 
-**Decided 2026-12-13:** 1. rebuild from source; 2. a small embedding model on the CPU; 3. dictation and neural
-read-aloud on the GPU in the first voice release; 4. ask first in the app, and the API server refuses unless an opt-in
-setting allows unloading. Shipped so far: feature 7 (command-line tool) in 0.62.0, feature 4 (chat export) in 0.63.0, feature 8 (VRAM-aware auto-unload) in 0.64.0, feature 1 (Discover and download) in 0.65.0, feature 2 (llama.cpp updater) in 0.66.0, feature 3 (side-by-side chat compare) in 0.67.0, feature 5 (fast resume) in 0.68.0. Fast resume uses llama-server's own disk
-prompt cache (`--cache-disk`, from b13375) and a normal close of the server, not the slot files planned below: slot files
-needed a model with one slot and no LoRA, draft model or vision, and the app had to save, check and restore them itself, while
-the engine's cache covers every slot and checks the model files on its own. The updater builds the newest
-`b<N>` release tag rather than upstream master (GitHub's "latest" release is now a separate `v1.x` series, and rentals
-need a `b<N>` release with the local build number).
+**Decided 2026-12-13:**
+
+1. llama.cpp updater: rebuild from source.
+2. RAG: a small embedding model on the CPU.
+3. Voice: dictation, and neural read-aloud on the GPU, in the first voice release.
+4. Auto-unload: ask first in the app; the API server refuses unless an opt-in setting allows unloading.
+
+**Changed while building:**
+
+- **Fast resume** uses llama-server's own disk prompt cache (`--cache-disk`, from b13375) and a normal close of the
+  server, not the slot files planned below.
+  - Slot files needed a model with one slot and no LoRA, draft model or vision, and the app had to save, check and
+    restore them itself.
+  - The engine's cache covers every slot and checks the model files on its own.
+- **The updater** builds the newest `b<N>` release tag rather than upstream master. GitHub's "latest" release is now a
+  separate `v1.x` series, and rentals need a `b<N>` release with the local build number.
+
+The questions as they were asked:
 
 1. **llama.cpp updater (feature 2): rebuild or download?** Your engine is built from your fork
    (`speedyrulz/llama.cpp`, branch `master`, currently matching upstream) with CUDA for sm_89 and sm_120 (RTX 4060 Ti
@@ -165,6 +188,9 @@ GPU use · done when.
 - **Done when:** an exported file loads in RulZ LLM Trainer's data reader without errors.
 
 ### Feature 5. Fast resume of long chats (saved prompt cache)
+
+> Built differently: with llama-server's `--cache-disk` in `src/main/engine/promptCache.ts` (section 2). The slot-file
+> design below was not used.
 
 - **What it does:** when you leave a long chat or Writing project, the model's processed context is saved to disk;
   when you come back on the same model and settings, it is restored instead of processing the whole context again.

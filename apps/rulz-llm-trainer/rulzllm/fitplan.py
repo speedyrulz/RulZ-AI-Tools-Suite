@@ -595,6 +595,10 @@ def read_model(cfg_model) -> tuple[dict, int | None, str]:
         return config, params, "safetensors headers" if params else "config"
     if p.exists():
         raise FitPlanError(f"model.path {path} is a file; give the model folder or a Hugging Face repo id")
+    from rulzllm.source import folder_like, no_folder
+
+    if folder_like(path):
+        raise FitPlanError(no_folder(path))
     from huggingface_hub import hf_hub_download
 
     kw = {"revision": str(revision)} if revision else {}
@@ -739,6 +743,11 @@ def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | N
     from rulzllm.multi import assign
 
     config, ckpt_params, params_source = model if model is not None else read_model(cfg.model)
+    from rulzllm.source import quantized_already
+
+    why = quantized_already(config)
+    if why:
+        raise FitPlanError(f"model.path {cfg.model.path}: {why}")
     a = arch_of(config)
     cards = query_cards() if cards is None else cards
     tokens = int(cfg.data.max_tokens)
@@ -918,8 +927,12 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
         return 1
-    _write(a.out, plan)
-    print(json.dumps(plan, indent=2))
+    print(json.dumps(plan, indent=2), flush=True)  # first: a path that cannot be written must not cost the answer
+    try:
+        _write(a.out, plan)
+    except OSError as e:
+        print(f"fitplan: could not write {a.out}: {e}", file=sys.stderr)
+        return 1
     return 0
 
 

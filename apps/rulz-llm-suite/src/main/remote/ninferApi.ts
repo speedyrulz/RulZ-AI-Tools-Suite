@@ -27,6 +27,11 @@ const LLAMA_ONLY = new Set([
   '/v1/chat/completions/input_tokens'
 ])
 
+/** True for a request NInfer has no endpoint for, which NinferApi answers itself. */
+export function answeredForNinfer(method: string, path: string): boolean {
+  return (method === 'GET' && path === '/props') || (method === 'POST' && path === '/tokenize') || LLAMA_ONLY.has(path)
+}
+
 /** What a load of a NInfer model learns from the server, for /props. */
 export interface NinferProps {
   contextLength: number | null
@@ -221,9 +226,11 @@ export class NinferApi {
   async fetch(instance: LoadedInstance, base: string, path: string, init?: RequestInit): Promise<Response> {
     const method = (init?.method ?? 'GET').toUpperCase()
     const bare = path.split('?')[0].replace(/\/+$/, '') || '/'
-    if (method === 'GET' && bare === '/props') return json(this.props(instance))
-    if (method === 'POST' && bare === '/tokenize') return this.tokenize(instance, base, init)
-    if (LLAMA_ONLY.has(bare)) return ninferMissing(bare)
+    if (answeredForNinfer(method, bare)) {
+      if (bare === '/props') return json(this.props(instance))
+      if (bare === '/tokenize') return this.tokenize(instance, base, init)
+      return ninferMissing(bare)
+    }
     if (method === 'POST' && GENERATION_PATHS.has(bare) && typeof init?.body === 'string') {
       let json: unknown
       try {

@@ -4,6 +4,7 @@ import { OFFER_SORTS, type OfferFilter, type OfferSearch, type OfferSort, type R
 import type { SshRoute } from './contract'
 import type { MachineLists } from '@shared/remote'
 import { pinFavorites } from './ignoredMachines'
+import { isSendable } from './secrets'
 
 const BASE = 'https://console.vast.ai/api/v0'
 const USER_AGENT = 'rulz-llm-suite'
@@ -262,6 +263,8 @@ export class VastApi implements VastApiClient {
   ): Promise<{ status: number; json: unknown; parsed: boolean }> {
     const key = await this.deps.key()
     if (!key) throw new VastApiError('Add your vast.ai API key first.', 'no-key', true)
+    // It would fail before anything is sent and look like a lost connection.
+    if (!isSendable(key)) throw new VastApiError('The vast.ai API key has characters that are not allowed, such as a line break or a space. Enter it again.', 'auth', true)
     const headers: Record<string, string> = { Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': USER_AGENT }
     if (body !== undefined) headers['Content-Type'] = 'application/json'
     for (let attempt = 0; ; attempt++) {
