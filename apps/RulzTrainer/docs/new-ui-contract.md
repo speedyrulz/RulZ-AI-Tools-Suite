@@ -30,7 +30,8 @@ the end ("Phase 2: Runs").
   browser revalidates by ETag). Only files inside `web/dist/` are served.
 - When `web/dist/index.html` is missing, `/app/` answers 503 with a one-line plain-text message.
 - The classic UI is at `/classic` (at `/` before 5.0.0) and keeps its `/rz-*` routes. Since 5.0.0 `GET /` redirects
-  (307) to `/app/`, or to `/classic` when the new UI is not built or does not answer to the request's Host. Nothing in this contract changes them.
+  (307) to `/app/`, or to `/classic` when the new UI is not built. The only checks on them are the Host check and the
+  cross-site check below.
 
 ## Token
 
@@ -53,16 +54,20 @@ the end ("Phase 2: Runs").
     serve for your own devices, and the local-only rules below for what only this PC may do. Starting with
     `--host 0.0.0.0` opens both UIs to the whole network.
 
-## Host and Origin checks (only `/app` and `/api/v1`)
+## Host and Origin checks
 
 - **Host allow-list** (on a PC, not in vast.ai instance mode): `localhost`, `127.0.0.1`, `[::1]`, any IP literal, this
   machine's name (and `<name>.local`), the Tailscale name of this machine when Tailscale serve is on, and names in the
-  environment variable `RULZ_ALLOWED_HOSTS` (comma-separated). The port is ignored. Anything else: 403 plain text. This
+  environment variable `RULZ_ALLOWED_HOSTS` (comma-separated). The port is ignored. Anything else: 403. This
   stops DNS rebinding.
 - **vast.ai instance mode** (`VAST_INSTANCE` set): no Host list. The token and the portal's own login are the guard.
 - **WebSocket Origin**: the `Origin` header's host and port must equal the request's `Host` (or `X-Forwarded-Host`
   when the request came through a proxy). Otherwise the server closes with code 4403 before reading anything.
-- The classic UI's routes get none of these checks.
+- **The classic UI's routes** (`/`, `/classic`, NiceGUI's own, `/rz-*`, `/_rulz/*`) get the same Host allow-list, on
+  HTTP and on the WebSocket (`security.ClassicGuard`): 403 plain text that names `RULZ_ALLOWED_HOSTS`, or close code
+  4403. They get no token and no Origin check.
+- **Cross-site requests to `/rz-*`**: 403 when the browser says `Sec-Fetch-Site: cross-site` (another web site's page
+  asks for the file). A request without that header passes.
 
 ## Local-only actions
 

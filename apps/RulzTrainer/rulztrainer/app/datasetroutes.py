@@ -12,8 +12,9 @@ import threading
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
+from .answers import JSONResponse
 from . import configfiles
 from .datasets import PAGE_MAX, Datasets
 from .dsjobs import Jobs

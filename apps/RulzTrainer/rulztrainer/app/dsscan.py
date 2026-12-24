@@ -25,6 +25,7 @@ import threading
 from pathlib import Path
 
 from rulztrainer import lookfilter
+from rulztrainer.train_queue import read_object
 
 from .datasets import EXCLUDED_DIR, WHAT, ApiError, busy, check_name, inside, rel_name, untick_refs
 from .dsjobs import Cancelled
@@ -130,27 +131,37 @@ def marks_path(folder) -> Path:
     return Path(folder) / ".rulz_cache" / MARKS_FILE
 
 
+def _no_marks() -> dict:
+    return {"mode": None, "marks": {"face": [], "body": []}}
+
+
 def _load_marks(folder) -> dict:
-    out = {"mode": None, "marks": {"face": [], "body": []}}
+    """The saved marks; none for a missing or damaged file. OSError when it cannot be read now (never kept as none)."""
+    out = _no_marks()
     try:
-        data = json.loads(marks_path(folder).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = read_object(marks_path(folder))
+    except (ValueError, RecursionError):  # (RecursionError: nested very deep)
         return out
-    if isinstance(data, dict):
-        if data.get("mode") in MODES:
-            out["mode"] = data["mode"]
-        marks = _dict(data.get("marks"))
-        for m in MODES:
-            got = marks.get(m)
-            out["marks"][m] = list(dict.fromkeys(n for n in got if _is_image_name(n))) if isinstance(got, list) \
-                else []
+    if data.get("mode") in MODES:
+        out["mode"] = data["mode"]
+    marks = _dict(data.get("marks"))
+    for m in MODES:
+        got = marks.get(m)
+        out["marks"][m] = list(dict.fromkeys(n for n in got if _is_image_name(n))) if isinstance(got, list) else []
     return out
 
 
-def read_marks(folder) -> dict:
+def read_marks(folder, strict: bool = False) -> dict:
     """{"mode": "face" | "body" | None, "marks": {"face": [names], "body": [names]}} (empty when none is saved); only
-    picture names that pass the pure-string check (a copied or crafted file)."""
-    data = _cached(("marks", os.path.normcase(str(folder)), ""), [marks_path(folder)], lambda: _load_marks(folder))
+    picture names that pass the pure-string check (a copied or crafted file). A file that cannot be read now shows no
+    marks; strict (a change that is written back) answers 503 instead."""
+    try:
+        data = _cached(("marks", os.path.normcase(str(folder)), ""), [marks_path(folder)], lambda: _load_marks(folder))
+    except OSError:
+        if strict:
+            raise ApiError(503, "marks", "The saved marks cannot be read right now; nothing was changed. "
+                                         "Try again.") from None
+        data = _no_marks()
     return {"mode": data["mode"], "marks": {m: list(data["marks"][m]) for m in MODES}}
 
 
@@ -217,9 +228,9 @@ def scan_of(folder, mode: str, names=None) -> dict | None:
     return {"scores": scores, "baselines": list(parsed["baselines"])}
 
 
-def current_mode(folder) -> str | None:
+def current_mode(folder, strict: bool = False) -> str | None:
     """The kind the look panel shows: the last one scanned or marked, else the one with a saved scan (face first)."""
-    m = read_marks(folder)["mode"]
+    m = read_marks(folder, strict)["mode"]
     if m:
         return m
     for kind in MODES:
@@ -572,10 +583,12 @@ class Scans:
                 with self.svc.writing(e):
                     lookfilter.save_scores(e["abs"], bases, scores, mode)
                     forget(e["abs"])
-                    saved = read_marks(e["abs"])
-                    saved["mode"] = mode
-                    saved["marks"][mode] = []  # (as the classic scan: a new scan starts without marks)
-                    write_marks(e["abs"], saved)
+                    # (marks that cannot be read now stay as they are: the scan is saved all the same)
+                    with contextlib.suppress(ApiError):
+                        saved = read_marks(e["abs"], strict=True)
+                        saved["mode"] = mode
+                        saved["marks"][mode] = []  # (as the classic scan: a new scan starts without marks)
+                        write_marks(e["abs"], saved)
                 med, cut = lookfilter.fence(scores, mode)
                 return {"mode": mode, "scanned": len(scores), "median": med, "cutoff": cut,
                         "under": len(lookfilter.suggest(scores, bases, mode))}
@@ -608,7 +621,7 @@ class Scans:
                 or not all(isinstance(n, str) for n in body["marked"]) or body.get("mode", "face") not in MODES:
             raise ApiError(400, "bad_request", 'The body is {"marked": [<names>], "mode"?: "face" | "body"}.')
         e, _, _ = self.entry(ident)
-        mode = body.get("mode") or current_mode(e["abs"]) or "face"
+        mode = body.get("mode") or current_mode(e["abs"], strict=True) or "face"
         names = []
         for n in dict.fromkeys(body["marked"]):
             p = check_name(e["abs"], n)
@@ -618,7 +631,7 @@ class Scans:
                 raise ApiError(404, "name", f"{n} is not a picture in this dataset.")
             names.append(n)
         with self._marks_claim(e), self.svc.writing(e):
-            saved = read_marks(e["abs"])
+            saved = read_marks(e["abs"], strict=True)
             saved["mode"] = mode
             saved["marks"][mode] = names
             write_marks(e["abs"], saved)
@@ -628,7 +641,7 @@ class Scans:
         if body not in ({}, None) and not (isinstance(body, dict) and set(body) <= {"mode"}):
             raise ApiError(400, "bad_request", 'The body is empty, or {"mode": "face" | "body"}.')
         e, _, _ = self.entry(ident)
-        mode = (body or {}).get("mode") or current_mode(e["abs"])
+        mode = (body or {}).get("mode") or current_mode(e["abs"], strict=True)
         with self._marks_claim(e):  # (the scan read under the mark: no new scan replaces it before the write)
             scan = scan_of(e["abs"], mode) if mode in MODES else None
             if scan is None:
@@ -636,7 +649,7 @@ class Scans:
             _, cut = lookfilter.fence(scan["scores"], mode)
             picked = under(scan["scores"], scan["baselines"], cut)
             with self.svc.writing(e):
-                saved = read_marks(e["abs"])
+                saved = read_marks(e["abs"], strict=True)
                 saved["mode"] = mode
                 saved["marks"][mode] = picked
                 write_marks(e["abs"], saved)
@@ -650,12 +663,12 @@ class Scans:
         e, _, _ = self.entry(ident)
         self.refuse_if(e, None)
         self.excluded_ok(e)
-        mode = body.get("mode") or current_mode(e["abs"]) or "face"
+        mode = body.get("mode") or current_mode(e["abs"], strict=True) or "face"
         root = Path(e["abs"])
         exts = self.api.image_exts
 
         def marked() -> list[str]:
-            return [n for n in read_marks(e["abs"])["marks"][mode]
+            return [n for n in read_marks(e["abs"], strict=True)["marks"][mode]
                     if Path(n).suffix.lower() in exts and (root / n).is_file()]
 
         names = marked()
@@ -673,8 +686,9 @@ class Scans:
             return plan_of()
 
         def unmark(moved):
-            with self.svc.writing(e):
-                saved = read_marks(e["abs"])
+            # (the pictures are moved: marks that cannot be read now keep their names, which no longer count)
+            with self.svc.writing(e), contextlib.suppress(ApiError):
+                saved = read_marks(e["abs"], strict=True)
                 saved["marks"][mode] = [n for n in saved["marks"][mode] if n not in set(moved)]
                 write_marks(e["abs"], saved)
 

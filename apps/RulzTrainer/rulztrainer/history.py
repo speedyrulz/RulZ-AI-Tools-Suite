@@ -21,6 +21,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -30,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import clarity, storage, trainclock
+from .train_queue import read_object
 
 log = logging.getLogger(__name__)
 
@@ -184,16 +186,16 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
                 src = _source(img, base)
                 if not src.is_file():
                     continue
-                try:
-                    from PIL import Image
-                    from .pictures import to_rgb
+                from PIL import Image
+                from .pictures import to_rgb
 
+                try:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     with Image.open(src) as im:
                         im = to_rgb(im)
                         im.thumbnail((PROBE_THUMB_PX, PROBE_THUMB_PX))
                         im.save(dest, quality=90)
-                except OSError:
+                except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):  # a damaged or huge picture
                     continue
             entry = {"step": int(rec.get("step", m["step"])), "kind": m["kind"], "seed": int(m["seed"]),
                      "racer": racer, "file": f"{run_id}/{name}", **scores}
@@ -528,13 +530,58 @@ def save_run(cfg, run_id: str, started: float, status: dict, state: str = "runni
         record["maps"] = True
     # the label is read last, right before the write: copying the pictures takes a while, and a label the WebUI set
     # meanwhile (set_label) was written over with the one read before it
-    try:
-        record["label"] = json.loads(path.read_text(encoding="utf-8")).get("label", "")
-    except (OSError, ValueError):
-        pass
+    for left in range(3 if state != "running" else 0, -1, -1):  # (the last save of a run is worth a longer wait)
+        try:
+            record["label"] = read_object(path).get("label", "")
+            break
+        except ValueError:  # (damaged: written anew)
+            break
+        except OSError:  # held by another program: written now, the label would be lost
+            if left:
+                continue
+            if state != "running":
+                raise
+            return None  # (the next save repeats it)
     _write(path, record)
     storage.write_marker(root, "history")
     return path
+
+
+_NOT_FINITE = re.compile(r"NaN|Infinity|[eE]\+?\d{3}|\d{200}")  # what a number too large for a float can look like
+
+
+def _finite(x):
+    """x (from JSON) without NaN, Infinity and numbers too large for a float: None in their place. A chart point
+    ([step, value]) that held one and a probe whose step was one are left out of their list. A run's settings stay as
+    they are: an infinite one is allowed (hull_clip: no clipping) and Run again needs it."""
+    if isinstance(x, dict):
+        return {k: v if k in ("config", "config_all") else _finite(v) for k, v in x.items()}
+    if isinstance(x, list):
+        out = []
+        for v in x:
+            new = _finite(v)
+            if isinstance(v, list) and len(v) == 2 and None in new and None not in v:
+                continue
+            if isinstance(v, dict) and v.get("step") is not None and new["step"] is None:
+                continue
+            out.append(new)
+        return out
+    if isinstance(x, (int, float)):
+        try:
+            return x if math.isfinite(x) else None
+        except OverflowError:
+            return None
+    return x
+
+
+def _healed(rec: dict) -> dict:
+    """A saved record that holds numbers that are not finite (imported before import_fleet_runs left them out), as the
+    readers can use it: the whole Runs list failed on one."""
+    rec = _finite(rec)
+    for key in ("step", "total", "started", "updated"):
+        if rec.get(key) is None:
+            rec[key] = 0
+    return rec
 
 
 def list_runs(root: Path | None = None) -> list[dict]:
@@ -545,12 +592,20 @@ def list_runs(root: Path | None = None) -> list[dict]:
         if p.name.startswith("_"):  # _hidden_vast.json and the like: not a run
             continue
         try:
-            rec = json.loads(p.read_text(encoding="utf-8"))
+            text = p.read_text(encoding="utf-8")
+            rec = json.loads(text)
             if isinstance(rec, dict) and rec.get("id") and "identity" in rec and "probes" in rec:
-                runs.append(rec)
+                runs.append(_healed(rec) if _NOT_FINITE.search(text) else rec)
         except (OSError, ValueError):
             continue
-    return sorted(runs, key=lambda r: r.get("started") or 0, reverse=True)
+    return sorted(runs, key=_started, reverse=True)
+
+
+def _started(rec: dict) -> float:
+    try:
+        return float(rec.get("started") or 0)
+    except (TypeError, ValueError, OverflowError):  # text or a list, from a damaged record or an instance
+        return 0.0
 
 
 def experiment_of(record: dict) -> tuple[str, str]:
@@ -692,14 +747,14 @@ def _read_experiments_for_write(path: Path) -> tuple[dict, bool]:
     return {str(n): dict(c) for n, c in found.items() if isinstance(c, dict)}, False
 
 
-def _move_experiments_aside(path: Path) -> Path:
-    """The unreadable file renamed to `_experiments.unreadable-<YYYYmmdd-HHMMSS>.json` (a number added when that name
-    is taken), as votes.py keeps an unreadable votes file. Callers hold the lock."""
+def _move_aside(path: Path) -> Path:
+    """The unreadable file renamed to `_experiments.unreadable-<YYYYmmdd-HHMMSS>.json` (the hidden lists likewise; a
+    number added when that name is taken), as votes.py keeps an unreadable votes file. Callers hold the lock."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    target, n = path.with_name(f"_experiments.unreadable-{stamp}.json"), 1
+    target, n = path.with_name(f"{path.stem}.unreadable-{stamp}.json"), 1
     while target.exists():
         n += 1
-        target = path.with_name(f"_experiments.unreadable-{stamp}-{n}.json")
+        target = path.with_name(f"{path.stem}.unreadable-{stamp}-{n}.json")
     _replace(path, target)
     return target
 
@@ -732,7 +787,7 @@ def save_experiment_ex(name: str, choices: dict, root: Path | None = None,
         moved = None
         if corrupt:
             try:
-                moved = _move_experiments_aside(path).name
+                moved = _move_aside(path).name
             except OSError as e:  # it cannot be kept, so it is not replaced
                 raise ExperimentsUnreadable(path, str(e)) from e
         everything[name] = kept
@@ -781,6 +836,24 @@ def set_label(run_id: str, label: str, root: Path | None = None) -> bool:
     rec["label"] = label.strip()
     _write(path, rec)
     return True
+
+
+def _hidden_for_write(path: Path, kind: type):
+    """A hidden list (`kind`: list or dict) for a change that is written back; None when it cannot be read now: written
+    then, every run removed earlier would come back. A damaged file is kept aside (_move_aside)."""
+    try:
+        try:
+            data = storage.read_json(path, kind())
+        except ValueError:
+            data = None
+        if not isinstance(data, kind):
+            log.warning("%s could not be read. It is kept as %s and a new one is started.", path.name,
+                        _move_aside(path).name)
+            data = kind()
+    except OSError as e:
+        log.warning("Nothing was removed from the runs list: %s cannot be read now (%s). Try again.", path.name, e)
+        return None
+    return data
 
 
 def hidden_vast(root: Path | None = None) -> set[str]:
@@ -848,11 +921,14 @@ def folder_hidden(folder, hidden: dict[str, str], status: dict | None = None) ->
 def hide_folders(folders, root: Path | None = None) -> int:
     """Put job folders on the hidden list: the new UI's runs list leaves them out and import_jobs makes no run of
     them, until a new run is trained in them or Import old runs is pressed (unhide_folders). Nothing in the folders
-    is touched. Returns how many were added; 0 when the history folder cannot be written."""
+    is touched. Returns how many were added; 0 when the history folder cannot be written or the list cannot be read."""
     root = history_dir() if root is None else root
     if not _can_write(root):
         return 0
-    hidden = hidden_folders(root)
+    folders = list(folders)
+    hidden = _hidden_for_write(root / HIDDEN_FOLDERS, dict) if folders else {}
+    if hidden is None:
+        return 0
     n = 0
     for folder in folders:
         try:
@@ -895,14 +971,17 @@ def imported_from(rec: dict) -> Path | None:
 def delete_runs(run_ids: list[str], root: Path | None = None) -> int:
     """Remove runs from the history (the record and the probe thumbnails). A vast.ai run's id is also put on the
     hidden list, so the next import of the Fleet's records leaves it out; the Fleet's record and the downloaded files
-    are never touched."""
+    are never touched. Returns how many were removed; 0 when the hidden list cannot be read now (nothing is removed)."""
     root = history_dir() if root is None else root
     n = 0
     if not _can_write(root):
         return 0
     vast = [r for r in run_ids if str(r).startswith(VAST_PREFIX)]
     if vast:
-        _write(root / HIDDEN_VAST, sorted(hidden_vast(root) | set(vast)))
+        hidden = _hidden_for_write(root / HIDDEN_VAST, list)
+        if hidden is None:
+            return 0
+        _write(root / HIDDEN_VAST, sorted({str(x) for x in hidden} | set(vast)))
     for rid in run_ids:
         p = root / f"{rid}.json"
         if p.is_file() and p.parent == root:
@@ -954,17 +1033,20 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
         if ("probe_images" not in r or "probe_raw" not in r or "sweeps" not in r or "maps" not in r
                 or "config_all" not in r):
             incomplete.setdefault(r["job"], []).append(r)
-    added = 0
-    for status_path in status_files(output) if output.is_dir() else []:
+
+    def one(status_path: Path) -> dict | None:
+        """The record to write for this job folder, new or updated; None when there is nothing to do."""
         job_dir = status_path.parent
         if any(part in SCAN_DIRS for part in job_dir.relative_to(output).parts):
-            continue
+            return None
         cfg_path = job_dir / "config.yaml"
         try:
             status = json.loads(status_path.read_text(encoding="utf-8"))
             cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
         except (OSError, ValueError, yaml.YAMLError):
-            continue
+            return None
+        if not isinstance(status, dict) or not isinstance(cfg, dict):
+            return None
         job = cfg.get("job_name") or job_dir.name
         changed = False
         series = probe_series(status.get("probes") or [], race_names(status))
@@ -1000,13 +1082,11 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
                 rec["config_all"] = cfg
                 changed = True
         if changed:
-            _write(root / f"{rec['id']}.json", rec)
-            added += 1
-            continue
+            return rec
         if job in have:
-            continue
+            return None
         if folder_hidden(job_dir, hidden, status):
-            continue  # removed from the runs list by the user: no run is made of it again (unhide_folders)
+            return None  # removed from the runs list by the user: no run is made of it again (unhide_folders)
         try:
             from .config import TrainConfig
 
@@ -1018,12 +1098,23 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
         record = build_record({**cfg, "job_name": job}, arch, new_run_id(job, started) + "-imported", started, status,
                               state, updated, folder=job_dir)
         record["job_dir"] = str(job_dir.resolve())
-        if has_data(record):
-            record["probe_images"] = keep_probe_images(record["id"], status, root)
-            if keep_maps(record["id"], job_dir, root):
-                record["maps"] = True
+        if not has_data(record):
+            return None
+        record["probe_images"] = keep_probe_images(record["id"], status, root)
+        if keep_maps(record["id"], job_dir, root):
+            record["maps"] = True
+        return record
+
+    added = 0
+    for status_path in status_files(output) if output.is_dir() else []:
+        try:
+            record = one(status_path)
+        except Exception as e:  # noqa: BLE001 - one damaged job folder never stops the others
+            log.warning("The run in %s could not be imported: %s: %s", status_path.parent, type(e).__name__, e)
+            continue
+        if record is not None:
             _write(root / f"{record['id']}.json", record)
-            have.add(job)
+            have.add(record["job"])
             added += 1
     if added:
         storage.write_marker(root, "history")
@@ -1078,17 +1169,17 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
     if not fleet_dir.is_dir() or not _can_write(root):
         return 0
     hidden = hidden_vast(root)
-    added = 0
-    for path in sorted(fleet_dir.glob("*.json")):
+
+    def one(path: Path) -> bool:
         try:
-            fr = json.loads(path.read_text(encoding="utf-8"))
+            fr = _finite(json.loads(path.read_text(encoding="utf-8")))  # (an instance can report Infinity)
         except (OSError, ValueError):
-            continue
+            return False
         if not isinstance(fr, dict) or not fr.get("key"):
-            continue
+            return False
         run_id = VAST_PREFIX + re.sub(r"[^A-Za-z0-9._-]+", "_", str(fr["key"]))
         if run_id in hidden:
-            continue
+            return False
         folder = Path(fr["folder"]) if fr.get("folder") else None
         if folder is not None and not folder.is_dir():
             folder = None
@@ -1097,19 +1188,18 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
                  _mtime(status_path) if status_path else 0, sorted(fr.get("downloaded") or []),
                  str(folder or "")]  # the folder too: moving the downloads imports the run again
         out_path = root / f"{run_id}.json"
-        old: dict = {}
         try:
-            old = json.loads(out_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-        if not isinstance(old, dict):
+            old = read_object(out_path)
+        except ValueError:
             old = {}
+        except OSError:  # held by another program: written now, its label would be lost (the next import repeats it)
+            return False
         if (old.get("source") or {}).get("stamp") == stamp:
-            continue
+            return False
         status, cfg, downloaded_status = None, None, None
         if status_path and status_path.is_file():
             try:
-                st = json.loads(status_path.read_text(encoding="utf-8"))
+                st = _finite(json.loads(status_path.read_text(encoding="utf-8")))
                 if isinstance(st, dict):
                     downloaded_status = st
                     if st.get("probes"):
@@ -1143,7 +1233,7 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
         record = build_record(cfg, arch, run_id, started, status, VAST_STATES.get(fr.get("state"), "stopped"),
                               fr.get("ended") or fr.get("modified") or started, folder=folder)
         if not has_data(record):
-            continue
+            return False
         record["job_dir"] = str(folder) if folder else ""
         record["source"] = {"kind": "vast", "instance": fr.get("instance"), "gpu": fr.get("gpu"), "key": fr["key"],
                             "stamp": stamp}
@@ -1155,8 +1245,15 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
         try:
             _write(out_path, record)
         except OSError:
-            continue
-        added += 1
+            return False
+        return True
+
+    added = 0
+    for path in sorted(fleet_dir.glob("*.json")):
+        try:
+            added += one(path)
+        except Exception as e:  # noqa: BLE001 - what an instance sent can be damaged: only that run is left out
+            log.warning("The vast.ai run in %s could not be imported: %s: %s", path.name, type(e).__name__, e)
     if added:
         storage.write_marker(root, "history")
     return added

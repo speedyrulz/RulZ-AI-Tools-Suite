@@ -115,7 +115,10 @@ def _finite(v) -> float | None:
     """A score, median or cutoff as a finite float, else None (a string, NaN, Infinity, a list)."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    v = float(v)
+    try:
+        v = float(v)
+    except OverflowError:  # (an integer of more than 308 digits)
+        return None
     return v if math.isfinite(v) else None
 
 
@@ -163,7 +166,7 @@ def load_scores(folder, kind: str = "face") -> dict | None:
             continue
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # (RecursionError: nested very deep)
             log.warning("Could not read %s", p)
             continue
         # The file is not trusted: every name passes safe_name before it is joined to the folder (a UNC or ".."

@@ -170,9 +170,9 @@ run and the light/dark switch.
 - **The classic UI** moved to http://127.0.0.1:7870/classic: **Open the classic UI** in the new UI's gear menu goes
   there, and **Back to the new UI** in the classic header returns. It works exactly as before.
 - **Runs, datasets, the queue and saved configs are the same in both.**
-- **Other names for this PC.** The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale
-  name; if you reach the Trainer through another name (a reverse proxy, say), add that name to the environment
-  variable `RULZ_ALLOWED_HOSTS` (comma-separated); without it, that name opens the classic UI.
+- **Other names for this PC.** The Trainer, the classic UI included, answers only to `localhost`, IP addresses, this
+  PC's name and its Tailscale name. If you reach it through another name (a reverse proxy, say), add that name to the
+  environment variable `RULZ_ALLOWED_HOSTS` (comma-separated) and restart it; without it, that name gets an error page.
 - **For developers:** its rules are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
 
 **What changed in the new UI, version by version.** It was a preview from 4.72.0 to 4.170. Newest first:
