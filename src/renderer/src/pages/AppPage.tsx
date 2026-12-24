@@ -38,7 +38,7 @@ import { WorksWithList } from '../components/WorksWith'
 import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '../components/ui'
 import { invoke } from '../lib/api'
 import { cn, formatBytes, formatDate, formatVersion } from '../lib/format'
-import { act, isActive, useApps } from '../stores/apps'
+import { act, isActive, openLink, useApps } from '../stores/apps'
 
 /** The app's launch switches (catalog launch.options), saved in the launcher's settings. */
 function LaunchOptions({ view }: { view: AppView }) {
@@ -328,7 +328,7 @@ export function AppPage({
                 {app.repo && (
                   <MenuItem
                     icon={<Github />}
-                    onSelect={() => void invoke('shell:openExternal', githubUrl(app)!)}
+                    onSelect={() => openLink(githubUrl(app)!)}
                   >
                     View on GitHub
                   </MenuItem>
@@ -446,7 +446,7 @@ export function AppPage({
                 <Row label="Source">
                   <button
                     className="cursor-pointer text-left break-all text-link hover:underline"
-                    onClick={() => void invoke('shell:openExternal', githubUrl(app)!)}
+                    onClick={() => openLink(githubUrl(app)!)}
                   >
                     {app.repo}/{app.path} <ExternalLink className="inline size-3 align-[-1px]" />
                   </button>

@@ -1,9 +1,10 @@
 import { AlertTriangle, ArrowRight, BookOpen, FolderOpen, Info, Wand2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { refFor, statusFor } from '@shared/requirements'
 import type { AppView, InstallOptions, RequirementStatus } from '@shared/types'
 import { missingNeeded } from '@shared/worksWith'
-import { invoke } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
 import { formatBytes } from '../lib/format'
 import { act, useApps } from '../stores/apps'
 import { RequirementList } from './Requirements'
@@ -47,7 +48,12 @@ export function InstallDialog({
           components: (current.components ?? []).filter((c) => c.default).map((c) => c.id),
           launchAfter: true,
           installPrerequisites: true
-        })
+        }),
+      (e) => {
+        if (!alive) return
+        toast.error(errorMessage(e))
+        onClose()
+      }
     )
     return () => {
       alive = false

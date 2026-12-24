@@ -106,7 +106,7 @@ A sender that runs with `RULZ_BACKGROUND` (1, true, yes or on, any case) adds `"
 3. It checks that the paths exist and are of the right sort, and asks. A link or junction counts as what it leads to.
    Every look at a drive has a time limit.
 4. After a yes it writes the hand-over file and makes sure the app is running:
-   - **Trainer, Studio** (one copy each): start it as Launch does. A running copy comes forward.
+   - **Trainer, Render** (one copy each): start it as Launch does. A running copy comes forward.
    - **Preparer, Captioner** (a second start opens a second window): when one runs already, wait up to 8 seconds for it
      to take the file; otherwise start the app. A copy the launcher itself started less than 60 seconds ago is still
      coming up, and is not started again.
@@ -143,7 +143,7 @@ Development, demo and test runs never write into the real `send` folder, so they
    - **Trainer**: keeps the folder in memory and shows "Folder sent from <app>" with **Use as dataset** and **Dismiss**
      in both UIs, on local pages only. Nothing in the draft changes before the click. The first answer counts for every
      tab.
-   - **Studio**: opens Create, reads the server's LoRA list again and adds the LoRA by its name. When the server does
+   - **Render**: opens Create, reads the server's LoRA list again and adds the LoRA by its name. When the server does
      not list it, or the recipe's model does not fit, it says so. It never starts a render.
 
 ## Copies of the module

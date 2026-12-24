@@ -1,7 +1,7 @@
 import { ArrowUpCircle, ExternalLink, Loader2 } from 'lucide-react'
 import { invoke } from '../lib/api'
 import { formatBytes } from '../lib/format'
-import { act, isActive, useApps } from '../stores/apps'
+import { act, isActive, openLink, useApps } from '../stores/apps'
 import { Button, Dialog, ProgressBar } from './ui'
 
 /** Offered at startup when GitHub has a newer launcher. Install downloads it, closes the launcher and reopens it. */
@@ -73,7 +73,7 @@ export function SelfUpdateDialog() {
           <p>Updating closes the launcher, installs the new version over this one and opens it again. Your installed apps and settings stay as they are.</p>
           <button
             className="inline-flex cursor-pointer items-center gap-1 text-link hover:underline"
-            onClick={() => void invoke('shell:openExternal', update.notesUrl)}
+            onClick={() => openLink(update.notesUrl)}
           >
             See what&apos;s new <ExternalLink className="size-3" />
           </button>

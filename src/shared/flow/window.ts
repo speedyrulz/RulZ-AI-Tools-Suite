@@ -108,6 +108,8 @@ export interface ItemView {
   from: string | null
   /** The text of its caption with the user's correction applied, at most 4,000 characters; null when it has none. */
   caption: string | null
+  /** The caption is longer than that: it cannot be corrected here, because the rest of it would be lost. */
+  captionCut: boolean
   /** What a check found wrong with its caption (`caption.problems` of the item, short sentences); empty when nothing. */
   problems: string[]
   /** A picture at most 512 pixels on its longer side, and the picture itself. Only PNG, JPEG, WebP, GIF and BMP. */
