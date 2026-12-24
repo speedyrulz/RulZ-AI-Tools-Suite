@@ -1,3 +1,6 @@
 PySide6>=6.7
 opencv-python>=4.8.1.78
 numpy>=1.26
+# HEIC and AVIF pictures. The app starts without these two (see rulz/heif.py, which has the same versions).
+pillow>=11.3
+pillow-heif>=1.8

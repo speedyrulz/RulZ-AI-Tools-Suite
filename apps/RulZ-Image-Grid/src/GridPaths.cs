@@ -14,6 +14,8 @@ namespace RulZImageGrid
     {
         internal static Func<string, bool> Exists = File.Exists;
         internal static Func<string, Stream> OpenRead = File.OpenRead;
+        /// <summary>For the texts in and beside an image: also when another program has the file open for writing, and without keeping that one from it.</summary>
+        internal static Func<string, Stream> OpenShared = p => new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
     }
 
     /// <summary>

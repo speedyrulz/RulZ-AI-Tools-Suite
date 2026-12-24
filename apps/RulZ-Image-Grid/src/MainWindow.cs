@@ -34,10 +34,12 @@ namespace RulZImageGrid
         internal TextBlock zoomText;
         internal readonly TextBlock statusText = Ui.Dim(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis });
         readonly List<Image> tileImages = new List<Image>(); // the canvas's first children, in the images' order
+        readonly List<Image> detailImages = new List<Image>(); // after them, in the same order: the details under the images; none without
         readonly List<TextBlock> colHeaders = new List<TextBlock>(), rowHeaders = new List<TextBlock>(); // after them, in this order
         SolidColorBrush textBrush; // the grid's text colour; kept while it stays the same, so kept headers aren't redrawn
         Rectangle selRect, dropMarker, fileDropMarker;
         GapLayer gapLayer; // the outlines of the empty slots; null when there are none
+        OutlineLayer outlineLayer; // the lines around the detail's area on the images; null without details under them
         Image ghost;
         TranslateTransform ghostAt; // moves the ghost without arranging every tile again
         double zoom = 1; // 1 = an image pixel per screen pixel (at Windows' 100%), whatever the page size
@@ -72,7 +74,9 @@ namespace RulZImageGrid
         internal IntBox columnsBox, paddingBox, captionFontBox, captionLinesBox, labelFontBox;
         internal CheckBox captionsCheck, colLabelsCheck, rowLabelsCheck, upscaleCheck, keepCheck;
         internal TextBox colLabelsBox, rowLabelsBox;
-        internal ComboBox bgCombo, textColorCombo;
+        internal ComboBox bgCombo, textColorCombo, rowHeightCombo, cropCombo, detailCombo;
+        internal CheckBox detailOutlineCheck;
+        internal Button clearDetailButton;
 
         // state
         int selected = -1;
@@ -93,6 +97,10 @@ namespace RulZImageGrid
             ("Black", Colors.Black, false),
             ("Transparent (PNG)", Colors.Transparent, true),
         };
+
+        // In the order of CropShapes.All.
+        internal static readonly string[] CropNames = CropShapes.All.Select(s => s.W == 0 ? "Off" : s.Name).ToArray();
+        internal static readonly string[] RowHeightNames = { "Same for every row", "Fit each row" };
 
         internal const string StartHint =
             "Drag images onto the window or click Add Images… Drag tiles to rearrange. Double-click a header or a file name to change it.";
@@ -169,6 +177,7 @@ namespace RulZImageGrid
                 columnsTimer.Stop();
                 RememberLayout();
                 sharpenCancel?.Cancel();
+                copyCancel?.Cancel();
                 ui.Teardown();
             };
 
@@ -291,6 +300,26 @@ namespace RulZImageGrid
             textColorCombo.SelectionChanged += (s, e) => Change("text color", () => S.TextColorMode = textColorCombo.SelectedIndex);
 
             upscaleCheck = Check("Enlarge smaller images to fill tiles", S.Upscale, v => Change("enlarging smaller images", () => S.Upscale = v));
+
+            rowHeightCombo = new ComboBox { Width = Theme.NewLook ? 186 : 156 }; // its longest choice needs a little more room
+            foreach (var n in RowHeightNames) rowHeightCombo.Items.Add(n);
+            rowHeightCombo.SelectedIndex = S.FitRows ? 1 : 0;
+            rowHeightCombo.SelectionChanged += (s, e) => Change("row height", () => S.FitRows = rowHeightCombo.SelectedIndex == 1);
+
+            cropCombo = new ComboBox { Width = Theme.NewLook ? 168 : 150 };
+            foreach (var n in CropNames) cropCombo.Items.Add(n);
+            cropCombo.SelectedIndex = CropShapes.Known(S.CropShape);
+            cropCombo.SelectionChanged += (s, e) => Change("crop to shape", () => S.CropShape = cropCombo.SelectedIndex);
+
+            detailCombo = new ComboBox { Width = Theme.NewLook ? 204 : 166 };
+            foreach (var n in DetailPlaceNames) detailCombo.Items.Add(n);
+            detailCombo.SelectedIndex = S.DetailInstead ? 1 : 0;
+            detailCombo.SelectionChanged += (s, e) => Change("place of the detail", () => S.DetailInstead = detailCombo.SelectedIndex == 1);
+            detailOutlineCheck = Check(DetailOutlineName, S.DetailOutline, v => Change("red outline", () => S.DetailOutline = v));
+            clearDetailButton = Ui.Button("Clear detail", (s, e) => ClearDetail());
+            foreach (var c in new FrameworkElement[] { detailCombo, detailOutlineCheck, clearDetailButton }) ToolTipService.SetShowOnDisabled(c, true);
+            ShowDetailState();
+
             captionsCheck = Check("Show file name under each image", S.ShowCaptions, v => Change("showing file names", () => S.ShowCaptions = v));
             captionFontBox = new IntBox((int)S.CaptionFont, Limits.MinFont, Limits.MaxFont, step);
             captionFontBox.ValueChanged += v => Change("file name size", () => { S.CaptionFont = v; S.UserSized = true; }, true);
@@ -347,6 +376,11 @@ namespace RulZImageGrid
                 bgCombo.SelectedIndex = BackgroundIndex();
                 textColorCombo.SelectedIndex = Math.Max(0, Math.Min(3, S.TextColorMode));
                 upscaleCheck.IsChecked = S.Upscale;
+                rowHeightCombo.SelectedIndex = S.FitRows ? 1 : 0;
+                cropCombo.SelectedIndex = CropShapes.Known(S.CropShape);
+                detailCombo.SelectedIndex = S.DetailInstead ? 1 : 0;
+                detailOutlineCheck.IsChecked = S.DetailOutline;
+                ShowDetailState();
                 captionsCheck.IsChecked = S.ShowCaptions;
                 captionFontBox.SetSilently((int)S.CaptionFont);
                 captionLinesBox.SetSilently(S.CaptionLines);
@@ -367,11 +401,15 @@ namespace RulZImageGrid
 
         /// <summary>
         /// Puts the empty slots at the end right, after a change of the cells: none without Keep rows and columns, and
-        /// whole rows with it. A grid without any image left is an empty grid.
+        /// whole rows with it. A grid without any image left is an empty grid, and a detail goes with the images it was marked for.
         /// </summary>
         void Tidy()
         {
-            if (cells.All(c => c.IsEmpty)) cells.Clear();
+            if (cells.All(c => c.IsEmpty))
+            {
+                cells.Clear();
+                S.Detail = null;
+            }
             else if (S.KeepPlaces) while (cells.Count % S.Columns != 0) cells.Add(Cell.Gap());
             else DropLastGaps();
         }
@@ -476,6 +514,8 @@ namespace RulZImageGrid
             Add("From folders…", true, "Line up the images of several folders in rows or columns", BrowseForFolders);
             Add("Swap rows and columns", CanSwap, RowCount > Limits.Columns ? $"This grid has {RowCount:N0} rows, and a grid has at most {Limits.Columns} columns"
                 : "Turn the grid on its side, labels included", SwapRowsAndColumns);
+            Add("By numbers in the names…", ImageCount > 1, "Line up the images by what changes in their file names, such as step and sample number", ArrangeByNumbers);
+            Add("Text from generation settings…", ImageCount > 0, "Write the seed, steps, model and more under the images, read from what RulZ Studio, ComfyUI or Automatic1111 stored with them", TextFromSettings);
             Add("Sort A–Z", ImageCount > 1 || cells.Any(c => c.IsEmpty), "Sort by file name (img2 before img10) and close the gaps", SortByName);
             return menu;
         }
@@ -499,6 +539,8 @@ namespace RulZImageGrid
                 m.Click += (s, e) => act();
                 menu.Items.Add(m);
             }
+            Add("Copy grid", cells.Count > 0, "Ctrl+C", $"Copy the finished grid as one image, to paste in another app. A copy has at most {ClipboardImages.MaxCopyPixels / 1_000_000:N0} megapixels", CopyGrid);
+            Add("Paste", true, "Ctrl+V", "Add the copied images, or the picture that was copied in another app", Paste);
             Add("Save grid", CanSaveGrid, "Ctrl+S", "Save the grid to a file, to go on with it later. The file remembers where the images are, not the images themselves", SaveGrid);
             Add("Save grid as…", CanSaveGrid, "", "Save the grid to another file", SaveGridAs);
             Add("Open grid…", true, "", "Open a saved grid in place of this one", BrowseForGrid);
@@ -569,9 +611,9 @@ namespace RulZImageGrid
         /// <summary>Scales text and padding to suit the image size so they're readable at 100%.</summary>
         void AutoSize()
         {
-            var images = cells.Where(c => !c.IsEmpty).Select(c => c.Image).ToList();
-            if (images.Count == 0) return;
-            double cellW = images.Max(i => i.PixelW), cellH = images.Max(i => i.PixelH);
+            var shown = cells.Where(c => !c.IsEmpty).Select(c => CropShapes.Area(c.Image.PixelW, c.Image.PixelH, S.CropShape)).ToList();
+            if (shown.Count == 0) return;
+            double cellW = shown.Max(a => a.Width), cellH = shown.Max(a => a.Height);
             int caption = (int)Math.Max(12, Math.Min(600, Math.Round(cellH * 0.05)));
             S.CaptionFont = caption;
             S.LabelFont = Math.Round(caption * 1.25);
@@ -611,13 +653,15 @@ namespace RulZImageGrid
             // The picture elements and the headers are kept and put right below: making hundreds of new ones took most of
             // a rebuild. Everything after them (file names, outlines) is made again.
             bool any = cells.Count > 0;
-            int keptEnd = tileImages.Count + colHeaders.Count + rowHeaders.Count;
+            int keptEnd = tileImages.Count + detailImages.Count + colHeaders.Count + rowHeaders.Count;
             canvas.Children.RemoveRange(keptEnd, canvas.Children.Count - keptEnd);
-            Trim(rowHeaders, tileImages.Count + colHeaders.Count, any && S.ShowRowLabels ? layout.Rows : 0);
-            Trim(colHeaders, tileImages.Count, any && S.ShowColLabels ? layout.Cols : 0);
+            Trim(rowHeaders, tileImages.Count + detailImages.Count + colHeaders.Count, any && S.ShowRowLabels ? layout.Rows : 0);
+            Trim(colHeaders, tileImages.Count + detailImages.Count, any && S.ShowColLabels ? layout.Cols : 0);
+            Trim(detailImages, tileImages.Count, layout.DetailUnder ? cells.Count : 0);
             Trim(tileImages, 0, cells.Count);
             selRect = dropMarker = fileDropMarker = null;
             gapLayer = null;
+            outlineLayer = null;
             ghost = null;
             ghostAt = null;
             ScheduleSharpen();
@@ -626,6 +670,7 @@ namespace RulZImageGrid
             ui.EmptyHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             canvasHolder.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             UpdateInfo();
+            ShowDetailState();
             if (empty)
             {
                 UpdateSelection(); // nothing is selected any more: the layout turns Remove off
@@ -640,35 +685,26 @@ namespace RulZImageGrid
 
             for (int i = 0; i < cells.Count; i++)
             {
-                var r = TileRect(i);
-                Image img;
-                if (i < tileImages.Count) img = tileImages[i];
-                else
-                {
-                    img = new Image { Stretch = Stretch.Fill };
-                    RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                    tileImages.Add(img);
-                    canvas.Children.Insert(i, img);
-                }
-                img.Source = SourceFor(i);
-                img.Width = r.Width;
-                img.Height = r.Height;
-                Canvas.SetLeft(img, r.X);
-                Canvas.SetTop(img, r.Y);
+                var parts = PartsOf(i);
+                PlacePicture(tileImages, 0, i, parts, 0);
+                if (layout.DetailUnder) PlacePicture(detailImages, tileImages.Count, i, parts, 1);
             }
+            int pictures = tileImages.Count + detailImages.Count;
 
             if (S.ShowColLabels)
-                for (int c = 0; c < layout.Cols; c++) PlaceHeader(colHeaders, tileImages.Count, true, c, layout.ColHeaderRect(c));
+                for (int c = 0; c < layout.Cols; c++) PlaceHeader(colHeaders, pictures, true, c, layout.ColHeaderRect(c));
 
             if (S.ShowRowLabels)
                 for (int r = 0; r < layout.Rows; r++)
                 {
                     var hr = layout.RowHeaderRect(r);
                     double lineH = layout.LabelLineH;
-                    PlaceHeader(rowHeaders, tileImages.Count + colHeaders.Count, false, r,
+                    PlaceHeader(rowHeaders, pictures + colHeaders.Count, false, r,
                         new Rect(hr.X, hr.Y + (hr.Height - lineH) / 2, hr.Width, lineH));
                 }
 
+            if (layout.DetailUnder && S.DetailOutline)
+                canvas.Children.Add(outlineLayer = new OutlineLayer(layout, cells.ToArray(), id => thumbs.ContainsKey(id)));
             // The texts under the images are drawn in one pass, the way the export draws them: one TextBlock per tile made
             // a rebuild of a few hundred images take several times longer.
             if (S.ShowCaptions)
@@ -679,6 +715,29 @@ namespace RulZImageGrid
             UpdateSelection();
             if (autoFit) FitZoom(); else UpdateStrokes();
             LoadPreviews();
+        }
+
+        /// <summary>
+        /// Puts the picture element of one part of a tile right, making it first if the list (from canvas child <paramref name="at"/>)
+        /// has none for the tile yet.
+        /// </summary>
+        void PlacePicture(List<Image> list, int at, int i, PicturePart[] parts, int n)
+        {
+            Image img;
+            if (i < list.Count) img = list[i];
+            else
+            {
+                img = new Image { Stretch = Stretch.Fill };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                list.Add(img);
+                canvas.Children.Insert(at + i, img);
+            }
+            var r = n < parts.Length ? parts[n].At : layout.CellRect(i); // an empty slot: there is no picture in it
+            img.Source = SourceFor(i, parts, n);
+            img.Width = r.Width;
+            img.Height = r.Height;
+            Canvas.SetLeft(img, r.X);
+            Canvas.SetTop(img, r.Y);
         }
 
         /// <summary>Drops the elements past the first <paramref name="keep"/> of a list whose first one is the canvas's child number <paramref name="at"/>.</summary>
@@ -794,7 +853,8 @@ namespace RulZImageGrid
                 Cols = layout.Cols,
                 Rows = layout.Rows,
                 CellW = layout.CellW,
-                CellH = layout.CellH,
+                CellH = layout.HighestRowHeight,
+                LowH = layout.LowestRowHeight,
                 SavedW = layout.Width - (saved.ShowRowLabels ? 0 : layout.RowHeaderW),
                 SavedH = layout.Height - (saved.ShowColLabels ? 0 : layout.ColHeaderH),
             });
@@ -882,7 +942,14 @@ namespace RulZImageGrid
         // ───────────────────────── sharper tiles when zoomed in ─────────────────────────
         // Each image keeps only a small preview (ImageLoader.ThumbSide). Tiles near the visible area that are shown
         // bigger than their preview get a sharper copy loaded in the background; the copy is dropped again when
-        // the tile scrolls away or shrinks, so memory stays around one screenful.
+        // the tile scrolls away or shrinks, so memory stays around one screenful. Images are loaded whole, so with a crop or
+        // a detail that shows little of each it could be many times that: then SharpBytes is the limit.
+
+        /// <summary>The most that the sharp copies take together where parts of images are shown; the ones furthest from the middle keep their preview.</summary>
+        internal static long SharpBytes = 512L << 20;
+
+        /// <summary>With headroom, so the next few zoom steps don't each need a reload.</summary>
+        static int SharpWidth(int need, ImageRecord image) => Math.Min(image.PixelW, (int)Math.Ceiling(need * 1.5));
 
         void ScheduleSharpen()
         {
@@ -915,25 +982,42 @@ namespace RulZImageGrid
         int IndexOf(int id) => id == 0 ? -1 : cells.FindIndex(c => c.Id == id);
         int SelectedId => selected >= 0 && selected < cells.Count ? cells[selected].Id : 0; // 0: none; ids start at 1
 
-        /// <summary>Where a tile's image goes; the whole cell for an empty slot.</summary>
-        Rect TileRect(int i) => layout.ImageRect(i, cells[i].Image?.PixelW ?? 0, cells[i].Image?.PixelH ?? 0);
+        /// <summary>
+        /// The pieces of a tile's picture, each in a picture element of its own: the first in <see cref="tileImages"/> and the one
+        /// under it, if any, in <see cref="detailImages"/>. None for an empty slot.
+        /// </summary>
+        PicturePart[] PartsOf(int i) => layout.Parts(i, cells[i].Image?.PixelW ?? 0, cells[i].Image?.PixelH ?? 0);
 
-        /// <summary>What a tile shows: its sharp copy, its preview, or a placeholder until that is loaded again. Nothing in an empty slot.</summary>
-        ImageSource SourceFor(int i)
+        /// <summary>All of a tile's picture, from its first part to its last.</summary>
+        static Rect Around(PicturePart[] parts)
         {
-            if (cells[i].IsEmpty) return null;
+            var r = parts[0].At;
+            for (int n = 1; n < parts.Length; n++) r.Union(parts[n].At);
+            return r;
+        }
+
+        /// <summary>
+        /// What one part of a tile shows: its piece of the sharp copy or of the preview, or a placeholder until that is loaded
+        /// again. Nothing in an empty slot.
+        /// </summary>
+        ImageSource SourceFor(int i, PicturePart[] parts, int n)
+        {
+            if (n >= parts.Length) return null;
             int id = cells[i].Id;
-            if (sharp.TryGetValue(id, out var b) || thumbs.TryGetValue(id, out b)) return b;
+            var elements = n == 0 ? tileImages : detailImages;
+            if (sharp.TryGetValue(id, out var b) || thumbs.TryGetValue(id, out b)) return parts[n].From(b, i < elements.Count ? elements[i].Source : null);
             unreadable.TryGetValue(id, out string why);
             if (cells[i].Image.Refused) why = NetworkImage;
-            var r = TileRect(i);
-            return Placeholder(r.Width, r.Height, why);
+            return Placeholder(parts[n].At.Width, parts[n].At.Height, n == 0 ? why : null); // once is enough
         }
 
         void RefreshTile(int id)
         {
             int i = IndexOf(id);
-            if (i >= 0 && i < tileImages.Count) tileImages[i].Source = SourceFor(i);
+            if (i < 0 || i >= tileImages.Count) return;
+            var parts = PartsOf(i);
+            tileImages[i].Source = SourceFor(i, parts, 0);
+            if (i < detailImages.Count) detailImages[i].Source = SourceFor(i, parts, 1);
         }
 
         /// <summary>A plain tile in the theme's colours, with what is wrong with its file, if anything is.</summary>
@@ -986,7 +1070,7 @@ namespace RulZImageGrid
                     string why = null;
                     int orientation = 1;
                     try { (bmp, orientation) = PreviewLoad(image); }
-                    catch (ShapeChangedException) { why = "Its shape changed"; }
+                    catch (ShapeChangedException) { why = ShapeChanged; }
                     catch (Exception) { why = Disk.Exists(image.Path) ? "Can't be opened" : NotFound; }
                     Dispatcher.BeginInvoke(new Action(() => PreviewLoaded(id, orientation, bmp, why)));
                     return true;
@@ -1012,6 +1096,7 @@ namespace RulZImageGrid
                 if (bmp != null) thumbs[id] = bmp;
                 else unreadable[id] = why;
                 RefreshTile(id);
+                outlineLayer?.InvalidateVisual(); // the area can be shown on it now
                 ScheduleSharpen();
             }
             LoadPreviews();
@@ -1020,7 +1105,7 @@ namespace RulZImageGrid
         void RefreshSharpness()
         {
             sharpenTimer.Stop();
-            var want = new Dictionary<int, int>(); // cell id → on-screen width in device pixels
+            var want = new Dictionary<int, int>(); // cell id → the width its image needs for the tile on screen, in device pixels
             var distance = new Dictionary<int, double>(); // cell id → how far from the middle of the view; the ones out of view last
             if (layout != null && cells.Count > 0 && canvasHolder.IsVisible && scroller.ViewportWidth > 0)
             {
@@ -1037,16 +1122,30 @@ namespace RulZImageGrid
                 for (int i = 0; i < cells.Count; i++)
                 {
                     if (cells[i].IsEmpty) continue;
-                    var r = TileRect(i);
+                    var parts = PartsOf(i);
+                    var r = Around(parts);
                     var image = cells[i].Image;
                     if (!r.IntersectsWith(view) || !thumbs.TryGetValue(cells[i].Id, out var thumb) || thumb.PixelWidth >= image.PixelW) continue;
-                    int need = (int)Math.Ceiling(r.Width * Zoom * dpi);
+                    int need = parts.Max(p => p.WidthToLoad(p.At.Width * Zoom * dpi)); // of the whole image, as that is what is loaded
                     // A full-size copy is as sharp as the tile gets, even shown bigger than that; asking for more made
                     // every scroll or zoom reload it.
                     if (need <= thumb.PixelWidth) continue;
-                    want[cells[i].Id] = Math.Min(need, image.PixelW);
+                    want[cells[i].Id] = need;
                     double dx = r.X + r.Width / 2 - inView.X - inView.Width / 2, dy = r.Y + r.Height / 2 - inView.Y - inView.Height / 2;
                     distance[cells[i].Id] = dx * dx + dy * dy + (r.IntersectsWith(inView) ? 0 : 1e18);
+                }
+            }
+
+            if (S.CropShape != 0 || S.Detail != null)
+            {
+                long left = SharpBytes;
+                bool first = true; // always gets its copy, however big
+                foreach (int id in want.Keys.OrderBy(k => distance[k]).ToList())
+                {
+                    var image = cells[IndexOf(id)].Image;
+                    left -= Renderer.BytesOf(image.PixelW, image.PixelH, SharpWidth(want[id], image));
+                    if (left < 0 && !first) want.Remove(id);
+                    first = false;
                 }
             }
 
@@ -1058,13 +1157,13 @@ namespace RulZImageGrid
                 RefreshTile(id);
             }
 
-            // Load with headroom so the next few zoom steps don't each need a reload; swap a copy that's far bigger
+            // Load with headroom; swap a copy that's far bigger
             // than needed (after zooming out a lot) for a smaller one. The tiles in view come first, from the middle out.
             var jobs = want
                 .Where(kv => !sharp.TryGetValue(kv.Key, out var b) || b.PixelWidth < kv.Value || b.PixelWidth > kv.Value * 4)
                 .OrderBy(kv => distance[kv.Key])
                 .Select(kv => (id: kv.Key, image: cells[IndexOf(kv.Key)].Image, need: kv.Value))
-                .Select(j => (j.id, j.image, width: Math.Min(j.image.PixelW, (int)Math.Ceiling(j.need * 1.5))))
+                .Select(j => (j.id, j.image, width: SharpWidth(j.need, j.image)))
                 .ToList();
             sharpenCancel?.Cancel(); // a running batch stops before its next image
             sharpenCancel = null;
@@ -1158,8 +1257,7 @@ namespace RulZImageGrid
         void PositionOutline(Rectangle rect, int idx, double thickness)
         {
             if (idx < 0 || layout == null) return;
-            var r = layout.CellRect(idx);
-            r.Height += layout.CaptionH;
+            var r = layout.SlotRect(idx);
             r.Inflate(thickness + 2 / Zoom, thickness + 2 / Zoom);
             rect.Width = r.Width;
             rect.Height = r.Height;
@@ -1208,10 +1306,11 @@ namespace RulZImageGrid
         void BeginDrag()
         {
             dragging = true;
-            var r = TileRect(dragIndex);
+            var parts = PartsOf(dragIndex);
+            var r = Around(parts);
             ghost = new Image
             {
-                Source = thumbs.TryGetValue(cells[dragIndex].Id, out var thumb) ? thumb : SourceFor(dragIndex),
+                Source = GhostPicture(dragIndex, parts),
                 Width = r.Width * 0.6,
                 Height = r.Height * 0.6,
                 Stretch = Stretch.Fill,
@@ -1224,9 +1323,30 @@ namespace RulZImageGrid
 
             dropMarker = NewDropMarker();
             canvas.Children.Add(dropMarker);
-            tileImages[dragIndex].Opacity = 0.3;
+            tileImages[dragIndex].Opacity = Dimmed;
+            if (dragIndex < detailImages.Count) detailImages[dragIndex].Opacity = Dimmed;
+            if (outlineLayer != null) outlineLayer.DimmedSlot = dragIndex;
             if (selRect != null) selRect.Visibility = Visibility.Collapsed;
             Cursor = Cursors.SizeAll;
+        }
+
+        internal const double Dimmed = 0.3; // how much of a tile stays in its place while it is dragged
+
+        /// <summary>What is dragged: the tile's preview, with its detail under it if it has one there.</summary>
+        ImageSource GhostPicture(int i, PicturePart[] parts)
+        {
+            bool loaded = thumbs.TryGetValue(cells[i].Id, out var thumb);
+            ImageSource Of(int n) => loaded ? parts[n].From(thumb) : SourceFor(i, parts, n);
+            if (parts.Length == 1) return Of(0);
+            var g = new DrawingGroup();
+            using (var dc = g.Open())
+            {
+                for (int n = 0; n < parts.Length; n++) dc.DrawImage(Of(n), parts[n].At);
+                if (loaded) DetailArea.DrawOutline(dc, layout, i, cells[i].Image.PixelW, cells[i].Image.PixelH);
+            }
+            var both = new DrawingImage(g);
+            both.Freeze();
+            return both;
         }
 
         /// <summary>The dashed red slot outline shown where a dragged tile or dropped files will go.</summary>
@@ -1295,7 +1415,8 @@ namespace RulZImageGrid
             Cursor = loading > 0 ? Cursors.Wait : null;
             if (ghost != null) { canvas.Children.Remove(ghost); ghost = null; ghostAt = null; }
             if (dropMarker != null) { canvas.Children.Remove(dropMarker); dropMarker = null; }
-            foreach (var img in tileImages) img.Opacity = 1;
+            foreach (var img in tileImages.Concat(detailImages)) img.Opacity = 1;
+            if (outlineLayer != null) outlineLayer.DimmedSlot = -1;
             if (canvas.IsMouseCaptured) canvas.ReleaseMouseCapture();
             UpdateSelection();
         }
@@ -1335,8 +1456,14 @@ namespace RulZImageGrid
             Add("Remove and leave a gap", S.KeepPlaces ? "Del" : "", () => LeaveGap(cell.Id));
             var show = Add("Show in File Explorer", "", () => ShowInExplorer(cell.Image.Path));
             show.IsEnabled = !cell.Image.Refused;
-            show.ToolTip = cell.Image.Refused ? "This image is on the network, and you chose not to look for it there" : null;
+            show.ToolTip = cell.Image.Refused ? OnNetworkWhy : null;
             ToolTipService.SetShowOnDisabled(show, true);
+            var mark = Add("Mark a detail…", "", () => MarkDetail(cell.Id));
+            string why = WhyNoMarking(cell);
+            mark.IsEnabled = why == null;
+            mark.ToolTip = why ?? "Draw a box on this image to show the same area of every image enlarged";
+            ToolTipService.SetShowOnDisabled(mark, true);
+            if (S.Detail != null) Add("Clear detail", "", ClearDetail);
             return menu;
         }
 
@@ -1357,7 +1484,7 @@ namespace RulZImageGrid
             int i = IndexOf(id); // images may have been added while the dialog was open
             if (i < 0 || cells[i].IsEmpty) return;
             string name = cells[i].Image.Name;
-            if (text != null && text.Trim() == name.Trim()) text = null; // a name can start or end with a space, which the dialog drops
+            text = OwnText(cells[i].Image, text);
             if (text == cells[i].Text) return;
             cells[i] = cells[i].WithText(text);
             Record("text");
@@ -1365,6 +1492,9 @@ namespace RulZImageGrid
             statusText.Text = text == null ? $"\"{name}\" shows its file name again."
                 : text.Length == 0 ? $"\"{name}\" shows no text now." : $"Changed the text under \"{name}\".";
         }
+
+        /// <summary>What a cell keeps for a text: null, which shows the file name, when the text is just that. A name can start or end with a space, which the dialog drops.</summary>
+        static string OwnText(ImageRecord image, string text) => text != null && text.Trim() == image.Name.Trim() ? null : text;
 
         /// <summary>Opens a file's folder with the file selected. Explorer says nothing when the file is gone and opens some other folder, so that is checked first.</summary>
         async void ShowInExplorer(string path)
@@ -1474,7 +1604,10 @@ namespace RulZImageGrid
 
         /// <summary>Adds the images among some files and folders. Folders that can be lined up in rows or columns are asked about first.</summary>
         /// <param name="foldersAsked">Folders were picked to be lined up, so just adding their images without asking is not what was meant.</param>
-        public async void AddFiles(IEnumerable<string> paths, int insertAt = -1, bool foldersAsked = false)
+        public async void AddFiles(IEnumerable<string> paths, int insertAt = -1, bool foldersAsked = false) => await AddFilesNow(paths, insertAt, foldersAsked);
+
+        /// <summary>The same; ends when the images are on the grid.</summary>
+        async Task AddFilesNow(IEnumerable<string> paths, int insertAt, bool foldersAsked = false)
         {
             var dropped = paths.ToArray();
             // The tile the new images go in front of (0: the end), so they still land there if the grid changes
@@ -1601,6 +1734,7 @@ namespace RulZImageGrid
             S.KeepPlaces = true;
             S.ColLabels = new List<string>(grid.ColLabels);
             S.RowLabels = new List<string>(grid.RowLabels);
+            S.Detail = null; // it was marked on the images of the grid before
             if (grid.ColLabels.Count > 0) S.ShowColLabels = true;
             if (grid.RowLabels.Count > 0) S.ShowRowLabels = true;
             selected = -1;
@@ -1753,6 +1887,51 @@ namespace RulZImageGrid
             Rebuild();
         }
 
+        /// <summary>Lines up the images on the grid by the parts of their file names that change.</summary>
+        internal void ArrangeByNumbers()
+        {
+            if (ImageCount < 2) return;
+            var atOpen = cells.ToArray();
+            var images = atOpen.Where(c => !c.IsEmpty).ToList();
+            var parts = NameParts.Read(images.Select(c => c.Image.Name).ToList(), images.Select(c => c.Image.Path).ToList());
+            if (parts.Parts.Count == 0)
+            {
+                statusText.Text = "The names of these images have no numbers that change.";
+                return;
+            }
+            if (!NumbersWindow.Ask(this, parts, out var chosen) || closed) return;
+            // Images that were still loading may have arrived while the window was open: the slots are for the old ones.
+            if (!cells.SequenceEqual(atOpen))
+            {
+                statusText.Text = "The grid changed meanwhile. Try again.";
+                return;
+            }
+            var arranged = chosen.Slots.Select(i => i < 0 ? Cell.Gap() : images[i]).ToList();
+            bool showCols = chosen.ColLabels.Count > 0 || S.ShowColLabels, showRows = chosen.RowLabels.Count > 0 || S.ShowRowLabels;
+            if (S.KeepPlaces && S.Columns == chosen.Columns && showCols == S.ShowColLabels && showRows == S.ShowRowLabels
+                && S.ColLabels.SequenceEqual(chosen.ColLabels) && S.RowLabels.SequenceEqual(chosen.RowLabels)
+                && cells.Count == arranged.Count && cells.Zip(arranged, (a, b) => a == b || (a.IsEmpty && b.IsEmpty)).All(same => same))
+            {
+                statusText.Text = "The images are arranged like that already.";
+                return;
+            }
+            int sel = selected >= 0 && selected < cells.Count && !cells[selected].IsEmpty ? cells[selected].Id : 0;
+            columnsBox.SetSilently(chosen.Columns); // a question about the columns that is still to come is off
+            cells.Clear();
+            cells.AddRange(arranged);
+            S.Columns = chosen.Columns;
+            S.KeepPlaces = true;
+            S.ColLabels = new List<string>(chosen.ColLabels);
+            S.RowLabels = new List<string>(chosen.RowLabels);
+            S.ShowColLabels = showCols;
+            S.ShowRowLabels = showRows;
+            selected = IndexOf(sel);
+            Record("arranging by numbers");
+            ShowSettings();
+            Rebuild();
+            statusText.Text = $"Arranged by the names: {S.Columns} × {RowCount}.";
+        }
+
         int RowCount => (cells.Count + S.Columns - 1) / S.Columns;
         bool CanSwap => cells.Count > 0 && RowCount <= Limits.Columns;
 
@@ -1811,6 +1990,7 @@ namespace RulZImageGrid
             loadGeneration++;
             bool had = cells.Count > 0 || document.Path != null;
             cells.Clear();
+            S.Detail = null; // the next images have nothing to do with it
             selected = -1;
             if (S.KeepPlaces) ForgetPlaces();
             if (had) NewDocument(); // so Save grid doesn't put the next grid in this one's file
@@ -1848,7 +2028,16 @@ namespace RulZImageGrid
             }
             if (e.Key == Key.Escape && dragIndex >= 0) { EndDrag(); e.Handled = true; return; }
             if (ui.OnKey(e)) { e.Handled = true; return; }
-            if (Keyboard.FocusedElement is TextBox) return; // Ctrl+Z is the box's own undo there
+            if (TypingInBox) return; // Ctrl+Z is the box's own undo there, and Ctrl+C and Ctrl+V its own copy and paste
+            if (ctrl && (e.Key == Key.C || e.Key == Key.V) && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+            {
+                if (!e.IsRepeat) // neither does anything while a tile is held down
+                {
+                    if (e.Key == Key.C) CopyGrid(); else Paste();
+                }
+                e.Handled = true;
+                return;
+            }
             bool redo = ctrl && (e.Key == Key.Y || (e.Key == Key.Z && (Keyboard.Modifiers & ModifierKeys.Shift) != 0));
             if (redo || (ctrl && e.Key == Key.Z))
             {
@@ -1897,6 +2086,49 @@ namespace RulZImageGrid
         protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) => InvalidateVisual();
     }
 
+    /// <summary>The red lines around the detail's area on the images, drawn by the same code as the export so the two match.</summary>
+    sealed class OutlineLayer : FrameworkElement
+    {
+        readonly GridLayout layout;
+        readonly Cell[] cells;
+        readonly Func<int, bool> isShown;
+        int dimmedSlot = -1;
+
+        /// <param name="isShown">Whether the image of the cell with this id is there: a placeholder has nothing to point at.</param>
+        public OutlineLayer(GridLayout layout, Cell[] cells, Func<int, bool> isShown)
+        {
+            this.layout = layout;
+            this.cells = cells;
+            this.isShown = isShown;
+            Width = layout.Width;
+            Height = layout.Height;
+            IsHitTestVisible = false;
+        }
+
+        /// <summary>The slot that a tile is dragged from, or -1.</summary>
+        public int DimmedSlot
+        {
+            get => dimmedSlot;
+            set
+            {
+                if (value == dimmedSlot) return;
+                dimmedSlot = value;
+                InvalidateVisual();
+            }
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            for (int i = 0; i < cells.Length; i++)
+            {
+                if (cells[i].IsEmpty || !isShown(cells[i].Id)) continue;
+                if (i == dimmedSlot) dc.PushOpacity(MainWindow.Dimmed);
+                DetailArea.DrawOutline(dc, layout, i, cells[i].Image.PixelW, cells[i].Image.PixelH);
+                if (i == dimmedSlot) dc.Pop();
+            }
+        }
+    }
+
     /// <summary>The faint dashed outlines of the empty slots: on screen only, never in a saved image.</summary>
     sealed class GapLayer : FrameworkElement
     {
@@ -1929,12 +2161,16 @@ namespace RulZImageGrid
 
         protected override void OnRender(DrawingContext dc)
         {
-            double t = Math.Min(1.5 / zoom, Math.Min(layout.CellW, layout.CellH) / 8);
-            var pen = new Pen(brush, t) { DashStyle = new DashStyle(new double[] { 5, 4 }, 0) };
-            pen.Freeze();
+            Pen pen = null;
             foreach (int i in slots)
             {
                 var r = layout.CellRect(i);
+                double t = Math.Min(1.5 / zoom, Math.Min(r.Width, r.Height) / 8);
+                if (pen == null || pen.Thickness != t) // rows of another height can need a thinner one
+                {
+                    pen = new Pen(brush, t) { DashStyle = new DashStyle(new double[] { 5, 4 }, 0) };
+                    pen.Freeze();
+                }
                 r.Inflate(-t / 2, -t / 2);
                 dc.DrawRectangle(null, pen, r);
             }

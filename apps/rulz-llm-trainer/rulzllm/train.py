@@ -31,7 +31,8 @@ cards (cuda_ordinal); status, checkpoints and fit.json record the nvidia-smi num
 
 Evaluation (M4, the `eval` section, rulzllm.evals): besides the held-out loss a run can answer fixed prompts (probes:
 greedy decoding through the quantized model with the KV cache, the base model once before step 1 with the LoRA switched
-off, then the checkpoint's LoRA at every eval.probe_every-th checkpoint: `probes/step-N.jsonl`, step 0 = the base) and
+off, then the checkpoint's LoRA at every eval.probe_every-th checkpoint: `probes/step-N.jsonl`, step 0 = the base, with
+start.run the adapter the run started from) and
 score held-out preference pairs (accuracy of chosen over rejected by log-probability with the training loss head: base
 once, then every eval.pairs_every steps, 0 = with the held-out loss: `preference/step-N.json`). status.json carries
 `probes` {done_steps, last_step, count, seconds, refused}, `preference` [[step, accuracy, margin, n]],
@@ -59,11 +60,13 @@ gone. With neither eval.probes nor eval.pairs no helper is started (a warning sa
 the Fit planner treat the training card as one card (the planner adds the helper card's inference estimate).
 
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
-`data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/`, `export/`, and with eval: `probes/`,
-`preference/` and, with a helper, `helper.json` and `helper.log`. `.run.lock` there is locked while a run or a resume is
-under way (rulzllm.runlock): a second trainer in the same folder is refused. `--check` and `--fit-check` do not take
-it. A `STOP` file there ends
-the run after the step under way: checkpoint, export, state `stopped`; Ctrl+C does the same. Before the first step
+`data_cache/` (the built dataset, rulzllm.data.cache), `data_rows.json` (which rows are trained and which held out, by
+hashes and ids: rulzllm.data.rows), `checkpoints/step-N/`, `export/`, with export.best `exports/`, with start.run
+`start/`, and with eval: `probes/`, `preference/` and, with a helper, `helper.json` and `helper.log`. `pins.json` there
+is the WebUI's (rulzllm.keep): the trainer reads it before it deletes a checkpoint; a fresh run removes an old one.
+`.run.lock` there is locked while a run or a resume is under way (rulzllm.runlock): a second trainer in the same folder
+is refused. `--check` and `--fit-check` do not take it. A `STOP` file there ends the run after the step under way:
+checkpoint, export, state `stopped`; Ctrl+C does the same. Before the first step
 (preparing, loading, calibrating, the step-0 held-out loss) a STOP or a Ctrl+C ends the run once that phase is done,
 state `stopped`, nothing saved; during the final export a Ctrl+C lets the export finish, then the state is `stopped`.
 A second Ctrl+C aborts at once. `--check` validates the config, builds the data with the tokenizer alone (no weights)
@@ -114,12 +117,28 @@ A run, in order:
 5. evaluating: held-out loss = sum of loss_sum over the held-out samples / their trained tokens (no grad; two copies:
    the samples shared over both cards by the balancer's speeds), at step 0 (a fresh run), every eval_every steps and
    at the end; one that runs out of memory is skipped and recorded (`held_out_errors`).
-6. checkpoints every save_every steps, at STOP and at the end (rulzllm.checkpoint; newest keep_checkpoints kept): the
-   primary's LoRA, AdamW and schedule (the format of 0.1.0); trainer_state.json adds `gpus` (mode, cards with name
-   and total memory, balance and the speeds in use, kept layers per card).
+6. checkpoints every save_every steps, at STOP and at the end (rulzllm.checkpoint; newest keep_checkpoints kept, and
+   every one pinned in `pins.json`, rulzllm.keep): the primary's LoRA, AdamW and schedule (the format of 0.1.0);
+   trainer_state.json adds `gpus` (mode, cards with name and total memory, balance and the speeds in use, kept layers
+   per card). train.keep_best (or export.best): the checkpoint with the lowest held-out loss of those on disk stays
+   too. When a held-out loss beats that one and no checkpoint is due at its step, one is saved for it, marked
+   `extra`: it takes no keep_checkpoints place, goes when a better one is in place, and gets no probes or pairs of its
+   own (one card and Train + helper alike).
 7. exporting: rulzllm.export.export_job on the last checkpoint: the PEFT folder always (a failure fails the run), the
    GGUF adapter and the logits check when export.gguf / export.logits_check say so (a failure or a failed check is
-   logged and recorded in status.json; the training run stays done: the PEFT folder is valid).
+   logged and recorded in status.json; the training run stays done: the PEFT folder is valid). With export.best a run
+   that ends as done then exports its best checkpoint on disk the same way into a new `exports/step-N-<time>/`
+   (nothing when that is the last step); status.json `best_export` says how it went ({step, peft, gguf, logits_check:
+   the check's figures, error}; a failure changes nothing else).
+
+Early stop (train.early_stop, 0 = off): after a held-out loss, when that many measurements in a row brought no new best
+(rulzllm.keep.early_stop_due), the step just done becomes the run's last: the final checkpoint, probes, pairs and
+export are made there and the state is `done`. Nothing about a step changes: the learning rate follows the planned
+steps to the end. status.json keeps the planned number in `steps` and says `early_stopped` {step, best_step, patience,
+planned_steps}; trainer_state.json has the real end in `total_steps` (Train + helper reads it there), the plan in
+`planned_steps`, and `early_stopped` as well. A resume counts the steps from the config again: while the rule still
+holds for the recorded history there is nothing left to train and only what is missing is made; with early_stop
+raised or off, training goes on as if it had never stopped.
 
 Steps: one epoch is len(step_plan) steps; the run is `epochs` epochs (a fractional last epoch stops at
 ceil(fraction x its steps)), capped by max_steps (epochs 0 with max_steps: max_steps steps). Learning rate per
@@ -146,6 +165,16 @@ other way round). It restores the LoRA (two copies: into the primary, then copie
 every random generator, the kept-layer counts (see 3.) and, on the same cards, the balancer's speeds, and continues at
 the next step of the same epoch's plan: on the CPU in fp32 a resumed one-card run is bit-identical to an uninterrupted
 one. A fresh run in a job dir that already has checkpoints is refused (the two runs' checkpoints would mix).
+
+Starting from an earlier run (`start.run`, rulzllm.starting): a fresh run whose LoRA begins as that of a checkpoint of
+another run, bit for bit; the optimizer, the schedule, the steps and the random generators start anew. The base model
+has to be the one the earlier run trained on (for a hub repo its commit is used) and the LoRA settings the same, and the
+split of the data follows what all earlier runs trained and held out (rulzllm.data.history). All this is checked
+before anything in the job dir changes; then `start/` gets a copy of what the run needs, and a resume reads that and
+never the earlier run's folder. The fit check splits the data in the same way and trains no LoRA of the earlier run.
+Step 0 (held-out loss, probes, pairs) is the earlier run's adapter then, not the base model. status.json `start` says
+where the run began (rulzllm.starting.status); the held-out loss it had there is compared with step 0's when both were
+measured on the same texts, and more than START_LOSS_TOLERANCE apart is a warning.
 """
 from __future__ import annotations
 
@@ -164,6 +193,7 @@ import logging
 import math
 import random
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -180,7 +210,8 @@ import yaml
 from . import __version__
 from . import checkpoint as ckptio
 from . import config as rcfg
-from . import evals, prepare
+from . import evals, keepawake, prepare, starting
+from . import keep as keepio
 from .multi import twocopies as tcopies
 from .runlock import RunLock
 from .status import FINAL_STATES, STATUS_NAME, STOP_NAME, StatusWriter, rel_path, stop_requested
@@ -192,6 +223,7 @@ GiB = 1024 ** 3
 # measurement (about 0.35 GiB for an 8B at rank 16)
 CALIBRATION_RESERVE = int(1.25 * GiB)
 CALIBRATION_SLACK = int(0.75 * GiB)  # of the reserve, what is not the LoRA's own (Trainer.calibration_reserve)
+START_LOSS_TOLERANCE = 0.02  # step 0 against the loss the earlier run measured there (another card or kernel is less)
 LOG_FILE = "train.log"
 CONFIG_COPY = "config.yaml"
 DATA_CACHE = "data_cache"  # <job>/data_cache: rulzllm.data.cache
@@ -501,6 +533,9 @@ def config_changes(saved: dict, cfg) -> list[str]:
         if isinstance(out.get("data.sources"), list):  # only the kinds count, as in training_hash: a file may move
             out["data.sources"] = [{"kind": s.get("kind") if isinstance(s, dict) else None}
                                    for s in out["data.sources"]]
+        for key, value in (("data.detect", rcfg.DataConfig.detect), ("data.duplicates", rcfg.DataConfig.duplicates),
+                           ("data.held_out.stable", rcfg.HeldOutConfig.stable)):
+            out.setdefault(key, value)  # (left out of a config at its default)
         return out
 
     now = flat(json.loads(json.dumps(rcfg.to_dict(cfg), default=str)))
@@ -549,14 +584,30 @@ def load_tokenizer(cfg_model, src=None):
     return tokenizer_of(src.path)
 
 
-def build_data(cfg, job: Path | None, *, write: bool = True, src=None):
+def build_data(cfg, job: Path | None, *, write: bool = True, src=None, start=None):
     """rulzllm.data.build_dataset at data.max_tokens with the model's tokenizer (of `src` when the run resolved the
     model already, resolve_model), through the data cache in `<job>/data_cache` (`write` False only reads it; no job:
-    no cache). The report says `cache`: hit | miss | off."""
+    no cache). The report says `cache`: hit | miss | off. With start.run the split follows the earlier runs (`start`:
+    rulzllm.starting.of, read here when it is not given)."""
     from rulzllm.data import build_dataset
 
-    return build_dataset(cfg.data, load_tokenizer(cfg.model, src), max_tokens=int(cfg.data.max_tokens),
-                         cache_dir=(Path(job) / DATA_CACHE) if job is not None else None, cache_write=write)
+    start = start or starting.of(cfg, job)
+    return build_dataset(cfg.data, load_tokenizer(starting.model_of(cfg.model, start), src),
+                         max_tokens=int(cfg.data.max_tokens), cache_write=write,
+                         cache_dir=(Path(job) / DATA_CACHE) if job is not None else None,
+                         **starting.data_args(cfg, start))
+
+
+def nothing_to_train(build, start=None) -> str:
+    """Why a build has no training samples."""
+    if start is None:
+        return "no training samples: every sample was refused or held out"
+    n, run = build.report["held_out"]["start"], start.info["run"]
+    if n["data"] == "new":
+        return (f"There is nothing new to train: of {build.report['total']['read']} rows, {n['trained_before']} were "
+                f"trained by {run} or a run before it, and the others are held out or refused.")
+    return (f"There is nothing to train: every row is held out, refused, or left out because {run} or a run before it "
+            f"had its group both in training and held out.")
 
 
 def store_data_cache(build, job: Path) -> None:
@@ -919,11 +970,12 @@ class Trainer:
 
     def __init__(self, cfg, job: Path, *, status: StatusWriter, device: torch.device | None = None,
                  dtype: torch.dtype, min_dim: int | None = None, on_step: Callable | None = None,
-                 base: dict | None = None, model_cfg=None, source=None, devices: list | None = None):
+                 base: dict | None = None, model_cfg=None, source=None, devices: list | None = None, start=None):
         self.cfg, self.job, self.status = cfg, Path(job), status
         # model.path resolved once for the whole run (resolve_model): the config pinned to the commit, and its Source;
         # None until resolve() (a resume and the fit check pass them in)
         self.model_cfg, self.source = (model_cfg or cfg.model), source
+        self.start = start  # starting.Start of a run that continues from an earlier one (start.run)
         if devices is None:
             if device is None:
                 raise TrainError("Trainer needs its device (or devices)")
@@ -957,7 +1009,9 @@ class Trainer:
         self.build = None
         self.model = self.info = self.lora = self.mem = self.optimizer = self.scheduler = None
         self._plans: dict[int, list[list[int]]] = {}
-        self.total = 0
+        self.total = 0  # the run's last step: the planned one, or the step early stop ended it at
+        self.planned = 0  # the steps the config asks for: the learning rate always follows these
+        self.early_stopped: dict | None = None  # {step, best_step, patience, planned_steps} once early stop ended it
         self.step = 0  # optimizer steps done
         self.pos = (0, 0)  # (epoch, index) of the next step in its epoch's plan
         self.last_pos: tuple[int, int] | None = None  # (epoch, index) of the last step done
@@ -1024,7 +1078,7 @@ class Trainer:
             self.resolve()
             log.info("Preparing the data (%d source%s, max %d tokens)", len(self.cfg.data.sources),
                      "" if len(self.cfg.data.sources) == 1 else "s", self.cfg.data.max_tokens)
-            build = build_data(self.cfg, self.job, src=self.source)
+            build = build_data(self.cfg, self.job, src=self.source, start=self.start)
         self.build = build
         summ = prepare.summary(build)
         if build.report.get("cache"):  # hit | miss | off (rulzllm.data.cache); absent for a build passed in
@@ -1039,6 +1093,22 @@ class Trainer:
                  summ.get("cache", "not used"))
         for reason, n in sorted(summ["refused"].items()):
             log.info("  refused %d: %s", n, reason)
+        parts = tot.get("parts") or {}
+        if parts.get("samples"):
+            log.info("  %d of the train samples are later parts of %d long sessions", parts["samples"],
+                     parts["sessions"])
+        twice = build.report.get("duplicates") or {}
+        if twice.get("samples"):
+            log.info("  %d of the samples repeat an earlier one word for word (%d rows are exact copies of another "
+                     "row): %s", twice["samples"], twice["copies"], "left out" if twice["rule"] == "drop" else
+                     "they are used as well (data.duplicates: drop leaves them out)")
+        if self.start is not None:
+            came = starting.status(self.start, self.cfg, build)
+            st.update(force=True, start=came)
+            for line in starting.lines(came, summ["held_out_split"]):
+                log.info("%s", line)
+            if came["unknown"]:
+                log.warning("What the earlier runs trained is not fully known. %s", starting.UNKNOWN)
         if not build.train:
             raise TrainError("no training samples: every sample was refused or held out (data.held_out.ids), nothing "
                              "to train")
@@ -1046,12 +1116,21 @@ class Trainer:
         if unmatched:
             log.warning(unmatched)
         if not build.held_out:
-            why = "no ids" if not self.cfg.data.held_out.ids else "no ids that match a sample"
-            note = f"no held-out samples (data.held_out.every {self.cfg.data.held_out.every} and {why}): no held-out " \
-                   f"loss is measured"
+            held = self.cfg.data.held_out
+            why = "no ids" if not held.ids else "no ids that match a sample"
+            why = f"data.held_out.every {held.every} and {why}"
+            if held.stable and int(held.every) and not held.ids:
+                why = "data.held_out.stable: all rows belong to one chat or share text, so none can be kept apart"
+            note = f"no held-out samples ({why}): no held-out loss is measured"
+            if self.start is not None:
+                note = starting.nothing_held_out(summ["held_out_split"]) or note
             log.info(note)
             st.update(held_out_note=note)
-        self.total = total_steps(lambda e: len(self.plan(e)), epochs=float(self.cfg.train.epochs or 0),
+        for warning in (rcfg.held_out_warning(self.cfg, len(build.held_out)),
+                        rcfg.task_ids_warning(self.cfg, build.report.get("sources") or [])):
+            if warning:
+                log.warning("%s", warning)
+        self.total = self.planned = total_steps(lambda e: len(self.plan(e)), epochs=float(self.cfg.train.epochs or 0),
                                  max_steps=self.cfg.train.max_steps)
         st.update(force=True, steps=self.total, steps_per_epoch=len(self.plan(0)), epochs=self.cfg.train.epochs)
         log.info("Plan: %d steps (%d per epoch, epochs %s, max_steps %s), up to %d tokens per step", self.total,
@@ -1067,7 +1146,8 @@ class Trainer:
 
     def load_model(self) -> None:
         """The cards' facts and vram_limit_gb, then the model(s), LoRA and memory settings by gpus.mode (one card and
-        two copies: _load_copies; split: _load_split), AdamW on the primary's factors and the schedule."""
+        two copies: _load_copies; split: _load_split), the LoRA a continued run starts from (a resume loads its own
+        checkpoint's), AdamW on the primary's factors and the schedule."""
         cfg, st = self.cfg, self.status
         st.set_state("loading")
         for card in self.cards:
@@ -1080,10 +1160,14 @@ class Trainer:
             self._load_split()
         else:
             self._load_copies()
+        if self.start is not None and self.resume_state is None and self.start.info.get("lora_sha256"):
+            starting.apply(self.start, self.lora)
+            self._sync_replicas()
+            log.info("The LoRA starts from %s", self.start.label())
         params = self.lora.parameters()
         self.optimizer = torch.optim.AdamW(params, lr=float(cfg.train.lr), betas=(0.9, 0.999), eps=1e-8,
                                            weight_decay=float(cfg.train.weight_decay))
-        total, warmup, schedule = self.total, int(cfg.train.warmup_steps), cfg.train.schedule
+        total, warmup, schedule = self.planned, int(cfg.train.warmup_steps), cfg.train.schedule
         self.scheduler = torch.optim.lr_scheduler.LambdaLR(
             self.optimizer, lambda s: lr_factor(s, total=total, warmup=warmup, schedule=schedule))
         n_params = sum(p.numel() for p in params)
@@ -2260,6 +2344,21 @@ class Trainer:
         st.set_state("training", held_out=list(self.held_out))
         return loss
 
+    def check_start_loss(self) -> None:
+        """A continued run, after the held-out loss at step 0: a warning when it is not the one the earlier run measured
+        at that checkpoint, on the same texts. Then the adapter was not loaded as it was, or the model runs in another
+        way. It never stops the run."""
+        came = self.status.data.get("start") or {}
+        then, now = came.get("held_out"), dict(self.held_out).get(0)
+        if not came.get("same_held_out") or then is None or now is None:
+            return
+        if abs(now - then) <= START_LOSS_TOLERANCE * abs(then):
+            log.info("The held-out loss at step 0 (%.4f) is the one %s had (%.4f)", now, self.start.label(), then)
+        else:
+            log.warning("The held-out loss at step 0 is %.4f, but %s had %.4f on the same data. The adapter may not "
+                        "have been loaded as it was: compare the settings of the two runs", now, self.start.label(),
+                        then)
+
     def _held_out_pass(self, pos: int, samples) -> tuple[float, int]:
         """Card `pos`'s held-out sums (in its worker thread, no grad): (sum of loss_sum, trained tokens)."""
         from rulzllm.model import hidden_states, loss_sum
@@ -2409,14 +2508,39 @@ class Trainer:
         self.sync_eval_status(force=True)
 
     def eval_base(self) -> None:
-        """Before step 1: the base model's answers and pair scores (the LoRA switched off), unless the files are
-        there already (a resume). Not in Train + helper: the helper does it on its own card."""
+        """Before step 1: the answers and pair scores of what the run starts from (the base model, the LoRA switched
+        off, or an earlier run's adapter), unless the files are there already (a resume). Not in Train + helper: the
+        helper does it on its own card."""
         ev = self.evaluator
         if ev is None:
             return
         if (ev.has_probes and not ev.probes_done(0)) or (ev.has_pairs and not ev.preference_done(0)):
-            self.phase = "evaluating the base model"
-            self.run_eval("base model", lambda: (ev.run_probes(0), ev.run_preference(0)))
+            what = keepio.zero_name(self.status.data)
+            self.phase = f"evaluating {what}"
+            with self._start_lora() as there:
+                if there:
+                    self.run_eval(what.removeprefix("the "), lambda: (ev.run_probes(0), ev.run_preference(0)))
+
+    @contextlib.contextmanager
+    def _start_lora(self):
+        """The primary's LoRA as it is before step 1 while the block runs. That is how it stands, except on a resume of
+        a run that continues from an earlier one: then the adapter in `start/` takes its place, and the trained factors
+        come back after, bit for bit. False when that adapter cannot be read any more: step 0 is then left out."""
+        if self.start is None or self.resumed_from is None:
+            yield True
+            return
+        trained, there = self.lora.raw_state(), True
+        try:
+            try:
+                starting.apply(self.start, self.lora)
+            except starting.StartRefused as e:
+                there = False
+                self.eval_errors.append(f"step 0 is not evaluated: {e}"[:300])
+                log.warning("%s", self.eval_errors[-1])
+                self.sync_eval_status(force=True)
+            yield there
+        finally:
+            self.lora.load_raw(trained)
 
     def step_events(self) -> tuple[bool, bool, bool]:
         """What the step just done is due: (it is the last one, a held-out loss, a checkpoint)."""
@@ -2495,6 +2619,43 @@ class Trainer:
             self.eval_errors.append("the helper ended with an error (see helper.log)")
         self.sync_eval_status(force=True)
 
+    # ---- the best step and early stop
+    def new_best(self) -> bool:
+        """Whether the held-out loss just measured beats every measured checkpoint on disk (or there is none), so this
+        step is worth a checkpoint."""
+        now = keepio.best_of(self.held_out, [self.step])
+        if now is None:  # not a number
+            return False
+        best = keepio.best_of(self.held_out, [s for s in ckptio.list_steps(self.job) if s != self.step])
+        return best is None or now[1] < best[1]
+
+    def check_early_stop(self) -> bool:
+        """End the run at the step just done when early stop's rule says so: from here on it is the last one for
+        everything (step_events, the checkpoint's total_steps, probes_due, the loop)."""
+        patience = int(self.cfg.train.early_stop or 0)
+        if self.step >= self.total or not keepio.early_stop_due(self.held_out, patience):
+            return False
+        best = keepio.best_of(self.held_out)
+        self.total = self.step
+        self.early_stopped = {"step": self.step, "best_step": best[0] if best else None, "patience": patience,
+                              "planned_steps": self.planned}
+        log.info("Early stop: %d held-out measurements in a row without a new best (%s). The run ends at step %d of %d "
+                 "planned", keepio.since_best(self.held_out),
+                 f"best: {best[1]:.4f} at step {best[0]}" if best else "none was a number", self.step, self.planned)
+        self.status.update(force=True, early_stopped=dict(self.early_stopped), eta_seconds=0)
+        return True
+
+    def resume_early_stop(self) -> None:
+        """After restore(): a run early stop ended stays ended while its rule still holds under the config as it is now;
+        otherwise it goes on to the planned steps."""
+        if self.check_early_stop():
+            self.save()  # (already there: marked as the last one, which the helper looks for)
+        elif self.status.data.pop("early_stopped", None) is not None:
+            self.status.write(force=True)
+            if self.step < self.total:
+                log.info("Early stop ended this run at step %d; train.early_stop is %s now, so it goes on to step %d",
+                         self.step, self.cfg.train.early_stop or "off", self.total)
+
     # ---- checkpoints
     def _checkpoint_list(self) -> list[str]:
         return [rel_path(self.job, ckptio.step_dir(self.job, s)) for s in ckptio.list_steps(self.job)]
@@ -2503,7 +2664,8 @@ class Trainer:
         e, i = self.last_pos if self.last_pos is not None else (0, -1)
         return {
             "epoch": e, "index": i, "steps_in_epoch": len(self.plan(e)), "epoch_progress": self.epoch_progress(),
-            "total_steps": self.total, "kept_blocks": self.card_kept(0) if self.mem is not None else 0,
+            "total_steps": self.total, "planned_steps": self.planned, "early_stopped": self.early_stopped,
+            "kept_blocks": self.card_kept(0) if self.mem is not None else 0,
             "keep_blocks": self.cfg.memory.keep_blocks, "kept_source": self.kept_source,
             "calibration": self.calibration, "vram_limit": self.vram_limit,
             "data_fingerprint": self.build.fingerprint, "training_hash": rcfg.training_hash(self.cfg),
@@ -2517,25 +2679,58 @@ class Trainer:
             "loss_head": getattr(self.mem, "loss_head", None), "gpus": self.gpus_record(),
         }
 
-    def save(self, rng: dict | None = None) -> Path:
+    def save(self, rng: dict | None = None, *, extra: bool = False) -> Path:
         """Checkpoint the last completed step (once per step), prune to keep_checkpoints. `rng`: the generators'
         state to record instead of the current one (step_with_retry passes the state the last completed step left).
-        When the step is already saved and the run has since stopped out of memory, that checkpoint's
-        trainer_state.json gets `oom_stop: true` (its kept count is the one the step ran with, and stays)."""
+        `extra`: saved only because its held-out loss is a new best. When the step is already saved, only its
+        trainer_state.json is brought up to date (_update_saved)."""
         if self.saved_step == self.step:
             path = ckptio.step_dir(self.job, self.step)
-            if self.oom_stop and ckptio.is_complete(path):
-                ckptio.update_state(path, oom_stop=True)
-                log.info("Checkpoint %s marked: the run stopped out of GPU memory after it", rel_path(self.job, path))
+            if ckptio.is_complete(path):
+                self._update_saved(path, extra)
             return path
+        state = self.trainer_state()
+        if extra:
+            state["extra"] = True
         path = ckptio.save(self.job, self.step, lora_set=self.lora, info=self.info, optimizer=self.optimizer,
-                           scheduler=self.scheduler, state=self.trainer_state(),
-                           keep=int(self.cfg.train.keep_checkpoints), rng=rng)
+                           scheduler=self.scheduler, state=state, keep=int(self.cfg.train.keep_checkpoints), rng=rng,
+                           held_out=self._best_among())
         self.saved_step = self.step
         self.status.add_checkpoint(path)
         self.status.update(force=True, checkpoints=self._checkpoint_list())
-        log.info("Checkpoint %s", rel_path(self.job, path))
+        log.info("Checkpoint %s%s", rel_path(self.job, path), " (the best held-out loss so far)" if extra else "")
         return path
+
+    def _update_saved(self, path: Path, extra: bool) -> None:
+        """What changed about a checkpoint since it was saved, written into its trainer_state.json. The run stopped out
+        of GPU memory after it: `oom_stop: true` (its kept count is the one the step ran with, and stays). It was an
+        extra one and is an ordinary one now (a STOP, the end). It turned out to be the run's last: `total_steps`."""
+        fields = {}
+        try:
+            state = ckptio.read_state(path)
+            if self.oom_stop:
+                fields["oom_stop"] = True
+            if state.get("extra") is True and not extra:
+                fields["extra"] = False
+            if self.early_stopped is not None and state.get("early_stopped") != self.early_stopped:
+                fields.update(total_steps=self.total, planned_steps=self.planned, early_stopped=self.early_stopped)
+            if fields:
+                ckptio.update_state(path, **fields)
+        except (OSError, ckptio.CheckpointError) as e:
+            if self.oom_stop:  # (a resume would keep a memory setting that does not fit)
+                raise
+            log.warning("Checkpoint %s is whole, but its %s could not be brought up to date (%s)",
+                        rel_path(self.job, path), ckptio.STATE_FILE, e)
+            return
+        if self.oom_stop:
+            log.info("Checkpoint %s marked: the run stopped out of GPU memory after it", rel_path(self.job, path))
+        if "extra" in fields:  # it counts for keep_checkpoints from now on
+            ckptio.prune(self.job, int(self.cfg.train.keep_checkpoints), held_out=self._best_among())
+            self.status.update(force=True, checkpoints=self._checkpoint_list())
+
+    def _best_among(self) -> list[list] | None:
+        """The held-out history when the best measured checkpoint is to stay (config.keeps_best), for the pruning."""
+        return self.held_out if rcfg.keeps_best(self.cfg) else None
 
     # ---- the loop
     def stop_wanted(self) -> str | None:
@@ -2584,10 +2779,13 @@ class Trainer:
             if self.on_step is not None:
                 self.on_step(self, self.step)
             final, held_event, saved = self.step_events()
-            if held_event:
-                self.evaluate()
+            measured = held_event and self.evaluate() is not None
+            if measured and self.check_early_stop():
+                final, held_event, saved = self.step_events()  # this step is the last one now
             if saved:
                 self.save()
+            elif measured and rcfg.keeps_best(self.cfg) and self.new_best():
+                self.save(extra=True)  # (`saved` stays False: no probes or pairs that would not have run without it)
             self.eval_after_step(final=final, held_event=held_event, saved=saved)
             if not final:
                 why = self.stop_wanted()
@@ -2682,7 +2880,8 @@ class Trainer:
         from rulzllm.export.__main__ import export_job
 
         cfg, st, step = self.cfg, self.status, self.step
-        st.data.pop("logits_check", None)  # a resume shows the last export's until here: this one makes its own
+        for key in ("logits_check", "best_export"):  # a resume shows the last export's until here
+            st.data.pop(key, None)
         st.set_state("exporting", exports={})
         self.release_model()
         self.build = None  # the export reads the checkpoint: the tokenized dataset is not kept in RAM beside it
@@ -2704,19 +2903,7 @@ class Trainer:
                 check = res2.get("logits_check")
                 if check is not None:
                     exports["logits_check"] = rel_path(self.job, Path(res2["out_dir"]) / "logits_check.json")
-                    st.update(logits_check={k: check.get(k) for k in ("passed", "gap", "G", "effect", "gap_limit",
-                                                                      "effect_min")})
-                    gap, limit = check.get("gap"), check.get("gap_limit")
-                    if not check.get("passed") and gap is not None and limit is not None and gap <= limit:
-                        # the GGUF does what the adapter does, but the adapter does next to nothing
-                        log.warning("Logits check not passed (gap %.2e, at most %.2e; effect %.2e, at least %.2e): "
-                                    "the adapter changes the model too little to prove the conversion; the PEFT "
-                                    "folder is still valid", gap, limit, check.get("effect") or 0.0,
-                                    check.get("effect_min") or 0.0)
-                    elif not check.get("passed"):
-                        log.warning("Logits check FAILED (gap %.2e, G %.2e, effect %.2e): the GGUF adapter does not "
-                                    "match; the PEFT folder is still valid", check.get("gap", float("nan")),
-                                    check.get("G", float("nan")), check.get("effect", float("nan")))
+                    st.update(logits_check=self._check_figures(check))
             except Exception as e:  # noqa: BLE001  (llama.cpp missing, a converter error, too little RAM ...)
                 log.error("GGUF export / logits check failed: %s: %s (the PEFT folder %s is valid; run python -m "
                           "rulzllm.export %s --step %d to try again)", type(e).__name__, e, exports["peft"],
@@ -2724,6 +2911,67 @@ class Trainer:
                 st.update(export_error=f"{type(e).__name__}: {e}")
         st.update(force=True, exports=exports)
         return exports
+
+    @staticmethod
+    def _check_figures(check: dict) -> dict:
+        """What the status file says about a logits check; one that did not pass is logged."""
+        gap, limit = check.get("gap"), check.get("gap_limit")
+        if not check.get("passed") and gap is not None and limit is not None and gap <= limit:
+            # the GGUF does what the adapter does, but the adapter does next to nothing
+            log.warning("Logits check not passed (gap %.2e, at most %.2e; effect %.2e, at least %.2e): the adapter "
+                        "changes the model too little to prove the conversion; the PEFT folder is still valid", gap,
+                        limit, check.get("effect") or 0.0, check.get("effect_min") or 0.0)
+        elif not check.get("passed"):
+            log.warning("Logits check FAILED (gap %.2e, G %.2e, effect %.2e): the GGUF adapter does not match; the "
+                        "PEFT folder is still valid", check.get("gap", float("nan")), check.get("G", float("nan")),
+                        check.get("effect", float("nan")))
+        return {k: check.get(k) for k in ("passed", "gap", "G", "effect", "gap_limit", "effect_min")}
+
+    def export_best(self) -> dict | None:
+        """export.best, after export(): the best measured checkpoint on disk, exported with the same settings into a new
+        `exports/step-N-<time>/`. Returns (and records) status.json `best_export`; None when there is nothing to do. A
+        failure is logged and recorded there: the run is done and its own export stands."""
+        from rulzllm.export.__main__ import _fresh_export_dir, export_job
+
+        cfg, st = self.cfg, self.status
+        best = keepio.best_of(self.held_out, ckptio.list_steps(self.job))
+        if best is None:
+            log.info("Best checkpoint: no checkpoint on disk has a held-out loss, nothing more to export")
+            return None
+        step = best[0]
+        if step == self.step:
+            log.info("Best checkpoint: it is the last one (step %d), which is exported already", step)
+            return None
+        log.info("Exporting the best checkpoint too: step %d, held-out loss %.4f", step, best[1])
+        out = {"step": step, "peft": None, "gguf": None, "logits_check": None, "error": None}
+        folder = None
+
+        def say(msg):
+            log.info("%s", msg)
+
+        try:
+            base_path = self.export_base_path()
+            folder, _ = _fresh_export_dir(self.job, step, None)
+            res = export_job(self.job, step, do_gguf=False, do_check=False, out_dir=folder, base_path=base_path,
+                             log=say)
+            out["peft"] = rel_path(self.job, res["peft_dir"])
+            st.update(force=True, best_export=dict(out))
+            if cfg.export.gguf or cfg.export.logits_check:
+                res = export_job(self.job, step, peft_dir=res["peft_dir"], do_gguf=True,
+                                 do_check=bool(cfg.export.logits_check), out_dir=folder, base_path=base_path, log=say)
+                if res.get("gguf"):
+                    out["gguf"] = rel_path(self.job, res["gguf"])
+                if res.get("logits_check") is not None:
+                    out["logits_check"] = self._check_figures(res["logits_check"])
+        except Exception as e:  # noqa: BLE001  (a full disk, llama.cpp missing, too little RAM ...)
+            out["error"] = f"{type(e).__name__}: {e}"
+            log.error("The export of the best checkpoint (step %d) failed: %s (the run and its own export are not "
+                      "affected; run python -m rulzllm.export %s --step %d to try again)", step, out["error"], self.job,
+                      step)
+            if folder is not None and out["peft"] is None:  # nothing usable in it, and it is this export's own
+                shutil.rmtree(folder, ignore_errors=True)
+        st.update(force=True, best_export=dict(out))
+        return out
 
     # ---- everything
     def _ctrl_c_says(self) -> str:
@@ -2733,6 +2981,18 @@ class Trainer:
         if self.phase == "exporting":
             return "the export finishes first, then the run stops"
         return f"stopping once {self.phase} is done, before training: nothing will be saved"
+
+    def write_rows(self) -> None:
+        """<job>/data_rows.json: every row of the data and its side (rulzllm.data.rows). A record only: a run goes on
+        without it."""
+        from rulzllm.data import rows
+
+        if getattr(self.build, "rows", None) is None:  # (a build passed in)
+            return
+        try:
+            rows.write(self.job, self.build)
+        except Exception as e:  # noqa: BLE001  (a full disk, a locked file)
+            log.warning("Could not write %s (%s: %s): the run goes on", rows.FILE, type(e).__name__, e)
 
     def _stopped_before_training(self) -> dict | None:
         """At a safe point before the first step: a Ctrl+C or a STOP file since the run began ends it here, state
@@ -2761,6 +3021,7 @@ class Trainer:
         with _CtrlC(self._ctrl_c_says) as self.ctrl_c:
             self.phase = "preparing the data"
             self.prepare_data(build)
+            self.write_rows()
             del build  # (self.build alone holds it: the export lets it go)
             if (early := self._stopped_before_training()) is not None:
                 return early
@@ -2770,6 +3031,8 @@ class Trainer:
                 self.restore(resume_ckpt)
             if (early := self._stopped_before_training()) is not None:
                 return early
+            if resume_ckpt is not None:
+                self.resume_early_stop()  # (before the helper starts: it reads the last step from the checkpoint)
             self.setup_eval()  # (Train + helper: the helper starts now and loads while this card calibrates)
             if resume_ckpt is not None:
                 if self.recalibrate:  # keep_blocks auto after a memory placement change (resume_kept)
@@ -2782,8 +3045,9 @@ class Trainer:
                     return early
                 if int(self.cfg.train.eval_every or 0) > 0:
                     self.phase = "measuring the step-0 held-out loss"
-                    self.evaluate()  # step 0: the base's held-out loss, the line the training must come down from
-            self.eval_base()  # the base model's probe answers and pair scores (not in Train + helper)
+                    self.evaluate()  # step 0 (keep.zero_name), the line the training must come down from
+                    self.check_start_loss()
+            self.eval_base()  # step 0's probe answers and pair scores (not in Train + helper)
             if resume_ckpt is not None:
                 self.eval_resumed()
             if (early := self._stopped_before_training()) is not None:
@@ -2797,10 +3061,20 @@ class Trainer:
                 if state == "stopped":
                     self.status.update(stop_reason=f"{self.stop_reason} after step {self.step}")
             loss_head, kept = getattr(self.mem, "loss_head", None), self.card_kept(0)
+            best = keepio.best_of(self.held_out)
+            if best is not None and keepio.beats_base(self.held_out, best[0]) is False:
+                log.info("No checkpoint beat the starting point: the held-out loss of %s, %.4f, is still the lowest "
+                         "(the best after it is %.4f at step %d)", keepio.zero_name(self.status.data),
+                         keepio.base_loss(self.held_out), best[1], best[0])
             self.phase = "exporting"
             asked_before = self.ctrl_c.requested  # (during the last step: the run had nothing left but the export)
             self.drain_helper()  # (the helper works on the last checkpoint while the export runs)
             exports = self.export()
+            if self.cfg.export.best and state == "done":
+                if self.stop_wanted():
+                    log.info("Best checkpoint: not exported, the run was asked to stop")
+                else:
+                    self.export_best()
             self.finish_helper()
             if state == "done" and self.ctrl_c.requested and not asked_before:  # the export finished, then the stop
                 state = "stopped"
@@ -2808,8 +3082,10 @@ class Trainer:
         self.ctrl_c = None
         self.status.update(loss_head=loss_head)
         self.status.finish(state)
-        log.info("Run %s at step %d of %d", state, self.step, self.total)
-        return {"state": state, "step": self.step, "total_steps": self.total, "losses": list(self.losses),
+        log.info("Run %s at step %d of %d%s", state, self.step, self.planned,
+                 " (early stop)" if self.early_stopped else "")
+        return {"state": state, "step": self.step, "total_steps": self.total, "planned_steps": self.planned,
+                "early_stopped": self.early_stopped, "losses": list(self.losses),
                 "held_out": list(self.held_out), "held_out_errors": list(self.held_out_errors),
                 "checkpoint": str(ckptio.step_dir(self.job, self.step)),
                 "exports": exports, "kept_blocks": kept, "loss_head": loss_head, "resumed_from": self.resumed_from,
@@ -2838,7 +3114,7 @@ def _known_errors() -> tuple[type[BaseException], ...]:
     from rulzllm.model import LoadError, PreparedBaseError
 
     return (TrainError, rcfg.ConfigError, DataError, LoadError, PreparedBaseError, ckptio.CheckpointError,
-            tcopies.CardStartError, evals.ProbeFileError, evals.PairsError)
+            tcopies.CardStartError, evals.ProbeFileError, evals.PairsError, starting.StartRefused)
 
 
 def _resume_point(job: Path, cfg) -> tuple[Path, dict, list[Path]]:
@@ -2876,7 +3152,7 @@ def _last_exports(job: Path) -> dict:
     """What the status file says about the exports on disk (a checkpoint does not record them)."""
     try:
         old = json.loads((job / STATUS_NAME).read_text(encoding="utf-8"))
-        return {k: old[k] for k in ("exports", "logits_check") if isinstance(old.get(k), dict)}
+        return {k: old[k] for k in ("exports", "logits_check", "best_export") if isinstance(old.get(k), dict)}
     except (OSError, ValueError, AttributeError):
         return {}
 
@@ -2885,7 +3161,10 @@ def _continue_status(status: StatusWriter, state: dict, exports: dict) -> None:
     """A resume's status starts where the run stands (the checkpoint's `state`), not empty: it may end before the
     checkpoint is loaded (a STOP, a model that cannot load), and the run is still there then."""
     status.set_history(state.get("losses") or [], float(state.get("lr") or 0.0))
-    status.update(force=True, step=int(state["step"]), steps=int(state.get("total_steps") or 0),
+    if isinstance(state.get("early_stopped"), dict):  # (until the run knows whether it goes on: resume_early_stop)
+        status.update(early_stopped=dict(state["early_stopped"]))
+    status.update(force=True, step=int(state["step"]),
+                  steps=int(state.get("planned_steps") or state.get("total_steps") or 0),
                   epoch=state.get("epoch_progress"), held_out=[list(x) for x in state.get("held_out") or []],
                   held_out_errors=[list(x) for x in state.get("held_out_errors") or []],
                   checkpoints=[rel_path(status.job_dir, ckptio.step_dir(status.job_dir, s))
@@ -2910,7 +3189,7 @@ def check_resume_runtime(ckpt: Path, state: dict, device: torch.device, dtype: t
                             f"device, or start a new run in another job dir.")
 
 
-def check_resume_base(ckpt: Path, state: dict, cfg):
+def check_resume_base(ckpt: Path, state: dict, cfg, *, start=None):
     """The base a resume trains on, resolved once: (the model config pinned to it, its Source, its base_identity).
     Refused (ResumeRefused) when it differs from the one the checkpoint recorded: the LoRA was trained against those
     weights.
@@ -2920,49 +3199,82 @@ def check_resume_base(ckpt: Path, state: dict, cfg):
     log says so). Refused: another repo, a model.revision that names another commit (a hash), or that commit not on
     disk and not fetchable. A local folder is compared file by file. A checkpoint without a record (none is written
     without one since the base identity was added) is let through with a warning, resolved as configured; so are the
-    weights of a folder that has no safetensors, when the checkpoint lists none (.bin files were not listed once)."""
+    weights of a folder that has no safetensors, when the checkpoint lists none (.bin files were not listed once).
+
+    `start` (starting.Start): the same check for a new run that starts from that checkpoint of an earlier run
+    (StartRefused, in words that fit it)."""
     from rulzllm.source import resolve_source
 
+    no, other, error = f"cannot resume from {ckpt.name}", "start a new run in another job dir", ResumeRefused
+    this, name = "this run", ckpt.name
+    if start is not None:
+        no, other = f"cannot continue from {start.label()}", "choose another run or start from the base model"
+        this, name, error = start.info["run"], start.label(), starting.StartRefused
     saved = state.get("base") or {}
     path, pin = str(cfg.model.path), getattr(cfg.model, "revision", None)
     if saved.get("kind") == "hub" and saved.get("revision") and not Path(path).is_dir():
         commit = str(saved["revision"])
         if saved.get("repo") != path:
-            raise ResumeRefused(f"cannot resume from {ckpt.name}: it trained on {saved.get('repo')}, model.path is "
-                                f"now {path}. Put it back, or start a new run in another job dir.")
+            raise error(f"{no}: it trained on {saved.get('repo')}, model.path is now {path}. Put it back, or {other}.")
         if pin and COMMIT_RE.fullmatch(pin) and not commit.startswith(pin):
-            raise ResumeRefused(f"cannot resume from {ckpt.name}: model.revision {pin} is another commit than the "
-                                f"{commit[:12]} this run trained on. Set model.revision to {commit} (or remove it), "
-                                f"or start a new run in another job dir.")
+            raise error(f"{no}: model.revision {pin} is another commit than the {commit[:12]} {this} trained on. Set "
+                        f"model.revision to {commit} (or remove it), or {other}.")
         try:
             src = resolve_source(path, weights=False, revision=commit)
         except Exception as e:  # noqa: BLE001  (offline without the snapshot, the commit gone from the repo ...)
-            raise ResumeRefused(f"cannot resume from {ckpt.name}: commit {commit} of {path}, the one this run trained "
-                                f"on, is not on disk and cannot be fetched ({type(e).__name__}: {e}). Connect to the "
-                                f"internet or copy that snapshot into the Hugging Face cache, or start a new run in "
-                                f"another job dir.") from None
+            raise error(f"{no}: commit {commit} of {path}, the one {this} trained on, is not on disk and cannot be "
+                        f"fetched ({type(e).__name__}: {e}). Connect to the internet or copy that snapshot into the "
+                        f"Hugging Face cache, or {other}.") from None
         if src.revision != commit:
-            raise ResumeRefused(f"cannot resume from {ckpt.name}: asking {path} for commit {commit} gave "
-                                f"{src.revision}. Start a new run in another job dir.")
+            raise error(f"{no}: asking {path} for commit {commit} gave {src.revision}. {other.capitalize()}.")
     else:
         src = resolve_source(path, weights=False, revision=pin)
     model_cfg = dataclasses.replace(cfg.model, revision=src.revision) if src.is_hub else cfg.model
     now = base_identity(model_cfg, src, pinned=pin)
     if not saved:
-        log.warning("%s records no base model identity: the model's weights cannot be checked", ckpt.name)
+        log.warning("%s records no base model identity: the model's weights cannot be checked", name)
         return model_cfg, src, now
     shards = now.get("shards") or {}
     if (saved.get("kind") == now["kind"] == "local" and shards and not saved.get("shards")
             and not any(name.endswith(".safetensors") for name in shards)):
-        log.warning("%s records no weight files of %s: whether %s changed since cannot be checked", ckpt.name,
+        log.warning("%s records no weight files of %s: whether %s changed since cannot be checked", name,
                     cfg.model.path, ", ".join(sorted(shards)))
         saved = {**saved, "shards": shards}
     changes = base_changes(saved, now)
     if changes:
-        raise ResumeRefused(f"cannot resume from {ckpt.name}: the model weights changed: {'; '.join(changes)} "
-                            f"({cfg.model.path}). Put the original files back, or start a new run in another job "
-                            f"dir.")
+        what = "the model weights changed" if start is None else f"{this} was trained on other model weights"
+        raise error(f"{no}: {what}: {'; '.join(changes)} ({cfg.model.path}). Put the original files back, or {other}.")
     return model_cfg, src, now
+
+
+def check_start_modules(cfg, src, start) -> None:
+    """Refuse (StartRefused) lora.targets / lora.exclude that pick other modules than the earlier run's LoRA has. The
+    model is built without weights for it (the meta device: no memory). When that is not possible, starting.apply
+    compares them once the model is loaded."""
+    if starting.same_targets(cfg, start):
+        return
+    from transformers import AutoConfig
+
+    from rulzllm.model.load import text_model_class
+    from rulzllm.model.lora import select_targets
+
+    try:
+        config = AutoConfig.from_pretrained(src.path)
+        cls, _ = text_model_class(config)
+        with torch.device("meta"):
+            if hasattr(cls, "from_config"):  # an Auto class
+                model = cls.from_config(config)
+            else:
+                model = cls._from_config(config if isinstance(config, cls.config_class) else
+                                         cls.config_class.from_pretrained(src.path))
+    except Exception as e:  # noqa: BLE001
+        log.info("Which modules the LoRA covers is compared once the model is loaded (%s: %s)", type(e).__name__, e)
+        return
+    try:
+        modules = select_targets(model, cfg.lora.targets, cfg.lora.exclude)
+    except ValueError as e:
+        raise starting.StartRefused(f"cannot continue from {start.label()}: {e}") from None
+    starting.same_modules(start, {"modules": modules})
 
 
 def check_resume_data(ckpt: Path, state: dict, build) -> None:
@@ -3018,6 +3330,8 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
                          f"pass --resume to continue that run, or use another job dir")
     if resume and not ckptio.candidates(job):
         raise ResumeRefused(f"--resume: no complete checkpoint in {ckptio.checkpoints_dir(job)}")
+    if not resume and (why := starting.problem(cfg, job)):
+        raise starting.StartRefused(why)
     job.mkdir(parents=True, exist_ok=True)
     lock = RunLock(job)
     if not lock.acquire():
@@ -3032,16 +3346,33 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
 
 def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype, min_dim: int | None,
                 on_step: Callable | None, started: float) -> dict:
-    """run() once the job dir is this process's: the resume's checks, then the run."""
-    dev = devs[0]
+    """run() once the job dir is this process's: the checks of a resume or of a start from an earlier run, then the
+    run."""
+    dev, start = devs[0], None
     ckpt, state, build, base, model_cfg, src, damaged = None, None, None, None, None, None, []
     if resume:
         ckpt, state, damaged = _resume_point(job, cfg)
         check_resume_runtime(ckpt, state, dev, dtype)
         log.info("Checking the base model and the data against %s", ckpt)
         model_cfg, src, base = check_resume_base(ckpt, state, cfg)  # the recorded commit, resolved once
-        build = build_data(cfg, job, write=False, src=src)  # the cache is only read until the checks passed
+        start = starting.read(job) if cfg.start.run else None  # (its own copy: the earlier run may be gone)
+        build = build_data(cfg, job, write=False, src=src, start=start)  # only reads the cache until the checks passed
         check_resume_data(ckpt, state, build)
+    elif cfg.start.run:
+        start = starting.of(cfg, job, with_lora=True)  # in memory from here on: the earlier run may be pruned
+        cfg = dataclasses.replace(cfg, start=dataclasses.replace(cfg.start, step=start.info["step"]))
+        log.info("Checking the base model against %s", start.label())
+        model_cfg, src, base = check_resume_base(Path(start.label()), {"base": start.info["base"]}, cfg, start=start)
+        check_start_modules(cfg, src, start)
+        build = build_data(cfg, job, write=False, src=src, start=start)
+        if not build.train:
+            raise starting.StartRefused(nothing_to_train(build, start))
+        starting.store(job, start)  # all this run and its resumes need of the earlier run
+    else:
+        try:
+            starting.clear(job)
+        except starting.StartRefused as e:  # (only in the way of a run that has its own)
+            log.warning("%s", e)
     handler = _attach_log(job)
     try:
         for bad in damaged:
@@ -3063,7 +3394,9 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
                 log.info("A STOP file was put here after this run started: kept, the run will stop")
         if not resume:
             evals.clear_outputs(job)  # the answers of an earlier run in this folder are not this run's
-        write_config_copy(cfg, job)
+            keepio.clear_pins(job)  # (nor are its pins: a fresh run needs a folder without checkpoints)
+        write_config_copy(cfg if start is None or not resume else dataclasses.replace(cfg, start=dataclasses.replace(
+            cfg.start, run=start.info["path"], step=start.info["step"])), job)  # (where it did start)
         store_data_cache(build, job)  # a resume's build that missed the cache (the checks have passed)
         exports = _last_exports(job) if resume else {}
         status = StatusWriter(job, cfg.name, 0)
@@ -3075,12 +3408,19 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
         warning = rcfg.two_copies_warning(cfg)
         if warning:
             log.warning("%s", warning)
+        if start is not None:
+            log.info("This run continues from %s (%s)", start.label(), start.info["path"])
+            if resume and (cfg.start.step not in (None, start.info["step"])
+                           or Path(cfg.start.run).name != start.info["run"]):
+                log.warning("start.run and start.step now name another checkpoint: a resume does not change where a "
+                            "run started")
         pin = getattr(cfg.model, "revision", None)
         if resume and src is not None and src.is_hub and pin != src.revision:
             log.info("Resuming on commit %s of %s, the one this run trained on (%s is not looked up again)",
                      src.revision, src.repo_id, f"model.revision {pin}" if pin else "the main branch")
         trainer = Trainer(cfg, job, status=status, devices=devs, dtype=dtype, min_dim=min_dim, on_step=on_step,
-                          base=base, model_cfg=model_cfg, source=src)  # (a fresh run resolves in prepare_data)
+                          base=base, model_cfg=model_cfg, source=src, start=start)
+        # (a fresh run without start.run resolves its model in prepare_data)
         trainer.resume_state = state
         given, build = [build], None  # (handed over: not kept here through the export)
         try:
@@ -3113,7 +3453,13 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
 def check(config_path, job_dir=None) -> dict:
     """What `--check` prints: {"ok": True, name, model, job_dir, steps, steps_per_epoch, epochs, max_steps,
     tokens_per_step, training_hash, warnings, data (the summary)} or {"ok": False, "error"}. `warnings`: what the
-    config allows but should not be left as it is (config.two_copies_warning: Two copies with steps of one sample).
+    config allows but should not be left as it is (config.two_copies_warning: Two copies with steps of one sample;
+    prepare.unmatched_ids: held-out ids that match nothing; config.held_out_warning: early stop or the best checkpoint
+    without held-out samples; config.task_ids_warning: task ids that data.detect "head" missed). With data.long_sessions
+    "parts" the summary's totals.parts counts the later parts (rulzllm.data.report); `steps` always takes in every
+    sample.
+    With start.run: `start`, as in status.json (starting.status; starting.lines puts it in words).
+    `start_unknown`: True beside an error that start.unchecked would let pass (starting.StartUnknown).
     Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
     written."""
     from rulzllm.data import DataError, step_plan
@@ -3122,18 +3468,23 @@ def check(config_path, job_dir=None) -> dict:
     try:
         cfg = rcfg.load(config_path)
         evals.check_files(cfg)  # as run() does first
-        build = build_data(cfg, Path(job_dir or cfg.output_dir), write=False)
+        job = Path(job_dir or cfg.output_dir)
+        start = starting.of(cfg, job)
+        build = build_data(cfg, job, write=False, start=start)
         summ = prepare.summary(build)
         if build.report.get("cache"):
             summ["cache"] = build.report["cache"]
-        warning = rcfg.two_copies_warning(cfg)
+        warnings = [w for w in (rcfg.two_copies_warning(cfg), prepare.unmatched_ids(build.report),
+                                rcfg.held_out_warning(cfg, len(build.held_out)),
+                                rcfg.task_ids_warning(cfg, build.report.get("sources") or [])) if w]
         out = {"ok": True, "name": cfg.name, "model": cfg.model.path, "base_format": cfg.model.base_format,
                "job_dir": str(job_dir or cfg.output_dir), "epochs": cfg.train.epochs, "max_steps": cfg.train.max_steps,
                "tokens_per_step": cfg.train.tokens_per_step, "training_hash": rcfg.training_hash(cfg),
-               "warnings": [w for w in (warning, prepare.unmatched_ids(build.report)) if w]}
+               "warnings": warnings}
+        if start is not None:
+            out["start"] = starting.status(start, cfg, build)
         if not build.train:
-            return {**out, "ok": False, "error": "no training samples: every sample was refused or held out",
-                    "steps": 0, "data": summ}
+            return {**out, "ok": False, "error": nothing_to_train(build, start), "steps": 0, "data": summ}
         plans: dict[int, int] = {}
 
         def plan_len(e: int) -> int:
@@ -3146,7 +3497,8 @@ def check(config_path, job_dir=None) -> dict:
         return {**out, "steps": steps, "steps_per_epoch": plan_len(0), "data": summ}
     except (rcfg.ConfigError, DataError, LoadError, evals.ProbeFileError, evals.PairsError, OSError, ValueError,
             yaml.YAMLError) as e:
-        return {"ok": False, "error": str(e) or type(e).__name__}
+        unchecked = {"start_unknown": True} if isinstance(e, starting.StartUnknown) else {}
+        return {"ok": False, "error": str(e) or type(e).__name__, **unchecked}
     except Exception as e:  # noqa: BLE001  (--check always answers with one JSON line)
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -3259,10 +3611,14 @@ def fit_check(cfg, job_dir=None, *, device: str | torch.device | None = None, dt
     res, stuck, kept_cards, layers = None, None, [None] * len(devs), [None] * len(devs)
     phase = "preparing the data"
     try:
-        model_cfg, src = resolve_model(cfg.model)  # once: the tokenizer and the weights are of one commit
+        start = starting.of(cfg, job)  # (for the data: another LoRA of the same shape needs the same memory)
+        # once: the tokenizer and the weights are of one commit
+        model_cfg, src = resolve_model(starting.model_of(cfg.model, start))
         if src.is_hub:
             out["commit"] = src.revision
-        build = build_data(cfg, job, write=False, src=src)
+        build = build_data(cfg, job, write=False, src=src, start=start)
+        if start is not None and not build.train:
+            raise starting.StartRefused(nothing_to_train(build, start))
         out["data_cache"] = build.report.get("cache")
         trainer = Trainer(cfg, job, status=_QuietStatus(), devices=devs, dtype=dtype, min_dim=min_dim,
                           base={"skipped": "fit check"},  # (no sha256 of the weights: nothing is saved)
@@ -3437,10 +3793,12 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("--fit-check and --resume do not go together")
         if log.level == logging.NOTSET or log.level > logging.INFO:
             log.setLevel(logging.INFO)
-        return fit_check_main(a.config, job_dir=a.job_dir, out_path=a.out, device=a.device)
+        with keepawake.hold():
+            return fit_check_main(a.config, job_dir=a.job_dir, out_path=a.out, device=a.device)
     try:
         cfg = rcfg.load(a.config)
-        result = run(cfg, a.job_dir, resume=a.resume, device=a.device, started_at=process_start_time())
+        with keepawake.hold():  # main(), so the main thread: the request lives as long as the thread that made it
+            result = run(cfg, a.job_dir, resume=a.resume, device=a.device, started_at=process_start_time())
     except KeyboardInterrupt:
         log.error("interrupted")
         return 130

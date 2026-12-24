@@ -38,15 +38,17 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.106.0** | **[Page previews](LLM-Suite-Chat#page-previews)**: open HTML and SVG code blocks in a shut-in window. |
 | **0.105.0** | **[Diagrams](LLM-Suite-Chat#diagrams)**: draw Mermaid code blocks in the chat. |
 | **0.104.0** | **[Project folders](LLM-Suite-Chat#project-folders)**: a chat folder with its own instructions, preset, documents and model. |
 | **0.103.0** | **[Notifications](LLM-Suite-Settings-and-Data#notifications-for-long-jobs)** when a long job ends. |
 | **0.102.0** | **[A judge for Datasets](LLM-Suite-Datasets#suggestions-from-a-judge-model)** suggests which outputs to keep. |
-| **0.101.0** | **Several models in one [benchmark](LLM-Suite-Model-Library#benchmarking-load-settings)** run. |
 
 <details>
-<summary>Versions 0.90 to 0.105 in full</summary>
+<summary>Versions 0.90 to 0.106 in full</summary>
 
+- **0.106.0** — **Page previews in [Chat](LLM-Suite-Chat#page-previews).** An HTML or SVG code block has an **Open preview** button that opens the page in a window of its own.
+  - The page runs in a separate process that can't reach the internet, your network, your files or the app.
 - **0.105.0** — **Diagrams in [Chat](LLM-Suite-Chat#diagrams).** A finished Mermaid code block has a **Draw** button that shows the diagram in the chat, without internet.
 - **0.104.0** — **Project folders in [Chat](LLM-Suite-Chat#project-folders).** A chat folder can have instructions, a preset, document folders and a preferred model. The **+** on the folder starts a chat with them.
   - Folders can also be renamed.
