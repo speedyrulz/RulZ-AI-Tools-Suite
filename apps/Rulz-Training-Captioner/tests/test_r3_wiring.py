@@ -325,3 +325,22 @@ def test_an_open_caption_box_is_saved_before_marking(w, tmp_path):
     editor.document().setModified(True)
     w.mark_checked()
     assert w.model.items[0]["caption"] == "a grey cat" and w.model.checked(0)
+
+
+def test_the_problem_box_shows_what_the_grid_is_filtered_by_while_the_check_lags(w, tmp_path):
+    good = "a man standing in a green park with a dog near the tall old tree"
+    add(w, tmp_path, {"a": "I'm sorry, I can't help with that.", "b": f"```{good} one```", "c": f"{good} two"})
+    w.model.recheck()
+    choose_filter(w, "review")
+    w.model.set_caption(2, "I cannot assist with that request.")  # a run's caption: not looked at yet
+    w.reason_box.setCurrentIndex(w.reason_box.findData("markup"))
+    assert w.proxy.reason == w.reason_box.currentData() == "markup" and w.proxy.rowCount() == 1
+
+
+def test_a_held_key_marks_one_image_only(w, tmp_path):
+    add(w, tmp_path, {"a": "one", "b": "two", "c": "three"})
+    w._open_preview(w.proxy.index(0, 0))
+    for held in (False, True, True):
+        QApplication.sendEvent(w._preview, QKeyEvent(QEvent.KeyPress, Qt.Key_Return,
+                                                     Qt.ControlModifier | Qt.ShiftModifier, "", held))
+    assert w.model.checked_count() == 1
