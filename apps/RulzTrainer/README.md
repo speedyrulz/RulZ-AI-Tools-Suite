@@ -730,12 +730,37 @@ not share that file.
 - **On vast.ai:** a run finished, failed, was lost or was continued after an interruption, a run could not be started,
   an instance went down, a watch you set went off, a send needs you.
 - **Spend:** your daily budget was passed, or the credit is running low.
-- Only job names, steps and instance numbers are sent, to the service you choose; no folder paths, no settings, no
-  pictures.
+- Job names, steps and instance numbers are sent, to the service you choose; no folder paths and no settings, and
+  pictures only when you tick them (below).
 - Nothing is sent until you add a channel.
 - Vast.ai events are also sent while only `scripts/vast/rulz_fleet.py daemon` is running.
 - A run the out-of-memory recovery started again is not reported as failed, and events from before you added the first
   channel are not sent late.
+
+</details>
+
+**Pictures and a link.** Each channel has two boxes, *Send pictures* and *Link to the run*, both off. They add to the
+finished, failed and stopped messages of runs on this PC and of vast.ai runs. **A picture of a face leaves your PC**, and
+anyone who knows a public ntfy topic can read it.
+
+<details><summary>Which picture is sent, where the link goes, and who can see them</summary>
+
+- Other messages stay text. A stopped vast.ai run is told as finished.
+- The picture is the best probe render of the run (the winner's in a race), else the newest sample picture of the run
+  that ended (an earlier run's samples in the same job folder are not sent). In an image-edit run a sample of a prompt
+  comes before an edit sample; without sample prompts it is an edit of one of your training pictures that is sent.
+- It is a small JPEG copy (at most 1024 pixels on its longest side and 1 MB) with its metadata removed; the original is
+  never sent.
+- A run with no still picture gives the text alone. So does a picture the service refuses or that cannot be uploaded,
+  and the dialog then shows why under *Last problem*.
+- The link opens the run's **Pictures** page in the new UI over Tailscale, so start the WebUI with `--tailscale`
+  (`run_webui_tailscale.bat`). Without it the message has no link. Tap the notification (ntfy) or the link (Discord,
+  webhook).
+- ntfy.sh keeps the file for a few hours and Discord keeps it. A generic webhook gets the picture inside its JSON
+  (`picture`: `filename`, `mime`, `base64`; `link`). The link holds the names of your PC and of your tailnet.
+- A vast.ai picture comes from the files downloaded so far (every 5 minutes, and after the run ends), so it can be a
+  little old, and there is none when probe and sample downloads are off.
+- The old *Send pictures* box did nothing. A tick you made there is not carried over: tick the new box.
 
 </details>
 
@@ -1891,7 +1916,7 @@ steps at the clean end, where sigma is below 0.5 and faces and fine detail are r
   - Unmeasured here: race `loss_type: band` against `mse` (it is a race setting). It works with region weights,
     loss weighting and every model.
 - **Signal correction noise** (`signal_correction_noise`, experimental, after AI-Toolkit's
-  `do_signal_correction_noise`; since 5.15.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
+  `do_signal_correction_noise`; since 5.19.0, default 0 = off, 0 to 1). A little of the clean latent is subtracted from
   the training noise: `noise - k x0`, with `k = scale (1 - sigma) / (1 - sigma + scale sigma)`. The noised input and the
   target both use it, so the model learns to push harder toward the picture.
   - `k` is 0 at pure noise, and the picture's share of the input never turns negative.
