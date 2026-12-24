@@ -42,6 +42,10 @@ from .settings import (  # noqa: F401 - also read from here
 
 log = logging.getLogger("rulzmusic")
 
+# MERT's repository holds Python that runs here (trust_remote_code): only this revision, which was read before it was
+# set, never whatever was uploaded last. Read the code of a newer one before changing it.
+MERT_REVISION = "2c4d36a053fa7c7c3f94a681c829b33f1994eb2e"
+
 
 @dataclass
 class YuE2Files:
@@ -166,7 +170,9 @@ class YuE2Stage(Stage):
         if self._semantic is None:
             from .vendor.tokenizer import SemanticTokenizer
 
-            self._semantic = SemanticTokenizer(str(self.files.head), mert_repo=self.files.mert)
+            self._semantic = SemanticTokenizer(
+                str(self.files.head), mert_repo=self.files.mert,
+                revision=None if Path(self.files.mert).is_dir() else MERT_REVISION)
         return self._semantic.to(resolve_device(self.settings.device))
 
     def release_encoders(self) -> None:
@@ -343,7 +349,8 @@ class YuE2Stage(Stage):
         model = nets["yue2"]
         prompt = batch["prompt_ids"][0]
         embeds, _ = self._inputs(model, prompt, batch["tokens"][0])
-        train_ar = (torch.is_grad_enabled() and self.settings.ar_loss_weight > 0
+        # also without gradients: the held-out loss (rulzmusic.heldout) is the training loss, both parts of it
+        train_ar = (self.settings.ar_loss_weight > 0
                     and self.trained_settings is not None and self.trained_settings.experts != "nar")
         batch["ar_ce"] = (self.ar_loss(model, prompt, batch["song_tokens"][0], batch.get("complete", True))
                           if train_ar else None)

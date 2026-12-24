@@ -1,7 +1,8 @@
 // Small parts of the Test LoRAs pages (phase 4, release 4c): the state badge and Pick this file of a test's column.
 import { RefObject, useEffect, useRef, useState } from 'react'
-import { ApiError, getJson } from './api'
-import { PickPanel } from './ComparePick'
+import { ApiError, getJson, sendJson } from './api'
+import { toast } from './toast'
+import { PICK_REMEMBERS, PickPanel } from './ComparePick'
 import { slotLook } from './compareModel'
 import { sizeText } from './FilesView'
 import * as I from './icons'
@@ -18,7 +19,7 @@ export function StateBadge({ state, text }: { state: string; text: string }) {
 const msg = (e: unknown): string => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'The request failed')
 
 /** The side panel of an instance test's file: Download from instance N (with progress), then Download and Copy to ComfyUI. */
-function InstancePick({ where, id, cid, info, label, slot, note, onClose }: { where: string; id: string; cid: string; info: PickInfo; label: string; slot: number; note: string; onClose: () => void }) {
+function InstancePick({ where, id, cid, info, label, slot, note, onUse, onClose }: { where: string; id: string; cid: string; info: PickInfo; label: string; slot: number; note: string; onUse: () => Promise<void>; onClose: () => void }) {
   const box = useRef<HTMLElement>(null)
   useModal(box, onClose)
   const plan = pickPlan(info)
@@ -26,6 +27,16 @@ function InstancePick({ where, id, cid, info, label, slot, note, onClose }: { wh
   const done = dl.state?.state === 'done' ? dl.state.fetched : null
   const fetched = plan.mode === 'fetched' ? { download: plan.download, comfyui: plan.comfyui } : done
   const comfy = useComfyCopy('', fetched?.comfyui)
+  const [saving, setSaving] = useState(false)
+  const copy = async () => {
+    setSaving(true)
+    try {
+      await onUse() // the card written by the copy reads what this remembers
+      await comfy.copy([info.file])
+    } finally {
+      setSaving(false)
+    }
+  }
   const look = slotLook(slot)
   const pct = dl.state ? downloadPct(dl.state) : null
   const failed = dl.state?.state === 'failed' ? dl.state.error ?? 'The copy failed.' : null
@@ -64,11 +75,12 @@ function InstancePick({ where, id, cid, info, label, slot, note, onClose }: { wh
             <>
               <p className="cp-note"><I.Check className="rz-icon" aria-hidden />The file is here.</p>
               <div className="cp-actions">
-                <a className="rz-btn rz-btn--primary" href={fetched.download} download><I.Download className="rz-icon" aria-hidden />Download</a>
-                <button type="button" className="rz-btn rz-btn--secondary" disabled={comfy.busy} onClick={() => { void comfy.copy([info.file]) }}>
+                <a className="rz-btn rz-btn--primary" href={fetched.download} download onClick={() => { void onUse() }}><I.Download className="rz-icon" aria-hidden />Download</a>
+                <button type="button" className="rz-btn rz-btn--secondary" disabled={comfy.busy || saving} onClick={() => { void copy() }}>
                   <I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI
                 </button>
               </div>
+              <p className="cp-hint">{PICK_REMEMBERS}</p>
             </>
           )}
         </div>
@@ -79,7 +91,16 @@ function InstancePick({ where, id, cid, info, label, slot, note, onClose }: { wh
 }
 
 /** Pick this file on a test's column: asks the server which file that LoRA was, then opens the run's own Pick this file with it ticked (This PC) or the instance download. */
-export function TestPick({ where, id, cid, label, slot, note, onClose }: { where: string; id: string; cid: string; label: string; slot: number; note: string; onClose: () => void }) {
+export function TestPick({ where, id, cid, label, slot, strength, note, onClose }: { where: string; id: string; cid: string; label: string; slot: number; strength: number; note: string; onClose: () => void }) {
+  // the strength of the picked column, saved for the file's info card when it is taken (strength 0 is no LoRA's)
+  const onUse = async () => {
+    if (!(strength > 0)) return
+    try {
+      await sendJson('POST', testPath(where, id, `/pick/${encodeURIComponent(cid)}`), { strength })
+    } catch (e) {
+      toast(`The strength was not remembered for the info card: ${msg(e)}`, 'error')
+    }
+  }
   const [st, setSt] = useState<{ info: PickInfo | null; error: string | null; again: boolean }>({ info: null, error: null, again: false })
   const [again, setAgain] = useState(0)
   useEffect(() => {
@@ -94,9 +115,9 @@ export function TestPick({ where, id, cid, label, slot, note, onClose }: { where
   const box = useRef<HTMLElement>(null)
   const plan = st.info ? pickPlan(st.info) : null
   if (st.info && plan?.mode === 'run') {
-    return <PickPanel id={plan.runId} name={label} look={slotLook(slot)} answer={null} step={0} exact={{ file: plan.file, note }} onClose={onClose} />
+    return <PickPanel id={plan.runId} name={label} look={slotLook(slot)} answer={null} step={0} exact={{ file: plan.file, note, onUse }} onClose={onClose} />
   }
-  if (st.info) return <InstancePick where={where} id={id} cid={cid} info={st.info} label={label} slot={slot} note={note} onClose={onClose} />
+  if (st.info) return <InstancePick where={where} id={id} cid={cid} info={st.info} label={label} slot={slot} note={note} onUse={onUse} onClose={onClose} />
   return <PickWaiting box={box} label={label} error={st.error} onClose={onClose} onRetry={st.again ? () => setAgain((n) => n + 1) : null} />
 }
 

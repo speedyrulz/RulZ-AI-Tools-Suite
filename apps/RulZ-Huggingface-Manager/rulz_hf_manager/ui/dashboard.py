@@ -265,6 +265,10 @@ async def dashboard_page() -> None:
 
     ns_select.on_value_change(lambda: load())
 
+    async def reload_after_change(_new_id: str | None = None) -> None:
+        render_shortcuts()  # a renamed or deleted repo changed the favorites and the recent ones
+        await load()
+
     async def on_act(e) -> None:
         action, row = e.args['action'], e.args['row']
         kind, repo_id = row['kind'], row['id']
@@ -274,7 +278,7 @@ async def dashboard_page() -> None:
             render_shortcuts()
             apply_filter(keep_selection=True)
         elif action == 'rename':
-            await rename_dialog(kind, repo_id, on_done=lambda _: load())
+            await rename_dialog(kind, repo_id, on_done=reload_after_change)
         elif action == 'visibility':
             await visibility_dialog(kind, repo_id, row['visibility'] != 'public', on_done=lambda _: load())
         elif action == 'duplicate':
@@ -284,7 +288,7 @@ async def dashboard_page() -> None:
         elif action == 'basket':
             add_to_basket([vast.Source(kind, repo_id)])
         elif action == 'delete':
-            await delete_dialog(kind, repo_id, on_done=load)
+            await delete_dialog(kind, repo_id, on_done=reload_after_change)
 
     table.on('browse', lambda e: ui.navigate.to(browse_url(e.args['kind'], e.args['id'])))
     table.on('web', lambda e: ui.navigate.to(hub.web_url(e.args['kind'], e.args['id']), new_tab=True))

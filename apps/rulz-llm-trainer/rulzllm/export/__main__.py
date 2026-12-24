@@ -17,6 +17,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from .. import keepawake
 from .gguf import ExportError, to_gguf, unique_path
 
 
@@ -218,7 +219,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             fresh, step = _fresh_export_dir(a.job_dir, a.step, a.peft_dir)
             out_dir = fresh
-        res = export_job(a.job_dir, step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check, out_dir=out_dir)
+        with keepawake.hold():
+            res = export_job(a.job_dir, step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check,
+                             out_dir=out_dir)
     except (ExportError, NotImplementedError) as e:
         return failed(str(e))
     except (OSError, ValueError, yaml.YAMLError, SafetensorError) as e:

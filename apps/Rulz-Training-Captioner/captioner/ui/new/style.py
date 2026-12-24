@@ -417,6 +417,7 @@ QPlainTextEdit:focus, QTextEdit:focus {{ border: 2px solid {accent}; }}
 QPlainTextEdit#log {{ background: {sunken}; font-family: "{mono}"; font-size: {code}pt; color: {body}; }}
 
 QCheckBox, QRadioButton {{ spacing: {pad_sm}px; color: {text}; }}
+QCheckBox:disabled, QRadioButton:disabled {{ color: {off_text}; }}
 QCheckBox::indicator, QRadioButton::indicator {{ width: {box}px; height: {box}px; border: 1px solid {border_strong};
     background: {panel}; }}
 QCheckBox::indicator {{ border-radius: {r_sm}px; }}

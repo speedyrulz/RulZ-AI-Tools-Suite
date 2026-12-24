@@ -35,10 +35,17 @@ fi
 
 if ! "$VENV/bin/python" -m rulz_optimizer.depcheck >/dev/null 2>&1; then
     echo "Installing dependencies ..."
+    # a first start that was interrupted can leave an environment without pip
+    if ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
+        "$VENV/bin/python" -m ensurepip --upgrade >/dev/null 2>&1 || true
+    fi
     "$VENV/bin/python" -m pip install --upgrade pip >/dev/null || true
     if ! "$VENV/bin/python" -m pip install -r requirements.txt; then
         # offline with older libraries: they may still work
-        "$VENV/bin/python" -c "import nicegui, yaml, PIL" >/dev/null 2>&1 || exit 1
+        "$VENV/bin/python" -c "import nicegui, yaml, PIL" >/dev/null 2>&1 || {
+            echo "Dependency install failed. If this keeps happening, delete the $VENV folder and start again."
+            exit 1
+        }
         echo "The dependencies could not be updated; starting with the installed ones."
     fi
 fi

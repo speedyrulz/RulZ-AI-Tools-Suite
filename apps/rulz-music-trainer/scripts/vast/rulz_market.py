@@ -141,16 +141,23 @@ def _text(v, limit: int = 200) -> str:
     return v.strip()[:limit] if isinstance(v, str) else ""
 
 
+def read_small_text(path: Path) -> str | None:
+    """A small text file (a key), also as Windows PowerShell's > writes it (UTF-16) or with a BOM; None when it
+    cannot be read."""
+    try:
+        raw = path.read_bytes()
+        return raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def api_key() -> str | None:
     """VAST_API_KEY, else the vastai CLI's key file, else the old one; None when there is none."""
     key = (os.environ.get("VAST_API_KEY") or "").strip()
     if key:
         return key
     for path in (Path.home() / ".config" / "vastai" / "vast_api_key", Path.home() / ".vast_api_key"):
-        try:
-            key = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            continue
+        key = read_small_text(path)
         if key:
             return key
     return None
@@ -1251,10 +1258,7 @@ def local_public_keys(ssh_dir: Path | None = None) -> list[str]:
     paths += [base / n for n in SSH_KEY_NAMES]
     keys = []
     for p in paths:
-        try:
-            text = p.read_text(encoding="utf-8").strip()
-        except OSError:
-            continue
+        text = read_small_text(p) or ""
         if text.startswith(("ssh-", "ecdsa-", "sk-")) and text not in keys:
             keys.append(text.splitlines()[0])
     return keys

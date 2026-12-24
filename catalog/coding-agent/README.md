@@ -553,6 +553,8 @@ writes small web pages on its own, so you can compare models and their settings.
   <summary>Opening them, and when they are deleted</summary>
 
   - **Open folder** shows it.
+  - A practice page can load nothing but files in its folder, and since 0.37.1 runs no web workers, which got past
+    that.
   - Your own project opens again when the run ends; if the app closes during a run, it opens again the next time the
     app starts.
   - Practice folders, with their Undo history, are deleted when the app starts 30 days after the run (also the data

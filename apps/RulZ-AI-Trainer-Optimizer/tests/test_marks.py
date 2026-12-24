@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
-from rulz_optimizer import marks
+from rulz_optimizer import jsonstore, marks
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +65,7 @@ def test_atomic_write_leaves_no_temp_and_keeps_old_on_failure(config_dir, monkey
         raise PermissionError("held")
 
     monkeypatch.setattr(marks.os, "replace", fail)
-    monkeypatch.setattr(marks.time, "sleep", lambda s: None)
+    monkeypatch.setattr(jsonstore.time, "sleep", lambda s: None)
     with pytest.raises(PermissionError):
         marks.set_mark("b", "ok")
     assert (config_dir / "marks.json").read_bytes() == before  # the old file is whole
@@ -83,7 +83,7 @@ def test_replace_retried_on_windows_permission_error(config_dir, monkeypatch):
         return real(src, dst)
 
     monkeypatch.setattr(marks.os, "replace", flaky)
-    monkeypatch.setattr(marks.time, "sleep", lambda s: None)
+    monkeypatch.setattr(jsonstore.time, "sleep", lambda s: None)
     marks.set_mark("a", "good")
     assert marks.get_mark("a") == "good" and len(tries) == 3
 
@@ -117,7 +117,7 @@ def test_locked_file_is_not_overwritten(config_dir, monkeypatch):
         return real(self, *a, **k)
 
     monkeypatch.setattr(Path, "read_text", locked)
-    monkeypatch.setattr(marks.time, "sleep", lambda s: None)
+    monkeypatch.setattr(jsonstore.time, "sleep", lambda s: None)
     with pytest.raises(marks.MarksUnreadable):
         marks.set_mark("b", "ok")
     monkeypatch.setattr(Path, "read_text", real)

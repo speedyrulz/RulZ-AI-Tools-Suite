@@ -17,6 +17,7 @@ import {
   type TestStatus
 } from '@shared/types'
 import type { RentalView } from '@shared/rental'
+import type { ExtendPreview } from '@shared/testExtend'
 import { choicesFor, clampStrength, hasParam, onlineServerIds, visibleParams, findVariant } from './create'
 import { isRentalId, rentalAlive } from './rental'
 import { splitFile } from './format'
@@ -367,10 +368,18 @@ export function modeForSpec(spec: TestSpec): TestMode {
  *  user's own gets '(again)', numbered until no test in the list has it. */
 export function againName(old: string, taken: string[]): string | null {
   const isDefault = Object.values(MODE_LABELS).some((l) => old.startsWith(`${l} · `)) && /(\d{4}-\d{2}-\d{2}|…)$/.test(old)
-  if (isDefault) return null
-  const stem = old.replace(/ \(again(?: \d+)?\)$/, '')
+  return isDefault ? null : numberedName(old, 'again', taken)
+}
+
+/** A name for the test that extends another one: never the old name, also not when that is a default one. */
+export function extendedName(old: string, taken: string[]): string {
+  return numberedName(old, 'extended', taken)
+}
+
+function numberedName(old: string, word: string, taken: string[]): string {
+  const stem = old.replace(/ \((?:again|extended)(?: \d+)?\)$/, '')
   for (let n = 1; ; n++) {
-    const suffix = n === 1 ? ' (again)' : ` (again ${n})`
+    const suffix = n === 1 ? ` (${word})` : ` (${word} ${n})`
     const name = `${stem.slice(0, MAX_NAME - suffix.length).trimEnd()}${suffix}`
     if (!taken.includes(name)) return name
   }
@@ -504,15 +513,23 @@ export function newTestSeed(existing: number[], rng: () => number = Math.random)
 export type PreviewState =
   | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'ok'; cells: number; cols: string[]; rows: string[] }
+  /** `extend`: the test takes over pictures of an older one. */
+  | { status: 'ok'; cells: number; cols: string[]; rows: string[]; extend?: Pick<ExtendPreview, 'reused' | 'render' | 'why' | 'unknownDates'> }
   | { status: 'error'; message: string }
+
+/** How many pictures Run puts in the queue. */
+export function picturesToRender(p: PreviewState): number {
+  return p.status !== 'ok' ? 0 : (p.extend?.render ?? p.cells)
+}
 
 /** Why Run is disabled, in plain words, or null when it can run. */
 export function runBlocker(opts: { result: SpecResult; preview: PreviewState; onlineServers: number; running: boolean }): string | null {
   if (opts.running) return 'Starting the test'
   if ('error' in opts.result) return opts.result.error
-  if (opts.onlineServers === 0) return 'No server is running. Start one with RulZ ComfyUI Launcher.'
   const p = opts.preview
+  // a test of reused pictures alone needs no card
+  const nothingToRender = p.status === 'ok' && p.extend?.render === 0
+  if (opts.onlineServers === 0 && !nothingToRender) return 'No server is running. Start one with RulZ ComfyUI Launcher.'
   if (p.status === 'error') return p.message
   if (p.status !== 'ok') return 'Counting the pictures'
   if (p.cells < 1) return 'This test would make no pictures.'

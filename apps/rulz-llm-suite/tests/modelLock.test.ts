@@ -165,6 +165,25 @@ describe('withModelLock', () => {
     expect(ran).toBe(true)
   })
 
+  it('waits for the dataset judge to finish the output it is reading, and is not refused when the judge was faster once', async () => {
+    ml.gateBusyReason()
+    let judge = lock.gate.take('dataset-judge:1') as () => void
+    const job = ml.withModelLock('chat', async (token) => token)
+    await tick()
+    judge()
+    judge = lock.gate.take('dataset-judge:1') as () => void
+    await tick()
+    await tick()
+    expect(lock.gate.heldBy()).toBe('dataset-judge:1')
+    expect(lock.gate.wanted()).toBe(true)
+    judge()
+    expect(await job).toMatch(/^gate-token-/)
+    // The other judge goes on to refuse at once.
+    const other = lock.gate.take('judge:1') as () => void
+    await expect(ml.withModelLock('chat', async () => 1)).rejects.toBeInstanceOf(ml.ModelLockRefused)
+    other()
+  })
+
   it('stops waiting for a model load when its signal is aborted: nothing is taken and the job never runs', async () => {
     ml.gateBusyReason()
     const loadDone = lock.gate.take('load:1') as () => void

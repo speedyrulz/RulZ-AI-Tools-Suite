@@ -179,7 +179,9 @@ def perspective_homography(p: PerspectiveParams, frame: Frame, focal: float) -> 
         h = rotation_homography(*p.auto_angles, focal)
     elif p.mode != "auto":
         g = guide_homography(p, frame)
-        if g is not None:
+        # Lines nothing can straighten (a level one in the verticals tool) give a matrix without an inverse:
+        # no correction then. (Ordinary lines have a condition number of 1 to 3, those about 1e16.)
+        if g is not None and np.isfinite(g).all() and np.linalg.cond(g) < 1e6:
             h = g
     h = blend_homography(h, p.intensity / 100.0, frame)
     if p.up_down or p.left_right:

@@ -1,6 +1,6 @@
 // Drives the built app with Playwright against the mock RulZ server.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
 import { firstWindow, windowArgs } from '../helpers/e2eWindow'
@@ -10,7 +10,8 @@ import { fakeToolConfig } from '../helpers/fakeTools'
 import { startMockRulz, type MockTurn } from '../helpers/mockRulz'
 
 const appRoot = resolve(__dirname, '../..')
-const base = mkdtempSync(join(tmpdir(), 'rulz-agent-e2e-'))
+// On Windows the temp folder is inside AppData, where the phone may never look: the project goes beside it, in the user's folder.
+const base = mkdtempSync(join(process.platform === 'win32' ? homedir() : tmpdir(), 'rulz-agent-e2e-'))
 const userData = join(base, 'userData')
 const projectsDir = join(base, 'projects')
 const shots = join(appRoot, 'test-results')

@@ -13,19 +13,20 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
 
-from nicegui import app, background_tasks, events, run, ui
+from nicegui import Client, app, background_tasks, events, run, ui
 from nicegui.elements import markdown as nicegui_markdown
 
-from .. import config, hub, vast
-from ..jobs import Job
-from ..platform_utils import to_local_path, typed_local_path as _typed_local_path
+from .. import alerts, config, hub, space, vast
+from ..jobs import Job, manager
+from ..platform_utils import disk_room, to_local_path, typed_local_path as _typed_local_path
 from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields, confirm,
                      delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error, notify_ok,
-                     prompt, run_job, start_early)
+                     prompt, public_warning, repo_privacy, run_job, start_early)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
@@ -283,22 +284,6 @@ def model_card_pick(kind: str, paths: list) -> Path | None:
     return hub.find_model_card(paths)
 
 
-def repo_privacy(summary: dict) -> bool | None:
-    """True / False when the repo is known to be private / public, None when that is not known."""
-    value = summary.get('private')
-    return value if isinstance(value, bool) else None
-
-
-def public_warning(private: bool | None) -> str | None:
-    """The warning shown before a model card upload: none for a private repo, and a warning when it is public or
-    could not be checked (not knowing must not read as private)."""
-    if private is True:
-        return None
-    if private is False:
-        return 'This repo is public: anyone can see these files.'
-    return 'Could not check whether this repo is public. If it is, anyone can see these files.'
-
-
 def overwrite_check_warning(check_failed: bool, is_bucket: bool) -> str | None:
     """The warning shown when the check for files that already exist failed: none of them are flagged then."""
     if not check_failed:
@@ -309,6 +294,56 @@ def overwrite_check_warning(check_failed: bool, is_bucket: bool) -> str | None:
 
 def card_helpers_note(n: int) -> str:
     return f'Left out: {n} model-card helper file(s) (card.json and civitai.txt are never uploaded).'
+
+
+async def check_room(client: Client, title: str, folder: Path,
+                     measure: Callable[[], space.Need]) -> tuple[bool, int, str]:
+    """Before a download into ``folder``: (go on?, bytes it needs, drive). Asks when it looks too big for the drive.
+    ``measure`` lists the files (off the loop). When that or reading the drive fails, the download goes on as before.
+    Everything is drawn into the tab's page, not the caller's slot: that can be a dialog that is gone by then. When the
+    page itself is gone (the user moved on meanwhile), what fits goes on; what does not is not started, and an alert
+    says so."""
+    def look() -> tuple[space.Need, space.Room] | None:
+        room = disk_room(folder)
+        return (measure(), room) if room else None
+
+    with client.content:
+        notice = ui.notification('Checking free space...', spinner=True, timeout=None)
+    try:
+        found = await run.io_bound(look)
+    except Exception as e:  # noqa: BLE001  (the download itself reports what is wrong)
+        log.info('Free space not checked: %s', e)
+        found = None
+    finally:
+        if not client.is_deleted:
+            notice.dismiss()
+    if not found:
+        return True, 0, ''
+    need, room = found
+    others = space.still_needed(manager.jobs, room.volume)
+    if space.short(need, room.free, others):
+        if client.is_deleted:
+            log.warning('Not started, not enough free space: %s', title)
+            alerts.add('error', 'Not enough free space', f'Not started: {title}')
+            return False, 0, ''
+        with client.content:
+            go_on = await confirm('Not enough free space', space.describe(need, folder, room.free, others),
+                                  ok_label='Download anyway')
+        if not go_on or client.is_deleted:
+            return False, 0, ''
+    return True, need.bytes, room.volume
+
+
+def run_download(client: Client, room: tuple[int, str], title: str, fn: Callable, **kw) -> None:
+    """``run_job`` in the tab's page, with what the download still needs (``room``: bytes, drive) noted on the job, for
+    the check before the next one. Without the page (it was left during the check) the job runs all the same."""
+    if client.is_deleted:
+        job = manager.submit(title, fn, icon=kw.get('icon', 'sync'))
+    else:
+        with client.content:
+            job = run_job(title, fn, **kw)
+    if job:
+        job.need_bytes, job.volume = room
 
 
 @ui.page('/browse/{kind}/{namespace}/{name}')
@@ -756,6 +791,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                             if not any(v == p or v.startswith(p + '/') for p in paths)}
 
     once = OnceGuard()  # a double click must open one preview / start one download
+    page_client = ui.context.client  # for what runs on after the button's own dialog is gone
 
     async def open_entry(row: dict) -> None:
         if row['is_dir']:
@@ -776,7 +812,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             await once.run('rename', lambda: rename_entry(entry))
         elif action == 'download':
             if once.acquire(('download', entry.path), hold=1.5):
-                start_download([entry], via_browser=False)
+                await start_download([entry], via_browser=False)
         elif action == 'delete':
             await once.run('delete', lambda: delete_entries([entry]))
     table.on('row_action', row_action)
@@ -1191,7 +1227,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 run_btn = ui.button('Run sync', icon='sync')
                 run_btn.disable()
 
-        plan_state: dict = {'file': None, 'ticket': 0, 'local': '', 'checking': False}
+        plan_state: dict = {'file': None, 'ticket': 0, 'local': '', 'checking': False, 'need': space.Need()}
 
         def patterns(v: str | None) -> list[str]:
             return [p.strip() for p in (v or '').split(',') if p.strip()]
@@ -1264,19 +1300,32 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                         .props('flat dense bordered').classes('w-full rulz-table')
                 else:
                     ui.label('Everything is already in sync.').classes('rz-ok')
+            plan_state['need'] = space.planned_need(ops)
             plan_state['file'] = plan_file if ops else None
             if not ops:
                 shutil.rmtree(Path(plan_file).parent, ignore_errors=True)
             run_btn.set_enabled(bool(ops))
 
-        def do_run() -> None:
+        async def do_run() -> None:
             plan_file = plan_state['file']
-            if not plan_file:
+            if not plan_file or plan_state['checking']:
                 return
-            plan_state['file'] = None  # the job owns the plan from here
-            dialog.submit(None)
             down = dir_toggle.value == 'down'
             local_dir = Path(plan_state['local'])  # the folder checked and planned in do_preview
+            need_bytes, volume = 0, ''
+            if down:
+                ticket, need = plan_state['ticket'], plan_state['need']
+                plan_state['checking'] = True
+                try:
+                    go_on, need_bytes, volume = await check_room(page_client, f'Sync {repo_id}', local_dir,
+                                                                 lambda: need)
+                finally:
+                    plan_state['checking'] = False
+                # The dialog stays open over the question: it may have been closed or changed meanwhile.
+                if not go_on or not check_still_current(ticket, plan_state['ticket'], dialog.value):
+                    return
+            plan_state['file'] = None  # the job owns the plan from here
+            dialog.submit(None)
 
             def work(job: Job) -> Path | None:
                 try:
@@ -1284,7 +1333,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 finally:
                     shutil.rmtree(Path(plan_file).parent, ignore_errors=True)
                 return local_dir if down else None
-            run_job(f'Sync {repo_id}', work, icon='sync', success='Sync finished', after=after_change)
+            run_download(page_client, (need_bytes, volume), f'Sync {repo_id}', work, icon='sync',
+                         success='Sync finished', after=after_change)
         preview_btn.on_click(do_preview)
         run_btn.on_click(do_run)
         try:
@@ -1373,13 +1423,23 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 icon='upload', success='Folder pushed', after=after_change)
 
     # ======================================================================== download
-    def start_download(entries: list[hub.Entry], via_browser: bool) -> None:
+    async def start_download(entries: list[hub.Entry], via_browser: bool) -> None:
         if not entries:
             return
+        key = ('check space', via_browser, *(e.path for e in entries))  # the check takes a moment: one per download
+        await once.run(key, lambda: download_checked(list(entries), via_browser))
+
+    async def download_checked(entries: list[hub.Entry], via_browser: bool) -> None:
         label = entries[0].name if len(entries) == 1 else f'{len(entries)} items'
         if via_browser:
-            # Old zips are GBs: deleting them takes seconds, so not on the event loop.
-            background_tasks.create(_sweep_downloads_off_loop(time.time()), name='clear old downloads')
+            title = f'Prepare {label} for the browser'
+            single = len(entries) == 1 and not entries[0].is_dir
+            await _sweep_downloads_off_loop(time.time())  # before the check: old zips are GBs on the same drive
+            go_on, need_bytes, volume = await check_room(
+                page_client, title, Path(tempfile.gettempdir()),
+                lambda: space.browser_need(fs.files_for_download(entries), single))
+            if not go_on or page_client.is_deleted:  # (no page left to hand the file to)
+                return
 
             def work(job: Job):
                 result = fs.download_to_temp(entries, job)
@@ -1390,15 +1450,21 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 path, filename = job.result
                 ui.download.file(path, filename)
                 job.result = None
-            run_job(f'Prepare {label} for the browser', work, icon='download',
-                    success=f'{label} is downloading in your browser', after=deliver)
+            run_download(page_client, (need_bytes, volume), title, work, icon='download',
+                         success=f'{label} is downloading in your browser', after=deliver)
             return
         target = settings.effective_download_dir() / f'{kind}s' / repo_id.split('/')[0] / repo_id.split('/')[1]
+        measure = space.bucket_need if is_bucket else space.repo_need
+        go_on, need_bytes, volume = await check_room(page_client, f'Download {label}', target,
+                                                     lambda: measure(fs.files_for_download(entries), target))
+        if not go_on:
+            return
 
         def work_local(job: Job) -> Path:
             fs.download(entries, target, job)
             return target
-        run_job(f'Download {label}', work_local, icon='download', success=lambda job: f'Saved to {job.result}')
+        run_download(page_client, (need_bytes, volume), f'Download {label}', work_local, icon='download',
+                     success=lambda job: f'Saved to {job.result}')
 
     async def download_selected(via_browser: bool) -> None:
         if not table.selected and state.get('entries_folder') != state['folder']:
@@ -1408,7 +1474,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if not entries:
             ui.notify('Nothing to download here')
             return
-        start_download(entries, via_browser)
+        await start_download(entries, via_browser)
 
     # ======================================================================== rename / move / copy
     async def rename_entry(entry: hub.Entry) -> None:
@@ -1574,9 +1640,15 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                  f'To: {target} / {folder_.strip("/") or "(root)"}', ok_label='Copy',
                                  ok_color='warning', items=conflicts or None, warning=warning):
                 return
-        run_job(f'Copy {len(sel)} item(s) to {target}',
-                lambda job: fs.copy_to(sel, dk, target, folder_, drev if dk != 'bucket' else None, job=job),
-                icon='move_up', success=f'Copied to {hub.KIND_LABEL[dk].lower()} {target}')
+        title, need_bytes, volume = f'Copy {len(sel)} item(s) to {target}', 0, ''
+        if is_bucket and dk != 'bucket':  # through the temp folder on this computer
+            go_on, need_bytes, volume = await check_room(page_client, title, Path(tempfile.gettempdir()),
+                                                         lambda: space.temp_need(fs.files_for_download(sel)))
+            if not go_on:
+                return
+        run_download(page_client, (need_bytes, volume), title,
+                     lambda job: fs.copy_to(sel, dk, target, folder_, drev if dk != 'bucket' else None, job=job),
+                     icon='move_up', success=f'Copied to {hub.KIND_LABEL[dk].lower()} {target}')
 
     # ======================================================================== delete
     async def delete_entries(entries: list[hub.Entry]) -> None:
@@ -1654,8 +1726,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 ui.label(f'{hub.human_size(entry.size)}. No preview for this file type.')
                 with ui.row().classes('justify-end w-full gap-2'):
                     ui.button('Close', on_click=d.close).props('flat')
-                    ui.button('Download', icon='download', on_click=lambda: (d.close(),
-                                                                             start_download([entry], False)))
+
+                    async def download_it() -> None:
+                        d.close()
+                        await start_download([entry], False)
+                    ui.button('Download', icon='download', on_click=download_it)
             delete_when_hidden(d)
             d.open()
             return

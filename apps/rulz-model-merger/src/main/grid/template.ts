@@ -1,6 +1,6 @@
 // Sample grids: reads a user's ComfyUI workflow (API format) and builds one grid cell's prompt from it. Pure, no I/O.
 // A change that sends another prompt for the same sweep must raise CELLS_BUILT_ALIKE_SINCE in finish.ts.
-import type { GridTemplateInfo } from '@shared/grid'
+import { GRID_CLIP_FPS, type GridClipInfo, type GridTemplateInfo } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
 import { buildMergeModelSubgraph } from '../merge/graph'
 
@@ -77,6 +77,85 @@ function framesLink(nodes: Nodes, id: string): Link | null {
     if (src && isLink(src.inputs.images)) return src.inputs.images
   }
   return null
+}
+
+/** A number written in the node, or in a simple primitive node it is linked to; else null. */
+function literalNumber(nodes: Nodes, v: unknown): number | null {
+  let value = v
+  if (isLink(v)) {
+    const src = nodes[v[0]]
+    if (!src || !(/^Primitive/.test(src.class_type) || Object.keys(src.inputs).join() === 'value')) return null
+    value = src.inputs.value
+  }
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** How the latent nodes of video models call their number of frames (they have a width and a height too). */
+const FRAME_KEYS = ['length', 'video_frames', 'num_frames']
+
+/** True when every node that sets a number of frames for output `id` sets 1. When that is not known the run itself shows it. */
+function makesOneFrame(nodes: Nodes, id: string): boolean {
+  const counts: Array<number | null> = []
+  for (const up of upstream(nodes, [id])) {
+    const { inputs } = nodes[up]
+    if (!('width' in inputs && 'height' in inputs)) continue
+    for (const k of FRAME_KEYS) if (k in inputs) counts.push(literalNumber(nodes, inputs[k]))
+  }
+  return counts.length > 0 && counts.every((n) => n === 1)
+}
+
+/** What the clip of video output `id` is made from, or undefined when it makes a single frame. */
+function clipOf(nodes: Nodes, id: string): GridClipInfo | undefined {
+  const frames = framesLink(nodes, id)
+  if (!frames || makesOneFrame(nodes, id)) return undefined
+  const own = nodes[id].inputs
+  // SaveVideo has neither: the rate and the sound are on the CreateVideo that feeds it.
+  const from = !isLink(own.images) && isLink(own.video) ? nodes[own.video[0]].inputs : own
+  const rate = literalNumber(nodes, from.fps) ?? literalNumber(nodes, from.frame_rate)
+  const known = rate !== null && rate > 0
+  const link = [from.fps, from.frame_rate].find((v) => isLink(v) && nodes[v[0]]) as Link | undefined
+  return {
+    frames: [...frames],
+    // The range CreateVideo takes.
+    fps: known ? Math.min(120, Math.max(1, rate)) : GRID_CLIP_FPS,
+    fpsAssumed: !known,
+    // A number that is no rate (0) is not passed on.
+    ...(rate === null && link ? { fpsLink: [...link] as Link } : {}),
+    audio: isLink(from.audio) && nodes[from.audio[0]] ? [...from.audio] : null
+  }
+}
+
+/** How a server takes the nodes that make a clip (see clipServerOf in clips.ts). */
+export interface ClipServer {
+  /** SaveVideo's codec is an input of the chosen format, as in newer ComfyUI versions. */
+  nested: boolean
+  /** The server can make odd frame sizes even. H.264 in the format every player takes needs that. */
+  even: boolean
+}
+
+/** What a prompt needs to make a clip as well. */
+export interface ClipNodes extends ClipServer {
+  /** SaveVideo's filename_prefix. */
+  prefix: string
+  sound: boolean
+  /** The server takes the workflow's own link for the frame rate (see rateLinkFits in clips.ts). */
+  fpsLink: boolean
+}
+
+/** Adds the nodes that save the frames as an H.264 mp4 and returns the last one's id. The rest of the prompt stays as it is. */
+function addClipNodes(all: Nodes, clip: GridClipInfo, c: ClipNodes): string {
+  let name = 'clip'
+  while (Object.keys(all).some((k) => k.startsWith(name))) name += '_'
+  let images: Link = clip.frames
+  if (c.even) {
+    // Even frames come out of this node as they went in.
+    all[`${name}_even`] = { class_type: 'ResizeImageMaskNode', inputs: { input: images, resize_type: 'scale to multiple', 'resize_type.multiple': 2, scale_method: 'area' } }
+    images = [`${name}_even`, 0]
+  }
+  all[`${name}_make`] = { class_type: 'CreateVideo', inputs: { images, fps: (c.fpsLink && clip.fpsLink) || clip.fps, ...(c.sound && clip.audio ? { audio: clip.audio } : {}) } }
+  const format = c.nested ? { format: 'mp4', 'format.codec': 'h264' } : { format: 'mp4', codec: 'h264' }
+  all[`${name}_save`] = { class_type: 'SaveVideo', inputs: { video: [`${name}_make`, 0], filename_prefix: c.prefix, ...format } }
+  return `${name}_save`
 }
 
 /** Turns output `id` into a PreviewImage of its frames (SaveImage, or a video output's decoded frames). */
@@ -373,8 +452,10 @@ export function inspectTemplate(json: unknown, path: string): GridTemplateInfo {
   }
   if (video) {
     info.warnings.push(
-      `A video workflow: the frames of ${primary} (${nodes[primary].class_type}) are previewed as images (a grid cell shows the first frame). No video file or audio is made.`
+      `A video workflow: a grid cell shows the first frame of ${primary} (${nodes[primary].class_type}).`
     )
+    const clip = clipOf(nodes, primary)
+    if (clip) info.clip = clip
   }
 
   // Positive prompt: the encoder reached backward from the first sampler that feeds the primary output.
@@ -477,14 +558,16 @@ export function checkTemplateForRecipe(info: GridTemplateInfo, recipe: MergeReci
 /**
  * One grid cell's prompt: the template with its model loader replaced by the merge, the prompt and seeds set, the
  * primary output turned into a PreviewImage, and every node that does not feed that output removed.
- * `recipe` has the cell's value applied.
+ * `recipe` has the cell's value applied. `clip`: also save the frames as a clip. That only adds nodes, so the image is made
+ * the same way with and without it.
  */
 export function buildGridPrompt(
   template: Record<string, unknown>,
   info: GridTemplateInfo,
   recipe: MergeRecipe,
   prompt: string,
-  seed: number
+  seed: number,
+  clip?: ClipNodes
 ): Record<string, unknown> {
   const problem = checkTemplateForRecipe(info, recipe)
   if (problem) throw new Error(problem)
@@ -509,11 +592,11 @@ export function buildGridPrompt(
     }
   }
 
-  return finishCellPrompt(out, sub.nodes as Nodes, info, prompt, seed)
+  return finishCellPrompt(out, sub.nodes as Nodes, info, prompt, seed, clip)
 }
 
 /** Sets the prompt and seeds, turns the primary output into a PreviewImage and prunes what does not feed it. */
-function finishCellPrompt(out: Nodes, extra: Nodes, info: GridTemplateInfo, prompt: string, seed: number): Record<string, unknown> {
+function finishCellPrompt(out: Nodes, extra: Nodes, info: GridTemplateInfo, prompt: string, seed: number, clip?: ClipNodes): Record<string, unknown> {
   if (info.promptInput) {
     const n = out[info.promptInput.id]
     if (!n) throw new Error(`The template has no node ${info.promptInput.id}; load the template again.`)
@@ -526,7 +609,8 @@ function finishCellPrompt(out: Nodes, extra: Nodes, info: GridTemplateInfo, prom
   toPreview(out, primary)
 
   const all: Nodes = { ...out, ...extra }
-  const keep = upstream(all, [primary])
+  const ends = clip && info.clip ? [primary, addClipNodes(all, info.clip, clip)] : [primary]
+  const keep = upstream(all, ends)
   const result: Record<string, unknown> = {}
   for (const [id, n] of Object.entries(all)) if (keep.has(id)) result[id] = n
   return result
@@ -552,7 +636,8 @@ export function buildModelFilePrompt(
   info: GridTemplateInfo,
   modelName: string,
   prompt: string,
-  seed: number
+  seed: number,
+  clip?: ClipNodes
 ): Record<string, unknown> {
   const problem = checkTemplateForModelFile(info)
   if (problem) throw new Error(problem)
@@ -560,7 +645,7 @@ export function buildModelFilePrompt(
   const out = JSON.parse(JSON.stringify(template)) as Nodes
   if (!out[loader.id]) throw new Error(`The template has no node ${loader.id}; load the template again.`)
   out[loader.id].inputs.unet_name = modelName
-  return finishCellPrompt(out, {}, info, prompt, seed)
+  return finishCellPrompt(out, {}, info, prompt, seed, clip)
 }
 
 /**

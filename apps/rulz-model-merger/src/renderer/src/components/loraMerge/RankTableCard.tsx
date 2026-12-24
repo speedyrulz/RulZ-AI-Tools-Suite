@@ -1,8 +1,7 @@
-import { Loader2 } from 'lucide-react'
-import { cn } from '../../lib/format'
-import { formatPercent, jobFraction, rankTableBlockReason, rankTableRowLabel } from '../../lib/loraMerge'
+import { formatPercent, rankTableBlockReason, rankTableRowLabel } from '../../lib/loraMerge'
 import { useLoraMerge } from '../../stores/loraMerge'
 import { Badge, Button, CancelButton, Card, Tooltip } from '../ui'
+import { LayerProgress } from './LayerProgress'
 
 /**
  * For a few target ranks, how much of each layer's change a shrink keeps (mean and lowest over the layers). Computed
@@ -19,8 +18,8 @@ export function RankTableCard() {
   const compute = useLoraMerge((s) => s.computeRankTable)
   const cancel = useLoraMerge((s) => s.cancelRankTable)
   const running = state.status === 'running'
-  const reason = rankTableBlockReason({ rows, check, checking, checkError, jobs, running })
-  const frac = jobFraction(state.progress)
+  const blockTableRunning = useLoraMerge((s) => s.blockTable.status === 'running')
+  const reason = rankTableBlockReason({ rows, check, checking, checkError, jobs, running, blockTableRunning })
   const table = state.status === 'done' ? state.table : null
   const chosenListed = !!table && table.rows.some((r) => r.rank === rank || (r.rank >= table.maxRank && rank >= table.maxRank))
 
@@ -58,26 +57,7 @@ export function RankTableCard() {
           Compute the share kept at ranks 8 to 128 for the LoRAs above, with their weights.{reason ? ` ${reason}` : ''}
         </p>
       )}
-      {running && (
-        <div className="space-y-2">
-          <p className="flex items-center gap-2 text-[13px] text-muted">
-            <Loader2 size={14} className="animate-spin" />
-            {state.progress
-              ? `Computing: layer ${state.progress.done.toLocaleString('en-US')} of ${state.progress.total.toLocaleString('en-US')}.`
-              : 'Computing: reading the LoRAs.'}
-          </p>
-          <div
-            className="h-1.5 overflow-hidden rounded-full bg-border"
-            role="progressbar"
-            aria-label="Layers done"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
-          >
-            <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
-          </div>
-        </div>
-      )}
+      {running && <LayerProgress progress={state.progress} />}
       {state.status === 'error' && <p className="text-[13px] break-words text-danger-text">The table could not be computed: {state.error}</p>}
       {table && (
         <div className="space-y-2">
