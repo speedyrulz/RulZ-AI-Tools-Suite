@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, StrictBool, ValidationError, field_valida
 from .checklists import ChecklistError, ChecklistStore
 from .config import AppSettings
 from .folder import pick_folder
+from .library import already_saved_view, read_already_saved
 from .review import (
     CAPPED_MESSAGE, NEAR_MISSES_FILE, REVIEW_DIR, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path,
     measure_marks, public_near_miss, read_near_misses, scan_root_of, wrong_examples,
@@ -142,6 +143,8 @@ class RunIn(BaseModel):
     # Follow each page's "next page" link, also past Max link depth. Off unless asked for, so that queued searches and
     # past searches stored without it run as they did; the page always sends it.
     follow_next: bool = False
+    # 1.20.0: leave out pictures that any past search already saved (library.py), for websites and folders.
+    skip_saved: StrictBool = False
 
     @field_validator("follow_include", "follow_exclude")
     @classmethod
@@ -277,6 +280,7 @@ def run_options(body: RunIn, folder: str | None, **extra: Any) -> RunOptions:
         follow_exclude=body.follow_exclude,
         use_signin=body.use_signin,
         follow_next=body.follow_next,
+        skip_saved=body.skip_saved,
         **extra,
     )
 
@@ -951,7 +955,13 @@ def create_app(
             # format-1 runs read as one description; hidden matches (replaced_by) are listed, the page skips them.
             # The response itself, not a dict: it is plain JSON already, and FastAPI would copy every value of it on
             # the event loop first (0.3 s for 10,000 matches, while a search waits).
-            return SafeJSONResponse({**st.view(), "id": name, "folder": str(st.folder)})
+            doc = st.view()
+            stats = doc.get("stats") if isinstance(doc.get("stats"), dict) else {}
+            if "already_saved" not in stats and (n := read_already_saved(st.folder)[0]["total"]):
+                # A search the app never ended (it was stopped or crashed) has no counts; its list of skipped pictures
+                # was written on the way.
+                doc["stats"] = {**stats, "already_saved": n}
+            return SafeJSONResponse({**doc, "id": name, "folder": str(st.folder)})
 
         return await asyncio.to_thread(work)
 
@@ -980,6 +990,22 @@ def create_app(
             raise HTTPException(404, "no such run folder")
         return next((r for r in _manager(request).runs.values()
                      if r.storage and os.path.normcase(os.path.abspath(r.storage.folder)) == target), None)
+
+    @app.get("/api/history/{name}/already-saved")
+    async def already_saved(name: str, request: Request):
+        """The pictures a search skipped because past ones had saved them, each with a link to the saved copy (null when
+        that is gone by now). For a search still going too, from memory: its file is a moment behind."""
+        run = _run_on(request, name)
+        live = run.already_saved.doc() if run is not None and not run.finished else None
+
+        def work():
+            if live is not None:
+                doc, problem = live, ""
+            else:
+                doc, problem = read_already_saved(_history_storage(name, fresh=False).folder)
+            return SafeJSONResponse(already_saved_view(settings.output_dir, doc, problem))  # see history_run
+
+        return await asyncio.to_thread(work)
 
     @app.post("/api/history/{name}/removed")
     async def history_remove(name: str, body: RemovedIn, request: Request):

@@ -10,6 +10,7 @@ import {
   datasetProblems,
   fillTemplate,
   MAX_DATASET_INPUTS,
+  MAX_DATASET_ITEMS,
   MAX_DATASET_MODELS,
   MAX_DATASET_SAMPLES,
   MAX_TEMPLATE_CHARS,
@@ -51,6 +52,8 @@ interface Active {
   abort: (() => void) | null
   done: Promise<void>
 }
+
+const isVerdict = (v: unknown): v is DatasetVerdict => v === null || v === 'keep' || v === 'reject'
 
 const DELTA_EVERY_MS = 250
 /** Finished items are saved together: after this wait, longer for a run whose file takes long to write. */
@@ -256,7 +259,7 @@ export class DatasetService {
     const item = run.items.find((i) => i.id === itemId)
     if (!item) throw new Error('That output is not in the run.')
     if (patch.verdict !== undefined) {
-      if (patch.verdict !== null && patch.verdict !== 'keep' && patch.verdict !== 'reject') throw new Error('That verdict is not valid.')
+      if (!isVerdict(patch.verdict)) throw new Error('That verdict is not valid.')
       item.verdict = patch.verdict
     }
     if (patch.edited !== undefined) {
@@ -267,6 +270,20 @@ export class DatasetService {
     this.itemChanged(run, item)
     void this.save(run)
     return structuredClone(item)
+  }
+
+  /** One verdict for many finished items, only where it is still `from`. Returns the ids it changed, for the undo. */
+  async markMany(id: string, itemIds: string[], from: DatasetVerdict, to: DatasetVerdict): Promise<string[]> {
+    if (!Array.isArray(itemIds) || itemIds.length > MAX_DATASET_ITEMS || !itemIds.every((x) => typeof x === 'string')) throw new Error('That list of outputs is not valid.')
+    if (!isVerdict(from) || !isVerdict(to)) throw new Error('That verdict is not valid.')
+    const run = await this.get(id)
+    if (from === to) return []
+    const ids = new Set(itemIds)
+    const hit = run.items.filter((i) => ids.has(i.id) && i.state === 'done' && i.verdict === from)
+    if (!hit.length) return []
+    for (const i of hit) i.verdict = to
+    this.changed(run)
+    return hit.map((i) => i.id)
   }
 
   async retry(id: string, itemIds: string[]): Promise<DatasetRun> {
