@@ -180,11 +180,11 @@ static partial class DetailTests
             var t = Plain(2, 20, new Rect(0, 0, 1, 0.1), true);
             t.FitRows = fit;
             t.ShowRowLabels = true;
-            t.LabelFont = 60;
+            t.LabelFont = 100; // a line of about 133, between the 80 of the highest detail and the 200 of the images
             double low = GridLayout.Compute(t, sizes).RowHeight(0);
             t.RowLabels = new List<string> { "a label" };
             L = GridLayout.Compute(t, sizes);
-            Check(low < L.LabelLineH && L.RowHeight(0) == L.LabelLineH, $"fit {fit}: a row is at least as high as its label ({low}, {L.RowHeight(0)})");
+            Check(low < L.LabelLineH && L.RowHeight(0) == L.LabelLineH, $"fit {fit}: a row is at least as high as its label ({low}, {L.RowHeight(0)}, {L.LabelLineH})");
         }
     }
 
