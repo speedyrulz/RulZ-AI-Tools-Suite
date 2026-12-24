@@ -135,13 +135,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     report = full_report(build, cfg)
     print(json.dumps(report, indent=2), flush=True)  # ASCII escapes: a Windows console's code page cannot print all
-    # after the print: a path that cannot be written must not cost the answer
-    if seen is not None:
-        try:
-            datainspect.write(a.inspect, build, seen, report, tokenizer)
-        except (datainspect.InspectError, OSError, ValueError) as e:  # the report is right without it
-            print(f"The samples could not be saved for viewing: {e}", file=sys.stderr)
-    if a.out is not None:
+    code = 0
+    if a.out is not None:  # after the print: a path that cannot be written must not cost the answer
         from rulzllm.common.atomic import writing
 
         try:
@@ -150,8 +145,13 @@ def main(argv: list[str] | None = None) -> int:
                 Path(tmp).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         except OSError as e:
             print(f"prepare: could not write {a.out}: {e}", file=sys.stderr)
-            return 1
-    return 0
+            code = 1
+    if seen is not None:  # after the report: the Data page takes an inspection older than the report for another check's
+        try:
+            datainspect.write(a.inspect, build, seen, report, tokenizer)
+        except (datainspect.InspectError, OSError, ValueError) as e:  # the report is right without it
+            print(f"The samples could not be saved for viewing: {e}", file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

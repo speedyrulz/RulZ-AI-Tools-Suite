@@ -401,3 +401,25 @@ def test_the_inspect_columns_match_what_the_index_holds(made):
     _, index = made
     assert inspect_view.filter_samples(index["samples"], source=0) == list(range(len(index["samples"])))
     assert inspect_view.filter_samples(index["samples"], source=1) == []
+
+
+def test_the_page_shows_what_the_data_check_wrote(tmp_path):
+    """prepare's own order of writing, not a stand-in's: the samples of a check just made are its own."""
+    import yaml
+
+    from conftest import FIXTURES
+    from rulzllm import prepare
+    from rulzllm.webui import inspect_view
+
+    run = FIXTURES / "run_0_9_6"
+    work = tmp_path / "work"
+    work.mkdir()
+    config = work / "config.yaml"
+    config.write_text(yaml.safe_dump({"name": "x", "output_dir": str(tmp_path / "o"),
+                                      "model": {"path": str(run / "model")},
+                                      "data": {"sources": [{"path": str(run / "train.jsonl")}], "max_tokens": 900}}),
+                      encoding="utf-8")
+    assert prepare.main([str(config), "--out", str(work / "report.json"), "--inspect", str(tmp_path / "seen")]) == 0
+    report = json.loads((work / "report.json").read_text(encoding="utf-8"))
+    index, why = inspect_view.load_inspection(tmp_path / "seen", work, report)
+    assert why == "" and index is not None and index["samples"]
