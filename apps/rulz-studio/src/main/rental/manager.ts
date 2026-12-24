@@ -21,6 +21,7 @@ import {
   type RentalOfferSearch,
   type RentalSecretsState,
   type RentalState,
+  type RentalStopReason,
   type RentalView,
   type RentRequest
 } from '@shared/rental'
@@ -625,8 +626,21 @@ export class RentalManager implements RentalService, RentalDirectory {
       selfStopArmed: live && rec.armed,
       ask: rec.ask ? { ...rec.ask } : null,
       endAction: rec.phase === 'ending' ? rec.endAction : null,
-      ...(rec.gone ? { gone: true as const } : {})
+      ...(rec.gone ? { gone: true as const } : {}),
+      ...(live && rec.failedAt !== null ? { setupFailed: true as const } : {}),
+      ...this.reasonOf(rec)
     }
+  }
+
+  private reasonOf(rec: RentalRecord): { stopReason?: RentalStopReason } {
+    const why = rec.gone ? null : rec.phase === 'ending' ? rec.endCause : rec.phase === 'stopped' ? rec.stopReason : null
+    return why ? { stopReason: why } : {}
+  }
+
+  /** Which of the two limits of a set ends it. A found rental's limit was read off the rental, so it is not known. */
+  private limitCause(rec: RentalRecord, set: LimitsSet | null): RentalStopReason {
+    if (!set || rec.offerId === 0) return 'limit'
+    return set.stopsAt >= set.at + set.limits.hours * HOUR - MINUTE ? 'hours' : 'dollars'
   }
 
   private snapshot(): RentalState {
@@ -947,6 +961,8 @@ export class RentalManager implements RentalService, RentalDirectory {
       endAction: null,
       endSentAt: null,
       endReason: '',
+      endCause: null,
+      stopReason: null,
       gone: false,
       choices: [],
       extraFiles: [],
@@ -1133,6 +1149,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       prices: { dollarsPerHour: inst.dollarsPerHour, storageDollarsPerHour: inst.storageDollarsPerHour, downloadPerGb: inst.downloadPerGb, uploadPerGb: inst.uploadPerGb },
       agreedPrice: null,
       phase: isDown(inst.status) ? 'stopped' : 'starting',
+      stopReason: isDown(inst.status) ? 'unknown' : null,
       rentedAt: since,
       billedAt: since,
       billing: isDown(inst.status) ? 'stopped' : 'running'
@@ -1216,29 +1233,32 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (dearer && this.live(rec)) this.tighten(rec)
 
     if (rec.phase === 'ending') {
-      if (rec.endAction === 'stop' && isDown(inst.status)) this.isStopped(rec, rec.endReason)
+      if (rec.endAction === 'stop' && isDown(inst.status)) this.isStopped(rec, rec.endReason, rec.endCause ?? 'unknown')
       else if (now - (rec.endSentAt ?? 0) >= (rec.endAction === 'stop' ? STOP_AGAIN_MS : DESTROY_AGAIN_MS)) this.sendAgain(rec, inst)
     } else if (rec.phase === 'stopped') {
       if (isUp(inst.status)) this.startedElsewhere(rec)
     } else if (this.live(rec)) {
       if (isUp(inst.status)) rec.seenRunning = true
-      else if (isDown(inst.status) && rec.seenRunning) this.isStopped(rec, this.whyStopped(rec))
+      else if (isDown(inst.status) && rec.seenRunning) {
+        const why = this.whyStopped(rec)
+        this.isStopped(rec, why.text, why.cause)
+      }
       else if (inst.status === 'offline') this.problem(rec, 'ssh', 'vast.ai says that the machine of this rental is offline. RulZ Render keeps trying.')
     }
     if (was !== key()) this.save()
   }
 
-  private whyStopped(rec: RentalRecord): string {
+  private whyStopped(rec: RentalRecord): { text: string; cause: RentalStopReason } {
     const now = this.now()
     const cap = now >= (rec.held?.stopsAt ?? Number.POSITIVE_INFINITY) - MINUTE
     const idle = now >= rec.lastSeenAt + IDLE_MINUTES * MINUTE
-    if (idle && cap) return `It stopped itself while RulZ Render was not connected: nothing ran for ${IDLE_MINUTES} minutes, or it reached its limit.`
-    if (cap) return 'It reached its limit and stopped itself.'
-    if (idle) return `It stopped itself: RulZ Render was not connected for ${IDLE_MINUTES} minutes and nothing ran.`
-    return 'It was stopped, and not by RulZ Render: on vast.ai, or by the host of the machine.'
+    if (idle && cap) return { text: `It stopped itself while RulZ Render was not connected: nothing ran for ${IDLE_MINUTES} minutes, or it reached its limit.`, cause: 'unknown' }
+    if (cap) return { text: 'It reached its limit and stopped itself.', cause: this.limitCause(rec, rec.held) }
+    if (idle) return { text: `It stopped itself: RulZ Render was not connected for ${IDLE_MINUTES} minutes and nothing ran.`, cause: 'idle' }
+    return { text: 'It was stopped, and not by RulZ Render: on vast.ai, or by the host of the machine.', cause: 'unknown' }
   }
 
-  private isStopped(rec: RentalRecord, why: string): void {
+  private isStopped(rec: RentalRecord, why: string, cause: RentalStopReason): void {
     this.drop()
     const { price } = rec.problems
     Object.assign(rec, {
@@ -1246,6 +1266,8 @@ export class RentalManager implements RentalService, RentalDirectory {
       endAction: null,
       endSentAt: null,
       endReason: '',
+      endCause: null,
+      stopReason: cause,
       stoppedAt: this.now(),
       readyAt: null,
       failedAt: null,
@@ -1282,6 +1304,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       phase: 'starting',
       bootAt: now,
       seenRunning: false,
+      stopReason: null,
       stoppedAt: null,
       readyAt: null,
       failedAt: null,
@@ -1331,12 +1354,13 @@ export class RentalManager implements RentalService, RentalDirectory {
   }
 
   /** Sends the stop or the destroy. `still` is asked right before it goes out. */
-  private async end(rec: RentalRecord, action: 'stop' | 'destroy', reason: string, still: () => boolean = () => true): Promise<void> {
+  private async end(rec: RentalRecord, action: 'stop' | 'destroy', reason: string, cause: RentalStopReason, still: () => boolean = () => true): Promise<void> {
     const { id, inst } = await this.reread(rec)
     if (action === 'stop' && isDown(inst.status)) {
       this.vastStatus = inst.status
       this.bill(rec, 'stopped')
-      if (rec.phase !== 'stopped') this.isStopped(rec, reason)
+      // It was down before anything was sent, so an unanswered question is not what stopped it.
+      if (rec.phase !== 'stopped') this.isStopped(rec, reason, cause === 'no-answer' ? 'unknown' : cause)
       this.emit()
       return
     }
@@ -1358,6 +1382,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       phase: 'ending',
       endAction: action,
       endReason: reason,
+      endCause: cause,
       endSentAt: unclear ? now - again + MINUTE : now,
       ask: null,
       pending: null,
@@ -1402,7 +1427,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       if (!rec) throw new Error('There is no rental.')
       if (rec.phase === 'stopped' || rec.phase === 'ending') return this.snapshot()
       if (force !== true) this.refuseWithJobs(rec, 'stop')
-      await this.end(rec, 'stop', '')
+      await this.end(rec, 'stop', '', 'user')
       return this.snapshot()
     })
   }
@@ -1416,9 +1441,15 @@ export class RentalManager implements RentalService, RentalDirectory {
         await this.clear()
         return this.snapshot()
       }
-      if (rec.phase === 'ending' && rec.endAction === 'destroy') return this.snapshot()
+      if (rec.phase === 'ending' && rec.endAction === 'destroy') {
+        // Now it is what the user wants too: nothing needs to tell them about it.
+        rec.endCause = 'user'
+        this.save()
+        this.emit()
+        return this.snapshot()
+      }
       if (force !== true) this.refuseWithJobs(rec, 'destroy')
-      await this.end(rec, 'destroy', '')
+      await this.end(rec, 'destroy', '', 'user')
       // Shown as ending until vast.ai no longer has it: until then it may cost money.
       await this.job('poll', () => this.poll(rec))
       return this.snapshot()
@@ -1556,7 +1587,8 @@ export class RentalManager implements RentalService, RentalDirectory {
         this.inLine(async () => {
           if (!due()) return
           try {
-            await this.end(rec, 'stop', 'It reached its limit and was stopped.', due)
+            const set = rec.pending && rec.pending.stopsAt <= (rec.held?.stopsAt ?? Number.POSITIVE_INFINITY) ? rec.pending : rec.held
+            await this.end(rec, 'stop', 'It reached its limit and was stopped.', this.limitCause(rec, set), due)
           } catch (e) {
             this.problem(rec, 'end', `It reached its limit, but could not be stopped: ${this.say(e)} RulZ Render tries again every half minute.`)
             this.emit()
@@ -2091,7 +2123,7 @@ export class RentalManager implements RentalService, RentalDirectory {
         if (!still()) return
         const what = action === 'stop' ? 'stopped' : 'destroyed'
         try {
-          await this.end(rec, action, `${failed ? 'The setup had failed' : 'The work was done'} and nobody answered for ${RENTAL_ASK_MINUTES} minutes, so the rental was ${what}.`, still)
+          await this.end(rec, action, `${failed ? 'The setup had failed' : 'The work was done'} and nobody answered for ${RENTAL_ASK_MINUTES} minutes, so the rental was ${what}.`, 'no-answer', still)
         } catch (e) {
           this.problem(rec, 'end', `The rental could not be ${what}: ${this.say(e)} RulZ Render tries again every half minute.`)
           this.emit()

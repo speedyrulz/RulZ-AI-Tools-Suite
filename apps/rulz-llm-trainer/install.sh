@@ -6,9 +6,22 @@ cd "$(dirname "$0")"
 LLAMA_SHA=d141011c25781519123be51019441cd710260cb2
 LLAMA_URL=https://github.com/ggml-org/llama.cpp
 fail() { echo "[ERROR] $*" >&2; exit 1; }
-if [ ! -x venv/bin/python ]; then python3 -m venv venv; fi
+make_venv() {  # $@: extra options for venv
+    command -v python3 >/dev/null 2>&1 || fail 'Python 3.12 or newer was not found (python3). Install it, then run ./install.sh again.'
+    python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' \
+        || fail "Python 3.12 or newer is needed, but python3 is $(python3 -V 2>&1). Install a newer one, then run ./install.sh again."
+    python3 -m venv "$@" venv || fail 'Could not make the Python environment (venv). On Debian and Ubuntu, install the python3-venv package, then run ./install.sh again.'
+}
+if [ ! -x venv/bin/python ]; then
+    make_venv
+elif ! venv/bin/python -m pip --version >/dev/null 2>&1; then
+    # an install that was interrupted, or Debian without python3-venv: the folder is there, pip is not. Putting pip
+    # back keeps what is installed; only when that fails is the venv made again from nothing.
+    echo 'The Python environment (venv) has no working pip: repairing it.'
+    venv/bin/python -m ensurepip --upgrade || make_venv --clear
+fi
 PY=venv/bin/python
-"$PY" -m pip install --upgrade pip wheel
+"$PY" -m pip install --upgrade pip wheel setuptools
 # PyTorch is a ~3 GB download: keep a CUDA build of 2.14+ that is already in the venv (an update or repair would
 # otherwise download it again). Passing an index URL always replaces torch with the build from that index.
 if [ -z "${1:-}" ] && "$PY" -c "import sys, torch; v = tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2]); sys.exit(0 if torch.version.cuda and v >= (2, 14) else 1)" >/dev/null 2>&1; then
@@ -30,35 +43,58 @@ rm -f "$TMP_REQ"
 "$PY" -m pip install --no-deps liger-kernel==0.8.5
 
 # llama.cpp: only its converter scripts and gguf-py are needed (shallow fetch of the pinned commit, sparse checkout).
-# Every git step is checked by hand (inside an `if`, `set -e` does not stop a function), so any failure falls back
-# to the PyPI gguf package and the partial folder is removed.
-fetch_llama() {
-    command -v git >/dev/null 2>&1 || {
-        echo 'git was not found, so llama.cpp was not downloaded. GGUF export needs a llama.cpp folder:'
-        echo 'install git and run ./install.sh again, or choose a llama.cpp folder on the Settings page.'
+# The download goes to llama.cpp.new and replaces llama.cpp only once it is complete, so a failure leaves a llama.cpp
+# that already works alone. Every git step is checked by hand (inside an `if`, `set -e` does not stop a function), so
+# any failure without such a folder falls back to the PyPI gguf package.
+download_llama() {
+    rm -rf llama.cpp.new  # always start from an empty folder: a partial one from an earlier attempt is never reused
+    git init -q llama.cpp.new || return 1
+    git -C llama.cpp.new remote add origin "$LLAMA_URL" || return 1
+    git -C llama.cpp.new config core.longpaths true || return 1
+    git -C llama.cpp.new config core.sparseCheckout true || return 1
+    # the sparse list is written by hand (the sparse-checkout command needs Git 2.37)
+    mkdir -p llama.cpp.new/.git/info || return 1
+    printf '%s\n' '/*.py' '/conversion/' '/gguf-py/' '/requirements/' '/requirements.txt' \
+        > llama.cpp.new/.git/info/sparse-checkout || return 1
+    git -C llama.cpp.new fetch --depth 1 origin "$LLAMA_SHA" || return 1
+    git -C llama.cpp.new checkout -q FETCH_HEAD || return 1
+    [ -f llama.cpp.new/convert_lora_to_gguf.py ] && [ -f llama.cpp.new/convert_hf_to_gguf.py ] || return 1
+    # (a llama-perplexity in the old folder is of the old commit: it goes with it and is built again below)
+    rm -rf llama.cpp.old || return 1
+    if [ -d llama.cpp ]; then mv llama.cpp llama.cpp.old || return 1; fi
+    if ! mv llama.cpp.new llama.cpp; then
+        if [ -d llama.cpp.old ]; then mv llama.cpp.old llama.cpp; fi
         return 1
-    }
+    fi
+    rm -rf llama.cpp.old || true
+    return 0
+}
+fetch_llama() {
     if [ -d llama.cpp ] && [ ! -d llama.cpp/.git ]; then
         echo 'A llama.cpp folder is already here and is not a git checkout: leaving it as it is.'
         return 0
     fi
-    if [ -d llama.cpp/.git ] && [ -f llama.cpp/convert_lora_to_gguf.py ] \
-        && [ "$(git -C llama.cpp rev-parse HEAD 2>/dev/null || true)" = "$LLAMA_SHA" ]; then
+    local have=0
+    if [ -f llama.cpp/convert_lora_to_gguf.py ] && [ -f llama.cpp/convert_hf_to_gguf.py ]; then have=1; fi
+    command -v git >/dev/null 2>&1 || {
+        if [ "$have" = 1 ]; then
+            echo 'git was not found, so llama.cpp was not checked for an update: keeping the one that is here.'
+            return 0
+        fi
+        echo 'git was not found, so llama.cpp was not downloaded. GGUF export needs a llama.cpp folder:'
+        echo 'install git and run ./install.sh again, or choose a llama.cpp folder on the Settings page.'
+        return 1
+    }
+    if [ "$have" = 1 ] && [ "$(git -C llama.cpp rev-parse HEAD 2>/dev/null || true)" = "$LLAMA_SHA" ]; then
         return 0
     fi
-    rm -rf llama.cpp  # always start from an empty folder: a partial one from an earlier attempt is never reused
-    git init -q llama.cpp || return 1
-    git -C llama.cpp remote add origin "$LLAMA_URL" || return 1
-    git -C llama.cpp config core.longpaths true || return 1
-    git -C llama.cpp config core.sparseCheckout true || return 1
-    # the sparse list is written by hand (the sparse-checkout command needs Git 2.37)
-    mkdir -p llama.cpp/.git/info || return 1
-    printf '%s\n' '/*.py' '/conversion/' '/gguf-py/' '/requirements/' '/requirements.txt' \
-        > llama.cpp/.git/info/sparse-checkout || return 1
-    git -C llama.cpp fetch --depth 1 origin "$LLAMA_SHA" || return 1
-    git -C llama.cpp checkout -q FETCH_HEAD || return 1
-    [ -f llama.cpp/convert_lora_to_gguf.py ] && [ -f llama.cpp/convert_hf_to_gguf.py ] || return 1
-    return 0
+    if download_llama; then return 0; fi
+    rm -rf llama.cpp.new
+    if [ "$have" = 1 ]; then
+        echo 'llama.cpp could not be updated: keeping the version that is here. Run ./install.sh again to update it.'
+        return 0
+    fi
+    return 1
 }
 llama_ok=0
 if fetch_llama; then
@@ -72,6 +108,8 @@ if [ "$llama_ok" = 1 ] && "$PY" -m pip install -e llama.cpp/gguf-py; then
     :
 else
     "$PY" -m pip install gguf
+    # pip also calls a gguf installed whose llama.cpp folder is gone: only an import shows that it works
+    "$PY" -c 'import gguf' >/dev/null 2>&1 || "$PY" -m pip install --force-reinstall --no-deps gguf
 fi
 
 # llama-perplexity: the GGUF logits check runs it. The converter checkout above has no binaries, so it is built (CPU

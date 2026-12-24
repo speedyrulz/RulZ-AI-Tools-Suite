@@ -295,7 +295,9 @@ export function buildSpec(input: SpecInput): SpecResult {
     if ('error' in rx) return { error: `Columns: ${rx.error}` }
     x = rx.axis
     if (input.xy.y) {
-      if (input.xy.y.kind === input.xy.x.kind) return { error: 'Columns and rows must change different things.' }
+      // two different LoRAs of the stack may each have the same kind of axis (the main process allows that too)
+      const otherLora = (input.xy.x.kind === 'loraStrength' || input.xy.x.kind === 'loraFile') && input.xy.y.loraIndex !== input.xy.x.loraIndex
+      if (input.xy.y.kind === input.xy.x.kind && !otherLora) return { error: 'Columns and rows must change different things.' }
       const ry = buildAxis(input.xy.y, base)
       if ('error' in ry) return { error: `Rows: ${ry.error}` }
       y = ry.axis
@@ -314,6 +316,64 @@ export function buildSpec(input: SpecInput): SpecResult {
   if (y) spec.y = y
   if (input.prompts.length > 0) spec.prompts = [...input.prompts]
   return { spec }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Set up again: a finished spec back into the form
+// ---------------------------------------------------------------------------------------------
+/** The prompt set choice that holds the prompts of the test being set up again (saved sets have other ids). */
+export const TEST_PROMPTS_ID = 'from-test'
+
+/** The prompts the chosen entry of the prompt set list stands for. */
+export function promptsFor(sets: PromptSet[], id: string, testPrompts: string[] | null | undefined): string[] {
+  if (id === TEST_PROMPTS_ID) return testPrompts ?? []
+  return sets.find((p) => p.id === id)?.prompts ?? []
+}
+
+export function samePrompts(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((p, i) => p === b[i])
+}
+
+/** The draft an axis editor would hold to build this axis. A copy: editing it leaves the axis alone. */
+export function draftFromAxis(axis: TestAxis, base: JobSettings, recipe: RecipeSummary | undefined): AxisDraft {
+  const draft = newAxisDraft(axis.kind, base, recipe)
+  switch (axis.kind) {
+    case 'loraStrength':
+      return { ...draft, loraIndex: axis.loraIndex, numbers: [...axis.values] }
+    case 'loraFile':
+      return { ...draft, loraIndex: axis.loraIndex, files: [...axis.files] }
+    case 'variant':
+      return { ...draft, choices: [...axis.variantIds] }
+    case 'steps':
+    case 'guidance':
+    case 'seed':
+      return { ...draft, numbers: [...axis.values] }
+    case 'sampler':
+      return { ...draft, choices: [...axis.values] }
+    case 'promptReplace':
+      return { ...draft, find: axis.find, replacements: [...axis.replacements] }
+  }
+}
+
+/** The kind of test whose form holds this spec exactly. The two special kinds have no rows of their own, and
+ *  Checkpoint compare can only put the column without the LoRA first; anything else is an X/Y grid. */
+export function modeForSpec(spec: TestSpec): TestMode {
+  if (!spec.y && spec.x.kind === 'loraStrength') return 'strength'
+  if (!spec.y && spec.x.kind === 'loraFile' && spec.x.files.some((f) => f !== '') && spec.x.files.lastIndexOf('') <= 0) return 'checkpoints'
+  return 'xy'
+}
+
+/** A name for the test that is run again. A default name is left to the page (it gets today's date); a name of the
+ *  user's own gets '(again)', numbered until no test in the list has it. */
+export function againName(old: string, taken: string[]): string | null {
+  const isDefault = Object.values(MODE_LABELS).some((l) => old.startsWith(`${l} · `)) && /(\d{4}-\d{2}-\d{2}|…)$/.test(old)
+  if (isDefault) return null
+  const stem = old.replace(/ \(again(?: \d+)?\)$/, '')
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? ' (again)' : ` (again ${n})`
+    const name = `${stem.slice(0, MAX_NAME - suffix.length).trimEnd()}${suffix}`
+    if (!taken.includes(name)) return name
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

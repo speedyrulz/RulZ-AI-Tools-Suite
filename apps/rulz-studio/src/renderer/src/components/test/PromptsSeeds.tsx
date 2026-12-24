@@ -2,7 +2,7 @@ import { Dices, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { MAX_SEED } from '@shared/types'
 import { parseSeed } from '../../lib/create'
-import { MAX_TEST_SEEDS, newTestSeed, parsePromptLines, promptSetProblem, savedPromptSetId } from '../../lib/test-spec'
+import { MAX_TEST_SEEDS, TEST_PROMPTS_ID, newTestSeed, parsePromptLines, promptsFor, promptSetProblem, savedPromptSetId } from '../../lib/test-spec'
 import { useTests } from '../../stores/tests'
 import { Badge, Button, Card, ConfirmDialog, Dialog, Field, Input, Select, Textarea } from '../ui'
 
@@ -136,6 +136,7 @@ export function PromptsSeeds() {
   const sets = useTests((s) => s.promptSets)
   const setId = useTests((s) => s.promptSetId)
   const setSetId = useTests((s) => s.setPromptSetId)
+  const testPrompts = useTests((s) => s.testPrompts)
   const seeds = useTests((s) => s.seeds)
   const setSeeds = useTests((s) => s.setSeeds)
   const x = useTests((s) => s.x)
@@ -145,7 +146,7 @@ export function PromptsSeeds() {
   const [text, setText] = useState('')
   const [seedMessage, setSeedMessage] = useState<string | null>(null)
   const seedOnAxis = mode === 'xy' && (x?.kind === 'seed' || y?.kind === 'seed')
-  const chosen = sets.find((p) => p.id === setId)
+  const chosen = promptsFor(sets, setId, testPrompts)
 
   const addTyped = (): void => {
     const r = seedAddResult(text, seeds, MAX_TEST_SEEDS)
@@ -161,10 +162,11 @@ export function PromptsSeeds() {
   return (
     <Card title="Prompts and seeds" description="Each prompt and each seed adds rows. Every column gets the same ones.">
       <div className="grid gap-5 md:grid-cols-2">
-        <Field label="Prompt set" hint={chosen ? `${chosen.prompts.length} prompts replace the base prompt, one row each.` : 'No set: every picture uses the base prompt.'}>
+        <Field label="Prompt set" hint={chosen.length > 0 ? `${chosen.length} ${chosen.length === 1 ? 'prompt replaces' : 'prompts replace'} the base prompt, one row each.` : 'No set: every picture uses the base prompt.'}>
           <div className="flex gap-2">
             <Select aria-label="Prompt set" value={setId} onChange={(e) => setSetId(e.target.value)}>
               <option value="">None (use the base prompt)</option>
+              {testPrompts && <option value={TEST_PROMPTS_ID}>Prompts from this test ({testPrompts.length})</option>}
               {sets.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name} ({p.prompts.length})
