@@ -36,7 +36,7 @@ import uuid
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
+from safetensors import SafetensorError, safe_open
 from safetensors.torch import load_file, save_file
 
 log = logging.getLogger("rulzllm")
@@ -298,14 +298,29 @@ def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dic
     tmp.mkdir()
     written = False
     try:
-        save_file(lora_set.raw_state(), str(tmp / LORA_FILE), metadata={"format": FORMAT})
-        _write_json(tmp / LORA_CONFIG_FILE, _lora_config(lora_set, info))
-        torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict()}, tmp / OPTIMIZER_FILE)
-        torch.save(rng if rng is not None else rng_state(), tmp / RNG_FILE)
-        for name in (LORA_FILE, OPTIMIZER_FILE, RNG_FILE):  # (the JSON files are synced as they are written)
-            _sync(tmp / name)
-        _write_json(tmp / STATE_FILE, {"format": FORMAT, **state, "step": int(step), "saved": time.time()})
-        _sync_dir(tmp)
+        try:
+            save_file(lora_set.raw_state(), str(tmp / LORA_FILE), metadata={"format": FORMAT})
+            _write_json(tmp / LORA_CONFIG_FILE, _lora_config(lora_set, info))
+            torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict()}, tmp / OPTIMIZER_FILE)
+            torch.save(rng if rng is not None else rng_state(), tmp / RNG_FILE)
+            for name in (LORA_FILE, OPTIMIZER_FILE, RNG_FILE):  # (the JSON files are synced as they are written)
+                _sync(tmp / name)
+            _write_json(tmp / STATE_FILE, {"format": FORMAT, **state, "step": int(step), "saved": time.time()})
+            _sync_dir(tmp)
+        except (OSError, RuntimeError, SafetensorError) as e:
+            # a full disk is a bare C++ stream error in torch.save; running out of memory stays what it is
+            if isinstance(e, torch.OutOfMemoryError) or "out of memory" in str(e).lower():
+                raise
+            shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                left = shutil.disk_usage(root).free / 2 ** 30
+                free = f" ({left:.1f} GiB free on that drive)"
+            except OSError:
+                left, free = None, ""
+            do = "free some space and resume" if left is not None and left < 2 else "resume once the cause is gone"
+            stands = f" The earlier checkpoints are still there: {do}." if list_steps(job_dir) else ""
+            raise CheckpointError(f"checkpoint step-{int(step)} could not be written to {root}{free}: "
+                                  f"{type(e).__name__}: {e}.{stands}") from e
         written = True  # from here the folder is a whole checkpoint: whatever fails, it is not deleted
         try:
             if final.exists():  # an incomplete leftover of the same step (a copy cut short): replaced
