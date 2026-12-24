@@ -13,6 +13,10 @@
 - **Notifications:** when a server is ready, crashes or is restarted (on by default), stops, or when WSL RAM runs low.
   The crash setting also covers "is not answering" and "is not running any more" (a server that keeps running); the
   stopped setting also covers the warning a minute before an idle stop. They need a notification area.
+- **Notify when a queue has finished** and **Notify when a job fails** (both on by default): "Queue finished: 6 jobs,
+  1 failed, 2 h 10 min" when a queue is empty for at least 15 seconds, and a message with the node and the reason when
+  a job fails (at most one a minute for each server). A queue under a minute gives no message unless a job failed.
+  Cancelled jobs do not count. Jobs from RulZ Render count too, so both apps may show a message.
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
   start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
 - **Start the launcher when I sign in to Windows** and **Then start the checked configurations**: a shortcut
@@ -85,6 +89,7 @@
 | The config file could not be read | The launcher tries to keep the damaged file next to the new one, named `config.unreadable-<number>.json` (the message says whether it could), and starts with a fresh configuration. If it could not keep the file, nothing is saved over it: changes are not saved until the file can be set aside (for example once another program lets go of it). |
 | A server shows **Not responding** | Check its **Log** tab. A large model load can take a while; if it stays like that, **Stop** it. |
 | A server does not stop although its queue is done | The queue must be empty for at least 15 seconds, and every new job or missed answer starts that again. While the window is in the tray the launcher looks every 15 seconds, so it takes a little longer. To stop it now, press **Stop**. |
+| There is no **Queue finished** message | The queue ran for less than a minute without a failed job, its only job failed and that message was already shown, every job was cancelled, or the server ended first. Jobs that had finished before the launcher first looked are not counted. |
 | The PC still goes to sleep during a render | Check **Keep the PC awake while a queue is running** in **Preferences**. It does not stop you, a closed laptop lid or a low battery from putting the PC to sleep. |
 | Nothing started at sign-in | Read the tray message and the configuration's **Log** tab. "WSL did not answer" means a distro did not answer within 2 minutes; otherwise the log says which check refused it. |
 | `rcl` exits with 5 | The launcher could not be reached, is closing, or has a question open in its window. Answer it, or check that `rcl.exe` is from the same version. |

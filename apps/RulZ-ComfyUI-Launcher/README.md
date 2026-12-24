@@ -71,6 +71,17 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   Preferences; they need the notification area. The "not answering" and "not running any more"
   (a server that keeps running) messages come with the crash setting, and the warning a minute
   before an idle stop with the stopped setting.
+- **Queue finished and job failed.** While a server runs, the launcher reads the jobs ComfyUI has finished
+  (`/api/jobs`, or `/history` on an older ComfyUI). A job that ends with an error gives a message at once, with the
+  node and a short reason, at most one a minute for each server; the others are counted in the next one. When a
+  queue is done (empty for at least 15 seconds, as for **Stop when the queue is done**), a message gives the number
+  of jobs, how many failed and how long it took, for example "Queue finished: 6 jobs, 1 failed, 2 h 10 min". A queue
+  that ran for less than a minute gives no message unless a job in it failed, and one failed job does not give two.
+  Cancelled jobs count neither as jobs nor as failures. A server that crashes, is stopped or restarts gives no
+  message for the queue it drops. Each finished job also gets a line in the log. Jobs from RulZ Render count too, so
+  both apps may show a message. Jobs that ended before the launcher first looked are not reported, and the times
+  are only as exact as the launcher's readings (5 seconds, 15 in the tray). After very many jobs between two
+  readings (about 10 on an old ComfyUI without `/api/jobs`), or when ComfyUI's history is cleared, some are not counted.
 - **WSL RAM.** The status bar shows how much RAM WSL has available while a server in WSL is active
   (while only servers on Windows run, it shows Windows RAM, labelled "RAM"), and turns red with the
   word "low" under the limit set in Preferences. Before a start, the launcher also warns when that
@@ -159,7 +170,8 @@ The **Command** box always shows what will run.
 
 | Setting | Meaning |
 | --- | --- |
-| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning a minute before an idle stop. |
+| Notify when a queue has finished, when a job fails | The two job messages (see **Queue finished and job failed**). A queue under a minute gives no message unless a job failed. Both on by default. |
+| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages about the servers to show. Of these, only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning a minute before an idle stop. |
 | Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Keep the PC awake while a queue is running | Windows does not go to sleep by itself while a server renders or has jobs waiting. The screen can still turn off, and it works only while the launcher runs. After 2 hours without an answer from a server that was rendering, that server no longer keeps the PC awake. Applies at once. On by default. |
@@ -425,6 +437,7 @@ differently:
 | `rulz_comfy_launcher/textstream.py` | Terminal-style handling of process output. |
 | `rulz_comfy_launcher/notify.py`, `wslmem.py`, `logfile.py` | Tray messages, the WSL RAM reader, log files. |
 | `rulz_comfy_launcher/comfyapi.py`, `idle.py` | Reads a running server's queue and GPU memory over its HTTP API and notices a server that stops answering; the idle-time logic. |
+| `rulz_comfy_launcher/jobs.py` | The finished jobs: reading ComfyUI's two answer formats, what is new, when a queue has finished, how often a failure is told. |
 | `rulz_comfy_launcher/afterqueue.py`, `awake.py` | Which servers are rendering, what waits for their queue and when the queue counts as done; keeping the PC awake. |
 | `rulz_comfy_launcher/control.py`, `ipc.py`, `pipename.py`, `rcl.py` | The one command handler behind `rcl` and the control service, the local pipe between the launcher and `rcl`, the pipe name rule, and the `rcl` program (`rcl_main.py` starts it). |
 | `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |

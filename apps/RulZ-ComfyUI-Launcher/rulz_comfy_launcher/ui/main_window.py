@@ -10,13 +10,14 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import (QByteArray, QEvent, QEventLoop, QObject, QProcessEnvironment, QTimer, Qt, QUrl,
+from PySide6.QtCore import (QByteArray, QEvent, QEventLoop, QObject, QProcessEnvironment, QSize, QTimer, Qt, QUrl,
                             Signal)
 from PySide6.QtGui import QWindowStateChangeEvent
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
+                               QScrollArea,
                                QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -33,6 +34,8 @@ from ..gpus import read_once as read_gpus_once
 from ..httpcontrol import HttpControlService
 from ..idle import IdleTracker
 from ..instance import InstanceManager, PortWatcher, State
+from ..jobs import FAILED as JOB_FAILED
+from ..jobs import FailureLimiter, JobTracker, failed_message, job_lines
 from ..logfile import LogFileWriter, open_folder_path, safe_folder_name
 from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, ConfigStore, Profile,
                      default_config_dir)
@@ -264,8 +267,13 @@ class PreferencesDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Preferences")
         self.setMinimumWidth(460)
-        form = QFormLayout(self)
-        form.setContentsMargins(20, 16, 20, 16)
+        # The settings scroll when the screen is too low for them; OK and Cancel stay below.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        body = QWidget()
+        form = QFormLayout(body)
+        form.setContentsMargins(20, 16, 20, 4)
         form.setVerticalSpacing(12)
         form.setHorizontalSpacing(16)
         self.theme = QComboBox()
@@ -326,7 +334,12 @@ class PreferencesDialog(QDialog):
         self.notify_stopped.setChecked(settings.notify_stopped)
         self.ram_notify = QCheckBox("Notify when WSL RAM runs low")
         self.ram_notify.setChecked(settings.ram_notify)
-        for box in (self.notify_ready, self.notify_crash, self.notify_stopped, self.ram_notify):
+        self.notify_queue_done = QCheckBox("Notify when a queue has finished")
+        self.notify_queue_done.setChecked(settings.notify_queue_done)
+        self.notify_job_failed = QCheckBox("Notify when a job fails")
+        self.notify_job_failed.setChecked(settings.notify_job_failed)
+        for box in (self.notify_ready, self.notify_crash, self.notify_stopped, self.notify_queue_done,
+                    self.notify_job_failed, self.ram_notify):
             if no_tray:
                 box.setEnabled(False)
                 box.setToolTip("No notification area is available on this system.")
@@ -337,6 +350,13 @@ class PreferencesDialog(QDialog):
                                      "error, and when the launcher restarts it or gives up.")
         self.notify_stopped.setToolTip(self.notify_stopped.toolTip() or "A message when a server ends "
                                        "after you pressed Stop.")
+        self.notify_queue_done.setToolTip(self.notify_queue_done.toolTip() or "A message with the number "
+                                          "of jobs when a server's queue is empty again. A queue that ran "
+                                          "for less than a minute gives no message, unless a job in it "
+                                          "failed.")
+        self.notify_job_failed.setToolTip(self.notify_job_failed.toolTip() or "A message with the node and "
+                                          "the reason when a job ends with an error. At most one a minute "
+                                          "for each server.")
         self.ram_notify.setToolTip(self.ram_notify.toolTip() or "A message when the free RAM of WSL drops "
                                    "below the limit set here.")
 
@@ -384,7 +404,17 @@ class PreferencesDialog(QDialog):
         buttons.accepted.connect(self.accept)
         self._focus_cleared = False
         buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidget(body)
+        outer.addWidget(self.scroll, 1)
+        row = QVBoxLayout()
+        row.setContentsMargins(20, 8, 20, 16)
+        row.addWidget(buttons)
+        outer.addLayout(row)
+        self._body, self._buttons_row = body, row
 
 
     @staticmethod
@@ -501,7 +531,25 @@ class PreferencesDialog(QDialog):
             self.control_state.setObjectName("notice" if problem else "hint")
             theme.set_role(self.control_state)
 
+    # -- size -----------------------------------------------------------------
+    _TITLE_BAR = 48   # room left on the screen for the window's own frame
+
+    def sizeHint(self) -> QSize:
+        """All of the settings without a scroll bar, as far as the screen allows. (A scroll area's own size
+        hint is small, and Qt's first sizing stops at two thirds of the screen.)"""
+        body = self._body.sizeHint()
+        width = max(self.minimumWidth(), body.width())
+        height = self._body.heightForWidth(width) if self._body.hasHeightForWidth() else body.height()
+        height += self._buttons_row.sizeHint().height()
+        screen = self.screen().availableGeometry()
+        limit = screen.height() - self._TITLE_BAR
+        if height > limit:
+            width += self.scroll.verticalScrollBar().sizeHint().width()
+        return QSize(min(width, screen.width()), min(height, limit))
+
     def showEvent(self, event):
+        if not self._focus_cleared:
+            self.resize(self.sizeHint())   # before QDialog places the window
         super().showEvent(event)
         if not self._focus_cleared:
             # no field is rung at start-up; Tab brings the ring to the first one
@@ -523,6 +571,8 @@ class MainWindow(QMainWindow):
         self.status_poller = StatusPoller(STATUS_INTERVAL_MS, STATUS_TIMEOUT_MS, STATUS_FAIL_LIMIT, self)
         self.idle = IdleTracker()
         self.guard = RenderGuard(self)   # asks before a render is stopped, waits for queues, keeps the PC awake
+        self._jobs: dict[str, JobTracker] = {}         # profile id -> the finished jobs of its run
+        self._job_failures = FailureLimiter()
         self._status_interval_ms = STATUS_INTERVAL_MS
         self._statuses: dict[str, ServerStatus] = {}   # profile id -> last reading of a running server
         self._responding: dict[str, bool] = {}         # profile id -> False while it does not answer
@@ -624,6 +674,7 @@ class MainWindow(QMainWindow):
         self.status_poller.status.connect(self._on_status)
         self.status_poller.responding.connect(self._on_responding)
         self.status_poller.round_failed.connect(self._on_round_failed)
+        self.status_poller.jobs.connect(self._on_jobs)
         self.watcher.changed.connect(self._on_port_changed)
         # Logoff / shutdown: must run before the app quits, so a direct connection.
         QGuiApplication.instance().commitDataRequest.connect(
@@ -2086,12 +2137,15 @@ class MainWindow(QMainWindow):
         with the idle time it was started with (a later edit applies from the next start)."""
         if inst is not None and inst.active and inst.state == State.RUNNING:
             self.status_poller.watch(profile_id, inst.url)
+            if profile_id not in self._jobs:
+                self._jobs[profile_id] = JobTracker()
             minutes = inst.profile.idle_stop_minutes if inst.profile is not None else 0
             if minutes > 0 and not self.idle.tracked(profile_id):
                 self.idle.start(profile_id, minutes)
             return
         self.status_poller.unwatch(profile_id)
         self.idle.stop(profile_id)
+        self._jobs.pop(profile_id, None)   # its open queue ends without a "Queue finished"
         self._statuses.pop(profile_id, None)
         self._responding.pop(profile_id, None)
 
@@ -2112,6 +2166,7 @@ class MainWindow(QMainWindow):
             return   # a late reading of a server that has stopped meanwhile
         self._statuses[profile_id] = status
         self._responding[profile_id] = True
+        self._follow_jobs(profile_id, status)   # before anything here can stop the server
         self._apply_idle(profile_id, status, True)
         self.guard.on_reading(profile_id, status.busy)   # may stop or restart it, when that waits for the queue
         self._refresh_status_views(profile_id)
@@ -2121,6 +2176,8 @@ class MainWindow(QMainWindow):
         if self._is_running(profile_id):
             self._apply_idle(profile_id, None, self._responding.get(profile_id, True))
             self.guard.on_no_answer(profile_id)
+            if profile_id in self._jobs:
+                self._jobs[profile_id].no_answer()
 
     def _on_responding(self, profile_id: str, responding: bool):
         if not self._is_running(profile_id):
@@ -2137,6 +2194,43 @@ class MainWindow(QMainWindow):
         # No reading counts as no idle time: the clock starts again, and a fresh reading follows.
         self._apply_idle(profile_id, None, responding)
         self._refresh_status_views(profile_id)
+
+    # -- finished jobs -------------------------------------------------------
+    def _follow_jobs(self, profile_id: str, status):
+        tracker = self._jobs.get(profile_id)
+        if tracker is None:
+            return
+        read = tracker.reading(status.running, status.pending)
+        self._tell_queue_done(profile_id, tracker.finished())
+        if read and self.status_poller.read_jobs(profile_id):
+            tracker.sent()
+
+    def _on_jobs(self, profile_id: str, jobs):
+        tracker = self._jobs.get(profile_id)
+        if tracker is None or not self._is_running(profile_id):
+            return
+        new = tracker.answer(jobs)
+        for line in job_lines(new):
+            self._log_launcher(profile_id, line)
+        failed = [job for job in new if job.outcome == JOB_FAILED]
+        if failed and self.notifier is not None and self.notifier.wants_job_failed():
+            more = self._job_failures.take(profile_id, len(failed))
+            if more is not None and self.notifier.job_failed(self._profile_name(profile_id),
+                                                             failed_message(failed[-1], more)):
+                tracker.failure_told()
+        self._tell_queue_done(profile_id, tracker.finished())
+
+    def _tell_queue_done(self, profile_id: str, summary):
+        if summary is None or not summary.worth_telling() or self.notifier is None:
+            return
+        if self.notifier.queue_finished(self._profile_name(profile_id), summary.text()):
+            self._job_failures.told_in_summary(profile_id)
+
+    def _flush_queue_done(self, profile_id: str):
+        """The launcher is about to stop a server because its queue is done: its message goes first."""
+        tracker = self._jobs.get(profile_id)
+        if tracker is not None:
+            self._tell_queue_done(profile_id, tracker.flush())
 
     def _apply_idle(self, profile_id: str, status, responding: bool):
         if not self.idle.tracked(profile_id):
@@ -2161,6 +2255,7 @@ class MainWindow(QMainWindow):
             plural = "s" if minutes != 1 else ""
             self._log_launcher(profile_id, f"Idle for {minutes} minute{plural}: stopping the server "
                                            "(Ctrl+C).")
+            self._flush_queue_done(profile_id)
             self.manager.stop(profile_id)
 
     def _sync_watched_ports(self):
@@ -2579,6 +2674,8 @@ class MainWindow(QMainWindow):
         settings.notify_crash = dialog.notify_crash.isChecked()
         settings.notify_stopped = dialog.notify_stopped.isChecked()
         settings.ram_notify = dialog.ram_notify.isChecked()
+        settings.notify_queue_done = dialog.notify_queue_done.isChecked()
+        settings.notify_job_failed = dialog.notify_job_failed.isChecked()
         settings.keep_awake = dialog.keep_awake.isChecked()
         self.guard.sync_awake()
         settings.ram_warn_percent = dialog.ram_warn.value()
