@@ -15,6 +15,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 ## Features
 
 - **Add images**: click *Add Images…* (Ctrl+O), or drag files or folders onto the window.
+- **Copy and paste**: Ctrl+V adds copied files or a copied picture; Ctrl+C copies the finished grid as one image.
 - **Grids from folders**: drop two or more folders to line them up in rows or columns, by file name or position.
 - **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *Sort A–Z*). Delete
   removes the selected tile.
@@ -44,6 +45,28 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 </details>
 
 <details>
+<summary>Copy and paste</summary>
+
+- **Ctrl+V** (or **Grid** > *Paste*) adds what you copied at the end of the grid: image files and folders as if you
+  dropped them (a single grid file opens), or a picture copied in another app (a screenshot, say). If there are both,
+  the files are used, unless the app can't open any of them. A link or other address is never followed.
+- A pasted picture is saved as a PNG named `Pasted <date> <time>.png` in `%APPDATA%\RulZ Image Grid\Pasted`. It can
+  have at most 100 megapixels (and 65,535 pixels on a side).
+- **Ctrl+C** (or **Grid** > *Copy grid*) copies the finished grid as one image, drawn as an export is. A copy has at
+  most 40 megapixels; a bigger grid is scaled down, and the status bar says so.
+- **Copy** in the Export window copies at the scale you set; above 40 megapixels it is greyed out. The format and JPG
+  quality are for files only.
+- A transparent background stays transparent in apps that can read it; others get it on white.
+- While you type in a box, Ctrl+C and Ctrl+V stay with that box.
+- Saving a grid copies its pasted pictures to a `<name> pictures` folder beside the grid file, so move both together.
+  *Save grid as…* later on keeps using that first folder; it makes no second copy.
+- *Clear pasted pictures…* (in the new look's *Settings*; in the old look at the end of the side panel) deletes pasted
+  pictures from the app's folder, after asking. Those the grid or an undo uses are kept. A grid that isn't saved, also
+  one in another window of the app, may need the others.
+
+</details>
+
+<details>
 <summary>Grids from folders and empty slots</summary>
 
 - Drop two or more folders, or pick them with **Arrange** > *From folders…*. One folder that holds no images itself, only
@@ -67,6 +90,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - A `.rulzgrid` file holds the layout options, labels, texts, empty slots and *where* the images are, not the images.
   They are looked for from the grid file's folder first, then by their full path, so you can move the file together with
   its images.
+- The one exception is pasted pictures: saving copies them to a `<name> pictures` folder beside the grid file. Move that
+  folder together with the file.
 - Images that aren't found say *File not found*. *Find missing images…* looks for them by file name in a folder you
   pick and its subfolders. It never guesses between matches it can't tell apart.
 - Opening a grid replaces the one on screen (Undo brings it back). A `*` after the file name in the title bar marks
@@ -116,6 +141,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - **An image cropped, turned on its side or replaced by one of another shape** after you added it stops the save with a message naming it.
   Remove it from the grid and add it again.
 - **A folder you can't write to** is reported before the image is drawn.
+- **Copy** puts the image on the clipboard at the scale you set, up to 40 megapixels.
 - ***Stop* (or Esc) ends a long save**: nothing is written, and any existing file is left as it was.
 
 <details>
@@ -168,7 +194,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, undo, grid files, and the main window shown off screen). The release workflow does this.
+  background threads, undo, grid files, copy and paste, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -188,6 +214,10 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/GridFile.cs` | The `.rulzgrid` format (JSON): writes it, checks all of it when reading, and finds its images |
 | `src/GridPaths.cs` | Paths in grid files, worked out as text only, and which of them are on a network share |
 | `src/MissingImages.cs` | Looks for missing images by file name in a folder and its subfolders |
+| `src/MainWindow.Clipboard.cs` | Paste, copying the grid and *Clear pasted pictures* |
+| `src/ClipboardImages.cs` | Takes copied files and pictures from the clipboard, and puts the grid on it |
+| `src/Dib.cs` | Reads and writes the clipboard's Windows bitmap format (DIB) |
+| `src/PastedPictures.cs` | The folder of pasted pictures, the copies saved with a grid, and clearing |
 | `src/History.cs` | Undo and redo |
 | `src/Renderer.cs` | Draws the full-resolution output and encodes PNG/JPG |
 | `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
@@ -198,6 +228,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
 | `tests/SlotTests.cs`, `tests/WindowTests.Slots.cs` | Tests for empty slots, *Keep rows and columns*, grids from folders and the Arrange menu |
 | `tests/GridFileTests.cs`, `tests/WindowTests.Files.cs` | Tests for grid files, missing images, network shares and the question before changes are lost |
+| `tests/ClipboardTests.cs`, `tests/WindowTests.Clipboard.cs` | Tests for copy and paste and the pasted pictures |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |

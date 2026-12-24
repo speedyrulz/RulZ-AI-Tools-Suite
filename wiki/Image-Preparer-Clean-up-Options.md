@@ -67,7 +67,8 @@ look at the picture at **100%**. It starts at **0** (off). Too much gives bright
 
 The main screen's sliders set every picture; open a picture to give just that one its own values.
 
-Per-picture values last while the app is open. They aren't kept when you close it, so **save before you close**.
+Per-picture values are kept after you close the app (see
+[The list is kept](Image-Preparer-Comparing-and-Saving#the-list-is-kept)).
 
 <details>
 <summary>More details</summary>
@@ -84,7 +85,12 @@ Per-picture values last while the app is open. They aren't kept when you close i
   there are (for example *12 images · 3 custom*). Pictures with [painted shadow areas](Image-Preparer-Shadow-Areas)
   get the red badge too, but aren't counted.
 - On the main screen, **Reset all to global** clears every picture's own values. To do it for only a few, select
-  them, right-click and choose **Use global settings**.
+  them, right-click and choose **Use global settings**. While a
+  [filter](Image-Preparer-Comparing-and-Saving#sizes-filters-and-look-alikes) is on, the button reads
+  **Reset shown to global** and leaves hidden pictures as they are.
+- To give pictures the same values as another one, right-click it and choose **Copy settings** (**Ctrl+C**), select
+  the others and choose **Paste settings** (**Ctrl+V**). All three values are copied, its own or the global ones, and
+  become the others' own values. Painted shadow areas are not copied.
 - On the main screen, **Set all to 0** moves all three global sliders back to 0 in one click.
 
 Changing a global slider updates every picture that follows it; pictures with their own value for that slider stay

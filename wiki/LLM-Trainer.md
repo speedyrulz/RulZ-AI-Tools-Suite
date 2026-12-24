@@ -114,6 +114,62 @@ If a run was copied from another PC, the Monitor lists its checkpoints with a no
 folders are missing, and the Export page says they cannot be exported. A fit check or an export that takes too long can be
 ended with **Force stop**; nothing it had not finished is kept.
 
+### Looking into the data
+
+Below the result of **Check data** you can open every sample as training sees it, with the trained text marked. Filter by
+file, train or held out, cut or whole, or a task ID, and see which rows were refused or cut and why.
+
+For sessions exported from RulZ LLM Suite it also counts the trained turns that answered a tool result LLM Suite shortened
+later: the model learns to answer there from text it can no longer see. The newest check's samples are kept in the app's
+`data_inspection` folder on your PC, as plain readable data.
+
+### Keeping the right checkpoint
+
+A run keeps its newest checkpoints (**Checkpoints kept**, 3 by default) and deletes older ones. These stay as well:
+
+- **Keep the best checkpoint** (Train page, on for new runs) keeps the one with the lowest held-out loss. When a new
+  best is measured between two saves, it is saved there and then. That needs disk space for one more checkpoint.
+- **Pin** on the Monitor and Export pages: a pinned checkpoint is never deleted by the run. When the list of pins cannot
+  be read, the run deletes nothing.
+
+Two more settings on the Train page, both off by default:
+
+- **Stop early after** (4 is a good start) ends the run when that many held-out measurements in a row bring no
+  improvement. The learning rate follows the planned steps either way, so the steps before that are the same with and
+  without it. To go on after all, run the trainer's `--resume` on a config with it raised or off.
+- **Also export the best checkpoint** writes a second export into `exports/` when the best checkpoint is not the last one.
+
+The held-out loss needs held-out samples. Without them, keeping the best, stopping early and exporting the best do
+nothing, and the training log says so.
+
+### Queueing runs
+
+**Add to queue** on the Train page keeps a run with its settings and starts it by itself once nothing else
+uses the cards: no training, fit check, export or Task scores, and enough free memory, so it also waits for a model loaded
+in another program. The **Run queue** card on the Monitor page shows what is waiting and why. There you can change the
+order, remove runs, pause the queue or press **Start anyway** when only the free memory is in the way.
+
+- After a restart of the app the queue is paused until you press **Continue**. It also pauses after a run that vanished
+  without a message, after three failed runs in a row, and when you stop a run and choose to pause.
+- A run is held back when its data files changed or are gone, or when its name was taken in the meantime. The card says so
+  and offers a way on. The runs behind it go on.
+- The app must be running. While the queue is active, the PC is kept awake for a run that is about to start, and **Quit**
+  asks first when runs are waiting. Only new runs can be queued, not resumes.
+
+### Using settings again
+
+- **Use these settings** on a run in the Monitor's list fills the Data and Train pages with that run's settings under a
+  new run name. The Train page then lists what could not come along (a data file that is gone, for example).
+- **Presets** on the Train page keep the model, longest sample, LoRA, training, memory, export and GPU settings under a
+  name. They never change the data sources or the held-out settings.
+- What you filled in on both pages is still there after the app restarts. **Reset to defaults** clears it.
+
+### Keeping the PC awake
+
+The trainer, the fit check, the export and Task scores ask Windows not to go to sleep while they run. The screen may still
+turn off, and closing a laptop lid or choosing Sleep still sleeps. Turn it off with **Keep the PC awake while a job
+runs** in **Settings**, or on the command line with `RULZLLM_KEEP_AWAKE=0`.
+
 ## Settings of a run
 
 The defaults suit an 8B model on a 16 GB card. The Train and Data pages write them as a YAML config into the run folder.
@@ -128,8 +184,9 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 | Model | `model.path` | none | A Hugging Face repo id or a model folder |
 | Revision (optional) | `model.revision` | empty (`main`) | The branch, tag or commit a new run starts on |
 | File or folder, Kind | `data.sources` | none, `auto` | The files to train on (`path`) and their `kind` |
+| (no field) | `data.detect` | `head` (`all` for new runs from the page) | How **auto** finds task IDs: in a file's first rows, or anywhere in it |
 | Longest sample (tokens) | `data.max_tokens` | 16384 | The token limit of a sample, at least 256 |
-| Longer sessions | `data.long_sessions` | `cut` | `cut`, `drop` or `middle` (drops middle turns) |
+| Longer sessions | `data.long_sessions` | `cut` | `cut`, `parts` (also trains the turns after the cut), `drop` or `middle` (drops middle turns) |
 | Hold out one in | `data.held_out.every` | 8 | Holds out about 1 in this many tasks, documents or rows. 0 turns it off |
 | Held-out ids | `data.held_out.ids` | empty | Sample ids, task ids or document names to hold out as well. An id that matches nothing gives a warning |
 | Window, Overlap (tokens) | `data.text_window`, `data.text_overlap` | 4096, 256 | How plain text is cut |
@@ -149,7 +206,7 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 
 | Setting | YAML key | Default | Meaning |
 | --- | --- | --- | --- |
-| Epochs | `train.epochs` | 2 | Passes over the data. A fraction such as 0.5 works |
+| Epochs | `train.epochs` | 2 | Passes over the data. A fraction such as 0.5 works, and 0 when **Maximum steps** is set |
 | Maximum steps | `train.max_steps` | empty | Ends the run earlier when the epochs would take more steps |
 | Tokens per step | `train.tokens_per_step` | 16384 | Whole samples are packed into a step up to this many tokens |
 | Learning rate | `train.lr` | 0.0001 | How big each change is |
@@ -161,6 +218,8 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 | Weight decay | `train.weight_decay` | 0 | Pulls the LoRA's values towards 0 |
 | Gradient clip | `train.max_grad_norm` | 1.0 | Limits how big one step's change can be. 0 turns it off |
 | Checkpoints kept | `train.keep_checkpoints` | 3 | The newest ones are kept, older ones are deleted |
+| Keep the best checkpoint | `train.keep_best` | off (on for new runs from the page) | The one with the lowest held-out loss stays too |
+| Stop early after | `train.early_stop` | 0 | Ends the run after this many held-out measurements in a row without a new best. 0 turns it off |
 
 **Train page: Memory and loss**
 
@@ -189,6 +248,7 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 | Preference pairs every (steps) | `eval.pairs_every` | 0 | 0: at the held-out loss steps |
 | Also write the GGUF adapter | `export.gguf` | on | At the end of training |
 | Check the GGUF adapter | `export.logits_check` | on | The logits check after that export |
+| Also export the best checkpoint | `export.best` | off | A second export, into `exports/`, when the best is not the last one |
 
 `model.prepared_dir` (where the prepared base goes), `export.llama_cpp_dir`, `name` and `output_dir` are the other keys.
 
@@ -200,7 +260,8 @@ A setting the trainer cannot use is refused, and the message names its key: an u
 
 ## What it trains on
 
-Each source is one file or folder, with a kind. **auto** reads the first rows and decides.
+Each source is one file or folder, with a kind. **auto** reads the first rows and decides; a new
+run also searches the whole file for task IDs.
 
 | Kind | What it is |
 | --- | --- |
@@ -213,8 +274,8 @@ Each source is one file or folder, with a kind. **auto** reads the first rows an
 
 For chats and sessions only the assistant's turns are trained: reasoning, tool calls, answers and the end token.
 
-A session longer than **Longest sample** is cut at the last assistant turn that fits (the default), dropped, or has
-middle turns dropped, which loses context.
+A session longer than **Longest sample** is cut at the last assistant turn that fits (the default), split into
+parts (see below), dropped, or has middle turns dropped, which loses context.
 
 **Refused rows.** A row the trainer cannot use is left out, and **Check data** shows how many were refused and why.
 
@@ -244,6 +305,29 @@ teaching the model something the template never shows it. It is left untrained a
 on the Data page.
 
 </details>
+
+<details>
+<summary>How task IDs are found</summary>
+
+With the format on **Auto**, a new run searches each whole file for task IDs, so an RE export merged behind other chats
+keeps its tasks together when samples are held out. Runs made before 0.12.0 looked at the first 50 rows only and go on
+doing so when you resume them. In a config of your own, set `data.detect: all`.
+
+</details>
+
+### Training a long session in parts
+
+With **Longer sessions** set to **Split into parts** (Data page), the turns after
+the cut are trained too. The first part is the same sample as with the cut. Each later part has the start of the session,
+the question being answered, a few earlier turns as context and the next turns, and every turn is trained once at most.
+What came in between is not in the part. A question that makes the chat template hide earlier reasoning starts a new part.
+
+- An epoch gets many more steps and takes longer, so **try 1 epoch first**. **Check data** shows how many samples the parts
+  add. Memory use stays the same, as no part is longer than **Longest sample**.
+- The held-out loss is measured on first parts only, so it can be compared with a run that cuts its sessions. Later parts
+  of held-out sessions are not used.
+- LLM Suite's chat export has one row for every rated reply. The later parts of such a row train only that reply and the
+  tool calls that led to it, as the other rated replies have rows of their own.
 
 ## Models and base weights
 
@@ -495,12 +579,15 @@ The other GPU modes run the probes and pairs on the training card between steps.
 as a dashed line), which checkpoints have probe answers, the helper's state, any skipped checkpoints, and how long the
 run paused for evaluation.
 
-**The Compare page** (in the top bar) has two tabs:
+**The Compare page** (in the top bar) has three tabs:
 
 - **Probe answers** shows two checkpoints (or the base and a checkpoint) side by side for each probe. With **Blind mode**
   on, the sides are shuffled and hidden until you vote, then it tells you which was which.
 - **Task scores** runs the base model on a set of practice tasks, then the base model plus your adapter on the same set,
   and shows both scoreboards side by side.
+- **Runs** lays 2 to 5 runs side by side: their held-out loss in one chart, their best and last loss, and only the
+  settings that differ. A loss can only be compared on the same held-out samples, so a run that held out others is left
+  off the chart, with the reason.
 
 <details>
 <summary>Blind votes</summary>
@@ -520,6 +607,32 @@ probe counts.
 - Both runs use the context length from the model's load settings in RulZ LLM Suite. A practice task takes many tool
   rounds, so give the model more context if it fits your cards.
 
+Below the scoreboards the page says **how much the result means**: a verdict (better, worse or too close to tell), and a
+warning when the set holds tasks the run was trained on, because solving those again proves little.
+
+<details>
+<summary>How the verdict is made</summary>
+
+The page looks up which tasks the run was trained on and groups the tasks into "Trained on", "Held out" and "Never in the
+data". The verdict comes from an exact paired test over the tasks that were never in the data, or over all tasks when
+there are none or it cannot tell. It needs p below 0.05, which takes at least 6 tasks that came out differently. A set of
+only trained tasks says little about new ones: create a new set with another seed.
+
+</details>
+
+**Several adapters at once:** **Add another** compares up to 6 variants, each an adapter at a strength, with one run of the
+base model: two checkpoints of a run, for example, or one adapter at strength 0.5 and 1. The page shows one table with
+every variant beside the base.
+
+<details>
+<summary>The verdict with several adapters</summary>
+
+The more variants you compare, the more likely one looks better by luck, so the bar for a verdict gets stricter: p below
+0.05 divided by the number of variants, which takes 7 or 8 tasks that differ, not 6. A variant that fails is noted and
+the next one goes on. **Stop** ends the whole comparison and keeps what is finished.
+
+</details>
+
 <details>
 <summary>What you choose, and how tries count</summary>
 
@@ -533,14 +646,13 @@ task family.
   try in both runs, like a wrong answer or a run out of time. Errors and stopped tries do not count and make the runs not
   comparable.
 - **Comparable runs:** the two runs share one set, context length, tool-round limit and options. When they differ, or a
-  run did not finish, the page shows the two apart with the reason. When they are comparable it also shows how many tries
-  were solved by both, by neither, only with the adapter or only without it.
+  run did not finish, the page shows the two apart with the reason. When they are comparable it also lists
+  each try side by side: solved by both, by neither, only with the adapter or only without it.
 - **Stop** lets the tries under way finish, then ends the run. A run that is stopped part-way cannot be continued from
   the trainer; start the comparison again on the same set.
-- **The adapter** is given to the second run only, and RulZ LLM Suite never saves it in the model's settings.
+- **The adapter** is never given to the base run, and RulZ LLM Suite never saves it in the model's settings.
 - **The result** is written to `<run>/taskscores/<id>.json` after every poll, so you can follow it.
-- **Small samples:** three tasks per family and two tries are a small sample. Read the gap between the two scoreboards
-  with that in mind.
+- **Small samples:** three tasks per family and two tries are a small sample, so the verdict is often "too close to tell".
 
 </details>
 
@@ -554,14 +666,15 @@ venv\Scripts\python -m rulzllm.taskscores <run folder> --model Qwen3-8B --adapte
 | Flag | Meaning |
 | --- | --- |
 | `--model M` | The base model: a RulZ LLM Suite model id, file name or part of it |
-| `--adapter A` | The adapter's name in RulZ LLM Suite (the file name without `.gguf`), or the path of the GGUF file |
+| `--adapter A` | The adapter's name in RulZ LLM Suite (the file name without `.gguf`), or the path of the GGUF file. Give it up to 6 times to compare several with one base run |
 | `--set-id ID` | Score on this task set; without it, or with `--new-set`, a new set is generated |
 | `--per-family N`, `--seed N` | For a new set: tasks per family (default 3) and its seed (default random) |
 | `--attempts N` | Tries per task (default 2; also `--tries`) |
 | `--minutes-per-task M` | A task still running after this long is stopped (default 30; also `--minutes`) |
 | `--max-tasks N` | At most this many tasks per try, spread over the families (default all) |
-| `--scale S` | The adapter's strength (default 1.0) |
+| `--scale S` | The adapter's strength (default 1.0): once for all adapters, or once per `--adapter` |
 | `--out FILE` | The comparison file (default `<run>/taskscores/<id>.json`) |
+| `--no-verdict` | Leave out the check of the trained tasks and the verdict at the end |
 | `--url`, `--api-key` | Where RulZ LLM Suite listens (default: read from its settings, else `http://127.0.0.1:1234`) |
 | `--poll S` | Seconds between two looks at the run (default 5) |
 | `--timeout S` | Seconds each run may take (default: its tasks' time limits plus 15 minutes) |
@@ -573,7 +686,7 @@ venv\Scripts\python -m rulzllm.taskscores <run folder> --model Qwen3-8B --adapte
 | 2 | RulZ LLM Suite is not running |
 | 3 | It does not know the model, the adapter or the set |
 | 4 | Another run is going on in RulZ LLM Suite |
-| 5 | A run did not finish |
+| 5 | A run did not finish (with several adapters: at least one of them) |
 
 </details>
 
@@ -612,7 +725,8 @@ A run lives in a folder named after it in the output folder (set in **Settings**
 | `status.json`, `train.log`, `console.log` | What the Monitor reads, the trainer's log and the process's own output |
 | `checkpoints/step-N/` | The raw LoRA factors, the optimizer and schedule state, the random states and the position in the data: enough to resume exactly |
 | `export/` | The trainer's own export: `peft/` (a PEFT adapter folder), `<name>-stepN-lora-f32.gguf` (a GGUF adapter) and the logits check results |
-| `exports/step-N-<time>/` | The same, for each export you start on the Export page. Each export gets a new folder, so nothing is overwritten |
+| `exports/step-N-<time>/` | The same, for each export you start on the Export page and for the best checkpoint. Each export gets a new folder, so nothing is overwritten |
+| `pins.json` | The checkpoints you pinned |
 | `data_cache/` | The built dataset, so a resume does not read the files again |
 | `probes/` | `step-N.jsonl` with the answers to the probes (`step-0.jsonl` is the base model) and `prompts.jsonl`, a copy of what each probe asked |
 | `preference/` | `step-N.json` with the preference accuracy and the numbers for each pair |
@@ -620,8 +734,9 @@ A run lives in a folder named after it in the output folder (set in **Settings**
 | `votes.json` | Your blind votes from the Compare page |
 | `taskscores/<id>.json` | One Task scores comparison, written while it runs |
 
-**Only the newest 3 checkpoints are kept**; older ones are deleted while the run goes on. Raise **Checkpoints kept** on the
-Train page (under **More**; `train.keep_checkpoints`) before you start if you want to compare or export early ones.
+**Only the newest 3 checkpoints are kept, plus the best and the pinned ones**; others are deleted while the run goes on.
+Raise **Checkpoints kept** on the Train page (under **More**; `train.keep_checkpoints`) before you start if you want to
+compare or export early ones. See [Keeping the right checkpoint](#keeping-the-right-checkpoint).
 
 `logits_check.json` holds the latest result in its folder. `logits_check-stepN.json` keeps the result of each step.
 
@@ -675,6 +790,8 @@ The **Settings** page holds:
 
 - **Look:** dark or light.
 - **Output folder:** where run folders go. Empty means an `output` folder in the app's folder.
+- **Keep the PC awake while a job runs:** on by default, Windows only, for jobs started after you save. The screen may
+  still turn off.
 - **llama.cpp folder:** used for the GGUF adapter. Empty means the `llama.cpp` folder the installer made, then RulZ LLM
   Suite's engine folder. **Check this folder** shows what was found
   (the converter scripts `convert_lora_to_gguf.py` and `convert_hf_to_gguf.py`, and `llama-perplexity`).
@@ -690,6 +807,7 @@ The **Settings** page holds:
 | `RULZ_LLAMA_PERPLEXITY` | The full path of the `llama-perplexity` program for the logits check |
 | `RULZLLM_ALLOWED_HOSTS` | Extra host names the WebUI answers to while it listens on this PC only, separated by commas (for a reverse proxy or a hosts-file name). `*` turns the check off |
 | `RULZLLM_EVAL_BATCH_PAIRS` | `0` scores the two answers of a preference pair one at a time |
+| `RULZLLM_KEEP_AWAKE` | `0` lets Windows go to sleep while a job runs |
 | `RULZ_BACKGROUND` | `1` starts the WebUI without opening a browser tab |
 
 </details>
@@ -720,6 +838,8 @@ venv\Scripts\python -m rulzllm.train config.yaml --check
 venv\Scripts\python -m rulzllm.train config.yaml --fit-check --out fit.json
 venv\Scripts\python -m rulzllm.train config.yaml --resume
 venv\Scripts\python -m rulzllm.prepare config.yaml --out report.json
+rem The same, and also save every sample as text for the Data page
+venv\Scripts\python -m rulzllm.prepare config.yaml --inspect data_inspection
 venv\Scripts\python -m rulzllm.fitplan config.yaml
 venv\Scripts\python -m rulzllm.export <run folder> --step 75 --gguf --check --out <folder>
 venv\Scripts\python -m rulzllm.taskscores <run folder> --model <base model> --adapter <adapter>
@@ -773,6 +893,36 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.13.0:** **Train long sessions in parts, and queue runs.**
+  - **Split into parts**, a new choice for sessions over the limit, also trains the turns that a cut leaves out. It is off
+    by default, and an epoch takes longer with it.
+  - **Add to queue** keeps runs and starts them one after another when the cards are free. The Monitor page shows the
+    queue. It stays paused after a restart until you press **Continue**.
+  - The first resume of an older run reads its data files once more. The result is the same.
+- **0.12.0:** **See what training sees, and compare runs.**
+  - **Check data** opens every sample with the trained text marked, and lists the rows that were refused or cut.
+  - **Runs**, a new tab on the Compare page, shows the held-out loss of up to 5 runs in one chart and the settings that
+    differ between them.
+  - Task IDs are found anywhere in a file, not only in its first 50 rows. This applies to new runs; old runs keep their
+    data as it was.
+  - The first resume of an older run reads its data files once more. The result is the same.
+- **0.11.0:** **Keep the right checkpoint.**
+  - **Keep the best checkpoint** (on for new runs) keeps the one with the lowest held-out loss, and **Pin** keeps any
+    checkpoint you choose. The Monitor and Export pages mark both.
+  - **Stop early after** ends a run once the held-out loss stops improving (off by default).
+  - **Also export the best checkpoint** exports it beside the last one (off by default).
+  - **Task scores** compares up to 6 adapters or strengths with one base run, with a stricter bar for the verdict.
+  - Old runs resume as before and keep deleting checkpoints as they did.
+- **0.10.0:** **Use settings again, and Task scores that say how much they mean.**
+  - **Use these settings** on every run in the Monitor starts a new run from an earlier run's settings, and says what
+    could not come along.
+  - **Presets** on the Train page, and a **Reset to defaults** button. The Data and Train pages keep what you filled in
+    after the app restarts.
+  - **Task scores** shows which tasks the run was trained on, held out or never saw, and gives a verdict (better, worse or
+    too close to tell) from a paired test. Comparisons you made earlier get it too.
+  - **The PC stays awake during a job** on Windows. There is a switch for it in Settings.
+  - **Epochs** can be 0 when **Maximum steps** is set.
+  - Old runs resume as before: tests now check that against a run made by 0.9.6.
 - **0.9.8:** **The logits check needs far less RAM, with the same numbers.** It reads the base from disk one layer at a time
   and no longer holds all of it in full precision, and llama.cpp no longer makes its own copy of the model in RAM: an 8B
   model now needs about 5 GB of free RAM, not 40. Most MoE models still load whole, as before.

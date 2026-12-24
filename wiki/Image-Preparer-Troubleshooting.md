@@ -78,6 +78,36 @@ Files in formats the app doesn't read (for example HEIC, AVIF, GIF or RAW camera
 at all. Convert them to JPG, PNG or TIFF first. See
 [File formats](Image-Preparer-Comparing-and-Saving#file-formats).
 
+## A card says **Not found** or **Changed**
+
+- **Not found:** the file isn't at its path now. Put it back or connect its drive, then switch to another window and
+  back. Its settings are kept. To drop it from the list, select it and press **Delete**.
+- **Changed:** the file is not the one you last had here. Open it and check its painted areas; that removes the mark.
+
+## The list didn't come back
+
+The app says why in the status bar.
+
+<details>
+<summary>Show the causes</summary>
+
+| Cause | What happens |
+| --- | --- |
+| Another RulZ Image Preparer window is open | This one starts empty and is not remembered. The other window keeps the list. |
+| The list file (`session.json`) is **damaged** | It is renamed to `session.damaged-<date>-<time>.json` in the same folder and the app starts empty. If only some entries are damaged, the rest come back, a copy of the file is kept under such a name, and the message says how many were left out. If the file can't be renamed, nothing is saved in this run. |
+| The file is from a **newer version** of the app | It is left as it is, the app starts empty and saves no list in this run. Update the app to get the list back. |
+| The file can't be read right now (no permission, locked by another program) or is far too big | It is left as it is, the app starts empty and saves no list in this run. |
+| The folder can't be made or written to | The app works as usual but does not remember the list. |
+
+The folder is `%LOCALAPPDATA%\RulZ\Image Preparer`.
+
+</details>
+
+## Pictures are missing from the grid
+
+A **Show** filter is on (the row under the sliders, with a count such as *12 of 40 shown*). Choose **All**. The hidden
+pictures are still in the list.
+
 ## "No new images in what you dropped"
 
 Everything you dropped is already in the list, or it held no supported pictures.

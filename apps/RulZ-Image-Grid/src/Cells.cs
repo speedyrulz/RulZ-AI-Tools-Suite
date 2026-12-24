@@ -67,6 +67,9 @@ namespace RulZImageGrid
         /// <summary>The same cell with another text under it.</summary>
         public Cell WithText(string text) => text == Text ? this : new Cell(Id, Image, text);
 
+        /// <summary>The same cell, once its image is in another file.</summary>
+        public Cell WithImage(ImageRecord image) => image == Image ? this : new Cell(Id, image, Text);
+
         /// <summary>What is written under the image; nothing in an empty slot.</summary>
         public string Caption => IsEmpty ? "" : Text ?? Image.Name;
 
@@ -151,6 +154,13 @@ namespace RulZImageGrid
 
         /// <summary>A copy of the settings, to use and change.</summary>
         public GridSettings CopySettings() => settings.Clone();
+
+        /// <summary>The same grid with other cells in it; itself when <paramref name="other"/> gives every cell back.</summary>
+        internal GridState WithCells(Func<Cell, Cell> other)
+        {
+            var now = Cells.Select(other).ToArray();
+            return now.SequenceEqual(Cells) ? this : new GridState(now, settings, Document);
+        }
 
         /// <summary>True when both show the same grid with the same options.</summary>
         public bool SameAs(GridState other) => settings.SameAs(other.settings)
