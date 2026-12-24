@@ -22,7 +22,7 @@ export type PdfJob =
       maxImages: number
     }
   /** Not a PDF: the text of a Word, PowerPoint or Excel file (office.ts), read here so it shares the worker's limits. */
-  | { type: 'office' }
+  | { type: 'office'; /** Also give the text by slide or sheet (OfficeText.parts). */ parts?: boolean }
 
 /** A page with less text than this is read with its main picture too (a stamped scan, a slide). */
 export const SPARSE_TEXT_CHARS = 200
@@ -112,7 +112,7 @@ const cleanTitle = (t: unknown): string => (typeof t === 'string' ? t.replace(/[
  * some Chinese, Japanese and Korean files need; without it those files read with gaps but the read does not fail.
  */
 export async function runPdfJob(data: Uint8Array, job: PdfJob, opts: { cmapDir?: string } = {}): Promise<PdfJobResult> {
-  if (job.type === 'office') return { pageCount: 0, title: '', office: readOffice(data) }
+  if (job.type === 'office') return { pageCount: 0, title: '', office: readOffice(data, { parts: job.parts }) }
   const pdfjs = await loadPdfjs()
   // pdf.js takes the folder as a URL and refuses one that does not end in "/", a Windows path included.
   const cmaps = opts.cmapDir && existsSync(opts.cmapDir) ? { cMapUrl: `${opts.cmapDir.replace(/[\\/]+$/, '')}/`, cMapPacked: true } : {}

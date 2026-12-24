@@ -11,7 +11,7 @@ import { modesFor, reloadOffer } from '../../lib/modes'
 import { WBENCH_BUSY, wbenchRunning } from '../../lib/wbenchFlag'
 import { useAdventure } from '../../stores/adventure'
 import { useBatch } from '../../stores/batch'
-import { activeBenchRun, useBench } from '../../stores/bench'
+import { benchActive, useBench } from '../../stores/bench'
 import { isChatBusy, useChat } from '../../stores/chat'
 import { modeDefaultsOf, readyInstance, useModels } from '../../stores/models'
 import { useNovel } from '../../stores/novel'
@@ -47,7 +47,7 @@ export const ModeReloadBar = memo(function ModeReloadBar({ modelId, mode }: { mo
   // These flip when a job starts or ends, not while it streams, so the bar does not re-render per token.
   useChat((s) => isChatBusy(s) || !!s.handoff)
   useBatch((s) => !!s.activeId || s.starting)
-  useBench((s) => s.starting || !!activeBenchRun(s.runs))
+  useBench(benchActive)
   useNovel((s) => {
     const n = s as { gen?: unknown; checkRun?: unknown; interviewRun?: unknown }
     return !!(n.gen || n.checkRun || n.interviewRun)

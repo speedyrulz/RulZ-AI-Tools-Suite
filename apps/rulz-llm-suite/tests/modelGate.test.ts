@@ -38,6 +38,18 @@ describe('ModelGate', () => {
     expect(gate.heldBy()).toBeNull()
   })
 
+  it('remembers that someone was refused until the gate is taken again', () => {
+    const gate = new ModelGate()
+    const release = gate.take('dataset-judge:1') as () => void
+    expect(gate.wanted()).toBe(false)
+    gate.take('chat:1')
+    expect(gate.wanted()).toBe(true)
+    release()
+    expect(gate.wanted()).toBe(true)
+    gate.take('chat:1')
+    expect(gate.wanted()).toBe(false)
+  })
+
   it('names every holder of the app-wide lock (docs/guided-writing-design.md, section 3)', () => {
     const cases: [string, string][] = [
       ['chat:1', 'a chat reply'],
@@ -49,6 +61,9 @@ describe('ModelGate', () => {
       ['guided:1', 'a guided writing step'],
       ['adventure:1', 'an adventure'],
       ['writing:1', 'a Writing action from a phone'],
+      ['dataset:1', 'the dataset generator'],
+      ['judge:1', 'the judge model'],
+      ['dataset-judge:1', 'suggestions for a dataset'],
       ['who:1', 'another job']
     ]
     for (const [holder, what] of cases) {

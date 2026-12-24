@@ -23,6 +23,7 @@ import type { ComfyEventHandlers, HistoryEntry } from '../comfy/client'
 import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { parseCapabilities } from '../comfy/parse'
 import { BusyError, MaybeStartedError, TargetError } from '../queue/busy'
+import { LoraLogReader } from './loraLog'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { buildMergeGraph, completeBlocks, validateRecipe, type BuiltGraph } from './graph'
 import { blockNodeOptions, checkMerge, comparableKeys, describeLoraFile, describeModelFile, isTextEncoderLoraKey } from './inspect'
@@ -100,21 +101,7 @@ export interface MergeRunnerDeps {
   objectInfoCache?: ObjectInfoCache
 }
 
-/**
- * Keys ComfyUI reports as skipped while applying a LoRA: lines "lora key not loaded: <key>" or "NOT LOADED <key>".
- * Windows line endings are accepted; keys are returned once each, in order of appearance.
- */
-export function parseLoraNotLoaded(text: string): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const line of text.split(/\r?\n/)) {
-    const m = /lora key not loaded:\s*(\S+)/i.exec(line) ?? /\bNOT LOADED\s+(\S+)/.exec(line)
-    if (!m || seen.has(m[1])) continue
-    seen.add(m[1])
-    out.push(m[1])
-  }
-  return out
-}
+export { parseLoraNotLoaded } from './loraLog'
 
 export const URL_MODE_MESSAGE = 'Files of a server the app did not start cannot be read; ComfyUI checks them when the merge runs.'
 
@@ -148,9 +135,8 @@ interface Ctx {
   failed: number
   /** Own-server log collection for a job with LoRAs (null when not collecting). */
   logUnsub: (() => void) | null
-  /** The unfinished last log line. */
-  logPartial: string
-  notLoaded: Set<string>
+  /** The LoRA weights that log says were not loaded. */
+  log: LoraLogReader
 }
 
 /** Polls in a row that must say a server by URL is gone before its merge is given up: 5 minutes at the default poll time.
@@ -426,13 +412,13 @@ export class MergeRunner extends EventEmitter {
       output: null,
       error: null
     }
-    const ctx: Ctx = { job, client, ws: null, timer: null, graph, record, stem, subfolder, before, aHeader, recipeRecord, finalizing: false, cancelling: 0, heldError: null, early: [], missing: 0, gone: 0, failed: 0, logUnsub: null, logPartial: '', notLoaded: new Set() }
+    const ctx: Ctx = { job, client, ws: null, timer: null, graph, record, stem, subfolder, before, aHeader, recipeRecord, finalizing: false, cancelling: 0, heldError: null, early: [], missing: 0, gone: 0, failed: 0, logUnsub: null, log: new LoraLogReader() }
 
     const clientId = `rulz-model-merger-${job.id}`
     // The socket opens before the prompt is queued, so no event is missed.
     ctx.ws = client.openEvents(clientId, this.handlers(ctx))
     // ComfyUI logs the LoRA weights it could not map; only the app's own server's log is visible here.
-    if (record && loraList.length && this.d.onServerLog) ctx.logUnsub = this.d.onServerLog((text) => this.feedLog(ctx, text))
+    if (record && loraList.length && this.d.onServerLog) ctx.logUnsub = this.d.onServerLog((text) => ctx.log.feed(text))
     let queued: { promptId: string; number: number }
     try {
       if (this.closing) throw new Error('The app is closing.')
@@ -554,18 +540,6 @@ export class MergeRunner extends EventEmitter {
     ctx.aHeader = null
   }
 
-  /** Server log text arrives in chunks that may split lines: complete lines are parsed, the rest waits for more. */
-  private feedLog(ctx: Ctx, text: string): void {
-    const all = ctx.logPartial + text
-    const cut = all.lastIndexOf('\n')
-    if (cut < 0) {
-      ctx.logPartial = all.length > 20_000 ? all.slice(-20_000) : all
-      return
-    }
-    ctx.logPartial = all.slice(cut + 1)
-    for (const k of parseLoraNotLoaded(all.slice(0, cut))) ctx.notLoaded.add(k)
-  }
-
   /** An error the server reports. The app's own interrupt also ends the prompt with "Interrupted", often before the cancel
    *  has its answer: cancel() then ends the job, so it is not recorded as failed. */
   private serverError(ctx: Ctx, message: string): void {
@@ -676,11 +650,11 @@ export class MergeRunner extends EventEmitter {
     // Only the app's own server's log is seen; without LoRAs or without it nothing is known about skipped weights.
     if (!loras.length || !ctx.record) return v
     if (!ctx.logUnsub) return v
-    for (const k of parseLoraNotLoaded(ctx.logPartial)) ctx.notLoaded.add(k)
+    ctx.log.flush()
     const diffusion = ctx.job.recipe.kind === 'diffusion'
     const lost: string[] = []
     let te = 0
-    for (const k of ctx.notLoaded) {
+    for (const k of ctx.log.keys) {
       if (diffusion && isTextEncoderLoraKey(k)) te++
       else lost.push(k)
     }

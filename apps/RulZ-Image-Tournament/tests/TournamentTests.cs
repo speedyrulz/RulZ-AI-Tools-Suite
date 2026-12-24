@@ -362,6 +362,8 @@ static class TournamentTests
         Directory.CreateDirectory(temp);
         try
         {
+            ResultsTests.Run(Check, temp);
+            TallyTests.Run(Check, temp);
             SameFileTests(temp);
             SavedStateTests(temp);
             SettingsSaveTests(temp);
@@ -383,6 +385,7 @@ static class TournamentTests
         InboxFlagTests();
         OldCopyTests();
         SendToTests.Run(Check);
+        GenerationInfoTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;

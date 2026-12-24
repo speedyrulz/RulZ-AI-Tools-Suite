@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import functools
 import json
 import logging
@@ -78,15 +79,34 @@ def _open_url(url: str) -> None:
     webbrowser.open(url)
 
 
-def _port_free(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        if sys.platform != 'win32':
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
+def _bind_error(host: str, port: int) -> Exception | None:
+    """Why this app cannot listen on host:port, or None when it can."""
+    family = socket.AF_INET6 if ':' in host else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as s:
+            if sys.platform != 'win32':
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:  # like the server's own socket, so an IPv4 listener does not count
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             s.bind((host, port))
-            return True
-        except OSError:
-            return False
+    except (OSError, UnicodeError) as e:  # UnicodeError: text that cannot be a host name
+        return e
+    return None
+
+
+def _port_free(host: str, port: int) -> bool:
+    return _bind_error(host, port) is None
+
+
+def _port_taken(error: Exception) -> bool:
+    """The port is the problem (in use, reserved or not allowed), not the address."""
+    return isinstance(error, OSError) and error.errno in (errno.EADDRINUSE, errno.EACCES, 10048, 10013)
+
+
+def _port_number(text: str) -> int:
+    if text.strip().isdecimal() and 1 <= int(text) <= MAX_PORT:
+        return int(text)
+    raise argparse.ArgumentTypeError(f'{text!r} is not a port number (1 to {MAX_PORT})')
 
 
 def _already_running(port: int) -> bool:
@@ -249,7 +269,7 @@ def start_rescan(library, delay: float = RESCAN_DELAY) -> threading.Timer:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog='rulz-model-library', description=APP_NAME)
     parser.add_argument('--host', default=None, help=f'Interface to listen on (default: {DEFAULT_HOST})')
-    parser.add_argument('--port', type=int, default=None, help=f'Port (default: {DEFAULT_PORT})')
+    parser.add_argument('--port', type=_port_number, default=None, help=f'Port (default: {DEFAULT_PORT})')
     parser.add_argument('--no-browser', action='store_true', help='Do not open a browser window on start')
     parser.add_argument('--version', action='version', version=f'{APP_NAME} {__version__}')
     args = parser.parse_args(argv)
@@ -283,15 +303,25 @@ def main(argv: list[str] | None = None) -> None:
     port = args.port or settings.port or DEFAULT_PORT
     url = f'http://localhost:{port}'
 
+    strict = strict_port_message(port)
+    if strict and ':' in host:
+        print(f'The tray icon can only watch an IPv4 address, not {host}. Change the address in the settings to '
+              f'{DEFAULT_HOST}, or start with --console.', file=sys.stderr, flush=True)
+        sys.exit(1)
     if not _port_free(host, port):
+        error = _bind_error(host, port)
+        if error is not None and not _port_taken(error):
+            reason = getattr(error, 'strerror', None) or error
+            print(f'The app cannot listen on the address {host} ({reason}). Is it still an address of this PC? Change '
+                  f'"host" in {folder / "settings.json"} or start with --host {DEFAULT_HOST}.', file=sys.stderr, flush=True)
+            sys.exit(1)
         if _already_running(port):  # a copy with another data folder
             print(f'{APP_NAME} is already running at {url} - opening it.')
             if not args.no_browser:
                 _open_url(url)
             return
-        message = strict_port_message(port)
-        if message:
-            print(message, file=sys.stderr, flush=True)
+        if strict:
+            print(strict, file=sys.stderr, flush=True)
             sys.exit(1)
         for candidate in _port_candidates(port)[1:]:
             if _port_free(host, candidate):

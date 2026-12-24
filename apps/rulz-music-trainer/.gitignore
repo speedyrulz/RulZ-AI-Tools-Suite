@@ -12,3 +12,4 @@ venv/
 .webui_job.json
 .webui_*.json
 .webui_job.lock
+.webui_queue.lock

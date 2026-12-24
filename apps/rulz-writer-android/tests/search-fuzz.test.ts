@@ -474,7 +474,9 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
     sim.conn++
     sim.note('connect')
     for (const l of [...sim.stateListeners]) l({ kind: 'connected' })
-    // App.tsx: after every connection the editors send what is unsaved or pick up what changed.
+    // App.tsx: after every connection the project is opened again (until then nothing of it is asked of the computer),
+    // and the editors send what is unsaved or pick up what changed.
+    m.project.useProject.setState({ state: projectState() })
     m.editor.resyncEditors()
   }
   connect()

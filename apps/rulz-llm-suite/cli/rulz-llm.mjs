@@ -139,9 +139,11 @@ async function request(connection, path, body, mode, signal) {
     })
     req.on('error', e => {
       if (signal?.aborted) reject(new CliError('Request aborted or timed out.', 3))
-      else if (!received && ['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EHOSTUNREACH'].includes(e.code)) {
+      else if (!received && ['ECONNREFUSED', 'ECONNRESET'].includes(e.code)) {
         reject(new CliError(`RulZ LLM Suite's API server is not running on ${connection.host}:${connection.port}. Start LLM Suite and turn on the API server in the Developer tab.`, 2))
-      } else reject(new CliError(e.message, 3))
+      } else if (!received && ['ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN'].includes(e.code)) {
+        reject(new CliError(`Could not reach ${connection.host}:${connection.port} (${e.code}). Check the host name, and that the computer is on and RulZ LLM Suite's API server is turned on there.`, 2))
+      } else reject(new CliError(e.message || e.code || 'The connection failed.', 3)) // With several addresses the message is empty.
     })
     req.end(init.body)
   })
