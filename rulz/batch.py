@@ -15,7 +15,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import ai_jpeg, ai_mask, imageio
+from . import ai_jpeg, ai_mask, heif, imageio
 from .crop import CropSettings, crop_box
 from .filters import ADJUSTMENTS, is_gray, process, process_crop
 from .shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
@@ -27,11 +27,15 @@ TRAINING, KEEP = "training", "keep"
 # What the Trainer skips -> what it takes. TIFF goes to PNG, which loses nothing; .jpe and .jfif are JPEG already.
 TRAINING_EXTS = {".tif": ".png", ".tiff": ".png", ".jpe": ".jpg", ".jfif": ".jpg"}
 # Extensions that name one and the same kind of file
-_FAMILIES = {".jpeg": ".jpg", ".jpe": ".jpg", ".jfif": ".jpg", ".tiff": ".tif"}
+_FAMILIES = {".jpeg": ".jpg", ".jpe": ".jpg", ".jfif": ".jpg", ".tiff": ".tif", ".heif": ".heic"}
 
 
-def output_ext(ext: str, file_types: str = TRAINING) -> str:
-    """The extension a picture with extension `ext` is saved with. Unchanged ones keep their letter case."""
+def output_ext(ext: str, file_types: str = TRAINING, alpha: bool = False) -> str:
+    """The extension a picture with extension `ext` is saved with. Unchanged ones keep their letter case. HEIC and AVIF
+    become JPEG with either choice, as they can't be written here and a PNG of a photo is several times bigger for no
+    gain; `alpha` says that such a picture has transparency (heif.has_alpha()), which JPEG can't hold: then PNG."""
+    if ext.lower() in heif.EXTS:
+        return ".png" if alpha else ".jpg"
     return TRAINING_EXTS.get(ext.lower(), ext) if file_types == TRAINING else ext
 
 
@@ -50,7 +54,7 @@ def _content_family(data: np.ndarray) -> str | None:
         return ".tif"
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return ".webp"
-    return ".bmp" if head[:2] == b"BM" else None
+    return ".bmp" if head[:2] == b"BM" else heif.kind(data)
 
 
 def _fits(data: np.ndarray, name: str, dst: Path) -> bool:
