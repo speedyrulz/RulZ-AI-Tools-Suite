@@ -58,7 +58,8 @@ drops a stop or restart that waits for the queue.
 
 A start by `rcl`, the control service or at sign-in never opens a question box. **Anything a normal start would have
 warned or asked about refuses it instead:** low RAM, two servers on one GPU, a port that something else uses, an option
-conflict.
+conflict, a folder on a drive that is not mounted. A missing folder or little free disk space does not: it is written
+in the log and the server starts.
 
 <details>
 <summary>Where the reasons are shown</summary>

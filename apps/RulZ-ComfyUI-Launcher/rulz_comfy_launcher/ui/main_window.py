@@ -50,6 +50,8 @@ from .ram_bar import RamBar
 from .render_guard import RenderGuard
 from .report_ui import StartReports
 from .stop_dialogs import PendingLine
+from . import drive_check
+from .drive_check import DriveReading
 from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, NoWheelComboBox,
                       NoWheelDoubleSpinBox, NoWheelSpinBox, StatusDot, StatusPill, fit_button, plain)
 
@@ -384,6 +386,16 @@ class PreferencesDialog(QDialog):
                                  "stop WSL from running out.")
         form.addRow("Warn when WSL RAM available is below", self.ram_warn)
 
+        form.addRow(self._heading("Drives"))
+        self.low_space = NoWheelSpinBox()
+        self.low_space.setRange(0, 10000)
+        self.low_space.setSuffix(" GB")
+        self.low_space.setSpecialValueText("Off")
+        self.low_space.setValue(settings.low_space_gb)
+        self.low_space.setToolTip("Warns before a start when a drive the server writes to (output, input, "
+                                  "temp, user) has less free space than this. 0 turns it off.")
+        form.addRow("Warn when a drive has less free than", self.low_space)
+
         form.addRow(self._heading("Log files"))
         self.log_file_max_mb = NoWheelSpinBox()
         self.log_file_max_mb.setRange(1, 500)
@@ -395,7 +407,7 @@ class PreferencesDialog(QDialog):
         self.log_files_keep.setValue(settings.log_files_keep)
         self.log_files_keep.setToolTip("How many log files are kept for each configuration. "
                                        "Older ones are deleted.")
-        for spin in (self.ram_warn, self.log_file_max_mb, self.log_files_keep):
+        for spin in (self.ram_warn, self.low_space, self.log_file_max_mb, self.log_files_keep):
             spin.setButtonSymbols(QSpinBox.ButtonSymbols.UpDownArrows)
             spin.lineEdit().setTextMargins(9, 0, 0, 0)
         form.addRow("Start a new file after", self.log_file_max_mb)
@@ -595,6 +607,8 @@ class MainWindow(QMainWindow):
         self._responding: dict[str, bool] = {}         # profile id -> False while it does not answer
         self._pending_reasons: dict[str, str] = {}     # profile id -> why this GPU was picked, logged at start
         self._pending_sources: dict[str, str] = {}     # profile id -> "Started by rcl." etc., logged at start
+        self._pending_checks: dict[str, list[str]] = {}   # drive check warnings nobody was asked about
+        self._drive_found: dict[str, tuple] = {}       # profile id -> (queued snapshot, findings)
         self.autostart_requested = False               # started with --autostart (app.py sets it)
         self.quiet_start = False                       # --minimized or --autostart: no box at start (app.py sets it)
         self._autostart_waiter: _WslWaiter | None = None
@@ -674,6 +688,7 @@ class MainWindow(QMainWindow):
 
         self.manager.set_stagger_seconds(store.settings.stagger_seconds)
         self.manager.set_unattended_check(self._unattended_refusal)
+        self.manager.set_unattended_prepare(self._prepare_unattended)
         self.manager.state_changed.connect(self._on_state_changed)
         self.manager.output.connect(self._on_output)
         self.manager.ready.connect(self._on_ready)
@@ -1636,9 +1651,33 @@ class MainWindow(QMainWindow):
         notes = [(i.message, i.message) for i in issues if i.level == "warning"]
         return problems, notes, (resolved, reasons)
 
-    def _settle_restart(self, profile: Profile, catalog: Catalog, accepted: set[str]):
-        return self._settle_start(lambda: self._restart_check(profile, catalog), "Cannot restart",
-                                  "Restart anyway?", "Restart anyway", accepted)
+    def _settle_restart(self, profile: Profile, catalog: Catalog, accepted: set[str], drives: list):
+        """``drives``: the drive check's findings, read once when Restart was clicked."""
+        def check():
+            errors, warnings, payload = self._restart_check(profile, catalog)
+            refusals = [f.text for f in drives if f.refusal]
+            notes = [(f"drive-check:{f.key}", f.text) for f in drives if not f.refusal]
+            return errors + refusals, warnings + notes, payload
+
+        return self._settle_start(check, "Cannot restart", "Restart anyway?", "Restart anyway", accepted)
+
+    # -- the drive and folder check (ui/drive_check.py, startcheck.py) --------------------------
+    def _begin_drive_check(self, items: list, limit: float) -> DriveReading:
+        """Start reading for (profile, catalog) pairs, in the background."""
+        return DriveReading(items, limit, self.store.settings.low_space_gb)
+
+    def _prepare_unattended(self, profile: Profile, catalog: Catalog, then) -> None:
+        """Before a queued start or a crash restart: read without blocking, then let the check run."""
+        if not self.control_available():
+            then()   # the check refuses
+            return
+        reading = self._begin_drive_check([(profile, catalog)], drive_check.UNATTENDED_LIMIT)
+
+        def ready():
+            self._drive_found[profile.id] = (profile, reading.findings().get(profile.id))
+            then()
+
+        reading.when_done(self, ready)
 
     def _restart_now(self, resolved: Profile, catalog: Catalog, reasons: dict[str, str]) -> None:
         self._save_now()
@@ -1763,6 +1802,10 @@ class MainWindow(QMainWindow):
                 f"(below the {limit}% set in Preferences). Starting another server may stop WSL "
                 "and every server in it.")
 
+    @staticmethod
+    def _ram_key(profile: Profile) -> tuple:
+        return ("windows",) if profile.is_windows else (profile.distro, profile.user)
+
     def _unattended_problems(self, profile: Profile, others: list[Profile] | None = None,
                              gpus: list | None = None, memory: dict | None = None,
                              budget: _Budget | None = None) -> list[str]:
@@ -1774,7 +1817,7 @@ class MainWindow(QMainWindow):
         readings may take together."""
         errors, warnings = self._start_problems([profile], gpus, others)
         problems = errors + warnings
-        key = ("windows",) if profile.is_windows else (profile.distro, profile.user)
+        key = self._ram_key(profile)
         if memory is not None and key in memory:
             warning = memory[key]
         else:
@@ -1799,8 +1842,14 @@ class MainWindow(QMainWindow):
         ``start_unattended``."""
         if self._quitting or self._closing_for_real or self._session_ending:
             return "the launcher is closing."
+        queued, found = self._drive_found.pop(profile.id, (None, None))
+        if queued is not profile:
+            found = None   # an answer for an earlier start that was cancelled
         gpus = self._unattended_gpus([profile])
         problems = self._unattended_problems(profile, None, gpus, None, _Budget(RAM_BUDGET_SECONDS))
+        problems += drive_check.refusals(profile, found or [])
+        if not problems and found is not None:
+            self._pending_checks[profile.id] = drive_check.warnings(found)
         return " ".join(problems) if problems else None
 
     # ---- starts and stops from outside the window (rcl, the control service, sign-in) ----------
@@ -1872,26 +1921,37 @@ class MainWindow(QMainWindow):
             return result
 
         # The time this may block the window is bounded: see GPU_READ_DEADLINE and RAM_BUDGET_SECONDS.
+        # The drive check runs beside the GPU and RAM readings, so a slow one does not add to them.
+        reading = self._begin_drive_check([(p, self.catalog_for(p)) for p in candidates],
+                                          drive_check.UNATTENDED_LIMIT)
         gpus = self._unattended_gpus(candidates)
         active = self.manager.active_profiles()
         accepted: list[Profile] = []         # resolved snapshots, in order
         reasons: dict[str, str] = {}
         memory: dict = {}
         budget = _Budget(RAM_BUDGET_SECONDS)
+        for profile in candidates:
+            key = self._ram_key(profile)
+            if key not in memory:
+                memory[key] = self._ram_warning(profile, budget)
+        drives = reading.findings()
         for index, profile in enumerate(candidates):
+            found = drives.get(profile.id, [])
+            refused = drive_check.refusals(profile, found)
             # Cards of fixed-GPU configurations later in the batch count as taken for a least-used pick.
             later_fixed = [p for p in candidates[index + 1:] if p.gpu_mode != GPU_LEAST]
             resolved, why, least_errors = self._resolve_least_gpu([profile], active + accepted + later_fixed,
                                                                   gpus)
             if least_errors:
-                result.refused[profile.id] = least_errors
+                result.refused[profile.id] = least_errors + refused
                 continue
             snapshot = resolved[0]
-            problems = self._unattended_problems(snapshot, active + accepted, gpus, memory, budget)
+            problems = self._unattended_problems(snapshot, active + accepted, gpus, memory, budget) + refused
             if problems:
                 result.refused[profile.id] = problems
                 continue
             accepted.append(snapshot)
+            self._pending_checks[profile.id] = drive_check.warnings(found)
             if profile.id in why:
                 reasons[profile.id] = why[profile.id]
         if not accepted:
@@ -2011,6 +2071,9 @@ class MainWindow(QMainWindow):
         if self._quitting or all(self.manager.is_busy(p.id) for p in profiles):
             return
         self._save_now()
+        # One reading for the whole batch, beside the RAM reading; the answers after a box use it too. Those that
+        # run now are read as well: one may have ended by the time a question is answered, and is started then.
+        reading = self._begin_drive_check([(p, self.catalog_for(p)) for p in profiles], drive_check.MANUAL_LIMIT)
 
         def check():
             # Again after each answer: something may have started meanwhile (see _settle_start).
@@ -2029,6 +2092,11 @@ class MainWindow(QMainWindow):
                     memory = self._ram_warning(first) if first is not None else None
                     if memory:
                         keyed.append(("windows-ram" if windows else "wsl-ram", memory))
+                drives = reading.findings()
+                for profile in to_start:
+                    found = drives.get(profile.id, [])
+                    errors = errors + drive_check.refusals(profile, found)
+                    keyed += drive_check.questions(profile, found)
             return errors, keyed, (to_start, resolved, reasons)
 
         settled = self._settle_start(check, "Cannot start", "Start anyway?", "Start anyway")
@@ -2162,6 +2230,12 @@ class MainWindow(QMainWindow):
                 self._log_launcher(profile_id, reason)
             elif not self.manager.is_busy(profile_id):
                 del pending[profile_id]    # the start did not happen
+        if profile_id in self._pending_checks:
+            if inst is not None and inst.active and inst.state == State.STARTING:
+                for text in self._pending_checks.pop(profile_id):
+                    self._log_launcher(profile_id, f"Warning: {text}")
+            elif not self.manager.is_busy(profile_id):
+                del self._pending_checks[profile_id]
         if profile_id in self._autostart_waiting and self.manager.state(profile_id) != State.QUEUED:
             self._autostart_waiting.discard(profile_id)   # it left the queue: started, or stopped by the user
             self._autostart_notice_if_done()
@@ -2765,6 +2839,7 @@ class MainWindow(QMainWindow):
         settings.keep_awake = dialog.keep_awake.isChecked()
         self.guard.sync_awake()
         settings.ram_warn_percent = dialog.ram_warn.value()
+        settings.low_space_gb = dialog.low_space.value()
         settings.log_file_max_mb = dialog.log_file_max_mb.value()
         settings.log_files_keep = dialog.log_files_keep.value()
         if self.ram_monitor.running and self.ram_monitor.last is not None:

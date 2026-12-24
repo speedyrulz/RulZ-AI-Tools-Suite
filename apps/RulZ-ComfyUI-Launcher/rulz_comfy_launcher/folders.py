@@ -23,8 +23,10 @@ from .model import Profile
 from .options import MANAGED_OPTIONS, Catalog, builtin_catalog
 
 OUTPUT, INPUT, MODELS, CUSTOM_NODES = "output", "input", "models", "custom_nodes"
+TEMP, USER = "temp", "user"   # not in the menu; the drive check looks at them
 LABELS = {OUTPUT: "Output", INPUT: "Input", MODELS: "Models", CUSTOM_NODES: "Custom nodes"}
-_OWN_OPTION = {OUTPUT: "--output-directory", INPUT: "--input-directory", MODELS: "--models-directory"}
+_OWN_OPTION = {OUTPUT: "--output-directory", INPUT: "--input-directory", MODELS: "--models-directory",
+               TEMP: "--temp-directory", USER: "--user-directory"}
 _BASE = "--base-directory"
 MARK = "rcl-folder "
 
@@ -63,12 +65,13 @@ def folder_options(args: list[str], known: set[str]) -> dict[str, str]:
 
 
 def folder_rule(profile: Profile, catalog: Catalog, kind: str) -> tuple[str, str]:
-    """(path, folder inside it) for one of the four folders. An empty path means the ComfyUI folder."""
+    """(path, folder inside it) for one kind of folder. An empty path means the ComfyUI folder. A kind of ""
+    gives the base directory itself."""
     known = {spec.name for spec in catalog.options} | {spec.name for spec in builtin_catalog().options}
     options = folder_options(tail_args(profile, catalog), known | set(MANAGED_OPTIONS))
     own = options.get(_OWN_OPTION.get(kind, ""), "")
     if own:
-        return own, ""
+        return own, TEMP if kind == TEMP else ""   # ComfyUI adds "temp" to --temp-directory
     return options.get(_BASE, ""), kind
 
 

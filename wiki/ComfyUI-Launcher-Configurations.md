@@ -47,7 +47,8 @@ With **Restart if it crashes**, a restart uses the settings the server was start
 - a start that failed on an option ComfyUI does not know (the log names it).
 
 It is skipped when something would normally ask you first: low RAM, two servers on one GPU, or a warning from the
-checks.
+checks. The drive and folder check is different: a drive that is not mounted refuses the restart, while a missing folder
+or little free disk space is only written in the log.
 
 ## Windows or WSL
 
@@ -101,6 +102,7 @@ Before **Start**, the launcher checks the configuration.
 | An unclosed quote in the extra arguments | |
 | A bad environment variable name | |
 | **Least used** when none of the ticked cards is there, or there are no GPU readings | |
+| A folder on a drive that is not mounted (only a warning when the bash commands mount something) | A missing folder, or little free disk space (the limit is in **Preferences**) |
 
 ## The RulZFlow page
 

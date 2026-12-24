@@ -260,6 +260,7 @@ class Settings:
     control_http_port: int = 8799        # its port (1024..65535)
     autostart_checked: bool = False      # a start at sign-in (Startup shortcut) also starts the checked ones
     keep_awake: bool = True              # the PC does not go to sleep while a server's queue is running
+    low_space_gb: int = 20               # warn when a drive a start writes to has less free (0 = off)
 
     def to_dict(self) -> dict:
         return {
@@ -281,6 +282,7 @@ class Settings:
             "control_http_port": self.control_http_port,
             "autostart_checked": self.autostart_checked,
             "keep_awake": self.keep_awake,
+            "low_space_gb": self.low_space_gb,
             "last_profile": self.last_profile,
             "geometry": self.geometry,
             "splitter": list(self.splitter),
@@ -320,6 +322,7 @@ class Settings:
         s.control_http_port = _clamped_int(data, "control_http_port", 8799, 1024, 65535)
         s.autostart_checked = _flag(data, "autostart_checked", False)
         s.keep_awake = _flag(data, "keep_awake", True)
+        s.low_space_gb = _clamped_int(data, "low_space_gb", 20, 0, 10000)
         s.last_profile = str(data.get("last_profile") or "")
         geometry = data.get("geometry")
         s.geometry = geometry if isinstance(geometry, str) and geometry.isascii() else ""   # base64

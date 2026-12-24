@@ -26,6 +26,7 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
 | **Logs** | One per server, shown the way a terminal shows it, with search, and a file for each run if you want. |
 | **Start-up report** | Which custom nodes [failed to load](#start-up-report), and why. |
 | **Open folder** | [Opens](#open-folder) the Output, Input, Models or Custom nodes folder. |
+| **Drive and folder check** | [Refuses a start](#drive-and-folder-check) on an unmounted drive; warns about a missing folder or low space. |
 | **Status** | What each server is doing, for example "1 running · 5 waiting · 14.2 GB", and **Not responding** when it stops answering. |
 | **Looks after servers** | [Restart after a crash](#settings-of-a-configuration), stop when idle, tray notifications, low-RAM warnings. |
 | **Protects renders** | **Stop** and **Restart** ask first, or [wait for the queue](#stopping-when-the-queue-is-done). Keeps the PC awake. |
@@ -50,9 +51,13 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
   failed, "2 custom nodes failed to load" stands under the server's name; click it. See "Start-up report" below.
 - **Open folder.** The button beside the tabs opens the Output, Input, Models or Custom nodes folder of the
   selected configuration in Explorer. See "Open folder" below.
+- **Drive and folder check.** Before every start and restart the launcher looks at the folders the server
+  will use. A start whose folder is on an unmounted drive is refused; a missing folder or little free space
+  is a warning. See "Drive and folder check" below.
 - **Restart if it crashes** never restarts after a Stop you pressed, after a clean exit, or when a start check failed
   (folder, Python, port, GPU). A restart uses the settings the server was started with. It is refused (with the reason in
-  the log) when a normal start would have asked a question: a conflict on a port or GPU, an option error, or low RAM.
+  the log) for a conflict on a port or GPU, an option error, low RAM, or a drive that is not mounted. A missing folder or little
+  free disk space is only written in the log.
 - **Options a new ComfyUI no longer has.** When a start fails on one (typically after a ComfyUI update), the log names it
   and says to untick it under **ComfyUI options** (or remove it from **Extra arguments**). The launcher then reads that
   install's option list again and does not restart the server, as it would fail the same way.
@@ -173,12 +178,13 @@ The **Command** box always shows what will run.
 | Closing the window keeps the launcher in the tray | The close button hides the window; **Exit** in the tray menu quits. Also **Close to tray** in the tray icon's menu. Off by default. |
 | Notify when a queue has finished, when a job fails | The two job messages (see **Queue finished and job failed**). A queue under a minute gives no message unless a job failed. Both on by default. |
 | Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages about the servers to show. Of these, only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning before an idle stop. They need the notification area. |
+| Warn when a drive has less free than | In GB (default 20, 0 = off). For the drives a server writes to: output, input, temp, user and the ComfyUI folder. See **Drive and folder check**. |
 | Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Start a new file after, Keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Keep the PC awake while a queue is running | Windows does not go to sleep by itself while a server renders or has jobs waiting. The screen can still turn off, and it works only while the launcher runs. After 2 hours without an answer from a server that was rendering, that server no longer keeps the PC awake. Applies at once. On by default. |
 | Let programs on this PC control the launcher, Port, Token | The HTTP [control service](#control-service). Off by default; port 8799. |
 | Start the launcher when I sign in to Windows | Adds a shortcut to your Startup folder that opens the launcher in the tray. Off by default. |
-| Then start the checked configurations | At sign-in, starts the ticked configurations once WSL answers. One that would have needed a question is not started. Off by default. |
+| Then start the checked configurations | At sign-in, starts the ticked configurations once WSL answers. One that would have needed a question, or whose drive is not mounted, is not started. Off by default. |
 
 <details>
 <summary>Start with Windows, in detail</summary>
@@ -191,8 +197,10 @@ The **Command** box always shows what will run.
   configurations use must answer.
 - If WSL does not answer, the WSL configurations are not started (Windows ones still are) and a tray message says so.
 - The checks are the same as for [`rcl`](#starts-nobody-is-watching): low RAM, two servers on one GPU, a port in use, an
-  option error. A refusal is shown in a tray message (whatever the notification settings, once the tray icon is there)
-  and in that configuration's log.
+  option error, or a drive that is not mounted. A refusal is
+  shown in a tray message (whatever the notification settings, once the tray icon is there) and in that configuration's log.
+- The drive and folder check's warnings do not stop a start: a missing folder or little free disk space is only written
+  in the configuration's log.
 
 </details>
 
@@ -253,7 +261,8 @@ drops a stop or restart that waits for the queue.
 
 A start by `rcl`, the control service or at sign-in never opens a question box. **Anything a normal start would have
 warned or asked about refuses it instead:** low RAM, two servers on one GPU, a port that something else uses, an option
-conflict.
+conflict, a folder on a drive that is not mounted. A missing folder or little free disk space does not: it is written
+in the log.
 
 <details>
 <summary>Where the reasons are shown</summary>
@@ -335,6 +344,23 @@ and keeps the report until the configuration's next start, also after the server
 - There is no report when ComfyUI prints no table (custom nodes switched off, or none), and none for a server that
   kept running and is found again when the launcher starts.
 - When ComfyUI restarts itself inside a run (ComfyUI-Manager's Restart), the report stays the one of the start.
+
+## Drive and folder check
+
+Before a start or a restart, the launcher looks at the ComfyUI folder and at the base, output, input, temp, user,
+models and custom nodes folders, following ComfyUI's own options (see **Open folder**, plus `--temp-directory` and
+`--user-directory`). Extra model folders from `extra_model_paths.yaml` are not looked at.
+
+- **A drive that is not mounted** (`/mnt/f` in WSL without drive F:, or a Windows drive that does not exist) refuses
+  the start, however it was asked for. A configuration whose bash commands mount something (`mount`, `mount.cifs`,
+  `sshfs`, `rclone mount`, also through `sudo`, `wsl.exe` or `bash -c`) only gets a warning. The launcher cannot see
+  that a script file mounts a drive: write the mount command itself in the bash commands then.
+- **A missing folder** and **little free space** are warnings. A start by hand asks **Start anyway?** (or **Restart
+  anyway?**). Starts at sign-in, by `rcl`, the control service, from the queue, crash restarts and a restart that
+  waited for the queue write them in the server's log and go on. Folders that ComfyUI makes itself are not missing:
+  the temp folder always, the output folder and the default input and user folders while the folder above them exists.
+- Custom nodes and models folders are only checked for their drive and existence.
+- No answer within a few seconds means no finding, never a refusal.
 
 ## Open folder
 
@@ -582,6 +608,7 @@ RAM reading, no status, no log file).
 | `rulz_comfy_launcher/jobs.py` | The finished jobs: reading ComfyUI's two answer formats, what is new, when a queue has finished, how often a failure is told. |
 | `rulz_comfy_launcher/afterqueue.py`, `awake.py` | Which servers are rendering, what waits for their queue and when the queue counts as done; keeping the PC awake. |
 | `rulz_comfy_launcher/startreport.py`, `folders.py` | Reads the custom node table and keeps the names of the last one; where ComfyUI's folders are. |
+| `rulz_comfy_launcher/startcheck.py`, `ui/drive_check.py` | The drive and folder check: the reading in WSL or Windows and what it means; its place in the window. |
 | `rulz_comfy_launcher/control.py`, `ipc.py`, `pipename.py`, `rcl.py` | The one command handler behind `rcl` and the control service, the local pipe between the launcher and `rcl`, the pipe name rule, and the `rcl` program (`rcl_main.py` starts it). |
 | `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |
 | `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
