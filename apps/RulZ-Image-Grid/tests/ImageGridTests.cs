@@ -59,6 +59,7 @@ static class ImageGridTests
             RotatedImages(dir);
             UndoSteps();
             WrappedText(dir);
+            SlotTests.Run(dir, Check);
             WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
         }
         finally
@@ -747,7 +748,7 @@ static class ImageGridTests
         File.Delete(target);
     }
 
-    static byte[] Bytes(BitmapSource bmp, PixelFormat format, out int stride)
+    internal static byte[] Bytes(BitmapSource bmp, PixelFormat format, out int stride)
     {
         var c = new FormatConvertedBitmap(bmp, format, null, 0);
         stride = (c.PixelWidth * format.BitsPerPixel + 7) / 8;
@@ -760,7 +761,7 @@ static class ImageGridTests
     // few bytes may differ a little (up to about 470 measured between two runs of the same code, whatever the size of the
     // picture); a line that is missing, doubled or moved may not. A JPG spreads a small difference
     // over the block around it, so only the bigger ones are counted there.
-    static string Differs(byte[] a, byte[] b, int stride, bool jpg = false)
+    internal static string Differs(byte[] a, byte[] b, int stride, bool jpg = false)
     {
         if (a.Length != b.Length) return $"{b.Length} bytes instead of {a.Length}";
         int count = 0, most = 0, row = 0;
@@ -777,7 +778,7 @@ static class ImageGridTests
     }
 
     // Images where every line looks different from the ones around it, all in one size or in several shapes.
-    static List<ImageItem> Noise(string dir, int n, bool mixed = false)
+    internal static List<ImageItem> Noise(string dir, int n, bool mixed = false)
     {
         var random = new Random(7);
         var sizes = new[] { (160, 120), (90, 150), (200, 60) };

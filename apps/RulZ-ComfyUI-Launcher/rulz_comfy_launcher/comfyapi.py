@@ -10,6 +10,7 @@ notices a server that stopped answering, so a stuck server is not mistaken for a
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from time import monotonic
 from typing import Callable
@@ -93,7 +94,7 @@ def parse_queue_size(data) -> tuple[int, int] | None:
 def _int(value, default: int = 0) -> int:
     if isinstance(value, bool):
         return default
-    if isinstance(value, (int, float)):
+    if isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)):   # JSON's 1e999, NaN
         return int(value)
     return default
 
@@ -124,7 +125,7 @@ def parse_system_stats(data) -> tuple[DeviceStatus, ...] | None:
 def _loads(raw: bytes):
     try:
         return json.loads(bytes(raw).decode("utf-8", "replace"))
-    except ValueError:
+    except (ValueError, RecursionError):   # RecursionError: lists nested thousands deep
         return None
 
 
@@ -249,10 +250,13 @@ class StatusPoller(QObject):
     _FULL_QUEUE = "/queue"
 
     def __init__(self, interval_ms: int = 5000, timeout_ms: int = 3000, fail_limit: int = 3,
-                 parent: QObject | None = None, jobs_timeout_ms: int = 10000):
+                 parent: QObject | None = None, jobs_timeout_ms: int = 10000, *, deadline_ms: int = 30000,
+                 max_bytes: int = 64 * 1024 * 1024):
         super().__init__(parent)
-        self._timeout_ms = int(timeout_ms)
+        self._timeout_ms = int(timeout_ms)       # without any new data
         self._jobs_timeout_ms = int(jobs_timeout_ms)
+        self._deadline_ms = int(deadline_ms)     # for a whole answer, also one that keeps trickling
+        self._max_bytes = int(max_bytes)         # a long /queue is a few MB
         self._fail_limit = max(1, int(fail_limit))
         self._watches: dict[str, _Watch] = {}
         self._nam = QNetworkAccessManager(self)
@@ -311,6 +315,7 @@ class StatusPoller(QObject):
         reply = _send(self._nam, w.url, _JOB_WAYS[way][0], self._jobs_timeout_ms)
         w.jobs_reply = reply
         reply.finished.connect(lambda: self._on_jobs(w, way, reply))
+        self._limit(reply)
 
     def _on_jobs(self, w: _Watch, way: int, reply: QNetworkReply) -> None:
         if self._watches.get(w.profile_id) is not w or w.jobs_reply is not reply:
@@ -350,6 +355,20 @@ class StatusPoller(QObject):
         reply = _send(self._nam, w.url, path, self._timeout_ms)
         w.replies[kind] = reply
         reply.finished.connect(lambda: self._on_finished(w, kind, reply, path))
+        self._limit(reply)
+
+    def _limit(self, reply: QNetworkReply) -> None:
+        """An answer that is too big or takes too long is aborted: it finishes with an error, a failed round."""
+        reply.downloadProgress.connect(self._on_progress)
+        deadline = QTimer(reply)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(reply.abort)
+        deadline.start(self._deadline_ms)
+
+    def _on_progress(self, received: int, _total: int) -> None:
+        # Not a lambda that holds the reply: that crashed when the poller was destroyed after _abort(), as on exit.
+        if received > self._max_bytes:
+            self.sender().abort()
 
     def _abort(self, w: _Watch) -> None:
         replies, w.replies = list(w.replies.values()), {}

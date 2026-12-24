@@ -417,6 +417,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     another job can use the model; when something else holds it the run waits.
   - **Reviewing**: filters show the undecided, kept, rejected and failed or cut-off outputs. Failed or cut-off ones can
     be written again.
+  - **Flags** (0.97.0): outputs that repeat another of the same input, open like a refusal or were cut off are flagged. The
+    refusals can be rejected together, with Undo.
   - **Export training data…** writes three files into a new folder:
 
     | File | Holds |
@@ -425,7 +427,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     | `pairs.jsonl` | Each kept output over each rejected one for the same input, and your edits over the model's text |
     | `manifest.json` | What the export covers |
 
-  - Cut-off outputs are left out and email addresses are replaced.
+  - Cut-off outputs are left out, on both sides of a pair (0.97.0), and email addresses are replaced.
+  - The same text for one input is at most one training row (0.97.0).
   - Runs are kept in `%APPDATA%\RulZ LLM Suite\datasets\`. A run stopped (or cut short by closing the app) continues
     where it left off.
 

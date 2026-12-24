@@ -3,8 +3,8 @@
 ``--output-directory``, ``--input-directory`` and ``--models-directory`` name their folder. Without them it
 is inside ``--base-directory``, and without that inside the ComfyUI folder; custom_nodes has no option of its
 own. A relative path starts at the ComfyUI folder, where the launch script starts Python. Option values are
-taken as they are (the launch script quotes them, so ``~`` and ``$NAME`` are not expanded); only the ComfyUI
-folder itself may begin with ``~``.
+taken as they are (the launch script quotes them), but in WSL one that is ``~`` or begins with ``~/`` is in the
+home folder, as ``command.quote_arg`` has it. ``--name=~/x`` is one word, so its ``~`` is a folder's name.
 
 For WSL the folder is found inside WSL by a small script, which also translates it for Windows.
 
@@ -56,6 +56,8 @@ def folder_options(args: list[str], known: set[str]) -> dict[str, str]:
             if index + 1 >= len(args) or args[index + 1].startswith("--"):
                 continue
             value = args[index + 1]
+        elif value.startswith("~"):
+            value = "./" + value    # not the home folder, see above
         found[name] = value
     return found
 
@@ -87,7 +89,9 @@ def wsl_script(profile: Profile, catalog: Catalog, kind: str) -> str:
     nothing is made."""
     path, inside = folder_rule(profile, catalog, kind)
     lines = [f"rcl_say() {{ printf '{MARK}%s %s\\n' \"$1\" \"$2\"; exit 0; }}", "rcl_main() {"]
-    if not path.startswith("/"):
+    if path == "~" or path.startswith("~/"):
+        lines.append(f"  rcl_path={quote_path(path)}")
+    elif not path.startswith("/"):
         folder = profile.comfy_dir.strip()
         lines.append(f"  cd -- {quote_path(folder)} 2>/dev/null || rcl_say comfy {shlex.quote(folder)}")
         lines.append("  rcl_path=$(pwd -P)" + (f"/{shlex.quote(path)}" if path else ""))

@@ -728,15 +728,16 @@ def test_preferences_scroll_only_when_the_screen_is_too_low(rig, qapp, monkeypat
             return QRect(0, 0, 1920, self.height_)
 
     monkeypatch.setattr(dialog, "screen", lambda: Screen(700))
-    assert dialog.sizeHint().height() == 700 - dialog._TITLE_BAR
+    dialog._fit_to_screen()
+    assert dialog.height() <= 700 - 48         # room for the window's own frame
     monkeypatch.setattr(dialog, "screen", lambda: Screen(3000))
-    assert dialog.sizeHint().height() > body
     dialog.show()
+    assert dialog.height() > body
     pump_for(0.1)
-    assert not dialog.scroll.verticalScrollBar().isVisible()
+    assert not dialog._scroll.verticalScrollBar().isVisible()
     dialog.resize(dialog.width(), 500)
     pump_for(0.1)
-    assert dialog.scroll.verticalScrollBar().isVisible()
+    assert dialog._scroll.verticalScrollBar().isVisible()
     dialog.close()
     dialog.deleteLater()
 
@@ -978,14 +979,14 @@ def test_the_wheel_scrolls_preferences_and_changes_nothing(rig, qapp):   # noqa:
     pump_for(0.1)
     fields = dialog.findChildren(QComboBox) + dialog.findChildren(QAbstractSpinBox)
     assert len(fields) == 8
-    bar = dialog.scroll.verticalScrollBar()
+    bar = dialog._scroll.verticalScrollBar()
 
     def value(f):
         return f.currentIndex() if isinstance(f, QComboBox) else f.value()
 
     for field in fields:
         for delta in (120, -120):
-            dialog.scroll.ensureWidgetVisible(field)
+            dialog._scroll.ensureWidgetVisible(field)
             field.setFocus()
             at, before = bar.value(), value(field)
             centre = field.mapTo(dialog, QPoint(field.width() // 2, field.height() // 2))
@@ -997,6 +998,6 @@ def test_the_wheel_scrolls_preferences_and_changes_nothing(rig, qapp):   # noqa:
                 assert bar.value() != at, field
     for spin in dialog.findChildren(QAbstractSpinBox):
         assert spin.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.UpDownArrows
-    assert dialog.scroll.focusPolicy() == Qt.FocusPolicy.NoFocus
+    assert dialog._scroll.focusPolicy() == Qt.FocusPolicy.NoFocus
     dialog.close()
     dialog.deleteLater()

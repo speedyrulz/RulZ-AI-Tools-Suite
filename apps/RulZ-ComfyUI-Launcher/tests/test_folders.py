@@ -134,6 +134,19 @@ class TestTheScript:
         p.extra_args = f"--output-directory {tmp_path}"
         assert run(p, OUT).path == self.shown(tmp_path)
 
+    def test_a_tilde_means_what_it_means_to_the_launch_script(self, run, tmp_path):
+        comfy, home_out = tmp_path / "c", tmp_path / "my out"
+        for folder in (comfy / "~" / "x", home_out, tmp_path / "base" / "models"):
+            folder.mkdir(parents=True)
+        p = Profile(comfy_dir=str(comfy), options={"--output-directory": OptionState(True, "~/my out")})
+        assert run(p, OUT).path == self.shown(home_out)
+        p.options = {}
+        p.extra_args = "--output-directory '~/my out' --base-directory ~/base --input-directory ~"
+        assert [run(p, kind).path for kind in (OUT, MODELS, IN)] == [
+            self.shown(home_out), self.shown(tmp_path / "base" / "models"), self.shown(tmp_path)]
+        p.extra_args = "--output-directory=~/x"      # one word: bash and the launch script leave it as it is
+        assert run(p, OUT).path == self.shown(comfy / "~" / "x")
+
     def test_a_file_is_never_opened(self, run, tmp_path):
         (tmp_path / "c").mkdir()
         (tmp_path / "c" / "output").write_text("")
