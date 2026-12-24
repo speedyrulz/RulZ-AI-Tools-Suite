@@ -264,6 +264,8 @@ describe('a replace of another project in the same folder', () => {
     await settle()
     await m.search.useSearch.getState().loadRecord()
     expect(m.search.useSearch.getState().record).toBeNull()
+    // (The preview warns that a replace here ends that Undo.)
+    expect(m.search.useSearch.getState().otherRecord).toBe(true)
     h.calls = []
     await m.search.useSearch.getState().undo()
     expect(traffic()).toBe(0)
@@ -272,6 +274,7 @@ describe('a replace of another project in the same folder', () => {
     m.project.useProject.setState({ state: projectState(h) })
     await settle()
     await m.search.useSearch.getState().loadRecord()
+    expect(m.search.useSearch.getState().otherRecord).toBe(false)
     await m.search.useSearch.getState().undo()
     expect(diskText(h, 'a.md')).toBe(START['a.md'])
   })

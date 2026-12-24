@@ -38,8 +38,13 @@ interface JobWatchStore {
   openFolder: string | null
   /** Starts listening (once). */
   init: () => void
-  /** After a reconnect: what became of the writing and adventure jobs that ran. */
+  /** After a reconnect: what became of the adventure jobs that ran. */
   catchUp: () => Promise<void>
+  /**
+   * After a reconnect, once the open project was opened again: what became of the writing and Guided jobs that ran.
+   * Not sooner: the computer sees a new phone in every connection, and refuses it a job of a project it has not opened.
+   */
+  catchUpProject: () => Promise<void>
   /** What became of the Guided jobs of the open project. The computer lists them only while it has the project open. */
   checkGuided: () => Promise<void>
 }
@@ -122,6 +127,12 @@ export const useJobWatch = create<JobWatchStore>((set, get) => {
       )
       if (outer) return
       if (w.job.then) {
+        // The next job was heard of first (after a reconnect): it says the word for both.
+        const { then, folder, startedAt } = w.job
+        const next = Object.values(get().jobs).some(
+          (x) => x.kind === 'scene' && x.job.id !== w.job.id && x.job.sceneId === then.sceneId && sameFolder(x.job.folder, folder) && x.job.startedAt >= startedAt
+        )
+        if (next) return
         put({ ...w, held: true })
         awaitNext(w.job.id)
         return
@@ -270,7 +281,18 @@ export const useJobWatch = create<JobWatchStore>((set, get) => {
     catchUp: async () => {
       if (!link.connected) return
       const jobs = running()
-      const asked = jobs
+      const asked: Promise<void>[] = []
+      const adventures = new Set(jobs.flatMap((w) => (w.kind === 'adventure' ? [w.job.adventureId] : [])))
+      for (const id of adventures) {
+        const ids = jobs.filter((w) => w.kind === 'adventure' && w.job.adventureId === id).map((w) => w.job.id)
+        asked.push(settle(ids, async () => (await link.invoke('adventure:jobs', id)).map((job) => ({ kind: 'adventure', job }))))
+      }
+      await Promise.all(asked)
+    },
+
+    catchUpProject: async () => {
+      if (!link.connected) return
+      const writing = running()
         .filter((w) => w.kind === 'writing')
         .map((w) =>
           settle([w.job.id], async () => {
@@ -278,12 +300,7 @@ export const useJobWatch = create<JobWatchStore>((set, get) => {
             return job ? [{ kind: 'writing', job }] : []
           })
         )
-      const adventures = new Set(jobs.flatMap((w) => (w.kind === 'adventure' ? [w.job.adventureId] : [])))
-      for (const id of adventures) {
-        const ids = jobs.filter((w) => w.kind === 'adventure' && w.job.adventureId === id).map((w) => w.job.id)
-        asked.push(settle(ids, async () => (await link.invoke('adventure:jobs', id)).map((job) => ({ kind: 'adventure', job }))))
-      }
-      await Promise.all(asked)
+      await Promise.all([...writing, get().checkGuided()])
     },
 
     checkGuided: async () => {

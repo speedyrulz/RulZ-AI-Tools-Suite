@@ -62,7 +62,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     void useAdventure.getState().refresh()
     void afterConnect(async () => {
       // First: the screens below forget the finished jobs they are shown.
-      void useJobWatch.getState().checkGuided()
+      void useJobWatch.getState().catchUpProject()
       const project = useProject.getState().state
       if (!project) return
       if (useUi.getState().tab === 'guided') void useGuided.getState().refresh()
