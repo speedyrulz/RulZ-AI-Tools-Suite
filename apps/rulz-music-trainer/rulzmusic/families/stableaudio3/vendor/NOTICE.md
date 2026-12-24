@@ -33,6 +33,8 @@ Every edit is marked `RulZ edit` in the code, except the line endings and the im
   `conditioner_types`.
 - `models/utils.py`: the two module-level `torch._dynamo.config` assignments are left out (they changed every
   `torch.compile` in the process); `compile` still only compiles with `ENABLE_TORCH_COMPILE=1`.
+- `models/dit.py`: the LoRA interval code runs only when an interval, a layer filter or per-LoRA settings are given; with
+  the defaults every layer is on already.
 - `models/autoencoders.py`, `models/pretransforms.py`, `inference/audio_utils.py`, `data/utils.py`: torchaudio is
   imported only where it is used (resampling, oversampling, loudness), so the modules load without it. This app feeds
   44.1 kHz audio and never takes those paths.

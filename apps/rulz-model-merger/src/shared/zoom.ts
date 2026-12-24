@@ -10,12 +10,16 @@ import {
   gridRowParts,
   gridYCount,
   isFileAxis,
+  type GridAxisKind,
   type GridCellRef,
   type GridRequest
 } from './grid'
 
 export const ZOOM_FINE = 'This is already as fine as it goes'
 export const ZOOM_FILES = 'This sweep compared model files, so there are no values to zoom in on.'
+export const ZOOM_LORA_FILES = 'This sweep compared LoRA files, so there is nothing between its columns to zoom in on.'
+/** Why there is no zoom into a sweep whose columns are files, or null. */
+export const zoomFilesProblem = (kind: GridAxisKind): string | null => (isFileAxis(kind) ? (kind === 'loraFile' ? ZOOM_LORA_FILES : ZOOM_FILES) : null)
 const ZOOM_BAD = 'The values to zoom in on are not valid.'
 /** The most images a sweep can have. */
 const MAX_CELLS = GRID_MAX_VALUES * GRID_MAX_VALUES * Math.max(GRID_MAX_PROMPTS, GRID_MAX_SEEDS)
@@ -72,7 +76,8 @@ function zoomValues(tested: number[], picked: number): number[] | null {
 
 /** The saved request with the changes of a zoom. Throws when they are no zoom into it. */
 export function applyZoom(saved: GridRequest, changes: unknown): GridRequest {
-  if (isFileAxis(saved.axis.kind)) throw new Error(ZOOM_FILES)
+  const files = zoomFilesProblem(saved.axis.kind)
+  if (files) throw new Error(files)
   const bad = (): never => {
     throw new Error(ZOOM_BAD)
   }
@@ -103,7 +108,8 @@ export function applyZoom(saved: GridRequest, changes: unknown): GridRequest {
 
 /** The zoomed sweep around a cell of a sweep, or why there is none. */
 export function zoomRequest(request: GridRequest, cell: GridCellRef, options: ZoomOptions = {}): Zoom {
-  if (isFileAxis(request.axis.kind)) return { problem: ZOOM_FILES }
+  const files = zoomFilesProblem(request.axis.kind)
+  if (files) return { problem: files }
   const { page, yi } = gridRowParts(request, cell.row)
   const x = request.axis.values[cell.col]
   const y = request.axisY ? request.axisY.values[yi] : null

@@ -103,6 +103,35 @@ The [request log](#request-log) shows "(asked for …)" next to the model when t
 
 </details>
 
+### Model rules
+
+Send the names other programs ask for to the local model you choose. *(0.100.0)*
+
+<details>
+<summary>More details</summary>
+
+On the Developer page, add a rule with a name and the model that should answer. `*` stands for any text, and capitals don't matter. For example, `claude-haiku*` to a small model for Claude Code's background jobs, or `text-embedding-*` to an embedding model.
+
+The server looks for a model in this order:
+
+1. A model with exactly that name. A rule never replaces a model you have.
+2. Your rules, from top to bottom. The first one that fits answers.
+3. A part of a name that matches exactly one model.
+4. The loaded or default model, if **Answer any model name** is on.
+
+Each rule can load its model with the **Coding** or **Reverse engineering** load settings; a model that is already loaded is used as it is. With **Only if already loaded** ticked, the rule is skipped while its model isn't loaded. A skipped rule (its model is not loaded or is gone) leaves the name to the usual matching, which can pick a model loaded on a rental; send `X-RulZ-Rental: deny` to prevent that.
+
+- Rules point to models on this PC only, never to OpenRouter or a rental, and can be changed only in the app.
+- A load a rule asks for never unloads a model that is in use or reserved by another program. That request gets `503` and nothing is unloaded.
+- With **Unload the previous model when loading another** on (the default), switching between two names still reloads a model each time, and an idle main model is unloaded. Turn it off to keep both, if they fit in memory together.
+- Counting tokens never loads a model through a rule. Requests that change or unload a model don't follow rules.
+- A request without a model name doesn't use rules.
+- An embedding model may need `--embeddings` in its extra arguments.
+
+The [request log](#request-log) shows the name that was asked for and the rule that answered.
+
+</details>
+
 ## Endpoints
 
 The OpenAI- and Anthropic-compatible endpoints the server answers, and what each one adds.
@@ -471,7 +500,7 @@ This switches the **whole app**, not one folder, so turn it off again in the sam
 
 - Inside Claude Code, `/status` shows which address it is using.
 - To switch to a different local model, load it in LLM Suite; Claude Code uses whatever is there.
-- Claude Code sends all its requests to one address, so you can't send only the Haiku jobs to LLM Suite and the rest to Anthropic.
+- Claude Code sends all its requests to one address, so you can't send only the Haiku jobs to LLM Suite and the rest to Anthropic. You can give the Haiku jobs their own small local model with a [model rule](#model-rules).
 - Expect a local model to be slower and less capable than Claude at long, multi-step work.
 - Claude Code sends its own temperature with every request. To use the model's recommended settings instead, set its [sampling defaults](LLM-Suite-Loading-Models#api-server-sampling) and turn on **Override what programs send**.
 

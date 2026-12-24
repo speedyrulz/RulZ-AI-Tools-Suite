@@ -74,6 +74,12 @@ class LoopConfig:
             raise ValueError(f"lr_scheduler must be one of {SCHEDULERS}, not {self.lr_scheduler!r}")
         if self.steps < 0 or self.batch_size < 1 or self.grad_accum < 1:
             raise ValueError("steps must be >= 0; batch_size and grad_accum must be >= 1")
+        if self.seed < 0:
+            raise ValueError("seed must be 0 or above (there is no -1 for random)")
+        if self.lr < 0:
+            raise ValueError("lr must not be negative")
+        if self.timestep_shift <= 0:
+            raise ValueError("timestep_shift must be above 0")
         if not 0.0 <= self.caption_dropout <= 1.0:
             raise ValueError("caption_dropout must be within [0, 1]")
         if not 0.0 <= self.ema_decay < 1.0:

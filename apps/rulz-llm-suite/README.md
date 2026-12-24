@@ -256,6 +256,15 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   </details>
 
+  <details><summary>Several models in one queue (0.101.0)</summary>
+
+  - Tick up to eight local models and one Start benchmarks them one after another, each from its own saved settings.
+  - One table then shows them together: speed per kind of text, prompt speed, time to first token, peak VRAM, context and
+    load time. It compares speed and memory, not answer quality.
+  - A failed model does not stop the rest, and Stop ends the whole queue.
+
+  </details>
+
   <details><summary>How measurements correct the memory estimate</summary>
 
   - Measured VRAM corrects the load estimate for this PC. The note under **Estimated memory** tells you whether the
@@ -275,12 +284,19 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   <details><summary>Messages, settings per chat and samplers for fiction</summary>
 
   - **Messages:** copy, edit, regenerate, continue, branch and delete (with undo).
+  - **Versions of a reply** (0.98.0): a regenerated reply shows "2 of 3" with arrows to read the earlier versions. On the
+    last reply, **Use this reply** makes the version you are reading the chat's reply: the model sees it next, and the
+    export treats it as kept.
+  - **Diagrams** (0.105.0): a **Draw** button on Mermaid code blocks shows the diagram, without internet.
   - **Notes while the model replies:** sent now (stopping the reply, keeping its thinking) or after it. A message sent
     while its model is still loading waits for that load.
   - **Numbers:** tok/s, time-to-first-token and token stats, and a context usage meter with a "truncate middle" or "stop"
     overflow policy.
   - **Per chat:** system prompt, sampling, thinking settings (on/off, reasoning effort, thinking budget), presets and
     JSON-schema structured output.
+  - **Search** (0.99.0): by title and inside every chat from the box above the list, and with **Ctrl+F** in the open chat.
+  - **Project settings** on a folder (0.104.0): instructions, a preset, document folders and a preferred model that every new
+    chat made with the folder's **+** starts with.
   - **Adapter strengths per chat:** on/off and a 0–2 slider in the side panel (type a number for −4 to 4), applied per
     request without reloading. A change makes the model process the chat again from the start.
   - **DRY** stops the model repeating earlier passages, with sequence breakers such as character names.
@@ -419,6 +435,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     be written again.
   - **Flags** (0.97.0): outputs that repeat another of the same input, open like a refusal or were cut off are flagged. The
     refusals can be rejected together, with Undo.
+  - **Judge…** (0.102.0) lets a model read the undecided outputs and suggest Keep or Reject with a reason. A suggestion is
+    never a verdict: you accept them one by one or all at once, with Undo. An OpenRouter judge first shows how many
+    outputs would be sent.
   - **Export training data…** writes three files into a new folder:
 
     | File | Holds |
@@ -712,6 +731,18 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - Only chat completions, token counting and `/props` work with them, and their answers carry `x-rulz-cloud: 1`.
   - Naming one that is not ticked answers 403 with code `cloud_not_allowed`; a used-up limit answers 402 with
     `cloud_limit`.
+
+  </details>
+- **Model rules** (0.100.0) — send names other programs ask for to a local model you choose, for example `claude-haiku*` to
+  a small one. Set them on the Developer page.
+
+  <details><summary>Order and limits</summary>
+
+  - A rule can load its model with the Coding or Reverse engineering load settings, or answer **Only if already loaded**.
+  - A model's exact name always wins, rules are tried from top to bottom, and no rule can reach OpenRouter or a rental.
+  - A skipped rule (its model is not loaded or is gone) leaves the name to the usual matching, which can pick a model
+    loaded on a rental; send `X-RulZ-Rental: deny` to prevent that.
+  - A load a rule asks for never unloads a model that is in use or reserved; the request gets 503 instead.
 
   </details>
 - **A model that won't fit** (0.64.0) — a request for a model that only fits after unloading idle models gets **409** with
@@ -1175,6 +1206,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   </details>
 - **System tray** — optional minimize-to-tray and close-to-tray (Settings ▸ Appearance), so loaded models and the API
   server keep running with the window hidden.
+- **Notifications** (0.103.0) — a Windows notification when a benchmark, dataset, judge or practice run, Quantize, a
+  download or a llama.cpp build ends while you are in another app; a click opens it (Settings ▸ Appearance).
 - GPU/RAM meters (nvidia-smi), keyboard shortcuts (see Settings).
 
 ## Engine
