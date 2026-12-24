@@ -7,6 +7,7 @@ const api: FlowApi = {
   overview: () => ipcRenderer.invoke(C.overview),
   run: (id) => ipcRenderer.invoke(C.run, id),
   items: (id, step) => ipcRenderer.invoke(C.items, id, step),
+  stepReport: (id, step) => ipcRenderer.invoke(C.stepReport, id, step),
   facts: () => ipcRenderer.invoke(C.facts),
   options: (app, kind) => ipcRenderer.invoke(C.options, app, kind),
   chooseFolder: (purpose) => ipcRenderer.invoke(C.chooseFolder, purpose),

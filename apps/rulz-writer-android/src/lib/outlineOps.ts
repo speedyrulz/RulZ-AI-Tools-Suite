@@ -135,6 +135,23 @@ export function moveSceneOps(outline: NovelOutline, sceneId: string, step: -1 | 
   return [{ op: 'moveScene', sceneId, toChapterId: found.chapter.id, index }]
 }
 
+/** Why a scene can't go to another chapter (the computer refuses to empty one); null when it can. */
+export function moveProblem(outline: NovelOutline, sceneId: string): string | null {
+  const found = findScene(outline, sceneId)
+  if (!found) return 'This scene is no longer in the outline.'
+  if (outline.chapters.length < 2) return 'There is no other chapter to move it to.'
+  if (found.chapter.scenes.length < 2) return 'A chapter keeps at least one scene, so its only scene can’t be moved.'
+  return null
+}
+
+/** Moves a scene to the end of another chapter; null when it can't. */
+export function moveToChapterOps(outline: NovelOutline, sceneId: string, toChapterId: string): OutlineOp[] | null {
+  const found = findScene(outline, sceneId)
+  if (!found || moveProblem(outline, sceneId) || found.chapter.id === toChapterId || !findChapter(outline, toChapterId)) return null
+  // The computer cuts a too large index down to the end. Its chapter may have more scenes than the phone knows of.
+  return [{ op: 'moveScene', sceneId, toChapterId, index: Number.MAX_SAFE_INTEGER }]
+}
+
 export function moveChapterOps(outline: NovelOutline, chapterId: string, step: -1 | 1): OutlineOp[] | null {
   const found = findChapter(outline, chapterId)
   if (!found) return null

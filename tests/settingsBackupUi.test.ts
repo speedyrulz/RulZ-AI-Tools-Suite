@@ -14,7 +14,9 @@ import {
   isCut,
   keepPicks,
   keepUndoClosed,
+  listOnlyText,
   nameList,
+  notedLine,
   plural,
   quietLine,
   restoreButtonText,
@@ -24,6 +26,7 @@ import {
   savedAppLine,
   savedHeadline,
   savedLines,
+  savedView,
   setClosed,
   setNewerOk,
   setOn,
@@ -66,7 +69,7 @@ const view = (appId: string, state: RestoreState, over: Partial<RestoreAppView> 
   skipped: [],
   ...over
 })
-const preview = (apps: RestoreAppView[]): RestorePreview => ({ confirmId: 'c1', fileName: 'RulZ settings.json', createdAt: null, launcher: null, apps })
+const preview = (apps: RestoreAppView[]): RestorePreview => ({ confirmId: 'c1', fileName: 'RulZ settings.json', createdAt: null, launcher: null, apps, installs: [] })
 
 describe('small text helpers', () => {
   it('plural picks by count', () => {
@@ -134,6 +137,26 @@ describe('saving', () => {
       ['b', 'danger'],
       ['c', 'warn']
     ])
+  })
+  it('says how many installed apps were noted, for none, one and many', () => {
+    expect(savedHeadline([app()], 14)).toBe('Saved the settings of 1 app.')
+    expect(notedLine([app()], 0)).toBeNull()
+    expect(notedLine([app()], 1)).toBe('Also noted: 1 installed app.')
+    expect(notedLine([app()], 14)).toBe('Also noted: 14 installed apps.')
+  })
+  it('does not read as a failure when only the list was saved, and says it once', () => {
+    const none = [app({ fields: 0, problem: 'It was never started' })]
+    expect(savedHeadline(none, 0)).toBe('No settings could be saved.')
+    expect(savedHeadline(none, 1)).toBe('Noted your installed app. No settings were saved.')
+    expect(savedHeadline([], 14)).toBe('Noted your 14 installed apps. No settings were saved.')
+    expect(notedLine(none, 14)).toBeNull()
+    expect(savedView({ ok: true, file: 'f', apps: [app()], installs: 14 }).noted).toBe('Also noted: 14 installed apps.')
+  })
+  it('tells a backup with only the list from any other', () => {
+    const one = { id: 'a', version: null, managed: true, components: [], shortcuts: { desktop: false, startMenu: false } }
+    expect(listOnlyText(preview([]))).toBeNull()
+    expect(listOnlyText({ apps: [view('a', 'ready')], installs: [one] })).toBeNull()
+    expect(listOnlyText({ apps: [], installs: [one] })).toContain('holds no settings, only a list of 1 installed app.')
   })
   it('says nothing when the owner only closed the file window', () => {
     expect(failedMessage({ ok: false, cancelled: true, message: 'Cancelled' })).toBeNull()

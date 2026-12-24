@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-CLEAN_UP = ('duplicates', 'problems', 'runs')  # the views of the Clean up place
+CLEAN_UP = ('duplicates', 'problems', 'missing', 'runs')  # the views of the Clean up place
 METER_SECONDS = 60.0  # how often the disk meters ask for free space
 LOW_FREE = 0.10  # a disk with less than this part free shows its meter in the warning colour
 
@@ -35,9 +35,10 @@ HELP = (
         '<b>Library</b> lists every model file in the folders you scan. Click a file to see its path, SHA-256, '
         'header, Civitai match, pictures, the workflows that use it, and to rename, move or delete it.',
         '<b>Inbox</b> shows finished downloads with the model folder each one should go to.',
-        '<b>Clean up</b> has three views: <b>Duplicates</b> (the same file more than once), <b>Problems</b> '
-        '(damaged, changed on disk, copies that differ, hash mismatches) and <b>Runs</b> (training runs with '
-        'several saved files: keep the ones you want).',
+        '<b>Clean up</b> has four views: <b>Duplicates</b> (the same file more than once), <b>Problems</b> '
+        '(damaged, changed on disk, copies that differ, hash mismatches), <b>Missing</b> (models your saved '
+        'workflows name that ComfyUI may not find) and <b>Runs</b> (training runs with several saved files: keep '
+        'the ones you want).',
         '<b>Space</b> shows where the disk space goes.',
         '<b>Holding</b> keeps deleted and moved-away files for the days set in Settings, so you can restore them.',
     ]),
@@ -269,13 +270,12 @@ class NewFrame:
                 with ui.tab_panel('inbox').classes('p-0'):
                     self._head('Inbox', 'Finished downloads, each with the model folder it should go to')
                     page.inbox_tab.build()
-            for view in CLEAN_UP:
-                tab = {'duplicates': page.duplicates_tab, 'problems': page.problems_tab, 'runs': page.runs_tab}[view]
-                if tab is None:
-                    continue
+            views = self._views()
+            missing = 'missing models, ' if 'missing' in views else ''
+            for view, tab in views.items():
                 with ui.tab_panel(view).classes('p-0'):
-                    self._head('Clean up', 'Copies of the same file, files with problems, and training runs with '
-                                           'saved files to clear')
+                    self._head('Clean up', f'Copies of the same file, files with problems, {missing}and training runs '
+                                           'with saved files to clear')
                     self._build_view_tabs(view)
                     tab.build()
             with ui.tab_panel('space').classes('p-0'):
@@ -288,6 +288,13 @@ class NewFrame:
                 self._head('Settings', 'Folders, hashing, Civitai, deleted files and the look')
                 self._build_settings()
         panels.on_value_change(lambda e: self._on_panel(e.value))
+
+    def _views(self) -> dict[str, Any]:
+        """The Clean up views this Library has, in the order of their tabs."""
+        page = self.page
+        tabs = {'duplicates': page.duplicates_tab, 'problems': page.problems_tab, 'missing': page.missing_tab,
+                'runs': page.runs_tab}
+        return {view: tabs[view] for view in CLEAN_UP if tabs[view] is not None}
 
     def _library_actions(self) -> None:
         page = self.page
@@ -305,11 +312,9 @@ class NewFrame:
 
     def _build_view_tabs(self, current: str) -> None:
         page = self.page
-        names = {'duplicates': 'Duplicates', 'problems': 'Problems', 'runs': 'Runs'}
+        names = {'duplicates': 'Duplicates', 'problems': 'Problems', 'missing': 'Missing', 'runs': 'Runs'}
         with ui.element('div').classes('rz-view-tabs').props('role=tablist aria-label="Clean up"'):
-            for view in CLEAN_UP:
-                if view == 'runs' and page.runs_tab is None:
-                    continue
+            for view in self._views():
                 on = view == current
                 with ui.element('button').classes('rz-view-tab' + (' rz-current' if on else '')) \
                         .props(f'type=button role=tab aria-selected={"true" if on else "false"}') as b:
@@ -418,7 +423,7 @@ class NewFrame:
         """A place in the rail was pressed."""
         if place == 'cleanup':
             view = self._cleanup_view
-            if view == 'runs' and self.page.runs_tab is None:
+            if view not in self._views():
                 view = 'duplicates'
             self.page._switch_tab(view)
         else:

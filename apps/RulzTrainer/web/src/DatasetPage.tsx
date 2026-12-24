@@ -14,14 +14,14 @@ import { useMedia, PHONE_QUERY } from './useMedia'
 import { useDraft, draftStore } from './trainData'
 import { normPath, tickDataset } from './trainModel'
 import { Viewer, type ViewerItem } from './Viewer'
-import { BulkPanel, JobBar, PictureCard, PlanDialog, UploadList } from './DatasetParts'
+import { AsideCard, BulkPanel, JobBar, PictureCard, PlanDialog, UploadList } from './DatasetParts'
 import { CheckPanel, LookPanel } from './DatasetPanels'
 import {
-  COLUMN_CHOICES, DEFAULT_COLUMNS, HF_REMOTE_NOTE, NETWORK_NOTE, PAGE_SIZE, PHONE_COLUMNS, SOURCE_LABEL, canOpen, countOf, dsPath, errText, hfPath, cacheText, imageUrl,
-  picturePath, plural, refLineMatches, type DatasetItem, type Plan, type PicturesAnswer
+  COLUMN_CHOICES, DEFAULT_COLUMNS, HF_REMOTE_NOTE, NETWORK_NOTE, PAGE_SIZE, PHONE_COLUMNS, SHOW_FILTERS, SOURCE_LABEL, canOpen, countOf, dsPath, errText, hfPath, cacheText, imageUrl,
+  picturePath, picturesPath, plural, refLineMatches, type DatasetItem, type Plan, type PicturesAnswer, type ShowFilter
 } from './datasetModel'
-import { pickFolder, useDatasetList, useJob, useLocalViewer, useLook, usePictures, useUploads } from './useDatasets'
-import { confirmLeave, leaveWarning, storesFor } from './datasetStore'
+import { pickFolder, useAside, useDatasetList, useJob, useLocalViewer, useLook, usePictures, useUploads } from './useDatasets'
+import { asideKey, confirmLeave, leaveWarning, storesFor } from './datasetStore'
 
 type Tool = 'pictures' | 'bulk' | 'check' | 'look'
 const TOOLS: { id: Tool; label: string }[] = [
@@ -178,7 +178,11 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   const [tool, setTool] = useKept<Tool>(`ds:${id}:tool`, 'pictures')
   const [offset, setOffset] = useKept(`ds:${id}:offset`, 0)
   const [cols, setCols] = useKept(`ds:${id}:cols`, DEFAULT_COLUMNS)
-  const [viewer, setViewer] = useState<{ names: string[]; index: number } | null>(null)
+  const [viewer, setViewer] = useState<{ names: string[]; index: number; moved?: boolean } | null>(null)
+  // the filter over the whole dataset: the text is asked for 300 ms after the last key, and the pages start over
+  const [show, setShow] = useKept<ShowFilter>(`ds:${id}:show`, 'all')
+  const [query, setQuery] = useKept(`ds:${id}:query`, '')
+  const [q, setQ] = useState(query.trim())
   const [dialog, setDialog] = useState<'copy' | 'password' | 'forget' | 'remove' | null>(null)
   const [plan, setPlan] = useState<Plan | null>(null)
   const [hfPlan, setHfPlan] = useState<Plan | null>(null)
@@ -188,16 +192,21 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   const [baselines, setBaselines] = useState<Set<string>>(new Set())
   const seeded = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
-  const pics = usePictures(id, offset, usable)
+  const pics = usePictures(id, offset, usable, q, show)
   const [lookMode, setLookMode] = useKept<'face' | 'body' | null>(`ds:${id}:lookmode`, null)
   const lookRead = useLook(id, usable, lookMode)
   // the savers, uploads and Check / Look jobs of this dataset live above the page: they are here when the page opens again
-  const stores = useMemo(() => storesFor(id), [id])
+  const stores = useMemo(() => storesFor(id, () => draftStore.flush()), [id])
   const registry = stores.savers
   useEffect(() => () => registry.flushAll(), [registry])
+  useEffect(() => {
+    if (query.trim() === q) return
+    const t = setTimeout(() => { registry.flushAll(); setQ(query.trim()); setOffset(0) }, 300)
+    return () => clearTimeout(t)
+  }, [query, q, registry, setOffset])
   useEffect(() => { seeded.current = false }, [id])
   // a pictures answer is taken by the boxes that are saved and were not saved after it was asked
-  useEffect(() => { if (pics.data) registry.sync(pics.data.pictures, pics.askedAt) }, [pics.data, pics.askedAt, registry])
+  useEffect(() => { if (pics.data) registry.sync(pics.data.pictures.filter((p) => !p.moved), pics.askedAt) }, [pics.data, pics.askedAt, registry])
   useEffect(() => {
     const on = (e: BeforeUnloadEvent) => { if (leaveWarning(id)) { e.preventDefault(); e.returnValue = '' } }
     window.addEventListener('beforeunload', on)
@@ -207,8 +216,10 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   useEffect(() => {
     if (seeded.current || !lookRead.look) return
     seeded.current = true
-    setBaselines(new Set(lookRead.look.baselines ?? []))
-  }, [lookRead.look])
+    // (the answer kept from an earlier visit may still name a picture set aside since)
+    const left = stores.aside.getSnapshot().gone
+    setBaselines(new Set((lookRead.look.baselines ?? []).filter((n) => !left.has(asideKey(n, false)))))
+  }, [lookRead.look, stores])
   // the marks and baselines are the kind's own: a change of kind seeds them again
   useEffect(() => { seeded.current = false; setBaselines(new Set()) }, [lookMode])
   const changed = () => { registry.forget(); pics.reload(); lst.reload(); lookRead.reload() }
@@ -222,6 +233,9 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   })
   const hfJob = useJob((j) => { lst.reload(); pics.reload(); if (j.state === 'done') toast('The Hugging Face zip is downloaded and unzipped.') })
   const uploads = useUploads(stores.uploads, () => { lst.reload(); pics.reload() })
+  const aside = useAside(stores.aside, (refs) => { lst.reload(); pics.reload(); lookRead.reload(); if (refs) void draftStore.load() },
+    // a picture set aside is no baseline any more: the next Look scan would be refused for a file that is not there
+    (name) => setBaselines((cur) => (cur.has(name) ? new Set([...cur].filter((n) => n !== name)) : cur)))
   // the server's `training` flag says whether a row of the settings counts as this dataset: read again when the draft changes
   const draftRev = snap.draft?.rev
   const lastRev = useRef(draftRev)
@@ -233,13 +247,21 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   const training = item ? item.training : false
   const columns = phone ? PHONE_COLUMNS : cols
   const total = pics.data?.total ?? 0
+  const matching = pics.data?.matching ?? total
+  const filtered = q !== '' || show !== 'all'
   // a kept page of pictures may be past the end now (the dataset shrank): go to the last page that exists
   useEffect(() => {
-    if (!pics.data || pics.loading || offset <= 0 || offset < total) return
-    setOffset(total <= 0 ? 0 : Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE)
-  }, [pics.data, pics.loading, total, offset, setOffset])
-  const pictures = pics.data?.pictures ?? []
+    if (!pics.data || pics.loading || offset <= 0 || offset < matching) return
+    setOffset(matching <= 0 ? 0 : Math.floor((matching - 1) / PAGE_SIZE) * PAGE_SIZE)
+  }, [pics.data, pics.loading, matching, offset, setOffset])
+  // a picture just moved is not shown from a list read before the move
+  const pictures = (pics.data?.pictures ?? []).filter((p) => !((aside.gone.get(asideKey(p.name, !!p.moved)) ?? 0) > pics.askedAt))
   const names = pictures.map((p) => p.name)
+  const range = `${(offset + 1).toLocaleString('en-US')} to ${Math.min(offset + PAGE_SIZE, matching).toLocaleString('en-US')} of ${matching.toLocaleString('en-US')}`
+  const countLine = !filtered
+    ? matching === 0 ? (pics.loading ? 'Loading the pictures.' : count(pics.data?.recordings) > 0 ? `No pictures, ${plural(count(pics.data?.recordings), 'recording')} (a voice trains from these).` : 'No pictures.') : `Pictures ${range}`
+    : matching === 0 ? (pics.loading ? 'Loading the pictures.' : show === 'moved' && !q ? 'Nothing is set aside.' : 'No picture matches.')
+      : `${show === 'moved' ? 'Set aside' : 'Matches'} ${range}${show === 'moved' ? '' : ` (${plural(total, 'picture')} in the dataset)`}`
   const look = lookRead.look
 
   const guard = async (fn: () => Promise<void>) => {
@@ -299,9 +321,10 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   /** Read one picture's caption file again over what its box holds (a refused save of a changed target). */
   const reloadCaption = async (name: string) => {
     try {
-      const r = await getJson<PicturesAnswer>(dsPath(id, `/pictures?offset=${offset}&limit=${PAGE_SIZE}`))
+      const r = await getJson<PicturesAnswer>(picturesPath(id, offset, PAGE_SIZE, q, show))
       const p = r.pictures.find((x) => x.name === name)
       if (p) registry.resetOne(p)
+      else registry.drop(name) // it no longer passes the filter: its box starts from the file at the next read
       pics.reload()
     } catch (e) {
       setError(errText(e))
@@ -421,8 +444,22 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
           </div>
           {tool === 'pictures' && (
             <section aria-label="Pictures">
+              <div className="ds-filter">
+                <label className="ds-f ds-filter__q">
+                  <span>Caption contains</span>
+                  <input className="rz-input" type="search" value={query} onChange={(e) => setQuery(e.target.value)} aria-describedby={`${id}-qhint`} />
+                  <span className="ds-filter__hint" id={`${id}-qhint`} aria-hidden>Looks in every caption of the dataset. Capitals do not matter.</span>
+                </label>
+                <div className="ds-f">
+                  <span aria-hidden>Show</span>
+                  <div className="ds-tabs" role="group" aria-label="Show">
+                    {SHOW_FILTERS.map((f) => <button key={f.id} type="button" className="rz-chip" aria-pressed={show === f.id} onClick={() => { registry.flushAll(); setShow(f.id); setOffset(0) }}>{show === f.id && <I.Check className="rz-icon" aria-hidden />}{f.label}</button>)}
+                  </div>
+                  <span className="ds-filter__hint">{SHOW_FILTERS.find((f) => f.id === show)?.hint}</span>
+                </div>
+              </div>
               <div className="ds-bar">
-                <span className="rz-muted rz-tnum" role="status">{total === 0 ? (pics.loading ? 'Loading the pictures.' : count(pics.data?.recordings) > 0 ? `No pictures, ${plural(count(pics.data?.recordings), 'recording')} (a voice trains from these).` : 'No pictures.') : `Pictures ${(offset + 1).toLocaleString('en-US')} to ${Math.min(offset + PAGE_SIZE, total).toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`}</span>
+                <span className="rz-muted rz-tnum" role="status">{countLine}</span>
                 <span className="grow" />
                 {!phone && (
                   <label className="ds-cols"><span className="rz-faint">Columns</span>
@@ -435,19 +472,24 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
               {pics.data?.pairs && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />Control folder {pics.data.pairs.control_dir}: {plural(countOf(pics.data.pairs.missing), 'picture')} without a pair, {plural(countOf(pics.data.pairs.duplicates), 'duplicate')}.</p>}
               {pics.data?.json_captions && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />This model reads JSON captions: the boxes below are .json files.</p>}
               {pics.error && <p className="ds-err" role="alert"><I.Error className="rz-icon" aria-hidden />{pics.error} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={pics.reload}>Try again</button></p>}
+              {pictures.length > 0 && <p className="rz-muted ds-filter__hint">{show === 'moved' ? 'Restore puts a picture and its caption back into the dataset.' : 'Set aside moves a picture and its caption to excluded_by_look, which never trains. Nothing is deleted.'}</p>}
               <ul className="ds-grid" style={{ '--ds-cols': columns } as CSSProperties}>
-                {pictures.map((p, i) => (
+                {pictures.map((p, i) => p.moved ? (
+                  <AsideCard key={`moved:${p.name}`} id={id} pic={p} moving={aside.busy.has(asideKey(p.name, true))}
+                    onOpen={() => setViewer({ names, index: i, moved: true })} onRestore={() => stores.aside.restore(p.name)} />
+                ) : (
                   <PictureCard key={p.name} id={id} pic={p} saver={registry.get(p)}
+                    moving={aside.busy.has(asideKey(p.name, false))} onAside={() => stores.aside.setAside(p.name, p.refs.face || p.refs.body || !!refOverride[`face:${p.name}`] || !!refOverride[`body:${p.name}`])}
                     face={refOverride[`face:${p.name}`] ?? p.refs.face} body={refOverride[`body:${p.name}`] ?? p.refs.body}
                     baseline={baselines.has(p.name)} marked={look ? look.marks.includes(p.name) : p.look?.marked ?? false}
                     score={look && typeof look.scores[p.name] === 'number' ? (look.scores[p.name] as number) : p.look?.score ?? null}
                     onOpen={() => setViewer({ names, index: i })} onRef={(k) => toggleRef(p.name, k)} onBaseline={() => toggleBaseline(p.name)} onReload={() => { void reloadCaption(p.name) }} />
                 ))}
               </ul>
-              {total > PAGE_SIZE && (
+              {matching > PAGE_SIZE && (
                 <div className="ds-pager">
                   <button type="button" className="rz-btn rz-btn--secondary" disabled={offset === 0} onClick={() => { registry.flushAll(); setOffset(Math.max(0, offset - PAGE_SIZE)) }}><I.ChevronLeft className="rz-icon" aria-hidden />Previous</button>
-                  <button type="button" className="rz-btn rz-btn--secondary" disabled={offset + PAGE_SIZE >= total} onClick={() => { registry.flushAll(); setOffset(offset + PAGE_SIZE) }}>Next<I.ChevronRight className="rz-icon" aria-hidden /></button>
+                  <button type="button" className="rz-btn rz-btn--secondary" disabled={offset + PAGE_SIZE >= matching} onClick={() => { registry.flushAll(); setOffset(offset + PAGE_SIZE) }}>Next<I.ChevronRight className="rz-icon" aria-hidden /></button>
                 </div>
               )}
             </section>
@@ -458,7 +500,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
         </>
       )}
       {viewer && (
-        <Viewer items={viewer.names.map((n): ViewerItem => ({ url: imageUrl(id, n), caption: n, score: look && typeof look.scores[n] === 'number' ? `Look ${(look.scores[n] as number).toFixed(2)}` : undefined }))}
+        <Viewer items={viewer.names.map((n): ViewerItem => ({ url: imageUrl(id, n, viewer.moved), caption: n, score: !viewer.moved && look && typeof look.scores[n] === 'number' ? `Look ${(look.scores[n] as number).toFixed(2)}` : undefined }))}
           index={viewer.index} onIndex={(i) => setViewer({ ...viewer, index: i })} onClose={() => setViewer(null)} />
       )}
       {dialog === 'copy' && <CopyDialog local={local.local && local.native_dialog} onClose={() => setDialog(null)} onStart={startCopy} />}

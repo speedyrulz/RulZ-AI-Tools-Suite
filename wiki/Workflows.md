@@ -36,6 +36,10 @@ graphics card.
 
 - **Runs** lists every run: running, waiting for you, and finished.
 - A run's page shows each step, what happened, and the buttons that fit: **Pause**, **Resume**, **Stop**, **Close**.
+- When a step fails, **Why it stopped** on the run's page shows the error, the last 60 lines of that step's log and what the
+  launcher noted about it. **Copy report** copies all of it, **Open folder** opens the step's files. Your user folder, logins and
+  anything that looks like a key are hidden. Other folders, web addresses and captions are not, so look the text over
+  before you share it.
 - What you untick or type while a step waits for you is kept until you press the button, also when you close the window or the
   launcher. After 90 days without a change it is dropped.
 - When a step waits for you, a Windows notification says so while the launcher runs (also from the tray).
