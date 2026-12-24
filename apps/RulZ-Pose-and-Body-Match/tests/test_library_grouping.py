@@ -94,6 +94,9 @@ def alike(a, b):
             if name.split("_")[-1] in ("shoulder", "elbow", "wrist", "hip", "knee", "ankle")]
     if sum(bool(a.conf[i] >= CONF_THRESHOLD) != bool(b.conf[i] >= CONF_THRESHOLD) for i in body) > 1:
         return -1.0
+    hips = [all(p.conf[J[f"{side}_hip"]] >= CONF_THRESHOLD for side in ("left", "right")) for p in (a, b)]
+    if hips[0] != hips[1]:
+        return -1.0
     s = score_pair(a, b, allow_mirror=False)
     if s.status != "ok" or s.facing is None:
         return -1.0
@@ -172,6 +175,9 @@ def test_one_limb_far_off_keeps_two_poses_apart():
 @pytest.mark.parametrize("unseen, expected", [
     (("left_ankle",), [[0, 1]]),
     (("left_ankle", "right_ankle"), [[0], [1]]),
+    (("left_wrist",), [[0, 1]]),
+    (("left_hip",), [[0], [1]]),  # one hip is one joint only, yet it keeps them apart
+    (("right_hip",), [[0], [1]]),
     (("left_ear", "right_ear", "nose"), [[0, 1]]),  # the head does not count
 ])
 def test_two_pictures_must_show_nearly_the_same_joints(unseen, expected):
@@ -182,6 +188,41 @@ def test_two_pictures_must_show_nearly_the_same_joints(unseen, expected):
     assert groups([whole, cut], limit=0) == expected
     assert groups([cut, whole], limit=0) == expected
     assert groups([cut, cut]) == [[0, 1]]
+
+
+def bent(degrees, hide=()):
+    """BASE bent forward at the hips, the head and the arms staying upright; ``hide`` unseen."""
+    j = BASE.joints3d.astype(np.float64)
+    hip = (j[J["left_hip"]] + j[J["right_hip"]]) / 2
+    a = np.radians(degrees)
+    rot = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+    moved = []
+    for side in ("left", "right"):
+        shoulder = j[J[f"{side}_shoulder"]]
+        moved.append((shoulder - hip) @ rot.T + hip - shoulder)
+        for part in ("shoulder", "eye", "ear", *SIDE_PARTS):
+            j[J[f"{side}_{part}"]] += moved[-1]
+    j[J["nose"]] += (moved[0] + moved[1]) / 2
+    conf = np.ones(len(J), dtype=np.float32)
+    conf[[J[name] for name in hide]] = 0.0
+    return person_from_joints3d(j.astype(np.float32), conf)
+
+
+@pytest.mark.parametrize("degrees", [-70, -40, 40, 70])
+def test_bent_over_with_a_hip_unseen_is_not_standing(degrees):
+    people = [BASE, bent(degrees, hide=("left_hip",))]
+    assert groups(people) == [[0], [1]]
+    assert groups(people[::-1]) == [[0], [1]]
+    assert groups([BASE, bent(degrees)]) == [[0], [1]]
+
+
+def test_pictures_that_both_miss_a_hip_fold_and_the_cache_keeps_the_rule():
+    cut = [bent(0, hide=("left_hip",)), bent(0, hide=("right_hip",)), bent(0, hide=("left_hip",))]
+    assert groups(cut[::2]) == [[0, 1]]  # neither shows both
+    assert groups(cut[:2]) == [[0], [1]]  # two joints are seen in one of them only
+    cache, token, people = GroupingCache(), Token(), [BASE, cut[0], BASE, cut[2]]
+    for _ in range(2):
+        assert groups(people, cache=cache, token=token) == [[0, 2], [1, 3]]
 
 
 def test_a_mirrored_result_is_compared_as_shown():
