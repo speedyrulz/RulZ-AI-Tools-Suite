@@ -25,7 +25,8 @@ The config (YAML):
     trim: {live.wav: [4.5, 180]}          # the part of a song that is used, in seconds (null: to its end)
 
 Without a `samples` section no audio is rendered. Without a `probes` section the sample sets are the plain ones
-(no held-out songs, no scores). Without `rights` the dataset's `.rulz_dataset.json` is read, then
+(no held-out songs, no scores). With held-out songs the loss on up to four of them is measured a few times during the run
+(rulzmusic.heldout). Without `rights` the dataset's `.rulz_dataset.json` is read, then
 "unknown" is recorded. `exclude` and `trim` also come from that file when the config does not have them.
 
 Hidden files and folders (a name starting with ".") never train, as in RulZ AI Trainer.
@@ -56,7 +57,7 @@ from typing import Any, Callable
 import torch
 import yaml
 
-from . import remoterender
+from . import heldout, remoterender
 from .common.machine import cap_cpu_threads
 from .core.cache import CacheManifest, atomic_write_bytes, is_valid, read_manifest, write_manifest
 from .core.config import FinetuneConfig, LoopConfig
@@ -114,13 +115,15 @@ class StopRequested(Exception):
 
 def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int], None] | None = None,
                    should_stop: Callable[[], bool] | None = None, held_out: list[str] | None = None,
-                   on_encoded: Callable[[float], None] | None = None) -> list[dict]:
+                   on_encoded: Callable[[float], None] | None = None,
+                   held_items: dict[str, Any] | None = None) -> list[dict]:
     """Encode every training song into the cache folder (reusing valid entries) and return the cached items.
     `progress(done, total)` is called before the first file and after each one. `should_stop()` is asked before each
     file; when it returns True the encoders are released and StopRequested is raised (the entries written so far
-    stay in the cache). With probes on, the held-out songs (`held_out`, else resolved here) are not encoded;
-    excluded songs never are, and a folder with no training song left is refused. `on_encoded(seconds)` is called for
-    each song that was really encoded."""
+    stay in the cache). With probes on, the held-out songs (`held_out`, else resolved here) are not among the
+    items; excluded songs never are, and a folder with no training song left is refused. `on_encoded(seconds)` is called
+    for each song that was really encoded. The keys of `held_items` are the held-out songs whose loss is measured: they
+    are encoded last, each into its value, and one that cannot be is taken out with a warning."""
     dataset = Path(cfg.dataset)
     if not scan_dataset(dataset):
         raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {dataset}")
@@ -144,8 +147,10 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
             )
         no_stem = [rel for rel in songs.held_out if not stems_current(dataset, dataset / rel)]
         if no_stem:
-            log.warning("held-out song(s) without a current instrumental stem: %s; their scores have no reference",
-                        ", ".join(no_stem))
+            log.warning("held-out song(s) without a current instrumental stem: %s; their scores have no reference "
+                        "and their loss is not measured", ", ".join(no_stem))
+            for rel in no_stem:
+                (held_items or {}).pop(rel, None)
     files = training
     variant = getattr(getattr(family, "settings", None), "variant", "") or ""
     cache_dir = Path(cfg.cache_dir) if cfg.cache_dir else dataset / ".rulz_cache" / f"{cfg.family}-{variant}"
@@ -165,14 +170,17 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     entry_current = getattr(stage, "entry_current", None)  # False for the few songs an older version encoded wrongly
     items = []
     timed = 0
-    if progress is not None:
-        progress(0, len(files))
-    for i, audio in enumerate(files, 1):
+
+    def check_stop() -> None:
         if should_stop is not None and should_stop():
             release = getattr(stage, "release_encoders", None)
             if callable(release):
                 release()
             raise StopRequested("stopped while encoding")
+
+    def entry_of(audio: Path, label: str) -> dict:
+        """One song's cache entry: the one in the folder while it is current, else encoded now."""
+        nonlocal timed
         target = cache_dir / _cache_name(audio, dataset)
         sidecars = read_sidecars(audio)
         source_audio = audio
@@ -196,11 +204,8 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                 entry = None
             if isinstance(entry, dict) and entry.get("item_key") == key and (
                     not callable(entry_current) or entry_current(entry, sidecars)):
-                items.append(entry)
-                if progress is not None:
-                    progress(i, len(files))
-                continue
-        log.info("encoding %d/%d: %s", i, len(files), audio.name)
+                return entry
+        log.info("encoding %s: %s", label, audio.name)
         t0 = time.perf_counter()
         # song_name is only for the stage's messages: the key above is made without it
         cached = {**stage.build_cache({**sidecars, "song_name": audio.relative_to(dataset).as_posix()}), "item_key": key}
@@ -209,15 +214,29 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
         atomic_write_bytes(target, buf.getvalue())
         if on_encoded is not None:
             on_encoded(time.perf_counter() - t0)
-        items.append(cached)
+        return cached
+
+    if progress is not None:
+        progress(0, len(files))
+    for i, audio in enumerate(files, 1):
+        check_stop()
+        items.append(entry_of(audio, f"{i}/{len(files)}"))
         if progress is not None:
             progress(i, len(files))
-    release = getattr(stage, "release_encoders", None)
-    if callable(release):
-        release()
     if settings.get("section_crops"):
         log.info("section crops: %d of %d song(s) have lyric timings (the others pair every crop with their whole "
                  "lyrics; run Prepare with Time lyric lines)", timed, len(files))
+    for rel in list(held_items or {}):
+        check_stop()
+        try:
+            held_items[rel] = entry_of(dataset / rel, "a held-out song")
+        except Exception as e:  # noqa: BLE001 - nothing trains on it: the run goes on without its loss
+            log.warning("held-out song %s could not be encoded, so its loss is not measured (%s: %s)", rel,
+                        type(e).__name__, e)
+            del held_items[rel]
+    release = getattr(stage, "release_encoders", None)
+    if callable(release):
+        release()
     return items
 
 
@@ -346,13 +365,14 @@ def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: 
     return scorer
 
 
-def _save_probe_state(out: Path, scorer, settings, checkpoint: str | Path | None = None) -> None:
-    """Write `probes_state.json`: inside `checkpoint` (what a resume reads), else next to the checkpoints."""
+def _save_probe_state(out: Path, scorer, settings, checkpoint: str | Path | None = None, curve: Any = None) -> None:
+    """Write `probes_state.json`: inside `checkpoint` (what a resume reads), else next to the checkpoints. With the
+    held-out loss `curve` measured so far."""
     from . import probes
 
     path = probes.checkpoint_state_path(checkpoint) if checkpoint is not None else probes.state_path(out)
     try:
-        probes.write_state(path, scorer.state(settings))
+        probes.write_state(path, {**scorer.state(settings), **({} if curve is None else {"held_loss": curve.state()})})
     except OSError as e:  # a state that cannot be written must not stop the training
         log.warning("could not write %s: %s", path, e)
 
@@ -455,10 +475,13 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             probe_cfg, held_out, resume_state = _probe_setup(cfg)
     if status is not None:
         status.set_state("encoding")
+    earlier = (resume_state or {}).get("held_loss")
+    held_items = dict.fromkeys(heldout.pick(held_out, earlier)) if probe_cfg is not None else {}
     items = encode_dataset(cfg, family, stage, progress=None if status is None else status.encode_progress,
                            should_stop=stop_seen if status is not None else None,
                            held_out=held_out if probe_cfg is not None else None,
-                           on_encoded=None if status is None else lambda seconds: status.timed("encode_song", seconds))
+                           on_encoded=None if status is None else lambda seconds: status.timed("encode_song", seconds),
+                           held_items=held_items)
     if encode_only:
         if status is not None:
             status.finish("done")
@@ -487,12 +510,24 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
     scorer = None
     score_rows: list[dict] = []
     summaries: list[dict] = []
+    curve = None  # the loss on the held-out songs
+    if held_items:
+        curve = heldout.HeldOutLoss(
+            stage, held_items, loop_cfg, nets, _training_device(nets) if controller is None else str(controller.device),
+            family=cfg.family, model=cfg.model, every=(loop_cfg.save_every,), sets_every=samples.every,
+            continued=cfg.resume_from is not None, earlier=earlier, should_stop=stop_seen)
+        if ft is not None and ft.resume:
+            curve.note = ("This run trains on from a delta file and counts its steps from 0 again, so its curve is a new "
+                          "one. Step 0 is the model without that file.")
+        if status is not None:
+            status.update(held_loss=curve.shown())
     if probe_cfg is not None:
         scorer = _make_scorer(cfg, stage, family, nets, probe_cfg, held_out, resume_state,
                               train_device=None if controller is None else str(controller.device))
         if status is not None:
             status.update(force=True, held_out=list(held_out))
-        _save_probe_state(out, scorer, probe_cfg)  # a run that dies early can still be resumed with its held-out list
+        # a run that dies early can still be resumed with its held-out list
+        _save_probe_state(out, scorer, probe_cfg, curve=curve)
 
     def render_probe_set(step: int) -> None:
         """One probe set: every probe at every seed (one `stage.render` per seed), then the scores."""
@@ -533,7 +568,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if records:
             add_rows(step, [{**r, "rendered_on": "instance"} for r in records])
             if step == 0:
-                _save_probe_state(out, scorer, probe_cfg)
+                _save_probe_state(out, scorer, probe_cfg, curve=curve)
 
     last_renderer = ["instance"]  # where the latest probe rows were rendered
 
@@ -741,8 +776,11 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if step in rendered or stop_seen():
             return
         rendered.add(step)
+        asked = time.perf_counter()
         if remote is not None:
             if remote_guard("handing a set to the helper", hand_off, step):
+                if curve is not None:
+                    curve.set_took(time.perf_counter() - asked)
                 return
             if stop_seen():
                 return
@@ -761,6 +799,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             remote.note_own(kind, time.perf_counter() - t0)
             if not remote.prepared and not remote.off_reason:
                 write_prepare()
+        if curve is not None:
+            curve.set_took(time.perf_counter() - asked)
         if status is not None:
             status.set_state(back_to)
 
@@ -813,6 +853,30 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if samples.every > 0:
             every_steps.append((samples.every, lambda step: render_set(step, "training")))
 
+    last_checkpoint: list[Path] = []
+
+    def check_held_out(step: int) -> None:
+        """The held-out loss, when it is due at `step` (the nets are already in eval mode under no_grad)."""
+        if step not in curve.due or stop_seen():
+            return
+        if status is not None:
+            status.pause_steps()
+        seconds = curve.measure(step)
+        if status is not None:
+            if seconds is not None:
+                status.timed("held_out_check", seconds)
+            status.update(force=True, held_loss=curve.shown())
+        _save_probe_state(out, scorer, probe_cfg, curve=curve)
+        if last_checkpoint and last_checkpoint[0].name == f"checkpoint-{step:06d}":  # saved before this point was there
+            _save_probe_state(out, scorer, probe_cfg, checkpoint=last_checkpoint[0], curve=curve)
+
+    if curve is not None:
+        # step 0 is the model before training, also for a resumed run whose earlier curve does not carry on: its
+        # checkpoint is loaded in train(), and a new LoRA adds nothing
+        with eval_mode(nets):
+            check_held_out(0)
+        every_steps += [(n, check_held_out) for n in curve.every]
+
     def on_step(step: int, loss: float, lr: float) -> None:
         log.info("step %d/%d  loss %.4f  lr %.3g", step, loop_cfg.steps, loss, lr)
         if status is not None:
@@ -829,6 +893,9 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if status is not None:  # a resumed run shows its restored step, not 0
             status.update(force=True, step=step, steps=loop_cfg.steps,
                           resumed_from={"step": step, "checkpoint": str(cfg.resume_from)})
+        if curve is not None:
+            curve.begin(step)
+            check_held_out(step)  # due here when the Stop came before this step's check
 
     def on_skip(step: int, total: int) -> None:  # the loop has logged the step; the Monitor shows the count
         if status is not None:
@@ -904,7 +971,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         status.set_state("training")
     def on_checkpoint(path) -> None:
         if scorer is not None:  # the state this checkpoint can be resumed with: held-out list, probes, baseline
-            _save_probe_state(out, scorer, probe_cfg, checkpoint=path)
+            _save_probe_state(out, scorer, probe_cfg, checkpoint=path, curve=curve)
+            last_checkpoint[:] = [Path(path)]
         if status is not None:
             status.add_checkpoint(path)
 
@@ -914,6 +982,8 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             save_steps.add(loop_cfg.steps)
             if samples.every > 0:
                 save_steps.update(range(samples.every, loop_cfg.steps + 1, samples.every))
+        if curve is not None:
+            curve.begin(0)
         result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
                        should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
                        every_steps=every_steps, save_steps=save_steps, on_checkpoint=on_checkpoint, on_resume=on_resume,

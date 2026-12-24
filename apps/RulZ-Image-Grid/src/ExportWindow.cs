@@ -31,7 +31,7 @@ namespace RulZImageGrid
         readonly TextBlock qualityText;
         readonly FrameworkElement qualityRow;
         readonly Image previewImg;
-        readonly Button saveBtn, cancelBtn;
+        readonly Button saveBtn, copyBtn, cancelBtn;
         readonly Panel presets;
         readonly DispatcherTimer previewTimer;
         double percent = 100;
@@ -41,7 +41,7 @@ namespace RulZImageGrid
         string previewKey;               // what the preview shows, or is being rendered to show
         bool previewPending;
         CancellationTokenSource previewCancel;
-        CancellationTokenSource saveCancel;  // the running save's stop switch
+        CancellationTokenSource saveCancel;  // the stop switch of the save or copy that is running
 
         public string SavedPath { get; private set; }
         public string SavedSize { get; private set; }
@@ -170,10 +170,13 @@ namespace RulZImageGrid
             var btns = new StackPanel { Orientation = Orientation.Horizontal };
             saveBtn = Ui.Button("Save…", (s, e) => Save(), true);
             saveBtn.IsDefault = true;
-            cancelBtn = Ui.Button("Cancel", (s, e) => { if (busy) StopSave(); else Close(); }); // "Stop" while saving
+            copyBtn = Ui.Button("Copy", (s, e) => Copy());
+            copyBtn.ToolTip = "Copy the grid as one image at this scale, to paste in another app";
+            cancelBtn = Ui.Button("Cancel", (s, e) => { if (busy) StopSave(); else Close(); }); // "Stop" while saving or copying
             cancelBtn.IsCancel = true;
             cancelBtn.Margin = new Thickness(0);
             btns.Children.Add(saveBtn);
+            btns.Children.Add(copyBtn);
             btns.Children.Add(cancelBtn);
             DockPanel.SetDock(btns, Dock.Right);
             bottom.Children.Add(btns);
@@ -275,8 +278,11 @@ namespace RulZImageGrid
                 warnings.Add("Above 100% enlarges the images, so they'll look softer.");
             if (IsJpg && S.Transparent)
                 warnings.Add("JPG doesn't support transparency; the background will be white.");
+            bool copyBlocked = (double)w * h > ClipboardImages.MaxCopyPixels;
+            if (copyBlocked) warnings.Add($"Copy works up to {ClipboardImages.MaxCopyPixels / 1_000_000:N0} megapixels. Lower the scale to copy the image.");
             warnText.Text = string.Join("\n\n", warnings);
             saveBtn.IsEnabled = !blocked && !busy;
+            copyBtn.IsEnabled = !copyBlocked && !busy;
         }
 
         double PreviewScale => Math.Min(Scale, Math.Min(900 / layout.Width, 700 / layout.Height));
@@ -326,33 +332,7 @@ namespace RulZImageGrid
         {
             if (busy || checking) return;
             SyncBox(); // Enter saves with the focus still in the box: show the scale that is used
-            // Say up front which images are gone, rather than failing partway through a long save. Checked off the UI
-            // thread: on a slow or unavailable network drive each check can take a while.
-            var paths = items.Where(i => !i.IsEmpty && !i.Refused).Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var refused = items.Where(i => i.Refused).Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); // never looked for
-            List<string> missing;
-            checking = true;
-            Cursor = System.Windows.Input.Cursors.Wait;
-            statusText.Text = "Checking the images…";
-            try { missing = await Task.Run(() => paths.Where(p => !Disk.Exists(p)).ToList()); }
-            finally
-            {
-                checking = false;
-                Cursor = null;
-                statusText.Text = "";
-            }
-            if (!IsVisible) return; // the window was closed while checking
-            missing.AddRange(refused);
-            if (missing.Count > 0)
-            {
-                Dialogs.Show(this, "Some images can't be found",
-                    "These images can't be found, so the grid can't be saved. They were moved, renamed or deleted " +
-                    "after they were added, or they're on a drive that isn't available right now:\n\n" +
-                    string.Join("\n", missing.Take(15)) + (missing.Count > 15 ? $"\n…and {missing.Count - 15} more" : "") +
-                    "\n\nPut them back (or reconnect the drive), or remove them from the grid, and try again.",
-                    MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
-                return;
-            }
+            if (!await AllFound("saved")) return;
 
             bool jpg = IsJpg;
             string ext = jpg ? ".jpg" : ".png";
@@ -433,6 +413,77 @@ namespace RulZImageGrid
         }
 
         /// <summary>
+        /// Says up front which images are gone, rather than failing partway through a long save; false when any are, or the
+        /// window was closed meanwhile.
+        /// </summary>
+        async Task<bool> AllFound(string done)
+        {
+            List<string> missing;
+            checking = true;
+            Cursor = System.Windows.Input.Cursors.Wait;
+            statusText.Text = "Checking the images…";
+            try { missing = await Task.Run(() => CantBeFound(items)); }
+            finally
+            {
+                checking = false;
+                Cursor = null;
+                statusText.Text = "";
+            }
+            if (!IsVisible) return false; // the window was closed while checking
+            if (missing.Count == 0) return true;
+            ShowCantBeFound(this, missing, done);
+            return false;
+        }
+
+        /// <summary>
+        /// The images that a save or copy would stop at. Not for the UI thread: on a slow or unavailable network drive each
+        /// check can take a while. The ones that may not be looked at are among them, and aren't looked for.
+        /// </summary>
+        internal static List<string> CantBeFound(IEnumerable<ImageItem> items) =>
+            items.Where(i => !i.IsEmpty && !i.Refused).Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase).Where(p => !Disk.Exists(p))
+                .Concat(items.Where(i => i.Refused).Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase)).ToList();
+
+        /// <param name="done">What can't be done with the grid: "saved" or "copied".</param>
+        internal static void ShowCantBeFound(Window owner, List<string> missing, string done) =>
+            Dialogs.Show(owner, "Some images can't be found",
+                $"These images can't be found, so the grid can't be {done}. They were moved, renamed or deleted " +
+                "after they were added, or they're on a drive that isn't available right now:\n\n" +
+                string.Join("\n", missing.Take(15)) + (missing.Count > 15 ? $"\n…and {missing.Count - 15} more" : "") +
+                "\n\nPut them back (or reconnect the drive), or remove them from the grid, and try again.",
+                MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
+
+        /// <summary>Puts the grid on the clipboard at the scale that is set. The format and quality are for files only. The window stays open.</summary>
+        async void Copy()
+        {
+            if (busy || checking) return;
+            SyncBox();
+            if (!await AllFound("copied")) return;
+            if (!copyBtn.IsEnabled) return; // the scale was changed while checking, and the window says why
+            var cts = saveCancel = new CancellationTokenSource();
+            var cancel = cts.Token;
+            SetBusy(true);
+            string result = "", error = null;
+            bool memory = false;
+            try
+            {
+                var (width, height) = await ClipboardImages.CopyGrid(S, items, Scale, msg => { if (!cancel.IsCancellationRequested) Report(msg); }, cancel);
+                result = $"Copied as a {width:N0} × {height:N0} px image.";
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { result = "Copy stopped."; }
+            catch (ClipboardException ex) { result = "Not copied: " + ex.Message; }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                memory = ex is OutOfMemoryException || ex.InnerException is OutOfMemoryException;
+            }
+            SetBusy(false);
+            statusText.Text = result;
+            if (error != null)
+                Dialogs.Show(this, "Couldn't copy the image", "Couldn't copy the image:\n\n" + error + (memory ? "\n\nTry a lower scale." : ""),
+                    MessageBoxButton.OK, MessageBoxImage.Error, oldTitle: "Export failed");
+        }
+
+        /// <summary>
         /// True when <paramref name="path"/> is one of the grid's own source images (saving there would replace the photo),
         /// also when it is reached another way: a mapped drive and its network path, a folder junction, a link.
         /// </summary>
@@ -484,7 +535,7 @@ namespace RulZImageGrid
         [DllImport("kernel32.dll")]
         static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, out FileInformation info);
 
-        /// <summary>Asks the running save to stop (the Stop button, Esc or the window's close button).</summary>
+        /// <summary>Asks the running save or copy to stop (the Stop button, Esc or the window's close button).</summary>
         void StopSave()
         {
             if (!busy || saveCancel == null || saveCancel.IsCancellationRequested) return;

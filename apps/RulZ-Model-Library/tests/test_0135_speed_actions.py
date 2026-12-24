@@ -336,6 +336,9 @@ def site(tmp_path, monkeypatch):
 
 
 def _complete():
+    # Python keeps a folder's listing until its modified time changes: two changes in one clock tick look like none.
+    # (The start scripts run the check once per process, so the app never sees that.)
+    importlib.invalidate_caches()
     return depcheck._libraries_complete(('fakelib',), ('fakelib',))
 
 

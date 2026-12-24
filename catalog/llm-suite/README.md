@@ -288,6 +288,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     last reply, **Use this reply** makes the version you are reading the chat's reply: the model sees it next, and the
     export treats it as kept.
   - **Diagrams** (0.105.0): a **Draw** button on Mermaid code blocks shows the diagram, without internet.
+  - **Previews** (0.106.0): **Open preview** on an HTML or SVG code block opens the page in a window of its own. It runs in a
+    separate process that can reach neither the network, your files nor the app. Forms, saved data and drag and drop
+    don't work there.
   - **Notes while the model replies:** sent now (stopping the reply, keeping its thinking) or after it. A message sent
     while its model is still loading waits for that load.
   - **Numbers:** tok/s, time-to-first-token and token stats, and a context usage meter with a "truncate middle" or "stop"

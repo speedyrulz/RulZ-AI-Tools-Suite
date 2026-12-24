@@ -34,6 +34,7 @@ from rulz.ui.auto_crop import SETTINGS_KEY, AutoCropDialog  # noqa: E402
 from rulz.ui.workers import ImageItem  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
+auto_crop.ensure_crop_ready = lambda _parent: True  # SAM is not set up here: the tests put their own search in its place
 theme.apply(app)
 G = {"color": 0, "jpeg": 0, "detail": 0}
 APP = Path(__file__).resolve().parent.parent
@@ -508,6 +509,8 @@ class StartFile(unittest.TestCase):
             bat.write_bytes((APP / bat.name).read_bytes())
             (d / "run.py").write_text("import cv2, numpy, PySide6.QtWidgets\nopen('started.txt', 'w').close()\n")
             (d / "requirements.txt").write_text("./fake-1.0-py3-none-any.whl\n")
+            (d / "rulz").mkdir()  # the start file asks this part of the app whether HEIC pictures can be read
+            (d / "rulz" / "heif.py").write_text("def start_check():\n    pass\n")
             env = {**os.environ, "PATH": f"{Path(sys.executable).parent};{os.environ['PATH']}", "PIP_NO_INDEX": "1"}
 
             def start():

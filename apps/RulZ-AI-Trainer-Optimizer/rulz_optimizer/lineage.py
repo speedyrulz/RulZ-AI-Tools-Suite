@@ -7,8 +7,8 @@ import re
 import yaml
 from .knowledge import load_yaml
 from .runs import (ProbePoint, Run, _owner_probes, best_points, main_probes, recorded_best_point, run_error,
-                   stopped_early)
-from . import diagnose, flaws, settings
+                   stopped_early, sweep_rows)
+from . import diagnose, flaws, heldout, settings
 
 # The export log, in settings.config_dir() beside settings.json: one JSON line per exported next config.
 EXPORTS_NAME = 'exports.jsonl'
@@ -320,6 +320,7 @@ SIGNAL_LACKS = {
     'copy': 'has no copy scores after step 0', 'face_over': 'has no face overfit scores after step 0',
     'body_over': 'has no body overfit scores after step 0', 'bodies': 'has fewer than two body probes',
     'kept': 'has no kept share from a prompt check', 'drift': 'has no prompt drift check',
+    'gap': 'has no held-out photo results that show a gap',
     'jumps': f'has fewer than {LIKENESS_PROBES} scored probes',
     'face_spread': 'has no face scores from several seeds', 'body_spread': 'has no body scores from several seeds',
     'loss': 'has no logged loss values', 'log': 'has no training log', 'status': 'has no run status'}
@@ -341,7 +342,9 @@ def _measured(run: Run, symptom: str) -> tuple[set, set, str]:
     if symptom == 'memorized':
         names = ('copy', 'face_over', 'body_over')
         have = {name for name in names if any(p.step > 0 and getattr(p, name) is not None for p in probes)}
-        return have, set(names), 'has no copy or overfit scores after step 0'
+        if heldout.has_gap(sweep_rows(run)):
+            have.add('gap')
+        return have, {*names, 'gap'}, 'has no copy or overfit scores after step 0'
     if symptom == 'lost_framing':
         best = recorded_best_point(run)  # the only point whose prompt check detect reads
         have = {name for name, value in (('kept', best and best.kept_share), ('drift', best and best.drift_share))

@@ -21,6 +21,27 @@ If some files or folders can't be opened (damaged, not a supported picture, gone
 the app lists them and adds the rest. Files of other types, such as text files, are skipped without a pop-up. If nothing
 else was dropped, the status line says *No supported image files found.*
 
+## Copy and paste
+
+**Ctrl+V** (or **Grid** > **Paste**) adds what you copied at the end of the grid:
+
+- **Files and folders** copied in File Explorer are added as if you dropped them. A single grid file opens.
+- **A picture** copied in another app (a screenshot, or *Copy image* in a browser) is added too. It can have at most
+  100 megapixels (and 65,535 pixels on a side). A copied link or address is never followed.
+
+If there are both files and a picture, the files are used, unless the app can't open any of them.
+
+A pasted picture is saved as a PNG named `Pasted <date> <time>.png` in `%APPDATA%\RulZ Image Grid\Pasted`, because a grid
+is made of files. When you [save the grid](#saving-and-opening-a-grid), it gets its own copy beside the grid file. To
+delete old ones, see [Clear pasted pictures](Image-Grid-Settings-and-Troubleshooting#pasted-pictures).
+
+**Ctrl+C** (or **Grid** > **Copy grid**) copies the finished grid as one picture, to paste in a chat, a document or an
+image editor. It looks as an export would. A copy has at most **40 megapixels**: a bigger grid is scaled down, and the
+bar at the bottom says so. A transparent background stays transparent in apps that can read it; others get it on white.
+To copy at a size you choose, use [Copy in the Export window](Image-Grid-Exporting#copying-instead-of-saving).
+
+While you're typing in a box, **Ctrl+C** and **Ctrl+V** copy and paste text in that box instead.
+
 ## Grids from folders
 
 To compare sets of pictures, keep each set in its own folder. Then:
@@ -88,7 +109,7 @@ labels. While it's on:
 
 **Ctrl+Z** undoes the last change to the grid. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. Both are also in the **Grid**
 menu (**Grid ▾** in the toolbar, or **Grid** in the new look's header), which names what will be undone.
-The same menu [saves and opens grids](#saving-and-opening-a-grid).
+The same menu [copies and pastes](#copy-and-paste), and [saves and opens grids](#saving-and-opening-a-grid).
 
 - It covers adding, moving, removing, sorting, swapping rows and columns, grids from folders, clearing, opening a grid,
   finding missing pictures, the text under pictures, labels and layout options.
@@ -111,6 +132,10 @@ pictures are added and the grid file is left out. Double-clicking it in File Exp
 A grid file ends in `.rulzgrid`. It holds the layout options, row and column labels, the text under pictures, empty slots,
 **Keep rows and columns**, and **where your pictures are**. It does **not** hold the pictures themselves, so keep them.
 You can move the grid file **together with its pictures** (the whole folder, for example) and it still finds them.
+
+[Pasted pictures](#copy-and-paste) are copied when you save, to a folder beside the grid file named after it:
+`my grid pictures` for `my grid.rulzgrid`. **Move the folder together with the grid file.**
+**Save grid as…** later on keeps using that first folder, so don't delete it with the first grid file.
 
 The title bar shows the file's name, with a `*` while there are changes that aren't saved.
 
