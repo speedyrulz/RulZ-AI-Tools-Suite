@@ -126,7 +126,7 @@ function Notifications() {
         <Switch checked={prefs.waiting} onCheckedChange={(waiting) => void setPrefs({ waiting })} label="When I'm waiting for you" />
       </Field>
       {isNative && (
-        <Field label="Remind me again" hint={`After 5 and 15 minutes, if I'm still waiting${prefs.waiting && !prefs.background ? '. While the app is closed, this needs "Stay connected in the background"' : ''}`} inline>
+        <Field label="Remind me again" hint={`After 5 and 15 minutes, if I'm still waiting${prefs.waiting && !prefs.background ? '. While you use other apps, this needs "Stay connected in the background"' : ''}`} inline>
           <Switch checked={prefs.waiting && prefs.remind} disabled={!prefs.waiting} onCheckedChange={(remind) => void setPrefs({ remind })} label="Remind me again" />
         </Field>
       )}

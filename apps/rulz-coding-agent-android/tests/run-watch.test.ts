@@ -68,6 +68,10 @@ describe('the queue', () => {
       seeQ(n, queue('running', ['running', 'waiting']))
       expect(seeQ(n, queue('idle', left))).toEqual([])
     }
+    // Also with requests done before that.
+    const n = new Notifier()
+    seeQ(n, queue('running', ['done', 'running', 'waiting']))
+    expect(seeQ(n, queue('idle', []))).toEqual([])
   })
 
   it('tells why it paused by itself, in plain words, and says so for a queue that went on after that', () => {
@@ -304,6 +308,10 @@ describe('the tasks of a practice batch', () => {
     expect(texts(n.seeRuns('a', { kind: 'unlearned' }, ctx()))).toEqual(['Done: Task mine | Finished in shop.'])
     n.observe('a', o('mine2', [practice('mine2', 'running', 6000)]), ctx())
     expect(texts(n.observe('a', o(null, [practice('mine2', 'done', 6000)]), ctx()))).toEqual(['Done: Task mine2 | Finished in shop.'])
+    // Once the state comes after all, the batch's tasks are told apart again, also one not linked yet.
+    seeB(n, batch('R1', [run({ items: [item('running', 'b1')] })]))
+    n.observe('a', o('b2', [practice('b2', 'running', 7000)]), ctx())
+    expect(texts(n.observe('a', o(null, [practice('b2', 'done', 7000)]), ctx()))).toEqual([])
     // A task the batch is known to have run still doesn't.
     n.observe('a', o('b1', [practice('b1', 'running', 2000)]), ctx())
     expect(texts(n.observe('a', o(null, [practice('b1', 'done', 2000)]), ctx()))).toEqual([])
@@ -474,8 +482,20 @@ describe('a watcher', () => {
     socket().answer('batch:state', null)
     socket().event('queue:changed', null)
     socket().event('batch:changed', null)
+    // Runs without their items (a broken file on the computer) are no batch state either.
+    socket().event('batch:changed', { activeId: null, stopping: null, runs: [{ id: 'R1' }] })
     await tick(10_000)
     expect(notes).toEqual([])
+    // The queue's state is asked for again with the computer's next whole state, not by itself.
+    expect(socket().asked('queue:state')).toBe(1)
+    socket().event('project:changed', state([practice('A', 'running', 1100)]))
+    await tick()
+    expect(socket().asked('queue:state')).toBe(2)
+    socket().answer('queue:state', queue('running', ['running']))
+    await tick()
+    socket().event('project:changed', state([practice('A', 'running', 1100)]))
+    await tick()
+    expect(socket().asked('queue:state')).toBe(2)
   })
 
   it('an ended practice task waits at most 5 seconds for the batch state, and a question not at all', async () => {

@@ -99,8 +99,9 @@ export function seeQueue(m: RunMemory, s: QueueState): RunEnd | null {
   const was = q.running
   q.running = s.state === 'running'
   if (s.state === 'idle') {
-    // A queue only finishes when its last request is done. With none done, the owner stopped it and emptied the list.
-    const finished = was && q.done.size > 0
+    // A queue finishes right after its last request is done, so that one is on the list. Without one, the owner was there
+    // since: stopped it and emptied the list, or cleared what was done.
+    const finished = was && s.items.some((i) => i.status === 'done' && !q.before.has(i.id))
     const end: RunEnd = { run: 'queue', ended: 'finished', projectPath: s.projectPath, done: q.counted ? q.done.size : 0, total: q.counted ? q.done.size + q.undone.size : 0 }
     // The next start is another time round: what is on the list now has been told.
     q.before = new Set(s.items.filter(ended).map((i) => i.id))

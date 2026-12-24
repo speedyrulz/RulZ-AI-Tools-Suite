@@ -43,7 +43,7 @@ describe('the "Remind me again" switch', () => {
     expect(tag).toContain('disabled=""')
   })
   it('says what it needs when the background connection is off', async () => {
-    const needs = 'While the app is closed, this needs'
+    const needs = 'While you use other apps, this needs'
     await switchTag({ waiting: true, background: true })
     expect(html).not.toContain(needs)
     await switchTag({ waiting: true, background: false })
