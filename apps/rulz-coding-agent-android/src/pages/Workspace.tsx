@@ -27,7 +27,7 @@ import { composerMode, visibleNotes } from '../lib/composerLogic'
 import { firstShown, olderStart, PAGE } from '../lib/chatWindow'
 import { helperAnswer, helperChoices, helperMarker, helperWarning } from '../lib/stuckHelp'
 import { withQuickPrompt } from '../lib/quickPrompts'
-import { useNotesSupported, useQueueSupported } from '../stores/computerVersion'
+import { useNotesSupported, usePicturesSupported, useQueueSupported } from '../stores/computerVersion'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { draftOf, selectDraft, useComposer } from '../stores/composer'
 import { useUi, type Tab } from '../stores/ui'
@@ -725,7 +725,8 @@ function Composer() {
   const pdfOlder = usePdf((s) => s.older)
   const pdfBlocked = pdfChips.some((c) => c.state !== 'ready')
   const pdfIds = pdfChips.flatMap((c) => (c.state === 'ready' && c.attachment ? [c.attachment.id] : []))
-  // No attaching while a task runs or a question is open: PDFs only go with the message that starts a task.
+  // No attaching while a task runs or a question is open: files only go with the message that starts a task.
+  const pictures = usePicturesSupported()
   const canAttach = !pdfOlder && !running && !prompt
   const canSend = noting ? !!text.trim() : llmReady && (answering ? !!text.trim() : (!!text.trim() || pdfIds.length > 0) && !pdfBlocked) && (!running || answering) && (answering || !rentalGone)
   // The task queue (RulZ Coding Agent 0.29.0): a request can be added at any time, without attachments.
@@ -841,7 +842,7 @@ function Composer() {
             <input
               ref={fileRef}
               type="file"
-              accept="application/pdf"
+              accept={pictures ? 'application/pdf,image/png,image/jpeg,image/webp' : 'application/pdf'}
               multiple
               hidden
               onChange={(e) => {
@@ -849,7 +850,7 @@ function Composer() {
                 e.target.value = ''
               }}
             />
-            <IconButton label="Attach PDF" disabled={!canAttach} onClick={() => fileRef.current?.click()}>
+            <IconButton label={pictures ? 'Attach PDF or picture' : 'Attach PDF'} disabled={!canAttach} onClick={() => fileRef.current?.click()}>
               <Paperclip size={20} />
             </IconButton>
           </>

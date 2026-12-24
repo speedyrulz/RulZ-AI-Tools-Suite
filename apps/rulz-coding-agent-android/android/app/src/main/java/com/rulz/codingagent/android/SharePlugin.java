@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -27,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -34,9 +36,11 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
 
 /**
- * Share into the agent: a link or text (also a text file), or PDFs, handed over by Android's share sheet (SEND / SEND_MULTIPLE).
- * Keeps the shared item until the web part takes it, and reads a shared PDF in pieces (readChunk) so a big file
- * is never held whole in memory or sent through the bridge in one call. Only content: addresses are accepted.
+ * Share into the agent: a link or text (also a text file), or PDFs and pictures, handed over by Android's share sheet
+ * (SEND / SEND_MULTIPLE). Keeps the shared item until the web part takes it, and reads a shared file in pieces (readChunk)
+ * so a big one is never sent through the bridge in one call. Only content: addresses of other apps are accepted. What a
+ * file really is, and whether it can go, the web part decides by its first bytes (src/lib/pdfUpload.ts): the types here
+ * are only what the other app says.
  */
 @CapacitorPlugin(name = "Share")
 public class SharePlugin extends Plugin {
@@ -45,8 +49,8 @@ public class SharePlugin extends Plugin {
     private static final String HANDLED = "com.rulz.codingagent.android.SHARE_HANDLED";
     private static final int MAX_FILES = 50;
     private static final int MAX_TEXT = 100_000;
-    /** Same as MAX_PDF_ATTACH_BYTES in src/shared/pdf.ts: counting a file's bytes stops just past it. */
-    private static final long MAX_PDF_BYTES = 50L * 1024 * 1024;
+    /** The biggest file that can go (a PDF, MAX_PDF_ATTACH_BYTES in src/shared/pdf.ts; a picture less): counting a file's bytes stops just past it. */
+    private static final long MAX_FILE_BYTES = 50L * 1024 * 1024;
     /** One bridge call never carries more than this many bytes of a file. */
     private static final int MAX_CHUNK = 1024 * 1024;
     /** Shared file addresses kept at once; the oldest are forgotten beyond this. */
@@ -56,10 +60,10 @@ public class SharePlugin extends Plugin {
     private JSObject pending;
     private long counter = 0;
     private final Map<String, Uri> uris = new LinkedHashMap<>();
-    /** Reads the name and size of shared PDFs, and shared text files, off the main thread (content providers can block). */
+    /** Reads the name and size of shared files, and shared text files, off the main thread (content providers can block). */
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     /**
-     * Reads the pieces of a PDF (readChunk). Not on Capacitor's plugin thread, which every plugin shares: a cloud file
+     * Reads the pieces of a shared file (readChunk). Not on Capacitor's plugin thread, which every plugin shares: a cloud file
      * still being downloaded would hold up notification answers. Not on the worker either, so a new share isn't held up.
      */
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
@@ -112,26 +116,56 @@ public class SharePlugin extends Plugin {
         intent.putExtra(HANDLED, true);
 
         String type = intent.getType();
-        if (type != null && type.equals("application/pdf")) {
-            // The intent is read here, on the main thread; the provider queries run on the worker.
-            final List<Uri> found = urisOf(intent);
-            publishLater(() -> pdfItem(found));
-            return;
+        if (type == null) return;
+        final String kind = type.toLowerCase(Locale.ROOT);
+        // The intent is read here, on the main thread; the provider queries run on the worker.
+        final List<Uri> found = urisOf(intent);
+        // Text comes in the intent itself. Next to a picture or a PDF it is only a caption: then the file is what was shared.
+        if (kind.startsWith("text/") || found.isEmpty()) {
+            String s = textOf(intent);
+            if (!s.isEmpty()) {
+                publish(textItem(s));
+                return;
+            }
         }
-        if (type != null && type.startsWith("text/")) {
-            CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-            if (text != null) {
-                String s = text.toString().trim();
-                if (s.length() > MAX_TEXT) s = s.substring(0, MAX_TEXT);
-                if (!s.isEmpty()) {
-                    publish(textItem(s));
-                    return;
+        // No text in the intent itself: a text file (a .txt or a log from a file manager). Several files together are
+        // never put in the message box: the web part names the ones that can't go.
+        if (kind.startsWith("text/") && found.size() <= 1) publishLater(() -> textFileItem(found));
+        else publishLater(() -> filesItem(found, kind));
+    }
+
+    /** The text an intent carries (several pieces, one per line), at most MAX_TEXT characters; empty when there is none. */
+    private static String textOf(Intent intent) {
+        CharSequence one = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        String s = one == null ? "" : one.toString();
+        if (one == null && Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+            List<CharSequence> many = intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT);
+            StringBuilder all = new StringBuilder();
+            if (many != null) {
+                for (Object piece : many) {
+                    if (piece == null || all.length() > MAX_TEXT) continue;
+                    if (all.length() > 0) all.append('\n');
+                    all.append(piece);
                 }
             }
-            // No text in the intent itself: a text file (a .txt or a log from a file manager).
-            final List<Uri> found = urisOf(intent);
-            publishLater(() -> textFileItem(found));
+            s = all.toString();
         }
+        s = s.trim();
+        return s.length() > MAX_TEXT ? s.substring(0, MAX_TEXT) : s;
+    }
+
+    /**
+     * Whether a shared address may be read: content: only (a file: address would read this phone's own files on another
+     * app's say-so), and for the same reason never one of this app's own providers, which only this app can open.
+     */
+    private boolean allowed(Uri uri) {
+        if (uri == null || !"content".equals(uri.getScheme())) return false;
+        String authority = uri.getAuthority();
+        if (authority == null) return false;
+        // "10@name" is the provider `name` of another user of the phone.
+        authority = authority.substring(authority.lastIndexOf('@') + 1);
+        ProviderInfo info = getContext().getPackageManager().resolveContentProvider(authority, 0);
+        return info == null || !getContext().getPackageName().equals(info.packageName);
     }
 
     /** Makes the item on the worker, then publishes it on the main thread. */
@@ -165,8 +199,7 @@ public class SharePlugin extends Plugin {
     private JSObject textFileItem(List<Uri> found) {
         Uri uri = null;
         for (Uri u : found) {
-            // Never a file: address (see pdfItem).
-            if (u != null && "content".equals(u.getScheme())) {
+            if (allowed(u)) {
                 uri = u;
                 break;
             }
@@ -222,14 +255,13 @@ public class SharePlugin extends Plugin {
         return found;
     }
 
-    /** The PDFs of a share: content: addresses only, named and sized through OpenableColumns. Runs on the worker. */
-    private JSObject pdfItem(List<Uri> found) {
+    /** The files of a share (`shared`: the type of the whole share), named and sized through OpenableColumns. Runs on the worker. */
+    private JSObject filesItem(List<Uri> found, String shared) {
         ContentResolver resolver = getContext().getContentResolver();
         JSArray files = new JSArray();
         int taken = 0;
         for (Uri uri : found) {
-            // Never a file: address (that would read this phone's own files on another app's say-so).
-            if (uri == null || !"content".equals(uri.getScheme())) continue;
+            if (!allowed(uri)) continue;
             if (taken >= MAX_FILES) break;
             String name = null;
             long size = -1;
@@ -247,7 +279,8 @@ public class SharePlugin extends Plugin {
             // (a file handed over as a stream has no length).
             if (size <= 0) size = lengthOf(resolver, uri);
             if (size <= 0) size = countBytes(resolver, uri);
-            if (name == null || name.isEmpty()) name = "shared.pdf";
+            String type = typeOf(resolver, uri, shared);
+            if (name == null || name.isEmpty()) name = type.startsWith("image/") ? "shared picture" : type.equals("application/pdf") ? "shared.pdf" : "shared file";
             String id;
             synchronized (lock) {
                 id = "s" + (++counter);
@@ -262,12 +295,13 @@ public class SharePlugin extends Plugin {
             f.put("name", name);
             f.put("size", size < 0 ? 0 : size);
             if (size < 0) f.put("unreadable", true);
-            f.put("type", "application/pdf");
+            f.put("type", type);
             files.put(f);
             taken++;
         }
-        if (taken == 0) return errorItem("The shared PDF could not be read from this phone. Share it again.");
+        if (taken == 0) return errorItem("What was shared could not be read from this phone. Share it again.");
         JSObject item = new JSObject();
+        // The word is from when only PDFs could be shared: it means files.
         item.put("kind", "pdfs");
         item.put("files", files);
         return item;
@@ -294,6 +328,18 @@ public class SharePlugin extends Plugin {
         }
     }
 
+    /** What the other app says a file is; else the type of the whole share when that names one ("image/*" does not); else empty. */
+    private static String typeOf(ContentResolver resolver, Uri uri, String shared) {
+        String type = null;
+        try {
+            type = resolver.getType(uri);
+        } catch (Exception ignored) {
+            // The provider did not answer.
+        }
+        if (type != null && !type.isEmpty() && !type.equals("application/octet-stream")) return type.toLowerCase(Locale.ROOT);
+        return shared.equals("*/*") ? "" : shared;
+    }
+
     private static long lengthOf(ContentResolver resolver, Uri uri) {
         try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(uri, "r")) {
             return pfd == null ? -1 : pfd.getStatSize();
@@ -308,7 +354,7 @@ public class SharePlugin extends Plugin {
             if (in == null) return -1;
             byte[] buf = new byte[64 * 1024];
             long total = 0;
-            while (total <= MAX_PDF_BYTES) {
+            while (total <= MAX_FILE_BYTES) {
                 int n = in.read(buf);
                 if (n < 0) break;
                 total += n;
@@ -335,7 +381,7 @@ public class SharePlugin extends Plugin {
         call.resolve(out);
     }
 
-    /** { id, offset, length }: up to 1 MB of a shared PDF from `offset`, as { data: base64, bytes }. Read on its own thread. */
+    /** { id, offset, length }: up to 1 MB of a shared file from `offset`, as { data: base64, bytes }. Read on its own thread. */
     @PluginMethod
     public void readChunk(PluginCall call) {
         String id = call.getString("id");
