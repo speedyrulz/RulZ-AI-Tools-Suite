@@ -282,4 +282,7 @@ and `person` itself when nothing changes.
 - **Ignored parts.** `ignored` holds `arms` (elbows, wrists), `legs` (knees, ankles) or `head`
   (nose, eyes, ears); their confidence is set to 0. Shoulders and hips stay, so the facing score
   is unchanged. When fewer than `MIN_LIMBS` limbs would be left for the input alone
-  (`limbs_left`), nothing is ignored (`effective_ignored`); `can_ignore` says so in advance.
+  (`limbs_left`), nothing is ignored (`effective_ignored`); `can_ignore` says so in advance. A
+  person without a torso frame (both shoulders) has no limbs left, as nothing is scored for them.
+  With the head left out, the front/back check has nothing to go on for the input, so an input
+  facing away is not marked uncertain.

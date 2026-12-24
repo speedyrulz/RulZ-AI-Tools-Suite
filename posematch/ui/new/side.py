@@ -166,8 +166,8 @@ _HELP = [
         "Compare: turn arms, legs or head off to leave them out of the score. A part stays on when "
         "too little of the input would be left to compare.",
         "Show only: hide results by the way they face, by how many limbs were compared, or when "
-        "their arms or legs are not in frame. In frame means inside the picture: the app cannot "
-        "tell that an arm or a leg is hidden behind something, so such a limb still counts.",
+        "their arms or legs are not in frame. In frame means inside the picture. With the NLF "
+        "engine, a limb hidden behind something still counts.",
         "Reset options puts all of this back.",
     ]),
     ("Into ComfyUI", [

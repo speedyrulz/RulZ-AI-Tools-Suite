@@ -1,5 +1,7 @@
-"""The "Search options" part at the bottom of the controls panel: ask for another facing than the
-input's, leave arms, legs or head out of the comparison, and show only some references.
+"""The "Search options" part of the controls panel: ask for another facing than the input's,
+leave arms, legs or head out of the comparison, and show only some references. The panel puts
+``toggle_button`` at the end of its row of switches; this widget is the line or the options
+under that row, and is hidden while folded with everything at its default.
 
 ``changed`` is for the first two (the input is scored again), ``filters_changed`` for "Show only"
 (the list is only filtered). Nothing here scores anything; ``posematch.query_options`` and
@@ -8,7 +10,7 @@ input's, leave arms, legs or head out of the comparison, and show only some refe
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QScrollArea, QSpinBox, QVBoxLayout, QWidget
 
 from posematch.contract import Person
@@ -25,9 +27,15 @@ GROUP_NAMES = {"front": "Front", "three_quarter": "Three-quarter", "profile": "P
 PART_NAMES = {"arms": "Arms", "legs": "Legs", "head": "Head"}
 EVERY_PART_COUNTS = "This input shows too little of the body, so every part counts."
 NOT_BOTH = "Arms and legs cannot both be left out."
-HINT = ("In frame means inside the picture: a limb hidden behind something still counts. "
-        "At least 0 limbs means no limit.")
-IN_FRAME_TIP = "Inside the picture. A limb hidden behind something still counts."
+IN_FRAME_TIP = ("In frame means inside the picture. With the NLF engine, a limb hidden behind "
+                "something still counts.")
+HINT = IN_FRAME_TIP + " At least 0 limbs means no limit."
+
+
+def _parts_words(parts: list[str]) -> str:
+    """'the legs', 'the arms or the head', 'the arms, the legs or the head'."""
+    names = [f"the {part}" for part in parts]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
 def facing_choice_text(key: str) -> str:
@@ -63,6 +71,7 @@ class SearchOptions(QWidget):
     changed = Signal()  # the wanted facing or the compared parts changed
     filters_changed = Signal()  # "Show only" changed
     layout_changed = Signal()  # folded or unfolded, or another height is needed
+    expanded_changed = Signal(bool)  # unfolded or folded (the facing counts are only made while unfolded)
 
     def __init__(self, settings: Settings, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -84,9 +93,7 @@ class SearchOptions(QWidget):
         self.reset_button = Button("Reset options", "ghost", "sm")
         self.reset_button.setAccessibleName("Reset options")
         self.reset_button.clicked.connect(lambda _checked=False: self.reset())
-        head.addWidget(self.toggle_button)
         head.addWidget(self.summary, 1)
-        head.addStretch(0)  # keeps the button its own width while the summary is hidden
         head.addWidget(self.reset_button)
         col.addWidget(self.head)
 
@@ -134,6 +141,7 @@ class SearchOptions(QWidget):
         self.facing_combo.setCurrentIndex(max(0, self.facing_combo.findData(settings.facing_wanted)))
         self.facing_combo.setAccessibleName("Facing wanted")
         self.facing_combo.currentIndexChanged.connect(self._on_facing)
+        self._guard_wheel(self.facing_combo)
         top.addWidget(self._group(Label("Facing wanted", "ui", "text"), self.facing_combo))
         compare = [Label("Compare", "ui", "text")]
         self.part_switches: dict[str, Switch] = {}
@@ -176,6 +184,7 @@ class SearchOptions(QWidget):
         self.limbs_spin.setButtonSymbols(QSpinBox.ButtonSymbols.UpDownArrows)
         self.limbs_stepper = Stepper(self.limbs_spin, "At least this many limbs")
         self.limbs_spin.valueChanged.connect(lambda _value: self._on_filters())
+        self._guard_wheel(self.limbs_spin)
         show.addWidget(self._group(Label("At least", "ui", "text"), self.limbs_stepper, Label("limbs", "ui", "text")))
         col.addLayout(show)
 
@@ -184,6 +193,18 @@ class SearchOptions(QWidget):
         col.addWidget(hint)
         col.addStretch(1)
         self._size_spin()
+
+    def _guard_wheel(self, control: QWidget) -> None:
+        """The wheel changes ``control`` only while it has keyboard focus; otherwise it scrolls
+        the options."""
+        control.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # not WheelFocus: scrolling takes none
+        control.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Wheel and not watched.hasFocus():
+            event.ignore()  # Qt passes an ignored wheel event on to the parent: the scroll area
+            return True
+        return super().eventFilter(watched, event)
 
     def _size_spin(self) -> None:
         new = theme.NEW_LOOK
@@ -253,6 +274,10 @@ class SearchOptions(QWidget):
     def expanded(self) -> bool:
         return self._expanded
 
+    def has_content(self) -> bool:
+        """False while folded with everything at its default: nothing to show under the row."""
+        return self._expanded or not self.is_default()
+
     def set_expanded(self, expanded: bool) -> None:
         if expanded == self._expanded:
             return
@@ -260,6 +285,7 @@ class SearchOptions(QWidget):
         self.toggle_button.setIconName("chevron-down" if expanded else "chevron-right")
         self.toggle_button.setAccessibleDescription("Unfolded" if expanded else "Folded")
         self.body.setVisible(expanded)
+        self.expanded_changed.emit(expanded)
         self._sync()
 
     def body_height(self, width: int) -> int:
@@ -317,7 +343,9 @@ class SearchOptions(QWidget):
         summary = "" if self._expanded else self.summary_words()
         self.summary.setText(summary)
         self.summary.setVisible(bool(summary))
-        self.reset_button.setVisible(not self._expanded and not self.is_default())
+        reset = not self._expanded and not self.is_default()
+        self.reset_button.setVisible(reset)
+        self.head.setVisible(reset)
         self.layout_changed.emit()
 
     def _sync_parts(self) -> None:
@@ -335,13 +363,15 @@ class SearchOptions(QWidget):
             switch.setEnabled(allowed)
             if not allowed:
                 blocked.append(part)
+        other = {("arms",): "legs", ("legs",): "arms"}.get(tuple(blocked))
         if nothing_out:
             text = EVERY_PART_COUNTS
-        elif blocked and (person is None or all(can_ignore(person, frozenset(), part) for part in blocked)):
-            text = NOT_BOTH  # the input could do without either one, not without both
+        elif other in chosen:  # only arms or only legs are locked, and the other is left out
+            text = NOT_BOTH
         elif blocked:
-            names = " or ".join(f"the {part}" for part in blocked)
-            text = f"This input shows too little of the body to leave out {names}."
+            out = [part for part in PARTS if part in chosen]
+            start = f"With {_parts_words(out).replace(' or ', ' and ')} left out, this" if out else "This"
+            text = f"{start} input shows too little of the body to leave out {_parts_words(blocked)}."
         else:
             text = ""
         self.parts_caption.setText(text)

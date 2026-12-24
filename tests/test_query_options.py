@@ -185,9 +185,8 @@ def test_the_same_object_comes_back_when_nothing_changes():
     assert adjust_query(person, QueryOptions(facing="front")) is person
     no_torso = _person(hidden=("left_shoulder",))
     assert adjust_query(no_torso, QueryOptions(facing="back")) is no_torso
-    bare = adjust_query(no_torso, QueryOptions(facing="back", ignored={"head"}))
-    np.testing.assert_array_equal(bare.joints3d, no_torso.joints3d)
-    assert bare.conf[JOINT_INDEX["left_eye"]] == 0.0
+    # nothing of them is scored, so nothing is left out either
+    assert adjust_query(no_torso, QueryOptions(facing="back", ignored={"head"})) is no_torso
 
 
 def test_options_reject_unknown_keys():
@@ -200,3 +199,11 @@ def test_options_reject_unknown_keys():
             QueryOptions(**bad)
     with pytest.raises(ValueError):
         can_ignore(PEOPLE["front"], frozenset(), "tail")
+
+
+def test_without_both_shoulders_nothing_can_be_left_out():
+    person = _person(hidden=("left_shoulder",))  # no torso frame: nothing of this person is scored
+    assert limbs_left(person) == 0
+    assert effective_ignored(person, frozenset({"head"})) == frozenset()
+    assert not can_ignore(person, frozenset(), "head")
+    assert adjust_query(person, QueryOptions(ignored=frozenset({"head"}))) is person

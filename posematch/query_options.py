@@ -11,8 +11,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from posematch.contract import CONF_THRESHOLD, JOINT_INDEX, Person
+from posematch.contract import JOINT_INDEX, Person
 from posematch.scoring import facing_of, params
+from posematch.scoring.frame import UPPER, own_torso_mode, torso_frame, visible_mask
 
 PARTS: tuple[str, ...] = ("arms", "legs", "head")
 # The joints that stop counting when a part is ignored. Shoulders and hips always stay: they
@@ -78,10 +79,14 @@ def _ignored_joints(ignored: frozenset[str]) -> list[int]:
 
 
 def limbs_left(person: Person, ignored: frozenset[str] = frozenset()) -> int:
-    """How many of the ten limbs this person alone can still offer with the parts `ignored`."""
-    with np.errstate(invalid="ignore"):
-        seen = (person.conf >= CONF_THRESHOLD) & np.isfinite(person.joints3d).all(axis=1)
-    seen[_ignored_joints(ignored)] = False
+    """How many of the ten limbs this person alone can still offer with the parts `ignored`; 0
+    when scoring cannot build a torso frame for them (both shoulders), as nothing is scored then."""
+    hidden = _ignored_joints(ignored)
+    joints = np.asarray(person.joints3d, dtype=np.float64)
+    seen = visible_mask(joints, person.conf)
+    if own_torso_mode(seen) is None or torso_frame(joints, seen, UPPER) is None:
+        return 0
+    seen[hidden] = False
 
     def has(*names: str) -> bool:
         return all(seen[JOINT_INDEX[n]] for n in names)

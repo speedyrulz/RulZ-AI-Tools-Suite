@@ -364,6 +364,7 @@ class ResultsPanel(QFrame):
         self._filters = ViewFilters()
         self._parts_left_out = False  # the result was scored with body parts left out
         self._counts: dict[str, int] | None = None
+        self._counting = False  # counted only while the chips show (the options are unfolded)
         self._chips: dict[str, Chip] = {}
         self._filled: tuple[str, list] | None = None  # the group the table shows, to skip a refill
         self._summary = ""
@@ -481,8 +482,14 @@ class ResultsPanel(QFrame):
         view.selectionModel().setCurrentIndex(self.model.index(row, 0), flags)
         bar.setValue(value)
 
+    def set_counting(self, on: bool) -> None:
+        """Whether the facing counts are wanted. Off, they are cleared, never left to go stale."""
+        self._counting = on
+        self._sync_counts()
+
     def _sync_counts(self) -> None:
-        counts = None if self._result is None else facing_counts(self._result.ranked, self._filters)
+        counts = (facing_counts(self._result.ranked, self._filters)
+                  if self._counting and self._result is not None else None)
         if counts != self._counts:
             self._counts = counts
             self.facing_counts_changed.emit(counts)
