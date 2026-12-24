@@ -60,6 +60,9 @@ WEBHOOK_FIELDS = ("kind", "source", "run", "job", "instance", "step", "metric", 
 USER_AGENT = "RulZ-Music-Trainer"  # MT: Discord refuses urllib's own ("Python-urllib/3.x") with a 403
 URL_NOTE = "The URL must start with http:// or https://."  # MT
 URL_SPACE_NOTE = "The URL must not contain spaces."  # MT
+URL_LOGIN_NOTE = "The URL must not hold a user name or password (user:password@...): it cannot be sent to."  # MT
+MOVED_NOTE = ("The service answered HTTP {code}: this address has moved, so nothing was posted. Use the address it moved to "
+              "(often the same one with https:// instead of http://).")  # MT
 URL_PORT_NOTE = "The URL's port is not a valid number."  # MT
 
 
@@ -108,6 +111,8 @@ def url_problem(url: str) -> str:
         return URL_NOTE
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
         return URL_NOTE
+    if "@" in parts.netloc:  # urllib cannot send to it, and its error would quote the password
+        return URL_LOGIN_NOTE
     try:
         parts.port
     except ValueError:  # MT: a port that is not a number in 0..65535
@@ -320,6 +325,22 @@ def event_key(event: dict) -> str:
 
 # ---- sending
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib follows a 301 or 302 with a GET without the message, and the page there answers 200. For an address that
+    moved (301, or a 302 to the same path) that is refused, so it is not taken for a message sent. A 303, or a 302 to
+    another path, is how some webhooks answer after they took the message: followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if code == 301 or (code == 302 and old.path.rstrip("/") == new.path.rstrip("/")):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_url(req, timeout: float = 10):
+    return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
+
+
 def _ascii(text: str) -> str:
     return text.encode("ascii", "replace").decode("ascii")
 
@@ -341,7 +362,7 @@ def _request(channel: dict, title: str, text: str, event: dict | None) -> urllib
                                   headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
 
 
-def send(channel: dict, title: str, text: str, opener: Callable = urllib.request.urlopen,
+def send(channel: dict, title: str, text: str, opener: Callable = open_url,
          timeout: float = 10, event: dict | None = None, sleep: Callable = time.sleep) -> tuple[bool, str]:
     """Post one text message to a channel. Retries twice on a network error, never raises, returns (ok, error text).
     The error text never holds the URL. MT: no pictures; a URL that is not http:// or https:// is refused."""
@@ -371,7 +392,7 @@ def send(channel: dict, title: str, text: str, opener: Callable = urllib.request
             if status < 500 and status != 429:
                 return False, last  # a wrong URL or a refusal does not get better by asking again
         except urllib.error.HTTPError as e:
-            last = f"The service answered HTTP {e.code}."
+            last = MOVED_NOTE.format(code=e.code) if 300 <= e.code < 400 else f"The service answered HTTP {e.code}."
             if e.code < 500 and e.code != 429:
                 return False, last
         except Exception as e:  # noqa: BLE001  (never raises)
@@ -388,7 +409,7 @@ class Notifier:
     file itself, every time (the Settings page may have changed it); a callable returning the normalized settings is
     accepted instead of a path. The last error per channel id is kept for the settings page."""
 
-    def __init__(self, settings_path, opener: Callable = urllib.request.urlopen, threaded: bool = True,
+    def __init__(self, settings_path, opener: Callable = open_url, threaded: bool = True,
                  sleep: Callable = time.sleep):
         if callable(settings_path):
             self.get_settings = settings_path

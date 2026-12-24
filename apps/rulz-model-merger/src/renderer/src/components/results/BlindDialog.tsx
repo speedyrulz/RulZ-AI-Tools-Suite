@@ -8,7 +8,7 @@ import { RESET_VIEW, isFavourite } from '../../lib/results'
 import { useBlind } from '../../stores/blind'
 import { protectImages, useGrid } from '../../stores/grid'
 import { toggleStar, useFavourites } from '../../stores/results'
-import { Button, Dialog } from '../ui'
+import { Button, Dialog, DialogMark } from '../ui'
 import { saveMix } from './actions'
 import { ZoomPane } from './CompareView'
 
@@ -224,6 +224,7 @@ export function BlindDialog({ job }: { job: GridJob }) {
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
           <DialogPrimitive.Content className="fixed inset-4 z-50 flex flex-col rounded-xl border border-border bg-panel focus:outline-none">
+            <DialogMark />
             <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3">
               <div className="min-w-0">
                 <DialogPrimitive.Title className="font-[family-name:var(--font-display)] text-base font-semibold">{ranking ? 'Blind pick ranking' : 'Blind pick'}</DialogPrimitive.Title>

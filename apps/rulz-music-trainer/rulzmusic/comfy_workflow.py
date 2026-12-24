@@ -94,7 +94,7 @@ class _Graph:
 def _int(value: Any, default: int, low: int, high: int) -> int:
     try:
         return max(low, min(high, int(round(float(value)))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

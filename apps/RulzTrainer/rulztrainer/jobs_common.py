@@ -243,7 +243,10 @@ class Waiting:
         if scoring():
             self.calm_since = time.monotonic()
             return "Waiting for the Score sample folders run in the Trainer to end."
-        data = self.q._read()
+        try:
+            data = self.q.snapshot(strict=True)  # (only looks: a damaged file is moved aside by who writes it)
+        except ValueError:
+            data = self.q.snapshot()
         waiting = [e.get("id") for e in data["waiting"] if isinstance(e, dict)]
         recent = data["recent"] if isinstance(data["recent"], list) else []
         seen = (tuple(waiting), len(recent), json.dumps(recent[:1] + recent[-1:], sort_keys=True, default=str))
@@ -259,7 +262,7 @@ def take_card(job: rj.Job, start, mine: str | None = None):
     again and calls start() under it. Answers what start() answers. Raises Stopped while it waits."""
     q = queue()
     w = Waiting(q, mine)
-    said, refused, clear = None, 0, False
+    said, refused, unread, clear = None, 0, 0, False
     while True:
         try:
             q.lock.__enter__()
@@ -272,12 +275,21 @@ def take_card(job: rj.Job, start, mine: str | None = None):
             continue
         refused = 0
         try:
-            why = w.reason()
-            if why is None and clear:  # the second clear look in a row
+            try:
+                why, unread = w.reason(), 0
+            except OSError:  # (the queue's file is held)
+                why, unread = None, unread + 1
+            if unread >= LOCK_TRIES:
+                raise rj.JobError("failed", "The Trainer's queue cannot be read, so nothing was started.", retry=True)
+            if why is None and clear and not unread:  # the second clear look in a row
                 job.check_stop()  # (a STOP that came while it looked: nothing is started)
                 return start(q)
         finally:
             q.lock.__exit__(None, None, None)
+        if unread:  # (runs may wait in it: this was no clear look)
+            clear = False
+            job.wait(LOOK)
+            continue
         clear = why is None
         if clear:
             job.wait(CLEAR)
