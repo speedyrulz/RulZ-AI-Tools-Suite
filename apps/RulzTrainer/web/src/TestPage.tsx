@@ -13,7 +13,7 @@ import { useSearch } from './nav'
 import { Swatch } from './TestLoras'
 import { StateBadge, TestPick } from './TestParts'
 import {
-  ADVICE_NOTE, ColRef, EXPORTS, GridColumn, LOOSE_NO_PICK, SOUP_NO_PICK, TestView, assignSlots, bestLine, blindDefaults, blindPath, blindProblem, cellMarks,
+  ADVICE_NOTE, COMPANION_NOTE, ColRef, companionLine, EXPORTS, GridColumn, LOOSE_NO_PICK, SOUP_NO_PICK, TestView, assignSlots, bestLine, blindDefaults, blindPath, blindProblem, cellMarks,
   cellScores, colKey, colLabel, colName, columnMark, columnMarks, contactText, framingText, gaveUpText, gridPages, headerNotes, isBase, isSuggested,
   orderColumns, pickBlocked, pickNote, progressPct, rowTitle, scoreText, shortPrompt, strengthText, suggestionLines, testPath, whenText, whereLabel,
   winnerLine
@@ -70,7 +70,7 @@ function StopDialog({ where, id, onClose, onStopped }: { where: string; id: stri
   )
 }
 
-function BlindColumns({ where, id, columns, onClose, onStart }: { where: string; id: string; columns: GridColumn[]; onClose: () => void; onStart: (a: Started) => void }) {
+function BlindColumns({ where, id, columns, extra, onClose, onStart }: { where: string; id: string; columns: GridColumn[]; extra: boolean; onClose: () => void; onStart: (a: Started) => void }) {
   const first = blindDefaults(columns)
   const [x, setX] = useState<ColRef | null>(first ? first[0] : null)
   const [y, setY] = useState<ColRef | null>(first ? first[1] : null)
@@ -84,7 +84,7 @@ function BlindColumns({ where, id, columns, onClose, onStart }: { where: string;
         const c = columns.find((k) => colKey(k) === e.target.value)
         if (c) set({ contestant: c.contestant, strength: c.strength })
       }}>
-        {columns.map((c) => <option key={colKey(c)} value={colKey(c)}>{colLabel(c)}</option>)}
+        {columns.map((c) => <option key={colKey(c)} value={colKey(c)}>{colLabel(c, extra)}</option>)}
       </select>
     </label>
   )
@@ -187,6 +187,8 @@ export function TestPage({ where, id }: { where: string; id: string }) {
   const [pick, setPick] = useState<{ cid: string; label: string; slot: number; note: string } | null>(null)
   const [openAt, setOpenAt] = useState<string | null>(null)
 
+  // "Also load" files: on in every column, strength 0 included. Before there are results (running, failed, lost) the spec names them
+  const extra = !!(v?.results ? v.results.companions : v?.spec.companions)?.length
   const slots = useMemo(() => (v ? assignSlots(v.spec.contestants, entries) : {}), [v, entries])
   // the one list of columns (grouped by contestant, then strength) that the headers, the cells, the viewer and the scores all draw from; a cell is read at the column's own index
   const ordered = useMemo(() => (v ? orderColumns(v.grid.columns, slots) : []), [v, slots])
@@ -203,10 +205,10 @@ export function TestPage({ where, id }: { where: string; id: string }) {
       const c = row.cells[o.index]
       if (!c) return
       keys.push(`${ri}:${o.index}`)
-      items.push({ url: c.img, caption: `${colLabel(o.col)}, ${rowTitle(row)}`, score: cellScores(c) || undefined })
+      items.push({ url: c.img, caption: `${colLabel(o.col, extra)}, ${rowTitle(row)}`, score: cellScores(c) || undefined })
     }))
     return { items, keys }
-  }, [v, ordered])
+  }, [v, ordered, extra])
   const openIndex = openAt == null ? -1 : viewer.keys.indexOf(openAt)
 
   const back = `/app/compare${search}`
@@ -272,6 +274,26 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                 {bestLine(v.results, v.spec.contestants) && <p className="cp-hint">{bestLine(v.results, v.spec.contestants)}</p>}
                 {suggestionLines(v.results).map((line, i) => <p key={line} className={i === 0 ? 'tr-suggest' : 'cp-hint'}>{line}</p>)}
                 {v.results.suggested && <p className="cp-hint">{ADVICE_NOTE}</p>}
+                {!!v.results.companions?.length && (
+                  <>
+                    <h2 className="tl-h">Also loaded</h2>
+                    {v.results.companions.map((c, i) => (
+                      <div key={`${c.name}${i}`}>
+                        <p className="cp-hint">{companionLine(c)}</p>
+                        {c.warning && <p className="tr-warn"><I.Warn className="rz-icon" aria-hidden />Warning: {c.warning}</p>}
+                      </div>
+                    ))}
+                    <p className="cp-hint">{COMPANION_NOTE}</p>
+                  </>
+                )}
+              </section>
+            )}
+
+            {!v.results && extra && (
+              <section className="rp-card tr-summary" aria-label="Also load">
+                <h2 className="tl-h">Also load</h2>
+                {v.spec.companions?.map((c, i) => <p key={`${c.name}${i}`} className="cp-hint">{c.name} at strength {c.strength.toFixed(2)}</p>)}
+                <p className="cp-hint">{COMPANION_NOTE}</p>
               </section>
             )}
 
@@ -296,7 +318,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                         <div key={`h${o.index}`} className="tr-head" data-first={o.first || undefined} style={{ borderTopColor: look.token }}>
                           <div className="tr-head__name">
                             {!isBase(c.strength) && <Swatch slot={o.slot} />}
-                            <b title={colName(c)}>{colName(c)}</b>
+                            <b title={colName(c, extra)}>{colName(c, extra)}</b>
                           </div>
                           <div className="tr-head__meta rz-tnum">
                             <span>Strength {strengthText(c.strength)}</span>
@@ -306,7 +328,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                             {c.framing && c.framing.counted > 0 && <span>Framing {framingText(c.framing)}</span>}
                             {columnMarks(c).map((m) => <span key={m} className="rz-badge rz-badge--sm rz-badge--warn"><I.Warn className="rz-icon" aria-hidden />{m}</span>)}
                           </div>
-                          {isBase(c.strength) ? <small className="rz-faint">The base model alone: nothing to pick</small> : (
+                          {isBase(c.strength) ? <small className="rz-faint">{extra ? 'The base model with the Also load files: nothing to pick' : 'The base model alone: nothing to pick'}</small> : (
                             <>
                               <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!!blocked} title={blocked ?? `Pick the file ${c.label} used, at strength ${strengthText(c.strength)}`} aria-label={`Pick this file: ${c.label} at ${strengthText(c.strength)}`}
                                 onClick={() => setPick({ cid: c.contestant, label: c.label, slot: o.slot, note: pickNote(c) })}>
@@ -330,8 +352,8 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                           return (
                             <div key={o.index} className="cp-cell tr-cell" data-state={cell ? 'at' : 'none'}>
                               {cell ? (
-                                <button type="button" className="cp-img" aria-label={`Open ${colLabel(c)}, ${rowTitle(row)}`} onClick={() => setOpenAt(`${ri}:${o.index}`)}>
-                                  <img src={cell.img} alt={`${colLabel(c)}, ${rowTitle(row)}`} loading="lazy" />
+                                <button type="button" className="cp-img" aria-label={`Open ${colLabel(c, extra)}, ${rowTitle(row)}`} onClick={() => setOpenAt(`${ri}:${o.index}`)}>
+                                  <img src={cell.img} alt={`${colLabel(c, extra)}, ${rowTitle(row)}`} loading="lazy" />
                                 </button>
                               ) : <div className="cp-none">{v.active ? 'Not made yet' : 'No picture'}</div>}
                               <div className="cp-cap rz-tnum">
@@ -361,7 +383,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                         const mark = columnMark(c)
                         return (
                           <tr key={o.index} data-winner={c.winner || undefined} data-best={c.best || undefined}>
-                            <th className="cv-left" scope="row">{!isBase(c.strength) && <Swatch slot={o.slot} />}<span className="cp-vname">{colName(c)}{c.kind === 'soup' && !isBase(c.strength) ? ' (soup)' : ''}</span></th>
+                            <th className="cv-left" scope="row">{!isBase(c.strength) && <Swatch slot={o.slot} />}<span className="cp-vname">{colName(c, extra)}{c.kind === 'soup' && !isBase(c.strength) ? ' (soup)' : ''}</span></th>
                             <td className="rz-tnum">{strengthText(c.strength)}</td>
                             <td className="rz-tnum">{scoreText(c.face)}</td>
                             <td className="rz-tnum">{scoreText(c.body)}</td>
@@ -396,7 +418,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
       </div>
 
       {stop && <StopDialog where={where} id={id} onClose={() => setStop(false)} onStopped={() => { setStop(false); t.reload() }} />}
-      {blind === 'choose' && v && <BlindColumns where={where} id={id} columns={columns} onClose={() => setBlind(null)} onStart={(a) => setBlind(a)} />}
+      {blind === 'choose' && v && <BlindColumns where={where} id={id} columns={columns} extra={extra} onClose={() => setBlind(null)} onStart={(a) => setBlind(a)} />}
       {blind && blind !== 'choose' && (
         <BlindView key={blind.session} start={blind}
           onClose={() => { setBlind(null); setVotesVersion((n) => n + 1) }}

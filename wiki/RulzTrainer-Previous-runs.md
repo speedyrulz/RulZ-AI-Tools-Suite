@@ -325,6 +325,15 @@ counted and what it did not check, and says so when no save beats the model with
 limits are not yet checked against many real tests. The winner is still the highest likeness. Older tests open and
 export as before.
 
+### Also load
+
+**Also load** adds up to four other LoRAs, each at a fixed strength (0 to 2), to every picture of a test: a detail or
+style LoRA you will use together with yours. The column without the LoRA has them too, so it shows what your LoRA adds
+on top of them. Results and exports name each file, its strength and how many of its layers matched the model; a partial
+match warns, and a file that matches nothing stops the test. OFT, DoRA, combined and GLoRA files cannot be added. This
+PC and one GPU only for now (not a vast.ai instance, not two GPUs). The scores include these files' effect, so they do
+not compare with the run's probes. Not yet run on a real GPU: compare with ComfyUI at the same strengths.
+
 Limits: runs that render video clips (`probe_frames` above 1) cannot be tested; two or more GPUs need plain LoRA, LoKr
 or LoHa files covering the same layers (GLoRA, OFT and DoRA files need one GPU); large models may not fit a 16 GB card
 (use an instance).
