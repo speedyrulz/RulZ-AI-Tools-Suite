@@ -31,7 +31,7 @@ const LINK = '120000'
 const onWindows = process.platform === 'win32'
 /** Windows and macOS take Readme.md and README.md for the same file. */
 const nameKey = (rel: string): string => (onWindows || process.platform === 'darwin' ? rel.toLowerCase() : rel)
-const codeOf = (e: unknown): string => String((e as NodeJS.ErrnoException | null)?.code ?? '')
+export const codeOf = (e: unknown): string => String((e as NodeJS.ErrnoException | null)?.code ?? '')
 const parentOf = (rel: string): string => rel.slice(0, Math.max(0, rel.lastIndexOf('/')))
 
 /** The folders a path is in, from the top. */
@@ -93,11 +93,12 @@ const runsLike = (st: Stats, held: Held): boolean => onWindows || !st.isFile() |
 
 /**
  * What sits where something has to come back, and the paths that need no writing: the very file is there already
- * (one restore points leave out, which the undo therefore kept). `sizes` are those of the contents by id.
+ * (one restore points leave out, which the undo therefore kept). `sizes` are those of the contents by id, `emptied` the
+ * folders stillToDo gives.
  */
-export async function inTheWay(root: string, changes: Change[], sizes: Map<string, number>): Promise<{ files: string[]; there: Set<string> }> {
+export async function inTheWay(root: string, changes: Change[], sizes: Map<string, number>, emptied: string[]): Promise<{ files: string[]; there: Set<string> }> {
   const leaving = new Set(changes.filter((c) => c.from && !c.to).map((c) => nameKey(c.path)))
-  const foldersLeaving = new Set([...leaving].flatMap(foldersOf))
+  const foldersLeaving = new Set([...[...leaving].flatMap(foldersOf), ...emptied.map(nameKey)])
   const files = new Set<string>()
   const there = new Set<string>()
   /** What a folder holds that does not leave. A folder without anything that leaves is named as a whole. */
@@ -135,8 +136,8 @@ export async function inTheWay(root: string, changes: Change[], sizes: Map<strin
       const st = await look(abs)
       if (!st) continue
       if (st.isDirectory()) {
-        // An empty folder here is one the owner made: restore points don't know those.
-        if ((await fs.readdir(abs)).length) await staying(c.path)
+        // An empty folder that does not leave is one the owner made: restore points don't know those.
+        if (foldersLeaving.has(nameKey(c.path)) || (await fs.readdir(abs)).length) await staying(c.path)
         else files.add(c.path)
       } else if (!leaving.has(nameKey(c.path))) {
         const same = (st.isSymbolicLink() || st.size === sizes.get(c.to.id)) && runsLike(st, c.to)
@@ -180,33 +181,72 @@ async function leftWaiting(root: string, name: string, like: string): Promise<{ 
   return folders.length ? { folders, files } : null
 }
 
-/**
- * The app can end in the middle of the writing. What is left to do then: without the files that are back already, and
- * with those that wait in the hidden folder as gone from their place. `begun` are the paths of both kinds.
- */
-export async function stillToDo(root: string, changes: Change[], name: string): Promise<{ changes: Change[]; begun: Set<string> }> {
-  const begun = new Set<string>()
-  const like = changes.map((c) => c.from ?? c.to)[0]?.id
-  const left = like ? await leftWaiting(root, name, like) : null
-  if (!left) return { changes, begun }
-  const waiting = new Set(left.files.flatMap((f) => f.ids))
-  const out: Change[] = []
-  for (const c of changes) {
-    const abs = join(root, c.path)
-    const st = (await notAFolder(root, c.path)) ? null : await look(abs)
-    if (st && c.to && runsLike(st, c.to) && (await holds(abs, c.to))) begun.add(c.path)
-    else if (!st && c.from && waiting.has(c.from.id)) {
-      begun.add(c.path)
-      if (c.to) out.push({ ...c, from: null })
-    } else out.push(c)
-  }
-  return { changes: out, begun }
-}
-
 /** Whether a path is written like this on the disk: Windows finds README.md at readme.md too. */
 async function spelledSo(root: string, rel: string): Promise<boolean> {
   for (const part of [...foldersOf(rel), rel]) if (!(await fs.readdir(join(root, parentOf(part)))).includes(basename(part))) return false
   return true
+}
+
+/** What is at a path of these changes, or null when nothing is or a folder above it is none. */
+function finder(root: string, changes: Change[]): (rel: string) => Promise<Stats | null> {
+  const seen = new Set<string>()
+  const twice = new Set(changes.map((c) => nameKey(c.path)).filter((k) => seen.size === seen.add(k).size))
+  return async (rel) => {
+    const st = (await notAFolder(root, rel)) ? null : await look(join(root, rel))
+    // Only the capital letters of a name differ: what is found there may be the other one of the two.
+    return st && twice.has(nameKey(rel)) && !(await spelledSo(root, rel)) ? null : st
+  }
+}
+
+/** What is left to do of a bring-back that was cut off (see stillToDo). */
+export interface LeftToDo {
+  changes: Change[]
+  /** The paths of the files that are back already, and of those that wait in the hidden folder. */
+  begun: Set<string>
+  /** The folders those waiting were in. They are to go when they are empty, as if the files left them now. */
+  emptied: string[]
+  /** What others put in a folder that has taken the place of a waiting file. */
+  strays: string[]
+}
+
+/**
+ * The app can end in the middle of the writing. What is left to do then: without the files that are back already, and
+ * with those that wait in the hidden folder as gone from their place.
+ */
+export async function stillToDo(root: string, changes: Change[], name: string): Promise<LeftToDo> {
+  const begun = new Set<string>()
+  const emptied = new Set<string>()
+  const strays: string[] = []
+  const like = changes.map((c) => c.from ?? c.to)[0]?.id
+  const left = like ? await leftWaiting(root, name, like) : null
+  if (!left) return { changes, begun, emptied: [], strays }
+  const waiting = new Set(left.files.flatMap((f) => f.ids))
+  const find = finder(root, changes)
+  const isBack = async (rel: string, st: Stats, to: Held): Promise<boolean> => runsLike(st, to) && (await holds(join(root, rel), to))
+  const coming = new Map(changes.flatMap((c) => (c.to ? [[nameKey(c.path), c.to] as const] : [])))
+  const foldersComing = new Set([...coming.keys()].flatMap(foldersOf))
+  const lookForStrays = async (dir: string): Promise<void> => {
+    for (const e of await fs.readdir(join(root, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`
+      const to = coming.get(nameKey(rel))
+      if (e.isDirectory() && foldersComing.has(nameKey(rel))) await lookForStrays(rel)
+      else if (!to || !(await isBack(rel, await fs.lstat(join(root, rel)), to))) strays.push(rel)
+    }
+  }
+  const out: Change[] = []
+  for (const c of changes) {
+    const st = await find(c.path)
+    // Its place can already be taken by the folder other files come back to.
+    const replaced = !!st?.isDirectory() && !c.to && foldersComing.has(nameKey(c.path))
+    if (st && c.to && (await isBack(c.path, st, c.to))) begun.add(c.path)
+    else if ((!st || replaced) && c.from && waiting.has(c.from.id)) {
+      begun.add(c.path)
+      if (replaced) await lookForStrays(c.path)
+      if (c.to) out.push({ ...c, from: null })
+      else for (const dir of foldersOf(c.path)) emptied.add(dir)
+    } else out.push(c)
+  }
+  return { changes: out, begun, emptied: [...emptied], strays }
 }
 
 /**
@@ -214,14 +254,10 @@ async function spelledSo(root: string, rel: string): Promise<boolean> {
  * project was saved with it; then only that is left to do.
  */
 export async function allBack(root: string, changes: Change[]): Promise<boolean> {
-  const seen = new Set<string>()
-  const twice = new Set(changes.map((c) => nameKey(c.path)).filter((k) => seen.size === seen.add(k).size))
+  const find = finder(root, changes)
   for (const c of changes) {
-    const abs = join(root, c.path)
-    let st = (await notAFolder(root, c.path)) ? null : await look(abs)
-    // Only the capital letters of a name differ: what is found there may be the other one of the two.
-    if (st && twice.has(nameKey(c.path)) && !(await spelledSo(root, c.path))) st = null
-    if (c.to ? !st || !runsLike(st, c.to) || !(await holds(abs, c.to)) : st && !st.isDirectory()) return false
+    const st = await find(c.path)
+    if (c.to ? !st || !runsLike(st, c.to) || !(await holds(join(root, c.path), c.to)) : st && !st.isDirectory()) return false
   }
   return true
 }
@@ -245,7 +281,7 @@ export function noBringBackText(why: NoBringBack): string {
   if (why.reason === 'in-the-way') return `Something else is now where files have to come back: ${files}. Move or rename it, then try again. Nothing was changed.`
   return why.files.length
     ? `This can't be brought back completely: these files could not be saved before the undo, or their saved copy is damaged: ${files}. Nothing was changed.`
-    : "What this undo took away is no longer saved, so it can't be brought back. Nothing was changed."
+    : "What I need for bringing this back is no longer saved, or it is damaged. Nothing was changed."
 }
 
 /** Something that ended the writing, in words the owner can read. `theirs`: a path another program changed meanwhile. */
@@ -259,10 +295,13 @@ class Stopped extends Error {
 }
 const changedNow = (rel: string): Stopped => new Stopped(`"${rel}" changed just now.`, rel)
 
+const FULL = new Set(['ENOSPC', 'EDQUOT'])
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
 function whyStopped(e: unknown): string {
   if (e instanceof Stopped) return e.message
-  if (codeOf(e) === 'ENOSPC' || codeOf(e) === 'EDQUOT') return 'the disk is full.'
-  return `the disk gave an error (${e instanceof Error ? e.message : String(e)}).`
+  if (FULL.has(codeOf(e))) return 'the disk is full.'
+  return `the disk gave an error (${messageOf(e)}).`
 }
 
 const LOCKED = new Set(['EBUSY', 'EPERM', 'EACCES'])
@@ -308,13 +347,15 @@ export class HalfWay extends Error {}
 const untouched = (why: string): Error => new Error(`Nothing was brought back: ${why} Your files are as they were before you tried.`)
 
 /** An error before the first write. */
-export const notStarted = (e: unknown): Error => untouched(whyStopped(e))
+export const notStarted = (e: unknown): Error =>
+  untouched(e instanceof Stopped || FULL.has(codeOf(e)) ? whyStopped(e) : `the saved work or your files could not be looked at now (${messageOf(e)}).`)
 
 /**
  * Makes exactly these changes. `saved` has the contents to put back, as files outside the project, by path. When a
- * step fails, all earlier ones are taken back; the error says whether that worked. `name` is that of the undo.
+ * step fails, all earlier ones are taken back; the error says whether that worked. `name` is that of the undo, `earlier`
+ * the folders an earlier try emptied.
  */
-export async function putBack(root: string, changes: Change[], saved: Map<string, string>, name: string): Promise<void> {
+export async function putBack(root: string, changes: Change[], saved: Map<string, string>, name: string, earlier: string[]): Promise<void> {
   const at = (rel: string): string => join(root, rel)
   /** A new folder each time: an earlier try may have left the only copy of a file in its own. */
   let aside = ''
@@ -375,7 +416,7 @@ export async function putBack(root: string, changes: Change[], saved: Map<string
     }
     // Folders that are empty by that go too, as restore points don't know empty folders.
     const needed = new Set(changes.filter((c) => c.to).flatMap((c) => foldersOf(c.path)))
-    const emptied = new Set(changes.filter((c) => c.from && !c.to).flatMap((c) => foldersOf(c.path)))
+    const emptied = new Set([...earlier, ...changes.filter((c) => c.from && !c.to).flatMap((c) => foldersOf(c.path))])
     for (const dir of [...emptied].filter((d) => !needed.has(d)).sort((a, b) => b.length - a.length)) {
       const gone = await fs.rmdir(at(dir)).then(() => true, () => false)
       if (gone) back.push(() => fs.mkdir(at(dir)))
@@ -398,7 +439,7 @@ export async function putBack(root: string, changes: Change[], saved: Map<string
     // Looked at again instead of trusted: what is said about the files has to be true.
     const wrong: string[] = []
     const files = new Set(changes.flatMap((c) => (c.from ? [nameKey(c.path)] : [])))
-    const folders = new Set([...files].flatMap(foldersOf))
+    const folders = new Set([...[...files].flatMap(foldersOf), ...earlier.map(nameKey)])
     for (const c of changes) {
       const reached = !(await notAFolder(root, c.path).catch(() => c.path))
       if (c.from) {

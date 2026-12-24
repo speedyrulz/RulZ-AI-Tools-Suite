@@ -432,12 +432,14 @@ export class ProjectSession {
   private nCtx = DEFAULT_CTX
   /** Notes the owner writes while the task runs. */
   private notes = new NoteQueue()
-  /** Undos whose saved files are not there now: no button until the project is opened again. */
+  /** Undos whose saved files are not there now: no button until the project is opened again, but the entry stays. */
   private lostUndos = new Set<string>()
   /** Git was not found when the project was opened: no button either, but nothing is lost. */
   private noGit = false
   /** Set while Undo, Redo or Delete change the project or its history, so nothing else starts meanwhile. */
   private busy: string | null = null
+  /** True while "Run again" puts files back (see restoring). */
+  private redoUndoing = false
   /** Ends the second look going on (its own Stop; task:stop is for tasks). */
   private reviewAbort: AbortController | null = null
   /** The second look going on, as the window shows it; null between them. */
@@ -521,11 +523,11 @@ export class ProjectSession {
   }
 
   /**
-   * True while an undo, or bringing one back, is at work. The files change before the project is saved with it, so the
-   * app should not end in between.
+   * True while an undo (also the one of "Run again"), or bringing one back, is at work. The files change before the
+   * project is saved with it, so the app should not end in between.
    */
   get restoring(): boolean {
-    return this.busy === UNDOING || this.busy === BRINGING_BACK
+    return this.busy === UNDOING || this.busy === BRINGING_BACK || this.redoUndoing
   }
 
   /** True once close() has been called. */
@@ -1007,11 +1009,11 @@ export class ProjectSession {
     await this.forgetUndos(list.slice(0, -MAX_UNDOS))
   }
 
-  /** What "Bring it back" can return, for the window: also when git is missing now, for the warning before a delete. */
+  /** What "Bring it back" can return, for the window: also when that can't be done now, for the warning before a delete. */
   private undosShown(): UndoInfo[] {
     const list = this.data.undos ?? []
-    if (!list.length || this.lostUndos.has(list.at(-1)!.point.id)) return []
     const infos = undoInfos(list, this.data.tasks)
+    if (list.length && this.lostUndos.has(list.at(-1)!.point.id)) return infos.map((u) => ({ ...u, lost: true }))
     return this.noGit ? infos.map((u) => ({ ...u, noGit: true })) : infos
   }
 
@@ -1116,8 +1118,12 @@ export class ProjectSession {
       const why = whyNotDelete(this.data.timeline, this.data.tasks, itemId, this.running)
       if (why) throw new Error(why)
       const item = this.data.timeline.find((i) => i.id === itemId)!
-      if (fromPhone && item.kind === 'user' && undosLostWith(this.undosShown(), item.taskId))
-        throw new Error('You undid this request, and its work can still be brought back, but not after deleting it. Delete it on your computer if you are sure. Nothing was deleted.')
+      const shown = this.undosShown()
+      if (fromPhone && item.kind === 'user' && undosLostWith(shown, item.taskId)) {
+        const now = shown.at(-1)!
+        const how = now.noGit || now.lost ? "You undid this request. I can't bring its work back right now. Even if that changes later, it can't come back" : 'You undid this request, and its work can still be brought back, but not'
+        throw new Error(`${how} after deleting it. Delete it on your computer if you are sure. Nothing was deleted.`)
+      }
       let gone: PdfAttachment[] = []
       let forgotten: UndoEntry[] = []
       if (item.kind === 'assistant') dropReply(this.data, itemId)
@@ -1184,7 +1190,12 @@ export class ProjectSession {
       if (pdfs.some(isImageAttachment)) await this.requireVision()
       const changed = task.files.length > 0 && !task.undone
       if (changed) {
-        await this.undoNow(task.id, true)
+        this.redoUndoing = true
+        try {
+          await this.undoNow(task.id, true)
+        } finally {
+          this.redoUndoing = false
+        }
         // The exchange goes too (or the model never had it), so the model has nothing left to be told about, unless the summary describes part of it.
         const range = exchangeRange(this.data.messages, task.id)
         if (range ? !this.data.messages[range.from].folded : neverSent(task)) dropNotesOf(this.data.notes, task.title)

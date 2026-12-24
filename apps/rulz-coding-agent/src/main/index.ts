@@ -819,10 +819,16 @@ async function main(): Promise<void> {
     assertIdle()
     return { s, before }
   }
+  /** Undo, "Run again" and "Bring it back" replace the files the app would run from. A second look only reads them. */
+  const assertFilesStay = (path: string): void => {
+    const s = requireSession(path)
+    if (s.busyWith && s.busyWith !== REVIEW_BUSY) throw new Error(`Wait for ${s.busyWith} to finish first.`)
+  }
   handle('run:state', (path) => requireRunner(path).get())
   handle('run:start', (path) => {
     if (shuttingDown) throw new Error('The app is closing.')
     github.assertIdle()
+    assertFilesStay(path)
     // Two copies on the screen would get in each other's way, and the owner could not tell which one is being clicked in.
     if (desktopCheckRunning()) throw new Error("I'm trying out your app right now. Wait until its window has closed, or press Stop, then run it.")
     const s = requireSession(path)
@@ -838,6 +844,7 @@ async function main(): Promise<void> {
     if (shuttingDown) throw new Error('The app is closing.')
     github.assertIdle()
     batch.assertIdle()
+    assertFilesStay(path)
     return requireRunner(path).openPreview()
   })
   handle('run:openInBrowser', (path) => {
@@ -1031,7 +1038,11 @@ async function main(): Promise<void> {
       // The task's own clean-up marks it stopped and saves; wait for that (leaving time for the
       // last save) before closing the session, which stops background commands and saves again.
       // An undo, or bringing one back, is waited for too: its files are changed before the project is saved with it.
-      while ((s.isRunning || s.restoring) && Date.now() < deadline - 500) await new Promise((r) => setTimeout(r, 50))
+      while ((s.isRunning || s.restoring) && Date.now() < deadline - 500) {
+        // Again: "Run again" starts its task once the files are back.
+        s.stop()
+        await new Promise((r) => setTimeout(r, 50))
+      }
       await s.close()
     }
     // switcher.cleanupDone(): a project closed just before (a switch still stopping its app or saving) is waited for too.

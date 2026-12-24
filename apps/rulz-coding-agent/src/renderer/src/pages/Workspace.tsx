@@ -525,7 +525,7 @@ function ReviewPlan({ taskId, running }: { taskId: string; running: boolean }) {
 
 /** "Bring it back" under the notice of the newest undo. Whether the files allow it is only looked at on the press. */
 function BringBack({ noticeId, waiting }: { noticeId: string; waiting: boolean }) {
-  const offered = useWorkspace((s) => s.undos.at(-1)?.notice === noticeId && !s.undos.at(-1)?.noGit)
+  const offered = useWorkspace((s) => s.undos.at(-1)?.notice === noticeId && !s.undos.at(-1)?.noGit && !s.undos.at(-1)?.lost)
   const busy = useWorkspace((s) => s.bringingBack)
   const reviewing = useWorkspace((s) => !!s.reviewing)
   const bringBack = useWorkspace((s) => s.bringBack)
@@ -644,6 +644,7 @@ function MessageActions({ item, copyText, onEdit, onRemember }: { item: Timeline
 
   const undosLost = useWorkspace((s) => (confirmDelete && isUser ? undosLostWith(s.undos, item.taskId) : 0))
   const noGit = useWorkspace((s) => !!s.undos.at(-1)?.noGit)
+  const lost = useWorkspace((s) => !!s.undos.at(-1)?.lost)
 
   const copy = (): void => {
     void navigator.clipboard.writeText(copyText)
@@ -709,7 +710,9 @@ function MessageActions({ item, copyText, onEdit, onRemember }: { item: Timeline
             </p>
             {undosLost > 0 && (
               <p className="text-warn">
-                You undid this request, and {noGit ? 'once I find Git for Windows again you can' : 'right now you can still'} bring its work back. After deleting it you can’t
+                {lost
+                  ? 'You undid this request, and right now I can’t bring its work back. Even if that changes later, after deleting it you can’t'
+                  : `You undid this request, and ${noGit ? 'once I find Git for Windows again you can' : 'right now you can still'} bring its work back. After deleting it you can’t`}
                 {undosLost > 1 ? ', and neither can you bring back what you undid before that' : ''}.
               </p>
             )}

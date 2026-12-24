@@ -432,6 +432,8 @@ export interface UndoInfo {
   tasks: string[]
   /** Git isn't found now, so there is no button; it is there again once git is. */
   noGit?: true
+  /** What it saved isn't there now, so there is no button. That can change until the request is deleted. */
+  lost?: true
 }
 
 export interface ProjectState {
