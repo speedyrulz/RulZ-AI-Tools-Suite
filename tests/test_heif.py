@@ -649,6 +649,9 @@ class Missing(unittest.TestCase):
                 heif.start_check()
             self.assertEqual(e.exception.code, 2)
             heif.start_check()  # the install failed: not again right away
+            soon = time.time() + 1  # as Windows' clock can make it look
+            os.utime(self.mark, (soon, soon))
+            heif.start_check()
             old = time.time() - heif.TRY_AGAIN - 60
             os.utime(self.mark, (old, old))
             with self.assertRaises(SystemExit):

@@ -23,7 +23,7 @@ os.environ.pop("RULZ_SESSION", None)
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from PySide6.QtCore import QEvent, QPointF, QSettings, Qt  # noqa: E402
-from PySide6.QtGui import QMouseEvent, QPixmap  # noqa: E402
+from PySide6.QtGui import QFont, QMouseEvent, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox  # noqa: E402
 
@@ -684,15 +684,21 @@ class HandTests(_Screen):
 
     def test_the_smallest_screen_shows_the_whole_picture(self):
         its = self.items(2)
-        dlg = self.dialog(its)
-        dlg.draw_btn.click()  # the longest note
-        dlg.resize(dlg.minimumSizeHint())
-        for _ in range(5):
-            app.processEvents()
-        self.assertGreaterEqual(dlg.panel.height(), dlg.preview.height())
-        self.assertGreaterEqual(dlg.preview.height(), dlg.preview.minimumHeight())
-        self.assertGreaterEqual(dlg.note.height(), dlg.note.heightForWidth(dlg.note.width()))
-        self.assertLess(dlg.note.geometry().bottom(), dlg.strip.geometry().top())
+        font = app.font()
+        self.addCleanup(app.setFont, font)
+        for percent in (100, 150):  # also in a wide font, where the note takes three lines
+            wide = QFont(font)
+            wide.setLetterSpacing(QFont.PercentageSpacing, percent)
+            app.setFont(wide)
+            dlg = self.dialog(its)
+            dlg.draw_btn.click()  # the longest note
+            dlg.resize(dlg.minimumSizeHint())
+            for _ in range(5):
+                app.processEvents()
+            self.assertGreaterEqual(dlg.panel.height(), dlg.preview.height())
+            self.assertGreaterEqual(dlg.preview.height(), dlg.preview.minimumHeight())
+            self.assertGreaterEqual(dlg.note.height(), dlg.note.heightForWidth(dlg.note.width()))
+            self.assertLess(dlg.note.geometry().bottom(), dlg.strip.geometry().top())
 
     def test_a_file_marked_changed_says_check_the_box(self):
         its = self.items(1)
