@@ -12,12 +12,14 @@ import {
   DEFAULT_STRENGTHS,
   TEST_PROMPTS_ID,
   againName,
+  extendedName,
   availableAxisKinds,
   draftFromAxis,
   effectiveCard,
   modeForSpec,
   samePrompts,
   newAxisDraft,
+  testProgress,
   toggleFile,
   type AxisDraft,
   type TestMode
@@ -53,6 +55,10 @@ interface TestsState {
   promptSetId: string
   /** The prompts of the test that was set up again; null = the list has no such choice. */
   testPrompts: string[] | null
+  /** The old test whose finished pictures the next test takes over; null = every picture is rendered. */
+  extending: { testId: string; name: string } | null
+  /** Counts up when the numbers the page shows for the extended test turned out to be old. */
+  previewAgain: number
   /** What Set up again could not bring back, one sentence each. */
   setupNotes: string[]
   /** LoRA files taken out of the choices because the server no longer has them. */
@@ -77,8 +83,13 @@ interface TestsState {
   load: () => Promise<void>
   setTests: (tests: TestStatus[]) => void
   takeFromCreate: (silent?: boolean) => boolean
-  /** Puts an old test back into the form, as copies, and opens the Test page on it. */
-  setUpAgain: (status: TestStatus) => Promise<void>
+  /** Puts an old test back into the form, as copies, and opens the Test page on it. With `extend`, the next run takes
+   *  over its finished pictures. */
+  setUpAgain: (status: TestStatus, extend?: boolean) => Promise<void>
+  /** Extend and Fill the gaps: the finished test in the form, its pictures kept. Nothing is started. */
+  extend: (testId: string) => Promise<void>
+  /** The form stays; it makes a normal test again. */
+  stopExtending: () => void
   dismissSetupNotes: () => void
   formShown: () => void
   setBase: (settings: JobSettings, source: string) => void
@@ -101,6 +112,9 @@ interface TestsState {
   setName: (name: string | null) => void
   /** With a person id, the pictures are scored against that person when they are done. */
   run: (spec: TestSpec, scorePersonId?: string) => Promise<boolean>
+  /** Runs the form as an extension of `testId`, which must still be the extended test. `render`: the number of new
+   *  pictures the page showed. */
+  runExtended: (testId: string, spec: TestSpec, render: number, scorePersonId?: string) => Promise<boolean>
   cancel: (testId: string) => Promise<void>
   remove: (testId: string) => Promise<void>
   savePromptSet: (set: Omit<PromptSet, 'id'> & { id?: string }) => Promise<boolean>
@@ -286,6 +300,11 @@ function freshForm(settings: JobSettings) {
   }
 }
 
+/** A test that left the list cannot be extended any more. */
+function stillThere(extending: TestsState['extending'], tests: TestStatus[]): TestsState['extending'] {
+  return extending && tests.some((t) => t.run.id === extending.testId) ? extending : null
+}
+
 /** The LoRA files the server has; an empty list means not known. */
 async function serverLoras(serverId: string | undefined): Promise<string[]> {
   try {
@@ -294,6 +313,8 @@ async function serverLoras(serverId: string | undefined): Promise<string[]> {
     return []
   }
 }
+
+const ASK_RENTAL = 'This test ran on a rental. A rental costs money while it runs, so the default card is chosen: choose the rental yourself if you want it.'
 
 /** The card a test ran on, when it can be chosen again, and what to say when it cannot. A rental costs money: it is
  *  chosen only when the test ran on it and it is still there. */
@@ -352,6 +373,8 @@ export const useTests = create<TestsState>()((set, get) => ({
   y: null,
   promptSetId: '',
   testPrompts: null,
+  extending: null,
+  previewAgain: 0,
   setupNotes: [],
   missingFiles: [],
   pickStem: false,
@@ -375,7 +398,7 @@ export const useTests = create<TestsState>()((set, get) => ({
     const waiting = new Set(tests.filter((t) => t.needsGrid).map((t) => t.run.id))
     set((s) => {
       const kept = Object.entries(s.gridErrors).filter(([id]) => waiting.has(id))
-      return { tests, gridErrors: kept.length === Object.keys(s.gridErrors).length ? s.gridErrors : Object.fromEntries(kept) }
+      return { tests, extending: stillThere(s.extending, tests), gridErrors: kept.length === Object.keys(s.gridErrors).length ? s.gridErrors : Object.fromEntries(kept) }
     })
     for (const t of tests) {
       if (!t.needsGrid) {
@@ -434,10 +457,10 @@ export const useTests = create<TestsState>()((set, get) => ({
 
   setBase: (settings, source) => {
     // the prompts of an old test go with its base; a saved set stays chosen
-    set((s) => ({ ...freshForm(settings), baseSource: source, promptSetId: s.promptSetId === TEST_PROMPTS_ID ? '' : s.promptSetId }))
+    set((s) => ({ ...freshForm(settings), extending: null, baseSource: source, promptSetId: s.promptSetId === TEST_PROMPTS_ID ? '' : s.promptSetId }))
   },
 
-  setUpAgain: async (status) => {
+  setUpAgain: async (status, extend = false) => {
     const spec = structuredClone(status.run.spec)
     const recipe = useCatalog.getState().recipes.find((r) => r.id === spec.base.recipeId)
     const mode = modeForSpec(spec)
@@ -480,7 +503,8 @@ export const useTests = create<TestsState>()((set, get) => ({
 
     const prompts = spec.prompts ?? []
     const saved = prompts.length > 0 ? get().promptSets.find((p) => samePrompts(p.prompts, prompts)) : undefined
-    const card = cardAgain(spec.gpu)
+    // extending is also how a test's failed pictures are made again: like a retry it never starts from a rental
+    const card = extend && isRentalId(spec.gpu) ? { card: null, note: ASK_RENTAL } : cardAgain(spec.gpu)
     if (card.note) notes.push(card.note)
 
     useGallery.getState().closeDetail()
@@ -492,7 +516,8 @@ export const useTests = create<TestsState>()((set, get) => ({
       testPrompts: prompts.length > 0 ? prompts : null,
       seeds: [...spec.seeds],
       card: card.card,
-      name: againName(spec.name, get().tests.map((t) => t.run.spec.name)),
+      name: (extend ? extendedName : againName)(spec.name, get().tests.map((t) => t.run.spec.name)),
+      extending: extend ? { testId: status.run.id, name: spec.name } : null,
       setupNotes: notes,
       formRequest: true
     })
@@ -538,6 +563,18 @@ export const useTests = create<TestsState>()((set, get) => ({
     }
     if (mode === 'checkpoints') await get().loadGroups(serverId)
   },
+
+  extend: async (testId) => {
+    const status = get().tests.find((t) => t.run.id === testId)
+    if (!status) return
+    if (testProgress(status).active > 0) {
+      get().showInTestPage(testId)
+      notifyInfo('This test is still being made. Extend it or fill its gaps when it is finished.')
+      return
+    }
+    await get().setUpAgain(status, true)
+  },
+  stopExtending: () => set({ extending: null }),
 
   dismissSetupNotes: () => set({ setupNotes: [], missingFiles: [] }),
   formShown: () => set({ formRequest: false }),
@@ -598,7 +635,8 @@ export const useTests = create<TestsState>()((set, get) => ({
   setSeeds: (seeds) => set({ seeds }),
   // what the last card did not have says nothing about this one
   setCard: (card) => set({ card, missingFiles: [] }),
-  setName: (name) => set({ name }),
+  // the default name may be the old test's own, so an extension goes back to a name of its own
+  setName: (name) => set((s) => ({ name: name ?? (s.extending ? extendedName(s.extending.name, s.tests.map((t) => t.run.spec.name)) : null) })),
 
   run: async (spec, scorePersonId) => {
     if (get().running) return false
@@ -616,6 +654,29 @@ export const useTests = create<TestsState>()((set, get) => ({
     }
   },
 
+  runExtended: async (testId, spec, render, scorePersonId) => {
+    if (get().running || get().extending?.testId !== testId) return false
+    set({ running: true })
+    try {
+      const status = await (scorePersonId ? api().tests.extend(testId, spec, render, scorePersonId) : api().tests.extend(testId, spec, render))
+      set((s) => ({ tests: [status, ...s.tests.filter((t) => t.run.id !== status.run.id)], focusTestId: status.run.id, extending: s.extending?.testId === testId ? null : s.extending }))
+      const n = testProgress(status).active
+      notifyInfo(
+        n === 0
+          ? `Made "${spec.name}" from ${status.cells.length} finished pictures. Nothing had to be rendered.`
+          : `Started "${spec.name}": ${n} new ${n === 1 ? 'picture' : 'pictures'}, ${status.cells.length - n} reused. The new ones are in the Queue.`
+      )
+      return true
+    } catch (e) {
+      // it may have been refused because the count changed: the page asks for the numbers of now
+      set((s) => ({ previewAgain: s.previewAgain + 1 }))
+      notifyError(e)
+      return false
+    } finally {
+      set({ running: false })
+    }
+  },
+
   cancel: async (testId) => {
     await guard(() => api().tests.cancel(testId))
   },
@@ -625,7 +686,12 @@ export const useTests = create<TestsState>()((set, get) => ({
       await api().tests.remove(testId)
       return true
     })
-    if (ok) set((s) => ({ tests: s.tests.filter((t) => t.run.id !== testId) }))
+    if (ok) {
+      set((s) => {
+        const tests = s.tests.filter((t) => t.run.id !== testId)
+        return { tests, extending: stillThere(s.extending, tests) }
+      })
+    }
   },
 
   savePromptSet: async (input) => {
