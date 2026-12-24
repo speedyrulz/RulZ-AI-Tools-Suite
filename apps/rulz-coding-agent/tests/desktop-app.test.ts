@@ -259,6 +259,11 @@ describe('an app that answers badly on purpose', () => {
     expect((await run('quit')).loadError).toMatch(/closed by itself before it showed a window \(code 3\)/)
     expect((await run('one-copy', [], {}, undefined, { onlyOneCopy: true })).loadError).toMatch(/only allows one copy.*probably open already/)
     expect((await run('exit', [SAVE])).notes.join()).toMatch(/closed during the steps/)
+    // On a busy computer an app needs a while to end after its last window.
+    const slow = await run('slow-exit', [SAVE])
+    expect(slow.notes.join()).toMatch(/closed during the steps/)
+    expect(slow.notes.join()).not.toMatch(/in the background/)
+    expect((await run('background', [SAVE])).notes.join()).toMatch(/no open window any more, but it was still running in the background/)
     expect((await run('exit', [SAVE, SAVE])).steps).toMatchObject([{ status: 'done', notes: ['the app closed'] }, { status: 'failed', error: 'the app had closed' }])
     expect((await run('crash', [SAVE])).crashed).toMatch(/stopped unexpectedly \(code 7\)/)
     const missing = await checkDesktopApp(target({ program: join(root, 'gone') }), 0, undefined, [], { forTests: { anyProgram: true } })

@@ -56,6 +56,10 @@ const evaluate = (expression) => {
   if (expression.includes("'unknown step'")) {
     saved++
     if (mode === 'exit') process.exit(0)
+    if (mode === 'slow-exit' || mode === 'background') {
+      event('Target.detachedFromTarget', { sessionId: 'S1', targetId: 'T1' })
+      if (mode === 'slow-exit') setTimeout(() => process.exit(0), 2500)
+    }
     if (mode === 'crash') process.exit(7)
     return { ok: true, notes: [] }
   }
