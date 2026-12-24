@@ -1118,6 +1118,7 @@ async function main(): Promise<void> {
   handle('dataset:mark', (id, itemId, patch) => datasets.mark(String(id), String(itemId), patch ?? {}))
   handle('dataset:markMany', (id, itemIds, from, to) => datasets.markMany(String(id), itemIds, from, to))
   handle('dataset:retry', (id, itemIds) => datasets.retry(String(id), Array.isArray(itemIds) ? itemIds.map(String).slice(0, 10000) : []))
+  handle('dataset:judge', (id, req) => datasets.judge(String(id), req))
   handle('dataset:delete', (id) => datasets.remove(String(id)))
   handle('dataset:export', async (id, opts) => {
     const run = await datasets.read(String(id))

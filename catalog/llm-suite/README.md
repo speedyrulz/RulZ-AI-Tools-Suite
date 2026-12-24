@@ -432,6 +432,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     be written again.
   - **Flags** (0.97.0): outputs that repeat another of the same input, open like a refusal or were cut off are flagged. The
     refusals can be rejected together, with Undo.
+  - **Judge…** (0.102.0) lets a model read the undecided outputs and suggest Keep or Reject with a reason. A suggestion is
+    never a verdict: you accept them one by one or all at once, with Undo. An OpenRouter judge first shows how many
+    outputs would be sent.
   - **Export training data…** writes three files into a new folder:
 
     | File | Holds |
