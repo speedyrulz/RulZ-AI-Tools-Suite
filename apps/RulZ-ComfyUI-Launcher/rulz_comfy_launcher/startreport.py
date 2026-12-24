@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .command import LOG_PREFIX
-from .textstream import _ANSI
+from .textstream import _ANSI, LineSplitter
 
 SEEN_SUFFIX = ".startreports.json"
 SLOWEST = 10
@@ -34,6 +34,8 @@ LINES_AFTER_READY = 500      # without a table by then, there is none
 
 _HEADER = "Import times for custom nodes:"
 _GUI_LINE = "To see the GUI go to:"
+_START_LINE = "Starting server"
+_ADDRESS = re.compile(re.escape(_GUI_LINE) + r"\s*(\S*)")
 _ROW = re.compile(r"^\s*(\d+(?:\.\d+)?) seconds( \(IMPORT FAILED\))?: (.+?)\s*$")
 _LEVEL = re.compile(r"^\s*\[(?:DEBUG|DETAIL|INFO|WARNING|ERROR|CRITICAL)\] ?")
 _TIME = re.compile(r"^\s*\[?\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?\]?(?: -)? ?")
@@ -48,6 +50,45 @@ _REASONS = (
     (re.compile(r"comfy_entrypoint in (.+) did not return a list of nodes"),
      "Its comfy_entrypoint did not return a list of nodes."),
 )
+
+
+FIRST, ADDRESS, AGAIN = "first", "address", "again"
+
+
+class StartWatch:
+    """Tells the starts of ComfyUI in one run apart: it can restart itself inside its process (ComfyUI-Manager does).
+
+    Each start prints "Starting server" once and then "To see the GUI go to: <address>" for each address it listens
+    on ("0.0.0.0,::" has two), and these lines can come in separate pieces. So an address line belongs to another
+    start when "Starting server" came since the last one, or when that address was there already."""
+
+    def __init__(self):
+        self._lines = LineSplitter()
+        self._announced = False
+        self._addresses: set[str] = set()
+
+    def feed(self, text: str) -> list[str]:
+        """One entry for each address line that is complete now: the FIRST of the run, one more ADDRESS of the same
+        start, or the server has started AGAIN."""
+        found = []
+        for line in self._lines.feed(text):
+            line = _ANSI.sub("", line).rstrip()
+            match = _ADDRESS.search(line)
+            if match is None:
+                self._announced = self._announced or line.endswith(_START_LINE)
+                continue
+            address, known = match.group(1), self._addresses
+            if not known:
+                kind = FIRST
+            elif self._announced or address in known:
+                kind = AGAIN
+                known.clear()
+            else:
+                kind = ADDRESS
+            known.add(address)
+            self._announced = False
+            found.append(kind)
+        return found
 
 
 def node_name(path: str) -> str:
@@ -157,7 +198,7 @@ class ReportParser:
             # ComfyUI ends the table with an empty log message (tagged like the rows).
             if self._rows and (tagged or not self._tagged):
                 self._complete()
-        elif _GUI_LINE in text or text.startswith("Starting server"):
+        elif _GUI_LINE in text or text.startswith(_START_LINE):
             self._complete()
         else:
             self._foreign += 1

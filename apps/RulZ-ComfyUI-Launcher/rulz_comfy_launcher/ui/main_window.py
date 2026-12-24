@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
 from .. import APP_NAME, __version__, control, httpcontrol, startup, winlaunch, winmem, wsl, wslmem
 from ..afterqueue import STOP as STOP_LATER
 from ..comfyapi import ServerStatus, StatusPoller
-from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, READY_PATTERN, build_introspection_script, diff_shell_env, instance_url,
+from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
                        launch_signature, merge_env, page_url, parse_env_dump, preview_command, resolve_least_gpu,
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
@@ -41,7 +41,7 @@ from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, Conf
                      default_config_dir)
 from ..notify import Notifier, autostart_refused_text
 from ..options import Catalog, builtin_catalog, parse_introspection_output
-from ..startreport import SeenStore, seen_path
+from ..startreport import AGAIN, SeenStore, StartWatch, seen_path
 from ..winmem import WinMemoryMonitor
 from ..wslmem import WslMemoryMonitor, is_low
 from . import theme
@@ -629,7 +629,7 @@ class MainWindow(QMainWindow):
         self.phone = PhoneAlerts(store.path, self)     # alerts to the phone, apart from the tray messages
         self.phone.problem.connect(self._on_alert_problem)
         # profile id -> (ready lines of this run so far, the end of the last output): a second one is a restart
-        self._ready_lines: dict[str, tuple[int, str]] = {}
+        self._ready_lines: dict[str, StartWatch] = {}
         self._status_interval_ms = STATUS_INTERVAL_MS
         self._statuses: dict[str, ServerStatus] = {}   # profile id -> last reading of a running server
         self._responding: dict[str, bool] = {}         # profile id -> False while it does not answer
@@ -2206,14 +2206,9 @@ class MainWindow(QMainWindow):
         return log
 
     def _watch_ready_line(self, profile_id: str, text: str):
-        """ComfyUI prints its ready line once for each start. Again in the same run, it has restarted itself
-        (ComfyUI-Manager does that), and the jobs that waited are gone."""
-        needle = READY_PATTERN.pattern
-        count, tail = self._ready_lines.get(profile_id, (0, ""))
-        text = tail + text
-        found = len(READY_PATTERN.findall(text))
-        self._ready_lines[profile_id] = (count + found, text[1 - len(needle):])
-        if found and count + found > 1 and profile_id in self._jobs:
+        """When ComfyUI has restarted itself (ComfyUI-Manager does that), the jobs that waited are gone."""
+        if (AGAIN in self._ready_lines.setdefault(profile_id, StartWatch()).feed(text)
+                and profile_id in self._jobs):
             self._jobs[profile_id].restarted()
 
     def _on_output(self, profile_id: str, text: str):

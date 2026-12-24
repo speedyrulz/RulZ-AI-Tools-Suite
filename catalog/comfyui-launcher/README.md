@@ -433,6 +433,7 @@ name through the Windows `nvidia-smi`; the numbers still go to `--cuda-device`.
 - **Progress** is shown on the configuration's row and in the header. **Cancel** gives the server its jobs back, and
   it keeps running. If anything is not certain (the server answers too slowly, a new job cannot be saved, a check of
   the restart fails), the server is not restarted, its jobs are put back, and the log and the status bar say why.
+  Close the launcher before the jobs are saved, and its question says which ones would be lost.
 - **After the restart** the jobs are queued by themselves once, when the new server has printed that it is ready. After
   a failed start, a crash, a Stop, or when the launcher was closed, they are not: the header then says "3 saved jobs",
   with **Queue again**, **Discard** and **Details**. Jobs of a deleted configuration are offered for the selected one.

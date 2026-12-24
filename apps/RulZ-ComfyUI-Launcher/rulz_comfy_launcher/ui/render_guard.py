@@ -621,7 +621,8 @@ class RenderGuard(QObject):
         busy = [i for i in self._live_ids()
                 if not window.rescue.may_stop(i)
                 and (known.get(i) == self._run_of(i)
-                     or (self._doubt(i, results[i]) if i in results else self.tracker.busy(i)))]
+                     or (self._doubt(i, results[i]) if i in results
+                         else self.tracker.busy(i) or window.rescue.sending(i)))]
         if not busy:
             self._stop_all_now()
             return

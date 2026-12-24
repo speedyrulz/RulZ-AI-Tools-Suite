@@ -622,6 +622,12 @@ class Book:
         """After ``stop_now``, until the old server has ended."""
         return self.ready and self._listening
 
+    @property
+    def leaving(self) -> bool:
+        """The jobs are on their way off the old server, which is going to be stopped. Not any more once they go back
+        to it (cancelled, or refused), from the first moment of that."""
+        return self._listening
+
     def by_id(self) -> dict[str, Saved]:
         return {j.id: j for j in self.jobs}
 

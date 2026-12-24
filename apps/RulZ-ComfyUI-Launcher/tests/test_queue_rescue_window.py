@@ -4,11 +4,12 @@ The window, the guard, the manager, the flows, the files and the HTTP connection
 local fake (test_rescue.FakeComfy over test_rescue_http.Web), the processes are fakes that say what the test wants."""
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
-from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox, QPushButton
+from PySide6.QtCore import QPoint, QRect, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox, QPushButton, QScrollArea, QWidget
 
 from rulz_comfy_launcher import detached, rescue, wininstance
 from rulz_comfy_launcher.awake import ES_CONTINUOUS
@@ -28,6 +29,10 @@ from test_rescue_http import web  # noqa: F401 - fixture
 REAL_ASK, REAL_EXEC = stop_dialogs.ask_when, QMessageBox.exec
 READY = "To see the GUI go to: http://127.0.0.1:8188\n"
 KINDS = ("wsl", "kept", "windows")
+# What one start of ComfyUI prints with "Listen on" 0.0.0.0,:: (server.py, start_multi_address).
+START_LINE = "\x1b[32m[INFO]\x1b[0m Starting server\n\n"
+IPV4 = "\x1b[32m[INFO]\x1b[0m To see the GUI go to: http://0.0.0.0:8188\n"
+IPV6 = "\x1b[32m[INFO]\x1b[0m To see the GUI go to: http://[::]:8188\n"
 
 
 class FakeKept(FakeServer):
@@ -234,13 +239,16 @@ def press(qapp, offer, act):   # noqa: F811
             QTimer.singleShot(10, run)
             return
         box = QApplication.activeModalWidget()
-        act(box, {b.text().replace("&", ""): b for b in box.findChildren(QPushButton)})
+        try:
+            act(box, {b.text().replace("&", ""): b for b in box.findChildren(QPushButton)})
+        finally:
+            box.reject()                                 # after an error; the test would hang
     before = {}
 
     def first():
         box = QApplication.activeModalWidget()
         button = next(b for b in box.buttons() if b.text().replace("&", "") == RESCUE_TEXT)
-        before.update(enabled=button.isEnabled(), text=box.informativeText())
+        before.update(enabled=button.isEnabled(), text=box.note.text())
     QTimer.singleShot(0, first)
     QTimer.singleShot(0, run)
     return REAL_ASK(None, "Restart 'A'?", "Text.", "Details.", "Restart now", True, offer), before
@@ -254,7 +262,7 @@ def test_the_real_question(qapp, make, monkeypatch, tick):   # noqa: F811
     offer, seen = rounds.rescue.offer(a.id), {}
 
     def act(box, buttons):
-        seen["text"] = box.informativeText()
+        seen["text"] = box.note.text()
         seen["primary"] = [t for t, b in buttons.items() if b.property("primary")]
         seen["default"] = box.defaultButton().text().replace("&", "")
         tick_box = box.findChild(QCheckBox)
@@ -264,13 +272,91 @@ def test_the_real_question(qapp, make, monkeypatch, tick):   # noqa: F811
         for _ in range(5):
             qapp.processEvents()             # the text has changed: the box has its new size after this
         places = [b.geometry() for b in box.buttons()]
-        assert len(places) == 4 and not any(a.intersects(b) for a in places for b in places if a is not b)
+        # With large fonts the test's own screen (800 pixels) can be narrower than the four buttons are.
+        fits = box.layout().totalMinimumSize().width() <= box.screen().availableGeometry().width()
+        assert len(places) == 4 and not (fits and any(a.intersects(b) for a in places for b in places
+                                                      if a is not b))
         buttons[RESCUE_TEXT].click()
     answer, before = press(qapp, offer, act)
     assert answer == RESCUE and offer.with_running == tick
     assert before["enabled"] is False and "Looking at the waiting jobs" in before["text"]
     assert "4 waiting jobs" in seen["text"] and seen["ticked"] is False
     assert seen["primary"] == ["When the queue is done"] and seen["default"] == "When the queue is done"
+
+
+class SlowOffer(queue_rescue.Offer):
+    """The look ends when the test says so, with the text and the answer that it wants."""
+
+    def __init__(self, words, can=True):
+        super().__init__("http://127.0.0.1:1")
+        self.words, self.can, self.ended = words, can, False
+
+    def begin(self):
+        pass
+
+    def end(self):
+        self.ended = True
+        self.changed.emit()
+
+    can_offer = can_save_running = property(lambda self: self.ended and self.can)
+
+    def text(self):
+        return self.words if self.ended else "Looking at the waiting jobs ..."
+
+
+LONG = "\n\n".join(["A long line about jobs that are always lost, with the reason and what to do about it. " * 3] * 6)
+
+
+@pytest.mark.parametrize("place", ["middle", "low", "high"])
+@pytest.mark.parametrize("words, can", [("Short.", True), ("Short.", False), (LONG, True), (LONG * 6, True)],
+                         ids=["short", "refused", "long", "too long for the screen"])
+def test_nothing_moves_when_the_look_ends(qapp, monkeypatch, words, can, place):   # noqa: F811
+    monkeypatch.setattr(QMessageBox, "exec", REAL_EXEC)
+    theme.ensure_theme(qapp, "dark")
+    screen = qapp.primaryScreen().availableGeometry()
+    window = QWidget()
+    window.setGeometry(screen.x() + 40, {"middle": screen.center().y() - 100, "low": screen.bottom() - 60,
+                                         "high": screen.y()}[place], 600, 40)
+    window.show()
+    offer, seen = SlowOffer(words, can), {}
+
+    def settle():
+        for _ in range(10):
+            qapp.processEvents()
+
+    def places(box):
+        clickable = [*box.buttons(), box.findChild(QCheckBox)]
+        assert all(w.isVisible() for w in clickable)
+        return {w.text(): QRect(w.mapToGlobal(QPoint(0, 0)), w.size()) for w in clickable}
+
+    def run():
+        box = QApplication.activeModalWidget()
+        try:
+            settle()
+            seen.update(before=places(box), height=box.height(), early=box.findChild(QCheckBox).isEnabled())
+            offer.end()
+            settle()
+            bar, note = box.findChild(QScrollArea).verticalScrollBar(), box.note
+            seen.update(after=places(box), grown=box.height() - seen["height"], text=note.text(),
+                        enabled=box.findChild(QCheckBox).isEnabled(), scrolls=bar.maximum() > 0,
+                        shown=box.findChild(QScrollArea).height(), need=note.heightForWidth(note.width()),
+                        whole=note.height() >= note.heightForWidth(note.width()), box=box.geometry())
+        finally:
+            box.reject()                                 # also after an error: the test would hang
+    QTimer.singleShot(0, run)
+    assert REAL_ASK(window, "Restart 'A'?", "Text.", "Details.", "Restart now", True, offer) == CANCEL
+    assert len(seen["before"]) == 5 and seen["after"] == seen["before"]
+    assert seen["early"] is False and seen["enabled"] == can
+    assert seen["text"] == words and seen["whole"]       # all of it is there, if need be by scrolling
+    assert seen["grown"] >= 0 and seen["box"].bottom() <= screen.bottom()
+    if screen.height() > seen["height"] + stop_dialogs.NOTE_ROOM + 2 * stop_dialogs.EDGE:
+        # Also at the end of the screen: the box opened higher, to have room for the text.
+        assert seen["shown"] >= min(seen["need"], stop_dialogs.NOTE_ROOM)
+    if len(words) > len(LONG):
+        assert seen["scrolls"]
+    if words == "Short.":
+        assert not seen["scrolls"]
+    window.deleteLater()
 
 
 def test_what_is_lost_is_listed(make):
@@ -554,6 +640,102 @@ def test_it_is_sent_once_whatever_the_server_prints(make):
     assert a.comfy.names() == ["j0", "j1", "j2", "j3"]
 
 
+@pytest.mark.parametrize("pieces", [
+    (START_LINE, IPV4, IPV6), (START_LINE + IPV4, IPV6), (START_LINE + IPV4 + IPV6,),
+    (START_LINE[:20], START_LINE[20:] + IPV4[:40], IPV4[40:] + IPV6[:30], IPV6[30:]),
+    (START_LINE, IPV4 + IPV6[:-3], IPV6[-3:])], ids=["three", "two", "one", "cut", "cut in the port"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_server_with_two_addresses(make, kind, pieces):
+    """It prints a ready line for each. The second one is not another start, whenever it comes."""
+    rounds, a = make(kind=kind)
+    in_phase(rounds, a, START)
+    hold(a, "POST", "/prompt")
+    for n, piece in enumerate(pieces):
+        a.say(piece)
+        if "GUI" in "".join(pieces[:n + 1]) and a.inst.state == State.STARTING:
+            a.inst.run()
+        rounds.wait(0.03)
+    assert a.phase == SEND
+    a.web.trouble = lambda method, path: None
+    a.web.release.set()
+    rounds.pump(lambda: not a.phase)
+    assert a.comfy.names() == ["j0", "j1", "j2", "j3"] and rounds.header() == ""
+    assert "restarted itself" not in log_text(rounds.r, a.profile)
+
+
+@pytest.mark.parametrize("earlier_run", [False, True])
+@pytest.mark.parametrize("kind", KINDS)
+def test_queue_again_and_a_second_address(make, kind, earlier_run):
+    """The user is quicker than the output: the server answers, and its own lines come after the click."""
+    rounds, a = make(kind=kind, comfy=FakeComfy(), start=False)
+    left_over(rounds, a, (rescue.OFF,) * 2)
+    if earlier_run:                                      # with the same lines
+        rounds.r.start(a.profile, State.STARTING)
+        a.say(START_LINE + IPV4 + IPV6)
+        a.inst.end(0)
+    rounds.r.start(a.profile, State.RUNNING)
+    rounds.w._refresh_header()
+    hold(a, "POST", "/prompt")
+    rounds.rescue.queue_again(rounds.rescue._own_books())
+    assert a.phase == SEND
+    for piece in (START_LINE, IPV4, IPV6):
+        a.say(piece)
+    assert a.phase == SEND
+    a.web.trouble = lambda method, path: None
+    a.web.release.set()
+    rounds.pump(lambda: not a.phase)
+    assert len(a.comfy.names()) == 2 and rounds.header() == ""
+
+
+SELF_RESTARTS = {
+    "one address": (IPV4, (START_LINE + IPV4,)),
+    "two addresses": (IPV4 + IPV6, (START_LINE, IPV4, IPV6)),
+    "cut in two": (IPV4 + IPV6, ("Restarting...\n" + START_LINE[:25], START_LINE[25:] + IPV4[:35], IPV4[35:])),
+    "another address": (IPV4, (START_LINE, IPV6)),
+    "without the start line": (IPV4 + IPV6, (IPV4,)),
+}
+
+
+@pytest.mark.parametrize("phase", [TAKE, BACK, SEND])
+@pytest.mark.parametrize("how", SELF_RESTARTS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_self_restart_is_noticed_in_every_phase(make, monkeypatch, kind, phase, how):
+    own, again = SELF_RESTARTS[how]
+    monkeypatch.setattr(sys.modules[__name__], "READY", START_LINE + own)
+    rounds, a = make(kind=kind)
+    in_phase(rounds, a, phase)
+    a.say("got prompt\n")
+    assert a.phase == phase
+    for piece in again:
+        a.say(piece)
+    assert a.phase == "" and a.inst.state == State.RUNNING and a.saved()
+    assert log_text(rounds.r, a.profile).count("restarted itself") == 1
+
+
+def test_a_self_restart_of_a_server_of_an_earlier_launcher(make):
+    """Its own lines were printed long ago, and may never have been read here."""
+    rounds, a = make(kind="kept")
+    rounds.r.manager._runs[a.id] = 0
+    rounds.rescue._starts.clear()
+    in_phase(rounds, a, TAKE)
+    a.say(START_LINE + IPV4)
+    assert a.phase == "" and "restarted itself" in log_text(rounds.r, a.profile)
+
+
+def test_the_jobs_of_the_window_with_two_addresses(make, monkeypatch):
+    """The same lines tell the tray messages that the waiting jobs are gone."""
+    rounds, a = make(start=False)
+    rounds.r.start(a.profile, State.RUNNING)
+    told = []
+    monkeypatch.setattr(rounds.w._jobs[a.id], "restarted", lambda: told.append(1))
+    for piece in (START_LINE, IPV4, IPV6):
+        a.say(piece)
+    assert told == []
+    for piece in (START_LINE, IPV4, IPV6):
+        a.say(piece)
+    assert told == [1]
+
+
 def test_a_server_that_ends_while_it_gets_the_jobs(make):
     rounds, a = make()
     stopped(rounds, a)
@@ -738,6 +920,87 @@ def test_stop_while_the_jobs_go_back_asks(make, answer):
         assert sorted(a.saved()) == [rescue.OFF, rescue.UNSURE]
 
 
+def going_back(rounds, a, why):
+    """The take-off has ended without a restart, and the server is too slow to have any of its jobs back."""
+    in_phase(rounds, a, TAKE)
+    book, seen = rounds.rescue._work[a.id].book, []
+    if why == "cancel":
+        rounds.w._cancel_waiting(a.id)
+    else:
+        with a.web.lock:
+            a.comfy.add("paid", node="Paid")             # a job that cannot be saved: it gives up by itself
+
+    def trouble(method, path):
+        if (method, path) == ("GET", "/queue") and not book._listening:      # the first request of the way back
+            seen.append(1)
+            return "slow"
+    a.web.trouble = trouble
+    release, a.web.release = a.web.release, type(a.web.release)()
+    release.set()
+    rounds.pump(lambda: seen)
+    assert a.phase == TAKE and book.left and "j0" not in a.comfy.names()
+
+
+@pytest.mark.parametrize("answer", [CANCEL, NOW, LATER])
+@pytest.mark.parametrize("button", ["stop", "stop all"])
+@pytest.mark.parametrize("why", ["cancel", "gives up"])
+def test_the_running_job_is_not_given_up_any_more(make, why, button, answer):
+    """It was only given up for the restart, and there is none now."""
+    rounds, a = make()
+    going_back(rounds, a, why)
+    inst, boxes = a.inst, len(rounds.r.boxes.shown)
+    rounds.r.boxes.answers = [answer]
+    rounds.w._stop_current() if button == "stop" else rounds.w._stop_all()
+    assert len(rounds.r.boxes.shown) == boxes + 1 and inst.stops == int(answer == NOW)
+    a.web.trouble = lambda method, path: None
+    a.web.release.set()
+    if answer == NOW:
+        assert a.phase == "" and len(a.saved()) == 4
+        return
+    rounds.pump(lambda: not a.phase)
+    assert [n for n in a.comfy.names() if n != "paid"] == ["j0", "j1", "j2", "j3"]
+    assert inst.stops == 0 and (rounds.r.pending(a.profile) == "stop") == (answer == LATER)
+
+
+@pytest.mark.parametrize("button", ["stop", "stop all"])
+def test_stop_right_after_cancel_asks(make, button):
+    """The flow has not even noticed the cancel: it waits for an answer of the server."""
+    rounds, a = make()
+    in_phase(rounds, a, TAKE)
+    rounds.w._cancel_waiting(a.id)
+    boxes = len(rounds.r.boxes.shown)
+    rounds.r.boxes.answers = [CANCEL]
+    rounds.w._stop_current() if button == "stop" else rounds.w._stop_all()
+    assert a.phase == TAKE and len(rounds.r.boxes.shown) == boxes + 1 and a.inst.stops == 0
+
+
+def test_stop_all_while_a_take_off_turns_back_behind_the_look(make):
+    """At the click A needed no question. It does when B has been looked at, even if nothing renders on A."""
+    rounds, a, b = make("A", "B")
+    a.comfy.running.clear()
+    in_phase(rounds, a, TAKE)
+    looks = []
+    rounds.r.guard._look_at_all = lambda ids, done: looks.append((ids, done))
+    rounds.w._stop_all()
+    rounds.w._cancel_waiting(a.id)
+    rounds.r.guard.tracker.busy = lambda server_id: False
+    rounds.r.boxes.answers = [CANCEL]
+    looks[0][1]({i: (0, 0) for i in looks[0][0]})
+    rendering, _, others = rounds.r.boxes.shown[-1][2].partition("\n\n")
+    assert "'A' (" in rendering and "'A'" not in others and a.inst.stops == 0
+
+
+@pytest.mark.parametrize("phase", [BACK, "going back"])
+def test_stop_asks_while_the_jobs_go_back_even_if_nothing_renders(make, monkeypatch, phase):
+    rounds, a = make()
+    in_phase(rounds, a, BACK) if phase == BACK else going_back(rounds, a, "cancel")
+    monkeypatch.setattr(rounds.r.guard.tracker, "busy", lambda server_id: False)
+    boxes = len(rounds.r.boxes.shown)
+    rounds.r.boxes.answers = [CANCEL]
+    rounds.w._stop_current()
+    assert len(rounds.r.boxes.shown) == boxes + 1 and a.inst.stops == 0
+
+
 @pytest.mark.parametrize("answer", [CANCEL, NOW])
 def test_stop_while_the_new_server_gets_the_jobs_asks(make, answer):
     rounds, a = make()
@@ -887,6 +1150,51 @@ def test_closing_says_it(make):
     assert rounds.rescue.closing_text() == ""
     in_phase(rounds, a, TAKE)
     assert "waiting jobs of 'A'" in rounds.r.guard.closing_details()
+
+
+NOT_SAVED = "The waiting jobs of 'A' are not saved yet."
+OFFERED = "are offered when the launcher runs again"
+
+
+@pytest.mark.parametrize("phase", PHASES)
+@pytest.mark.parametrize("kind", KINDS)
+def test_closing_only_promises_what_is_true(make, kind, phase):
+    rounds, a = make(kind=kind)
+    in_phase(rounds, a, phase)
+    text = rounds.r.guard.closing_details()
+    assert (NOT_SAVED in text) == (phase == "nothing saved") and (OFFERED in text) == (phase != "nothing saved")
+    if phase == "nothing saved":
+        assert ("lost if the server stops now" in text) == (kind != "kept")
+        assert ("Exit leaves them on the server, which keeps running; Stop all and exit loses them." in text) == (
+            kind == "kept")
+    # And that is what an exit does.
+    rounds.rescue.interrupt(None)
+    assert bool(a.saved()) == (OFFERED in text)
+
+
+def test_closing_with_servers_in_different_phases(make):
+    rounds, a, b, c = make("A", "B", "C")
+    in_phase(rounds, a, "nothing saved")
+    in_phase(rounds, b, "nothing saved")
+    in_phase(rounds, c, STOP)
+    text = rounds.rescue.closing_text()
+    assert "jobs of 'A' and 'B' are not saved yet. They are lost if the servers stop now." in text
+    assert "jobs of 'C' are being saved" in text and OFFERED in text
+    kept = rounds.r.manager.detached_ids
+    rounds.r.manager.detached_ids = lambda: [b.id]
+    text = rounds.rescue.closing_text()
+    assert NOT_SAVED + " They are lost if the server stops now." in text
+    assert "jobs of 'B' are not saved yet. Exit leaves them" in text and "jobs of 'C' are being" in text
+    rounds.r.manager.detached_ids = kept
+
+
+def test_closing_says_nothing_when_no_job_is_left(make):
+    rounds, a = make()
+    in_phase(rounds, a, STOP)
+    book = rounds.rescue._work[a.id].book
+    for job in book.jobs:
+        book.set(job, rescue.GONE)
+    assert rounds.rescue.closing_text() == ""
 
 
 # ================================================================ the header

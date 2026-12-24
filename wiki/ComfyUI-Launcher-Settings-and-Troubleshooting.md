@@ -94,7 +94,8 @@ Alerts are sent only while the launcher runs, and one from just before you close
   RulZ Model Merger, jobs with paid ComfyUI API nodes, and jobs with a node or value the server does not describe
   clearly. The running job is only added when you tick it, and starts from the beginning.
 - While the jobs are saved, **Cancel** puts them back and the server keeps running. The same happens when something is not
-  certain, for example when the server answers too slowly; the log and the status bar say why.
+  certain, for example when the server answers too slowly; the log and the status bar say why. Close the launcher before
+  the jobs are saved, and its question says which ones would be lost.
 - Saved jobs are queued by themselves once, when the restarted server is ready. After a failed start, a crash, a **Stop** or
   an exit, the header shows them instead ("3 saved jobs") with **Queue again**, **Discard** and **Details**. A job that may
   have been rendered already is only queued again after a question that says so.

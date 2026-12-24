@@ -28,14 +28,14 @@ from datetime import datetime
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
-from ..command import READY_PATTERN
 from ..instance import State
-from ..rescue import (QUEUED, Book, LookFirst, Outcome, PutBack, Refused, RescueStore, Send, TakeOff,
+from ..rescue import (Book, LookFirst, Outcome, PutBack, Refused, RescueStore, Send, TakeOff,
                       render_client_ids)
 from ..rescuehttp import RescueRunner
+from ..startreport import AGAIN, FIRST, StartWatch
 from . import theme
 from .report_ui import ReportDialog
-from .stop_dialogs import RESCUE_TEXT
+from .stop_dialogs import RESCUE_TEXT, name_list
 from .widgets import ElidedLabel
 
 TAKE, STOP, START, BACK, SEND = "take", "stop", "start", "back", "send"
@@ -189,6 +189,7 @@ class QueueRescue(QObject):
         self._window = window
         self._session = secrets.token_hex(8)
         self._work: dict[str, _Work] = {}        # server id -> what is going on
+        self._starts: dict[str, StartWatch] = {}  # server id -> the starts seen in its run
         self._problems_hidden = False
         self.store = RescueStore(window.store.path)
         self.store.load()
@@ -229,20 +230,24 @@ class QueueRescue(QObject):
         return self._phase(server_id) in (TAKE, BACK, SEND)
 
     def sending(self, server_id: str) -> bool:
-        """It is getting jobs, so it is not idle whatever the last reading said."""
-        return self._phase(server_id) == SEND
+        """It is getting jobs (new, or its own back), so it is not idle whatever the last reading said."""
+        return self._phase(server_id) in (BACK, SEND) or self._going_back(server_id)
+
+    def _going_back(self, server_id: str) -> bool:
+        """The take-off was cancelled or has given up: there is no restart any more, and the server keeps running."""
+        work = self._work.get(server_id)
+        return (work is not None and work.phase == TAKE and bool(work.book.jobs)
+                and (work.cancelled or not work.book.leaving))
 
     def moving(self) -> str:
         """The name of a server that may be on its way out and in again, for a switch to wait for ("")."""
         return next((w.name for w in self._work.values() if w.phase in (TAKE, BACK)), "")
 
     def may_stop(self, server_id: str) -> bool:
-        """Stop needs no question: its jobs are in a file already, and the running one was given up. Not once the
-        server has got one of them back."""
-        if self._phase(server_id) != TAKE:
-            return False
-        jobs = self._work[server_id].book.jobs
-        return bool(jobs) and all(job.state != QUEUED for job in jobs)
+        """Stop needs no question: its jobs are in a file already, and the running one was given up for the restart.
+        That is only so while there is going to be a restart."""
+        return (self._phase(server_id) == TAKE and bool(self._work[server_id].book.jobs)
+                and not self._going_back(server_id))
 
     def before_stop(self, server_id: str | None = None) -> None:
         """Stop was pressed (None: Stop all). Where nothing is saved yet, the restart is dropped before the user
@@ -272,12 +277,26 @@ class QueueRescue(QObject):
         return work.text, _TIPS[work.phase], work.phase != BACK and not work.cancelled
 
     def closing_text(self) -> str:
-        names = [w.name for w in self._work.values() if w.phase != STOP or w.auto]
-        if not names:
-            return ""
-        quoted = " and ".join(f"'{name}'" for name in names)
-        return (f"The waiting jobs of {quoted} are being saved or queued again. After an exit, the jobs that are not "
-                "queued yet are offered when the launcher runs again.")
+        """For the question when the launcher closes: what happens to the jobs of each server that is worked on."""
+        keep_running = set(self._window.manager.detached_ids())
+        saved, lost, stay = [], [], []
+        for work in self._work.values():
+            if work.phase == TAKE and not work.book.jobs:
+                (stay if work.server_id in keep_running else lost).append(work.name)   # nothing is in a file yet
+            elif any(book.left for book in (work.book, *work.books)) and (work.phase != STOP or work.auto):
+                saved.append(work.name)
+        parts = []
+        if lost:
+            parts.append(f"The waiting jobs of {name_list(lost)} are not saved yet. They are lost if the "
+                         f"server{'s stop' if len(lost) > 1 else ' stops'} now.")
+        if stay:
+            many = len(stay) > 1
+            parts.append(f"The waiting jobs of {name_list(stay)} are not saved yet. Exit leaves them on the "
+                         f"server{'s, which keep' if many else ', which keeps'} running; Stop all and exit loses them.")
+        if saved:
+            parts.append(f"The waiting jobs of {name_list(saved)} are being saved or queued again. After an exit, the "
+                         "jobs that are not queued yet are offered when the launcher runs again.")
+        return "\n\n".join(parts)
 
     # -- the question ------------------------------------------------------------
     def offer(self, server_id: str) -> Offer | None:
@@ -390,7 +409,7 @@ class QueueRescue(QObject):
         elif not work.auto:
             self._end(work, "")                          # the user has been told, or the launcher closes
         else:
-            work.phase, work.tail, work.ready_line = START, "", False
+            work.phase, work.ready_line = START, False
             work.text = f"Restarting. {_jobs(left)} to queue again"
             self._refresh(work.server_id)
 
@@ -498,6 +517,7 @@ class QueueRescue(QObject):
 
     # -- the manager's signals -------------------------------------------------------
     def _on_output(self, server_id: str, text: str) -> None:
+        starts = self._starts.setdefault(server_id, StartWatch()).feed(text)
         work = self._work.get(server_id)
         if work is None:
             return
@@ -506,21 +526,24 @@ class QueueRescue(QObject):
         if work.phase == STOP:
             if work.saw(text, STOPPED_LINE):
                 work.stopped_line = True
-        elif work.saw(text, READY_PATTERN.pattern):
-            if work.phase != START:
-                # In the middle of a run: ComfyUI has restarted itself (ComfyUI-Manager does that).
-                self._give_up(work, "The server restarted itself while its jobs were on their way.", notice=True)
-            elif self._window.manager.run_number(server_id) == work.run + 1:
+        elif work.phase == START:
+            if starts and self._window.manager.run_number(server_id) == work.run + 1:
                 work.ready_line = True
                 self._on_state(server_id)
+        elif AGAIN in starts or (FIRST in starts and not self._window.manager.run_number(server_id)):
+            # Of a server that an earlier launcher started (run 0), the lines of its own start may never have been
+            # seen here, but they are not still to come.
+            self._give_up(work, "The server restarted itself while its jobs were on their way.", notice=True)
 
     def _on_state(self, server_id: str) -> None:
-        work = self._work.get(server_id)
-        if work is None:
-            return
         manager = self._window.manager
         inst, number = manager.instance(server_id), manager.run_number(server_id)
         active = inst is not None and inst.active
+        if not active:
+            self._starts.pop(server_id, None)
+        work = self._work.get(server_id)
+        if work is None:
+            return
         if work.phase == STOP:
             if not active:
                 self._old_server_ended(work, inst)

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy,
-                               QWidget)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+                               QSizePolicy, QWidget)
 
 from . import theme
 from .widgets import ElidedLabel
@@ -18,21 +18,81 @@ RESCUE_TEXT = "Now, and queue the jobs again"
 RUNNING_TEXT = "Also queue the running job again. It starts from the beginning."
 
 
+NOTE_ROOM = 240        # points kept free below the box when it opens, for a note that gets longer
+NOTE_LEAST = 60
+EDGE = 12              # between the box and the end of the screen
+
+
 class _WideBox(QMessageBox):
     """Qt limits the width of a message box, on a screen of about 1100 points (1920 pixels at 175 %) to less than
-    four buttons need: they overlapped. It does so when it is shown and at each change of its content."""
+    four buttons need: they overlapped. It does so when it is shown and at each change of its content.
+
+    It can have a note below its buttons whose text changes while it is open. Only the lower end of the box moves
+    then: every button stays where it is. A note that is too long for the screen scrolls."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.note: QLabel | None = None
+        self._area: QScrollArea | None = None
+        self._width = 0                    # with a note: kept from the moment it is shown
+
+    def add_note(self, text: str) -> None:
+        """The last step before it is shown: Qt makes the layout again when anything else is added."""
+        self.note = QLabel(text)
+        self.note.setTextFormat(Qt.TextFormat.PlainText)
+        self.note.setWordWrap(True)
+        self.note.setContentsMargins(0, 6, 0, 0)
+        self.note.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self._area = QScrollArea()
+        self._area.setWidgetResizable(True)
+        self._area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._area.setWidget(self.note)
+        self._area.viewport().setAutoFillBackground(False)
+        self.note.setAutoFillBackground(False)
+        grid = self.layout()
+        grid.addWidget(self._area, grid.rowCount(), 0, 1, grid.columnCount())
+
+    def set_note(self, text: str) -> None:
+        self.note.setText(text)
+        self._fit()
 
     def event(self, event) -> bool:
+        if self._width and event.type() == QEvent.Type.LayoutRequest:
+            result = QDialog.event(self, event)      # not QMessageBox's own: it would choose a new width
+            self._fit()
+            return result
         result = super().event(event)
         if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.ShowToParent, QEvent.Type.Show):
             self.keep_width()
         return result
 
     def keep_width(self) -> None:
-        layout = self.layout()
-        need = min(layout.totalMinimumSize().width(), self.screen().availableGeometry().width())
-        if self.isVisible() and self.width() < need:
+        if not self.isVisible() or self._width:
+            return
+        layout, screen = self.layout(), self.screen().availableGeometry()
+        need = min(layout.totalMinimumSize().width(), screen.width())
+        if self.note is not None:
+            self._width = max(self.width(), need)
+            self._fit()
+            top = screen.bottom() - EDGE - NOTE_ROOM - self.height()
+            if self.y() > top:
+                self.move(self.x(), max(top, screen.top() + EDGE))
+                self._fit()
+        elif self.width() < need:
             self.setFixedSize(need, layout.totalHeightForWidth(need) if layout.hasHeightForWidth() else self.height())
+
+    def _fit(self) -> None:
+        """The height that the note needs, as far as the screen has room below the buttons."""
+        if not self._width:
+            return
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        need = self.note.heightForWidth(self._width - margins.left() - margins.right())
+        self._area.setFixedHeight(need)
+        rest = layout.totalHeightForWidth(self._width) - need
+        room = self.screen().availableGeometry().bottom() - EDGE - self.geometry().top() - rest
+        self._area.setFixedHeight(min(need, max(room, NOTE_LEAST)))
+        self.setFixedSize(self._width, layout.totalHeightForWidth(self._width))
 
 
 def ask_when(parent, title: str, text: str, details: str, now_text: str, can_wait: bool = True,
@@ -52,28 +112,28 @@ def ask_when(parent, title: str, text: str, details: str, now_text: str, can_wai
     rescue = running = None
     if offer is not None:
         rescue = box.addButton(RESCUE_TEXT, QMessageBox.ButtonRole.ActionRole)
-
+        running = QCheckBox(RUNNING_TEXT)
+        box.setCheckBox(running)
+    cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+    if offer is not None:
         def show() -> None:
-            # Nothing is added or taken away in the row of buttons, so none moves under the mouse.
-            nonlocal running
-            box.setInformativeText(f"{details}\n\n{offer.text()}")
+            # The buttons and the tick box are there from the start, and the text that changes is below them:
+            # nothing moves or appears under the mouse when the look ends.
+            box.set_note(offer.text())
             rescue.setEnabled(offer.can_offer)
-            if offer.can_save_running and running is None:
-                running = QCheckBox(RUNNING_TEXT)
-                box.setCheckBox(running)
-            box.keep_width()
+            running.setEnabled(offer.can_save_running)
 
+        box.add_note("")
         show()
         offer.changed.connect(show)
         offer.begin()
-    cancel = box.addButton(QMessageBox.StandardButton.Cancel)
     box.setDefaultButton(later if later is not None else cancel)
     box.setEscapeButton(cancel)
     box.exec()
     clicked = box.clickedButton()
     if offer is not None:
         offer.changed.disconnect(show)
-        offer.with_running = running is not None and running.isChecked()
+        offer.with_running = running.isChecked()
     box.deleteLater()   # a child of the window: it would stay until the launcher closes
     if rescue is not None and clicked is rescue:
         return RESCUE
