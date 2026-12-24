@@ -521,6 +521,7 @@ class WritingTests(_Base):
         gate = threading.Event()
         self.addCleanup(gate.set)
         w = self.window()
+        writer = w.remember._writer
         real = session.imageio.write_atomic
         with mock.patch.object(session.imageio, "write_atomic", lambda *a: (gate.wait(30), real(*a))), \
                 mock.patch.object(remember, "CLOSE_WAIT", 0.2):
@@ -532,6 +533,7 @@ class WritingTests(_Base):
             self.assertTrue(lock.taken_elsewhere())  # what may still land must not land on another window's list
             gate.set()
             self.assertTrue(w.remember._lock is not None)
+            self.assertTrue(writer.wait(20))  # Windows can't delete the folder while it writes there
         w.remember._lock.release()
 
     def test_closing_with_a_change_a_moment_ago(self):
