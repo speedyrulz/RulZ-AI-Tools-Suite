@@ -19,7 +19,7 @@ import requests
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
 
-from captioner import backend, config, jobs, placeholders, rulz_job as rj
+from captioner import backend, check, config, jobs, placeholders, rulz_job as rj
 
 import test_jobs
 
@@ -528,3 +528,31 @@ def test_the_whole_launcher_program_asks_once_for_each_picture(tmp_path):
     assert r.finish() == 0, r.stderr()[-3000:]
     assert [x["id"] for x in r.asked()] == ["0001", "0002", "0003"]
     assert not any("SECOND" in x["user"] for x in r.asked())
+
+
+# ------------------------------------------------------------------ joined answers and the caption check
+@pytest.mark.parametrize("first, second, want", [
+    ('A sign reads "Stop."', "Red paint", 'A sign reads "Stop." Red paint'), ("Tags:", "a, b", "Tags, a, b")])
+def test_join_after_a_quote_or_a_colon(first, second, want):
+    assert backend.join_replies(first, second) == want
+
+
+@pytest.mark.parametrize("text, cut", [
+    ("A dog runs across a park. The sun is low. dog, grass, collar", False),
+    ("A dog runs across a park. The sun is low. 1dog, grass, collar", False),
+    ("A dog runs across a park. The sun is low, and the", True),
+    ('A dog runs across a park. The sun is low. "Stop, says', True),
+    ("A dog runs across a park. The sun is", True)])
+def test_a_tag_list_after_sentences_is_not_cut_off(text, cut):
+    assert ("cut" in [code for code, _ in check.inspect(text)[0]]) == cut
+
+
+@pytest.mark.parametrize("bad, why", [("I'm sorry, I can't identify people.", "refusal"),
+                                      ("Sure, here are the tags: dog, park", "chat text")])
+@pytest.mark.parametrize("which", [1, 2])
+def test_a_refusal_or_chat_text_is_never_joined(tmp_path, model, bad, why, which):
+    p = _image(tmp_path / "a.png")
+    m = model(lambda n, user: bad if n == which else "Here is a dog in a park.")
+    j = Job().run([p], m.ep(), second=join())
+    assert not j.captions and len(j.failed) == 1
+    assert why in j.failed[0][1] and j.failed[0][1].startswith(("First", "Second")[which - 1])
