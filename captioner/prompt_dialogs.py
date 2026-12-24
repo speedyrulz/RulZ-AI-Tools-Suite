@@ -59,7 +59,6 @@ class RecaptionDialog(QDialog):
         if too_long > 0:
             self.long_box = QCheckBox(f"Also re-caption {too_long:,} that {'is' if too_long == 1 else 'are'} "
                                       "only too long")
-            self.long_box.setChecked(count == 0)  # nothing else to do: that is what was asked for
             lay.addWidget(self.long_box)
         note = QLabel("Their captions are replaced by new ones. Ctrl+Z in the main window takes the run back.")
         note.setWordWrap(True)

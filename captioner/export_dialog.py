@@ -230,6 +230,7 @@ class ExportDialog(QDialog):
         """Qt's first size is at most two thirds of the screen's height, which can be less than the wrapped texts need:
         they would be drawn over the table."""
         super().showEvent(e)
+        self._fit_rows()  # the boxes have their style only now
         need = min(self.layout().totalHeightForWidth(self.width()), self.screen().availableGeometry().height() - 40)
         if need > self.height():
             self.resize(self.width(), need)
@@ -352,7 +353,8 @@ class ExportDialog(QDialog):
         why = TRIGGER_WHY.get(why, "") if plan.files else ""
         self.trigger_note.setText(why)
         self.trigger_note.setVisible(bool(why))
-        return export.drop_trigger(plan, trigger) if self.trigger_box.isChecked() else plan
+        self._left_out = trigger if self.trigger_box.isChecked() else ""
+        return export.drop_trigger(plan, trigger) if self._left_out else plan
 
     def _trigger_toggled(self, on):
         self._want_trigger = on
@@ -381,14 +383,20 @@ class ExportDialog(QDialog):
                 spin.setToolTip("Repeat count: above 1 the folder is exported as N_name.")
                 spin.valueChanged.connect(lambda v, key=key: self._repeat_changed(key, v))
                 self.table.setCellWidget(r, 2, spin)
-                spin.ensurePolished()  # the new look's box is taller than a plain row
-                self.table.setRowHeight(r, max(self.table.rowHeight(r), spin.sizeHint().height()))
                 self.table.setItem(r, 3, QTableWidgetItem(name))
                 self.rows.append((key, spin))
+            self._fit_rows()
         else:
             for r, (key, shown, count, name) in enumerate(plan.folders):
                 self.table.item(r, 1).setText(f"{count:,}")
                 self.table.item(r, 3).setText(name)
+
+    def _fit_rows(self):
+        """The new look's repeat box is taller than a plain row."""
+        for r, (_key, spin) in enumerate(self.rows):
+            need = 1 + max(spin.sizeHint().height(), spin.minimumHeight())  # 1: the grid line
+            if self.table.rowHeight(r) < need:
+                self.table.setRowHeight(r, need)
 
     def _repeat_changed(self, key, value):
         if value > 1:
@@ -449,8 +457,13 @@ class ExportDialog(QDialog):
         if self._running():
             return
         if self.fresh:  # captions changed since the dialog was opened are exported as they are now
+            shown = self._left_out
             self.set_items(self.fresh())
             self._busy_at_open = self._live_state()[0]
+            if self._left_out != shown and not self._error():  # what the box said is not what would be written now
+                self.error.setText("The trigger word changed since this was shown. Check its box above, then press "
+                                   "Export again.")
+                return
         if self._error():
             return
         parent, name = self.parent_dir(), self.dataset_name()
