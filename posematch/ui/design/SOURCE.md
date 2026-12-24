@@ -8,7 +8,8 @@
   unchanged.
 - `../assets/mark.png`, `mark-light.png`, `logo.png` and `logo-light.png` are copied unchanged
   from `guide\assets\Logos\` of the same folder.
-- Lucide icon path data in `../theme.py` comes from lucide-react 0.544.0 (ISC licence), through
+- Lucide icon path data in `../theme.py` comes from lucide-react 0.544.0 (ISC licence, and
+  MIT for the parts derived from Feather; both notices are in `THIRD_PARTY_NOTICES.md`), through
   the suite's `_research\trainer-ui-mocks\icons.js` and its `node_modules\lucide-react` package.
 
 To update the look, replace `tokens.json` with the newer guide copy; no colour is typed in Python.
