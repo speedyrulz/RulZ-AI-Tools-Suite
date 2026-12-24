@@ -180,7 +180,7 @@ import yaml
 from . import __version__
 from . import checkpoint as ckptio
 from . import config as rcfg
-from . import evals, prepare
+from . import evals, keepawake, prepare
 from .multi import twocopies as tcopies
 from .runlock import RunLock
 from .status import FINAL_STATES, STATUS_NAME, STOP_NAME, StatusWriter, rel_path, stop_requested
@@ -3437,10 +3437,12 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("--fit-check and --resume do not go together")
         if log.level == logging.NOTSET or log.level > logging.INFO:
             log.setLevel(logging.INFO)
-        return fit_check_main(a.config, job_dir=a.job_dir, out_path=a.out, device=a.device)
+        with keepawake.hold():
+            return fit_check_main(a.config, job_dir=a.job_dir, out_path=a.out, device=a.device)
     try:
         cfg = rcfg.load(a.config)
-        result = run(cfg, a.job_dir, resume=a.resume, device=a.device, started_at=process_start_time())
+        with keepawake.hold():  # main(), so the main thread: the request lives as long as the thread that made it
+            result = run(cfg, a.job_dir, resume=a.resume, device=a.device, started_at=process_start_time())
     except KeyboardInterrupt:
         log.error("interrupted")
         return 130

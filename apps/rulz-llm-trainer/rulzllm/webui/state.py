@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import presets
 from . import settings as settings_mod
 from .jobs import DataCheckJob, ExportJob, FitCheckJob, FitPlanJob, JobManager, TaskScoresJob, link_jobs
 from .runconfig import form_defaults
@@ -164,11 +165,26 @@ class AppState:
     gpu: dict[str, Any] | None = None
     gpus_loaded: bool = False
     gpus: list[dict[str, Any]] = field(default_factory=list)  # every card nvidia-smi lists (detect_gpus)
+    saved_form: dict[str, Any] = field(default_factory=dict)  # what the saved-form file holds, to write on change only
+    form_locked: bool = False  # the saved form could not be read: it stays as it is until the next start
+    loaded_notes: list[tuple[str, str]] = field(default_factory=list)  # for the Train page to show once
 
     def __post_init__(self) -> None:
         link_jobs(self.jobs, self.fit, self.export)
         if not self.form:
             self.form = form_defaults(str(self.settings.effective_output_dir()))
+            saved = presets.load_form()
+            self.form_locked = saved is None
+            self.form.update(saved or {})
+        self.saved_form = presets.clean(self.form)
+
+    def save_form(self) -> None:
+        """Keep the form for the next start, when it changed. A failed write is tried again at the next call."""
+        if self.form_locked:
+            return
+        now = presets.clean(self.form)
+        if now != self.saved_form and presets.save_form(now):
+            self.saved_form = now
 
     def save_settings(self) -> None:
         settings_mod.save(self.settings)

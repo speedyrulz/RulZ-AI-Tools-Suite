@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 
 SETTINGS_FILE = ".webui_settings.json"
 LOOKS = ("dark", "light")
+SWITCH = ("on", "off")  # a switch is stored as text: `load` keeps only strings
 SUITE_DIRNAME = "RulZ LLM Suite"
 
 
@@ -41,6 +42,7 @@ class Settings:
     output_dir: str = ""  # folder that holds the run folders; empty: <app folder>/output
     llama_cpp_dir: str = ""  # llama.cpp folder for the GGUF export; empty: <app folder>/llama.cpp, then LLM Suite's
     models_dir: str = ""  # where "Copy GGUF to folder" starts; empty: LLM Suite's modelsDir
+    keep_awake: str = "on"  # on | off: whether jobs started here ask Windows not to sleep (rulzllm.keepawake)
 
     def effective_output_dir(self) -> Path:
         # os.path.expanduser, not Path.expanduser: that raises for "~models" (a missing slash)
@@ -117,6 +119,8 @@ def load(folder: Path | None = None, *, strict: bool = False) -> Settings:
     s = Settings(**values)
     if s.theme not in LOOKS:
         s.theme = "dark"
+    if s.keep_awake not in SWITCH:
+        s.keep_awake = "on"
     return s
 
 

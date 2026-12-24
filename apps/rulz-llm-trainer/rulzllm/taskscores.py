@@ -41,6 +41,9 @@ follow it. Fields:
   pairs                  {paired, counts {both, neither, adapter_only, base_only, unpaired}, tasks [{taskId, attempt,
                          family, base, adapter, outcome}]}
 
+At the end of a comparable run the command line also says which of the tasks the run was trained on and whether the
+difference is more than chance (rulzllm.taskstats); the file does not keep that, it is worked out when shown.
+
 Exit codes: 0 done, 1 other errors, 2 LLM Suite not running, 3 unknown model, adapter or set, 4 another run is going on
 in LLM Suite, 5 a run did not finish.
 """
@@ -57,6 +60,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from . import keepawake, taskstats
 from .suite import (MAX_SCALE, SuiteBusy, SuiteClient, SuiteError, SuiteNotFound, SuiteNotRunning, SuiteTimeout, arm_of,
                     compare, models_dir_hint, suite_connection)
 
@@ -366,6 +370,20 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
         clear_stop(path)
 
 
+def _log_assessment(job: str, doc: dict) -> None:
+    """The honest reading of a comparable result (rulzllm.taskstats). The comparison file is complete by now, so
+    nothing here, not even Ctrl+C while the data files are read, changes it or the exit code."""
+    if not doc.get("comparable"):
+        return
+    try:
+        print("Checking which tasks this run was trained on ...", flush=True)
+        result = taskstats.assess((doc.get("pairs") or {}).get("tasks"), taskstats.training_tasks(job))
+        for line in taskstats.report_lines(result) if result else []:
+            print(line, flush=True)
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001
+        print(f"The training tasks were not checked ({type(e).__name__}: {e}).", flush=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m rulzllm.taskscores", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -386,6 +404,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--poll", type=float, default=5.0)
     p.add_argument("--timeout", type=float, default=None,
                    help="seconds each run may take (default: its tasks' time limits plus 15 minutes)")
+    p.add_argument("--no-verdict", action="store_true",
+                   help="do not say at the end which tasks the run was trained on and whether the difference is more "
+                        "than chance (that can read the training data again)")
     return p
 
 
@@ -404,16 +425,20 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         client = SuiteClient(args.url, args.api_key)
-        run_taskscores(args.job, model=args.model, adapter=args.adapter, set_id=args.set_id, per_family=args.per_family,
-                       seed=args.seed, attempts=args.attempts, minutes_per_task=args.minutes, max_tasks=args.max_tasks,
-                       scale=args.scale, client=client, out=args.out, poll=args.poll, timeout=args.timeout,
-                       log=lambda text: print(text, flush=True))
+        with keepawake.hold():  # LLM Suite does the work, but this process has to live to collect it
+            doc = run_taskscores(args.job, model=args.model, adapter=args.adapter, set_id=args.set_id,
+                                 per_family=args.per_family, seed=args.seed, attempts=args.attempts,
+                                 minutes_per_task=args.minutes, max_tasks=args.max_tasks, scale=args.scale,
+                                 client=client, out=args.out, poll=args.poll, timeout=args.timeout,
+                                 log=lambda text: print(text, flush=True))
     except TaskScoresError as e:
         print(str(e), file=sys.stderr)
         return e.code
     except SuiteError as e:  # the address
         print(str(e), file=sys.stderr)
         return 1
+    if not args.no_verdict:
+        _log_assessment(args.job, doc)
     return 0
 
 

@@ -10,6 +10,7 @@ next to that field.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -299,6 +300,11 @@ def to_yaml(raw: dict) -> str:
     return yaml.safe_dump(raw, sort_keys=False, allow_unicode=True, default_flow_style=False)
 
 
+def _no_clipping(cfg) -> bool:
+    """Whether a run's gradient clipping is off in a way the form's number field cannot say (null or .inf)."""
+    return cfg.train.max_grad_norm is None or math.isinf(cfg.train.max_grad_norm)
+
+
 def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     """The reverse: a config dict (a run's config.yaml) -> form values, so an earlier run's settings can be reused. Keys
     the form has no field for are ignored. `output_root` is the folder above the run folder."""
@@ -310,14 +316,17 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     form["sources"] = [{"path": s.path, "kind": s.kind} for s in cfg.data.sources] or form["sources"]
     d = cfg.data
     form.update(max_tokens=d.max_tokens, long_sessions=d.long_sessions, held_out_every=d.held_out.every,
-                held_out_ids=", ".join(d.held_out.ids), text_window=d.text_window, text_overlap=d.text_overlap)
+                held_out_ids=", ".join(str(i) for i in d.held_out.ids or []), text_window=d.text_window,
+                text_overlap=d.text_overlap)
     lo = cfg.lora
-    form.update(rank=lo.rank, alpha=lo.alpha, rslora=lo.rslora, exclude=", ".join(lo.exclude),
+    form.update(rank=lo.rank, alpha=lo.alpha, rslora=lo.rslora, exclude=", ".join(lo.exclude or []),
                 targets="all-linear" if lo.targets == "all-linear" else "custom",
                 target_list="" if lo.targets == "all-linear" else ", ".join(lo.targets))
     form.update({k: getattr(cfg.train, k) for k in (
         "epochs", "max_steps", "tokens_per_step", "lr", "warmup_steps", "schedule", "weight_decay", "max_grad_norm",
         "seed", "eval_every", "save_every", "keep_checkpoints")})
+    if _no_clipping(cfg):  # the field needs a number (see dropped_settings)
+        form["max_grad_norm"] = _defaults().train.max_grad_norm
     m = cfg.memory
     form.update(vram_limit_gb=m.vram_limit_gb, tile_mlp=m.tile_mlp, activation_offload=m.activation_offload,
                 block_swap=m.block_swap, loss=m.loss, ce_chunk=m.ce_chunk,
@@ -333,6 +342,27 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     return form
 
 
+def dropped_settings(cfg: rcfg.RunConfig, *, llama_cpp_dir: str | None = None) -> list[str]:
+    """What `cfg` sets that the form cannot carry, so `form_from_dict` leaves it behind, as sentences for the user.
+    `llama_cpp_dir` is what a new run gets from Settings: the same folder is no loss."""
+    out = []
+    if cfg.model.prepared_dir:
+        out.append(f"Not carried over: its prepared base folder (model.prepared_dir: {cfg.model.prepared_dir}). "
+                   "The new run uses the default folder.")
+    used = cfg.export.llama_cpp_dir
+    if used and (not llama_cpp_dir or Path(used) != Path(llama_cpp_dir)):
+        out.append(f"Not carried over: its llama.cpp folder (export.llama_cpp_dir: {used}). The new run uses the one "
+                   "from Settings.")
+    if _no_clipping(cfg):
+        out.append("Not carried over: gradient clipping was off (train.max_grad_norm: null or .inf). The form has it "
+                   f"at {_defaults().train.max_grad_norm}.")
+    ids = [str(i) for i in cfg.data.held_out.ids or []]
+    if _list(", ".join(ids)) != ids:
+        out.append("Some held-out ids hold a comma, semicolon, line break or outer spaces: check them on the Data "
+                   "page.")
+    return out
+
+
 def check_config_text(form: dict[str, Any], work_dir: str | Path, *, llama_cpp_dir: str | None = None) \
         -> tuple[str | None, ConfigProblem | None]:
     """The YAML a check (data check, fit plan, fit check) runs on: the form's config with `output_dir` pointing at the
@@ -342,5 +372,6 @@ def check_config_text(form: dict[str, Any], work_dir: str | Path, *, llama_cpp_d
 
 
 __all__ = ["BALANCE_CHOICES", "BASE_FORMAT_CHOICES", "ConfigProblem", "ConfigResult", "DEFAULT_VRAM_LIMIT_GB", "FIELD_OF", "FormError",
-           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "VRAM_LIMIT_NOTE", "build", "check_config_text", "eval_file_problem", "form_defaults", "form_from_dict", "problem_field",
+           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "VRAM_LIMIT_NOTE", "build", "check_config_text",
+           "dropped_settings", "eval_file_problem", "form_defaults", "form_from_dict", "problem_field",
            "to_raw", "to_yaml"]

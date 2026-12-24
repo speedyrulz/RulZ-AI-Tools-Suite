@@ -40,8 +40,9 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Sequence
 
+from .. import keepawake
 from ..runlock import HELD_ERRNOS, RUN_LOCK_FILE, is_held
-from .settings import app_dir, package_root
+from .settings import app_dir, load as load_settings, package_root
 
 try:  # a requirement of the app; the fallbacks below keep the module importable without it
     import psutil
@@ -433,7 +434,8 @@ def taskscores_command(run_dir: str | Path, adapter: str | Path, model: str, *, 
                        minutes_per_task: float = 5.0, out: str | Path | None = None) -> list[str]:
     """`python -m rulzllm.taskscores`: runs base vs base + adapter practice batches through LLM Suite."""
     cmd = [sys.executable, "-m", "rulzllm.taskscores", str(run_dir), "--adapter", str(adapter), "--model", str(model),
-           "--attempts", str(int(attempts)), "--minutes-per-task", str(float(minutes_per_task))]
+           "--attempts", str(int(attempts)), "--minutes-per-task", str(float(minutes_per_task)),
+           "--no-verdict"]  # the page works it out itself; the job would seem to run on while it reads the data
     if set_id:
         cmd += ["--set-id", str(set_id)]
     else:
@@ -795,7 +797,10 @@ class JobManager:
                     if append_log:
                         log.write(f"\n--- {mode or 'start'} {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode("utf-8"))
                         log.flush()
-                    proc = _popen(self.command(config, job_dir, **(kwargs or {})), self.cwd, log, self.env)
+                    # read at each start, so a change in Settings needs no restart of the WebUI
+                    off = {keepawake.ENV: "0"} if load_settings(self.folder).keep_awake == "off" else {}
+                    proc = _popen(self.command(config, job_dir, **(kwargs or {})), self.cwd, log,
+                                  {**off, **(self.env or {})})
             except OSError as e:  # the process could not be created: undo this start, say why
                 self._undo_start(job_dir, earlier, made_dir, config if made_config else None,
                                  log_path if made_log else None)

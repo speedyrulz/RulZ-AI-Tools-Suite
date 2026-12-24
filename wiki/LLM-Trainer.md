@@ -114,6 +114,20 @@ If a run was copied from another PC, the Monitor lists its checkpoints with a no
 folders are missing, and the Export page says they cannot be exported. A fit check or an export that takes too long can be
 ended with **Force stop**; nothing it had not finished is kept.
 
+### Using settings again
+
+- **Use these settings** on a run in the Monitor's list fills the Data and Train pages with that run's settings under a
+  new run name. The Train page then lists what could not come along (a data file that is gone, for example).
+- **Presets** on the Train page keep the model, longest sample, LoRA, training, memory, export and GPU settings under a
+  name. They never change the data sources or the held-out settings.
+- What you filled in on both pages is still there after the app restarts. **Reset to defaults** clears it.
+
+### Keeping the PC awake
+
+The trainer, the fit check, the export and Task scores ask Windows not to go to sleep while they run. The screen may still
+turn off, and closing a laptop lid or choosing Sleep still sleeps. Turn it off with **Keep the PC awake while a job
+runs** in **Settings**, or on the command line with `RULZLLM_KEEP_AWAKE=0`.
+
 ## Settings of a run
 
 The defaults suit an 8B model on a 16 GB card. The Train and Data pages write them as a YAML config into the run folder.
@@ -149,7 +163,7 @@ The defaults suit an 8B model on a 16 GB card. The Train and Data pages write th
 
 | Setting | YAML key | Default | Meaning |
 | --- | --- | --- | --- |
-| Epochs | `train.epochs` | 2 | Passes over the data. A fraction such as 0.5 works |
+| Epochs | `train.epochs` | 2 | Passes over the data. A fraction such as 0.5 works, and 0 when **Maximum steps** is set |
 | Maximum steps | `train.max_steps` | empty | Ends the run earlier when the epochs would take more steps |
 | Tokens per step | `train.tokens_per_step` | 16384 | Whole samples are packed into a step up to this many tokens |
 | Learning rate | `train.lr` | 0.0001 | How big each change is |
@@ -520,6 +534,19 @@ probe counts.
 - Both runs use the context length from the model's load settings in RulZ LLM Suite. A practice task takes many tool
   rounds, so give the model more context if it fits your cards.
 
+Below the scoreboards the page says **how much the result means**: a verdict (better, worse or too close to tell), and a
+warning when the set holds tasks the run was trained on, because solving those again proves little.
+
+<details>
+<summary>How the verdict is made</summary>
+
+The page looks up which tasks the run was trained on and groups the tasks into "Trained on", "Held out" and "Never in the
+data". The verdict comes from an exact paired test over the tasks that were never in the data, or over all tasks when
+there are none or it cannot tell. It needs p below 0.05, which takes at least 6 tasks that came out differently. A set of
+only trained tasks says little about new ones: create a new set with another seed.
+
+</details>
+
 <details>
 <summary>What you choose, and how tries count</summary>
 
@@ -533,14 +560,13 @@ task family.
   try in both runs, like a wrong answer or a run out of time. Errors and stopped tries do not count and make the runs not
   comparable.
 - **Comparable runs:** the two runs share one set, context length, tool-round limit and options. When they differ, or a
-  run did not finish, the page shows the two apart with the reason. When they are comparable it also shows how many tries
-  were solved by both, by neither, only with the adapter or only without it.
+  run did not finish, the page shows the two apart with the reason. When they are comparable it also lists
+  each try side by side: solved by both, by neither, only with the adapter or only without it.
 - **Stop** lets the tries under way finish, then ends the run. A run that is stopped part-way cannot be continued from
   the trainer; start the comparison again on the same set.
 - **The adapter** is given to the second run only, and RulZ LLM Suite never saves it in the model's settings.
 - **The result** is written to `<run>/taskscores/<id>.json` after every poll, so you can follow it.
-- **Small samples:** three tasks per family and two tries are a small sample. Read the gap between the two scoreboards
-  with that in mind.
+- **Small samples:** three tasks per family and two tries are a small sample, so the verdict is often "too close to tell".
 
 </details>
 
@@ -562,6 +588,7 @@ venv\Scripts\python -m rulzllm.taskscores <run folder> --model Qwen3-8B --adapte
 | `--max-tasks N` | At most this many tasks per try, spread over the families (default all) |
 | `--scale S` | The adapter's strength (default 1.0) |
 | `--out FILE` | The comparison file (default `<run>/taskscores/<id>.json`) |
+| `--no-verdict` | Leave out the check of the trained tasks and the verdict at the end |
 | `--url`, `--api-key` | Where RulZ LLM Suite listens (default: read from its settings, else `http://127.0.0.1:1234`) |
 | `--poll S` | Seconds between two looks at the run (default 5) |
 | `--timeout S` | Seconds each run may take (default: its tasks' time limits plus 15 minutes) |
@@ -675,6 +702,8 @@ The **Settings** page holds:
 
 - **Look:** dark or light.
 - **Output folder:** where run folders go. Empty means an `output` folder in the app's folder.
+- **Keep the PC awake while a job runs:** on by default, Windows only, for jobs started after you save. The screen may
+  still turn off.
 - **llama.cpp folder:** used for the GGUF adapter. Empty means the `llama.cpp` folder the installer made, then RulZ LLM
   Suite's engine folder. **Check this folder** shows what was found
   (the converter scripts `convert_lora_to_gguf.py` and `convert_hf_to_gguf.py`, and `llama-perplexity`).
@@ -690,6 +719,7 @@ The **Settings** page holds:
 | `RULZ_LLAMA_PERPLEXITY` | The full path of the `llama-perplexity` program for the logits check |
 | `RULZLLM_ALLOWED_HOSTS` | Extra host names the WebUI answers to while it listens on this PC only, separated by commas (for a reverse proxy or a hosts-file name). `*` turns the check off |
 | `RULZLLM_EVAL_BATCH_PAIRS` | `0` scores the two answers of a preference pair one at a time |
+| `RULZLLM_KEEP_AWAKE` | `0` lets Windows go to sleep while a job runs |
 | `RULZ_BACKGROUND` | `1` starts the WebUI without opening a browser tab |
 
 </details>
@@ -773,6 +803,16 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.10.0:** **Use settings again, and Task scores that say how much they mean.**
+  - **Use these settings** on every run in the Monitor starts a new run from an earlier run's settings, and says what
+    could not come along.
+  - **Presets** on the Train page, and a **Reset to defaults** button. The Data and Train pages keep what you filled in
+    after the app restarts.
+  - **Task scores** shows which tasks the run was trained on, held out or never saw, and gives a verdict (better, worse or
+    too close to tell) from a paired test. Comparisons you made earlier get it too.
+  - **The PC stays awake during a job** on Windows. There is a switch for it in Settings.
+  - **Epochs** can be 0 when **Maximum steps** is set.
+  - Old runs resume as before: tests now check that against a run made by 0.9.6.
 - **0.9.8:** **The logits check needs far less RAM, with the same numbers.** It reads the base from disk one layer at a time
   and no longer holds all of it in full precision, and llama.cpp no longer makes its own copy of the model in RAM: an 8B
   model now needs about 5 GB of free RAM, not 40. Most MoE models still load whole, as before.

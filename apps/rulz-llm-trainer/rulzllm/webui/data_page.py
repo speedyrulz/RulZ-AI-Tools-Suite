@@ -361,3 +361,4 @@ def build() -> None:
         look.on_change(on_look)
         refresh()
         ui.timer(1.0, refresh)
+        ui.timer(2.0, st.save_form)
