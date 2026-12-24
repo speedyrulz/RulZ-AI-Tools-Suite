@@ -883,8 +883,11 @@ export class GuidedScenes {
         const fileChanged = !!ap && file.hash !== ap.fileHash
         let journal = false
         if (fileChanged) {
-          const j = await readJournal(tx.root, `manuscript/${tx.ref.file}`).catch(() => null)
-          journal = !!j && lf(j.text) !== file.text
+          // Unsaved edits that cannot be read are there all the same, so they count.
+          journal = await readJournal(tx.root, `manuscript/${tx.ref.file}`).then(
+            (j) => !!j && lf(j.text) !== file.text,
+            () => true
+          )
         }
         const rec = disk.continuityDamaged ? null : disk.continuity
         const recId = disk.index ? recordApprovalId(disk.index) : null

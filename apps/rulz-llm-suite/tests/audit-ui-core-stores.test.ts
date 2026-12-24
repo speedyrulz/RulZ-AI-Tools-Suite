@@ -108,6 +108,41 @@ describe('window stores', () => {
     }
   })
 
+  it('read aloud: stopping and at once restarting a message plays the second reading', async () => {
+    const played: unknown[] = []
+    vi.stubGlobal('Audio', class {
+      play(): Promise<void> {
+        played.push(this)
+        return Promise.resolve()
+      }
+      pause(): void {
+        // Nothing to stop.
+      }
+    })
+    try {
+      const { useVoice } = await import('../src/renderer/src/stores/voice')
+      const answers: { resolve: (r: unknown) => void; reject: (e: Error) => void }[] = []
+      h.invoke.mockImplementation((channel: string) => (channel === 'voice:speak' ? new Promise((resolve, reject) => answers.push({ resolve, reject })) : Promise.resolve()))
+      const again = (): void => {
+        useVoice.getState().stop()
+        void useVoice.getState().speak('again', 'text')
+      }
+      void useVoice.getState().speak('again', 'text')
+      again()
+      again()
+      // The stopped readings end only now, one as done and one with an error.
+      answers[0].resolve({ ok: true })
+      answers[1].reject(new Error('stopped'))
+      await new Promise((r) => setTimeout(r, 0))
+      expect(useVoice.getState()).toMatchObject({ speakingId: 'again', preparing: true })
+      h.listeners.get('voice:audio')!({ id: 'again', part: 0, wav: new Uint8Array(4), last: true })
+      expect(played).toHaveLength(1)
+      useVoice.getState().stop()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it.each(['wbench:list', 'wbench:prompts'])('writing benchmark: prompts are not saved over a file that was not read (%s fails)', async (bad) => {
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined })
     vi.stubGlobal('window', { matchMedia: () => ({ matches: false, addEventListener: () => undefined }) })
