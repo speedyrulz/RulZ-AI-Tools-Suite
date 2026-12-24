@@ -125,6 +125,10 @@ Click **Launch** in the launcher, or double-click `start-windows.bat` (source in
 - **Include subfolders** is on by default.
 - A new library needs a name that is not in use. To add folders to a library you have, select it
   and click **Add**.
+- **New images:** the panel says how many images are new or changed since the last **Analyse**, for
+  example *12 new images, 3 changed*. It looks when you choose a library and when you come back to the
+  window (at most once a minute), and never analyses by itself. A folder or drive it cannot read is
+  named under the button. **Look for new images** in Settings turns this off.
 - The first run takes a while, depending on library size and engine. After **Stop**, click
   **Analyse** again to resume. Unchanged files are skipped on later runs.
 - **A folder that cannot be read** (for example a protected one on a drive) is skipped, and the
@@ -195,7 +199,7 @@ pose model.*
 ### Into ComfyUI
 
 Drag a result from the grid, or the reference from the compare view, onto ComfyUI's page. Or
-right-click it to copy or save it. The app never contacts ComfyUI and never changes a reference
+right-click it to copy or save it, or its **pose skeleton** for ControlNet. The app never contacts ComfyUI and never changes a reference
 file.
 
 <details>
@@ -203,6 +207,10 @@ file.
 
 - Right-click offers **Copy image**, **Copy path**, **Open folder** and **Save copy** to a folder
   (remembered). For a mirrored match there are also **Copy flipped image** and **Save flipped copy**.
+- **Pose skeleton** in that menu copies or saves the OpenPose picture that ControlNet reads, of the
+  matched person only (in the compare view, the person you picked there), as `<name>-pose.png`. A
+  mirrored match also offers it flipped. In the compare view a right-click on the input offers the
+  input's skeleton. It has no hands and no face, and a hidden limb is the model's guess.
 - A drag from the flipped view gives the flipped picture.
 - Saving never overwrites: a name that is taken gets `-2`, `-3`.
 - Flipped pictures a drag needs are kept under the data folder's `handover\` (the 10 newest) and
@@ -253,6 +261,7 @@ look).
 | **Engine and graphics card** | **NLF (GPU)** needs an NVIDIA card and uses only the card chosen. **RTMW3D-x (CPU only)** runs on the CPU |
 | **Unload time** | Unloads the model after this idle time (5 minutes by default) |
 | **Theme** | Dark or Light (the **Light mode** switch in the new look) |
+| **Look for new images** | Counts new and changed images of the chosen library (on by default). Turn it off if a library is on a slow drive |
 | **Clear saved results** | Deletes the saved poses and thumbnails of every library, for every engine, after a question |
 
 **Clear saved results** never touches your image files.
