@@ -17,7 +17,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
-from .jobs import HISTORY_LIMIT, JOBS_LIMIT, UNFILTERED_LIMIT, parse_history, parse_jobs
+from .jobs import HISTORY_LIMIT, JOBS_LIMIT, UNFILTERED_LIMIT, parse_history, parse_jobs, server_time
 
 _GIB = 1024 ** 3
 _DOT = chr(0xB7)
@@ -241,8 +241,9 @@ class StatusPoller(QObject):
     status = Signal(str, object)
     responding = Signal(str, bool)
     round_failed = Signal(str)
-    # (profile_id, list of jobs.Job, or None when the read failed): the answer to ``read_jobs``.
-    jobs = Signal(str, object)
+    # (profile_id, list of jobs.Job or None when the read failed, the server's time in ms or None): the
+    # answer to ``read_jobs``.
+    jobs = Signal(str, object, object)
 
     _PATHS = {"queue": "/prompt", "stats": "/system_stats"}
     _FULL_QUEUE = "/queue"
@@ -320,6 +321,7 @@ class StatusPoller(QObject):
         parsed = None
         if reply.error() == QNetworkReply.NetworkError.NoError and (code is None or int(code) == 200):
             parsed = _JOB_WAYS[way][1](_loads(reply.readAll().data()))
+        server_ms = server_time(reply.rawHeader("Date").data())
         reply.deleteLater()
         if way < _HISTORY_WAY and code in (404, 405):
             self._get_jobs(w, _HISTORY_WAY)
@@ -329,7 +331,7 @@ class StatusPoller(QObject):
             return
         if parsed is not None:
             w.jobs_way = way
-        self.jobs.emit(w.profile_id, parsed)
+        self.jobs.emit(w.profile_id, parsed, server_ms)
 
     # -- polling -----------------------------------------------------------
     def poll_now(self) -> None:

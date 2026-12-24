@@ -248,11 +248,11 @@ def test_old_jobs_are_not_new_and_a_queue_is_counted():
     assert run.new == []
     for i in range(13):                       # 65 s busy
         if i == 3:
-            run.history.append(done("a", 2_000_000))
+            run.history.append(done("a", 2_010_000))
         if i == 9:
-            run.history += [fail("b", 2_100_000), Job("c", CANCELLED, ended=2_100_001)]
+            run.history += [fail("b", 2_040_000), Job("c", CANCELLED, ended=2_040_001)]
         run.round(1, 2 if i < 6 else 1)
-    run.history.append(done("d", 2_200_000))
+    run.history.append(done("d", 2_060_000))
     run.idle(3)                               # 0, 5 and 10 s idle: not yet
     assert run.summaries == []
     run.idle(1)
@@ -402,7 +402,7 @@ def test_one_failure_message_a_minute():
     assert limit.take("a", 1) == 2
     clock.now += 1
     assert limit.take("a", 4) is None
-    limit.told_in_summary("a")
+    limit.forget("a")
     clock.now += 60
     assert limit.take("a", 1) == 0
 
@@ -627,7 +627,7 @@ def test_window_failures_are_held_back_and_counted_in_the_queue_message(rig, mon
 
 
 @pytest.mark.parametrize("settings, texts", [
-    ({"notify_job_failed": False}, ["Queue finished: 1 job, 1 failed, 10 s"]),
+    ({"notify_job_failed": False}, ["Queue finished: 1 job, 1 failed, 12 s"]),
     ({"notify_queue_done": False}, ["Job failed in KSampler: out of memory."]),
     ({"notify_job_failed": False, "notify_queue_done": False}, [])])
 def test_window_preferences_switch_the_messages_off(rig, settings, texts):   # noqa: F811
@@ -737,5 +737,266 @@ def test_preferences_scroll_only_when_the_screen_is_too_low(rig, qapp, monkeypat
     dialog.resize(dialog.width(), 500)
     pump_for(0.1)
     assert dialog.scroll.verticalScrollBar().isVisible()
+    dialog.close()
+    dialog.deleteLater()
+
+
+# ================================================================ review fixes
+class ServerRun(Run):
+    """A Run whose answers carry the server's time, a clock of its own."""
+
+    def __init__(self, history=(), server_time=True):
+        super().__init__(history)
+        self.server_time = server_time
+
+    def ms(self):
+        return int(self.clock.now * 1000) + 7_000_000_000
+
+    def round(self, running=0, pending=0, seconds=5.0):
+        read = self.tracker.reading(running, pending)
+        self._take(self.tracker.finished())
+        if read:
+            self.tracker.sent()
+            self.reads += 1
+            now = self.ms() if self.server_time else None
+            self.new += self.tracker.answer(list(self.history) if self.ok else None, now)
+            self._take(self.tracker.finished())
+        self.clock.now += seconds
+
+    def ends(self, job_id, outcome=DONE, ago=0.0, took=2.0):
+        """A job that ended ``ago`` seconds ago on the server."""
+        ended = self.ms() - int(ago * 1000)
+        self.history.append(Job(job_id, outcome, started=ended - int(took * 1000), ended=ended))
+
+
+@pytest.mark.parametrize("server_time, counted", [(True, (1, 0)), (False, (2, 1))])
+def test_a_job_that_ran_before_the_queue_is_logged_but_not_counted(server_time, counted):
+    run = ServerRun(server_time=server_time)
+    run.round()                               # baseline
+    run.round()
+    run.ends("earlier", FAILED, ago=3)        # ran between two readings, not read yet
+    run.round()                               # idle: no read in this round
+    assert run.new == []
+    run.round(1)                              # the next queue: the count changes, both are read later
+    run.ends("mine")
+    run.round(1)
+    run.idle(5)
+    assert [j.id for j in run.new] == ["earlier", "mine"]      # logged and reported all the same
+    summary, = run.summaries
+    assert (summary.jobs, summary.failed) == counted           # without the server's time it counts
+
+
+def test_a_job_that_ended_before_the_first_busy_reading_still_counts():
+    run = ServerRun()
+    run.round()
+    run.ends("quick", ago=-1)                 # ends after the last idle reading (5 s before the next one)
+    run.round(1)
+    run.ends("second")
+    run.idle(5)
+    assert run.summaries[0].jobs == 2
+
+
+def test_a_server_time_that_makes_no_sense_is_not_used():
+    clock = Clock()
+    tracker = JobTracker(clock)
+    tracker.reading(0, 0)
+    tracker.sent()
+    tracker.answer([], 5_000_000)
+    tracker.reading(1, 0)
+    tracker.sent()
+    tracker.answer([done("a", 900_000_000)], 1000)     # "now" is long before the job ended
+    assert tracker._queue.jobs == 1
+    assert jobs_mod.server_time(b"Thu, 24 Dec 2026 10:00:00 GMT") == 1798106400000
+    for bad in (b"", b"soon", b"\xff", b"Thu, 99 Zzz 2026", b"Mon, 01 Jan 1601 00:00:00 GMT"):
+        assert jobs_mod.server_time(bad) is None
+
+
+def test_the_reply_carries_the_servers_time(server):
+    poller, _answers, _ = watched(server)
+    times = []
+    poller.jobs.connect(lambda _pid, _jobs, ms: times.append(ms))
+    assert poller.read_jobs("a") and pump(lambda: times)
+    assert abs(times[0] - time.time() * 1000) < 60_000
+    poller.unwatched_all()
+
+
+def test_a_message_for_an_uncounted_job_does_not_silence_the_queue(rig):   # noqa: F811
+    t = Window(rig, cpu("A", 8188))
+    server_ms = lambda: int(t.r.clock.now * 1000)
+    t.round(False)
+    old = Job("old", FAILED, started=server_ms() - 2000, ended=server_ms() - 500, node="N", reason="x")
+    t.round(False)
+    t.round(False)
+    t.answering = False
+    t.r.clock.now += 1
+    t.round(True)
+    t.history = [old]
+    t.r.w._on_jobs(t.a.id, list(t.history), server_ms())
+    assert t.events == [("A", "Job failed in N: x.")]
+    assert t.r.w._jobs[t.a.id]._queue.told is False and t.r.w._jobs[t.a.id]._queue.jobs == 0
+
+
+def test_held_failures_expire_and_are_dropped_with_the_run():
+    clock = Clock()
+    limit = FailureLimiter(clock)
+    limit.take("a", 1)
+    assert limit.take("a", 2) is None and limit.due("a") == 0
+    clock.now += 60
+    assert limit.due("a") == 2 and limit.due("a") == 0
+    clock.now += 1
+    assert limit.take("a", 1) is None                  # the minute starts again with that message
+    clock.now += 3600
+    assert limit.due("a") == 0 and limit.take("a", 1) == 0     # yesterday's are not told
+    limit.take("a", 5)
+    limit.forget("a")                                  # the run ended
+    assert limit.take("a", 1) is None                  # but a restart does not allow a message sooner
+    clock.now += 60
+    assert limit.due("a") == 1
+
+
+def test_window_held_failures_are_told_after_the_minute(rig, monkeypatch):   # noqa: F811
+    t = Window(rig, cpu("A", 8188), notify_queue_done=False)
+    monkeypatch.setattr(notify, "_clock", t.r.clock)
+    t.busy(1)
+    t.history = [fail("a", 2_000_000)]
+    t.busy(3)
+    t.history += [fail("b", 2_000_001), fail("c", 2_000_002)]
+    t.busy(15)
+    assert [text for _n, text in t.events] == ["Job failed in KSampler: out of memory.", "2 more jobs failed."]
+
+
+def test_window_held_failures_do_not_survive_the_run(rig):   # noqa: F811
+    t = Window(rig, cpu("A", 8188))
+    t.busy(1)
+    t.history = [fail("a", 2_000_000)]
+    t.busy(3)
+    t.history += [fail("b", 2_000_001)]        # within the minute: held back
+    t.busy(3)
+    assert len(t.events) == 1
+    t.inst.end(1)
+    t.r.clock.now += 120
+    assert t.r.w._job_failures.due(t.a.id) == 0
+
+
+def test_a_server_found_again_takes_the_time_from_its_jobs():
+    run = ServerRun()
+    run.round(1)                              # rendering for two hours already
+    run.round(1)
+    run.ends("long", took=7200)
+    run.idle(5)
+    summary, = run.summaries
+    assert summary.seconds == 7200 and summary.worth_telling()
+
+
+def test_job_times_from_a_wrong_clock_are_ignored():
+    run = ServerRun()
+    run.round(1)
+    run.ends("odd", took=30 * 24 * 3600)
+    run.idle(5)
+    assert run.summaries[0].seconds < 60
+
+
+def restart_run():
+    run = ServerRun()
+    run.round()
+    run.ends("old", ago=600)
+    run.idle(3)
+    run.round(1, 5)
+    run.ends("a")
+    for _ in range(3):
+        run.round(1, 4)
+    return run
+
+
+def test_a_restart_inside_the_process_drops_the_queue():
+    run = restart_run()
+    run.tracker.no_answer()
+    run.tracker.no_answer()
+    run.history = []                          # the new run has no history, and the queue is empty
+    run.idle(6)
+    assert run.summaries == []
+    run.round(1)
+    run.ends("new", FAILED)
+    run.idle(5)
+    assert [j.id for j in run.new][-1] == "new"
+    assert run.summaries[-1].jobs == 1 and run.summaries[-1].failed == 1
+
+
+def test_jobs_of_the_new_run_count_when_it_is_busy_at_once():
+    run = restart_run()
+    run.tracker.no_answer()
+    run.history = []
+    run.ends("new")
+    for _ in range(14):
+        run.round(1)
+    run.idle(5)
+    assert run.summaries[0].jobs == 1
+
+
+@pytest.mark.parametrize("missed", [False, True])
+def test_a_cleared_history_or_a_missed_reading_alone_is_no_restart(missed):
+    run = restart_run()
+    if missed:
+        run.tracker.no_answer()               # loading a model: the history stays
+    else:
+        run.history = []                      # the user cleared it
+    run.round(1, 4)
+    run.round(1, 4)
+    run.round(1, 4)
+    run.idle(5)
+    assert [s.jobs for s in run.summaries] == [1]
+
+
+def test_window_a_second_ready_line_is_a_restart(rig):   # noqa: F811
+    t = Window(rig, cpu("A", 8188))
+    w, pid = t.r.w, t.a.id
+    w._on_output(pid, "To see the GUI go to: http://127.0.0.1:8188\n")   # the start's own
+    t.busy(13)
+    t.history = [done("a", 2_000_000)]
+    t.busy(3)
+    assert w._jobs[pid]._queue is not None
+    w._on_output(pid, "Restarting...\nTo see the G")          # split across two pieces of output
+    w._on_output(pid, "UI go to: http://127.0.0.1:8188\n")
+    assert w._jobs[pid]._queue is None
+    t.idle(6)
+    assert not [e for e in t.events if "Queue finished" in e[1]]
+    t.inst.end(0)
+    assert pid not in w._ready_lines
+
+
+def test_the_wheel_scrolls_preferences_and_changes_nothing(rig, qapp):   # noqa: F811
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox
+
+    r = rig([cpu("A", 8188)])
+    dialog = main_window.PreferencesDialog(r.w.store.settings, r.w, control_service=r.w.control_http,
+                                           token_file=r.w._control_token_path())
+    dialog.control_enabled.setChecked(True)    # the port field is greyed out otherwise
+    dialog.show()
+    dialog.resize(dialog.width(), 300)
+    pump_for(0.1)
+    fields = dialog.findChildren(QComboBox) + dialog.findChildren(QAbstractSpinBox)
+    assert len(fields) == 8
+    bar = dialog.scroll.verticalScrollBar()
+
+    def value(f):
+        return f.currentIndex() if isinstance(f, QComboBox) else f.value()
+
+    for field in fields:
+        for delta in (120, -120):
+            dialog.scroll.ensureWidgetVisible(field)
+            field.setFocus()
+            at, before = bar.value(), value(field)
+            centre = field.mapTo(dialog, QPoint(field.width() // 2, field.height() // 2))
+            # Through the window system, as the mouse does it: a sent event is not passed on to the parents.
+            QTest.wheelEvent(dialog.windowHandle(), QPointF(centre), QPoint(0, delta))
+            qapp.processEvents()
+            assert value(field) == before, field
+            if (delta > 0 and at > 0) or (delta < 0 and at < bar.maximum()):
+                assert bar.value() != at, field
+    for spin in dialog.findChildren(QAbstractSpinBox):
+        assert spin.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.UpDownArrows
+    assert dialog.scroll.focusPolicy() == Qt.FocusPolicy.NoFocus
     dialog.close()
     dialog.deleteLater()

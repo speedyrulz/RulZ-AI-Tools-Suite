@@ -73,15 +73,16 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   before an idle stop with the stopped setting.
 - **Queue finished and job failed.** While a server runs, the launcher reads the jobs ComfyUI has finished
   (`/api/jobs`, or `/history` on an older ComfyUI). A job that ends with an error gives a message at once, with the
-  node and a short reason, at most one a minute for each server; the others are counted in the next one. When a
-  queue is done (empty for at least 15 seconds, as for **Stop when the queue is done**), a message gives the number
-  of jobs, how many failed and how long it took, for example "Queue finished: 6 jobs, 1 failed, 2 h 10 min". A queue
-  that ran for less than a minute gives no message unless a job in it failed, and one failed job does not give two.
-  Cancelled jobs count neither as jobs nor as failures. A server that crashes, is stopped or restarts gives no
-  message for the queue it drops. Each finished job also gets a line in the log. Jobs from RulZ Render count too, so
-  both apps may show a message. Jobs that ended before the launcher first looked are not reported, and the times
-  are only as exact as the launcher's readings (5 seconds, 15 in the tray). After very many jobs between two
-  readings (about 10 on an old ComfyUI without `/api/jobs`), or when ComfyUI's history is cleared, some are not counted.
+  node and a short reason, at most one a minute for each server; those that fail within that minute are told together
+  when it is over ("2 more jobs failed."). When a queue is done (empty for at least 15 seconds, as for **Stop when
+  the queue is done**), a message gives the number of jobs, how many failed and how long it took, for example "Queue
+  finished: 6 jobs, 1 failed, 2 h 10 min". A queue that ran for less than a minute gives no message unless a job in
+  it failed, and one failed job does not give two. Cancelled jobs count neither as jobs nor as failures. A server
+  that crashes, is stopped or restarts gives no message for the queue it drops. Each finished job also gets a line in
+  the log. Jobs from RulZ Render count too, so both apps may show a message. Jobs that ended before the launcher
+  first looked are not reported, and the times are only as exact as the launcher's readings (5 seconds, 15 in the
+  tray). After very many jobs between two readings (about 10 on an old ComfyUI without `/api/jobs`), or when
+  ComfyUI's history is cleared, some are not counted.
 - **WSL RAM.** The status bar shows how much RAM WSL has available while a server in WSL is active
   (while only servers on Windows run, it shows Windows RAM, labelled "RAM"), and turns red with the
   word "low" under the limit set in Preferences. Before a start, the launcher also warns when that

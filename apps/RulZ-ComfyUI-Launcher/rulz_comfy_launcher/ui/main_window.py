@@ -14,7 +14,7 @@ from PySide6.QtCore import (QByteArray, QEvent, QEventLoop, QObject, QProcessEnv
                             Signal)
 from PySide6.QtGui import QWindowStateChangeEvent
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QScrollArea,
@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 from .. import APP_NAME, __version__, control, httpcontrol, startup, winlaunch, winmem, wsl, wslmem
 from ..afterqueue import STOP as STOP_LATER
 from ..comfyapi import ServerStatus, StatusPoller
-from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
+from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, READY_PATTERN, build_introspection_script, diff_shell_env, instance_url,
                        launch_signature, merge_env, page_url, parse_env_dump, preview_command, resolve_least_gpu,
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
@@ -35,7 +35,7 @@ from ..httpcontrol import HttpControlService
 from ..idle import IdleTracker
 from ..instance import InstanceManager, PortWatcher, State
 from ..jobs import FAILED as JOB_FAILED
-from ..jobs import FailureLimiter, JobTracker, failed_message, job_lines
+from ..jobs import FailureLimiter, JobTracker, failed_message, job_lines, more_failed_message
 from ..logfile import LogFileWriter, open_folder_path, safe_folder_name
 from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, ConfigStore, Profile,
                      default_config_dir)
@@ -49,8 +49,8 @@ from .page_opener import PageOpener
 from .ram_bar import RamBar
 from .render_guard import RenderGuard
 from .stop_dialogs import PendingLine
-from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, StatusDot, StatusPill,
-                      fit_button)
+from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, NoWheelComboBox, NoWheelDoubleSpinBox,
+                      NoWheelSpinBox, StatusDot, StatusPill, fit_button)
 
 
 def _short_gpu(name: str) -> str:
@@ -276,23 +276,23 @@ class PreferencesDialog(QDialog):
         form.setContentsMargins(20, 16, 20, 4)
         form.setVerticalSpacing(12)
         form.setHorizontalSpacing(16)
-        self.theme = QComboBox()
+        self.theme = NoWheelComboBox()
         self.theme.addItem("Dark", THEME_DARK)
         self.theme.addItem("Light", THEME_LIGHT)
         self.theme.setCurrentIndex(max(0, self.theme.findData(settings.theme)))
         self.theme.setToolTip("The look of the launcher. The Light mode button in the sidebar switches it too.")
-        self.stagger = QDoubleSpinBox()
+        self.stagger = NoWheelDoubleSpinBox()
         self.stagger.setRange(0.0, 120.0)
         self.stagger.setDecimals(1)
         self.stagger.setSuffix(" s")
         self.stagger.setValue(settings.stagger_seconds)
         self.stagger.setToolTip("When several configurations start together, wait this long between them.")
-        self.stop_timeout = QSpinBox()
+        self.stop_timeout = NoWheelSpinBox()
         self.stop_timeout.setRange(1, 300)
         self.stop_timeout.setSuffix(" s")
         self.stop_timeout.setValue(settings.stop_timeout)
         self.stop_timeout.setToolTip("How long to wait after Ctrl+C before ComfyUI is forced to stop.")
-        self.log_lines = QSpinBox()
+        self.log_lines = NoWheelSpinBox()
         self.log_lines.setRange(200, 200000)
         self.log_lines.setSingleStep(1000)
         self.log_lines.setValue(settings.log_max_lines)
@@ -361,7 +361,7 @@ class PreferencesDialog(QDialog):
                                    "below the limit set here.")
 
         form.addRow(self._heading("WSL memory"))
-        self.ram_warn = QSpinBox()
+        self.ram_warn = NoWheelSpinBox()
         self.ram_warn.setRange(1, 50)
         self.ram_warn.setSuffix(" %")
         self.ram_warn.setValue(settings.ram_warn_percent)
@@ -371,12 +371,12 @@ class PreferencesDialog(QDialog):
         form.addRow("Warn when WSL RAM available is below", self.ram_warn)
 
         form.addRow(self._heading("Log files"))
-        self.log_file_max_mb = QSpinBox()
+        self.log_file_max_mb = NoWheelSpinBox()
         self.log_file_max_mb.setRange(1, 500)
         self.log_file_max_mb.setSuffix(" MB")
         self.log_file_max_mb.setValue(settings.log_file_max_mb)
         self.log_file_max_mb.setToolTip("A run's log file is split into a new file after this size.")
-        self.log_files_keep = QSpinBox()
+        self.log_files_keep = NoWheelSpinBox()
         self.log_files_keep.setRange(1, 100)
         self.log_files_keep.setValue(settings.log_files_keep)
         self.log_files_keep.setToolTip("How many log files are kept for each configuration. "
@@ -409,7 +409,11 @@ class PreferencesDialog(QDialog):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setWidget(body)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # Tab goes from field to field only
         outer.addWidget(self.scroll, 1)
+        # The wheel scrolls; NoWheelSpinBox also hides the arrows, which belong here.
+        for spin in body.findChildren(QAbstractSpinBox):
+            spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
         row = QVBoxLayout()
         row.setContentsMargins(20, 8, 20, 16)
         row.addWidget(buttons)
@@ -433,7 +437,7 @@ class PreferencesDialog(QDialog):
                                         "cannot reach it.")
         self.control_enabled.toggled.connect(self._on_control_toggled)
         form.addRow(self.control_enabled)
-        self.control_port = QSpinBox()
+        self.control_port = NoWheelSpinBox()
         self.control_port.setRange(1024, 65535)
         self.control_port.setValue(settings.control_http_port)
         self.control_port.lineEdit().setTextMargins(9, 0, 0, 0)
@@ -573,6 +577,8 @@ class MainWindow(QMainWindow):
         self.guard = RenderGuard(self)   # asks before a render is stopped, waits for queues, keeps the PC awake
         self._jobs: dict[str, JobTracker] = {}         # profile id -> the finished jobs of its run
         self._job_failures = FailureLimiter()
+        # profile id -> (ready lines of this run so far, the end of the last output): a second one is a restart
+        self._ready_lines: dict[str, tuple[int, str]] = {}
         self._status_interval_ms = STATUS_INTERVAL_MS
         self._statuses: dict[str, ServerStatus] = {}   # profile id -> last reading of a running server
         self._responding: dict[str, bool] = {}         # profile id -> False while it does not answer
@@ -2018,7 +2024,19 @@ class MainWindow(QMainWindow):
                 self.log_stack.setCurrentWidget(log)   # e.g. a re-attached server selected at start
         return log
 
+    def _watch_ready_line(self, profile_id: str, text: str):
+        """ComfyUI prints its ready line once for each start. Again in the same run, it has restarted itself
+        (ComfyUI-Manager does that), and the jobs that waited are gone."""
+        needle = READY_PATTERN.pattern
+        count, tail = self._ready_lines.get(profile_id, (0, ""))
+        text = tail + text
+        found = len(READY_PATTERN.findall(text))
+        self._ready_lines[profile_id] = (count + found, text[1 - len(needle):])
+        if found and count + found > 1 and profile_id in self._jobs:
+            self._jobs[profile_id].restarted()
+
     def _on_output(self, profile_id: str, text: str):
+        self._watch_ready_line(profile_id, text)
         log = self._ensure_log(profile_id)
         log.feed(text)
         writer = self._writers.get(profile_id)
@@ -2146,6 +2164,9 @@ class MainWindow(QMainWindow):
         self.status_poller.unwatch(profile_id)
         self.idle.stop(profile_id)
         self._jobs.pop(profile_id, None)   # its open queue ends without a "Queue finished"
+        self._job_failures.forget(profile_id)
+        if inst is None or not inst.active:
+            self._ready_lines.pop(profile_id, None)
         self._statuses.pop(profile_id, None)
         self._responding.pop(profile_id, None)
 
@@ -2202,14 +2223,17 @@ class MainWindow(QMainWindow):
             return
         read = tracker.reading(status.running, status.pending)
         self._tell_queue_done(profile_id, tracker.finished())
+        held = self._job_failures.due(profile_id)
+        if held and self.notifier is not None:
+            self.notifier.job_failed(self._profile_name(profile_id), more_failed_message(held))
         if read and self.status_poller.read_jobs(profile_id):
             tracker.sent()
 
-    def _on_jobs(self, profile_id: str, jobs):
+    def _on_jobs(self, profile_id: str, jobs, server_ms: int | None = None):
         tracker = self._jobs.get(profile_id)
         if tracker is None or not self._is_running(profile_id):
             return
-        new = tracker.answer(jobs)
+        new = tracker.answer(jobs, server_ms)
         for line in job_lines(new):
             self._log_launcher(profile_id, line)
         failed = [job for job in new if job.outcome == JOB_FAILED]
@@ -2217,14 +2241,14 @@ class MainWindow(QMainWindow):
             more = self._job_failures.take(profile_id, len(failed))
             if more is not None and self.notifier.job_failed(self._profile_name(profile_id),
                                                              failed_message(failed[-1], more)):
-                tracker.failure_told()
+                tracker.failure_told(failed[-1].id)
         self._tell_queue_done(profile_id, tracker.finished())
 
     def _tell_queue_done(self, profile_id: str, summary):
         if summary is None or not summary.worth_telling() or self.notifier is None:
             return
         if self.notifier.queue_finished(self._profile_name(profile_id), summary.text()):
-            self._job_failures.told_in_summary(profile_id)
+            self._job_failures.forget(profile_id)
 
     def _flush_queue_done(self, profile_id: str):
         """The launcher is about to stop a server because its queue is done: its message goes first."""

@@ -18,6 +18,7 @@ import math
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from typing import Callable
 
 from .afterqueue import count_reading, queue_done
@@ -40,6 +41,8 @@ POST_IDLE_TRIES = 3         # failed reads after the queue went idle before it i
 MAX_SEEN = 2000             # job ids remembered for one run
 OLD_MARGIN_MS = 5 * 60 * 1000   # an unknown job that ended this long before the first answer is old
 MESSAGE_GAP = 60.0          # seconds between two "job failed" messages of one server
+HELD_SECONDS = 300.0        # a failure that could not be told for this long is not told any more
+MAX_SPAN_MS = 7 * 24 * 3600 * 1000   # job times further apart than this are a wrong clock, not a queue
 MIN_QUEUE_SECONDS = 60.0    # a shorter queue without a failure is not worth a message
 MAX_LOG_LINES = 20          # jobs logged at once
 _REASON_CHARS = 120
@@ -162,6 +165,16 @@ def parse_history(data) -> list[Job] | None:
     return None if data and not entries else jobs
 
 
+def server_time(date_header) -> int | None:
+    """The server's clock in milliseconds from a reply's ``Date`` header (to the second), None when it is
+    missing or makes no sense."""
+    try:
+        when = parsedate_to_datetime(bytes(date_header).decode("ascii"))
+        return int(when.timestamp() * 1000) if 2000 <= when.year <= 2200 else None
+    except (TypeError, ValueError, IndexError, OverflowError, OSError):
+        return None
+
+
 # -- texts ------------------------------------------------------------------
 def duration_text(seconds: float) -> str:
     total = int(round(max(0.0, seconds)))
@@ -208,8 +221,13 @@ def failed_message(job: Job, more: int = 0) -> str:
     why = job.reason.rstrip(". ")
     text = "Job failed" + (f" in {job.node}" if job.node else "") + (f": {why}" if why else "") + "."
     if more:
-        text += f" {more} more job{'s' if more != 1 else ''} failed."
+        text += f" {more_failed_message(more)}"
     return text
+
+
+def more_failed_message(count: int) -> str:
+    """For the failures that had no message of their own."""
+    return f"{count} more job{'s' if count != 1 else ''} failed."
 
 
 @dataclass(frozen=True)
@@ -235,8 +253,11 @@ class QueueSummary:
 
 # -- tracking ---------------------------------------------------------------
 class _Queue:
-    def __init__(self, now: float):
+    def __init__(self, now: float, idle_before: float | None = None):
         self.started = now
+        self.idle_before = idle_before    # the last idle reading before it: no earlier job is part of it
+        self.first_start: int | None = None   # of the counted jobs, on the server's clock
+        self.last_end: int | None = None
         self.idle_count = 0
         self.idle_since = 0.0
         self.idle_round = 0
@@ -259,6 +280,12 @@ class JobTracker:
         self._sent_round: int | None = None
         self._want = False
         self._queue: _Queue | None = None
+        self._idle_reading: float | None = None
+        self._misses = 0                  # missed status readings
+        self._sent_misses = 0             # as it was when the last read was sent
+        self._checked_misses = 0
+        self._last_ids: set[str] = set()  # the jobs in the last answer
+        self._counted_failed: set[str] = set()   # failed jobs of the last answer that count for the queue
 
     def reading(self, running: int, pending: int) -> bool:
         """One status reading. True when the jobs should be read now (then ``sent``, then ``answer``)."""
@@ -270,13 +297,15 @@ class JobTracker:
         queue = self._queue
         if busy:
             if queue is None:
-                queue = self._queue = _Queue(self._clock())
+                queue = self._queue = _Queue(self._clock(), self._idle_reading)
             count_reading(queue, True, self._clock())
             queue.read_after_idle, queue.tries_after_idle = False, 0
         elif queue is not None:
             if queue.idle_count == 0:
                 queue.idle_round = self._round
             count_reading(queue, False, self._clock())
+        if not busy:
+            self._idle_reading = self._clock()
         if (changed or self._sent_round is None or self._round - self._sent_round >= READ_EVERY
                 or (not busy and queue is not None and not queue.read_after_idle)):
             self._want = True
@@ -284,15 +313,39 @@ class JobTracker:
 
     def no_answer(self) -> None:
         """A missed status reading: the queue was unknown for that time, so it does not count as idle."""
+        self._misses += 1
         if self._queue is not None:
             count_reading(self._queue, None, self._clock())
             self._queue.read_after_idle, self._queue.tries_after_idle = False, 0
 
     def sent(self) -> None:
         self._sent_round, self._want = self._round, False
+        self._sent_misses = self._misses
 
-    def answer(self, jobs: list[Job] | None) -> list[Job]:
-        """The answer to the last read (None: it failed). The jobs that are new, the oldest first."""
+    def restarted(self) -> None:
+        """ComfyUI has restarted inside the same process: the jobs that waited are lost, so the open queue is
+        dropped without a message. The known ids stay (a new job has a new id)."""
+        self._queue = None
+        self._last_ids = set()
+        self._checked_misses = self._misses
+
+    def _lost_history(self, jobs: list[Job]) -> bool:
+        """The first answer after missed readings holds none of the jobs of the one before, and too few for
+        new ones to have pushed them out: the history is gone because ComfyUI restarted. A history the user
+        cleared, with the server answering all along, is not that."""
+        if self._sent_misses <= self._checked_misses:
+            return False
+        self._checked_misses = self._sent_misses
+        return (bool(self._last_ids) and len(jobs) < HISTORY_LIMIT
+                and self._last_ids.isdisjoint(job.id for job in jobs))
+
+    def answer(self, jobs: list[Job] | None, server_ms: int | None = None) -> list[Job]:
+        """The answer to the last read (None: it failed), and the server's time when it was made. The jobs
+        that are new, the oldest first."""
+        if jobs is not None and self._lost_history(jobs):
+            self.restarted()
+            if self._count is not None and sum(self._count) > 0:
+                self._queue = _Queue(self._clock())
         queue = self._queue
         after_idle = (queue is not None and queue.idle_count > 0 and self._sent_round is not None
                       and self._sent_round >= queue.idle_round)
@@ -302,6 +355,7 @@ class JobTracker:
             return []
         if after_idle:
             queue.read_after_idle = True
+        self._last_ids = {job.id for job in jobs}
         first = self._seen is None
         if first:
             self._seen = OrderedDict()
@@ -318,14 +372,33 @@ class JobTracker:
                 new.append(job)
         while len(self._seen) > MAX_SEEN:
             self._seen.popitem(last=False)
+        self._counted_failed = set()
         if queue is not None:
-            ran = [j for j in new if j.outcome != CANCELLED]
-            queue.jobs += len(ran)
-            queue.failed += sum(j.outcome == FAILED for j in ran)
+            self._count_in(queue, new, jobs, server_ms)
         return new
 
-    def failure_told(self) -> None:
-        if self._queue is not None:
+    def _count_in(self, queue: _Queue, new: list[Job], jobs: list[Job], server_ms: int | None) -> None:
+        """Count the new jobs that are part of the open queue. One that ran between two readings while the
+        server was idle may only be read now: it ended, on the server's clock, before the last idle reading.
+        Without the server's time that cannot be told, and it counts."""
+        floor = None
+        newest = max((j.ended for j in jobs if j.ended is not None), default=0)
+        if server_ms is not None and queue.idle_before is not None and server_ms >= newest - 2000:
+            floor = server_ms - (self._clock() - queue.idle_before) * 1000 - 1000   # 1 s: the header's steps
+        for job in new:
+            if job.outcome == CANCELLED or (floor is not None and job.ended is not None and job.ended < floor):
+                continue
+            queue.jobs += 1
+            if job.outcome == FAILED:
+                queue.failed += 1
+                self._counted_failed.add(job.id)
+            if job.seconds is not None:
+                queue.first_start = min(job.started, queue.first_start or job.started)
+                queue.last_end = max(job.ended, queue.last_end or job.ended)
+
+    def failure_told(self, job_id: str) -> None:
+        """A "job failed" message was shown for this job of the last answer."""
+        if self._queue is not None and job_id in self._counted_failed:
             self._queue.told = True
 
     def finished(self) -> QueueSummary | None:
@@ -342,27 +415,50 @@ class JobTracker:
         if queue is None or not queue_done(queue, self._clock()):
             return None
         self._queue = None
-        return QueueSummary(queue.jobs, queue.failed, queue.idle_since - queue.started, queue.told)
+        seconds = queue.idle_since - queue.started
+        # A server found again may have rendered for hours before the first reading: the jobs' own times say so.
+        if queue.first_start is not None and 0 < queue.last_end - queue.first_start <= MAX_SPAN_MS:
+            seconds = max(seconds, (queue.last_end - queue.first_start) / 1000)
+        return QueueSummary(queue.jobs, queue.failed, seconds, queue.told)
 
 
 class FailureLimiter:
-    """At most one "job failed" message a minute for each server; the others are counted for the next one."""
+    """At most one "job failed" message a minute for each server. The failures held back are told together
+    when the minute is over (``due``), unless the run ends first (``forget``)."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
-        self._last: dict[str, float] = {}
-        self._held: dict[str, int] = {}
+        self._last: dict[str, float] = {}               # server id -> when its last message was
+        self._held: dict[str, tuple[int, float]] = {}   # server id -> (failures held back, the newest's time)
 
     def take(self, server_id: str, failed: int) -> int | None:
         """``failed`` new failures. None: no message now. Else how many the message should add to its one."""
         now = self._clock()
         last = self._last.get(server_id)
         if last is not None and now - last < MESSAGE_GAP:
-            self._held[server_id] = self._held.get(server_id, 0) + failed
+            self._held[server_id] = (self._fresh(server_id, now) + failed, now)
             return None
         self._last[server_id] = now
-        return self._held.pop(server_id, 0) + failed - 1
-
-    def told_in_summary(self, server_id: str) -> None:
-        """A "Queue finished" message has given the number of failed jobs: nothing is owed any more."""
+        more = self._fresh(server_id, now) + failed - 1
         self._held.pop(server_id, None)
+        return more
+
+    def due(self, server_id: str) -> int:
+        """The held failures to tell now; 0 for none."""
+        now = self._clock()
+        if server_id not in self._held or now - self._last[server_id] < MESSAGE_GAP:
+            return 0
+        count = self._fresh(server_id, now)
+        del self._held[server_id]
+        if count:
+            self._last[server_id] = now
+        return count
+
+    def forget(self, server_id: str) -> None:
+        """Drop what is held: the run has ended, or a "Queue finished" has given the number. The time of
+        the last message stays, so a crash restart does not allow one sooner."""
+        self._held.pop(server_id, None)
+
+    def _fresh(self, server_id: str, now: float) -> int:
+        count, at = self._held.get(server_id, (0, now))
+        return count if now - at <= HELD_SECONDS else 0
