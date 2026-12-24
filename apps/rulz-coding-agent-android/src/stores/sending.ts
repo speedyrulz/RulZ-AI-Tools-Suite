@@ -3,9 +3,9 @@ import { create } from 'zustand'
 interface SendingState {
   /** The project a message, note or queued request is on its way for; null when none is. */
   project: string | null
-  /** It has files with it: the computer may load the model first, which can take minutes. */
-  files: boolean
-  begin: (project: string, files: boolean) => boolean
+  /** Attachment ids of the files with it: the computer may load the model first, which can take minutes. */
+  files: string[]
+  begin: (project: string, files?: string[]) => boolean
   end: () => void
 }
 
@@ -15,11 +15,11 @@ interface SendingState {
  */
 export const useSending = create<SendingState>((set, get) => ({
   project: null,
-  files: false,
-  begin: (project, files) => {
+  files: [],
+  begin: (project, files = []) => {
     if (get().project !== null) return false
     set({ project, files })
     return true
   },
-  end: () => set({ project: null, files: false })
+  end: () => set({ project: null, files: [] })
 }))

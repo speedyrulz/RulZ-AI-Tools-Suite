@@ -2,6 +2,7 @@ import { File, FileText, Image, RotateCw, X } from 'lucide-react'
 import type { PdfAttachment } from '@shared/pdf'
 import { formatBytes } from '../lib/format'
 import { usePdf } from '../stores/pdf'
+import { useSending } from '../stores/sending'
 import { Button, IconButton, Spinner } from './ui'
 
 /** A PDF or a picture in a sent message: name, then pages (a picture: its size in pixels) and file size. The phone shows a picture as a chip, with no thumbnail. */
@@ -20,8 +21,9 @@ export function SentPdfChip({ pdf }: { pdf: PdfAttachment }) {
   )
 }
 
-/** The PDFs and pictures waiting to go with the next message, above the text box. `locked`: they are on their way with one, so none can be taken out. */
-export function PdfChips({ locked = false }: { locked?: boolean }) {
+/** The PDFs and pictures waiting to go with the next message, above the text box. One that is on its way with a message can't be taken out. */
+export function PdfChips() {
+  const onItsWay = useSending((s) => s.files)
   const chips = usePdf((s) => s.chips)
   const remove = usePdf((s) => s.remove)
   const retry = usePdf((s) => s.retry)
@@ -65,7 +67,7 @@ export function PdfChips({ locked = false }: { locked?: boolean }) {
               )}
               {c.note && <div className="mt-1 text-danger-text">{c.note}</div>}
             </div>
-            <IconButton label={uploading ? `Cancel sending ${c.name}` : `Remove ${c.name}`} disabled={locked && c.state === 'ready'} onClick={() => void remove(c.key)}>
+            <IconButton label={uploading ? `Cancel sending ${c.name}` : `Remove ${c.name}`} disabled={!!c.attachment && onItsWay.includes(c.attachment.id)} onClick={() => void remove(c.key)}>
               <X size={18} />
             </IconButton>
           </li>

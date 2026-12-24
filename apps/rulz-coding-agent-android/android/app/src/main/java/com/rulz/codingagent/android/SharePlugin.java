@@ -23,6 +23,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.PushbackInputStream;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -195,7 +196,7 @@ public class SharePlugin extends Plugin {
         return item;
     }
 
-    /** The text of a shared text file (UTF-8, at most MAX_TEXT characters): content: addresses only. Runs on the worker. */
+    /** The text of a shared text file (UTF-8, or UTF-16 with its mark; at most MAX_TEXT characters): content: addresses only. Runs on the worker. */
     private JSObject textFileItem(List<Uri> found) {
         Uri uri = null;
         for (Uri u : found) {
@@ -208,7 +209,14 @@ public class SharePlugin extends Plugin {
         StringBuilder text = new StringBuilder();
         try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("no data");
-            Reader r = new InputStreamReader(in, StandardCharsets.UTF_8);
+            // Windows PowerShell writes its logs as UTF-16, which starts with one of these two marks.
+            PushbackInputStream start = new PushbackInputStream(in, 2);
+            int a = start.read();
+            int b = a < 0 ? -1 : start.read();
+            if (b >= 0) start.unread(b);
+            if (a >= 0) start.unread(a);
+            boolean utf16 = (a == 0xFF && b == 0xFE) || (a == 0xFE && b == 0xFF);
+            Reader r = new InputStreamReader(start, utf16 ? StandardCharsets.UTF_16 : StandardCharsets.UTF_8);
             char[] buf = new char[8192];
             // One more than the limit, for a byte order mark.
             while (text.length() <= MAX_TEXT) {

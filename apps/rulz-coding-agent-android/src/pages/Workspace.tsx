@@ -742,7 +742,7 @@ function Composer() {
   const canAttach = !pdfOlder && !running && !prompt
   const sending = useSending((s) => s.project !== null)
   // Files are on their way with a message of this project: the computer may be loading the model to look at them.
-  const starting = useSending((s) => s.files && s.project === projectPath)
+  const starting = useSending((s) => s.files.length > 0 && s.project === projectPath)
   const canSend = noting ? !!text.trim() : llmReady && (answering ? !!text.trim() : (!!text.trim() || pdfIds.length > 0) && !pdfBlocked) && (!running || answering) && (answering || !rentalGone)
   // The task queue (RulZ Coding Agent 0.29.0): a request can be added at any time, without attachments.
   const queueSupported = useQueueSupported()
@@ -750,7 +750,7 @@ function Composer() {
   const [queueOpen, setQueueOpen] = useState(false)
   const canQueue = queueSupported && !answering && !!text.trim() && pdfChips.length === 0
   const queueIt = async (): Promise<void> => {
-    if (!canQueue || !useSending.getState().begin(projectPath, false)) return
+    if (!canQueue || !useSending.getState().begin(projectPath)) return
     const sent = text
     try {
       if ((await useQueue.getState().add(sent)) && draftOf(projectPath) === sent) setText('')
@@ -785,7 +785,7 @@ function Composer() {
     if (!canSend || useSending.getState().project !== null) return
     const sent = text
     if (noting) {
-      useSending.getState().begin(projectPath, false)
+      useSending.getState().begin(projectPath)
       try {
         if (await addNote(sent, now) && draftOf(projectPath) === sent) setText('')
       } finally {
@@ -795,7 +795,7 @@ function Composer() {
     }
     const ids = answering ? [] : usePdf.getState().ids()
     if (!answering && usePdf.getState().blocked()) return
-    useSending.getState().begin(projectPath, ids.length > 0)
+    useSending.getState().begin(projectPath, ids)
     try {
       if (await send(sent, answering ? prompt.id : undefined, ids)) {
         if (draftOf(projectPath) === sent) setText('')
@@ -823,7 +823,7 @@ function Composer() {
           <QueueSheet open={queueOpen} onOpenChange={setQueueOpen} />
         </>
       )}
-      <PdfChips locked={starting} />
+      <PdfChips />
       {starting && <StartingNote />}
       {waiting.length > 0 && (
         <div className="mb-2.5 flex flex-col gap-1.5" aria-label="Notes waiting for my next step">

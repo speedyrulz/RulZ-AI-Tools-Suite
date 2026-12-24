@@ -35,6 +35,7 @@ vi.mock('sonner', () => ({ toast: Object.assign(() => undefined, { error: (m: st
 vi.mock('../src/lib/api', () => ({ invoke: (...a: unknown[]) => h.invoke(...a), on: () => () => undefined, errorMessage: (e: any) => String(e?.message ?? e) }))
 vi.mock('../src/lib/pictureShrink', async (orig) => ({ ...(await orig<object>()), shrinkPicture: async () => ({ bytes: new Uint8Array([1, 2, 3]), ext: 'png' }) }))
 
+import { PdfChips } from '../src/components/PdfChips'
 import { Workspace } from '../src/pages/Workspace'
 import { useApp } from '../src/stores/app'
 import { draftOf, useComposer } from '../src/stores/composer'
@@ -109,10 +110,15 @@ describe('a message with a picture', () => {
     send.props.onClick()
     expect(h.invoke.mock.calls.filter((c) => c[0] === 'task:start')).toHaveLength(1)
     expect(labelled('Send').props.disabled).toBe(true)
-    expect(composer().find((e) => e.type?.name === 'PdfChips').props.locked).toBe(true)
+    // The file with it can't be taken out; one picked meanwhile can.
+    const other = { id: 'c'.repeat(16), name: 'other.pdf', pages: 1, bytes: 3 }
+    usePdf.setState((s) => ({ chips: [...s.chips, { key: 'x', name: other.name, bytes: 3, sent: 3, state: 'ready', kind: 'pdf', attachment: other }] }) as any)
+    const removable = (): boolean[] => draw(PdfChips).filter((e) => /^Remove /.test(e.props.label ?? '')).map((e) => !e.props.disabled)
+    expect(removable()).toEqual([false, true])
     refuse(new Error('No.'))
     await vi.waitFor(() => expect(labelled('Send').props.disabled).toBe(false))
-    expect(composer().find((e) => e.type?.name === 'PdfChips').props.locked).toBe(false)
+    expect(removable()).toEqual([true, true])
+    usePdf.setState({ chips: [] })
   })
   it('goes from the box when its task turns out to have started, though the answer was lost', async () => {
     usePdf.getState().add([sourceOf(picked())])
