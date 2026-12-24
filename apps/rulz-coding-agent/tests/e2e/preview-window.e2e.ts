@@ -504,6 +504,7 @@ describe('permissions and the like', () => {
         t('wake lock', () => navigator.wakeLock.request()), t('idle', () => IdleDetector.requestPermission().then((p) => { if (p !== 'granted') throw 0 })), t('storage', () => navigator.storage.persist().then((p) => { if (!p) throw 0 })),
         t('pointer lock', () => document.body.requestPointerLock()), t('full screen', () => document.documentElement.requestFullscreen()) ]).then(() => R) }; 0`)
     await click('#b')
+    await until('the click', () => js<boolean>('!!window.done'), (clicked) => clicked)
     const r = await js<Record<string, string>>('window.done')
     expect(Object.keys(r).length).toBe(17)
     expect(Object.entries(r).filter(([n, v]) => v !== 'no' && !(n === 'full screen' && v === 'no answer'))).toEqual([])
