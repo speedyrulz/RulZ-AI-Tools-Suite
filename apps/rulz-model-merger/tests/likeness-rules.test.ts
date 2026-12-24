@@ -4,17 +4,19 @@ import { describe, expect, it } from 'vitest'
 import type { GridCell, GridJob, GridRequest } from '@shared/grid'
 import { DEFAULT_RECIPE } from '@shared/merge'
 import { baselineCell, counted, groupKey, verdict, type GroupScore, type LikenessMeta, type LikenessView, type PictureScore } from '@shared/likeness'
-import { answerText, blockedReason, downloadLabel, groupLabel, missingPhotosText, OUTDATED_ANSWER, photosText, pictureText, scoreWords, type BlockInput } from '../src/renderer/src/lib/likeness'
+import { answerText, blockedReason, downloadLabel, groupLabel, missingPhotosText, OUTDATED_ANSWER, photosText, pictureText, referencesText, scoreWords, type BlockInput } from '../src/renderer/src/lib/likeness'
 import { scoreAction } from '../src/renderer/src/lib/scores'
 
 type Score = Partial<PictureScore> | null
+
+const lora = (name: string, strength = 1, clipStrength = 1) => ({ name: `${name}.safetensors`, strength, clipStrength })
 
 /** A sweep with `cols` columns of LoRA strengths (column 0 is strength 0 when `baselineFirst`) and `pages` prompts. With
  *  `second`, a second LoRA at strength 0 and 1 down the page. */
 function makeJob(cols: number, pages: number, opts: { baselineFirst?: boolean; second?: boolean; ratio?: boolean } = {}): GridJob {
   const values = Array.from({ length: cols }, (_c, i) => (opts.baselineFirst && i === 0 ? 0 : 0.25 * (i + 1)))
   const request: GridRequest = {
-    recipe: { ...DEFAULT_RECIPE },
+    recipe: { ...DEFAULT_RECIPE, loras: opts.ratio && !opts.second ? [] : [lora('anna'), ...(opts.second ? [lora('style')] : [])] },
     axis: opts.ratio ? { kind: 'ratio', loraIndex: null, values } : { kind: 'loraStrength', loraIndex: 0, values },
     ...(opts.second ? { axisY: { kind: 'loraStrength' as const, loraIndex: 1, values: [0, 1] } } : {}),
     prompts: Array.from({ length: pages }, (_p, i) => `p${i}`),
@@ -67,6 +69,7 @@ function makeView(job: GridJob, score: (col: number, row: number) => Score, opts
     cells,
     groups,
     outdated: 0,
+    otherPhotos: null,
     blocked: null,
     meta: { at: 1, trainerVersion: '4.117.0', secondFace: opts.secondFace ?? false, zeroPoint: 'default', faceUsed: 8, faceFound: 8, bodyUsed: 0, bodyFound: 0, notes: [], ...opts.meta }
   }
@@ -102,8 +105,8 @@ describe('verdict: a clear winner', () => {
   })
 
   it('finds the winner of the comparisons even when another group has the higher average', () => {
-    const job = makeJob(2, 2)
-    const v = judge(job, makeView(job, (col, row) => (col === 0 ? { overall: row === 0 ? 80 : 0 } : row === 0 ? { overall: 70 } : null)))
+    const job = makeJob(2, 4)
+    const v = judge(job, makeView(job, (col, row) => (col === 0 ? { overall: row < 3 ? 80 : 0 } : row < 3 ? { overall: 70 } : null)))
     expect(v).toMatchObject({ kind: 'best', groups: ['0'], weak: true })
     expect(v.lead).toBeCloseTo(10)
   })
@@ -130,19 +133,76 @@ describe('grouping with a second setting', () => {
     expect(v).toMatchObject({ kind: 'best', groups: ['1/1'], weak: false })
   })
 
-  it('a LoRA strength of 0 on either setting is a baseline; other settings have none', () => {
+  it('a cell is a baseline only when it was made without any LoRA', () => {
     const job = makeJob(3, 1, { baselineFirst: true, second: true })
-    expect(job.cells.map((c) => baselineCell(job.request, c))).toEqual([true, true, true, true, false, false])
+    expect(job.cells.map((c) => baselineCell(job.request, c))).toEqual([true, false, false, false, false, false])
     const ratio = makeJob(3, 1, { baselineFirst: true, ratio: true })
     expect(ratio.cells.some((c) => baselineCell(ratio.request, c))).toBe(false)
   })
 
-  it('leaves the baseline groups out of the answer', () => {
-    const job = makeJob(2, 4, { second: true })
-    // in the baseline rows column 1 leads by 50, in the others the columns are equal
-    const v = judge(job, makeView(job, (col, row) => ({ overall: row % 2 === 0 && col === 1 ? 100 : 50 })))
-    expect(v.kind).toBe('tie')
-    expect(v.lead).toBeCloseTo(0)
+  it('a LoRA that is not swept and not at 0 means no baseline: it could be the person', () => {
+    const job = makeJob(2, 1, { baselineFirst: true })
+    const with_ = (other: ReturnType<typeof lora>, kind: 'diffusion' | 'checkpoint' = 'diffusion') =>
+      job.cells.map((c) => baselineCell({ ...job.request, recipe: { ...job.request.recipe, kind, loras: [lora('anna', 1, kind === 'checkpoint' ? 0 : 1), other] } }, c))
+    expect(with_(lora('held', 0.8))).toEqual([false, false])
+    expect(with_(lora('held', -0.5))).toEqual([false, false])
+    expect(with_(lora('held', 0))).toEqual([true, false])
+    // a checkpoint's text encoder has its own strength
+    expect(with_(lora('held', 0, 1), 'checkpoint')).toEqual([false, false])
+    expect(with_(lora('held', 0, 0), 'checkpoint')).toEqual([true, false])
+  })
+
+  it('with two LoRAs only the cell without both is left out: one LoRA alone can be named the best', () => {
+    const job = makeJob(2, 4, { baselineFirst: true, second: true })
+    // group 0/1: the first LoRA at 0, the second at 1
+    const view = makeView(job, (col, row) => ({ overall: col === 0 && row % 2 === 1 ? 80 : col === 0 ? 95 : 50 }))
+    expect(view.groups.filter((g) => g.baseline).map((g) => g.key)).toEqual(['0/0'])
+    expect(answerText(job, view)).toMatchObject({ line: 'Best: anna strength 0, style strength 1, by 30.0 points', weak: null })
+  })
+})
+
+describe('a setting that loses the face', () => {
+  const job = makeJob(3, 4)
+  const lost = (keeps: number) =>
+    makeView(job, (col, row) => (col === 2 ? (row < keeps ? { overall: 90 } : { overall: null, face: null, faceNote: 'no face' }) : { overall: [50, 60][col] }))
+
+  it('is never the best on the few images that are left, and the answer says why', () => {
+    for (const keeps of [1, 2]) {
+      expect(judge(job, lost(keeps))).toMatchObject({ kind: 'best', groups: ['1'], lost: ['2'] })
+      expect(answerText(job, lost(keeps)).left).toBe('anna strength 0.75 is not ranked: most of its images have no face score.')
+    }
+    expect(judge(job, lost(3))).toMatchObject({ kind: 'best', groups: ['2'], lost: [] })
+    expect(answerText(job, lost(3)).left).toBeNull()
+  })
+
+  it('leaves no winner when only one other setting is left', () => {
+    const two = makeJob(2, 4)
+    const view = makeView(two, (col, row) => (col === 0 ? { overall: 50 } : row === 0 ? { overall: 90 } : { overall: null, face: null }))
+    expect(answerText(two, view)).toMatchObject({
+      line: 'No clear winner: only one setting could be scored',
+      left: 'anna strength 0.5 is not ranked: most of its images have no face score.'
+    })
+    const none = makeView(two, (col, row) => (row === 0 ? { overall: 50 + col * 20 } : { overall: null, face: null }))
+    expect(answerText(two, none).line).toBe('No clear winner: no setting has a score for most of its images')
+  })
+
+  it('gives no winner when two settings share a score on only half of the prompts', () => {
+    const two = makeJob(2, 4)
+    // column 0 is scored on rows 0 to 2, column 1 on rows 1 to 3
+    const view = makeView(two, (col, row) => (row === (col === 0 ? 3 : 0) ? { overall: null, face: null } : { overall: 50 + col * 20 }))
+    expect(judge(two, view)).toMatchObject({ kind: 'tie', apart: true, lost: [] })
+    expect(answerText(two, view).why).toContain('too few of the same prompts or seeds')
+  })
+})
+
+describe('reference photos without a face', () => {
+  it('says that the answer rests on the body alone', () => {
+    const job = makeJob(2, 4)
+    const view = makeView(job, (col) => ({ face: null, body: 40 + col * 20, overall: 40 + col * 20 }), { meta: { faceUsed: 0, bodyUsed: 8, bodyFound: 8 } })
+    expect(answerText(job, view)).toMatchObject({ line: 'Best: anna strength 0.5, by 20.0 points', bodyOnly: 'No reference photo had a usable face, so overall is the body score alone.' })
+    expect(answerText(job, { ...view, outdated: 1 }).bodyOnly).toContain('body score alone')
+    expect(referencesText(view.meta!)).toContain('Overall is the body alone.')
+    expect(answerText(job, makeView(job, best([50, 70]))).bodyOnly).toBeNull()
   })
 })
 
@@ -256,8 +316,8 @@ describe('body scores that measure nothing', () => {
 describe('in words', () => {
   it('says Best only for a clear lead, else that there is no clear winner', () => {
     const job = makeJob(2, 4)
-    expect(answerText(job, makeView(job, best([50, 70])))).toMatchObject({ line: 'Best: LoRA strength 0.5, by 20.0 points', weak: null, why: null })
-    expect(answerText(job, makeView(job, best([50, 51]))).line).toBe('No clear winner: LoRA strength 0.5 and LoRA strength 0.25 are too close to call')
+    expect(answerText(job, makeView(job, best([50, 70])))).toMatchObject({ line: 'Best: anna strength 0.5, by 20.0 points', weak: null, why: null })
+    expect(answerText(job, makeView(job, best([50, 51]))).line).toBe('No clear winner: anna strength 0.5 and anna strength 0.25 are too close to call')
     expect(answerText(job, makeView(job, () => ({ overall: null, face: null }))).line).toBe('No clear winner: nothing could be scored')
     const uneven = makeView(job, (col, row) => ({ overall: col === 0 ? 40 : row === 0 ? 100 : 39 }))
     expect(answerText(job, uneven).why).toContain('does not win most of the direct comparisons')
@@ -270,7 +330,7 @@ describe('in words', () => {
 
   it('names both settings of a group', () => {
     const job = makeJob(2, 1, { second: true })
-    expect(groupLabel(job, 1, 1)).toBe('LoRA strength 0.5, LoRA strength 1')
+    expect(groupLabel(job, 1, 1)).toBe('anna strength 0.5, style strength 1')
   })
 
   it('says a face or a body that was not found in words, never as 0', () => {

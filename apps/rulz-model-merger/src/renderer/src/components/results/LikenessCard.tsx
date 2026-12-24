@@ -8,6 +8,7 @@ import {
   downloadLabel,
   groupLabel,
   missingPhotosText,
+  otherPhotosText,
   OVERCOOK_NOTE,
   PHOTO_HELP,
   photosText,
@@ -29,10 +30,11 @@ function Scores({ job, view }: { job: GridJob; view: LikenessView }) {
   if (!meta) return null
   return (
     <div className="mt-4 space-y-2">
+      {view.otherPhotos && <p className="text-xs break-words text-warn-text">{otherPhotosText(view.otherPhotos)}</p>}
       <p className="text-[13px] font-medium" aria-live="polite">
         {answer.line}
       </p>
-      {[answer.weak, answer.why, answer.facesOnly, answer.warning].map((t) => t && <p key={t} className="text-xs text-warn-text">{t}</p>)}
+      {[answer.bodyOnly, answer.weak, answer.why, answer.left, answer.facesOnly, answer.warning].map((t) => t && <p key={t} className="text-xs text-warn-text">{t}</p>)}
       {shown.groups.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full max-w-3xl text-left text-xs tabular-nums">

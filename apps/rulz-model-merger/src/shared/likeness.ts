@@ -2,7 +2,7 @@
 // page, and the rules that turn scores into an answer. The scoring itself is done by RulZ AI Trainer
 // (`python -m rulztrainer.scorecli`), on the CPU. The rules are those of RulZ Render's src/shared/likeness.ts; here a
 // "group" is a column, or a column plus a value of the second setting, and pictures are compared on the same prompt or seed.
-import { gridRowParts, type GridAxis, type GridCellRef, type GridJob, type GridRequest } from './grid'
+import { gridRowParts, recipeForCell, type GridCellRef, type GridJob, type GridRequest } from './grid'
 
 export const SCORE_CONTRACT = 1
 /** The first AI Trainer with the scoring command. */
@@ -54,7 +54,7 @@ export interface GroupScore extends PictureScore {
   /** Lowest and highest overall of its images. */
   min: number | null
   max: number | null
-  /** The tested LoRA is at strength 0: shown, never named as the best. */
+  /** Made without any LoRA (baselineCell): shown, never named as the best. */
   baseline: boolean
 }
 
@@ -82,6 +82,8 @@ export interface LikenessView {
   outdated: number
   /** null: this grid was not scored. */
   meta: LikenessMeta | null
+  /** File names of the photos the scores were made with, when the photos chosen now are not those. */
+  otherPhotos: string[] | null
   /** Why the grid cannot be scored (a file of a newer app, or one that cannot be read), or null. */
   blocked: string | null
 }
@@ -117,10 +119,13 @@ export function groupKey(req: GridRequest, cell: GridCellRef): string {
   return req.axisY ? `${cell.col}/${gridRowParts(req, cell.row).yi}` : `${cell.col}`
 }
 
-/** True when a LoRA strength this cell was made with is 0. Other settings have no image "without the LoRA". */
+/** True when this cell of a LoRA strength sweep was made without any LoRA. Which LoRA is the person's is not known, so
+ *  one that is held at a strength, swept or not, means that there is no image "without the person's LoRA". */
 export function baselineCell(req: GridRequest, cell: GridCellRef): boolean {
-  const off = (a: GridAxis | undefined, i: number): boolean => a?.kind === 'loraStrength' && a.values[i] === 0
-  return off(req.axis, cell.col) || (!!req.axisY && off(req.axisY, gridRowParts(req, cell.row).yi))
+  if (req.axis.kind !== 'loraStrength' && req.axisY?.kind !== 'loraStrength') return false
+  const recipe = recipeForCell(req, cell)
+  // a checkpoint's LoRA also works on the text encoder, with a strength of its own
+  return recipe.loras.every((l) => l.strength === 0 && (recipe.kind !== 'checkpoint' || l.clipStrength === 0))
 }
 
 export interface Counted {
@@ -163,6 +168,10 @@ export interface Verdict {
   weak: boolean
   /** The other face scorer ranks another group first. */
   disagrees: string | null
+  /** Groups left out of the ranking: no score for most of their images. */
+  lost: string[]
+  /** A tie, also because groups share a score on too few prompts or seeds. */
+  apart: boolean
 }
 
 type Pick = 'overall' | 'overallSecond'
@@ -202,31 +211,43 @@ function leadOf(job: GridJob, cells: (PictureScore | null)[], a: string, b: stri
 }
 
 function judge(job: GridJob, c: Counted, key: Pick): Omit<Verdict, 'disagrees'> {
-  const order = c.groups
-    .filter((g) => !g.baseline && g[key] !== null)
+  /** Per image of a group (one for each prompt or seed): whether it has a score. */
+  const scored = (group: string): boolean[] => job.cells.flatMap((x, i) => (groupKey(job.request, x) === group ? [(c.cells[i]?.[key] ?? null) !== null] : []))
+  const tested = c.groups.filter((g) => !g.baseline)
+  // A group that loses the face in most images must not win on the few that are left: those pairs would be all that
+  // is compared. It does not stand in the way of the others either, like a group without any face.
+  const mostlyUnscored = (has: boolean[]): boolean => has.filter(Boolean).length * 2 <= has.length
+  const lost = tested.filter((g) => mostlyUnscored(scored(g.key))).map((g) => g.key)
+  const order = tested
+    .filter((g) => g[key] !== null && !lost.includes(g.key))
     .sort((p, q) => (q[key] as number) - (p[key] as number))
     .map((g) => g.key)
-  if (order.length < 2) return { kind: 'none', groups: order, lead: null, weak: true }
+  if (order.length < 2) return { kind: 'none', groups: order, lead: null, weak: true, lost, apart: false }
   // Every group is tried against every other: the averages include images the others have no score for, so the group
   // with the best average need not be the one that wins the comparisons.
-  const tryOne = (top: string): { close: string[]; lead: number; weak: boolean } => {
+  const tryOne = (top: string): { close: string[]; lead: number; weak: boolean; apart: boolean } => {
     const close: string[] = []
+    const pages = scored(top).length
     let lead = Infinity
     let fewest = Infinity
+    let apart = false
     for (const other of order) {
       if (other === top) continue
       const d = leadOf(job, c.cells, top, other, key)
       fewest = Math.min(fewest, d.pairs)
       lead = Math.min(lead, d.lead)
-      if (d.pairs === 0 || d.lead < CLEAR_LEAD - EPS || d.wins * 2 <= d.pairs) close.push(other)
+      // a win needs more than half of the prompts or seeds to be compared
+      const few = d.pairs * 2 <= pages
+      apart ||= few
+      if (few || d.lead < CLEAR_LEAD - EPS || d.wins * 2 <= d.pairs) close.push(other)
     }
-    return { close, lead, weak: fewest < ENOUGH_PAIRS }
+    return { close, lead, weak: fewest < ENOUGH_PAIRS, apart }
   }
   const tried = order.map((group) => ({ group, ...tryOne(group) }))
   const winner = tried.find((t) => t.close.length === 0)
-  if (winner) return { kind: 'best', groups: [winner.group], lead: winner.lead, weak: winner.weak }
-  const { group, close, lead, weak } = tried[0]
-  return { kind: 'tie', groups: [group, ...close], lead, weak }
+  if (winner) return { kind: 'best', groups: [winner.group], lead: winner.lead, weak: winner.weak, lost, apart: false }
+  const { group, close, lead, weak, apart } = tried[0]
+  return { kind: 'tie', groups: [group, ...close], lead, weak, lost, apart }
 }
 
 /** The answer of a scored grid. */

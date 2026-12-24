@@ -1,8 +1,9 @@
 // The likeness score of a sweep: how much each image looks like a person, from reference photos. One run at a time (a
 // scoring, or the download of the scoring models), with RulZ AI Trainer's command on the CPU (run.ts). Results go to
 // likeness.json in the grid's folder (store.ts). Nothing of the photos is logged; the request file with their paths lives
-// in the app's data only while the scoring runs.
+// in the app's data only while the scoring runs, and one left by a crash is removed when the app starts.
 import { EventEmitter } from 'node:events'
+import { rmSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gridRowParts, type GridJob } from '@shared/grid'
@@ -20,10 +21,10 @@ import {
   type ScorerState
 } from '@shared/likeness'
 import type { ChildContext } from '../proc/childRun'
-import { PhotoList, photoPathOk } from './photos'
+import { PhotoList, photoPathOk, photoStamps, samePhotos } from './photos'
 import { BadResult, buildRequest, mapResult, type SentImage } from './result'
 import { CHECK_MS, IDLE_MS, runCli, STALL_MS, type CliEvent, type CliOutcome, type CliRun } from './run'
-import { LikenessStore, NEWER_TEXT, type LikenessFile } from './store'
+import { LikenessStore, NEWER_TEXT, type LikenessFile, type UsedPhoto } from './store'
 import { findTrainer, type Trainer } from './trainer'
 
 export const BUSY_TEXT = 'The likeness of a grid is being scored. Wait for it to finish or cancel it first.'
@@ -75,6 +76,7 @@ interface Plan {
   trainer: Trainer
   images: SentImage[]
   photos: string[]
+  stamps: UsedPhoto[]
 }
 
 /** What `check` said, or why it cannot be used. */
@@ -116,6 +118,17 @@ export class LikenessService extends EventEmitter {
     super()
     this.store = new LikenessStore(d.gridsDir)
     this.photoList = new PhotoList(join(d.userDataDir, 'likeness'))
+    // Before any run can start: the request of a crashed one names the photos.
+    try {
+      rmSync(this.runDir(), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    } catch {
+      // the next scoring removes it
+    }
+  }
+
+  /** The files of one scoring. */
+  private runDir(): string {
+    return join(this.d.userDataDir, 'likeness', 'run')
   }
 
   // ---------------------------------------------------------------- busy rules
@@ -213,7 +226,7 @@ export class LikenessService extends EventEmitter {
   /** The saved scores as far as they belong to the images that are there now. */
   async view(gridId: unknown): Promise<LikenessView> {
     const job = await this.job(gridId)
-    const view: LikenessView = { cells: job.cells.map(() => null), groups: [], outdated: 0, meta: null, blocked: null }
+    const view: LikenessView = { cells: job.cells.map(() => null), groups: [], outdated: 0, meta: null, otherPhotos: null, blocked: null }
     let file: LikenessFile | null
     try {
       const read = await this.store.read(job.id)
@@ -253,8 +266,10 @@ export class LikenessService extends EventEmitter {
       } satisfies GroupScore)
     }
     view.groups.sort((a, b) => a.yi - b.yi || a.col - b.col)
-    // A group without a current score (an image of it is gone, say) must not let another one be called the best.
-    if (view.groups.length < members.size && view.outdated === 0) view.outdated = 1
+    // A group without a current score (an image of it is gone, say, or all of them) must not let another one be called
+    // the best.
+    if ((view.groups.length < members.size || view.groups.length < file.groups.length) && view.outdated === 0) view.outdated = 1
+    if (file.photos.length > 0 && !samePhotos(file.photos, await photoStamps(await this.photoList.get()))) view.otherPhotos = file.photos.map((p) => p.name)
     const { at, trainerVersion, secondFace, zeroPoint, faceUsed, faceFound, bodyUsed, bodyFound, notes } = file
     view.meta = { at, trainerVersion, secondFace, zeroPoint, faceUsed, faceFound, bodyUsed, bodyFound, notes }
     return view
@@ -342,18 +357,18 @@ export class LikenessService extends EventEmitter {
     const found = this.trainer()
     if (!found.ok) throw new Error(found.reason)
     if ((await this.store.read(job.id)).newer) throw new Error(NEWER_TEXT)
-    return { job, trainer: found.trainer, images, photos }
+    return { job, trainer: found.trainer, images, photos, stamps: await photoStamps(photos) }
   }
 
   private async score(run: Run, plan: Plan): Promise<void> {
-    const { job, trainer, images, photos } = plan
+    const { job, trainer, images, photos, stamps } = plan
     this.put(run, { step: 'Checking RulZ AI Trainer' })
     const check = await this.step(run, trainer, ['check'], this.d.checkMs ?? CHECK_MS, DOES_NOT_START)
     if (!check) return
     const scorer = readCheck(check, trainer.version)
     if (scorer.state === 'unavailable') throw new Error(scorer.reason)
     if (scorer.state === 'needs-models') throw new Error('The scoring models are not downloaded. Download them first.')
-    const dir = join(this.d.userDataDir, 'likeness', 'run')
+    const dir = this.runDir()
     const request = join(dir, 'request.json')
     const result = join(dir, 'result.json')
     try {
@@ -364,7 +379,7 @@ export class LikenessService extends EventEmitter {
       if (!done) return
       let file: LikenessFile
       try {
-        file = mapResult(JSON.parse(await readFile(result, 'utf8')) as unknown, job, images, (this.d.now ?? Date.now)(), this.d.appVersion)
+        file = mapResult(JSON.parse(await readFile(result, 'utf8')) as unknown, job, images, stamps, (this.d.now ?? Date.now)(), this.d.appVersion)
       } catch (e) {
         // Why it was refused: only the reason, never the text of the file.
         console.warn('The likeness result was refused:', e instanceof BadResult ? e.message : 'it could not be read')

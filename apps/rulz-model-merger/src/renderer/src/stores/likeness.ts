@@ -69,6 +69,8 @@ export const useLikeness = create<LikenessStore>((set, get) => {
         const status = get().status
         if (status) set({ status: { ...status, photos } })
         else await get().loadStatus()
+        // Whether saved scores were made with these photos.
+        await Promise.all(Object.keys(get().views).map((id) => get().load(id)))
       } catch (e) {
         toast.error(errText(e))
       }

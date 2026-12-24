@@ -5,6 +5,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join } from 'node:path'
 import { MAX_PHOTOS, PHOTO_EXTENSIONS, type LikenessPhoto } from '@shared/likeness'
 import { renameWithRetry } from '../win/retry'
+import type { UsedPhoto } from './store'
 
 export const PHOTOS_VERSION = 1
 
@@ -13,6 +14,27 @@ export function photoPathOk(p: unknown): p is string {
 }
 
 const clean = (list: unknown[]): string[] => [...new Set(list.filter(photoPathOk))].slice(0, MAX_PHOTOS)
+
+/** The photos that are there, by name, size and modified time. */
+export async function photoStamps(paths: string[]): Promise<UsedPhoto[]> {
+  const out = await Promise.all(
+    paths.map(async (path): Promise<UsedPhoto | null> => {
+      try {
+        const s = await stat(path)
+        return s.isFile() ? { name: basename(path), size: s.size, mtimeMs: Math.floor(s.mtimeMs) } : null
+      } catch {
+        return null
+      }
+    })
+  )
+  return out.filter((x): x is UsedPhoto => x !== null)
+}
+
+/** The same files, in any order. */
+export function samePhotos(a: UsedPhoto[], b: UsedPhoto[]): boolean {
+  const key = (list: UsedPhoto[]): string => JSON.stringify(list.map((p) => JSON.stringify([p.name, p.size, p.mtimeMs])).sort())
+  return key(a) === key(b)
+}
 
 export class PhotoList {
   private seq = 0

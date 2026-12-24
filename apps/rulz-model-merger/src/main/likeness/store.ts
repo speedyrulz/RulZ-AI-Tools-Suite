@@ -29,12 +29,19 @@ export interface StoredGroup extends PictureScore {
   max: number | null
 }
 
+/** A reference photo as it was when the grid was scored: the file name without its folder. */
+export interface UsedPhoto extends FileStamp {
+  name: string
+}
+
 export interface LikenessFile extends LikenessMeta {
   version: typeof LIKENESS_VERSION
   app: 'RulZ Model Merger'
   appVersion: string
   /** The Trainer's: changes when the photos, the models or the scale change. */
   signature: string
+  /** The reference photos that were sent. Empty: not known. */
+  photos: UsedPhoto[]
   images: StoredImage[]
   groups: StoredGroup[]
 }
@@ -63,6 +70,12 @@ function readGroup(v: unknown): StoredGroup | null {
   if (!isCount(v.pictures) || !isCount(v.withFace) || !isScore(v.min) || !isScore(v.max)) return null
   const s = readScore(v)
   return s ? { files: v.files as string[], pictures: v.pictures, withFace: v.withFace, min: v.min, max: v.max, ...s } : null
+}
+
+/** The whole list or nothing: a part of it would look like another choice of photos. */
+function readPhotos(v: unknown): UsedPhoto[] {
+  if (!Array.isArray(v) || !v.every((p) => isObj(p) && typeof p.name === 'string' && isNum(p.size) && isNum(p.mtimeMs))) return []
+  return (v as UsedPhoto[]).map(({ name, size, mtimeMs }) => ({ name, size, mtimeMs }))
 }
 
 export interface ReadLikeness {
@@ -102,6 +115,7 @@ export function parseLikeness(text: string): ReadLikeness {
       bodyFound: raw.bodyFound,
       signature: typeof raw.signature === 'string' ? raw.signature : '',
       notes: Array.isArray(raw.notes) ? raw.notes.filter((n): n is string => typeof n === 'string') : [],
+      photos: readPhotos(raw.photos),
       images: raw.images.flatMap((v) => readImage(v) ?? []),
       groups: raw.groups.flatMap((v) => readGroup(v) ?? [])
     }

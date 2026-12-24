@@ -15,6 +15,7 @@ import { LINE_PREFIX, NO_RESULT, NOT_STARTED, OUT_OF_MEMORY, LOST } from '../src
 import { BAD_RESULT, DOES_NOT_START, LikenessService, WRONG_CONTRACT, type LikenessDeps } from '../src/main/likeness/service'
 import { LIKENESS_FILE, NEWER_TEXT, parseLikeness } from '../src/main/likeness/store'
 import { findTrainer, NOT_INSTALLED, VENV_MISSING, versionAtLeast } from '../src/main/likeness/trainer'
+import { answerText, OUTDATED_ANSWER } from '../src/renderer/src/lib/likeness'
 import { heavyBusyWhat } from '../src/main/queue/busy-what'
 import type { HostedSpec } from '../src/main/win/processHost'
 import { FakeHostFactory, type FakeHosted } from './fixtures/fakeHosted'
@@ -300,7 +301,8 @@ describe('a scoring', () => {
 
   it('groups by column plus second value and marks a LoRA at 0 as baseline', async () => {
     const axis: GridAxis = { kind: 'loraStrength', loraIndex: 0, values: [0, 1] }
-    await addGrid('g2', { axis, axisY: { kind: 'multiplier', loraIndex: null, values: [0.5, 1] } })
+    const job = await addGrid('g2', { axis, axisY: { kind: 'multiplier', loraIndex: null, values: [0.5, 1] } })
+    job.request.recipe.loras = [{ name: 'anna.safetensors', strength: 1, clipStrength: 1 }]
     await run('g2')
     const req = fx.requests[0]
     expect(req.images.map((i) => `${i.group}${i.baseline ? ' b' : ''}`)).toEqual(['0/0 b', '1/0', '0/1 b', '1/1', '0/0 b', '1/0', '0/1 b', '1/1'])
@@ -346,6 +348,52 @@ describe('a scoring', () => {
     const view = await fx.svc.view('g1')
     expect(view.groups.map((g) => g.key)).toEqual(['0', '2'])
     expect(view.outdated).toBeGreaterThan(0)
+  })
+
+  it('a group with all its images gone leaves no runner-up to be called the best', async () => {
+    await run()
+    const job = fx.jobs.get('g1')!
+    expect(answerText(job, await fx.svc.view('g1')).line).toContain('Best: ')
+    await rm(join(fx.gridsDir, 'g1', 'c2-r0.png'))
+    await rm(join(fx.gridsDir, 'g1', 'c2-r1.png'))
+    const view = await fx.svc.view('g1')
+    expect(view.groups.map((g) => g.key)).toEqual(['0', '1'])
+    expect(view.outdated).toBeGreaterThan(0)
+    expect(answerText(job, view).line).toBe(OUTDATED_ANSWER)
+  })
+
+  it('says when the scores were made with other photos', async () => {
+    await run()
+    const saved = JSON.parse(await readFile(resultFile(), 'utf8')) as { photos?: Array<{ name: string; size: number }> }
+    // names, never folders
+    expect(saved.photos!.map((p) => p.name)).toEqual(['anna one.jpg', 'anna two.png'])
+    expect((await fx.svc.view('g1')).otherPhotos).toBeNull()
+
+    fx.picked = [fx.photos[1]]
+    await fx.svc.pickPhotos()
+    expect((await fx.svc.view('g1')).otherPhotos).toEqual(['anna one.jpg', 'anna two.png'])
+    fx.picked = [fx.photos[1], fx.photos[0]]
+    await fx.svc.pickPhotos()
+    expect((await fx.svc.view('g1')).otherPhotos).toBeNull()
+    // the same name with another content
+    await writeFile(fx.photos[0], 'another photo')
+    expect((await fx.svc.view('g1')).otherPhotos).toHaveLength(2)
+    await run()
+    expect((await fx.svc.view('g1')).otherPhotos).toBeNull()
+
+    // a file that does not say which photos is read without a complaint
+    delete saved.photos
+    await writeFile(resultFile(), JSON.stringify(saved))
+    expect(await fx.svc.view('g1')).toMatchObject({ otherPhotos: null, blocked: null, meta: { faceUsed: 1 } })
+  })
+
+  it('removes the request a crash left, with its photo paths, when the service starts', async () => {
+    const dir = join(fx.userData, 'likeness', 'run')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'request.json'), JSON.stringify({ faceReferences: fx.photos }))
+    makeService()
+    expect(await exists(dir)).toBe(false)
+    expect(await exists(join(fx.userData, 'likeness', 'photos.json'))).toBe(true)
   })
 
   it('refuses a grid it cannot score', async () => {
@@ -436,11 +484,13 @@ describe('a scoring', () => {
       h.exit(1)
     }
     await run()
+    // a result that is only a photo's name: the message of JSON.parse would quote it
     fx.script.score = (h, _req, out) => {
-      writeFileSync(out, `{"broken": "${fx.photos[0]}`)
+      writeFileSync(out, 'anna one.jpg')
       h.exit(0)
     }
-    await run()
+    expect((await run()).error).toBe(BAD_RESULT)
+    expect(spies[1]).toHaveBeenCalled()
     for (const s of spies) {
       expect(JSON.stringify(s.mock.calls)).not.toContain('anna')
       s.mockRestore()

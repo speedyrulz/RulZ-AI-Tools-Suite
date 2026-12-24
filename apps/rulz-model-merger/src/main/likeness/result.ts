@@ -2,7 +2,7 @@
 // cell indexes as strings, groups are groupKey(). The result is checked before it is trusted.
 import { baselineCell, groupKey, MAX_REFERENCES, SCORE_CONTRACT } from '@shared/likeness'
 import type { GridJob } from '@shared/grid'
-import { isScore, LIKENESS_VERSION, readScore, type FileStamp, type LikenessFile, type StoredGroup, type StoredImage } from './store'
+import { isScore, LIKENESS_VERSION, readScore, type FileStamp, type LikenessFile, type StoredGroup, type StoredImage, type UsedPhoto } from './store'
 
 /** One image of a grid as it was when it was sent. */
 export interface SentImage extends FileStamp {
@@ -35,7 +35,7 @@ const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
 
 /** Throws BadResult when what the command wrote does not fit what was sent. */
-export function mapResult(raw: unknown, job: GridJob, sent: SentImage[], at: number, appVersion: string): LikenessFile {
+export function mapResult(raw: unknown, job: GridJob, sent: SentImage[], photos: UsedPhoto[], at: number, appVersion: string): LikenessFile {
   if (!isObj(raw)) bad('not an object')
   if (raw.contract !== SCORE_CONTRACT) bad('another contract')
   if (typeof raw.version !== 'string' || raw.version === '') bad('no version')
@@ -106,6 +106,7 @@ export function mapResult(raw: unknown, job: GridJob, sent: SentImage[], at: num
     bodyUsed: refs.bodyUsed,
     bodyFound: refs.bodyFound,
     signature: raw.signature,
+    photos,
     notes: (raw.notes as string[]).map((n) => n.slice(0, 500)),
     images,
     groups
