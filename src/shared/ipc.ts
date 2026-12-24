@@ -4,6 +4,7 @@ import type { OpenAppRequest } from './launchRequest'
 import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } from './maintenance'
 import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
 import type { BackupAnswer, PreviewAnswer, RestoreChoice, RestorePreview, RestoreResult, UndoResult, UndoView } from './settingsBackup'
+import type { SpaceWarning } from './space'
 import type {
   AppView,
   InstallOptions,
@@ -118,6 +119,8 @@ export interface IpcInvoke {
   'apps:defaultDir': (appId: string) => string
   'apps:install': (appId: string, opts: InstallOptions) => void
   'apps:update': (appId: string) => void
+  /** Drives short of space: with `dir` for an install into that folder, without for an update. Never throws. */
+  'apps:space': (items: { appId: string; dir?: string }[]) => SpaceWarning[]
   'apps:repair': (appId: string) => void
   /** The app's "Other versions": up to 10 releases, newest first. Asks GitHub when called (the page's list is opened). Throws a plain error text. */
   'apps:versions': (appId: string) => VersionList
@@ -234,6 +237,8 @@ export interface IpcEvents {
   'self:progress': number
   'apps:changed': AppView[]
   'job:update': JobState
+  /** A drive is short of space for an update that has just started. */
+  'apps:spaceWarning': SpaceWarning[]
   /** Lines in order, sent in batches. */
   'job:log': LogLine[]
   /** A start from the taskbar's jump list was refused: open that app's page and show why. */

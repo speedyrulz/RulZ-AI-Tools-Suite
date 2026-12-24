@@ -9,6 +9,8 @@ import { refsForInstalled, requirementRefLabel } from '@shared/requirements'
 import { isNewApp } from '@shared/seen'
 import { receivesKind } from '@shared/sendTo'
 import { cleanMore, cleanNotes, cleanNotesFor, firstNoteLine, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
+import { driveOf } from '@shared/maintenance'
+import { spaceWarnings, type SpaceNeed, type SpaceWarning } from '@shared/space'
 import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, VERSIONS_LISTED } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
 import type {
@@ -221,6 +223,8 @@ interface JobContext {
   log: (line: string) => void
   /** Downloads of this job, deleted when it ends. */
   files: string[]
+  /** True once the job is over: what answers late says nothing any more. */
+  ended: boolean
 }
 
 interface LatestEntry {
@@ -404,6 +408,8 @@ export interface AppManagerOptions {
   emitJob: (job: JobState) => void
   /** Log lines in order, batched (every 100 ms at most, and before each job update). */
   emitLog: (lines: LogLine[]) => void
+  /** A drive is short of space for an update that has just started. */
+  emitSpace?: (warnings: SpaceWarning[]) => void
   /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
   usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
   /** Why a running workflow keeps this app from being changed, or null (flow.ts). Left out, nothing does. */
@@ -1227,6 +1233,7 @@ export class AppManager {
     const ctx: JobContext = {
       appId,
       files: [],
+      ended: false,
       signal: abort.signal,
       set: (patch) => {
         job.state = { ...job.state, ...patch }
@@ -1246,8 +1253,12 @@ export class AppManager {
     this.changed()
     void work(ctx)
       .then(
-        () => ctx.set({ phase: 'done', label: 'Done', progress: 1 }),
+        () => {
+          ctx.ended = true
+          ctx.set({ phase: 'done', label: 'Done', progress: 1 })
+        },
         (e) => {
+          ctx.ended = true
           const cancelled = abort.signal.aborted
           ctx.log(cancelled ? 'Cancelled.' : `Error: ${errorText(e)}`)
           ctx.set({
@@ -1427,6 +1438,58 @@ export class AppManager {
     return { release, asset }
   }
 
+  // ---------- Free space ----------
+
+  /**
+   * Which drives are short of space for these apps: with `dir`, an install into that folder; without, an update of the
+   * installed one. The items come from the page, so anything malformed is dropped. Never throws.
+   */
+  async space(items: { appId: string; dir?: string }[]): Promise<SpaceWarning[]> {
+    try {
+      if (!Array.isArray(items) || items.length > 100) return []
+      const needs: SpaceNeed[] = []
+      for (const item of items as unknown[]) {
+        const { appId, dir } = (item ?? {}) as { appId?: unknown; dir?: unknown }
+        if (typeof appId !== 'string' || (dir !== undefined && (typeof dir !== 'string' || dir.length > 1000))) continue
+        const app = findApp(appId)
+        const info = this.o.store.getInstalled(appId)
+        // The folder as an install would read it (installFolder): Explorer's "Copy as path" puts quotes around it.
+        const at = dir !== undefined ? dir.trim().replace(/^"(.*)"$/, '$1') : info?.managed ? info.dir : undefined
+        if (!app || at === undefined) continue
+        const downloadSize = this.latest.get(appId)?.info?.downloadSize ?? null
+        needs.push({ appId, name: app.name, kind: app.install.kind, update: dir === undefined, dir: at, downloadSize })
+      }
+      if (!needs.length) return []
+      // One question per drive. A place without a drive letter is not asked.
+      const paths = new Map<string, string>()
+      for (const path of [this.o.downloadsDir, ...needs.map((n) => n.dir)]) {
+        const drive = driveOf(path)
+        if (drive && !paths.has(drive)) paths.set(drive, path)
+      }
+      const free = new Map<string, number | null>()
+      await Promise.all([...paths].map(async ([drive, path]) => free.set(drive, await this.reach.free(path, true))))
+      return spaceWarnings(needs, this.o.downloadsDir, free)
+    } catch (e) {
+      console.warn('Free space not checked:', errorText(e))
+      return []
+    }
+  }
+
+  /**
+   * Says in the job's log when a drive is short, and for an update tells the window too (before an install the dialog
+   * has said it). Not waited for: the job neither waits for a slow drive nor fails because of this.
+   */
+  private warnAboutSpace(ctx: JobContext, app: CatalogApp, opts: InstallOptions, prev: InstalledInfo | null): void {
+    void this.space([prev ? { appId: app.id } : { appId: app.id, dir: opts.dir }])
+      .then((all) => {
+        const warnings = all.filter((w) => w.level !== 'unknown')
+        if (ctx.ended || ctx.signal.aborted || !warnings.length) return
+        ctx.log(`Warning: ${warnings.map((w) => w.text).join(' ')}`)
+        if (prev) this.o.emitSpace?.(warnings)
+      })
+      .catch((e) => console.warn('Free space warning not shown:', errorText(e)))
+  }
+
   // ---------- Install / update ----------
 
   async install(appId: string, options: InstallOptions): Promise<void> {
@@ -1447,6 +1510,7 @@ export class AppManager {
         this.forgetRelease(appId)
         this.startJob(appId, 'install', async (ctx) => {
           try {
+            this.warnAboutSpace(ctx, app, opts, null)
             await this.runInstall(ctx, app, opts, null)
           } catch (e) {
             // The folder was empty before, so anything in it now came from this attempt.
@@ -1477,6 +1541,11 @@ export class AppManager {
   }
 
   async update(appId: string): Promise<void> {
+    await this.updateApp(appId, true)
+  }
+
+  /** `checkSpace` is off for a release app's repair, which is this update run again. */
+  private async updateApp(appId: string, checkSpace: boolean): Promise<void> {
     const app = this.app(appId)
     const release = this.reserve(appId)
     try {
@@ -1495,7 +1564,7 @@ export class AppManager {
       // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
       // which empties it (electron-builder's NSIS RMDir /r); git and the source archive only add to it.
       if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'updating it replaces that folder and', looks)
-      this.startUpdate(app, info)
+      this.startUpdate(app, info, checkSpace)
     } finally {
       release()
     }
@@ -1515,11 +1584,14 @@ export class AppManager {
     }
   }
 
-  private startUpdate(app: CatalogApp, info: InstalledInfo): void {
+  private startUpdate(app: CatalogApp, info: InstalledInfo, checkSpace: boolean): void {
     const appId = app.id
     const opts = this.updateOptions(info)
     this.forgetRelease(appId)
-    this.startJob(appId, 'update', (ctx) => this.runInstall(ctx, app, opts, info))
+    this.startJob(appId, 'update', (ctx) => {
+      if (checkSpace) this.warnAboutSpace(ctx, app, opts, info)
+      return this.runInstall(ctx, app, opts, info)
+    })
   }
 
   // ---------- Other versions, Hold ----------
@@ -1612,7 +1684,10 @@ export class AppManager {
       this.unchanged(app, info)
       if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'installing another version replaces that folder and', looks)
       const opts = this.updateOptions(info)
-      this.startJob(appId, 'install-version', (ctx) => this.runInstall(ctx, app, opts, info, picked))
+      this.startJob(appId, 'install-version', (ctx) => {
+        this.warnAboutSpace(ctx, app, opts, info)
+        return this.runInstall(ctx, app, opts, info, picked)
+      })
     } finally {
       release()
     }
@@ -1645,7 +1720,7 @@ export class AppManager {
   /** Runs the setup steps again (after a failed or cancelled setup), or reinstalls the release. */
   async repair(appId: string): Promise<void> {
     const app = this.app(appId)
-    if (app.install.kind !== 'source') return this.update(appId)
+    if (app.install.kind !== 'source') return this.updateApp(appId, false)
     const release = this.reserve(appId)
     try {
       const info = this.o.store.getInstalled(appId)

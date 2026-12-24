@@ -223,7 +223,8 @@ async function main(): Promise<void> {
       viewsChanged()
     },
     emitJob: (job) => broadcast('job:update', job),
-    emitLog: (lines) => broadcast('job:log', lines)
+    emitLog: (lines) => broadcast('job:log', lines),
+    emitSpace: (warnings) => broadcast('apps:spaceWarning', warnings)
   })
   // Quick (cached answers and the bundled files); the registry search for outside installs runs once the window is up.
   await apps.init()
@@ -688,6 +689,7 @@ async function main(): Promise<void> {
   handle('apps:readme', (id) => apps.readme(id, store.getSettings().liveReadme))
   handle('apps:defaultDir', (id) => apps.defaultDir(id))
   handle('apps:install', (id, opts) => apps.install(id, opts))
+  handle('apps:space', (items) => apps.space(items))
   handle('apps:update', (id) => apps.update(id))
   handle('apps:repair', (id) => apps.repair(id))
   handle('apps:versions', (id) => apps.versions(id))
