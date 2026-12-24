@@ -7,6 +7,7 @@ import type { ExtractJob } from '@shared/extract'
 import type { GridJob, GridTwoGpuState } from '@shared/grid'
 import type { ScoreJobState } from '@shared/scores'
 import type { HistoryEntry } from '@shared/history'
+import { PHOTO_EXTENSIONS, type LikenessJobState } from '@shared/likeness'
 import type { LoraBlockTableProgress, LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantRentals, type QuantVerifyJob } from '@shared/quant'
@@ -24,6 +25,7 @@ import { finalNoter } from './finalNote'
 import { ownFoldersOf } from './grid/inputs'
 import { keepAwake } from './keepAwake'
 import { BlindStore } from './grid/blindStore'
+import { LikenessService } from './likeness/service'
 import { GridService } from './grid/service'
 import { ScoreService } from './grid/scores'
 import { HistoryStore } from './history/store'
@@ -62,7 +64,7 @@ if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
 
-/** Keeps Windows from going to sleep by itself while a rental run, a sweep, the queue or scoring is going. */
+/** Keeps Windows from going to sleep by itself while a rental run, a sweep, the queue, scoring or likeness is going. */
 const awake = keepAwake(
   () => powerSaveBlocker.start('prevent-app-suspension'),
   (id) => powerSaveBlocker.stop(id)
@@ -84,6 +86,7 @@ let quant!: QuantService
 let grids!: GridService
 let scores!: ScoreService
 let blind!: BlindStore
+let likeness!: LikenessService
 let lpips!: LpipsService
 let history!: HistoryStore
 /** The job queue (queue.json): runs the jobs added with "Add to queue" one after another, through the services above. */
@@ -233,7 +236,7 @@ function freeIdleOwnServer(): Promise<boolean> {
 /** What the queue needs from the app: what is busy, where jobs would go now, and /free for the own idle server. */
 function queueHost(): QueueHost {
   return {
-    busyWhat: () => heavyBusyWhat({ merge: mergeRunner, lora: loraMerge, extract, combine, diff, quant, grids, scores }),
+    busyWhat: () => heavyBusyWhat({ merge: mergeRunner, lora: loraMerge, extract, combine, diff, quant, grids, scores, likeness }),
     target: async () => {
       const c = await connectionStatus()
       if (!c.url || !c.reachable) return { ok: false, reason: c.error ?? 'No ComfyUI server is reachable. Start the own server or check the connection.' }
@@ -398,6 +401,13 @@ function registerIpc(): void {
   handle('grid:scoreStart', (id, reference, rerender) => scores.start(id, reference, rerender))
   handle('grid:scoreCancel', (id) => scores.cancel(id))
   handle('grid:scoreState', () => scores.state())
+  handle('likeness:status', () => likeness.status())
+  handle('likeness:pickPhotos', () => likeness.pickPhotos())
+  handle('likeness:view', (id) => likeness.view(id))
+  handle('likeness:download', () => likeness.download())
+  handle('likeness:start', (id) => likeness.start(id))
+  handle('likeness:cancel', () => likeness.cancel())
+  handle('likeness:state', () => likeness.jobState())
   handle('lpips:status', () => lpips.status())
   handle('lpips:install', () => lpips.install())
   handle('queue:get', () => queue.get())
@@ -711,8 +721,8 @@ async function main(): Promise<void> {
       const r = mainWindow ? await dialog.showSaveDialog(mainWindow, opts) : await dialog.showSaveDialog(opts)
       return r.canceled || !r.filePath ? null : r.filePath
     },
-    externalBusy: () => scores.renderingMessage(),
-    deleteBlocked: (id) => scores.deleteMessage(id),
+    externalBusy: () => scores.renderingMessage() ?? likeness.busyMessage(),
+    deleteBlocked: (id) => scores.deleteMessage(id) ?? likeness.deleteMessage(id),
     trashItem: (path) => shell.trashItem(path),
     openPath: async (path) => {
       const err = await shell.openPath(path)
@@ -741,9 +751,26 @@ async function main(): Promise<void> {
     engineDir,
     helpersDir: helpersDir(),
     lpipsDir: lpipsDirOf(app.getPath('userData')),
-    ownFolders: () => ownFoldersOf(ownServer.launchSettings())
+    ownFolders: () => ownFoldersOf(ownServer.launchSettings()),
+    blocked: () => likeness.busyMessage()
   })
   scores.on('state', (state: ScoreJobState) => broadcast('grid:score', state))
+  // How much the images of a sweep look like a person, with RulZ AI Trainer's scoring command on the CPU.
+  likeness = new LikenessService({
+    userDataDir: app.getPath('userData'),
+    appData: app.getPath('appData'),
+    gridsDir: join(app.getPath('userData'), 'grids'),
+    appVersion: app.getVersion(),
+    helpersDir: helpersDir(),
+    grids,
+    scores,
+    pickPhotos: async () => {
+      const opts = { title: 'Choose reference photos of one person', properties: ['openFile' as const, 'multiSelections' as const], filters: [{ name: 'Photos', extensions: PHOTO_EXTENSIONS }] }
+      const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled ? null : r.filePaths
+    }
+  })
+  likeness.on('state', (state: LikenessJobState) => broadcast('likeness:job', state))
   // LPIPS is installed on a button press into the app's own folder, never into ComfyUI's Python.
   lpips = new LpipsService({
     settings: () => settings.get().ownServer,
@@ -774,6 +801,7 @@ async function main(): Promise<void> {
     awake.set('sweep', grids.isBusy())
     awake.set('queue', queue.isRunning())
     awake.set('scores', scores.isBusy())
+    awake.set('likeness', likeness.isActive())
   }, 5000)
 
   registerIpc()
@@ -831,7 +859,7 @@ async function main(): Promise<void> {
       mergeRunner.close()
       grids.close()
       // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
-      await Promise.all([ownServer.dispose(), secondServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()]).catch(() => undefined)
+      await Promise.all([ownServer.dispose(), secondServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose(), likeness.dispose()]).catch(() => undefined)
       await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved, testSets.whenIdle(), blind.whenIdle()])
       // Last: a rented machine that is being stopped above still needs the PC awake.
       awake.release()

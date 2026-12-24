@@ -5,6 +5,7 @@ import { rowCardText } from '../../lib/twoGpu'
 import { cellTitle, columnLabel, pageRows, rowLabel, slotOf, starredCells, yRowLabel } from '../../lib/results'
 import { useFavourites, useResults } from '../../stores/results'
 import { CellImage, StarButton } from './parts'
+import { LikenessLine } from './LikenessLine'
 import { ScoreLine } from './ScoreLine'
 
 /** One cell: the picture opens large, the A/B button picks it for comparing, the star saves it as a favourite. */
@@ -33,6 +34,7 @@ function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: s
         <CellImage job={job} cell={cell} />
       </button>
       <ScoreLine job={job} cell={cell} />
+      <LikenessLine job={job} cell={cell} />
       <div className="absolute top-2.5 right-2.5 left-2.5 flex items-start justify-between">
         <button
           type="button"
