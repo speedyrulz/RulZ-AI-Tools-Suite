@@ -1,6 +1,6 @@
 # Comparing Images
 
-## Two ways to view a match
+## Three ways to view a match
 
 | Side by Side | Split |
 |---|---|
@@ -12,6 +12,10 @@ Switch with the **Side by Side** / **Split** buttons, or press `V` (or `S`). The
 ### Split view
 
 The left image shows on the left of the divider, and the right image on the right. **Drag the red divider** left or right to reveal more of either image. This makes small differences, such as sharpness, noise or color, easy to spot, because the same spot in both images is lined up under the divider.
+
+### Flip view
+
+Flip view shows one image at a time, as large as the window allows. Press `X` to switch to it (or use **More > Flip view**; **Flip** in the header of the new look). It starts with the left image. **Hold `X`** to see the right image in exactly the same spot, and let go to see the left one again, so even a tiny change jumps out. The label says which of the two you're looking at. `V` goes back to the view you had before.
 
 ## Zoom and pan
 
@@ -36,3 +40,11 @@ Turn on **Keep zoom** to keep your zoom and position when moving to the next mat
 ## The info labels
 
 Each image has a label showing its file name, its size in pixels, its file size, and the current zoom level. The labels read **LEFT** and **RIGHT** so you can match them to the **Keep Left** and **Keep Right** buttons.
+
+### Hide the names
+
+Turn on **Hide names until there is a champion** (under **More**, or in the new look's Settings) to judge the pictures and nothing else: during a match the labels show only **LEFT** and **RIGHT**. Images you add are shuffled, and if you turn it on before the first pick, the ones already there are shuffled too. The champion is shown with its name.
+
+## An image's menu
+
+Right-click an image for **Show in Explorer**, **Copy path** and **Copy image**. The copy is the whole image at its full size; transparent parts turn white. The menu is off during a match while names are hidden.

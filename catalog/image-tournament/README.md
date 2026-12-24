@@ -118,6 +118,8 @@ Images you add during a tournament join the end of the current round. Images you
 | Reset zoom | Double-click, **Fit** | `F`, `0`, `Home` |
 | Side by side / split | **Side by Side**, **Split** | `V` or `S` toggles |
 | Move the split line | Drag the red divider | |
+| Flip view: one image at a time in the same spot | **More > Flip view** | `X`, then hold `X` to see the other image |
+| Show in Explorer, copy path, copy image | Right-click an image | |
 | Add images / folder | **Add Images…**, **Add Folder…**, or drag and drop | `Ctrl+O`, `Ctrl+Shift+O` |
 
 Zoom and pan stay in sync. Both images show the same spot measured as a fraction of each image's size from its center, so images of different resolutions still line up. From 300% zoom up, true pixels are shown without smoothing.
@@ -140,6 +142,7 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
 - **Subfolders** scans folders recursively. It skips the Losers folder and hidden folders (such as `$RECYCLE.BIN` on a drive's root), and it scans each folder only once even when a link or junction leads back to it.
 - **Shuffle** randomizes the order of newly added images.
 - **Keep zoom** keeps the zoom and position from one match to the next. This is handy for comparing the same detail across a burst of similar shots.
+- **Hide names until there is a champion** (under **More**) hides the file names and sizes during a match, so they can't sway you. Images you add are then shuffled. Turned on before the first pick, it also shuffles the images already there. The right-click menu is off while names are hidden.
 - **Light mode** (at the right end of the toolbar) switches between the dark look and a light one with a white background. It switches immediately and is remembered.
 
 The first time the app starts, it asks you to choose a look, Dark or Light. Closing that window without choosing keeps Dark. You can change it any time with **Light mode**.
