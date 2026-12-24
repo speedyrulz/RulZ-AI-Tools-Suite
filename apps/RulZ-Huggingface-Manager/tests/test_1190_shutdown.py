@@ -24,8 +24,11 @@ KINDS = sys.argv[2].split(',')
 quit_at = []
 
 
+noting = threading.Lock()  # on Windows, two that append at the same moment can write over each other
+
+
 def note(text):
-    with open(sys.argv[1], 'a') as f:
+    with noting, open(sys.argv[1], 'a') as f:
         f.write(text + '\\n')
 
 
@@ -40,10 +43,10 @@ def execute(spec, job, tmp):
     with transfers._lock:
         transfers._children.add(child)
     child.stop.wait(30)
-    with transfers._lock:
-        transfers._children.discard(child)
     note('stopped')
     note('after %.1f' % (time.monotonic() - quit_at[0]))
+    with transfers._lock:  # last: the app waits for this, and may be gone a moment later
+        transfers._children.discard(child)
     raise JobCancelled
 
 
@@ -114,7 +117,7 @@ def test_no_waiting_job_starts_while_the_app_closes(tmp_path, request_open):
     assert notes[:2] == [f'waiting {len(KINDS)}', 'first JobManager.close'], done.stderr
     assert not [n for n in notes if n.startswith('RAN')]
     assert sorted(n for n in notes if n.startswith('cleared')) == sorted(f'cleared {k}' for k in (*KINDS, 'late'))
-    assert notes.count('stopped') == 3 and notes[-1] == 'end cancelled', notes
+    assert notes.count('stopped') == 3 and notes[-1] == 'end cancelled', ' / '.join(notes)
     assert done.returncode == 0 and (request_open or 'Traceback' not in done.stderr), done.stderr
     # not only when the open request has ended by itself (15 s)
     assert max(float(n.split()[1]) for n in notes if n.startswith('after')) < (5 if request_open else 3), notes
