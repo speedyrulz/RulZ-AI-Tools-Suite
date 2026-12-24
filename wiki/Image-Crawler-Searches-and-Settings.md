@@ -14,6 +14,20 @@ adult and lists children and teenagers under EXCLUDE, unless your description it
 **Tag name** is a short name for the search, made from your description. It's used in the name of the results folder.
 If you change it, use only lowercase letters, digits and underscores (up to 64), such as `red_hair_women`.
 
+## Test on 20 pictures
+
+Since 1.21.0. Click **Test on 20 pictures**, beside **Crawl & Download**, to try your descriptions before a long search.
+It runs the search as filled in, stops after 20 pictures and shows every one with the answer for each description: yes
+or no, the confidence and the reason. **Nothing is saved.**
+
+- Change **Save if confidence ≥** or any / all, and the page shows at once which pictures would be kept. A change to a
+  description or a checklist needs a new test; the page says so.
+- It takes the first 20 pictures it finds, or fewer when there are no more. A website may show others the next time.
+- A picture that fails, or is too small for the model, takes one of the 20 places and says why.
+- **Skip pictures already saved by past searches** does not apply to a test.
+- The full search downloads those pictures again, but the model does not have to check them again.
+- The results are gone once you start something else, reload the page after the test, or quit the app.
+
 ## Saved checklists
 
 A checklist you have tuned can be kept for next time, up to 200 of them.

@@ -17,7 +17,7 @@ using Microsoft.Win32;
 
 namespace RulZImageGrid
 {
-    public class MainWindow : Window
+    public partial class MainWindow : Window
     {
         readonly List<Cell> cells = new List<Cell>();
         GridSettings S = new GridSettings(); // another object after an undo or redo
@@ -101,9 +101,10 @@ namespace RulZImageGrid
         {
             this.settings = settings;
             LayoutOptions.Read(settings, S);
-            history = new History(Snapshot());
+            document = new GridDocument();
+            history = new History(document.Start = Snapshot());
             Theme.Attach(this);
-            Title = "RulZ Image Grid";
+            UpdateTitle();
             Icon = Theme.AppIcon();
             Width = 1320;
             Height = 860;
@@ -155,15 +156,20 @@ namespace RulZImageGrid
             Drop += Window_Drop;
             PreviewKeyDown += Window_PreviewKeyDown;
             Theme.Changed += OnThemeChanged;
+            Closing += Window_Closing;
+            var app = Application.Current;
+            if (app != null) app.SessionEnding += App_SessionEnding;
             Closed += (s, e) =>
             {
                 Theme.Changed -= OnThemeChanged;
+                if (app != null) app.SessionEnding -= App_SessionEnding;
                 closed = true;
                 sharpenTimer.Stop();
                 giveBackTimer.Stop();
                 columnsTimer.Stop();
                 RememberLayout();
                 sharpenCancel?.Cancel();
+                copyCancel?.Cancel();
                 ui.Teardown();
             };
 
@@ -419,12 +425,13 @@ namespace RulZImageGrid
 
         // ───────────────────────── undo and remembered options ─────────────────────────
 
-        GridState Snapshot() => new GridState(cells, S);
+        GridState Snapshot() => new GridState(cells, S, document);
 
         /// <summary>Makes what was just changed an undo step. Call it after every change of the cells or the settings.</summary>
         void Record(string what, bool burst = false, bool stillTyping = false)
         {
             history.Record(Snapshot(), what, burst ? what : null, stillTyping);
+            UpdateTitle();
             RememberSoon();
         }
 
@@ -444,6 +451,8 @@ namespace RulZImageGrid
             cells.Clear();
             cells.AddRange(history.Current.Cells);
             S = history.Current.CopySettings();
+            document = history.Current.Document; // an undo of opening a grid goes back to the file of before
+            UpdateTitle();
             selected = IndexOf(sel); // the same tile stays selected, wherever it is now
             if (wasEmpty) autoFit = true;
             unreadable.Clear(); // a file may be back by now
@@ -468,6 +477,7 @@ namespace RulZImageGrid
             Add("From folders…", true, "Line up the images of several folders in rows or columns", BrowseForFolders);
             Add("Swap rows and columns", CanSwap, RowCount > Limits.Columns ? $"This grid has {RowCount:N0} rows, and a grid has at most {Limits.Columns} columns"
                 : "Turn the grid on its side, labels included", SwapRowsAndColumns);
+            Add("By numbers in the names…", ImageCount > 1, "Line up the images by what changes in their file names, such as step and sample number", ArrangeByNumbers);
             Add("Sort A–Z", ImageCount > 1 || cells.Any(c => c.IsEmpty), "Sort by file name (img2 before img10) and close the gaps", SortByName);
             return menu;
         }
@@ -484,6 +494,19 @@ namespace RulZImageGrid
             var menu = new ContextMenu();
             menu.Items.Add(Item("Undo", history.UndoName, "Ctrl+Z", Undo));
             menu.Items.Add(Item("Redo", history.RedoName, "Ctrl+Y", Redo));
+            void Add(string name, bool enabled, string keys, string tip, Action act)
+            {
+                var m = new MenuItem { Header = name, InputGestureText = keys, IsEnabled = enabled, ToolTip = tip };
+                ToolTipService.SetShowOnDisabled(m, true);
+                m.Click += (s, e) => act();
+                menu.Items.Add(m);
+            }
+            Add("Copy grid", cells.Count > 0, "Ctrl+C", $"Copy the finished grid as one image, to paste in another app. A copy has at most {ClipboardImages.MaxCopyPixels / 1_000_000:N0} megapixels", CopyGrid);
+            Add("Paste", true, "Ctrl+V", "Add the copied images, or the picture that was copied in another app", Paste);
+            Add("Save grid", CanSaveGrid, "Ctrl+S", "Save the grid to a file, to go on with it later. The file remembers where the images are, not the images themselves", SaveGrid);
+            Add("Save grid as…", CanSaveGrid, "", "Save the grid to another file", SaveGridAs);
+            Add("Open grid…", true, "", "Open a saved grid in place of this one", BrowseForGrid);
+            Add("Find missing images…", cells.Any(IsMissing), "", "Look in a folder and its subfolders for the images that weren't found", FindMissingImages);
             return menu;
         }
 
@@ -510,7 +533,8 @@ namespace RulZImageGrid
         void RememberLayout()
         {
             rememberTimer.Stop();
-            if (LayoutOptions.Store(S, settings)) settings.Save();
+            var own = document.FromFile == null ? S : LayoutOptions.Own(S, document.FromFile, document.Usual);
+            if (LayoutOptions.Store(own, settings)) settings.Save();
         }
 
         /// <summary>
@@ -905,6 +929,7 @@ namespace RulZImageGrid
             int id = cells[i].Id;
             if (sharp.TryGetValue(id, out var b) || thumbs.TryGetValue(id, out b)) return b;
             unreadable.TryGetValue(id, out string why);
+            if (cells[i].Image.Refused) why = NetworkImage;
             var r = TileRect(i);
             return Placeholder(r.Width, r.Height, why);
         }
@@ -924,7 +949,7 @@ namespace RulZImageGrid
                 dc.DrawRectangle(Ui.Frozen(Theme.Current.Control), null, new Rect(0, 0, w, h));
                 if (text != null)
                 {
-                    double size = Math.Max(1, Math.Min(w / 10, h / 3)); // in step with the tile, so it can be read at any zoom that shows it
+                    double size = Math.Max(1, Math.Min(10000, Math.Min(w / 10, h / 3))); // in step with the tile, so it can be read at any zoom that shows it; WPF has no text over 35,000
                     var ft = TextMetrics.Line(text, size, false, Ui.Frozen(Theme.Current.Dim), w, TextAlignment.Center);
                     dc.DrawText(ft, new Point(0, (h - ft.Height) / 2));
                 }
@@ -947,7 +972,7 @@ namespace RulZImageGrid
         }
 
         /// <summary>
-        /// Loads the previews that an undo brought back tiles for, a few at a time in the background, in the grid's order.
+        /// Loads the previews that an undo or a grid file brought back tiles for, a few at a time in the background, in the grid's order.
         /// Each one that ends starts the next, so tiles removed meanwhile are never loaded.
         /// </summary>
         void LoadPreviews()
@@ -956,7 +981,7 @@ namespace RulZImageGrid
             foreach (var c in cells)
             {
                 if (previewsLoading.Count >= MaxPreviewLoads) return;
-                if (c.IsEmpty || thumbs.ContainsKey(c.Id) || unreadable.ContainsKey(c.Id) || !previewsLoading.Add(c.Id)) continue;
+                if (c.IsEmpty || c.Image.Refused || thumbs.ContainsKey(c.Id) || unreadable.ContainsKey(c.Id) || !previewsLoading.Add(c.Id)) continue;
                 int id = c.Id;
                 var image = c.Image;
                 Renderer.RunSta(() =>
@@ -966,7 +991,7 @@ namespace RulZImageGrid
                     int orientation = 1;
                     try { (bmp, orientation) = PreviewLoad(image); }
                     catch (ShapeChangedException) { why = "Its shape changed"; }
-                    catch (Exception) { why = System.IO.File.Exists(image.Path) ? "Can't be opened" : "File not found"; }
+                    catch (Exception) { why = Disk.Exists(image.Path) ? "Can't be opened" : NotFound; }
                     Dispatcher.BeginInvoke(new Action(() => PreviewLoaded(id, orientation, bmp, why)));
                     return true;
                 });
@@ -1312,7 +1337,10 @@ namespace RulZImageGrid
             // With Keep rows and columns on, removing always leaves a gap: one item says so.
             if (!S.KeepPlaces) Add("Remove from grid", "Del", RemoveSelected);
             Add("Remove and leave a gap", S.KeepPlaces ? "Del" : "", () => LeaveGap(cell.Id));
-            Add("Show in File Explorer", "", () => ShowInExplorer(cell.Image.Path));
+            var show = Add("Show in File Explorer", "", () => ShowInExplorer(cell.Image.Path));
+            show.IsEnabled = !cell.Image.Refused;
+            show.ToolTip = cell.Image.Refused ? "This image is on the network, and you chose not to look for it there" : null;
+            ToolTipService.SetShowOnDisabled(show, true);
             return menu;
         }
 
@@ -1345,7 +1373,7 @@ namespace RulZImageGrid
         /// <summary>Opens a file's folder with the file selected. Explorer says nothing when the file is gone and opens some other folder, so that is checked first.</summary>
         async void ShowInExplorer(string path)
         {
-            bool there = await Task.Run(() => System.IO.File.Exists(path)); // a drive that is gone can take a while to say so
+            bool there = await Task.Run(() => Disk.Exists(path)); // a drive that is gone can take a while to say so
             if (closed) return;
             if (there)
             {
@@ -1375,7 +1403,7 @@ namespace RulZImageGrid
                 Multiselect = true,
                 Filter = "Images|" + string.Join(";", ImageLoader.Extensions.Select(x => "*" + x)) + "|All files|*.*",
             };
-            if (dlg.ShowDialog(this) == true) AddFiles(dlg.FileNames);
+            if (dlg.ShowDialog(this) == true) OpenOrAdd(dlg.FileNames);
         }
 
         /// <summary>Asks for folders; a test swaps in its own answer.</summary>
@@ -1399,14 +1427,16 @@ namespace RulZImageGrid
             bool files = e.Data.GetDataPresent(DataFormats.FileDrop);
             e.Effects = files ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
-            ShowFileDropMarker(files ? FirstSlot(FileDropIndex(e)) : -1);
+            // A grid file takes the place of the whole grid, not of a slot.
+            bool grid = files && e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.All(GridFile.Is);
+            ShowFileDropMarker(files && !grid ? FirstSlot(FileDropIndex(e)) : -1);
         }
 
         void Window_Drop(object sender, DragEventArgs e)
         {
             ShowFileDropMarker(-1);
             if (!(e.Data.GetData(DataFormats.FileDrop) is string[] paths)) return;
-            AddFiles(paths, FileDropIndex(e));
+            OpenOrAdd(paths, FileDropIndex(e));
         }
 
         /// <summary>
@@ -1448,7 +1478,10 @@ namespace RulZImageGrid
 
         /// <summary>Adds the images among some files and folders. Folders that can be lined up in rows or columns are asked about first.</summary>
         /// <param name="foldersAsked">Folders were picked to be lined up, so just adding their images without asking is not what was meant.</param>
-        public async void AddFiles(IEnumerable<string> paths, int insertAt = -1, bool foldersAsked = false)
+        public async void AddFiles(IEnumerable<string> paths, int insertAt = -1, bool foldersAsked = false) => await AddFilesNow(paths, insertAt, foldersAsked);
+
+        /// <summary>The same; ends when the images are on the grid.</summary>
+        async Task AddFilesNow(IEnumerable<string> paths, int insertAt, bool foldersAsked = false)
         {
             var dropped = paths.ToArray();
             // The tile the new images go in front of (0: the end), so they still land there if the grid changes
@@ -1464,6 +1497,7 @@ namespace RulZImageGrid
                 if (generation != loadGeneration) return; // cleared meanwhile: don't read the files either
                 var failed = found.Failed;
                 MatrixGrid<string> grid = null;
+                GridState settled = null;
                 if (found.Folders.Count > 0)
                 {
                     if (closed) return;
@@ -1474,7 +1508,17 @@ namespace RulZImageGrid
                         return;
                     }
                     if (generation != loadGeneration || closed) return;
-                    if (grid != null) generation = ++loadGeneration; // loads from before would fill the new grid's empty slots
+                    if (grid != null)
+                    {
+                        if (!await SettleChanges())
+                        {
+                            if (generation == loadGeneration && !closed) statusText.Text = "Nothing was added.";
+                            return;
+                        }
+                        if (generation != loadGeneration || closed) return;
+                        settled = history.Current;
+                        generation = ++loadGeneration; // loads from before would fill the new grid's empty slots
+                    }
                 }
                 else if (foldersAsked)
                 {
@@ -1491,7 +1535,16 @@ namespace RulZImageGrid
                 AfterFilesRead?.Invoke();
                 if (generation != loadGeneration) return; // the grid was cleared meanwhile: add nothing, say nothing
 
-                if (grid != null && ok.Count > 0) BuildFromFolders(grid, ok);
+                if (grid != null && ok.Count > 0)
+                {
+                    if (!await SettleSince(settled))
+                    {
+                        if (generation == loadGeneration && !closed) statusText.Text = "Nothing was added.";
+                        return;
+                    }
+                    if (generation != loadGeneration || closed) return;
+                    BuildFromFolders(grid, ok);
+                }
                 else if (ok.Count > 0)
                 {
                     int at = before != 0 ? IndexOf(before) : cells.Count;
@@ -1560,6 +1613,7 @@ namespace RulZImageGrid
             selected = -1;
             autoFit = true;
             if (!S.UserSized) AutoSize();
+            NewDocument();
             Record("a grid from folders");
             ShowSettings();
             Rebuild();
@@ -1706,6 +1760,51 @@ namespace RulZImageGrid
             Rebuild();
         }
 
+        /// <summary>Lines up the images on the grid by the parts of their file names that change.</summary>
+        internal void ArrangeByNumbers()
+        {
+            if (ImageCount < 2) return;
+            var atOpen = cells.ToArray();
+            var images = atOpen.Where(c => !c.IsEmpty).ToList();
+            var parts = NameParts.Read(images.Select(c => c.Image.Name).ToList(), images.Select(c => c.Image.Path).ToList());
+            if (parts.Parts.Count == 0)
+            {
+                statusText.Text = "The names of these images have no numbers that change.";
+                return;
+            }
+            if (!NumbersWindow.Ask(this, parts, out var chosen) || closed) return;
+            // Images that were still loading may have arrived while the window was open: the slots are for the old ones.
+            if (!cells.SequenceEqual(atOpen))
+            {
+                statusText.Text = "The grid changed meanwhile. Try again.";
+                return;
+            }
+            var arranged = chosen.Slots.Select(i => i < 0 ? Cell.Gap() : images[i]).ToList();
+            bool showCols = chosen.ColLabels.Count > 0 || S.ShowColLabels, showRows = chosen.RowLabels.Count > 0 || S.ShowRowLabels;
+            if (S.KeepPlaces && S.Columns == chosen.Columns && showCols == S.ShowColLabels && showRows == S.ShowRowLabels
+                && S.ColLabels.SequenceEqual(chosen.ColLabels) && S.RowLabels.SequenceEqual(chosen.RowLabels)
+                && cells.Count == arranged.Count && cells.Zip(arranged, (a, b) => a == b || (a.IsEmpty && b.IsEmpty)).All(same => same))
+            {
+                statusText.Text = "The images are arranged like that already.";
+                return;
+            }
+            int sel = selected >= 0 && selected < cells.Count && !cells[selected].IsEmpty ? cells[selected].Id : 0;
+            columnsBox.SetSilently(chosen.Columns); // a question about the columns that is still to come is off
+            cells.Clear();
+            cells.AddRange(arranged);
+            S.Columns = chosen.Columns;
+            S.KeepPlaces = true;
+            S.ColLabels = new List<string>(chosen.ColLabels);
+            S.RowLabels = new List<string>(chosen.RowLabels);
+            S.ShowColLabels = showCols;
+            S.ShowRowLabels = showRows;
+            selected = IndexOf(sel);
+            Record("arranging by numbers");
+            ShowSettings();
+            Rebuild();
+            statusText.Text = $"Arranged by the names: {S.Columns} × {RowCount}.";
+        }
+
         int RowCount => (cells.Count + S.Columns - 1) / S.Columns;
         bool CanSwap => cells.Count > 0 && RowCount <= Limits.Columns;
 
@@ -1736,15 +1835,23 @@ namespace RulZImageGrid
             statusText.Text = $"Swapped rows and columns: {S.Columns} × {RowCount} now.";
         }
 
-        internal void ClearAll()
+        internal async void ClearAll()
         {
-            if (cells.Count == 0)
+            while (saves > 0) await lastSave; // what is in the file by then decides the question
+            if (closed) return;
+            if (cells.Count == 0 && document.Path == null)
             {
                 // Nothing to confirm, but a first load may still be running: stop it from filling the grid.
                 if (loading > 0) ClearAllNow();
                 return;
             }
-            if (Dialogs.Show(this, "Remove all images?",
+            if (Unsaved)
+            {
+                // One question, not two: this one has a Cancel as well.
+                if (await SettleChanges("Every image comes off the grid.") && !closed) ClearAllNow();
+                return;
+            }
+            if (cells.Count > 0 && Dialogs.Show(this, "Remove all images?",
                     Theme.NewLook ? "Every image comes off the grid. The image files themselves are not touched." : "Remove all images from the grid?",
                     MessageBoxButton.OKCancel, MessageBoxImage.Question, "Remove all", danger: true) != MessageBoxResult.OK) return;
             ClearAllNow();
@@ -1754,9 +1861,11 @@ namespace RulZImageGrid
         internal void ClearAllNow()
         {
             loadGeneration++;
+            bool had = cells.Count > 0 || document.Path != null;
             cells.Clear();
             selected = -1;
             if (S.KeepPlaces) ForgetPlaces();
+            if (had) NewDocument(); // so Save grid doesn't put the next grid in this one's file
             Record("clear all");
             Rebuild();
             statusText.Text = "Cleared.";
@@ -1783,9 +1892,24 @@ namespace RulZImageGrid
             bool ctrl = (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == ModifierKeys.Control;
             if (ctrl && e.Key == Key.O) { BrowseForImages(); e.Handled = true; return; }
             if (ctrl && e.Key == Key.E) { ShowExport(); e.Handled = true; return; }
+            if (ctrl && e.Key == Key.S)
+            {
+                if (!e.IsRepeat) SaveGrid();
+                e.Handled = true;
+                return;
+            }
             if (e.Key == Key.Escape && dragIndex >= 0) { EndDrag(); e.Handled = true; return; }
             if (ui.OnKey(e)) { e.Handled = true; return; }
-            if (Keyboard.FocusedElement is TextBox) return; // Ctrl+Z is the box's own undo there
+            if (TypingInBox) return; // Ctrl+Z is the box's own undo there, and Ctrl+C and Ctrl+V its own copy and paste
+            if (ctrl && (e.Key == Key.C || e.Key == Key.V) && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+            {
+                if (!e.IsRepeat) // neither does anything while a tile is held down
+                {
+                    if (e.Key == Key.C) CopyGrid(); else Paste();
+                }
+                e.Handled = true;
+                return;
+            }
             bool redo = ctrl && (e.Key == Key.Y || (e.Key == Key.Z && (Keyboard.Modifiers & ModifierKeys.Shift) != 0));
             if (redo || (ctrl && e.Key == Key.Z))
             {

@@ -7,10 +7,14 @@ import { toast } from './toast'
 export interface ComfyFolderState {
   folder: string
   subfolders: boolean
+  /** Write an info card beside each copy (on unless switched off). */
+  card?: boolean
   available: boolean
 }
 
 export const COMFY_HINT = 'The models/loras folder of your ComfyUI, for example \\\\wsl.localhost\\Ubuntu-24.04\\home\\you\\ComfyUI\\models\\loras'
+export const COMFY_CARD_LABEL = 'Write an info card beside each copy'
+export const COMFY_CARD_HINT = 'Adds name.rulz.json (trigger word, strength, steps, CFG) and name.preview.png, a picture of what the LoRA was trained to make.'
 export const COMFY_NONE_FOUND = 'No ComfyUI found through the RulZ ComfyUI Launcher; type the folder.'
 
 const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
@@ -24,6 +28,7 @@ export function loadComfyFolder(): Promise<ComfyFolderState> {
 export function ComfyFolderForm({ initial, onCancel, onSaved }: { initial: ComfyFolderState; onCancel: () => void; onSaved: () => void }) {
   const [folder, setFolder] = useState(initial.folder)
   const [subs, setSubs] = useState(initial.subfolders)
+  const [card, setCard] = useState(initial.card !== false)
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
@@ -46,7 +51,7 @@ export function ComfyFolderForm({ initial, onCancel, onSaved }: { initial: Comfy
     setBusy(true)
     setError('')
     try {
-      const r = await sendJson<{ message?: string }>('PUT', '/api/v1/settings/comfyui', { folder: folder.trim(), subfolders: subs })
+      const r = await sendJson<{ message?: string }>('PUT', '/api/v1/settings/comfyui', { folder: folder.trim(), subfolders: subs, card })
       toast(r?.message || 'ComfyUI LoRA folder saved')
       onSaved()
     } catch (e) {
@@ -73,6 +78,8 @@ export function ComfyFolderForm({ initial, onCancel, onSaved }: { initial: Comfy
       </label>
       {note && <p className="cv-hint" role="status"><I.Info className="rz-icon" aria-hidden /> {note}</p>}
       <div className="rz-check"><CheckBox checked={subs} onChange={() => setSubs(!subs)} label="Put each model family in its own subfolder" /><span className="rz-check__label">Put each model family in its own subfolder</span></div>
+      <div className="rz-check"><CheckBox checked={card} onChange={() => setCard(!card)} label={COMFY_CARD_LABEL} /><span className="rz-check__label">{COMFY_CARD_LABEL}</span></div>
+      <p className="cv-hint">{COMFY_CARD_HINT}</p>
     </Dialog>
   )
 }

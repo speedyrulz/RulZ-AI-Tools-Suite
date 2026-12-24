@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace RulZImageGrid
 {
@@ -28,6 +29,20 @@ namespace RulZImageGrid
         /// <summary>The grid as last recorded, undone or redone.</summary>
         public GridState Current { get; private set; }
 
+        /// <summary>Every grid there is a way back to, and the one now.</summary>
+        public IEnumerable<GridState> States => undo.Concat(redo).Select(s => s.State).Concat(new[] { Current });
+
+        /// <summary>
+        /// Puts another grid in the place of each one, for what is no change to the user: it makes no step, and the steps
+        /// there are stay as they are.
+        /// </summary>
+        public void Replace(Func<GridState, GridState> other)
+        {
+            foreach (var steps in new[] { undo, redo })
+                for (int i = 0; i < steps.Count; i++) steps[i] = new Step { State = other(steps[i].State), What = steps[i].What };
+            Current = other(Current);
+        }
+
         /// <summary>What the next undo takes back; null when there is nothing to undo.</summary>
         public string UndoName => undo.Count == 0 ? null : undo[undo.Count - 1].What;
         public string RedoName => redo.Count == 0 ? null : redo[redo.Count - 1].What;
@@ -37,7 +52,7 @@ namespace RulZImageGrid
         /// <param name="stillTyping">The box the change comes from still has the focus: it is the same step after a pause too.</param>
         public void Record(GridState now, string what, string kind = null, bool stillTyping = false)
         {
-            if (now.SameAs(Current)) return;
+            if (now.SameAs(Current) && now.Document == Current.Document) return;
             int time = Environment.TickCount;
             bool grows = kind != null && kind == burst && undo.Count > 0 && (stillTyping || unchecked(time - burstAt) <= BurstMs);
             if (!grows)
@@ -50,7 +65,7 @@ namespace RulZImageGrid
             burst = kind;
             burstAt = time;
             // Typed and deleted again: nothing is left to undo.
-            if (grows && undo[undo.Count - 1].State.SameAs(now))
+            if (grows && undo[undo.Count - 1].State.SameAs(now) && undo[undo.Count - 1].State.Document == now.Document)
             {
                 undo.RemoveAt(undo.Count - 1);
                 burst = null;

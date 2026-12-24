@@ -10,16 +10,20 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 
 1. Install it from the RulZ AI Tools Suite launcher, or download `RulZ-Image-Grid-v<version>-win64.zip` from the
    [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) and unzip it anywhere.
-2. Double-click `RulZ Image Grid.exe`. You can also drag images or a folder onto the .exe.
+2. Double-click `RulZ Image Grid.exe`. You can also drag images, a folder or a saved grid file onto the .exe.
 
 ## Features
 
 - **Add images**: click *Add Images…* (Ctrl+O), or drag files or folders onto the window.
+- **Copy and paste**: Ctrl+V adds copied files or a copied picture; Ctrl+C copies the finished grid as one image.
 - **Grids from folders**: drop two or more folders to line them up in rows or columns, by file name or position.
-- **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *Sort A–Z*). Delete
-  removes the selected tile.
+- **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *By numbers in the
+  names…*, *Sort A–Z*). Delete removes the selected tile.
+- **Grids by file name**: line images up by what changes in their names, such as the steps across and the sample number
+  down.
 - **Empty slots**: leave a gap where an image is missing, and keep every image in its row and column.
 - **Undo and redo**: Ctrl+Z and Ctrl+Y, up to 50 steps.
+- **Save and open grids** (Ctrl+S): keep a grid in a `.rulzgrid` file and go on with it later.
 - **File names and labels**: a name (or a text of your own) under each image, and your own row and column labels.
 - **Layout**: columns, padding, text sizes, background (white, gray, black or transparent) and text color.
 - **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*.
@@ -35,10 +39,33 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - Dropping onto the grid inserts the images at the slot marked in red.
 - Big batches load several images at once, with progress in the status bar.
 - Right-click a tile to edit its text, remove it, *Remove and leave a gap* or show it in File Explorer.
-- **Arrange**, in both looks, has *From folders…*, *Swap rows and columns* and *Sort A–Z* (img2 before img10 too).
+- **Arrange**, in both looks, has *From folders…*, *Swap rows and columns*, *By numbers in the names…* and *Sort A–Z*
+  (img2 before img10 too).
 - Undo (Ctrl+Z) and redo (Ctrl+Y or Ctrl+Shift+Z) are also in the **Grid** menu, in both looks. They cover the images, their
   text, the labels and the layout options. While you type in a box, Ctrl+Z stays with that box.
 - Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
+
+</details>
+
+<details>
+<summary>Copy and paste</summary>
+
+- **Ctrl+V** (or **Grid** > *Paste*) adds what you copied at the end of the grid: image files and folders as if you
+  dropped them (a single grid file opens), or a picture copied in another app (a screenshot, say). If there are both,
+  the files are used, unless the app can't open any of them. A link or other address is never followed.
+- A pasted picture is saved as a PNG named `Pasted <date> <time>.png` in `%APPDATA%\RulZ Image Grid\Pasted`. It can
+  have at most 100 megapixels (and 65,535 pixels on a side).
+- **Ctrl+C** (or **Grid** > *Copy grid*) copies the finished grid as one image, drawn as an export is. A copy has at
+  most 40 megapixels; a bigger grid is scaled down, and the status bar says so.
+- **Copy** in the Export window copies at the scale you set; above 40 megapixels it is greyed out. The format and JPG
+  quality are for files only.
+- A transparent background stays transparent in apps that can read it; others get it on white.
+- While you type in a box, Ctrl+C and Ctrl+V stay with that box.
+- Saving a grid copies its pasted pictures to a `<name> pictures` folder beside the grid file, so move both together.
+  *Save grid as…* later on keeps using that first folder; it makes no second copy.
+- *Clear pasted pictures…* (in the new look's *Settings*; in the old look at the end of the side panel) deletes pasted
+  pictures from the app's folder, after asking. Those the grid or an undo uses are kept. A grid that isn't saved, also
+  one in another window of the app, may need the others.
 
 </details>
 
@@ -55,6 +82,50 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
   screen and are blank in the saved image.
 - With *Keep rows and columns* on, removing leaves a gap, dragging swaps two images, and added files fill the empty
   slots or start a new row. Changing *Columns* or sorting asks first, then switches it off.
+
+</details>
+
+<details>
+<summary>Arranging by numbers in the names</summary>
+
+- **Arrange** > *By numbers in the names…* (two images or more) lines the images up by what changes in their file names.
+  With training samples: the steps across, the person, kind and sample number down, labels such as *Step 500*, and an
+  empty slot where a sample is missing.
+- It knows the names RulzTrainer writes: `step000500_1`, `step000500_face_1` (or `body`, or
+  `check-<name>`), `step000500_<person>_face_1` and `edit_<name>_step000500_1`, each also with a racer's name in front.
+  This is used when at least half the names are like these.
+- In other names every number that changes is a part, named after the word before it (`cfg7` is *Cfg*). Text that
+  differs between the names can be a part too (*Text*).
+- With any names, the folder is a part (*Folder*) when images that are otherwise the same are in different folders.
+- You choose what goes *Across* and what goes *Down*, with a preview. The steps start across. If two different images
+  would land in one slot, *OK* stays greyed out until you tick the part it names.
+- Images with the same parts as another, and names that don't fit, go in rows at the end. None is dropped.
+- It reads file and folder names, not the text you wrote under an image.
+- It sets *Columns*, replaces the row and column labels and switches *Keep rows and columns* on. Undo brings the old
+  grid back.
+- A grid has at most 100 columns and 10,000 slots.
+
+</details>
+
+<details>
+<summary>Saving and opening grids</summary>
+
+- The **Grid** menu has *Save grid* (Ctrl+S), *Save grid as…*, *Open grid…* and *Find missing images…*. A grid file
+  dropped by itself on the window or the .exe opens too.
+- A `.rulzgrid` file holds the layout options, labels, texts, empty slots and *where* the images are, not the images.
+  They are looked for from the grid file's folder first, then by their full path, so you can move the file together with
+  its images.
+- The one exception is pasted pictures: saving copies them to a `<name> pictures` folder beside the grid file. Move that
+  folder together with the file.
+- Images that aren't found say *File not found*. *Find missing images…* looks for them by file name in a folder you
+  pick and its subfolders. It never guesses between matches it can't tell apart.
+- Opening a grid replaces the one on screen (Undo brings it back). A `*` after the file name in the title bar marks
+  changes that aren't saved.
+- The app asks whether to save before closing, clearing, opening or a grid from folders would lose something: changes
+  to a grid that has a file, or texts, labels or gaps you made in one that doesn't.
+- Images on a network share (other than the one the grid file is on) are only looked for after you say yes, because
+  looking there can send your Windows sign-in details to that computer. With more than 15 shares in one file, none is
+  looked at.
 
 </details>
 
@@ -82,7 +153,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - Switch with the *Light mode* checkbox at the right end of the toolbar.
 - The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`, with the layout options. Padding and text sizes are saved
   only if you set them by hand; *Auto-size text & padding* forgets them. Labels, the text under images and *Keep rows
-  and columns* aren't saved, nor is the column count of a grid that keeps its rows and columns.
+  and columns* aren't kept there (a grid file keeps them), nor is the column count of a grid that keeps its rows and
+  columns. The options of a grid you open aren't remembered unless you change them.
 
 </details>
 
@@ -94,6 +166,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - **An image cropped, turned on its side or replaced by one of another shape** after you added it stops the save with a message naming it.
   Remove it from the grid and add it again.
 - **A folder you can't write to** is reported before the image is drawn.
+- **Copy** puts the image on the clipboard at the scale you set, up to 40 megapixels.
 - ***Stop* (or Esc) ends a long save**: nothing is written, and any existing file is left as it was.
 
 <details>
@@ -146,7 +219,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, undo, and the main window shown off screen). The release workflow does this.
+  background threads, undo, grid files, copy and paste, arranging by file names, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -158,10 +231,20 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/NewUi/` | The new look (preview): colours (`NewPalettes.cs`), control styles (`NewTheme.xaml`), Lucide icons (`Icons.cs`), dialog (`NewDialog.cs`), and the side bar, header, Layout panel and side panels (`NewLayout.cs`) |
 | `src/ExportWindow.cs` | Export dialog: scale, resolution preview, format |
 | `src/FolderWindow.cs` | The *From folders* window and its preview, and the labels of a grid from folders |
-| `src/FolderPicker.cs` | Windows' folder dialog, for picking several folders at once |
+| `src/FolderPicker.cs` | Windows' folder dialog, for picking one folder or several at once |
 | `src/Matrix.cs` | Lines up groups of items in rows or columns, with empty slots |
+| `src/NameParts.cs` | Reads the parts that differ in file names, and lines the images up by them |
+| `src/NumbersWindow.cs` | The *By numbers in the names* window |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
-| `src/Cells.cs` | The grid's cells, a whole grid as one undo step, and the layout options kept between starts |
+| `src/Cells.cs` | The grid's cells, a whole grid as one undo step, which file it is in, and the layout options kept between starts |
+| `src/MainWindow.GridFile.cs` | Saving and opening a grid, asking before changes are lost, and *Find missing images* |
+| `src/GridFile.cs` | The `.rulzgrid` format (JSON): writes it, checks all of it when reading, and finds its images |
+| `src/GridPaths.cs` | Paths in grid files, worked out as text only, and which of them are on a network share |
+| `src/MissingImages.cs` | Looks for missing images by file name in a folder and its subfolders |
+| `src/MainWindow.Clipboard.cs` | Paste, copying the grid and *Clear pasted pictures* |
+| `src/ClipboardImages.cs` | Takes copied files and pictures from the clipboard, and puts the grid on it |
+| `src/Dib.cs` | Reads and writes the clipboard's Windows bitmap format (DIB) |
+| `src/PastedPictures.cs` | The folder of pasted pictures, the copies saved with a grid, and clearing |
 | `src/History.cs` | Undo and redo |
 | `src/Renderer.cs` | Draws the full-resolution output and encodes PNG/JPG |
 | `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
@@ -171,6 +254,9 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
 | `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
 | `tests/SlotTests.cs`, `tests/WindowTests.Slots.cs` | Tests for empty slots, *Keep rows and columns*, grids from folders and the Arrange menu |
+| `tests/GridFileTests.cs`, `tests/WindowTests.Files.cs` | Tests for grid files, missing images, network shares and the question before changes are lost |
+| `tests/ClipboardTests.cs`, `tests/WindowTests.Clipboard.cs` | Tests for copy and paste and the pasted pictures |
+| `tests/NamePartsTests.cs`, `tests/WindowTests.Numbers.cs` | Tests for arranging by numbers in the names |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |

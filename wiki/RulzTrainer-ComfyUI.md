@@ -39,6 +39,24 @@ Diffusion Model*. The Trainer can do the copy for you (see the second box).
 
 </details>
 
+<details><summary>The info card beside each copy (since 5.16.0)</summary>
+
+The trainer also writes two files beside the copy, so the ComfyUI folder itself says how to use the LoRA:
+
+- `<name>.rulz.json`: trigger word, strength, steps, CFG, any turbo or companion LoRA. It holds no folder paths, prompts
+  or scores.
+- `<name>.preview.png`: one picture of what the LoRA was trained to make. It is a picture of your subject: if the ComfyUI
+  folder is shared or synced, the picture goes with it.
+
+The strength is the one you picked in **Test LoRAs**, remembered when you download or copy the picked file; without a pick
+the card says 1.0, not tested.
+
+- It is on by default: untick **Write an info card beside each copy** where you set the ComfyUI folder.
+- Only files the trainer wrote are overwritten, and a card that cannot be written never stops the copy.
+- Not tried with a real ComfyUI or LoRA manager yet.
+
+</details>
+
 <details><summary>Image models: which checkpoint, steps and CFG</summary>
 
 - **Krea 2**: train on Raw, use on Turbo (8 steps, no guidance) or on Raw.

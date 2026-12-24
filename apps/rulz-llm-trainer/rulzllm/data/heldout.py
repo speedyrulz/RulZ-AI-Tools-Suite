@@ -15,6 +15,12 @@ Rows without a task that have the same tokens are one group, named after the fir
 the data twice is not trained and held out at once, and 1 in `every` texts is held out however often each is repeated.
 Data without repeated rows has the split it always had. `copies` finds what is left: rows without a task that repeat a
 held-out sample of a task.
+
+`by_chat` is the other rule (data.held_out.stable), with names that do not change when a file is exported again: a
+sample id holds the line number, so every new export of chats without task ids is another set of groups to `split`.
+Its naming and linking decide the data of every run made with it: changing them makes those runs refuse to resume
+(tests/test_data_stable_split.py pins fingerprints). A run that continues from an earlier one (start.run) names and
+links its groups in the same way, and only picks among those no earlier run has seen (rulzllm.data.history.split).
 """
 from __future__ import annotations
 
@@ -97,4 +103,96 @@ def split(keys: list[tuple], *, every: int, ids: list[str] | tuple[str, ...] = (
         "tasks": sorted({task for i, (_, task, _) in enumerate(keys) if task and i in held}),
         "documents": sorted({doc for i, (_, task, doc) in enumerate(keys) if doc and not task and i in held}),
     }
+    return held, info
+
+
+def chat_groups(entries: list) -> list[str]:
+    """by_chat's group of every row (rows.Entry): its task, else the task of its session (a practice session has it in
+    the Reverse Engineering export and not in the chat export), else its document, its chat, or what it says."""
+    task_of: dict[str, str] = {}
+    for e in entries:
+        if e.task and e.session:
+            task_of[e.session] = min(e.task, task_of.get(e.session, e.task))
+
+    def group(e) -> str:
+        task = e.task or task_of.get(e.session)
+        if task or isinstance(e.at, str):
+            return group_key("", task, e.at)
+        return f"chat:{e.session}" if e.session else f"row:{e.content}"
+    return [group(e) for e in entries]
+
+
+def linked_groups(entries: list, tokens: dict) -> tuple[list[str], dict[str, str]]:
+    """(chat_groups of `entries`, group -> the name of the linked groups it belongs to). Rows with the same content or a
+    sample with the same tokens (two sessions cut to the same start, a page two documents share) link their groups,
+    whatever they are, and so do rows of one session under two tasks; directly or through others. The name is the
+    linked group with the smallest hash. `entries`: rows.Ledger.entries; `tokens`: sample id -> input_ids."""
+    groups = chat_groups(entries)
+    return groups, link(groups, ((e.content, ("session", e.session or e.content), *(tokens[s] for s in e.samples))
+                                 for e in entries))
+
+
+def link(groups: list[str], texts) -> dict[str, str]:
+    """group -> the name of the linked groups it belongs to: the one of them with the smallest hash. `groups`: one per
+    row; `texts`: what each of these rows holds. Groups that hold one thing alike are linked."""
+    first: dict = {}  # what a row holds -> the first group that has it
+    parent = {g: g for g in groups}
+
+    def root(g: str) -> str:
+        while parent[g] != g:
+            parent[g] = g = parent[parent[g]]
+        return g
+
+    for g, held in zip(groups, texts):
+        for text in held:
+            parent[root(g)] = root(first.setdefault(text, g))
+    name: dict[str, str] = {}
+    for g in sorted(parent, key=key_hash):
+        name.setdefault(root(g), g)
+    return {g: name[root(g)] for g in parent}
+
+
+def by_chat(keys: list[tuple], entries: list, tokens: dict, *, every: int, ids=()) -> tuple[set[int], dict]:
+    """split() with chat_groups as the groups, where linked groups (linked_groups) are one unit: picked by its name, 1
+    in `every` however many chats it holds, and always on one side. `keys`: (sample_id, task_id, document) per sample;
+    `entries` holds the rows left out as repeats too, so that leaving them out moves nothing to the other side.
+
+    As in auto_pick one unit stays for training: the one with the largest hash (not any that `ids` names). Data that is
+    all one unit therefore has no automatic pick: whatever was held out would be text that is trained as well. Only
+    `ids` can split a unit, when it names something in every one of them: then what it names is held out, with the
+    samples that have the same tokens.
+    """
+    groups, unit = linked_groups(entries, tokens)
+    of: dict[str, str] = {}
+    for e, g in zip(entries, groups):
+        of.setdefault(e.sample_id, g)
+    mine = [group_key("", None, doc) if doc else of[sid] for sid, _, doc in keys]
+    wanted, matched, asked = {str(x) for x in ids or ()}, set(), set()
+    for key, g in zip(keys, mine):
+        hit = wanted.intersection(k for k in key if k is not None)
+        if hit:
+            asked.add(g)
+            matched |= hit
+    units = set(unit.values())
+    picked = auto_pick(list(units), int(every))
+    named = {unit[g] for g in asked}
+    if picked - named and picked | named == units:
+        picked.remove(max(picked - named, key=key_hash))
+    out = picked | named
+    if out == units:  # (`ids` alone names them all)
+        picked = set()
+        texts = {tokens[k[0]] for k, g in zip(keys, mine) if g in asked}
+        held = {i for i, k in enumerate(keys) if tokens[k[0]] in texts}
+        held_groups = {mine[i] for i in held}
+    else:
+        held = {i for i, g in enumerate(mine) if unit[g] in out}
+        held_groups = {g for g, u in unit.items() if u in out}
+    info = {"every": int(every), "groups": len(unit), "groups_held_out": len(held_groups),
+            "groups_auto": len(picked), "ids": sorted(wanted), "ids_unmatched": sorted(wanted - matched),
+            "tasks": sorted({keys[i][1] for i in held if keys[i][1]}),
+            "documents": sorted({keys[i][2] for i in held if keys[i][2] and not keys[i][1]}), "by_chat": True}
+    known = picked | asked
+    pulled = sum(1 for i in held if mine[i] not in known)
+    if pulled:
+        info["copies_held_out"] = pulled
     return held, info

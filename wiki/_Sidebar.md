@@ -234,6 +234,7 @@
 - [Clean-up Options](Image-Preparer-Clean-up-Options)
 - [Comparing and Saving](Image-Preparer-Comparing-and-Saving)
 - [Shadow Areas](Image-Preparer-Shadow-Areas)
+- [Remove Brush](Image-Preparer-Remove-Brush)
 - [Auto Crop](Image-Preparer-Auto-Crop)
 
 **Reference**

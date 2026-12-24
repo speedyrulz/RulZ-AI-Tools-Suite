@@ -29,6 +29,8 @@ from .new_files import counts_text, unchecked_short, unchecked_text
 from .settings import Settings
 from .widgets import Button, ElidedLabel, IconButton, ProgressBar, SectionHeader, WrappedLabel
 
+BATCH_REASON = "Off while a batch runs. Stop it in the Batch window, or wait until it has ended."
+
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
@@ -55,6 +57,7 @@ class LibraryPanel(QFrame):
         self._engine_name = engine_name
         self._libraries: list[LibraryInfo] = []
         self._running = False
+        self._batch = False  # a batch runs: the libraries stay as they are
         self._remove_thread: threading.Thread | None = None  # remove_library runs here
         self._read_failed = False  # the last refresh could not read the saved libraries
         self.dialog: QWidget | None = None  # the dialog that is open, if any
@@ -232,7 +235,7 @@ class LibraryPanel(QFrame):
 
     def _show_info(self) -> None:
         info = self._info()
-        self.combo.setToolTip(self.current_library() or "")
+        self.combo.setToolTip(BATCH_REASON if self._batch else self.current_library() or "")
         self.sources.clear()
         self.hint.setVisible(False)
         if info is None and self._read_failed:
@@ -258,9 +261,24 @@ class LibraryPanel(QFrame):
         self.message.setText(text)
         self.message.setVisible(bool(text))
 
+    def analysed_count(self) -> int:
+        """How many images of the chosen library have a saved analysis for the engine."""
+        info = self._info()
+        return 0 if info is None else info.valid_by_engine.get(self._engine_id, 0)
+
+    def set_batch_running(self, running: bool) -> None:
+        """While a batch runs, nothing here changes a library; each control's tooltip says why."""
+        self._batch = running
+        for widget in (self.new_button, self.add_button, self.remove_source_button,
+                       self.remove_library_button, self.analyse_button):
+            widget.setToolTip(BATCH_REASON if running else "")
+        self.more_button.setToolTip(BATCH_REASON if running else self.more_button.accessibleName())
+        self.combo.setToolTip(BATCH_REASON if running else self.current_library() or "")
+        self._sync_buttons()
+
     def _sync_buttons(self) -> None:
         has = self._info() is not None
-        idle = not self._running and not self.removing
+        idle = not self._running and not self.removing and not self._batch
         self.combo.setEnabled(idle and self.combo.count() > 0)
         self.new_button.setEnabled(idle)
         self.add_button.setEnabled(idle and has)
@@ -347,6 +365,9 @@ class LibraryPanel(QFrame):
         """Remove a library in a thread (the poses and thumbnails of a large one take a while);
         the rest happens in ``_on_removed`` on the UI thread. Nothing can be edited meanwhile."""
         if self._running or self.removing:
+            return
+        if self._batch:  # asked for before the batch started
+            self._show_error(BATCH_REASON)
             return
         data_dir, remove = self._data_dir, remove_library
 

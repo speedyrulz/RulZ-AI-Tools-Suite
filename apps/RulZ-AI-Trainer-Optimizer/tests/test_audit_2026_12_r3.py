@@ -129,7 +129,7 @@ def test_nesting_without_end_counts_as_damaged(tmp_path):
     path = tmp_path / 'marks.json'
     path.write_text(deep, encoding='utf-8')
     assert marks.load_marks(path) == {}
-    assert marks._read_for_write(path) == {} and list(tmp_path.glob('marks.unreadable-*'))
+    assert marks.jsonstore.read_for_write(path, marks._parse) == {} and list(tmp_path.glob('marks.unreadable-*'))
 
 
 def test_a_folder_in_a_scan_warning_keeps_its_name_to_itself(tmp_path, monkeypatch):

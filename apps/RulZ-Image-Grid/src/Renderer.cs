@@ -649,6 +649,17 @@ namespace RulZImageGrid
             using (var pending = Prepare(path)) pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
         }
 
+        /// <summary>The picture as a PNG file in memory, for the clipboard.</summary>
+        internal static MemoryStream EncodePng(BitmapSource bmp, bool keepAlpha, CancellationToken cancel)
+        {
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(bmp, EncodedFormat(false, keepAlpha), null, 0)));
+            var file = new MemoryStream();
+            try { png.Save(new CancelableStream(file, cancel)); }
+            catch (Exception) when (cancel.IsCancellationRequested) { throw new OperationCanceledException(cancel); } // as in PendingSave
+            return file;
+        }
+
         /// <summary>
         /// First half of a save: creates the temporary file next to the target, so a folder that can't be written to
         /// fails at once instead of after a render that may take minutes. Dispose it (the file is removed unless
@@ -709,6 +720,17 @@ namespace RulZImageGrid
                 swapped = true;
             }
 
+            /// <summary>Writes data that is ready (a grid file) and swaps it in.</summary>
+            internal void Complete(byte[] data)
+            {
+                fs.Write(data, 0, data.Length);
+                fs.Flush(true);
+                fs.Dispose();
+                fs = null;
+                SwapIn(tmp, path);
+                swapped = true;
+            }
+
             public void Dispose()
             {
                 try { fs?.Dispose(); }
@@ -744,7 +766,7 @@ namespace RulZImageGrid
         }
 
         /// <summary>A short random name in the target's folder that isn't taken.</summary>
-        static string SiblingName(string path, string ext)
+        internal static string SiblingName(string path, string ext)
         {
             string dir = Path.GetDirectoryName(Path.GetFullPath(path)), name;
             do name = Path.Combine(dir, "~" + Path.GetRandomFileName() + ext);
@@ -791,7 +813,7 @@ namespace RulZImageGrid
         static IOException KeptAs(string bak, Exception ex) =>
             new IOException($"{ex.Message}\n\nThe file that was there before is kept as \"{bak}\".", ex);
 
-        static void TryDelete(string file)
+        internal static void TryDelete(string file)
         {
             try { if (File.Exists(file)) File.Delete(file); }
             catch (IOException) { }
