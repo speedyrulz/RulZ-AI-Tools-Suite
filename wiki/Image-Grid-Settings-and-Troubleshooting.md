@@ -2,10 +2,11 @@
 
 ## What's saved
 
-**The grid itself isn't saved** (pictures, empty slots, the text you typed under pictures, row and column labels, and
-**Keep rows and columns**): each time you open the app you start a new grid, with your saved options.
+**A grid is only saved when you save it** (**Grid** > **Save grid**, or Ctrl+S): see
+[Saving and opening a grid](Image-Grid-Building-a-Grid#saving-and-opening-a-grid). Each time you start the app by itself,
+you get a new grid, with your saved options.
 
-The app saves these, in `%APPDATA%\RulZ Image Grid\settings.ini`:
+The app also saves these by itself, in `%APPDATA%\RulZ Image Grid\settings.ini`:
 
 - your **Dark or Light** choice, which look you use (old or new) and the new look's page size;
 - columns (not those of a grid with **Keep rows and columns** on), background, text color, **Lines of text** and
@@ -13,6 +14,8 @@ The app saves these, in `%APPDATA%\RulZ Image Grid\settings.ini`:
 - **Show file name under each image**, **Show column labels** and **Show row labels**;
 - padding, file name size and label size, but only if you set one of them by hand. **Auto-size text & padding** forgets
   them.
+
+The options of a grid you open aren't remembered for the next start unless you change them.
 
 To keep the settings file somewhere else (for example on a USB stick), set the `RULZ_IMAGEGRID_DATA` environment
 variable to a folder before starting the app; it then uses `RULZ_IMAGEGRID_DATA\RulZ Image Grid`.
@@ -23,7 +26,7 @@ Since 1.5.0, **Try the new UI** at the right end of the status bar switches to t
 pictures, their order, the labels, every layout option, the selection and the zoom stay as they are, and the app
 remembers which look you used last. In the new look:
 
-- The buttons are in the header: **Add images**, **Remove**, **Clear all**, **Arrange**, **Grid** (undo and redo) and
+- The buttons are in the header: **Add images**, **Remove**, **Clear all**, **Arrange**, **Grid** (undo and redo, save and open) and
   **Export image**. In a narrow window they show only their icons; hold the mouse over one to see its name.
 - The layout options are in the **Layout** panel on the right, most with a line saying what they do.
 - Zoom, **Fit** and **100%** are in the bar under the grid.
@@ -38,6 +41,7 @@ The keys below work the same in both looks.
 | Keys | What it does |
 | --- | --- |
 | Ctrl+O | Add images |
+| Ctrl+S | Save the grid |
 | Ctrl+E | Export |
 | Delete | Remove the selected picture or gap from the grid (not while you're typing in a box) |
 | Ctrl+Z | Undo (in a box you're typing in, it undoes the typing) |
@@ -51,7 +55,7 @@ The keys below work the same in both looks.
 
 ## Problems
 
-What to do when pictures won't open, export can't find a picture, or the text looks too small.
+What to do when pictures or grid files won't open, a picture can't be found, or the text looks too small.
 
 <details>
 <summary>Show the problems and fixes</summary>
@@ -62,7 +66,17 @@ Extensions* from the Microsoft Store; iPhone photos (.heic) also need the *HEVC 
 unless your PC already has them.
 
 **Export says images can't be found.** The grid remembers where each picture was when you added it. Put the listed
-files back (or reconnect the drive they're on), or remove them from the grid, and save again.
+files back (or reconnect the drive they're on), use **Grid** > **Find missing images…**, or remove them from the grid,
+and save again.
+
+**A tile says *File not found*.** The picture was moved, renamed or deleted, or its drive isn't connected. Put it back,
+or use **Grid** > **Find missing images…** to pick the folder it is in now.
+
+**"This grid was saved by a newer version of RulZ Image Grid".** Update the app, then open the file again.
+
+**"Look for images on the network?"** Some of the grid's pictures are on a network share, and looking there can send your
+Windows sign-in details to that computer. Say yes only if you know it. If you say no, open the grid again to be asked
+again.
 
 **Export says a picture's shape changed.** It was cropped, turned on its side or replaced by a picture of another shape
 after you added it. Remove it from the grid and add it again.

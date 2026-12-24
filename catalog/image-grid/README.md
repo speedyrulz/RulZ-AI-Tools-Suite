@@ -10,7 +10,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 
 1. Install it from the RulZ AI Tools Suite launcher, or download `RulZ-Image-Grid-v<version>-win64.zip` from the
    [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) and unzip it anywhere.
-2. Double-click `RulZ Image Grid.exe`. You can also drag images or a folder onto the .exe.
+2. Double-click `RulZ Image Grid.exe`. You can also drag images, a folder or a saved grid file onto the .exe.
 
 ## Features
 
@@ -20,6 +20,7 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
   removes the selected tile.
 - **Empty slots**: leave a gap where an image is missing, and keep every image in its row and column.
 - **Undo and redo**: Ctrl+Z and Ctrl+Y, up to 50 steps.
+- **Save and open grids** (Ctrl+S): keep a grid in a `.rulzgrid` file and go on with it later.
 - **File names and labels**: a name (or a text of your own) under each image, and your own row and column labels.
 - **Layout**: columns, padding, text sizes, background (white, gray, black or transparent) and text color.
 - **Zoom**: Ctrl+mouse wheel, the zoom slider, *Fit* or *100%*.
@@ -59,6 +60,26 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 </details>
 
 <details>
+<summary>Saving and opening grids</summary>
+
+- The **Grid** menu has *Save grid* (Ctrl+S), *Save grid as…*, *Open grid…* and *Find missing images…*. A grid file
+  dropped by itself on the window or the .exe opens too.
+- A `.rulzgrid` file holds the layout options, labels, texts, empty slots and *where* the images are, not the images.
+  They are looked for from the grid file's folder first, then by their full path, so you can move the file together with
+  its images.
+- Images that aren't found say *File not found*. *Find missing images…* looks for them by file name in a folder you
+  pick and its subfolders. It never guesses between matches it can't tell apart.
+- Opening a grid replaces the one on screen (Undo brings it back). A `*` after the file name in the title bar marks
+  changes that aren't saved.
+- The app asks whether to save before closing, clearing, opening or a grid from folders would lose something: changes
+  to a grid that has a file, or texts, labels or gaps you made in one that doesn't.
+- Images on a network share (other than the one the grid file is on) are only looked for after you say yes, because
+  looking there can send your Windows sign-in details to that computer. With more than 15 shares in one file, none is
+  looked at.
+
+</details>
+
+<details>
 <summary>Labels, tile sizes and layout</summary>
 
 - File names are shown without the extension. Turn them off with *Show file name under each image*.
@@ -82,7 +103,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - Switch with the *Light mode* checkbox at the right end of the toolbar.
 - The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`, with the layout options. Padding and text sizes are saved
   only if you set them by hand; *Auto-size text & padding* forgets them. Labels, the text under images and *Keep rows
-  and columns* aren't saved, nor is the column count of a grid that keeps its rows and columns.
+  and columns* aren't kept there (a grid file keeps them), nor is the column count of a grid that keeps its rows and
+  columns. The options of a grid you open aren't remembered unless you change them.
 
 </details>
 
@@ -146,7 +168,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, undo, and the main window shown off screen). The release workflow does this.
+  background threads, undo, grid files, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -158,10 +180,14 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/NewUi/` | The new look (preview): colours (`NewPalettes.cs`), control styles (`NewTheme.xaml`), Lucide icons (`Icons.cs`), dialog (`NewDialog.cs`), and the side bar, header, Layout panel and side panels (`NewLayout.cs`) |
 | `src/ExportWindow.cs` | Export dialog: scale, resolution preview, format |
 | `src/FolderWindow.cs` | The *From folders* window and its preview, and the labels of a grid from folders |
-| `src/FolderPicker.cs` | Windows' folder dialog, for picking several folders at once |
+| `src/FolderPicker.cs` | Windows' folder dialog, for picking one folder or several at once |
 | `src/Matrix.cs` | Lines up groups of items in rows or columns, with empty slots |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
-| `src/Cells.cs` | The grid's cells, a whole grid as one undo step, and the layout options kept between starts |
+| `src/Cells.cs` | The grid's cells, a whole grid as one undo step, which file it is in, and the layout options kept between starts |
+| `src/MainWindow.GridFile.cs` | Saving and opening a grid, asking before changes are lost, and *Find missing images* |
+| `src/GridFile.cs` | The `.rulzgrid` format (JSON): writes it, checks all of it when reading, and finds its images |
+| `src/GridPaths.cs` | Paths in grid files, worked out as text only, and which of them are on a network share |
+| `src/MissingImages.cs` | Looks for missing images by file name in a folder and its subfolders |
 | `src/History.cs` | Undo and redo |
 | `src/Renderer.cs` | Draws the full-resolution output and encodes PNG/JPG |
 | `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
@@ -171,6 +197,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
 | `tests/WindowTests.Undo.cs` | Window tests for undo and redo, the text under an image and the remembered options |
 | `tests/SlotTests.cs`, `tests/WindowTests.Slots.cs` | Tests for empty slots, *Keep rows and columns*, grids from folders and the Arrange menu |
+| `tests/GridFileTests.cs`, `tests/WindowTests.Files.cs` | Tests for grid files, missing images, network shares and the question before changes are lost |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |
