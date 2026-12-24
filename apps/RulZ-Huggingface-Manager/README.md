@@ -227,6 +227,11 @@ the upload dialog says how many were left out. A `card.json` counts as a helper 
 folder. Through the browser there are no folders, so only a `card.json` that is recognisable by its content is left
 out, together with a `civitai.txt` dropped with it.
 
+**Look inside a `.safetensors` file**: click it, or its eye button, to see its precision, the number of parameters, its
+tensors and the training info saved in it (a LoRA's base model, learning rate, tags...). Only the start of the file is
+read, not the weights. For a model split over several files, **Whole model** adds them all up and says when a part is
+missing or could not be read. Works in repos and buckets.
+
 **Activity panel**: uploads, downloads and moves run in the background with progress; the panel lists every
 job with its result, errors in plain language, and an **Open folder** button for downloads.
 
@@ -293,6 +298,7 @@ rulz_hf_manager/
   transfers.py       runs a transfer in a process of its own, so that it can be stopped
   transfer_child.py  that process
   unfinished.py      the list of unfinished transfers, for Retry after a restart
+  safetensors_info.py  what is inside a .safetensors file, from its header
   space.py           how much disk space a download still needs
   alerts.py          "a transfer ended" alerts, shown by the tray icon
   power.py           keeps Windows awake while files transfer

@@ -75,6 +75,7 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 
 | Version | Highlights |
 | --- | --- |
+| **1.21.0** | **Look inside `.safetensors` files.** Click one to see its precision, parameters, tensors and the training info saved in it, without downloading it. **Whole model** adds up a model that is split over several files, and names missing parts. See [Working with files](HF-Manager-Working-with-Files#look-inside-a-safetensors-file). |
 | **1.20.0** | **Retry, also after a restart.** A failed, cancelled or cut-off transfer has a Retry button in the Activity panel. What was running when the app or the PC stopped shows as Interrupted at the next start. Nothing restarts by itself, and the app looks again and asks before it writes to the Hub. See [Working with files](HF-Manager-Working-with-Files#retry-a-transfer). |
 | **1.19.0** | **Cancel a transfer.** Downloads, uploads, folder pushes, copies to another repo or bucket and syncs to a bucket have a Cancel button in the Activity panel, also while they run. Files that were already finished stay, half-downloaded ones are removed. See [Working with files](HF-Manager-Working-with-Files#cancel-a-transfer). |
 | **1.18.0** | **Setup kits.** Save what you send to every new vast.ai rental (repos, files, folder, layout, filters) under a name, and send it to the next instance with a few clicks. What is no longer on the Hub is named before anything goes. See [Sending to vast.ai](HF-Manager-Sending-to-vast.ai#setup-kits). |
