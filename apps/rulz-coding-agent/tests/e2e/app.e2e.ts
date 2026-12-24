@@ -1,6 +1,6 @@
 // Drives the built app with Playwright against the mock RulZ server.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
 import { firstWindow, windowArgs } from '../helpers/e2eWindow'
@@ -10,7 +10,8 @@ import { fakeToolConfig } from '../helpers/fakeTools'
 import { startMockRulz, type MockTurn } from '../helpers/mockRulz'
 
 const appRoot = resolve(__dirname, '../..')
-const base = mkdtempSync(join(tmpdir(), 'rulz-agent-e2e-'))
+// On Windows the temp folder is inside AppData, where the phone may never look: the project goes beside it, in the user's folder.
+const base = mkdtempSync(join(process.platform === 'win32' ? homedir() : tmpdir(), 'rulz-agent-e2e-'))
 const userData = join(base, 'userData')
 const projectsDir = join(base, 'projects')
 const shots = join(appRoot, 'test-results')
@@ -51,7 +52,13 @@ beforeAll(async () => {
       ]
     },
     { content: 'Your app is ready.\n\n**How to try it:** click **Run my app**.' },
-    { content: "I'll look at the shop page.", toolCalls: [call('check_page', { page: 'shop.html', summary: 'Looking at your shop page' })] },
+    {
+      content: "I'll look at the shop page.",
+      toolCalls: [
+        call('write_file', { path: 'notes.txt', content: 'What I found\n', summary: 'Writing down what I found' }),
+        call('check_page', { page: 'shop.html', summary: 'Looking at your shop page' })
+      ]
+    },
     { content: 'Fixed it.' },
     { content: 'Thinking very slowly…', delay: 15_000 }
   ]
@@ -170,28 +177,29 @@ describe('RulZ Coding Agent', () => {
   })
 
   it('undoes the last task, then goes back past two tasks from History', async () => {
-    // The stopped task made no changes; undo it with the button.
+    // The stopped task made no changes, so the button passes over it and names the one before.
     await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Undo' }).click()
-    await page.getByText(/^Undone: "Do something slow"/).waitFor()
+    await page.getByRole('dialog').getByText('Please fix the error my app showed when I ran it.').waitFor()
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
 
     await page.getByRole('button', { name: 'History', exact: true }).click()
     const rows = page.getByTestId('history-row')
     await expect.poll(() => rows.allInnerTexts()).toEqual([
-      expect.stringMatching(/^Do something slow[\s\S]*Undone/),
+      expect.stringContaining('Do something slow'),
       expect.stringContaining('Please fix the error my app showed when I ran it.'),
       expect.stringMatching(/^Make a tiny app[\s\S]*files? changed/)
     ])
     await page.screenshot({ path: join(shots, '5-history.png') })
     await rows.nth(2).getByRole('button', { name: 'Go back to before this' }).click()
     const confirm = page.getByRole('dialog')
-    await confirm.getByText('Everything these 2 tasks added or changed will be removed').waitFor()
+    await confirm.getByText('Everything these 3 tasks added or changed will be removed').waitFor()
     await confirm.getByRole('listitem').filter({ hasText: 'Please fix the error' }).waitFor()
     await confirm.getByRole('button', { name: 'Go back' }).click()
     await page.getByText(/^Undone: "Make a tiny app" and 1 later task\./).waitFor()
 
     expect(existsSync(join(projectsDir, 'E2E App', 'app.js'))).toBe(false)
     expect(existsSync(join(projectsDir, 'E2E App', 'shop.html'))).toBe(false)
+    expect(existsSync(join(projectsDir, 'E2E App', 'notes.txt'))).toBe(false)
     expect(existsSync(join(projectsDir, 'E2E App', 'package.json'))).toBe(false)
     await page.getByRole('button', { name: 'History', exact: true }).click()
     await expect.poll(() => rows.getByRole('button', { name: 'Go back to before this' }).count()).toBe(0)
@@ -290,7 +298,8 @@ describe('RulZ Coding Agent', () => {
     expect(await stayAwake.getAttribute('aria-checked')).toBe('false')
     await stayAwake.click()
     await expect.poll(() => saved().remoteStayAwake).toBe(true)
-    expect(await stayAwake.getAttribute('aria-checked')).toBe('true')
+    // The file is written before the window has drawn the switch again.
+    await expect.poll(() => stayAwake.getAttribute('aria-checked')).toBe('true')
     await page.screenshot({ path: join(shots, '7-phone-access.png') })
     const { remoteToken } = saved()
     expect(remoteToken.length).toBeGreaterThan(20)

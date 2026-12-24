@@ -567,7 +567,8 @@ describe('the agent loop', () => {
           ['Task two', true],
           ['Task three', true]
         ])
-        expect(h.session.data.notes.at(-1)).toMatch(/used History to go back.*before the task "Task two"/)
+        // Nothing after it is left to undo, so it reads like "Undo last task" (the window's button sends the id too).
+        expect(h.session.data.notes.at(-1)).toMatch(/clicked "Undo last task".*before the task "Task two"/)
         expect(h.session.data.timeline.at(-1)).toMatchObject({ kind: 'notice', text: expect.stringMatching(/^Undone: "Task two"\. /) })
       } finally {
         await h.close()

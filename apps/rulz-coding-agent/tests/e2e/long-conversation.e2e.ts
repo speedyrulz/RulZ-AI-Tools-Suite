@@ -38,9 +38,14 @@ async function seed(userData: string, name: string, tasks: number, lastReplies =
 const box = () => page.locator('[data-task-request]').first().locator('xpath=ancestor::div[contains(@class,"overflow-y-auto")][1]')
 const info = () =>
   box().evaluate((el) => ({ top: el.scrollTop, fromEnd: el.scrollHeight - el.scrollTop - el.clientHeight, requests: el.querySelectorAll('[data-task-request]').length }))
-const open = async (name: string): Promise<void> => {
+/** Closing takes a moment, and the project's name is at the top of its page too: a click on it must not come before the list is there. */
+const close = async (): Promise<void> => {
   const back = page.getByRole('button', { name: 'Back to your projects' })
   if (await back.count()) await back.click()
+  await back.waitFor({ state: 'detached' })
+}
+const open = async (name: string): Promise<void> => {
+  await close()
   await page.getByText(name, { exact: true }).first().click()
   await page.locator('[data-task-request]').first().waitFor()
 }
@@ -133,7 +138,7 @@ describe('a long conversation', () => {
   })
 
   it('deleting a request with hundreds of replies leaves the earlier ones on the page', async () => {
-    await page.getByRole('button', { name: 'Back to your projects' }).click()
+    await close()
     await page.getByText('one-huge-task', { exact: true }).first().click()
     await page.getByText('Step 584', { exact: true }).waitFor()
     // The request itself is not on the page: delete it the way its button does, so that most stays hidden meanwhile.
