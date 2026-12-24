@@ -20,11 +20,12 @@ import numpy as np
 import torch
 
 from ...common.finetune import DeltaIdentity, FineTuneError, LoraFactors
-from ...common.lora import LoRALinear, adapter_label, inject_lora
+from ...common.lora import LoRALinear, adapter_label, inject_lora, set_extras_enabled, set_multiplier
 from ...core.config import setting
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
+from ...lorafile import LoraFile, check_fit
 from ...prep.textlength import warn_if_cut
 from ...runsettings import MIN_KEPT_SECONDS
 from . import finetune as ace_finetune
@@ -291,6 +292,8 @@ class AceStepAcousticStage(Stage):
         self._model_factory = model_factory
         self.model: torch.nn.Module | None = None
         self.injected: dict[str, LoRALinear] = {}
+        self._file_loras: list[list[tuple]] = []  # per LoRA file: (module, kind, first factor, second factor)
+        self._second_strength = 1.0
         self._loaded_settings: AceStepSettings | None = None  # the settings the model was loaded with (cfg overrides)
         self.null_condition: torch.Tensor | None = None  # [1, 1, hidden], float32 on the CPU
 
@@ -533,6 +536,23 @@ class AceStepAcousticStage(Stage):
                                "base_precision")}
         s = replace(s, **{k: v for k, v in overrides.items() if v is not None})  # __post_init__ validates them
         ft_mode = ace_finetune.is_enabled(cfg)
+        model = self._load_frozen(s)
+        if ft_mode:  # a full fine-tune trains the bare layers (finetune_targets): no adapter goes in
+            self.injected = {}
+            log.info("full fine-tune: the decoder is loaded frozen, no adapter (targets %s)", tuple(s.targets))
+        else:
+            self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout,
+                                        kind=s.adapter, factor=s.lokr_factor, dora=s.dora)
+            if not self.injected:
+                raise ValueError(f"no decoder module matches the adapter targets {tuple(s.targets)}")
+            log.info("adapter: %s on %d modules",
+                     adapter_label(s.adapter, s.rank, s.alpha, s.lokr_factor, dora=s.dora), len(self.injected))
+        if s.gradient_checkpointing:
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        return {"dit": model}
+
+    def _load_frozen(self, s: AceStepSettings) -> torch.nn.Module:
+        """The DiT with every weight frozen, quantized when `s` says so, its decoder on the device; no adapter yet."""
         model = self._build_model()
         model.requires_grad_(False)
         model.config.use_cache = False
@@ -549,22 +569,32 @@ class AceStepAcousticStage(Stage):
         model.null_condition_emb = torch.nn.Parameter(model.null_condition_emb.detach().to(device),
                                                       requires_grad=False)
         self._loaded_settings = s
-        if ft_mode:  # a full fine-tune trains the bare layers (finetune_targets): no adapter goes in
-            self.injected = {}
-            log.info("full fine-tune: the decoder is loaded frozen, no adapter (targets %s)", tuple(s.targets))
-        else:
-            self.injected = inject_lora(model.decoder, s.rank, s.alpha, s.targets, dropout=s.dropout,
-                                        kind=s.adapter, factor=s.lokr_factor, dora=s.dora)
-            if not self.injected:
-                raise ValueError(f"no decoder module matches the adapter targets {tuple(s.targets)}")
-            log.info("adapter: %s on %d modules",
-                     adapter_label(s.adapter, s.rank, s.alpha, s.lokr_factor, dora=s.dora), len(self.injected))
-        if s.gradient_checkpointing:
-            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        self._file_loras = []
         self.model = model
         self.null_condition = null_condition
         self.timestep_mu = float(model.config.timestep_mu)
         self.timestep_sigma = float(model.config.timestep_sigma)
+        return model
+
+    def load_lora_files(self, files: list[LoraFile], second: float = 1.0) -> dict[str, torch.nn.Module]:
+        """The frozen DiT with one or two LoRA files (rulzmusic.lorafile) on it, for renders. `set_strength` sets the
+        first one's strength; the second stays at `second`. Each file's layers must all be in the decoder."""
+        tensors = [file.tensors() for file in files]  # first: a damaged file is refused before the model loads
+        model = self._load_frozen(self.settings)
+        layers = {n: m for n, m in model.decoder.named_modules() if hasattr(m, "in_features")}
+        names = {k: n for n in layers for k in (n, n.replace(".", "_"))}  # LoKr files write "_" for "."
+        sizes = {k: (layers[n].out_features, layers[n].in_features) for k, n in names.items()}
+        for file in files:
+            check_fit(file, sizes)
+        for file, weights in zip(files, tensors):
+            kind, a, b = ("lokr", "lokr_w1", "lokr_w2") if file.adapter == "lokr" else ("lora", "lora_A", "lora_B")
+            self._file_loras.append([(names[m], kind, t[a], t[b]) for m, t in weights.items()])
+        # wrappers whose own adapter stays off (multiplier 0): the files are their extras
+        self.injected = inject_lora(model.decoder, 1, 1.0, (), names={n for e in self._file_loras for n, *_ in e})
+        set_multiplier(self.injected, 0.0)
+        model.requires_grad_(False)
+        self._second_strength = float(second)
+        self.set_strength(1.0)
         return {"dit": model}
 
     # ---- full fine-tune (M10): the shared family interface, see rulzmusic/common/finetune.py
@@ -739,10 +769,18 @@ class AceStepAcousticStage(Stage):
 
     def set_strength(self, value: float) -> None:
         """The adapter's strength for renders (ComfyUI's LoRA strength: W + s x delta; 0 is the base model). Every
-        injected module's multiplier; 1.0 is how it trains."""
-        from ...common.lora import set_multiplier
-
-        set_multiplier(self.injected, float(value))
+        injected module's multiplier; 1.0 is how it trains. With LoRA files (load_lora_files) it is the first file's
+        strength, and 0 leaves the second one out too."""
+        if not self._file_loras:
+            set_multiplier(self.injected, float(value))
+            return
+        for m in self.injected.values():
+            m.extras = []
+        if value:
+            for entries, strength in zip(self._file_loras, (float(value), self._second_strength)):
+                for name, *entry in entries:
+                    self.injected[name].extras.append((*entry, strength))
+        set_extras_enabled(self.model.decoder, bool(value))
 
     def render_all(self, *args, **kwargs) -> list[dict]:
         """Every prompt of `render`, as a list."""
