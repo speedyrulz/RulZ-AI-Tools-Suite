@@ -161,7 +161,7 @@ def test_two_dropped_files_with_one_name_never_mix(monkeypatch, tmp_path, jobs, 
         handler = upload._upload_handlers[0]
 
         async def one(f):
-            with page.client:
+            with upload.parent_slot:
                 await handler(events.UploadEventArguments(sender=upload, client=page.client, file=f))
         await asyncio.gather(one(dropped('A')), one(dropped('B')))
         staged = inspect.getclosurevars(handler).nonlocals['staged']

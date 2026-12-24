@@ -841,6 +841,17 @@ def long_path(path: str | Path, limit: int = 247) -> str:
 _WINDOWS_BAD_CHARS = set('<>:"|?*')
 
 
+def refuse_same_names(paths: list[str]) -> None:
+    """To Windows "Lora/x" and "lora/x" are one file, so the second would overwrite the first without a word."""
+    if not _on_windows():
+        return
+    first: dict[str, str] = {}
+    for path in paths:
+        if (other := first.setdefault(path.lower(), path)) != path:
+            raise ValueError(f'Nothing was downloaded: "{other}" and "{path}" differ only in upper and lower case, and '
+                             'Windows would keep only one of them. Take only one of the two.')
+
+
 def windows_name_problem(remote_path: str) -> str | None:
     """Why Windows cannot store a remote path under its own name, or None when it can. Parts that end in "." or a space
     are stored without it (two remote files can collide); < > : " | ? * and control characters are refused.
@@ -1573,6 +1584,7 @@ class RemoteFS:
                 if job:
                     job.set(message='Downloading from bucket...')
                 files = self.expand(entries)
+                refuse_same_names([f.path for f in files])
                 # Paths, not the BucketFile from the listing: huggingface_hub 2.5 applies
                 # raise_on_missing_files only to string paths, and a saved object is downloaded by its old hash.
                 self.api.download_bucket_files(self.repo_id, files=[(f.path, local_target(Path(tmp), f.path))
@@ -1939,8 +1951,14 @@ class RepoFS(RemoteFS):
         head, now = self._look_at_head([e.path for e in entries])
         out = Deleted.sort(entries, now, lambda e: _fingerprint(e) if any(_fingerprint(e)) else None)
         if out.files:
-            self._commit([CommitOperationDelete(path_in_repo=e.path) for e in out.files], message, create_pr,
-                         parent_commit=head or None)
+            try:
+                self._commit([CommitOperationDelete(path_in_repo=e.path) for e in out.files], message, create_pr,
+                             parent_commit=head or None)
+            except hf_errors.HfHubHTTPError as e:
+                if getattr(e.response, 'status_code', None) != 412:
+                    raise
+                raise ValueError('The repo got a new commit meanwhile, so nothing was deleted. '
+                                 'Press Delete again.') from e
         return out
 
     def move(self, plan, message, create_pr=False):
@@ -1971,6 +1989,7 @@ class RepoFS(RemoteFS):
             if bad:
                 raise ValueError(f'Nothing was downloaded: {len(bad)} file(s) of {len(files)} have names Windows '
                                  f'cannot store. First: "{bad[0][0]}": {bad[0][1]}.')
+        refuse_same_names([f.path for f in files])
         if len(entries) == 1 and not entries[0].is_dir:
             # One file: fetch just it. snapshot_download lists the whole repo first, which on a big dataset takes
             # longer than the file itself (and a browser download always starts in a fresh folder).
@@ -2309,6 +2328,7 @@ class BucketFS(RemoteFS):
         files = list({f.path: f for f in self.expand(entries)}.values())
         if not files:
             raise ValueError('Nothing to download: the selection holds no files. Refresh the list and try again.')
+        refuse_same_names([f.path for f in files])
         targets = {f.path: _real_target(local_target(local_dir, f.path)) for f in files}
         local_dir.mkdir(parents=True, exist_ok=True)
         total = sum(f.size or 0 for f in files)
@@ -2382,8 +2402,11 @@ class BucketFS(RemoteFS):
             exclude += card_helper_patterns(Path(local_dir), skip_ignored=False)
         remote = self.uri(remote_folder.strip('/'))
         src, dst = (local_dir, remote) if direction == 'up' else (remote, local_dir)
-        return self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude,
+        plan = self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude,
                                     plan=plan_file, quiet=True)
+        if direction == 'down':
+            refuse_same_names([op.path for op in plan.operations if op.action == 'download'])
+        return plan
 
 
 def open_fs(kind: str, repo_id: str, revision: str | None = None) -> RemoteFS:

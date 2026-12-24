@@ -42,9 +42,19 @@ class Search:
         self.error: Exception | None = None
         self.outdated = False  # the repo changed since, and new files were not looked for
         self._lock = threading.Lock()
+        self._go = threading.Event()  # not set: paused
+        self._go.set()
 
     def stop(self) -> None:
         self._end('stopped')
+        self._go.set()
+
+    def pause(self, on: bool) -> None:
+        """Make no more requests until ``pause(False)`` or ``stop``."""
+        if on and not self.ended:
+            self._go.clear()
+        else:
+            self._go.set()
 
     def _end(self, how: str, error: Exception | None = None) -> None:
         with self._lock:
@@ -55,6 +65,8 @@ class Search:
         match, skip = matcher(self.query, self.folder), len(self.folder) + 1 if self.folder else 0
         try:
             for entry in self.fs.iter_files(self.folder):
+                if not self._go.wait(60):  # not for ever: this thread is one of the few that all pages share
+                    self.stop()
                 with self._lock:
                     if self.scanned >= SCAN_LIMIT:  # (one more than that is there)
                         self.ended = self.ended or 'limit'

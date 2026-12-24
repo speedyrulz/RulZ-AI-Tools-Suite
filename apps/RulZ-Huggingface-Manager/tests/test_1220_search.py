@@ -9,6 +9,7 @@ import tempfile
 import threading
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -272,7 +273,7 @@ def test_a_commit_in_the_middle_of_a_delete_stops_all_of_it(mem):
     api = mem()
     entries = picked()
     api.before_commit = lambda: api.files.update({'b/krea.safetensors': b'other'})
-    with pytest.raises(RuntimeError, match='412'):
+    with pytest.raises(ValueError, match='new commit meanwhile, so nothing was deleted. Press Delete again'):
         fs_of().delete_as_listed(entries, 'gone')
     assert set(api.files) == set(FILES)
 
@@ -290,3 +291,63 @@ def test_a_transfer_of_found_files_writes_them_into_their_folders(mem, tmp_path)
     got = {p.relative_to(tmp_path / 'dl').as_posix(): p.read_bytes() for p in (tmp_path / 'dl').rglob('*')
            if p.is_file()}
     assert got == {p: FILES[p] for p in paths(entries)}
+
+
+# ---------------------------------------------------------------- names that differ in case only
+
+def sync_plan(api, *names):
+    ops = [SimpleNamespace(action='download', path=n) for n in names]
+    api.sync_bucket = lambda *a, **kw: SimpleNamespace(operations=ops)
+
+
+@pytest.mark.parametrize('how', ['folder', 'zip', 'whole folder', 'copy to a repo', 'sync'])
+@pytest.mark.parametrize('kind', ['model', 'bucket'])
+def test_windows_does_not_take_two_files_that_differ_in_case_only(mem, tmp_path, monkeypatch, kind, how):
+    if kind == 'model' and how in ('copy to a repo', 'sync'):
+        pytest.skip('not through this computer')
+    monkeypatch.setattr(hub, '_on_windows', lambda: True)
+    api = mem({'x/Lora/a.bin': b'one', 'x/b.bin': b'2', 'x/lora/A.bin': b'two'})
+    monkeypatch.setattr(api, 'hf_hub_download', lambda *a, **kw: pytest.fail('downloaded'))
+    monkeypatch.setattr(api, 'download_bucket_files', lambda *a, **kw: pytest.fail('downloaded'))
+    sync_plan(api, *api.files)
+    fs = fs_of(kind)
+    entries = [hub.Entry('x', True, raw=object())] if how == 'whole folder' else fs.list_files()
+    with pytest.raises(ValueError, match='Nothing was downloaded: "x/Lora/a.bin" and "x/lora/A.bin" differ only in'):
+        if how == 'zip':
+            fs.download_to_temp(entries)
+        elif how == 'copy to a repo':
+            fs.copy_to(entries, 'model', 'u/other', '')
+        elif how == 'sync':
+            fs.sync(str(tmp_path), '', 'down', False, None, None, 'plan')
+        else:
+            fs.download(entries, tmp_path / 'dl')
+    assert not [p for p in tmp_path.rglob('*') if p.is_file()]
+
+
+def test_one_of_two_such_files_and_other_systems_are_as_before(monkeypatch):
+    monkeypatch.setattr(hub, '_on_windows', lambda: True)
+    hub.refuse_same_names(['a/x', 'a/y', 'a/x', 'b/x'])
+    monkeypatch.setattr(hub, '_on_windows', lambda: False)
+    hub.refuse_same_names(['a/x', 'A/x'])
+
+
+# ---------------------------------------------------------------- a pause
+
+def test_a_paused_search_asks_for_nothing_and_goes_on_or_stops(mem):
+    for stop in (False, True):
+        api = mem([f'f{i:03d}' for i in range(30)], page=10)
+        api.hold = 1
+        s = search.Search(fs_of(), 'f')
+        thread = threading.Thread(target=s.run, daemon=True)
+        thread.start()
+        assert api.held.wait(5)
+        s.pause(True)
+        api.gate.set()
+        thread.join(0.2)
+        assert thread.is_alive() and api.calls == ['page', 'page']
+        s.stop() if stop else s.pause(False)
+        thread.join(5)
+        assert not thread.is_alive() and s.ended == ('stopped' if stop else 'all')
+        assert len(api.calls) == (2 if stop else 3)
+        s.pause(True)
+        assert s._go.is_set(), 'nothing to pause any more'

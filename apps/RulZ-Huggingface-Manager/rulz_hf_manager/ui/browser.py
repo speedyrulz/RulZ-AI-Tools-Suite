@@ -625,9 +625,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                             ui.icon('filter_list')
                         with ui.row().classes('items-center gap-1 no-wrap'):
                             ui.button('Search all folders', icon='manage_search', on_click=lambda: results.search()) \
-                                .props('flat no-caps').tooltip('Looks for the text in the box in the open folder and '
-                                                               'everything below it (Enter does the same). * and ? '
-                                                               'work.')
+                                .classes('rz-search-all').props('flat no-caps aria-label="Search all folders"') \
+                                .tooltip('Search all folders: looks for the text in the box in the open folder and '
+                                         'everything below it (Enter does the same). * and ? work.')
                             ui.button(icon='refresh', on_click=lambda: results.search_again() if results.found
                                       else refresh()).props('flat round').tooltip('Refresh')
                     with ui.row().classes('w-full items-center gap-0 px-1 rulz-crumb no-wrap') as crumbs:
@@ -949,6 +949,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         await refresh()
 
     def after_change(job: Job | None = None) -> None:
+        results.repo_changed()
         # Called inside this tab's context: timers give each reload its own UI context. They are made in the table's
         # slot, not in the caller's: that can be a preview dialog, which is deleted (with its timers) when it closes.
         with table:
@@ -966,7 +967,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                             if not any(v == p or v.startswith(p + '/') for p in paths)}
 
     results = SearchView(fs, state, table, filter_box, search_banner, to_row=to_row, dates=show_date_columns,
-                         hidden=lambda: settings.show_hidden, changed=update_buttons, open_folder=navigate)
+                         hidden=lambda: settings.show_hidden, changed=update_buttons, open_folder=navigate,
+                         on_top=lambda: panels.value == 'files')
 
     once = OnceGuard()  # a double click must open one preview / start one download
     page_client = ui.context.client  # for what runs on after the button's own dialog is gone
@@ -1818,7 +1820,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             return text
         run_job(f'Delete {len(entries)} item(s) from {repo_id}', delete_found if found else
                 lambda job: fs.delete(entries, message, create_pr), icon='delete',
-                success=(lambda job: job.result) if found else 'Deleted', after=deleted)
+                success=(lambda job: job.result) if found else 'Deleted', after=deleted,
+                after_failed=after_change, changes=(kind, repo_id))  # (a bucket's files go in several requests)
 
     async def delete_selected() -> None:
         await delete_entries(selected_entries())

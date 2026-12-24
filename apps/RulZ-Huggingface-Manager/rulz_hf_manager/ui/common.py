@@ -145,22 +145,23 @@ def shows_repo(kind: str, repo_id: str, refresh: Callable[[], Any]) -> None:
     client.on_delete(lambda: _repo_pages.pop(client.id, None))
 
 
-def refresh_repo(kind: str, repo_id: str) -> None:
+def refresh_repo(kind: str, repo_id: str, but: Client | None = None) -> None:
     for client_id, (k, r, refresh) in list(_repo_pages.items()):
-        if (k, r) == (kind, repo_id) and (client := Client.instances.get(client_id)) is not None:
+        if (k, r) == (kind, repo_id) and (client := Client.instances.get(client_id)) not in (None, but):
             in_client(client, refresh)
 
 
 def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
             success: str | Callable[[Job], str] | None = None,
             after: Callable[[Job], Any] | None = None, after_cancel: Callable[[Job], Any] | None = None,
+            after_failed: Callable[[Job], Any] | None = None,
             limited: bool = True, stoppable: bool = False, dropped: Callable[[], Any] | None = None,
             redo: dict | None = None, no_retry: str = '', instead_of: Job | None = None,
             pinned: tuple[str | None, str] | None = None, changes: tuple[str, str] | None = None) -> Job:
     """Submit a background job and notify the current tab when it finishes (not when it is cancelled: its card says
-    so). ``after_cancel`` is called in the tab when a cancelled job may have changed something. ``changes``: the
-    (kind, id) of the repo it writes to, when that is not this page's: every tab that shows it is refreshed. The others:
-    see ``JobManager.submit``."""
+    so). ``after_cancel`` and ``after_failed`` are called in the tab when a cancelled or failed job may have changed
+    something. ``changes``: the (kind, id) of the repo it writes to: every tab that shows it is refreshed, except this
+    one when ``after`` (or the like) is given, which does that itself. The others: see ``JobManager.submit``."""
     client = ui.context.client
     ui.notify(f'Started: {title}', type='ongoing', timeout=2500)
 
@@ -172,16 +173,20 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
                 after(job)
         in_client(client, show)
         if changes:
-            refresh_repo(*changes)
+            refresh_repo(*changes, but=client if after else None)
 
     def failed(job: Job) -> None:
         in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
+        if after_failed:
+            in_client(client, lambda: after_failed(job))
+            if changes:
+                refresh_repo(*changes, but=client)
 
     def cancelled(job: Job) -> None:
         if after_cancel:
             in_client(client, lambda: after_cancel(job))
         if changes:
-            refresh_repo(*changes)
+            refresh_repo(*changes, but=client if after_cancel else None)
 
     return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, on_cancel=cancelled, limited=limited,
                           stoppable=stoppable, dropped=dropped, redo=redo, no_retry=no_retry, instead_of=instead_of,

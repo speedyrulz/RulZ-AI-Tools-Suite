@@ -370,7 +370,7 @@ async def from_the_browser(page, monkeypatch, tmp_path):
     async def save(target):
         Path(target).write_bytes(b'x')
     drop = page.find(ui.upload)[0]
-    with page.client:
+    with drop.parent_slot:
         await drop._upload_handlers[0](NS(file=NS(name='m.bin', save=save)))
     await page.press(page.button('Continue'))
     await asyncio.sleep(0.2)

@@ -58,9 +58,10 @@ async def look_up_pasted(lines: list[str]) -> tuple[list, list[str]]:
 
 
 def in_page(action):
-    """``action`` of a transfer's card, run in the page's own slot and not in the card's. The cards are drawn anew when
-    any transfer changes state, also while an action waits for the instance or for an answer: a question asked in the
-    card would then close by itself (nothing happens, without a word), and what comes after the wait would fail."""
+    """``action`` of a button in a card or list that is drawn anew, run in the page's own slot and not in the button's.
+    That happens when any transfer changes state, or by the action itself (Test), also while it waits for the instance
+    or for an answer: a question asked in the card would then close by itself (nothing happens, without a word), and
+    what comes after the wait would fail."""
     async def run_it(*args, **kwargs) -> None:
         with ui.context.client.content:
             await action(*args, **kwargs)
@@ -2237,13 +2238,14 @@ async def vast_page() -> None:
                     if error:
                         ui.label(error).classes('text-xs rz-err whitespace-pre-line')
                 if host_key_changed:
-                    ui.button("Forget this host's key", icon='key_off', on_click=lambda: forget_host_key(conn)) \
+                    ui.button("Forget this host's key", icon='key_off',
+                              on_click=in_page(lambda: forget_host_key(conn))) \
                         .props('flat no-caps color=negative') \
                         .tooltip('Delete the host key saved for this instance, so ssh accepts the one it shows now')
-                ui.button('Test', icon='network_check', on_click=lambda: once.run('test', test_attached, grace=0)) \
-                    .props('flat no-caps')
-                ui.button('Browse files', icon='folder_open', on_click=lambda: pick_vast_folder(
-                    '/workspace', 'Files on the instance', conn=conn)).props('flat no-caps')
+                ui.button('Test', icon='network_check',
+                          on_click=in_page(lambda: once.run('test', test_attached, grace=0))).props('flat no-caps')
+                ui.button('Browse files', icon='folder_open', on_click=in_page(lambda: pick_vast_folder(
+                    '/workspace', 'Files on the instance', conn=conn))).props('flat no-caps')
                 ui.button('Save files', icon='upload', on_click=lambda: open_save()).props('flat no-caps') \
                     .tooltip('Upload files of the instance to Hugging Face')
                 ui.button('Detach', icon='link_off', on_click=lambda: detach()).props('flat no-caps')
@@ -2371,7 +2373,8 @@ async def vast_page() -> None:
                         ui.badge('attached', color='positive')
                     else:
                         b = ui.button('Attach', icon='link',
-                                      on_click=lambda i=inst: once.run(('attach', i.id), lambda: attach(i), grace=0)) \
+                                      on_click=in_page(lambda i=inst: once.run(('attach', i.id), lambda: attach(i),
+                                                                               grace=0))) \
                             .props('no-caps')
                         b.set_enabled(inst.running)
 

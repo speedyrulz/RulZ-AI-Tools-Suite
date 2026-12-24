@@ -368,6 +368,12 @@ body.rz-new .rz-content > .nicegui-column:empty { display: none; }
 }
 
 /* ---- 700 to 1239px: the rail shows icons only ---- */
+/* The file toolbar must stay one row at 1280 px: only the icon there. Quasar's own "display" of the text is
+   !important, which only an earlier layer beats. */
+@media (max-width: 1439px) {
+  @layer theme { body.rz-new .rz-search-all .block { display: none !important; } }
+  body.rz-new .rz-search-all .q-icon { margin-right: 0; }
+}
 @media (max-width: 1239px) {
   body.rz-new .rz-rail { width: 72px; padding: 14px 10px; align-items: center; }
   body.rz-new .rz-main { margin-left: 72px; padding: 24px 24px 48px; }

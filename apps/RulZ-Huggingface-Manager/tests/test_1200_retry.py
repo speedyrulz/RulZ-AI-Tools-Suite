@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_1190_cancel import (Bucket, activity, cards, copy_to, download_page, from_the_browser,  # noqa: E402,F401
                               from_this_computer, push, submitted, through_the_browser)
 from test_1200_saved import redo, wait  # noqa: E402,F401
-from test_audit_1213_ui import callback_of, fresh_settings  # noqa: E402,F401
+from test_audit_1213_ui import callback_of, fresh_settings, own_slot  # noqa: E402,F401
 from test_ui_new_look import Hub, _frame_of, new_look, repo_rows  # noqa: E402
 
 from rulz_hf_manager import hub, jobs, platform_utils, transfers, unfinished  # noqa: E402
@@ -100,7 +100,7 @@ class Tab:
         button = self.buttons(client, text)[-1]
 
         async def click():
-            with client:
+            with own_slot(button):
                 result = callback_of(button)()
                 if result is not None:
                     await result
