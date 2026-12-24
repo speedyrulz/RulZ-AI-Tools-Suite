@@ -181,3 +181,26 @@ describe('test set store', () => {
     expect(useTestSets.getState()).toMatchObject({ sets: [], selectedId: null, busy: false })
   })
 })
+
+const BAR = '../src/renderer/src/components/grid/TestSetBar'
+
+describe('a button of the bar', () => {
+  type El = { type: unknown; props: Record<string, unknown> & { children?: unknown } }
+  it('is the same tree on and off, and stays focusable while off', async () => {
+    const { BarButton } = await import(/* @vite-ignore */ BAR)
+    const onClick = vi.fn()
+    const make = (reason: string | null): El => BarButton({ reason, hint: 'What it does', onClick, children: 'Load' }) as El
+    const [on, off] = [make(null), make('Choose a test set.')]
+    const button = (el: El): El => el.props.children as El
+    // Same elements in the same places, so nothing is mounted again when the reason comes or goes.
+    expect(off.type).toBe(on.type)
+    expect(button(off).type).toBe(button(on).type)
+    expect([on.props.content, off.props.content]).toEqual(['What it does', 'Choose a test set.'])
+    expect(button(off).props.disabled).toBeUndefined()
+    expect([button(on).props['aria-disabled'], button(off).props['aria-disabled']]).toEqual([undefined, true])
+    ;(button(off).props.onClick as () => void)()
+    expect(onClick).not.toHaveBeenCalled()
+    ;(button(on).props.onClick as () => void)()
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+})

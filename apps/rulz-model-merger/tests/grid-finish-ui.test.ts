@@ -6,7 +6,7 @@ import type { GridCell, GridJob } from '../src/shared/grid'
 import { resumedAtOf, type GridFinishPlan } from '../src/shared/gridFinish'
 import { DEFAULT_RECIPE } from '../src/shared/merge'
 import type { ScoreEntry } from '../src/shared/scores'
-import { finishIntro, finishLabel, finishReason, keepTicks, lostImageKeys, missingCount, unscoredText } from '../src/renderer/src/lib/finish'
+import { FINISH_UNCHECKED_TEXT, finishIntro, finishLabel, finishReason, keepTicks, lostImageKeys, missingCount, unscoredText } from '../src/renderer/src/lib/finish'
 import { estimateSweep, imageKey, newerGrid, upsertGrid } from '../src/renderer/src/lib/grid'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
@@ -42,6 +42,10 @@ describe('helpers', () => {
   it('says how many, and how long going by the images it has', () => {
     expect(finishIntro(job(), 1)).toMatch(/^This makes the 1 missing image in the same sweep\. That takes about .+, going by/)
     expect(finishIntro(job({ cells: [cell(0, 'error')] }), 1)).toBe('This makes the 1 missing image in the same sweep. The images you have and your stars stay as they are.')
+  })
+
+  it('names everything the app does not check', () => {
+    for (const what of ['VAE', 'text encoder', 'custom nodes', 'start options', 'graphics card']) expect(FINISH_UNCHECKED_TEXT).toContain(what)
   })
 
   it('the button always has a reason when it is off', () => {

@@ -1,7 +1,7 @@
 // Pure logic of Blind pick: which settings are compared, the pairs, their random order and the ranking.
 import type { BlindVote } from '@shared/blind'
 import { axisLabel, gridPageCount, gridRowOf, gridRowParts, gridYCount, type GridCellRef, type GridJob } from '@shared/grid'
-import { columnLabel, starredCells } from './results'
+import { columnLabel, defaultGridId, starredCells } from './results'
 
 /** A setting that is compared: a column, with a second setting a (column, second value) pair. */
 export interface BlindCandidate {
@@ -22,6 +22,11 @@ export interface BlindTurn {
   page: number
   left: GridCellRef
   right: GridCellRef
+}
+
+/** The grid Results shows: the one Blind pick was opened on (stores/blind.ts), else as usual. */
+export function shownGridId(grids: GridJob[], selectedId: string | null, pinned: string | null): string | null {
+  return defaultGridId(grids, pinned ?? selectedId)
 }
 
 export const BLIND_MIN = 2
@@ -155,6 +160,8 @@ export interface BlindChoice {
 export type BlindPlan =
   | { kind: 'off'; reason: string }
   | { kind: 'go'; candidates: BlindCandidate[] }
+  /** The starred settings of a two-setting sweep: said before the voting, with the rows and columns to take instead. */
+  | { kind: 'starred'; candidates: BlindCandidate[]; rows: BlindChoice[]; cols: BlindChoice[] }
   /** rows: one second value, the columns are compared; cols: one column, the second values are compared. */
   | { kind: 'choose'; rows: BlindChoice[]; cols: BlindChoice[] }
 
@@ -176,7 +183,6 @@ export function blindPlan(job: GridJob, favourites: GridCellRef[] | undefined = 
 
   const starred = new Map(starredCells(job, favourites).map((c) => [candidateId(candidateOf(job, c)), candidateOf(job, c)]))
   const stars = withImages([...starred.values()].sort((a, b) => a.yi - b.yi || a.col - b.col))
-  if (usable(stars)) return { kind: 'go', candidates: stars }
 
   const y = job.request.axisY
   const rows = Array.from({ length: ny }, (_, yi) => ({
@@ -189,6 +195,7 @@ export function blindPlan(job: GridJob, favourites: GridCellRef[] | undefined = 
     label: columnLabel(job, col),
     candidates: withImages(Array.from({ length: ny }, (_, yi) => ({ col, yi })))
   })).filter((c) => usable(c.candidates))
+  if (usable(stars)) return { kind: 'starred', candidates: stars, rows, cols: columns }
   return rows.length || columns.length ? { kind: 'choose', rows, cols: columns } : { kind: 'off', reason: NO_PAIR }
 }
 

@@ -5,7 +5,7 @@ import type { ScoreEntry } from '@shared/scores'
 import { cellAt, durationText, imageKey, medianCellSeconds } from './grid'
 
 export const FINISH_CHECKED_TEXT = 'It uses the settings and the workflow this sweep was started with, not what the Merge and Sweep pages show now.'
-export const FINISH_UNCHECKED_TEXT = 'The app does not check the files your workflow loads by itself (such as the VAE and the text encoder) or the graphics card. Use the same ones as before.'
+export const FINISH_UNCHECKED_TEXT = "The app does not check the files your workflow loads by itself (such as the VAE and the text encoder), the custom nodes, ComfyUI's start options or the graphics card. Use the same ones as before."
 
 /** Images a stopped sweep still lacks: cells that are not done, and done ones whose image could not be read (`failed`: the
  *  marks of the image cache). 0 while it runs. */

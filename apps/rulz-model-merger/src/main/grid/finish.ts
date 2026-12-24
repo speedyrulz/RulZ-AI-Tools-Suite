@@ -16,6 +16,14 @@ export const FINISH_TWO_CARDS = 'This sweep ran on two cards, so its missing ima
 export const FINISH_NOTHING = 'No image of this sweep is missing.'
 export const FINISH_DAMAGED = 'The saved record of this sweep is damaged, so its missing images cannot be made. Reopen it from History and start it again as a new sweep.'
 
+/**
+ * The first app version that builds the cells of a sweep as this one does (0.31.0 changed which inputs of the workflow get the
+ * prompt and the seed, and the order of the block values). RAISE IT to the version being released whenever that changes:
+ * another prompt for the same request, from template.ts, merge/graph.ts, shared/grid.ts or cellPrompt in service.ts. New names
+ * for copied input files (0.34.0) do not count, since the content is the same.
+ */
+export const CELLS_BUILT_ALIKE_SINCE = '0.31.0'
+
 /** A confirm, and what the sweep keeps as a note once an image was made in spite of it. */
 export interface FinishDifference extends GridFinishConfirm {
   note: string
@@ -91,6 +99,30 @@ export function laterNote(found: FinishDifference[]): string | null {
   return found.length ? `Some images were made later, with Finish missing images, and not under the same conditions as the others: ${found.map((f) => f.note).join('; ')}.` : null
 }
 
+// ---------------------------------------------------------------- app
+
+function versionParts(version: string): number[] | null {
+  return /^\d+\.\d+\.\d+$/.test(version) ? version.split('.').map(Number) : null
+}
+
+/** What is different about the app itself. `was`: the version in the sweep's record, which may hold any text. */
+export function appDifferences(was: string, now: string): FinishDifference[] {
+  const made = versionParts(was)
+  const limit = versionParts(CELLS_BUILT_ALIKE_SINCE) as number[]
+  const first = made ? made.findIndex((n, i) => n !== limit[i]) : -1
+  if (made && (first < 0 || made[first] > limit[first])) return []
+  const message = made
+    ? `This sweep was made with version ${was} of this app, which built the images in another way than this version does.`
+    : `It is not known which version of this app made this sweep. Versions before ${CELLS_BUILT_ALIKE_SINCE} built the images in another way than this version does.`
+  return [
+    difference(
+      'app',
+      `${message} With the same settings, the missing images can look different from the others.`,
+      `${made ? `version ${was}` : 'an unknown version'} of this app before, version ${now} later, which can build the images in another way`
+    )
+  ]
+}
+
 // ---------------------------------------------------------------- server
 
 const versionText = (v: string | null): string => (v ? `ComfyUI ${v}` : 'an unknown ComfyUI version')
@@ -161,9 +193,19 @@ export function checkStagedInputs(job: GridJob, staged: GridFileRecord[]): void 
  */
 export async function compareFiles(job: GridJob, req: GridRequest, prompts: Array<Record<string, unknown>>, folders: OwnFolders | null): Promise<{ blocks: string[]; differences: FinishDifference[] }> {
   const records = soundRecords(job.files)
+  // Looked up without records too: the start copies these files, so a missing one stops it either way.
+  const blocks: string[] = []
+  let inputs: Awaited<ReturnType<typeof inputFilesNow>> = { files: [], outside: [] }
+  if (folders) {
+    try {
+      inputs = await inputFilesNow(prompts, folders)
+    } catch (e) {
+      blocks.push((e as Error).message)
+    }
+  }
   if (!records.length) {
     return {
-      blocks: [],
+      blocks,
       differences: [
         difference(
           'no-records',
@@ -214,15 +256,9 @@ export async function compareFiles(job: GridJob, req: GridRequest, prompts: Arra
   }
   unknown.push(...wanted.values())
 
-  const blocks: string[] = []
-  try {
-    const inputs = await inputFilesNow(prompts, folders)
-    const found = changedInputs(records, inputs.files)
-    changed.push(...found.changed)
-    unknown.push(...found.unknown, ...inputs.outside)
-  } catch (e) {
-    blocks.push((e as Error).message)
-  }
+  const found = changedInputs(records, inputs.files)
+  changed.push(...found.changed)
+  unknown.push(...found.unknown, ...inputs.outside)
   if (gone.length) blocks.push(`${quoted(gone)} ${gone.length === 1 ? 'is' : 'are'} not there any more. Put ${gone.length === 1 ? 'it' : 'them'} back first.`)
   if (changed.length) blocks.push(changedText(changed))
 

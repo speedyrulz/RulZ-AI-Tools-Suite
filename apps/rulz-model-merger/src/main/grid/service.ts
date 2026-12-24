@@ -56,6 +56,7 @@ import {
   FINISH_NOTHING,
   FINISH_TWO_CARDS,
   addNote,
+  appDifferences,
   cellsSound,
   checkStagedInputs,
   compareFiles,
@@ -147,6 +148,8 @@ interface Ctx {
   template: Record<string, unknown>
   info: GridTemplateInfo
   serverVersion: string | null
+  /** The app version that made the sweep's first images ('': not known). It stays when missing images are made later. */
+  appVersion: string
   blockInputs: string[] | null
   /** Model file sweeps: the server's own spelling of a file (backslashes on Windows), by its name with forward slashes. */
   serverNames: Map<string, string>
@@ -172,6 +175,7 @@ interface Ctx {
 interface FinishCheck {
   job: GridJob
   serverVersion: string | null
+  appVersion: string
   missing: number[]
   blocks: string[]
   differences: FinishDifference[]
@@ -374,14 +378,20 @@ export class GridService extends EventEmitter {
 
   /** The ComfyUI version the grid ran on: this session's, or the one in grid.json. */
   async serverVersionOf(id: string): Promise<string | null> {
-    if (typeof id !== 'string' || !ID_PATTERN.test(id)) return null
+    return (await this.versionsOf(id)).serverVersion
+  }
+
+  /** The ComfyUI version (null: not known) and the app version ('': not known) a grid was made with. */
+  private async versionsOf(id: string): Promise<Pick<Ctx, 'serverVersion' | 'appVersion'>> {
+    const none = { serverVersion: null, appVersion: '' }
+    if (typeof id !== 'string' || !ID_PATTERN.test(id)) return none
     const ctx = this.jobs.find((c) => c.job.id === id)
-    if (ctx) return ctx.serverVersion
+    if (ctx) return { serverVersion: ctx.serverVersion, appVersion: ctx.appVersion }
     try {
-      const v = recOf(JSON.parse(await readFile(join(this.d.gridsDir, id, 'grid.json'), 'utf8'))).serverVersion
-      return typeof v === 'string' ? v : null
+      const { serverVersion, appVersion } = recOf(JSON.parse(await readFile(join(this.d.gridsDir, id, 'grid.json'), 'utf8')))
+      return { serverVersion: typeof serverVersion === 'string' ? serverVersion : null, appVersion: typeof appVersion === 'string' ? appVersion : '' }
     } catch {
-      return null
+      return none
     }
   }
 
@@ -826,6 +836,8 @@ export class GridService extends EventEmitter {
       const info = this.tpl().inspectTemplate(json, req.templatePath)
       const prompts = this.pagePrompts(req, { template: recOf(json), info, blockInputs: null, serverNames: new Map(), inputs: [] })
       const found = await compareFiles(job, req, prompts, folders)
+      // Without records nothing is known to be another file, also when one is not found now.
+      if (found.differences.some((d) => d.code.startsWith('no-records:'))) return false
       return found.blocks.length > 0 || found.differences.some((d) => d.code.startsWith('file-time:'))
     } catch {
       return false
@@ -1007,6 +1019,7 @@ export class GridService extends EventEmitter {
       template,
       info,
       serverVersion: conn.version,
+      appVersion: this.d.appVersion,
       blockInputs,
       serverNames,
       inputs,
@@ -1094,8 +1107,9 @@ export class GridService extends EventEmitter {
     connection.catch(() => undefined)
     const job = await this.getJob(id)
     if (!job) throw new Error(GRID_UNKNOWN)
-    const serverVersion = (await this.serverVersionOf(id)) || null
-    const out: FinishCheck = { job, serverVersion, missing: [], blocks: [], differences: [], run: null, prompts: [] }
+    const made = await this.versionsOf(id)
+    const serverVersion = made.serverVersion || null
+    const out: FinishCheck = { job, serverVersion, appVersion: made.appVersion, missing: [], blocks: [], differences: [], run: null, prompts: [] }
     const no = (why: string): FinishCheck => ({ ...out, blocks: [why] })
     if (this.deleting.has(id)) return no('This sweep is being deleted.')
     if (job.status === 'running') return no('This sweep is running. Wait for it to finish or cancel it first.')
@@ -1117,7 +1131,11 @@ export class GridService extends EventEmitter {
       out.prompts = this.pagePrompts(req, { ...run, inputs: [] })
       const files = await compareFiles(job, req, out.prompts, run.folders)
       out.blocks = files.blocks
-      out.differences = [...serverDifferences(job, serverVersion, { own: run.conn.own, url: run.url, version: run.conn.version }), ...files.differences]
+      out.differences = [
+        ...appDifferences(made.appVersion, this.d.appVersion),
+        ...serverDifferences(job, serverVersion, { own: run.conn.own, url: run.url, version: run.conn.version }),
+        ...files.differences
+      ]
       out.run = run
     } catch (e) {
       return no((e as Error).message)
@@ -1157,8 +1175,9 @@ export class GridService extends EventEmitter {
       dir,
       template: run.template,
       info: run.info,
-      // The one the finished images were made with. Another one now is told in the notes.
+      // The ones the finished images were made with. Others now are told in the notes, and asked about again next time.
       serverVersion: c.serverVersion,
+      appVersion: c.appVersion,
       blockInputs: run.blockInputs,
       serverNames: run.serverNames,
       inputs,
@@ -1181,7 +1200,7 @@ export class GridService extends EventEmitter {
     if (this.closing) {
       // Nothing was sent yet: the sweep is put back as it was.
       await quietly(async () => {
-        await writeFile(`${file}.tmp`, saved)
+        await writeFile(`${file}.tmp`, saved, { flush: true })
         await renameWithRetry(`${file}.tmp`, file)
       })
       this.checkpoint(null)
@@ -1242,12 +1261,14 @@ export class GridService extends EventEmitter {
 
   private persist(ctx: Ctx, job: GridJob = ctx.job): Promise<void> {
     const version = gridRecordVersion(job.request)
-    const record: GridRecord = { ...(version !== undefined ? { version } : {}), app: 'RulZ Model Merger', appVersion: this.d.appVersion, serverVersion: ctx.serverVersion, job: structuredClone(job) }
+    const record: GridRecord = { ...(version !== undefined ? { version } : {}), app: 'RulZ Model Merger', appVersion: ctx.appVersion, serverVersion: ctx.serverVersion, job: structuredClone(job) }
     const text = `${JSON.stringify(record, null, 2)}\n`
     const file = join(ctx.dir, 'grid.json')
     const tmp = `${file}.tmp`
     const next = ctx.writing.then(async () => {
-      await writeFile(tmp, text, 'utf8')
+      // On the disk (flush) before it takes the old one's place, or a power cut could leave an empty record. That is once per
+      // image and at the start and end, never per progress step.
+      await writeFile(tmp, text, { encoding: 'utf8', flush: true })
       // A reader (a virus scanner, the indexer) can hold the old file for a moment.
       await renameWithRetry(tmp, file)
     })
@@ -1942,7 +1963,7 @@ export class GridService extends EventEmitter {
       job.favourites = this.cleanFavourites(job, cells)
       const record = { ...raw, job }
       const tmp = `${file}.${++this.seq}.tmp`
-      await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+      await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, { encoding: 'utf8', flush: true })
       await renameWithRetry(tmp, file)
       return job
     })
@@ -1967,7 +1988,9 @@ export class GridService extends EventEmitter {
 
   async delete(id: string): Promise<void> {
     if (id === this.startingId) throw new Error('This sweep is starting. Wait for it, or cancel it first.')
-    if (id === this.finishing?.id) throw new Error('The missing images of this sweep are about to be made. Wait for them, or cancel the sweep first.')
+    if (id === this.finishing?.id) throw new Error('The missing images of this sweep are about to be made, so it cannot be deleted now. Try again in a moment.')
+    // The end of a second delete would lift the guard of the first one.
+    if (this.deleting.has(id)) throw new Error('This sweep is being deleted.')
     this.deleting.add(id)
     try {
       await this.deleteInner(id)

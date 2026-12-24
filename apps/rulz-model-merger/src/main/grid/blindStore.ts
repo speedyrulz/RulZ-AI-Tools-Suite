@@ -1,8 +1,9 @@
-// blind.json in a grid's folder, with the rules of scoreStore.ts: read with checks, written with tmp + rename, one queue
-// per grid. A missing or damaged file reads as "no votes"; a newer-version file is never overwritten. The renderer names
-// cells only: the file names come from the grid, and each vote keeps the size and time of the two pictures, so a vote
-// stops counting when one of them is rendered again.
-import { readFile, stat, unlink, writeFile } from 'node:fs/promises'
+// blind.json in a grid's folder: read with checks, written with tmp + rename, one queue per grid. A missing file is "no
+// votes". As in testSets/store.ts, a damaged file is renamed to blind.damaged-<time>.json (never deleted), one with some
+// broken votes is copied there first, and a newer-version file is never overwritten. The renderer names cells only: the
+// file names come from the grid, and each vote keeps the size and time of the two pictures, so a vote stops counting when
+// one of them is rendered again.
+import { copyFile, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BLIND_VERSION, type BlindResult, type BlindState, type BlindVote } from '@shared/blind'
 import { GRID_UNKNOWN, gridRowParts, type GridCellRef, type GridJob } from '@shared/grid'
@@ -46,17 +47,25 @@ function readPicture(v: unknown): Picture | null {
   return { ...cell, file: v.file, size: v.size, mtimeMs: v.mtimeMs }
 }
 
+export interface ParsedBlind {
+  votes: StoredVote[]
+  newer: boolean
+  /** 'file': nothing in it can be read. 'votes': some votes were dropped. */
+  damaged: 'file' | 'votes' | null
+}
+
 /** Votes that do not fit the shape are dropped, one by one. */
-export function parseBlind(text: string): { votes: StoredVote[]; newer: boolean } {
+export function parseBlind(text: string): ParsedBlind {
+  const broken: ParsedBlind = { votes: [], newer: false, damaged: 'file' }
   let raw: unknown
   try {
     raw = JSON.parse(text)
   } catch {
-    return { votes: [], newer: false }
+    return broken
   }
-  if (!isObj(raw) || typeof raw.version !== 'number' || !Number.isFinite(raw.version)) return { votes: [], newer: false }
-  if (raw.version > BLIND_VERSION) return { votes: [], newer: true }
-  if (raw.version !== BLIND_VERSION || !Array.isArray(raw.votes)) return { votes: [], newer: false }
+  if (!isObj(raw) || typeof raw.version !== 'number' || !Number.isFinite(raw.version)) return broken
+  if (raw.version > BLIND_VERSION) return { votes: [], newer: true, damaged: null }
+  if (raw.version !== BLIND_VERSION || !Array.isArray(raw.votes)) return broken
   const votes: StoredVote[] = []
   for (const v of raw.votes as unknown[]) {
     if (!isObj(v) || !isResult(v.result)) continue
@@ -64,16 +73,25 @@ export function parseBlind(text: string): { votes: StoredVote[]; newer: boolean 
     const right = readPicture(v.right)
     if (left && right) votes.push({ left, right, result: v.result, at: typeof v.at === 'number' && Number.isFinite(v.at) ? v.at : 0 })
   }
-  return { votes, newer: false }
+  return { votes, newer: false, damaged: votes.length === raw.votes.length ? null : 'votes' }
+}
+
+interface BlindRead {
+  votes: StoredVote[]
+  /** Why the file is not written over, or null. */
+  locked: string | null
 }
 
 export class BlindStore {
   private queues = new Map<string, Promise<void>>()
   private seq = 0
+  /** What happened to a damaged file, by grid: kept for the session, so a dialog opened later still says it. */
+  private notices = new Map<string, string>()
 
   constructor(
     private readonly gridsDir: string,
-    private readonly getJob: (id: string) => Promise<GridJob | null>
+    private readonly getJob: (id: string) => Promise<GridJob | null>,
+    private readonly now: () => number = Date.now
   ) {}
 
   /** What the Blind pick dialog needs: the pictures there are and the votes that count. */
@@ -94,7 +112,8 @@ export class BlindStore {
       return {
         images: [...pictures.values()].map((p) => ({ col: p.col, row: p.row })),
         votes: read.votes.filter((v) => same(v.left) && same(v.right)).map((v): BlindVote => ({ left: { col: v.left.col, row: v.left.row }, right: { col: v.right.col, row: v.right.row }, result: v.result })),
-        problem: read.newer ? BLIND_NEWER_TEXT : null
+        problem: read.locked,
+        notice: this.notices.get(job.id) ?? null
       }
     })
   }
@@ -173,25 +192,62 @@ export class BlindStore {
     }
   }
 
-  private async read(gridId: string): Promise<{ votes: StoredVote[]; newer: boolean }> {
+  private async read(gridId: string): Promise<BlindRead> {
     let text: string
     try {
       text = await readFile(join(this.gridsDir, gridId, BLIND_FILE), 'utf8')
     } catch (e) {
       // Only a missing file means "no votes": nothing is written over one that could not be read.
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { votes: [], newer: false }
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { votes: [], locked: null }
       throw new Error(`The saved votes of this grid could not be read: ${(e as Error).message}`)
     }
-    return parseBlind(text.replace(/^\uFEFF/, ''))
+    const parsed = parseBlind(text.replace(/^\uFEFF/, ''))
+    if (parsed.newer) return { votes: [], locked: BLIND_NEWER_TEXT }
+    if (parsed.damaged === 'file') return this.setAside(gridId)
+    if (parsed.damaged === 'votes') return this.dropBroken(gridId, parsed.votes)
+    return { votes: parsed.votes, locked: null }
+  }
+
+  private damagedName(gridId: string): string {
+    return join(this.gridsDir, gridId, BLIND_FILE.replace(/\.json$/, `.damaged-${this.now()}.json`))
+  }
+
+  private async setAside(gridId: string): Promise<BlindRead> {
+    const name = this.damagedName(gridId)
+    try {
+      await renameWithRetry(join(this.gridsDir, gridId, BLIND_FILE), name)
+    } catch (e) {
+      // It could not be moved: leave it alone and do not write over it.
+      return { votes: [], locked: `The saved votes of this grid were damaged, and the file could not be set aside (${(e as Error).message}), so votes are not saved.` }
+    }
+    this.notices.set(gridId, `The saved votes of this grid were damaged. The file was kept as ${name} and the votes start empty.`)
+    return { votes: [], locked: null }
+  }
+
+  /** Some votes cannot be read: the file is copied aside first, so the next save does not lose them. */
+  private async dropBroken(gridId: string, votes: StoredVote[]): Promise<BlindRead> {
+    const name = this.damagedName(gridId)
+    try {
+      await copyFile(join(this.gridsDir, gridId, BLIND_FILE), name)
+      await this.write(gridId, votes)
+    } catch (e) {
+      return { votes, locked: `Some saved votes could not be read, and the file could not be copied aside and repaired (${(e as Error).message}), so votes are not saved.` }
+    }
+    this.notices.set(gridId, `Some saved votes of this grid could not be read. The old file was kept as ${name}.`)
+    return { votes, locked: null }
   }
 
   private async change(gridId: string, fn: (votes: StoredVote[]) => StoredVote[]): Promise<void> {
     const read = await this.read(gridId)
-    if (read.newer) throw new Error(BLIND_NEWER_TEXT)
+    if (read.locked) throw new Error(read.locked)
+    await this.write(gridId, fn(read.votes))
+  }
+
+  private async write(gridId: string, votes: StoredVote[]): Promise<void> {
     const target = join(this.gridsDir, gridId, BLIND_FILE)
     const tmp = `${target}.${++this.seq}.tmp`
     try {
-      await writeFile(tmp, `${JSON.stringify({ version: BLIND_VERSION, votes: fn(read.votes) }, null, 2)}\n`, 'utf8')
+      await writeFile(tmp, `${JSON.stringify({ version: BLIND_VERSION, votes }, null, 2)}\n`, 'utf8')
       await renameWithRetry(tmp, target)
     } catch (e) {
       await unlink(tmp).catch(() => undefined)

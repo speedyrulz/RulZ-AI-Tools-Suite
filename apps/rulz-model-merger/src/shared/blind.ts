@@ -18,6 +18,8 @@ export interface BlindState {
   images: GridCellRef[]
   /** The votes that still count (both pictures are the ones that were compared), oldest first. */
   votes: BlindVote[]
-  /** Why nothing can be saved (blind.json is from a newer app), or null. */
+  /** Why nothing can be saved (blind.json is from a newer app, or damaged and not movable), or null. */
   problem: string | null
+  /** What happened to a damaged blind.json (it was set aside), or null. Voting goes on. */
+  notice: string | null
 }

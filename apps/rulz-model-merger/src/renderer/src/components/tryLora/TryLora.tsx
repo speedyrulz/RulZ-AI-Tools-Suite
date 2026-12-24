@@ -19,7 +19,7 @@ import { useApp } from '../../stores/app'
 import { useMerge } from '../../stores/merge'
 import { isComfyConnected, setUpLoraSweep } from '../../stores/tryLora'
 import { ModelSelect } from '../merge/controls'
-import { Button, Dialog, Field, Segmented, Tooltip } from '../ui'
+import { Button, Dialog, Field, Segmented } from '../ui'
 
 /** Mounted only while open, so every opening starts from the job and the Merge page as they are then. */
 function TryLoraDialog({ entry, lora, warning, onClose }: { entry: TryLoraEntry; lora: string; warning: TryLoraSource['warning']; onClose: () => void }) {
@@ -54,12 +54,6 @@ function TryLoraDialog({ entry, lora, warning, onClose }: { entry: TryLoraEntry;
     if (why) setError(why)
     else close()
   }
-  const button = (
-    <Button variant="primary" disabled={reason !== null} onClick={() => void setUp()}>
-      Set up sweep
-    </Button>
-  )
-
   return (
     <Dialog
       open
@@ -71,15 +65,18 @@ function TryLoraDialog({ entry, lora, warning, onClose }: { entry: TryLoraEntry;
       footer={
         <>
           <Button onClick={close}>Cancel</Button>
-          {reason ? (
-            <Tooltip content={reason}>
-              <span tabIndex={0} className="inline-flex">
-                {button}
-              </span>
-            </Tooltip>
-          ) : (
-            button
-          )}
+          {/* aria-disabled, not disabled: the keyboard keeps its focus while the lists are read. The reason is written above. */}
+          <Button
+            variant="primary"
+            aria-disabled={reason !== null || undefined}
+            title={reason ?? undefined}
+            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-45 aria-disabled:hover:bg-accent aria-disabled:[box-shadow:none]"
+            onClick={() => {
+              if (reason === null) void setUp()
+            }}
+          >
+            Set up sweep
+          </Button>
         </>
       }
     >

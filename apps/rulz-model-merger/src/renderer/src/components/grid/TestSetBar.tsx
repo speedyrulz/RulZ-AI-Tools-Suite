@@ -7,21 +7,24 @@ import { useGrid } from '../../stores/grid'
 import { useTestSets } from '../../stores/testSets'
 import { Button, Card, Dialog, Field, Input, SELECT_CLASS, Tooltip } from '../ui'
 
-/** A button of the bar; while it is off its reason is a tooltip that the keyboard reaches. */
-function BarButton({ reason, onClick, children }: { reason: string | null; onClick: () => void; children: ReactNode }) {
-  const button = (
-    <Button size="sm" disabled={reason !== null} onClick={onClick}>
-      {children}
-    </Button>
-  )
-  return reason ? (
-    <Tooltip content={reason}>
-      <span tabIndex={0} className="inline-flex">
-        {button}
-      </span>
+/**
+ * A button of the bar. Off is aria-disabled, not disabled, and the tree is the same either way, so the keyboard keeps its
+ * focus and reaches the tooltip with the reason.
+ */
+export function BarButton({ reason, hint, onClick, children }: { reason: string | null; hint: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <Tooltip content={reason ?? hint}>
+      <Button
+        size="sm"
+        aria-disabled={reason !== null || undefined}
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-45 aria-disabled:hover:bg-panel-2"
+        onClick={() => {
+          if (reason === null) onClick()
+        }}
+      >
+        {children}
+      </Button>
     </Tooltip>
-  ) : (
-    button
   )
 }
 
@@ -92,6 +95,7 @@ export function TestSetBar() {
   )
   const [naming, setNaming] = useState<'save' | 'rename' | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [updating, setUpdating] = useState(false)
 
   useEffect(() => {
     void useTestSets.getState().refresh()
@@ -122,23 +126,23 @@ export function TestSetBar() {
               </option>
             ))}
         </select>
-        <BarButton reason={reasons.load} onClick={() => void useTestSets.getState().load()}>
+        <BarButton reason={reasons.load} hint="Put the chosen set on this page" onClick={() => void useTestSets.getState().load()}>
           <FolderOpen size={14} />
           Load
         </BarButton>
-        <BarButton reason={reasons.saveAs} onClick={() => setNaming('save')}>
+        <BarButton reason={reasons.saveAs} hint="Save what is on this page as a new set" onClick={() => setNaming('save')}>
           <Save size={14} />
           Save as
         </BarButton>
-        <BarButton reason={reasons.update} onClick={() => void useTestSets.getState().update()}>
+        <BarButton reason={reasons.update} hint="Save what is on this page over the chosen set" onClick={() => setUpdating(true)}>
           <RefreshCw size={14} />
           Update
         </BarButton>
-        <BarButton reason={reasons.rename} onClick={() => setNaming('rename')}>
+        <BarButton reason={reasons.rename} hint="Rename the chosen set" onClick={() => setNaming('rename')}>
           <Pencil size={14} />
           Rename
         </BarButton>
-        <BarButton reason={reasons.delete} onClick={() => setDeleting(true)}>
+        <BarButton reason={reasons.delete} hint="Delete the chosen set" onClick={() => setDeleting(true)}>
           <Trash2 size={14} />
           Delete
         </BarButton>
@@ -147,6 +151,30 @@ export function TestSetBar() {
       {message && <Warning>{message}</Warning>}
       {notice && <Warning>{notice}</Warning>}
       <NameDialog mode={naming} onClose={() => setNaming(null)} />
+      <Dialog
+        open={updating}
+        onOpenChange={setUpdating}
+        title="Update this test set?"
+        footer={
+          <>
+            <Button onClick={() => setUpdating(false)}>Keep it</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setUpdating(false)
+                void useTestSets.getState().update()
+              }}
+            >
+              <RefreshCw size={14} />
+              Update set
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] break-words text-muted">
+          &quot;{selected?.name}&quot; gets the workflow and the prompts or seeds that are on the page now. What it held before is replaced.
+        </p>
+      </Dialog>
       <Dialog
         open={deleting}
         onOpenChange={setDeleting}

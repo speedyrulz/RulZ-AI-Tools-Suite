@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BlindState, BlindVote } from '../src/shared/blind'
 import { gridRowCount, type GridAxis, type GridCellRef, type GridJob, type GridRequest } from '../src/shared/grid'
 import { DEFAULT_RECIPE } from '../src/shared/merge'
-import { blindCellId, blindKey, blindPairs, blindPlan, blindQueue, blindRanking, candidateOf, doneCells, voteKey, votesFor, type BlindCandidate } from '../src/renderer/src/lib/blind'
+import { blindCellId, blindKey, blindPairs, blindPlan, blindQueue, blindRanking, candidateOf, doneCells, shownGridId, voteKey, votesFor, type BlindCandidate } from '../src/renderer/src/lib/blind'
 import { useBlind } from '../src/renderer/src/stores/blind'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
@@ -55,7 +55,12 @@ describe('which settings', () => {
   it('a two-setting sweep takes the settings of the starred cells, over all pages', () => {
     const j = job({ axisY: strength })
     // Rows 0..2 are page 1, rows 3..5 page 2.
-    expect(blindPlan(j, [cell(2, 1), cell(0, 3)])).toEqual({ kind: 'go', candidates: [{ col: 0, yi: 0 }, { col: 2, yi: 1 }] })
+    const plan = blindPlan(j, [cell(2, 1), cell(0, 3)])
+    // Said before the voting, with every row and column to take instead.
+    expect(plan).toMatchObject({ kind: 'starred', candidates: [{ col: 0, yi: 0 }, { col: 2, yi: 1 }] })
+    const all = blindPlan(j, [])
+    if (all.kind !== 'choose' || plan.kind !== 'starred') throw new Error('wrong kind')
+    expect({ rows: plan.rows, cols: plan.cols }).toEqual({ rows: all.rows, cols: all.cols })
   })
 
   it('without 2 to 8 starred settings it asks for a row value or a column', () => {
@@ -150,7 +155,7 @@ describe('the voting store', () => {
   beforeEach(() => {
     calls = []
     fail = false
-    state = { images: j.cells.map((c) => cell(c.col, c.row)), votes: [], problem: null }
+    state = { images: j.cells.map((c) => cell(c.col, c.row)), votes: [], problem: null, notice: null }
     vi.stubGlobal('window', {
       rulz: {
         invoke: async (...args: unknown[]) => {
@@ -246,6 +251,30 @@ describe('the voting store', () => {
     state.images = state.images.filter((c) => blindCellId(c) !== '1/0')
     await s().open(j, cols(3))
     expect(s().pairs).toHaveLength(4)
+  })
+
+  it('keeps what was said about a damaged votes file', async () => {
+    state.notice = 'set aside'
+    await s().open(j, cols(3))
+    expect(s().notice).toBe('set aside')
+    show()
+    s().vote('left')
+    expect(s().votes).toHaveLength(1)
+  })
+
+  it('Results stays on the pinned grid when a newer sweep ends', async () => {
+    const newer: GridJob = { ...job({ status: 'running' }), id: 'g2', createdAt: 9 }
+    // While the newer sweep runs (and is the selected one), the older grid is shown.
+    expect(shownGridId([j, newer], 'g2', null)).toBe('g1')
+    s().pin('g1')
+    await s().open(j, cols(3))
+    const ended: GridJob = { ...newer, status: 'done' }
+    expect(shownGridId([j, ended], 'g2', s().pinned)).toBe('g1')
+    // Closing does not move the page; unpinning does.
+    s().close()
+    expect(shownGridId([j, ended], 'g2', s().pinned)).toBe('g1')
+    s().pin(null)
+    expect(shownGridId([j, ended], 'g2', s().pinned)).toBe('g2')
   })
 
   it('drops an answer that comes after the dialog was closed', async () => {

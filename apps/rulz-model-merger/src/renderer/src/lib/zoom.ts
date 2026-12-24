@@ -7,7 +7,7 @@ import { axisLabelShort, axisYLabelShort, promptHeader } from './grid'
 export const ZOOM_RUNNING = 'A sweep is running. Wait for it to finish or cancel it first.'
 export const ZOOM_PICK = 'Pick exactly one cell (A/B button or Ctrl+click)'
 export const ZOOM_NO_IMAGE = 'This cell has no image yet.'
-export const ZOOM_CHANGED_TEXT = 'Models, LoRAs or input files have changed since that sweep, so the new images can differ for that reason too.'
+export const ZOOM_CHANGED_TEXT = 'Some models, LoRAs or input files were changed or saved again since that sweep, so the new images can differ for that reason too.'
 export const ZOOM_ANEW_TEXT = 'All images are made anew. The old sweep stays as it is.'
 export const ZOOM_ONE_CARD_TEXT = 'The old sweep ran on two cards. The new one runs on one card.'
 

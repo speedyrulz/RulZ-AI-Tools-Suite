@@ -150,12 +150,13 @@ function Ranking({ job }: { job: GridJob }) {
                     <Button
                       size="sm"
                       aria-pressed={on}
-                      aria-label={`${on ? 'Remove star from' : 'Star'} ${label}`}
+                      // One name: aria-pressed says whether it is starred.
+                      aria-label={`Star ${label}`}
                       title={on ? 'Remove the star from its images' : 'Star its images'}
                       onClick={() => star(r.candidate, on)}
                     >
                       <Star size={14} fill={on ? 'currentColor' : 'none'} />
-                      {on ? 'Starred' : 'Star'}
+                      Star
                     </Button>
                     {!noMix && cells.length > 0 && (
                       <Button
@@ -190,6 +191,7 @@ export function BlindDialog({ job }: { job: GridJob }) {
   const ranking = useBlind((s) => s.ranking)
   const loading = useBlind((s) => s.loading)
   const problem = useBlind((s) => s.problem)
+  const notice = useBlind((s) => s.notice)
   const zoomed = useBlind((s) => s.zoom.scale !== 1)
   const { close, vote, skip, undo, setRanking, setZoom, startOver } = useBlind.getState()
   const [asking, setAsking] = useState(false)
@@ -239,6 +241,11 @@ export function BlindDialog({ job }: { job: GridJob }) {
               </div>
             </div>
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto p-4">
+              {notice && (
+                <p className="text-[13px] break-words text-warn-text" role="status">
+                  {notice}
+                </p>
+              )}
               {message && <p className="text-[13px] text-muted">{message}</p>}
               {!loading && (ranking ? <Ranking job={job} /> : <Voting job={job} />)}
             </div>

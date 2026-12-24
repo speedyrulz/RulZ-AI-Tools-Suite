@@ -22,7 +22,15 @@ interface BlindStore {
   ranking: boolean
   loading: boolean
   problem: string | null
+  /** About the votes file (it was damaged and set aside). */
+  notice: string | null
   zoom: ZoomView
+  /**
+   * The grid Results keeps showing since Blind pick was opened on it: a sweep that ends meanwhile must not take its place,
+   * which would close the dialog. Not cleared by close: the page would then jump right after the voting.
+   */
+  pinned: string | null
+  pin: (gridId: string | null) => void
   open: (job: GridJob, candidates: BlindCandidate[]) => Promise<void>
   close: () => void
   setShown: (key: string) => void
@@ -45,6 +53,7 @@ const EMPTY = {
   ranking: false,
   loading: false,
   problem: null,
+  notice: null,
   zoom: RESET_VIEW
 }
 
@@ -53,6 +62,9 @@ let opening = 0
 
 export const useBlind = create<BlindStore>((set, get) => ({
   ...EMPTY,
+  pinned: null,
+
+  pin: (pinned) => set({ pinned }),
 
   open: async (job, candidates) => {
     const mine = ++opening
@@ -63,7 +75,7 @@ export const useBlind = create<BlindStore>((set, get) => ({
       const images = new Set(state.images.map(blindCellId))
       const pairs = blindPairs(job, candidates, images)
       const votes = votesFor(job, pairs, state.votes)
-      set({ images, pairs, votes, queue: blindQueue(job, pairs, votes), problem: state.problem, loading: false })
+      set({ images, pairs, votes, queue: blindQueue(job, pairs, votes), problem: state.problem, notice: state.notice, loading: false })
     } catch (e) {
       if (mine === opening) set({ problem: errText(e), loading: false })
     }

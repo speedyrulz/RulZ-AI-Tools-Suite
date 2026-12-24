@@ -1,7 +1,7 @@
 // "Finish missing images" in the main process: the real GridService over the fake servers of tests/fixtures/twoGpu.ts and real
 // model, input and grid files. What it must never do is change an image, a star or grid.json of a sweep it then refuses.
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import * as nativePath from 'node:path'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,21 +9,23 @@ import type { GridFileRecord, GridJob, GridRecord, GridRequest } from '@shared/g
 import type { GridFinishPlan } from '@shared/gridFinish'
 import { SCORES_VERSION, type ScoreEntry } from '@shared/scores'
 import { jobNoteFor } from '../src/main/finalNote'
-import { FINISH_DAMAGED, FINISH_NOTHING, FINISH_TWO_CARDS, checkStagedInputs } from '../src/main/grid/finish'
+import { CELLS_BUILT_ALIKE_SINCE, FINISH_DAMAGED, FINISH_NOTHING, FINISH_TWO_CARDS, appDifferences, checkStagedInputs } from '../src/main/grid/finish'
 import { ScoreService, type ScoreServiceDeps } from '../src/main/grid/scores'
 import { GridService, type GridServiceDeps } from '../src/main/grid/service'
 import { heavyBusyWhat, type HeavyServices } from '../src/main/queue/busy-what'
 import { makeRig, objectInfo, until, WORKFLOW, type Rig } from './fixtures/twoGpu'
 
 const hooks = vi.hoisted(() => ({
-  write: null as ((path: string) => Promise<void> | void) | null,
-  rename: null as ((to: string) => Promise<void> | void) | null
+  write: null as ((path: string, options?: unknown) => Promise<void> | void) | null,
+  rename: null as ((to: string) => Promise<void> | void) | null,
+  /** Between the check of a sweep and the copy of its input files. */
+  stage: null as (() => Promise<void> | void) | null
 }))
 type Fs = typeof import('node:fs/promises')
 const hooked = vi.hoisted(() => (real: Fs): Fs => ({
   ...real,
   writeFile: (async (path: string, ...rest: unknown[]) => {
-    await hooks.write?.(String(path))
+    await hooks.write?.(String(path), rest[1])
     return (real.writeFile as (...a: unknown[]) => Promise<void>)(path, ...rest)
   }) as Fs['writeFile'],
   rename: async (from, to) => {
@@ -35,6 +37,15 @@ vi.mock('node:fs/promises', async (original) => hooked(await original<Fs>()))
 vi.mock('node:fs', async (original) => {
   const real = await original<typeof import('node:fs')>()
   return { ...real, promises: hooked(real.promises) }
+})
+
+vi.mock('../src/main/grid/inputs', async (original) => {
+  const real = await original<typeof import('../src/main/grid/inputs')>()
+  const stageInputs: typeof real.stageInputs = async (...args) => {
+    await hooks.stage?.()
+    return real.stageInputs(...args)
+  }
+  return { ...real, stageInputs }
 })
 
 // Waits here end on an event, so a slow PC only needs more time.
@@ -84,6 +95,33 @@ function restart(extra: Partial<GridServiceDeps> = {}): GridService {
   return r.grids
 }
 
+/** Holds the first write to a file whose path fits, until it is let go. */
+function holdWrite(fits: (path: string) => boolean): { held: () => boolean; release: () => void } {
+  let release!: () => void
+  const open = new Promise<void>((ok) => (release = ok))
+  let held = false
+  hooks.write = async (path) => {
+    if (held || !fits(path)) return
+    held = true
+    await open
+  }
+  return { held: () => held, release }
+}
+/** Everything that waits for nothing but promises that are settled already has run after this. */
+const settled = (): Promise<void> => new Promise((ok) => setImmediate(ok))
+/** The next service tells here when a finish begins its check: asking for the server is the first thing that does. */
+function restartWatched(): { checks: () => number } {
+  const { getConnection } = (r.grids as unknown as { d: GridServiceDeps }).d
+  let n = 0
+  restart({
+    getConnection: () => {
+      n++
+      return getConnection()
+    }
+  })
+  return { checks: () => n }
+}
+
 const inputFile = (): string => join(r.root, 'comfy', 'input', 'pose.png')
 
 beforeEach(async () => {
@@ -98,7 +136,7 @@ beforeEach(async () => {
   await r.startFirst()
 })
 afterEach(async () => {
-  hooks.write = hooks.rename = null
+  hooks.write = hooks.rename = hooks.stage = null
   await r.cleanUp()
 })
 
@@ -253,15 +291,22 @@ describe('finishing a sweep', () => {
     await r.grids.finishMissing(id, [])
     await until(() => r.comfy1.holding === 1, 'the second image')
     await until(async () => done((await record(id)).job).length === 2, 'the first image to be saved')
-    // The app is gone: another one reads what it left.
+    // The app is gone: another one reads what it left. It gets a copy of the folder, because the old service still lives in this
+    // process and would write to the same grid.json once its image is let go.
     r.grids.close()
-    restart()
+    const left = join(r.root, 'grids-after-the-crash')
+    await cp(r.gridsDir, left, { recursive: true })
+    r.gridsDir = left
+    restart({ gridsDir: left })
     const cut = (await r.grids.getJob(id)) as GridJob
     expect(cut.status).toBe('cancelled')
     expect(cut.finishedAt).toBe(cut.resumedAt)
     expect(done(cut)).toHaveLength(2)
     r.comfy1.release()
-    expect(done(await finish(id))).toHaveLength(4)
+    const job = await finish(id)
+    expect(done(job)).toHaveLength(4)
+    expect((await record(id)).job).toEqual(job)
+    expect(Object.keys(await images(id))).toHaveLength(4)
   })
 
   it('a lost server keeps the images made so far', async () => {
@@ -293,6 +338,41 @@ describe('finishing a sweep', () => {
     expect(await readdir(input)).toEqual([])
     await finish(id)
     expect(await readdir(input)).toEqual([copy])
+  })
+
+  it('the later images read the copy of the input file, as the first ones did', async () => {
+    const sent: unknown[] = []
+    const { client } = r.comfy1
+    const queue = client.queuePrompt
+    client.queuePrompt = (prompt, ...rest) => {
+      sent.push(Object.values(prompt as Record<string, { class_type: string; inputs: Record<string, unknown> }>).find((n) => n.class_type === 'LoadImage')?.inputs.image)
+      return queue(prompt, ...rest)
+    }
+    const { id } = await stopped(1)
+    const first = sent.length
+    await finish(id)
+    const [copy] = await readdir(join(r.root, 'base', 'input'))
+    expect(copy).toMatch(/^rulz_[0-9a-f]{16}_pose\.png$/)
+    expect([first, sent]).toEqual([2, Array.from({ length: 5 }, () => copy)])
+  })
+
+  it('grid.json is on the disk before it takes the place of the old one, for the run and for stars', async () => {
+    const writes: Array<[string, unknown]> = []
+    hooks.write = (path, options) => {
+      if (nativePath.basename(path).startsWith('grid.json')) writes.push([nativePath.basename(path), (options as { flush?: unknown } | undefined)?.flush])
+    }
+    const { id } = await stopped(1)
+    await r.grids.setFavourites(id, [{ col: 0, row: 0 }])
+    // The app closes while the new record takes its place: the old one is put back.
+    hooks.rename = (to) => void (to.endsWith('grid.json') && r.grids.close())
+    await expect(r.grids.finishMissing(id, [])).rejects.toThrow('The app is closing.')
+    hooks.rename = null
+    restart()
+    await finish(id)
+    restart()
+    await r.grids.setFavourites(id, [])
+    expect(writes.map(([name]) => name)).toEqual(expect.arrayContaining(['grid.json.tmp', expect.stringMatching(/^grid\.json\.\d+\.tmp$/)]))
+    expect(writes.filter(([, flush]) => flush !== true)).toEqual([])
   })
 
   it('two settings, seeds and Model file sweeps', async () => {
@@ -394,13 +474,16 @@ describe('what stops it', () => {
     let rendering: string | null = null
     let binned!: () => void
     const bin = new Promise<void>((ok) => (binned = ok))
-    restart({ deleteBlocked: () => scoring, externalBusy: () => rendering, trashItem: () => bin })
+    restart({ deleteBlocked: () => scoring, externalBusy: () => rendering, trashItem: vi.fn(async () => undefined).mockReturnValueOnce(bin as Promise<undefined>) })
     await refused(id, 'This grid is being scored.')
     scoring = null
     rendering = 'Model A alone is being rendered for a grid.'
     await refused(id, 'Model A alone is being rendered')
     rendering = null
     const deleted = r.grids.delete(id)
+    await refused(id, 'This sweep is being deleted.')
+    // A second delete is refused, and its end does not lift the guard of the first one.
+    await expect(r.grids.delete(id)).rejects.toThrow('This sweep is being deleted.')
     await refused(id, 'This sweep is being deleted.')
     binned()
     await deleted
@@ -446,7 +529,37 @@ describe('what stops it', () => {
     await writeFile(inputFile(), 'POSE')
     await refused(id, '"pose.png" has changed since this sweep was made')
     await rm(inputFile())
-    await refused(id, /input|files that were not found: "pose\.png"/)
+    await refused(id, 'files that were not found: "pose.png"')
+    expect(await r.grids.filesChanged(id)).toBe(true)
+    // Also when the sweep kept no records to compare with; the hint of Zoom in then claims no change.
+    restart()
+    await change(id, (rec) => delete rec.job.files)
+    await refused(id, 'files that were not found: "pose.png"')
+    expect(await r.grids.filesChanged(id)).toBe(false)
+  })
+
+  it('an input file changes, scoring starts or the app closes after the check: grid.json is not even written', async () => {
+    const { id } = await stopped()
+    let scoring: string | null = null
+    restart({ deleteBlocked: () => scoring })
+    const before = [await text(id), JSON.stringify(await images(id)), r.comfy1.seen.length]
+    const writes: string[] = []
+    hooks.write = (path) => void (nativePath.basename(path).startsWith('grid.json') && writes.push(path))
+    const cases: Array<[() => Promise<void> | void, string]> = [
+      [() => writeFile(inputFile(), 'POSE'), '"pose.png" has changed since this sweep was made'],
+      [() => void (scoring = 'This grid is being scored.'), 'This grid is being scored.'],
+      [() => r.grids.close(), 'The app is closing.']
+    ]
+    for (const [late, why] of cases) {
+      expect(await r.grids.finishPlan(id)).toEqual({ missing: 3, blocks: [], confirms: [] })
+      hooks.stage = late
+      await expect(r.grids.finishMissing(id, [])).rejects.toThrow(why)
+      hooks.stage = null
+      expect([await text(id), JSON.stringify(await images(id)), r.comfy1.seen.length]).toEqual(before)
+      await writeFile(inputFile(), 'pose')
+      scoring = null
+    }
+    expect(writes).toEqual([])
   })
 
   it('the app closes', async () => {
@@ -476,6 +589,33 @@ describe('what the user has to agree to', () => {
     expect(job.notes?.filter((n) => note.test(n))).toHaveLength(1)
     return job
   }
+
+  it('an app that built the images in another way made it, or it is not known which; the record keeps that, so it is asked again', async () => {
+    for (const [was, says, note] of [
+      ['0.30.0', /made with version 0\.30\.0 of this app, which built the images in another way/, /version 0\.30\.0 of this app before, version 9\.9\.9 later/],
+      [undefined, /not known which version of this app made this sweep/, /an unknown version of this app before/]
+    ] as const) {
+      const { id } = await stopped()
+      restart()
+      await change(id, (rec) => Object.assign(rec, { appVersion: was }))
+      await asks(id, 'app', says, note)
+      expect((await record(id)).appVersion).toBe(was ?? '')
+      // Another finish, in this session and after a restart, and after a star.
+      await rm(join(dir(id), 'c0-r0.png'))
+      expect(kinds(await r.grids.finishPlan(id))).toEqual(['app'])
+      await r.grids.setFavourites(id, [{ col: 0, row: 1 }])
+      restart()
+      await r.grids.setFavourites(id, [])
+      expect(kinds(await r.grids.finishPlan(id))).toEqual(['app'])
+      expect((await finish(id)).notes?.filter((n) => note.test(n))).toHaveLength(1)
+    }
+  })
+
+  it('asks for every version before the limit and for what is no version, not for the limit or a later one', () => {
+    const asked = (was: string): boolean => appDifferences(was, '9.9.9').length === 1
+    for (const v of ['0.5.0', '0.9.9', '0.30.99', '', 'x', '1', '0.31', '0.31.0-beta', '__proto__']) expect([v, asked(v)]).toEqual([v, true])
+    for (const v of [CELLS_BUILT_ALIKE_SINCE, '0.31.1', '0.34.0', '0.100.0', '1.0.0', '9.9.9']) expect([v, asked(v)]).toEqual([v, false])
+  })
 
   it('there are no file records (an older sweep)', async () => {
     const { id } = await stopped()
@@ -659,22 +799,37 @@ describe('the rest of the app meanwhile', () => {
   })
 
   for (const where of ['this session', 'an earlier session']) {
-    it(`a star that is being saved when it starts is kept; one that comes after it is refused (${where})`, async () => {
+    it(`a star that is being saved when it starts is waited for and kept; one that comes after it is refused (${where})`, async () => {
       const { id } = await stopped(1)
-      if (where !== 'this session') restart()
+      const seen = restartWatched()
+      // A run that stops at once, so the service knows the sweep.
+      if (where === 'this session') await stopAfter(0, () => r.grids.finishMissing(id, []))
+      const checks = seen.checks()
+      const write = holdWrite((path) => /^grid\.json\.(\d+\.)?tmp$/.test(nativePath.basename(path)))
       const star = r.grids.setFavourites(id, [{ col: 0, row: 0 }])
+      await until(write.held, 'the star to be written')
       const started = r.grids.finishMissing(id, [])
-      const late = r.grids.setFavourites(id, [])
-      await expect(late).rejects.toThrow('about to be made')
-      if (where === 'this session') await star.catch(() => undefined)
-      else await star
-      await started
+      await expect(r.grids.setFavourites(id, [])).rejects.toThrow('about to be made')
+      await settled()
+      expect(seen.checks()).toBe(checks)
+      write.release()
+      expect((await star).favourites).toEqual([{ col: 0, row: 0 }])
+      expect((await started).favourites).toEqual([{ col: 0, row: 0 }])
       const job = await r.ended(id)
       expect(done(job)).toHaveLength(4)
-      const kept = await star.then(() => true, () => false)
-      expect((await record(id)).job.favourites).toEqual(kept ? [{ col: 0, row: 0 }] : undefined)
+      expect((await record(id)).job).toEqual(job)
+      expect(job.favourites).toEqual([{ col: 0, row: 0 }])
     })
   }
+
+  it('a star asked for in the same moment, before anything is saved, is refused and not lost in silence', async () => {
+    const { id } = await stopped(1)
+    const star = expect(r.grids.setFavourites(id, [{ col: 0, row: 0 }])).rejects.toThrow('about to be made')
+    await r.grids.finishMissing(id, [])
+    await star
+    const job = await r.ended(id)
+    expect([done(job).length, job.favourites, (await record(id)).job.favourites]).toEqual([4, undefined, undefined])
+  })
 
   it('it is not shown as cut off, deleted or changed while its record is written', async () => {
     const { id } = await stopped(1)
@@ -695,20 +850,20 @@ describe('the rest of the app meanwhile', () => {
   })
 
   it('waits for a cancelled run that is still cleaning up, so it cannot remove a new image', async () => {
-    let cancelled: Promise<unknown> | null = null
-    let started: Promise<unknown> | null = null
-    hooks.write = async (path) => {
-      if (!path.endsWith('c0-r1.png') || cancelled) return
-      cancelled = r.grids.cancel('g1')
-      await cancelled
-      started = r.grids.finishMissing('g1', [])
-    }
-    await r.grids.start(sweep())
-    await until(() => started !== null, 'the second run to be asked for')
+    const seen = restartWatched()
+    const write = holdWrite((path) => path.endsWith('c0-r1.png'))
+    const { id } = await r.grids.start(sweep())
+    await until(write.held, 'the second image to be written')
+    expect((await r.grids.cancel(id)).status).toBe('cancelled')
+    const checks = seen.checks()
+    const started = r.grids.finishMissing(id, [])
+    await settled()
+    expect(seen.checks()).toBe(checks)
+    write.release()
     await started
-    const job = await r.ended('g1')
+    const job = await r.ended(id)
     expect(done(job)).toHaveLength(4)
-    expect(Object.keys(await images('g1'))).toHaveLength(4)
+    expect(Object.keys(await images(id))).toHaveLength(4)
   })
 
   it('keeps the larger count of LoRA weights that were not loaded', async () => {

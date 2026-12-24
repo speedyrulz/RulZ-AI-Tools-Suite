@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -117,6 +117,50 @@ describe('blind.json', () => {
     saved.votes.unshift(null, { result: 'left' }, { result: 'left', left: { col: 0, row: 0, file: '../x.png', size: 1, mtimeMs: 1 }, right: {} })
     await writeFile(file(), JSON.stringify(saved))
     expect((await store.load('g1')).votes).toHaveLength(1)
+  })
+
+  const kept = (time: number): string => join(g.dir, `blind.damaged-${time}.json`)
+
+  it('sets a damaged file aside, says so, and never writes over it', async () => {
+    for (const [i, text] of ['{nope', '', '[]', '{"version":1}', '{"version":0,"votes":[]}'].entries()) {
+      store = new BlindStore(root, known, () => i)
+      await writeFile(file(), text)
+      // Also when a vote is the first to find it.
+      if (i % 2) await store.vote('g1', vote([0, 0], [1, 0]))
+      const s = await store.load('g1')
+      expect(s.problem).toBeNull()
+      expect(s.notice).toContain(kept(i))
+      expect(s.votes).toHaveLength(i % 2)
+      expect(await readFile(kept(i), 'utf8')).toBe(text)
+    }
+  })
+
+  it('keeps a copy of a file with broken votes, once', async () => {
+    store = new BlindStore(root, known, () => 7)
+    await store.vote('g1', vote([0, 0], [1, 0]))
+    expect((await store.load('g1')).notice).toBeNull()
+    const saved = JSON.parse(await readFile(file(), 'utf8')) as { votes: unknown[] }
+    saved.votes.push({ result: 'left' })
+    const text = JSON.stringify(saved)
+    await writeFile(file(), text)
+    const s = await store.load('g1')
+    expect(s.votes).toHaveLength(1)
+    expect(s.notice).toContain(kept(7))
+    expect(await readFile(kept(7), 'utf8')).toBe(text)
+    expect(parseBlind(await readFile(file(), 'utf8')).damaged).toBeNull()
+    // Said again for the rest of the session.
+    expect((await store.load('g1')).notice).toBe(s.notice)
+  })
+
+  it('does not write over a damaged file it cannot set aside', async () => {
+    // A folder where the copy would go: neither a rename nor a copy gets there.
+    store = new BlindStore(root, known, () => 3)
+    await mkdir(join(kept(3), 'in-the-way'), { recursive: true })
+    await writeFile(file(), '{nope')
+    expect((await store.load('g1')).problem).toContain('could not be set aside')
+    await expect(store.vote('g1', vote([0, 0], [1, 0]))).rejects.toThrow('could not be set aside')
+    await expect(store.clear('g1')).rejects.toThrow('could not be set aside')
+    expect(await readFile(file(), 'utf8')).toBe('{nope')
   })
 
   it('never changes a file from a newer app', async () => {
