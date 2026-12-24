@@ -39,4 +39,14 @@ describe('the fake flow', () => {
     const cells = testCells(ok(await flow.items(withScores.id, 'test')))
     expect(savesCompared(cells).length).toBeGreaterThan(1)
   })
+  it('gives a report of the failed run, one without a log, and an error for an unknown run', async () => {
+    const o = await flow.overview()
+    const run = (name: string): string => o.runs.find((r) => r.name === name)!.id
+    const failed = ok(await flow.stepReport(run('kai_v1'), 'train'))
+    expect(failed).toMatchObject({ logState: 'ok', attempt: 1 })
+    expect(failed.error).toBeTruthy()
+    expect(failed.log.length).toBeGreaterThan(20)
+    expect(ok(await flow.stepReport(run('old_town'), 'check'))).toMatchObject({ logState: 'none', log: [] })
+    expect(await flow.stepReport('0'.repeat(16), 'train')).toHaveProperty('error')
+  })
 })

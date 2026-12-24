@@ -10,10 +10,10 @@ import torch
 
 from ...core.config import setting
 from ...core.stage import Family
+from .settings import MAIN_REPO, TEXT_FOLDER
 from .stage import (LATENT_RATE, SAMPLE_RATE, VARIANTS, AceStepAcousticStage, AceStepFiles, AceStepSettings,
                     resolve_device, torch_dtype)
 
-MAIN_REPO = "ACE-Step/Ace-Step1.5"
 # The 2B turbo model is a folder of MAIN_REPO (DIT_FOLDERS["turbo"]); every other variant has a repo of its own. The XL
 # repos hold the weights in four float32 shards (about 20 GB) next to config.json and silence_latent.pt.
 DIT_REPOS = {"base": "ACE-Step/acestep-v15-base", "sft": "ACE-Step/acestep-v15-sft",
@@ -23,7 +23,6 @@ DIT_FOLDERS = {"base": "", "sft": "", "turbo": "acestep-v15-turbo", "xl-base": "
 DIT_PATTERNS = ("config.json", "model.safetensors", "model-*.safetensors", "model.safetensors.index.json",
                 "silence_latent.pt")
 VAE_FOLDER = "vae"
-TEXT_FOLDER = "Qwen3-Embedding-0.6B"
 CHUNK_SECONDS = 30
 OVERLAP_SAMPLES = 96000  # 2 s at 48 kHz, as in ACE-Step's tiled_vae_encode
 HOP = int(SAMPLE_RATE // LATENT_RATE)  # 1920 audio samples per latent frame

@@ -703,7 +703,8 @@ def target_root(lib) -> tuple:
         return comfy[0], ''
     if comfy:
         return None, 'There are several ComfyUI folders: choose the one for the inbox in Settings.'
-    return None, 'No ComfyUI folder is turned on: add one in Settings.'
+    return None, 'No detected ComfyUI folder is turned on. In Settings, under Folders to scan, turn it on or press ' \
+                 'Detect folders (a folder you added by hand cannot be used here).'
 
 
 _CACHE_LOCK = threading.Lock()
@@ -1167,6 +1168,10 @@ def run_moves(lib, bid: str, entries: list, refused: list | None = None) -> None
 
             with batch_pin(lib, distro):  # while the app closes, a copy's own cleanup still reaches WSL
                 one_ok, one_msg, one_code, result = lib._run_one(info, batch=bid, before=still_allowed)
+            if one_code == 'index':  # the file is in its new place; only the library list could not be written
+                done.append({'name': item['name'], 'path': item['path'], 'key': item['key'], 'to': item['target']})
+                ok, code, message = False, 'index', '%s: %s' % (item['path'], one_msg)
+                break
             if not one_ok:
                 ok, code = False, one_code or 'os'
                 message = '%s was not moved: %s' % (item['path'], one_msg)
@@ -1186,8 +1191,9 @@ def run_moves(lib, bid: str, entries: list, refused: list | None = None) -> None
         ok, code, message = False, 'os', str(err) or 'The move failed.'
         stop_why = message
     finally:
-        if not ok and done:
-            message += ' %d file%s moved before this stay moved.' % (len(done), '' if len(done) == 1 else 's')
+        before = len(done) - (code == 'index')  # that file is in `done` too, and the message already names it
+        if not ok and before > 0:
+            message += ' %d file%s moved before this stay moved.' % (before, '' if before == 1 else 's')
         done_keys = {x['key'] for x in done}
         not_done = [{'name': e['item']['name'], 'path': e['item']['path'], 'key': e['item']['key'],
                      'why': (stop_why or message) if e['item']['key'] == stop_key

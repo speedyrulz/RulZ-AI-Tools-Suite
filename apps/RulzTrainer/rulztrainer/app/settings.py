@@ -1,6 +1,7 @@
 """The first Settings page's routes' work (docs/new-ui-contract.md, "Settings"): notifications, the after-queue action,
-the Previous Runs save folder, the instance's autostop, and the native folder dialog. What the classic page lets only a
-browser on this PC do (notifications, the after-queue action, the native dialog) is local-only in api.py. webui's own
+this PC's settings, the Previous Runs save folder, the instance's autostop, and the native folder dialog. What the
+classic page lets only a browser on this PC do (notifications, the after-queue action, this PC's settings, the native
+dialog) is local-only in runroutes.py. webui's own
 objects come through `Hooks`. Blocking: call from plain def handlers."""
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ def overview(lister, hooks: Hooks, local: bool) -> dict:
     return {"local": bool(local), "history": lister.history_info(),
             "notify": {"configured": any(c.get("url") for c in saved["channels"]),
                        "channels": len([c for c in saved["channels"] if c.get("url")])},
-            "after": queue.get("after"), "autostop": queue.get("autostop"),
+            "after": queue.get("after"), "autostop": queue.get("autostop"), "pc": _pc_view(hooks),
             "native_dialog": bool(hooks.native_dialogs and hooks.tk_dialog is not None)}
 
 
@@ -146,6 +147,43 @@ def after_cancel(hooks: Hooks) -> dict:
     if after is None:
         raise ApiError(503, "unavailable", "The after-queue action is not available in this server.")
     return {"ok": True, "cancelled": bool(after.cancel("Cancelled: the PC will stay on"))}
+
+
+# ---------------------------------------------------------------- this PC (local only)
+
+
+def _pc_view(hooks: Hooks) -> dict:
+    """The "This PC" settings; `windows`: whether keep_awake does anything here (the page shows its box only then)."""
+    from rulztrainer import awake, gpubusy
+
+    saved = awake.load(hooks.settings_file) if hooks.settings_file is not None else dict(awake.DEFAULTS)
+    warn = gpubusy.load(hooks.settings_file) if hooks.settings_file is not None else gpubusy.DEFAULT_GB
+    return {**saved, "gpu_busy_warn_gb": warn, "windows": awake.supported() and _instance(hooks) is None}
+
+
+def pc_put(hooks: Hooks, body) -> dict:
+    """Either setting or both; both are checked before anything is saved."""
+    from rulztrainer import awake, gpubusy
+
+    what = "keep_awake: true or false. gpu_busy_warn_gb: a number from 0 to 64. Send one or both."
+    if not isinstance(body, dict) or not ("keep_awake" in body or "gpu_busy_warn_gb" in body):
+        raise bad(what)
+    if "keep_awake" in body and not isinstance(body["keep_awake"], bool):
+        raise bad(what)
+    if "gpu_busy_warn_gb" in body and not gpubusy.valid(body["gpu_busy_warn_gb"]):
+        raise bad(what)
+    if "keep_awake" in body and _instance(hooks) is not None:  # (the GPU warning does work on a rental)
+        raise state_error("A vast.ai instance has no setting for keeping awake.")
+    if hooks.settings_file is None:
+        raise ApiError(503, "unavailable", "There is no settings file in this server.")
+    try:
+        if "keep_awake" in body:
+            awake.save(hooks.settings_file, {"keep_awake": body["keep_awake"]})
+        if "gpu_busy_warn_gb" in body:
+            gpubusy.save(hooks.settings_file, body["gpu_busy_warn_gb"])
+    except OSError as e:
+        raise ApiError(500, "save", f"Could not save the setting: {e}") from e
+    return {"ok": True, **_pc_view(hooks)}
 
 
 # ---------------------------------------------------------------- the Previous Runs save folder
