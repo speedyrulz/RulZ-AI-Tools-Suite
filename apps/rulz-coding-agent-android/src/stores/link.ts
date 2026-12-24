@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { freeSlot, sameComputer, savedEntry, withSlots, type Computer } from '../lib/computers'
+import { freeSlot, sameComputer, savedEntry, usableComputers, withSlots, type Computer } from '../lib/computers'
 import { deviceName, loadPref, savePref } from '../lib/native'
 import { link, type LinkState } from '../lib/remote'
 
@@ -51,13 +51,16 @@ export const useLink = create<LinkStore>((set, get) => {
     device: '',
 
     load: async () => {
-      const [saved, currentId, savedDevice] = await Promise.all([
+      const [stored, storedId, savedDevice] = await Promise.all([
         loadPref<Computer[]>('computers', []),
         loadPref<string | null>('currentComputer', null),
         loadPref<string>('deviceName', '')
       ])
       const device = savedDevice || (await deviceName())
+      // Damaged storage must not keep the app from starting: only entries it can use, and a chosen one that exists.
+      const saved = usableComputers(stored)
       const computers = withSlots(saved)
+      const currentId = computers.some((c) => c.id === storedId) ? storedId : null
       set({ computers, currentId, device, loaded: true })
       // Subscribers of that set may have chosen another computer already (a tapped notification that started the app).
       const current = currentComputer()

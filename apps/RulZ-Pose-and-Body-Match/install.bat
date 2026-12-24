@@ -4,20 +4,26 @@ rem Downloads about 3 GB (CUDA PyTorch) plus the other packages. The model files
 setlocal
 cd /d "%~dp0"
 set "PY_BASE="
-where py >nul 2>nul && py -3.12 -c "import sys" >nul 2>nul && set "PY_BASE=py -3.12"
-if not defined PY_BASE (
-    where py >nul 2>nul && py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul && set "PY_BASE=py -3"
+rem Python 3.12 to 3.14: onnxruntime-gpu has no Windows wheel for a newer one. When it has, raise the limit in the
+rem two version checks below, in this list and in pyproject.toml.
+for %%V in (3.12 3.13 3.14) do if not defined PY_BASE (
+    where py >nul 2>nul && py -%%V -c "import sys" >nul 2>nul && set "PY_BASE=py -%%V"
 )
 if not defined PY_BASE (
-    where python >nul 2>nul && python -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul && set "PY_BASE=python"
+    where python >nul 2>nul && python -c "import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 15) else 1)" >nul 2>nul && set "PY_BASE=python"
 )
 if not defined PY_BASE (
-    echo [ERROR] Python 3.12 or newer was not found. Install it from https://www.python.org/downloads/ ^(tick "Add python.exe to PATH"^), then run install.bat again.
+    echo [ERROR] Python 3.12, 3.13 or 3.14 was not found. Install it from https://www.python.org/downloads/ ^(tick "Add python.exe to PATH"^), then run install.bat again.
     goto :fail
 )
+if not exist ".venv\Scripts\python.exe" goto :make_venv
+rem A .venv made with a Python outside that range can never be completed: build it again.
+".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 15) else 1)" >nul 2>nul && goto :check_pip
+echo The Python in the .venv folder does not start or is not 3.12, 3.13 or 3.14; building .venv again ...
+goto :make_venv
+:check_pip
 rem An install that was cut off can leave a .venv without a working pip: repair pip first, and only if
 rem that fails build the .venv again (that also deletes a PyTorch that is in it).
-if not exist ".venv\Scripts\python.exe" goto :make_venv
 ".venv\Scripts\python.exe" -m pip --version >nul 2>nul && goto :have_venv
 echo The .venv folder has no working pip; repairing it ...
 ".venv\Scripts\python.exe" -m ensurepip --upgrade --default-pip >nul 2>nul

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import re
 import threading
 import time
 import zipfile
+from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -19,6 +21,8 @@ from image_detection.rubrics import TAG_ID_RE
 from .fetcher import FetchedImage
 from .neardup import Fingerprint, near
 from .urls import file_stem, site_key, slug
+
+log = logging.getLogger("crawler_app.storage")
 
 SEND_BYTES = 1024 * 1024  # zip downloads are sent in pieces of at least this much
 WRITE_BYTES = 64 * 1024  # matches.json is written in pieces of this size, never held whole
@@ -210,13 +214,181 @@ def make_run_dir(
     base = f"{now:%Y-%m-%d_%H%M}_{slug(label or site_key(start_url), 40)}_{slug(tag_id, 30)}"
     path = output_dir / base
     n = 2
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:  # not "that name is taken" below, which would try the next number forever
+        raise OSError(f"The output folder {output_dir} cannot be used: it is a file, or a link to a place that is "
+                      "not there (an unplugged drive?).") from None
     while True:
         try:
-            path.mkdir(parents=True)  # not exist_ok: two runs started together get a folder each
+            path.mkdir()  # not exist_ok: two runs started together get a folder each
             return path
         except FileExistsError:
             path = output_dir / f"{base}-{n}"
             n += 1
+
+
+# ---- removed pictures (1.19.0) ------------------------------------------------------------------------
+# removed.json, in a run's folder: the matches the user took out of a finished search. Neither matches.json nor a picture
+# is touched, so a picture can always be put back. A search nobody removed anything from has no such file.
+#
+#     {"version": 1, "removed": {"<file>": {"at": "2026-12-24T10:00:00"}}}
+
+REMOVED_FILE = "removed.json"
+REMOVED_VERSION = 1
+REMOVED_READ_TRIES = 4  # attempts to read a file another program holds, 50 ms apart
+_ABOUT = f"The list of pictures you removed from this search ({REMOVED_FILE})"
+# What is wrong with a removed.json, by Removed.state. A search with one of these opens and shows every picture, but gives
+# no pictures out (zip, export, Send to, re-check): the removed ones would be among them, unnoticed.
+_REMOVED_PROBLEMS = {
+    "ok": "",
+    "locked": f"{_ABOUT} could not be read: another program may be using it. Try again in a moment.",
+    "damaged": f"{_ABOUT} is damaged. Repair or delete that file in the search's folder, or remove a picture to start a "
+               "new list (the damaged file is kept).",
+    "newer": f"{_ABOUT} was saved by a newer version of the app. Update the app to use it.",
+}
+_REMOVED_LOCK = threading.Lock()  # one for all runs: around every read and write of a removed.json and the swap after it
+
+
+class RemovedError(Exception):
+    """The removed pictures cannot be told or changed; `status` is the HTTP status the routes answer with."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+@dataclass(frozen=True)
+class Removed:
+    """What a removed.json says. Never changed, only replaced as a whole, so it is read without a lock."""
+
+    names: frozenset[str] = frozenset()  # empty in every state but "ok"
+    state: str = "ok"  # a key of _REMOVED_PROBLEMS; a missing file is "ok"
+    stamp: tuple[int, ...] | None = None  # of the file that was read; None = there was none
+    visible: int = 0  # a RunStorage's own: how many of its visible entries `names` takes out
+
+    @property
+    def problem(self) -> str:
+        """Why the list cannot be used, in words for the user; "" when it can."""
+        return _REMOVED_PROBLEMS[self.state]
+
+    def usable(self) -> frozenset[str]:
+        """The names, for something that gives pictures out. RemovedError (409) when they cannot be told."""
+        if self.problem:
+            raise RemovedError(409, self.problem)
+        return self.names
+
+
+def removed_stamp(folder: Path) -> tuple[int, ...] | None:
+    """Changes whenever the folder's removed.json does (its file id too: each write makes a new file); None = no file."""
+    try:
+        st = (folder / REMOVED_FILE).stat()
+    except FileNotFoundError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _load_removed(folder: Path) -> tuple[Removed, dict[str, Any] | None]:
+    """(what removed.json says, its content when it is sound), with _REMOVED_LOCK held. "Not there", "cannot be read
+    now", "damaged" and "of a newer version" are four different answers: only the first one means nothing is removed."""
+    path = folder / REMOVED_FILE
+    for attempt in range(REMOVED_READ_TRIES):
+        try:
+            stamp = removed_stamp(folder)  # before reading: a change meanwhile is noticed the next time
+            raw = path.read_bytes()
+            break
+        except FileNotFoundError:
+            return Removed(), None
+        except OSError as e:
+            if attempt == REMOVED_READ_TRIES - 1:
+                log.warning("%s could not be read: %s", path, e)
+                return Removed(state="locked"), None
+            time.sleep(0.05)
+    try:
+        doc = json.loads(raw.decode("utf-8-sig"))  # (Notepad may put a byte order mark in front)
+    except (ValueError, RecursionError):
+        doc = None
+    version = doc.get("version") if isinstance(doc, dict) else None
+    if type(version) is int and version != REMOVED_VERSION:
+        return Removed(state="newer", stamp=stamp), None
+    if type(version) is not int or not isinstance(doc.get("removed"), dict):
+        log.warning("%s could not be read as a list of removed pictures", path)
+        return Removed(state="damaged", stamp=stamp), None
+    # By name only: an entry with more (or less) in it than this version writes is removed all the same.
+    return Removed(frozenset(doc["removed"]), "ok", stamp), doc
+
+
+def read_removed(folder: Path) -> Removed:
+    """What the folder's removed.json says now. Reads the disk: call it in a worker thread."""
+    with _REMOVED_LOCK:
+        return _load_removed(folder)[0]
+
+
+def _write_removed(folder: Path, doc: dict[str, Any], damaged: bool) -> tuple[int, ...]:
+    """Replaces removed.json (a damaged one is moved aside, never overwritten); the stamp of the new file."""
+    path = folder / REMOVED_FILE
+    tmp = folder / (REMOVED_FILE + ".part")
+    aside = None
+    try:
+        tmp.write_bytes(json_bytes(doc, indent=2))
+        st = tmp.stat()  # the rename below keeps all three
+        if damaged:
+            aside = move_aside(path)  # only once the new file is written: a full disk must not leave no file at all
+            log.warning("%s was damaged; moved to %s and a new list started", path, aside.name)
+        replace_retrying(tmp, path)
+    except OSError as e:
+        _unlink_quietly(tmp)
+        if aside is not None:  # back again: without a file the search would pass for one with nothing removed
+            try:
+                os.replace(aside, path)
+            except OSError:
+                log.warning("%s could not be put back from %s", path, aside.name)
+        raise RemovedError(500, f"Could not save the list of removed pictures: {e}")
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def set_removed(folder: Path, file: str, removed: bool, storages: Iterable[RunStorage] = ()) -> None:
+    """Removes a picture from a finished search, or puts it back, and gives the new list to every RunStorage of that
+    folder (`storages`) in the same step: of two changes at once, the later one's list is the one kept in memory too.
+    Nothing is written when the file cannot be read, or is of a newer version (RemovedError). Blocking: a worker thread
+    runs it."""
+    with _REMOVED_LOCK:
+        now, doc = _load_removed(folder)
+        if now.state == "locked":
+            raise RemovedError(500, f"{now.problem} Nothing was changed.")
+        damaged = now.state == "damaged"
+        if now.state == "newer" or (damaged and not removed):  # a damaged list is replaced only by a Remove
+            raise RemovedError(409, now.problem)
+        if doc is None:
+            doc = {"version": REMOVED_VERSION, "removed": {}}
+        entries = doc["removed"]
+        if (file in entries) != removed:
+            if removed:
+                entries[file] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            else:
+                del entries[file]
+            now = Removed(frozenset(entries), "ok", _write_removed(folder, doc, damaged))
+        for st in storages:
+            st._use_removed(now)
+
+
+def removed_closure(entries: Iterable[dict[str, Any]], removed: frozenset[str]) -> set[str]:
+    """The removed names, and every entry hidden behind one of them (directly, or behind a copy that is): the smaller
+    copies of a removed picture are the same picture, and must not come back in its place."""
+    larger = {
+        e["file"]: e["replaced_by"] for e in entries
+        if isinstance(e, dict) and isinstance(e.get("file"), str) and isinstance(e.get("replaced_by"), str)
+        and not is_visible(e)
+    }
+    out, stay = set(removed), set()
+    for name in larger:
+        chain: dict[str, None] = {}
+        while name in larger and name not in out and name not in stay and name not in chain:  # (a hand-made circle ends)
+            chain[name] = None
+            name = larger[name]
+        (out if name in out else stay).update(chain)
+    return out
 
 
 class RunStorage:
@@ -240,6 +412,9 @@ class RunStorage:
         self._write_lock = threading.RLock()
         self._version = 0  # bumped by every change matches.json should show
         self._written = 0  # the version last written to matches.json
+        # What the user removed, kept in memory so that no reader waits for the disk. Nothing in a run still going:
+        # refresh_removed and set_removed are for finished ones, whose entries no longer change.
+        self._removed = Removed()
 
     @classmethod
     def load(cls, folder: Path) -> RunStorage:
@@ -262,7 +437,32 @@ class RunStorage:
         st._owners = {e["file"]: e.get("sha256") for e in st.entries}
         st.visible = sum(1 for e in st.entries if is_visible(e))
         st._prints = None
+        st.refresh_removed()
         return st
+
+    # ---- removed pictures ----
+
+    def _use_removed(self, new: Removed) -> None:
+        """`new` from now on, cut to the entries it takes out: a name that is not (or no longer) a visible picture of
+        this search means nothing. Called with _REMOVED_LOCK held."""
+        files = [e["file"] for e in self.entries_copy() if is_visible(e)] if new.names else []
+        self._removed = replace(new, names=new.names.intersection(files), visible=sum(f in new.names for f in files))
+
+    def refresh_removed(self) -> None:
+        """Reads removed.json again if it changed (another copy of this run wrote it, or a hand edit) or could not be
+        read before. Only for a finished run, in a worker thread."""
+        try:
+            if self._removed.state != "locked" and removed_stamp(self.folder) == self._removed.stamp:
+                return
+        except OSError:
+            pass  # read_bytes will say the same: "locked"
+        with _REMOVED_LOCK:
+            self._use_removed(_load_removed(self.folder)[0])
+
+    @property
+    def removed(self) -> Removed:
+        """The visible pictures the user removed, as last read (memory only)."""
+        return self._removed
 
     def save(self, img: FetchedImage, confidence: float, evidence: str) -> dict[str, Any]:
         """Content-hash naming means one file per distinct image; the caller already dedupes by hash.
@@ -369,10 +569,12 @@ class RunStorage:
             self._names.add(name)
         return name
 
-    def state(self) -> tuple[list[dict[str, Any]], int]:
-        """(the entries, how many are visible), read together in one step: a count that fits the list."""
+    def state(self) -> tuple[list[dict[str, Any]], int, Removed]:
+        """(the entries, how many are visible and not removed, the removed ones), read together in one step: a count
+        that fits the lists. Removed entries are still in the first list: the page shows them on request."""
         with self._list_lock:
-            return list(self.entries), self.visible
+            gone = self._removed
+            return list(self.entries), self.visible - gone.visible, gone
 
     def entries_copy(self) -> list[dict[str, Any]]:
         """The entries as they are now (the list copied under the list lock; entries are never changed in
@@ -381,8 +583,9 @@ class RunStorage:
             return list(self.entries)
 
     def visible_count(self) -> int:
+        """How many matches the search keeps: not hidden behind a larger copy, not removed."""
         with self._list_lock:
-            return self.visible
+            return self.visible - self._removed.visible
 
     def is_hidden(self, sha256: str) -> bool:
         """Hidden behind a larger copy (a set lookup: no lock)."""
@@ -390,13 +593,16 @@ class RunStorage:
 
     def view(self) -> dict[str, Any]:
         """The run as the API gives it: format-1 runs read as one description ("tags", "mode", and each
-        entry's "tags" filled in). Nothing on disk changes."""
+        entry's "tags" filled in), with the names of the removed pictures ("removed"; they are still in "matches") and
+        what is wrong with that list ("removed_problem", "" = nothing). Nothing on disk changes."""
         with self._list_lock:
             meta = dict(self.meta)
             entries = list(self.entries)
+            gone = self._removed
         if not isinstance(meta.get("tags"), list):
             meta["tags"] = run_tags(meta)
         meta.setdefault("mode", "any")
+        meta["removed"], meta["removed_problem"] = sorted(gone.names), gone.problem
         meta["matches"] = [e if isinstance(e.get("tags"), dict) else {**e, "tags": entry_tags(e, meta)} for e in entries]
         return meta
 
@@ -420,12 +626,12 @@ class RunStorage:
                 version = self._version
             doc = self._doc()
             tmp = self.folder / "matches.json.part"
-            with tmp.open("wb") as f:
-                for piece in joined(manifest_pieces(doc), WRITE_BYTES):
-                    f.write(piece)
             try:
+                with tmp.open("wb") as f:
+                    for piece in joined(manifest_pieces(doc), WRITE_BYTES):
+                        f.write(piece)
                 replace_retrying(tmp, self.folder / "matches.json")
-            except PermissionError:
+            except BaseException:  # a full disk too: the half-written file must not take up the last of it
                 _unlink_quietly(tmp)
                 raise
             # a save made while this was written leaves it dirty: written by the next flush
@@ -465,10 +671,18 @@ class RunStorage:
         A run with one description (and every format-1 run): the files at the top, by the top-level
         confidence. Several descriptions: one subfolder per description (zip_folder_name), holding each
         file that passed it with at least min_confidence, so a file can be in two subfolders; `tag` keeps
-        only that description's subfolder. Matches hidden behind a larger copy are never included."""
+        only that description's subfolder. Matches hidden behind a larger copy are never included, nor are the ones the
+        user removed: those stay in the zip's matches.json, marked "removed": true. RemovedError, before anything is
+        sent, when removed.json cannot be used."""
+        return self._zip_pieces(min_confidence, tag, self._removed.usable())  # asked now, not when the first piece is
+
+    def _zip_pieces(self, min_confidence: float, tag: str | None, removed: frozenset[str]) -> Iterator[bytes]:
         # Snapshot under the list lock, zip outside it: saves (and the manifest flush) carry on meanwhile.
         # Saved image files are never rewritten, so reading them unlocked is safe.
         doc = self._doc()  # a copy of the list; entries themselves are never changed in place
+        if removed:
+            doc["matches"] = [{**e, "removed": True} if is_visible(e) and e["file"] in removed else e
+                              for e in doc["matches"]]
         several = len(run_tags(doc)) > 1
         # All mode, every description: an entry is in when its own (top-level) confidence, the lowest of
         # its descriptions', reaches min_confidence, as the page's "All" chip shows it; then it goes in
@@ -477,7 +691,7 @@ class RunStorage:
         out = _ZipStream()
         with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
             for e in doc["matches"]:
-                if not is_visible(e):
+                if not is_visible(e) or e["file"] in removed:
                     continue
                 top = e.get("confidence")
                 if whole and not (isinstance(top, (int, float)) and top >= min_confidence):

@@ -164,10 +164,37 @@ describe('the Test LoRAs panel', () => {
     expect(p[0].body.confirm).toBe(true)
     expect(String(p[0].body.start_key)).toMatch(/^[A-Za-z0-9_-]{8,80}$/)
     const d = p[0].body.draft as Record<string, unknown>
-    expect(d).toMatchObject({ target: 'pc', name: 'LoRA test', seeds: [1, 2], strengths: [0.8, 1, 1.2], devices: ['cuda:0'] })
+    expect(d).toMatchObject({ target: 'pc', name: 'LoRA test', seeds: [1, 2], strengths: [0.8, 1, 1.2], devices: ['cuda:0'], base: true })
     expect(d.picks).toEqual([{ key: 'run:a::a_000500.safetensors' }, { key: 'run:b::b.safetensors' }])
     expect(location.pathname).toBe('/app/compare/test/pc/t1')
     expect(location.search).toBe('?runs=history%3Aa:1,history%3Ab:2')
+  })
+
+  it('adds an Also load file with its strength to the draft, and takes it out again', async () => {
+    const s = new Server()
+    await mount(s)
+    const add = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Add an extra LoRA')!
+    await click(add())
+    await typeIn(q<HTMLInputElement>('input[aria-label="File of extra LoRA 1"]'), 'loras/detail.safetensors')
+    await typeIn(q<HTMLInputElement>('input[aria-label="Strength of extra LoRA 1"]'), '0.6')
+    await until(() => (s.posts('/api/v1/tests/check').at(-1)?.body.draft as Record<string, unknown> | undefined)?.companions != null, 'the check with it')
+    expect((s.posts('/api/v1/tests/check').at(-1)!.body.draft as Record<string, unknown>).companions).toEqual([{ path: 'loras/detail.safetensors', strength: 0.6 }])
+    expect(document.querySelector('button[aria-label="Browse for extra LoRA 1"]')).not.toBeNull()
+    await click(q('button[aria-label="Remove extra LoRA 1"]'))
+    expect(document.querySelector('input[aria-label="File of extra LoRA 1"]')).toBeNull()
+  })
+
+  it('has "Also render without the LoRA" ticked, and sends the draft without it once it is unticked', async () => {
+    const s = new Server()
+    await mount(s)
+    await until(() => !startBtn().disabled, 'the check')
+    const box = [...document.querySelectorAll('label')].find((l) => l.textContent === 'Also render without the LoRA')!.querySelector('input')!
+    expect(box.checked).toBe(true)
+    await click(box)
+    expect(box.checked).toBe(false)
+    await advance(600)
+    await flush()
+    expect((s.posts('/api/v1/tests/check').at(-1)!.body.draft as { base: boolean }).base).toBe(false)
   })
 
   it('checks again only after the draft has stood still, and does not ask while a number is wrong', async () => {

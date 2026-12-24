@@ -344,7 +344,8 @@ def font(style: str, *, weight: int | None = None, size_px: float | None = None)
     return f
 
 
-# -- Lucide icons (lucide-react 0.544.0, ISC) -----------------------------------------------
+# -- Lucide icons (lucide-react 0.544.0) ----------------------------------------------------
+# ISC, and MIT for the parts derived from Feather: both notices are in THIRD_PARTY_NOTICES.md.
 # Outline icons on a 24 unit grid, drawn at the default 2 px stroke in the colour asked for.
 ICONS: dict[str, str] = {
     "search": '<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>',
