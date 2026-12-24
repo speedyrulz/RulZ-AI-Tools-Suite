@@ -131,7 +131,10 @@ trainer's Fleet page, else `~/.rulz_vast/runs`, one folder per instance) and any
   4.14.0 or newer,
 - the run's **samples**: pick a step, newest first; the best checkpoint's step is marked,
 - what the numbers show (for example peaked early, lost framing, collapsed learning rate),
-- a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...),
+- a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...). The ticks are saved to
+  `flaws.json` beside `settings.json` as you click and come back when you open the run again. Tick **I have looked at
+  this run** when you are done: only then does a flaw you did not tick count as not there. If the run trains on after
+  that, the box is empty again,
 - proposed fixes with their confidence, each with a checkbox, and **Export the next config** for the ticked ones. When
   two fixes change the same setting, the second is shown indented under the first as an alternative, unticked;
   ticking one unticks the other. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`),
@@ -150,7 +153,9 @@ Every time you save, validate or queue a next config from the Runs tab, the app 
 open the run with that job name, a **Did the fix work?** section sits under its chart. It finds the parent run (the
 folder in the log, else a folder you found under **Find runs** with that name) and shows a verdict, a Before / After /
 Change table for face, body, combined likeness and the best step, the fixes applied in words, and the settings that
-differ (40 rows at most). The verdict says **Better** or **Worse** when the best combined likeness moved by 4 points
+differ (40 rows at most). Under the verdict it lists each flaw as **Gone**, **Still there**, **New**, **Not reviewed** or
+**Cannot be judged**, with where that comes from (your ticks or the numbers), and your mark of both runs. A flaw found by
+a score is only called gone when the new run measured the same score. The verdict says **Better** or **Worse** when the best combined likeness moved by 4 points
 or more (more when the probes disagree with each other by more than that), **Too close to call** below that, and says
 so when a run has too few probes or the two scores are on different scales. A run that is still going is compared as it
 is so far. If the parent's folder cannot be found, the section says which job it was made from and asks you to add its
