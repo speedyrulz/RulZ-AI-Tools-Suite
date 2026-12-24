@@ -31,8 +31,11 @@ PC for a second opinion. It does not train anything and needs no graphics card.
   recipe.
 - It does not change your dataset, your trainer install or your run folders. Everything it writes to the trainer goes
   through the trainer's own code, so the file formats stay the trainer's.
-- It does not look at your images. The dataset scan counts and measures them and compares near-duplicates, and only
-  that summary can be sent to an AI.
+- It does not send your dataset images to an AI. The scan counts and measures them and compares near-duplicates, and
+  only that summary can be sent. (**Queue on vast.ai** does copy your dataset folders to your rented instance, because
+  the run trains there.)
+- One button does send images to an AI: **Ask AI to look at these samples** on the Runs tab sends up to 6 probe or sample images
+  of a run. It shows them and asks you first, every time.
 
 ## How it fits with RulZ AI Trainer
 
@@ -82,6 +85,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
+| **0.40.1** | **Fixes from an audit.** **Start**: an app folder whose Python environment lost `pip` repairs itself, a port that is not a number gives a clear message, and Pillow 13 closes known security holes in older versions. On Linux `./start-linux.sh` works as documented instead of being refused. **Queue**: a damaged trainer queue file is kept aside instead of being written over, and a queue that cannot be written says why. **Ask AI**: folder names in the recommendation, the scan warnings and the proposed fixes are no longer sent. **Runs**: a damaged file in a run no longer stops the page or, when it is nested without end, closes the app, a run that fails to open has a **Try again** button, and the **Run** list follows the run you opened from the recent runs. On Windows, **Quit** no longer closes a RulZ AI Trainer you opened from the app. |
 | **0.40.0** | **FLUX.2 Klein 9B samples and probes on the distilled model**, at 4 steps and CFG 1, as RulZ AI Trainer 5.2.0 does. It is much faster, but the distilled model is a gated download of about 9 GB: accept its license on Hugging Face first. Users report that likeness looks better on Base, so check your final checkpoints there. The fixes for no likeness and plastic skin switch a run to Base, now at 40 steps and CFG 4.5. Probe scores from the two are not comparable. |
 | **0.39.1** | **Less memory.** Results are the same. **Runs**: making the small copies of probe and sample images takes about a third of the memory it did for ordinary images, a run with a very long log takes about half, and preparing images for an AI takes less too. **Recommend**: scanning very large images no longer decodes them all at once, and reading a trainer history of hundreds of runs takes up to two thirds less. A page you close or refresh no longer stays in memory, with the run it had open, until the app is closed. On Linux the app gives memory back after it has read pictures, instead of keeping it until it is closed. |
 | **0.39.0** | **Try the new UI (preview).** A button at the top right switches to the new RulZ look: a rail on the left with your recent runs, what is running and the state of RulZ AI Trainer; **Recommend** with your choices at the left and the result at the right; **Runs** in three views (Overview, Samples, Fix it); a page size setting. The page is not reloaded, so nothing you were doing is lost. The old look stays the default. See [The new look](Trainer-Optimizer-Getting-Started#the-new-look-preview). |
@@ -91,6 +95,12 @@ It runs on your own computer and listens only to your own computer by default.
 | **0.38.2** | **Faster and lighter.** The app starts about a second sooner, because the check at every start no longer loads its largest library only to throw it away. **Runs**: a run opens faster, runs you looked at earlier no longer stay in memory until the page is reloaded, and finding the run a config came from is quick even when its folder was moved. **Recommend**: the first time estimate after a start comes several times sooner. Results and settings are unchanged. |
 | **0.38.1** | A program on the app's port that is not a web server no longer stops the tray icon with an error: the start now says that the port is in use. |
 | **0.38.0** | **Fixes from an audit: 65 bugs.** **Recommend**: MiniMax-H3 with video clips no longer gives a config the trainer refuses; a base config keeps `compile_model`, both Wan files and the linked model, and is checked against the chosen variant; clips count toward the steps only in recipes that train them; captions saved as UTF-16, with a byte order mark or in the Windows encoding are read, as are JSON captions, video captions, `.avif`, `.avi` and `.m4v`; phone photos are measured the way they are shown; a trigger of several words no longer gives a false warning; the time estimate compares the resolution really trained; the job name follows the model, so a new recommendation no longer saves over the earlier config. **Runs**: the checkpoints of Wan 2.2 14B's two experts and images of runs with several people are found; a resumed run shows only the kept part; a race is compared over equal steps only, without rows that were dropped, and each racer is read on its own; a crashed run says so. **Queue on vast.ai** asks before it uploads files outside the dataset folders and refuses missing datasets. **Start**: Python 3.11 or newer is needed, outdated packages are updated, an HTTP proxy no longer confuses the start, and a damaged or read-only settings file no longer stops the page. |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **0.37.0** | The advice catches up with RulZ AI Trainer 4.159.0, which removed Automagic 4 and the first Keel. Nothing the Optimizer suggests names a removed optimizer any more: the Krea 2 and Qwen-Image 2.1 "try Keel" fixes now suggest Keel5, marked as a guess (unmeasured: Keel5 has never run on a real model; race it against adamw8bit and automagic3), with the default 2e-5 floor instead of the old runs' 1e-8. The advice about Automagic 4 (MiniMax-H3-Image, P-H3-Image, MOSS, FIBO 2, the general notes) says it was removed and that Automagic 5 is unmeasured; the measured results stay as they were, credited to the first Keel and to Automagic 4. The Wan 2.2 A14B notes say how Automagic 5 and Keel5 keep each expert's rates apart. |
 | **0.36.1** | Follows RulZ AI Trainer 4.159.0, which replaced Automagic 4 and Keel with Automagic 5 and Keel5: the run analysis and the race check know the new names, and an older run or config that names `automagic4`, `keel` or `keel_fb` is read as the Trainer now trains it (`automagic5`, `keel5`, `keel5_fb`). The MiniMax-H3-Image race against the Fizgig preset now runs Automagic 5, as the Trainer's Fizgig button does; the Trainer refuses Automagic 4 in a race. |
 | **0.36.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |
@@ -128,12 +138,6 @@ It runs on your own computer and listens only to your own computer by default.
 | **0.11.0** | Knows **Wan 2.2 T2V-A14B** and **I2V-A14B** (RulZ AI Trainer 4.27.0): recipes with starting settings from Wan-AI, ai-toolkit and lightx2v (graded documented or guessed, nothing measured yet), with adamw8bit, both experts and `expert_switch_every` 10; LoRA Isolation is off, as the trainer refuses it for A14B. |
 | **0.10.0** | Knows **LTX-2.3** and **LTX-2.5** (RulZ AI Trainer 4.26.0): recipes with starting settings from Lightricks' documentation and trainer (graded documented or guessed, nothing measured yet), including `audio_loss_weight`. |
 | **0.9.0** | Knows **Wan 2.2 TI2V-5B** (RulZ AI Trainer 4.25.0): a recipe with starting settings from the model's documentation and from ai-toolkit (graded documented or guessed, nothing measured yet). Pictures train as one-frame videos in the recipe, so LoRA Isolation stays available. |
-
-<details>
-<summary>Older versions</summary>
-
-| Version | Highlights |
-| --- | --- |
 | **0.8.0** | Knows RulZ AI Trainer 4.24.0's learning-rate settings `automagic_lr_reset`, `automagic_lr_reset_to`, `keel_lookahead_lr_to` and `keel_lookahead_lock`, so configs that use them are read and checked correctly. |
 | **0.6.3** | Knows RulZ AI Trainer 4.22.0's dataset setting `control_dir` (FIBO 2.0 edit training), so configs that use it are read and checked correctly. |
 | **0.6.2** | Knows the settings of RulZ AI Trainer up to 4.21.0 (among them `resume_force`), so configs from newer trainers are read and checked correctly. |

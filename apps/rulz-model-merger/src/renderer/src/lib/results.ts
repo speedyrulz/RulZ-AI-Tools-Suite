@@ -1,8 +1,8 @@
 // Pure helpers for the Results page (no React, no IPC): picking a grid, moving between cells, the A/B selection, stars
 // and the zoom/pan maths shared by the compared images.
-import { axisLabel, gridPageCount, gridPageLabel, gridRowCount, gridRowLabel, gridRowOf, gridRowParts, gridYCount, type GridCellRef, type GridJob } from '@shared/grid'
+import { axisLabel, gridPageCount, gridPageLabel, gridRowCount, gridRowLabel, gridRowOf, gridRowParts, gridYCount, gridYLabel, type GridCellRef, type GridJob } from '@shared/grid'
 import { rowCardText } from './twoGpu'
-import { FILE_STEM_MAX, axesLabelShort, axisLabelShort, axisYLabelShort, cleanNamePart, fitNameParts, formatDate, gridDims, gridDimsText, promptHeader } from './grid'
+import { FILE_STEM_MAX, axesLabelShort, axisLabelShort, axisYLabelShort, cleanNamePart, fitNameParts, formatDate, gridDims, gridDimsText, loraFilesPlace, promptHeader } from './grid'
 
 // ---- which grid ----
 
@@ -24,7 +24,9 @@ export function defaultGridId(grids: GridJob[], selectedId: string | null): stri
 
 /** One line for the picker: date, template, settings, size. */
 export function pickerLabel(job: GridJob): string {
-  return `${formatDate(job.createdAt)} · ${job.templateName} · ${axesLabelShort(job)} · ${gridDimsText(job.request)}`
+  // Two sweeps of the same files often differ only by their strength.
+  const place = loraFilesPlace(job.request)
+  return `${formatDate(job.createdAt)} · ${job.templateName} · ${axesLabelShort(job)}${place ? ` ${place}` : ''} · ${gridDimsText(job.request)}`
 }
 
 /** How many pages the grid has to show (1 without a second setting). */
@@ -49,8 +51,7 @@ export function pageTitle(job: GridJob, page: number): string {
 /** Label of a Y row inside its page (just the value, the page is named by the page switch). */
 export function yRowLabel(job: GridJob, row: number): string {
   const req = job.request
-  if (!req.axisY) return gridRowLabel(req, row)
-  return axisLabel(req.axisY, req.recipe, req.axisY.values[gridRowParts(req, row).yi] ?? Number.NaN)
+  return gridYLabel(req, gridRowParts(req, row).yi) ?? gridRowLabel(req, row)
 }
 
 /** The grid's rows as they are drawn for the page shown: the row numbers (global) of that page. Without a second setting: all rows. */

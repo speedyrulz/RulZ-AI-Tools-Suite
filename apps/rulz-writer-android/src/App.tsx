@@ -23,10 +23,15 @@ import { listenForGuidedChanges, useGuided } from './stores/guided'
 import { useGoals } from './stores/goals'
 import { useChapterCheck } from './stores/chapterCheck'
 import { useInterview } from './stores/interview'
-import { anyJobRunning, useJobs } from './stores/jobs'
+import { useJobs } from './stores/jobs'
+import { useJobWatch, watchBusy } from './stores/jobWatch'
 import { useLink } from './stores/link'
 import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
+import { useResultPicks } from './stores/resultPicks'
+import { useResume } from './stores/resume'
+import { listenForLeaving } from './lib/speech'
+import { useSavedNotes } from './stores/savedNotes'
 import { useUi } from './stores/ui'
 
 let started = false
@@ -44,7 +49,12 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useGoals.getState().init()
   void useChapterCheck.getState().init()
   void useOffline.getState().init()
+  void useResume.getState().ready()
+  void useResultPicks.getState().ready()
+  void useSavedNotes.getState().ready()
   initDraftSync()
+  // Switching apps or locking the phone pauses reading aloud.
+  listenForLeaving()
   listenForProjectChanges()
   listenForFileChanges()
   listenForAdventureChanges()
@@ -58,6 +68,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     void useAdventure.getState().load()
     void useAdventure.getState().refresh()
     void afterConnect(async () => {
+      // First: the screens below forget the finished jobs they are shown.
+      void useJobWatch.getState().catchUpProject()
       const project = useProject.getState().state
       if (!project) return
       if (useUi.getState().tab === 'guided') void useGuided.getState().refresh()
@@ -66,9 +78,9 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   })
   let active = true
   const updateBackoff = (): void => {
-    link.backgroundIdle = !active && !anyJobRunning(useJobs.getState().jobs)
+    link.backgroundIdle = !active && !watchBusy()
   }
-  useJobs.subscribe(updateBackoff)
+  useJobWatch.subscribe(updateBackoff)
   const setActive = (now: boolean): void => {
     active = now
     updateBackoff()
@@ -76,6 +88,9 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     if (now) return
     void keepDraftsNow()
     void keepUnaddedNow()
+    void useResume.getState().flush()
+    void useResultPicks.getState().flush()
+    void useSavedNotes.getState().flush()
   }
   if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
   else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))

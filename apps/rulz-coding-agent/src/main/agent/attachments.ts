@@ -21,7 +21,7 @@ export interface AttachmentOptions {
   clearTimeout?: (timer: Timer) => void
 }
 interface Upload {
-  id: string; project: string; name: string; rawName: string; images: boolean; size: number; owner: unknown
+  id: string; project: string; name: string; rawName: string; fromWindow: boolean; size: number; owner: unknown
   received: number; index: number; temp: string; timer?: Timer; touched: number; busy: boolean
 }
 
@@ -39,7 +39,7 @@ function safeName(input: string, ext: 'pdf' | 'png' | 'jpg' = 'pdf'): string {
 export class AttachmentStore {
   private uploads = new Map<string, Upload>()
   /**
-   * Finished uploads of connected phones that no message has taken yet, by id. A phone forgets its unsent PDFs when the open
+   * Finished uploads (PDFs and pictures) of connected phones that no message has taken yet, by id. A phone forgets its unsent files when the open
    * project changes, so dropProject removes these. In memory only: anything missing here is left to the sweep.
    */
   private unsent = new Map<string, { owner: unknown; project: string }>()
@@ -75,12 +75,12 @@ export class AttachmentStore {
     return u
   }
   /**
-   * `images`: pictures may be attached by this caller (the computer's window; the phone cannot attach pictures). A file called like a
-   * picture is held to the picture limit up front; whether it really is one is decided by its first bytes when it has arrived.
+   * `fromWindow`: this computer's window uploads it. Anything else is a phone's, and goes when the project closes before a message
+   * took it. A file called like a picture is held to the picture limit up front; whether it really is one is decided by its first
+   * bytes when it has arrived.
    */
-  async begin(projectPath: string, name: string, bytes: number, owner: unknown, images = false): Promise<{ uploadId: string; chunkBytes: number }> {
+  async begin(projectPath: string, name: string, bytes: number, owner: unknown, fromWindow = false): Promise<{ uploadId: string; chunkBytes: number }> {
     const picture = IMAGE_NAME.test(String(name))
-    if (picture && !images) throw new Error('Only PDFs can be attached here.')
     if (picture && !this.decoder) throw new Error('Pictures can not be attached here.')
     if (picture && Number.isSafeInteger(bytes) && bytes > MAX_IMAGE_INPUT_BYTES) throw new Error('A picture can be at most 10 MB.')
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_PDF_ATTACH_BYTES) throw new Error('PDF must be between 1 byte and 50 MB.')
@@ -89,7 +89,7 @@ export class AttachmentStore {
     if (this.uploads.size >= 2) throw new Error('Too many uploads are in progress.')
     const id = randomBytes(8).toString('hex')
     const folder = this.folder(projectPath)
-    const u: Upload = { id, project: projectKey(projectPath), name: safeName(name), rawName: String(name), images, size: bytes, owner, received: 0, index: 0, temp: join(folder, `.${id}.part`), touched: this.now(), busy: true }
+    const u: Upload = { id, project: projectKey(projectPath), name: safeName(name), rawName: String(name), fromWindow, size: bytes, owner, received: 0, index: 0, temp: join(folder, `.${id}.part`), touched: this.now(), busy: true }
     this.uploads.set(id, u)
     try {
       await fs.mkdir(folder, { recursive: true })
@@ -130,7 +130,9 @@ export class AttachmentStore {
       let item: PdfAttachment
       let picture: EncodedImage | null = null
       if (format) {
-        if (!u.images) throw new Error('Only PDFs can be attached here.')
+        // The phone shrinks what it takes for a picture before sending it, which also leaves out where a photo was made. One that
+        // comes under another name went past that, so it is refused rather than kept.
+        if (!u.fromWindow && !IMAGE_NAME.test(u.rawName)) throw new Error('This file is a picture, but its name does not end in .png, .jpg or .webp. Rename it, then attach it again.')
         if (!this.decoder) throw new Error('Pictures can not be attached here.')
         picture = await processImage(data, this.decoder)
         item = { id: u.id, name: safeName(u.rawName, picture.ext), pages: 0, bytes: picture.bytes.length, kind: 'image', width: picture.width, height: picture.height, mime: picture.mime }
@@ -144,9 +146,9 @@ export class AttachmentStore {
       await fs.mkdir(target)
       if (picture) await fs.writeFile(join(target, item.name), picture.bytes, { flag: 'wx' })
       else await fs.rename(u.temp, join(target, item.name))
-      // Only a phone's (`images` is the computer's window, whose unsent files stay with their project). Noted before
-      // attachment.json makes it usable, so taken() always comes after it.
-      if (!u.images) this.unsent.set(u.id, { owner, project: u.project })
+      // Only a phone's (the window's unsent files stay with their project). Noted before attachment.json makes it
+      // usable, so taken() always comes after it.
+      if (!u.fromWindow) this.unsent.set(u.id, { owner, project: u.project })
       await fs.writeFile(join(target, 'attachment.json'), JSON.stringify(item), { flag: 'wx' })
       if (this.uploads.get(id) !== u) throw new Error('Upload cancelled.')
       await this.discard(u)
@@ -155,7 +157,7 @@ export class AttachmentStore {
   }
   private folderForKey(key: string): string { return join(this.dir, 'attachments', key) }
   async cancel(id: string, owner: unknown): Promise<void> { await this.discard(this.get(id, owner)) }
-  /** The project is being closed: stops its uploads, and removes the PDFs phones uploaded to it that were never sent. */
+  /** The project is being closed: stops its uploads, and removes the files phones uploaded to it that were never sent. */
   async dropProject(projectPath: string): Promise<void> {
     const key = projectKey(projectPath)
     const unsent = [...this.unsent].filter(([, a]) => a.project === key).map(([id]) => id)
@@ -169,7 +171,7 @@ export class AttachmentStore {
     const st = await fs.stat(real)
     if (!st.isFile() || st.size < 1 || st.size > MAX_PDF_ATTACH_BYTES) throw new Error('Choose a regular PDF file of up to 50 MB, or a picture of up to 10 MB.')
     const owner = Symbol('attachPath')
-    // Only the computer's own window attaches by path, so pictures are allowed.
+    // Only the computer's own window attaches by path.
     const { uploadId } = await this.begin(projectPath, path, st.size, owner, true)
     try {
       const data = await fs.readFile(real)

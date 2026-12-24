@@ -1,12 +1,13 @@
 // Screen 4 (and 8): one run while it works. The buttons are the ones `offersOf` gives, never worked out here.
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { offersOf, unsureStep } from '@shared/flow/view'
-import type { FlowRequest } from '@shared/flow/run'
-import type { RunId, RunView } from '@shared/flow/window'
+import type { FlowRequest, JobStep } from '@shared/flow/run'
+import type { Result, RunId, RunView, StepReport } from '@shared/flow/window'
 import { useData, useRun } from '../data'
 import { go } from '../nav'
-import { answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, runBadge, stepBadge, stepLook, stepMeta, stepName, stepValue } from '../model'
+import { answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, reportText, runBadge, stepBadge, stepLook, stepMeta, stepName, stepValue } from '../model'
 import { stepIcon } from '../icons'
+import { appName } from '../workflow'
 import { badgeIcon } from '../badges'
 import { Badge, PanelCard, PageHead, StatusLine, Stats, TintTile } from '../ui/parts'
 import { StepPath } from '../ui/StepPath'
@@ -62,6 +63,87 @@ function CloseAnyway({ view, onClose }: { view: RunView; onClose: () => void }):
   )
 }
 
+/** A box of monospace lines that can be reached with the keyboard and starts at its end. */
+function LogBox({ label, lines }: { label: string; lines: string[] }): React.JSX.Element {
+  const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight
+  }, [lines])
+  return (
+    <div ref={box} className="fl-logbox" tabIndex={0} role="region" aria-label={label}>
+      <pre>{lines.join('\n')}</pre>
+    </div>
+  )
+}
+
+/** `error`: the sentence to show here, when the band does not already say it. */
+function WhyStopped({ view, step, error }: { view: RunView; step: JobStep; error: string | null }): React.JSX.Element {
+  const { flow, fail, say } = useData()
+  const { attempt, endedAt } = view.state.steps[step.id]
+  // (a step that is resumed keeps its attempt and may stop again for another reason)
+  const key = `${view.id} ${step.id} ${attempt} ${endedAt} ${view.state.steps[step.id].error?.message}`
+  const [answer, setAnswer] = useState<{ key: string; result: Result<StepReport> } | null>(null)
+  // Asked once for a run, step, attempt and end, not at every change of the view; a late answer for another one is dropped.
+  useEffect(() => {
+    let wanted = true
+    const done = (result: Result<StepReport>): void => {
+      if (wanted) setAnswer({ key, result })
+    }
+    flow.stepReport(view.id, step.id).then(done, () => done({ error: 'The launcher did not answer.' }))
+    return () => {
+      wanted = false
+    }
+  }, [flow, view.id, step.id, key])
+  const result = answer?.key === key ? answer.result : null
+  const report = result && 'ok' in result ? result.ok : null
+  const w = view.workflow
+  const copy = async (r: StepReport): Promise<void> => {
+    const number = w.steps.findIndex((s) => s.id === step.id) + 1
+    try {
+      await navigator.clipboard.writeText(reportText({ name: w.name, number, step: stepName(w, step, true), app: appName(step.app) }, r))
+      say('Report copied. Look it over before you share it.')
+    } catch {
+      fail('The report could not be copied. Try again.')
+    }
+  }
+  const said = report?.error ?? error
+  return (
+    <PanelCard title="Why it stopped" id="why-stopped">
+      {error !== null && <p className="fl-p fl-why">{said}</p>}
+      {!result && <p className="fl-hint" role="status">Reading the log…</p>}
+      {result && 'error' in result && <StatusLine tone="warn">The log cannot be shown. {result.error}</StatusLine>}
+      {report && (
+        <>
+          {report.logState === 'unreadable' ? <StatusLine tone="warn">The log of this step cannot be read.</StatusLine> : report.log.length === 0 ? <p className="fl-hint">No log for this step.</p> : (
+            <>
+              <h3 className="fl-lab">The step's log</h3>
+              {report.logCut && <p className="fl-hint">Only the end of the log is shown.</p>}
+              <LogBox label="The step's log" lines={report.log} />
+            </>
+          )}
+          {report.runner.length > 0 && (
+            <>
+              <h3 className="fl-lab">The runner's own lines</h3>
+              <LogBox label="The runner's own lines" lines={report.runner} />
+            </>
+          )}
+        </>
+      )}
+      <div className="fl-row">
+        {report && (
+          <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => void copy(report)}>
+            <I.Copy className="rz-icon" aria-hidden />Copy report
+          </button>
+        )}
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => void flow.openFolder(view.id, step.id).then((no) => no && fail(no))}>
+          <I.FolderOpen className="rz-icon" aria-hidden />Open folder<span className="fl-sr">, {stepName(w, step)}</span>
+        </button>
+      </div>
+      <p className="fl-hint">Your user folder, logins and anything that looks like a key are hidden. Other folders, web addresses and captions are not: look it over before you share it.</p>
+    </PanelCard>
+  )
+}
+
 export function RunPage({ id }: { id: RunId }): React.JSX.Element {
   const { load } = useRun(id)
   if (load.state !== 'ready') return <Loading load={load} what="this run" back />
@@ -95,11 +177,14 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
   }
   const answerAt = offers.answer ? here : null
 
+  const why = view.shown === 'failed' && here.type === 'job' && hereState.attempt > 0 && (!offers.closeAnyway || !!hereState.error) ? here : null
+
   // the words of the band
   const name = stepName(w, here, true)
   const n = w.steps.findIndex((s) => s.id === here.id) + 1
   let heading: string
   let text: string
+  let bandSaysError = false
   if (offers.closeAnyway && unsure?.unsure) {
     heading = 'Closing did not end everything'
     text = `You closed this run at ${clock(unsure.unsure.at)}. Step ${n}, ${name.toLowerCase()}, may still have programs running.`
@@ -122,6 +207,7 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
   } else if (view.shown === 'failed') {
     heading = `Step ${n} did not finish`
     text = hereState.error?.message ?? 'Read what happened below.'
+    bandSaysError = !!hereState.error
   } else if (view.shown === 'paused') {
     heading = 'Paused'
     text = `Resume it to carry on at step ${n}, ${name.toLowerCase()}.`
@@ -200,9 +286,10 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
             {unsure.unsure.programs.length} program{unsure.unsure.programs.length === 1 ? '' : 's'} of step {n} may still be running. No other workflow can start until this run is closed.
           </StatusLine>
         )}
-        {view.shown === 'failed' && !offers.closeAnyway && hereState.error && <StatusLine tone="warn">{hereState.error.message}</StatusLine>}
+        {view.shown === 'failed' && !offers.closeAnyway && !why && !bandSaysError && hereState.error && <StatusLine tone="warn">{hereState.error.message}</StatusLine>}
         {hereState.state === 'waiting-for-you' && here.type === 'job' && hereState.verdict && <StatusLine tone="warn">{hereState.verdict.reasons[0] ?? 'The check wants you to look at the dataset.'}</StatusLine>}
       </PanelCard>
+      {why && <WhyStopped view={view} step={why} error={bandSaysError ? null : hereState.error?.message ?? hereState.verdict?.reasons.join(' ') ?? null} />}
       <section className="rz-steps fl-steps" aria-label="Steps">
         {w.steps.map((s, i) => {
           const st = view.state.steps[s.id]
