@@ -61,6 +61,7 @@ static partial class WindowTests
         UndoTests(dir, files);
         SlotTests(dir, files);
         FileTests(dir, files);
+        ClipboardWindowTests(dir);
     }
 
     // Zooming in on an image that was cropped since it was added keeps its small copy instead of a stretched picture.

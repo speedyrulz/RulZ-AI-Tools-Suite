@@ -22,6 +22,7 @@ namespace RulZImageGrid
         GridDocument document; // the grid on screen: its file, and what is in that
         int saves;             // the ones running or waiting for the one before them
         Task<bool> lastSave = Task.FromResult(true); // false: it failed
+        readonly List<GridState[]> saving = new List<GridState[]>(); // the grid of each of those saves
         bool asking;           // the question about unsaved changes is open
 
         // What a test answers by itself: Windows' file dialogs, and the question whether to save.
@@ -81,7 +82,8 @@ namespace RulZImageGrid
         async Task<bool> SaveTo(string path)
         {
             history.EndBurst(); // typing that goes on is another undo step, so an undo comes back to what is in the file
-            var grid = history.Current;
+            var grid = new[] { history.Current }; // UseCopies can put another in its place while this waits for a save before it
+            saving.Add(grid);
             var saved = document;
             var before = lastSave;
             var done = new TaskCompletionSource<bool>();
@@ -95,9 +97,17 @@ namespace RulZImageGrid
                 {
                     await before;
                     if (!closed) statusText.Text = "Saving the grid…";
-                    await Task.Run(() => WriteGrid(grid, path));
+                    var now = grid[0];
+                    var copies = await Task.Run(() =>
+                    {
+                        // Pasted pictures go along with the file: the copies first, so the file never names one that isn't there.
+                        var made = PastedPictures.CopyFor(now, path);
+                        WriteGrid(made.Of(now), path);
+                        return made;
+                    });
+                    UseCopies(copies);
                     saved.Path = path;
-                    saved.Saved = grid;
+                    saved.Saved = grid[0];
                     ok = true;
                 }
                 catch (Exception ex) when (!(ex is OutOfMemoryException)) { error = ex.Message; }
@@ -111,6 +121,7 @@ namespace RulZImageGrid
             {
                 // After the message: what waits for this save, such as closing the window, must not take that away.
                 saves--;
+                saving.Remove(grid);
                 done.SetResult(ok);
             }
         }
@@ -242,7 +253,10 @@ namespace RulZImageGrid
         /// What was dropped, picked or given on the command line: one grid file by itself is opened. Among other files a grid
         /// file is left out, as every file that isn't an image is, because opening it would replace the grid.
         /// </summary>
-        internal void OpenOrAdd(string[] paths, int insertAt = -1)
+        internal async void OpenOrAdd(string[] paths, int insertAt = -1) => await OpenOrAddNow(paths, insertAt);
+
+        /// <summary>The same; ends when the images are on the grid. A grid file is still being opened then.</summary>
+        async Task OpenOrAddNow(string[] paths, int insertAt = -1)
         {
             int grids = paths.Count(GridFile.Is);
             if (grids == 1 && paths.Length == 1) OpenGrid(paths[0]);
@@ -250,12 +264,12 @@ namespace RulZImageGrid
             {
                 statusText.Text = "No grid was opened.";
                 // After the drop has ended: File Explorer waits for that.
-                Dispatcher.BeginInvoke(new Action(() =>
+                _ = Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (!closed) Dialogs.Show(this, "One grid at a time", "The window shows one grid. Drop or pick a single grid file.", MessageBoxButton.OK, MessageBoxImage.Information);
                 }));
             }
-            else AddFiles(paths, insertAt);
+            else await AddFilesNow(paths, insertAt);
         }
 
         /// <summary>

@@ -53,7 +53,7 @@ namespace RulZImageGrid
             left.Children.Add(arrangeButton);
             gridButton = Ui.Button("Grid ▾", (s, e) => W.ShowGridMenu(gridButton));
             gridButton.MinWidth = 0;
-            gridButton.ToolTip = "Undo and redo, save the grid and open it again";
+            gridButton.ToolTip = "Undo and redo, copy and paste, save the grid and open it again";
             AutomationProperties.SetName(gridButton, "Grid");
             left.Children.Add(gridButton);
             left.Children.Add(Ui.Divider());
@@ -195,6 +195,11 @@ namespace RulZImageGrid
 
             p.Children.Add(Ui.Section("Output"));
             p.Children.Add(infoText);
+
+            p.Children.Add(Ui.Section("Pasted pictures"));
+            var clear = Ui.Button("Clear pasted pictures…", (s, e) => W.ClearPastedPictures());
+            clear.ToolTip = "A picture you paste is kept as a file in the app's own folder. Saving the grid puts a copy beside the grid file.";
+            p.Children.Add(clear);
             return p;
         }
 
