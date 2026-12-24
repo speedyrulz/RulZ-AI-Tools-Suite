@@ -1,6 +1,8 @@
 """The grid's cards: how one is drawn, with its size and its marks, and the grid that knows some may be hidden."""
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath
 from PySide6.QtWidgets import QListWidget, QStyle, QStyledItemDelegate, QToolTip
@@ -116,7 +118,7 @@ class CardDelegate(QStyledItemDelegate):
         x, y = target.left() + 6, max(room.top(), min(target.top() + 6, room.bottom() - 3 * (MARK_H + MARK_GAP)))
         start = x
         for text, warning in marks:
-            w = self._mark_width(p, text, warning)
+            w = min(self._mark_width(p, text, warning), room.width())
             if x > start and x + w > target.right() - 2:
                 x, y = start, y + MARK_H + MARK_GAP
             left = max(room.left(), min(x, room.right() - w))
@@ -133,12 +135,17 @@ class CardDelegate(QStyledItemDelegate):
         if warning:
             p.drawPixmap(QPointF(mark.left() + 7, mark.top() + 3), theme.icon_pixmap("warn", theme.C["warn"], 12))
             p.setPen(QColor(theme.C["warn_text"]))
-            p.drawText(mark.adjusted(22, 0, -8, 0), Qt.AlignCenter, text)
+            self._draw_text(p, mark.adjusted(22, 0, -8, 0), text)
         else:
             p.setPen(QColor(theme.C["border_strong"]))
             p.drawPath(shape)
             p.setPen(QColor(theme.C["text"]))
-            p.drawText(mark, Qt.AlignCenter, text)
+            self._draw_text(p, mark.adjusted(8, 0, -8, 0), text)
+
+    @staticmethod
+    def _draw_text(p: QPainter, room: QRectF, text: str):
+        """In the middle, cut short with a … where a wide font leaves no room for all of it (the tooltip has it)."""
+        p.drawText(room, Qt.AlignCenter, p.fontMetrics().elidedText(text, Qt.ElideRight, math.ceil(room.width())))
 
     def helpEvent(self, e, view, option, index):
         """The card's tooltip, with what its marks mean. Made when it is asked for: 5,000 cards would keep theirs."""
