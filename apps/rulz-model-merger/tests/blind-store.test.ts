@@ -161,7 +161,8 @@ describe('blind.json', () => {
     await expect(store.vote('g1', vote([0, 0], [1, 0]))).rejects.toThrow('could not be set aside')
     await expect(store.clear('g1')).rejects.toThrow('could not be set aside')
     expect(await readFile(file(), 'utf8')).toBe('{nope')
-  })
+    // On Windows a folder in the way looks like a locked file, so each of the three waits for about 3 seconds.
+  }, 30_000)
 
   it('never changes a file from a newer app', async () => {
     const text = JSON.stringify({ version: 2, votes: [], more: true })
