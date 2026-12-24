@@ -459,6 +459,8 @@ export interface ComfyCopyAnswer {
   targets?: string[]
   copied?: string[]
   note?: string
+  /** The info card beside the copy (name.rulz.json); absent when it is switched off and there is nothing to say. */
+  card?: { written: boolean; note: string }
 }
 
 /** POST /runs/{id}/send-to-studio: the copy's answer, plus what was asked of the launcher. */

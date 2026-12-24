@@ -12,20 +12,16 @@ from __future__ import annotations
 import json
 import math
 import os
-import tempfile
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 
-from . import settings
+from . import jsonstore, settings
 
 MARKS = ('good', 'ok', 'bad')
 MARKS_NAME = 'marks.json'
 FOLDER_PREFIX = 'folder:'  # a key made from a run folder (no history id known)
 RUN_TIME_SEP = '@'  # between a folder key and its run's config.yaml time (folder_run_key)
-REPLACE_TRIES = 6  # on Windows a reader (a virus scanner) can hold the file open for a moment
-READ_TRIES = 5  # likewise for reading before a write: a locked file is not a damaged one
 
 _lock = threading.Lock()
 
@@ -103,80 +99,12 @@ def load_marks(path: Path | None = None) -> dict:
     """{key: {"mark", "folder", "job", "started", "time"}}. A missing, damaged or unreadable file gives {} (a damaged
     one is left where it is; the next write moves it aside)."""
     path = Path(path) if path is not None else marks_path()
-    try:
-        return _parse(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError, UnicodeError, RecursionError):
-        return {}
+    return jsonstore.read(path, _parse)
 
 
 def get_mark(key: str, path: Path | None = None) -> str | None:
     entry = load_marks(path).get(str(key))
     return entry.get('mark') if entry else None
-
-
-def _read_for_write(path: Path) -> dict:
-    """The current marks for a change. A missing file is {}; a damaged one is moved aside (marks.unreadable-<time>.json)
-    and {} returned; one that stays locked raises MarksUnreadable (nothing is written over it)."""
-    text = None
-    for attempt in range(READ_TRIES):
-        try:
-            text = path.read_text(encoding='utf-8')
-            break
-        except FileNotFoundError:
-            return {}
-        except UnicodeDecodeError:
-            text = None
-            break
-        except PermissionError as e:
-            if attempt == READ_TRIES - 1:
-                raise MarksUnreadable(f'{path.name} could not be read: {e}') from e
-            time.sleep(0.05 * (attempt + 1))
-        except OSError as e:
-            raise MarksUnreadable(f'{path.name} could not be read: {e}') from e
-    if text is not None:
-        try:
-            return _parse(text)
-        except (ValueError, RecursionError):
-            pass
-    _move_aside(path)
-    return {}
-
-
-def _move_aside(path: Path) -> Path:
-    stamp = time.strftime('%Y%m%d-%H%M%S')
-    target = path.with_name(f'marks.unreadable-{stamp}.json')
-    n = 1
-    while target.exists():
-        n += 1
-        target = path.with_name(f'marks.unreadable-{stamp}-{n}.json')
-    _replace(path, target)
-    return target
-
-
-def _replace(src, dst) -> None:
-    for attempt in range(REPLACE_TRIES):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == REPLACE_TRIES - 1:
-                raise
-            time.sleep(0.05 * (attempt + 1))
-
-
-def _write(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix='marks-', suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-            json.dump(data, fh, indent=1, sort_keys=True)
-        _replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
 
 
 def set_mark(key: str, mark: str | None, *, folder='', job: str = '', started=None, path: Path | None = None,
@@ -192,16 +120,16 @@ def set_mark(key: str, mark: str | None, *, folder='', job: str = '', started=No
     path = Path(path) if path is not None else marks_path()
     old = str(replaces or '').strip()
     with _lock:
-        data = _read_for_write(path)
+        data = jsonstore.read_for_write(path, _parse, MarksUnreadable)
         dropped = data.pop(old, None) is not None if old and old != key else False
         if mark is None:
             if key not in data:
                 if dropped:
-                    _write(path, data)
+                    jsonstore.write(path, data)
                 return
             data.pop(key)
         else:
             number = started if isinstance(started, (int, float)) and not isinstance(started, bool) else None
             data[key] = {'mark': mark, 'folder': str(folder or ''), 'job': str(job or ''), 'started': number,
                          'time': datetime.now().replace(microsecond=0).isoformat()}
-        _write(path, data)
+        jsonstore.write(path, data)

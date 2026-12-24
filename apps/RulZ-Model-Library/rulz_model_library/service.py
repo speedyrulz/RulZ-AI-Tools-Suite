@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import batch, civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
+from . import wslhost
 from . import space as space_calc
 from . import inbox, workflows
 from .config import Root, RootKind, Settings, Side, WorkflowFolder
@@ -1588,21 +1589,24 @@ class Library:
 
     def disk_space(self) -> list[dict]:
         """Free and total bytes of each disk that holds a turned-on folder: one entry per Windows drive (label 'C:')
-        and one for WSL (label 'WSL'), in the order of the folders. A disk that cannot be read now is left out. Only
-        asks the file system for its size; nothing is read or written. Can wait on a slow disk: call it off the event
-        loop."""
+        and one for WSL (label 'WSL'), in the order of the folders. A disk that cannot be read now is left out. The
+        WSL entry is that of WSL's own disk (a folder under /mnt/<x> counts for the drive X:) and, when the disk file is found,
+        also has host_label, host_free and host_total of the Windows drive that holds it. Only asks the file system
+        for sizes (and the registry for the disk file); nothing is written. Can wait on a slow disk: call it off the
+        event loop."""
         out: list[dict] = []
         seen: set[str] = set()
         for r in list(self._settings.roots):
             if not r.enabled:
                 continue
-            if r.side == 'wsl':
+            path = r.path if r.side == 'win' else wsl.mnt_to_win(r.path)
+            if path:
+                drive = ntpath.splitdrive(path)[0]
+                label = drive.upper() if drive else path
+                local = path if fsops.IS_WINDOWS else ''
+            else:
                 label = 'WSL'
                 local = self._local_path('wsl', r.path)
-            else:
-                drive = ntpath.splitdrive(r.path)[0]
-                label = drive.upper() if drive else r.path
-                local = r.path if fsops.IS_WINDOWS else ''
             if label in seen or not local:
                 continue
             seen.add(label)
@@ -1610,14 +1614,44 @@ class Library:
                 usage = shutil.disk_usage(fsops.nearest_existing(local))
             except (OSError, ValueError):
                 continue
-            out.append({'label': label, 'free': int(usage.free), 'total': int(usage.total)})
+            entry = {'label': label, 'free': int(usage.free), 'total': int(usage.total)}
+            if not path:
+                host = wslhost.distro_disk(getattr(self, '_active', ''))
+                if host:
+                    entry.update({k: host[k] for k in ('host_label', 'host_free', 'host_total')})
+            out.append(entry)
         return out
+
+    def _wsl_host(self) -> dict | None:
+        """wslhost.distro_disk of the distro in use (None when there is none or it cannot be read)."""
+        return wslhost.distro_disk(self._active) if self._active else None
+
+    def wsl_disk(self) -> dict | None:
+        """The active distro's virtual disk: {'distro', 'vhdx', 'vhdx_bytes' (size on disk), 'used' and
+        'free_inside' (as WSL sees them), 'host_label', 'host_free', 'host_total' (the Windows drive holding the file),
+        'held_back' (size on disk minus used, at least 0: an estimate of what Windows still holds)}. None when no
+        turned-on WSL folder is on WSL's own disk or anything cannot be read. Can start the distro: call it off the
+        UI loop."""
+        distro = self._active
+        if not distro or not any(r.enabled and r.side == 'wsl' and not wsl.mnt_to_win(r.path)
+                                 for r in self._settings.roots):
+            return None
+        host = self._wsl_host()
+        if host is None:
+            return None
+        try:
+            usage = shutil.disk_usage(wsl.unc_path(distro, '/').rstrip('\\') + '\\')  # Windows wants it on a share
+        except (OSError, ValueError):
+            return None
+        return dict(host, distro=distro, used=int(usage.used), free_inside=int(usage.free),
+                    held_back=max(0, host['vhdx_bytes'] - int(usage.used)))
 
     # ------------------------------------------------------------------ space overview (0.6.0)
 
     def space(self) -> dict:
         """Where the disk space goes (see space.py). Lists the holding folders (one WSL agent run when WSL folders are
-        on), so it may block: call it off the UI loop, like held()."""
+        on), so it may block: call it off the UI loop, like held(). 'wsl_disk' (see wsl_disk()) is there only when it
+        is known."""
         records, _ = self._assemble()
         try:
             held = self.held()
@@ -1627,6 +1661,9 @@ class Library:
         out = space_calc.space(records, held)
         if self._held_problems:
             out['holding']['unread'] = self.held_problems()
+        disk = self.wsl_disk()
+        if disk:
+            out['wsl_disk'] = disk
         return out
 
     # ------------------------------------------------------------------ disk health re-check (0.6.0)
@@ -2901,6 +2938,11 @@ class Library:
             elif op != 'move' and plan.get('shared'):
                 info['warnings'].append('The side files (previews, notes) are shared with %s and stay where they '
                                         'are.' % plan['shared'])
+            # the inbox plan (look given) says this once for the whole list, see inbox.plan
+            if warnings and look is None and self._onto_wsl_disk(info):
+                short = wslhost.shortfall(sum(int(f['size'] or 0) for f in info['files']), self._wsl_host())
+                if short:
+                    info['warnings'].append(short)
             return info
         if op == 'restore':
             e = self._parse_entry(entry)
@@ -3003,6 +3045,12 @@ class Library:
                     needs_hash=not self._hash_ok(row), partials=plan['partials'], shared=plan.get('shared') or '',
                     files=[{'path': f['path'], 'size': f['size'], 'model': f['model'], 'ident': f.get('ident')}
                            for f in plan['files']])
+
+    @staticmethod
+    def _onto_wsl_disk(info: dict) -> bool:
+        """A planned move that copies from another disk into a WSL folder that is not under /mnt/<x>."""
+        return bool(info['op'] == 'move' and info['cross'] and info['dest'].side == 'wsl'
+                    and not wsl.mnt_to_win(info['dest_dir']))
 
     @staticmethod
     def _inputs(op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',

@@ -188,6 +188,16 @@ _HELP = [
         "act only on the tiles you selected: hide a group's tile and the next best takes its place. "
         "Select all similar opens a group with every one selected.",
     ]),
+    ("Batch", [
+        "Press Batch on the input, or drop several images, to match many images against the chosen "
+        "library. Set the matches per image, then press Start. It uses the sliders and options as "
+        "they are at that moment.",
+        "Every match starts picked. Click one to leave it out (Space with the keyboard), double-click "
+        "it to compare. Where an image has several people, Person 1 of 2 chooses who is matched.",
+        "Save picks copies the picked matches into a folder, each named after its input, its number "
+        "and the reference; mirrored ones are flipped unless you turn that off. Closing the Batch "
+        "window does not stop the batch.",
+    ]),
     ("Into ComfyUI", [
         "Right-click a result (or use the buttons in the compare window) to copy the image, copy its "
         "path, open its folder or save a copy, flipped when the match is mirrored. Drag a result "

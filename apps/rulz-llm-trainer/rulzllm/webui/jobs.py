@@ -18,6 +18,7 @@ The kinds of job and their commands (run with the app folder as the working fold
     export     python -m rulzllm.export <job> --step N --gguf [--check] --out <dir>        GPU group (the logits check
                                                                                            uses a lot of RAM)
     data check python -m rulzllm.prepare <cfg> --out <dir>/report.json                     CPU, may run beside training
+                                       --inspect <app folder>/data_inspection
     fit plan   python -m rulzllm.fitplan <cfg>                                             CPU, may run beside training
 
 `force_stop()` ends a helper job's process and its children at once (the fit check and the export cannot read the STOP
@@ -38,10 +39,11 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Callable, Sequence
+from typing import Callable, Collection, Sequence
 
+from .. import keepawake
 from ..runlock import HELD_ERRNOS, RUN_LOCK_FILE, is_held
-from .settings import app_dir, package_root
+from .settings import app_dir, load as load_settings, package_root
 
 try:  # a requirement of the app; the fallbacks below keep the module importable without it
     import psutil
@@ -56,6 +58,7 @@ CONSOLE_FILE = "console.log"  # the process's stdout and stderr, kept apart from
 STATUS_FILE = "status.json"
 STOP_FILE = "STOP"
 CHECKS_DIR = "_checks"  # <output root>/_checks/<kind>-<stamp>/: a check's config, log and result (never a run)
+INSPECT_DIR = "data_inspection"  # <app folder>/: the samples of the newest data check, for the Data page
 EXPORTS_DIR = "exports"  # <run>/exports/step-<N>-<stamp>/: what the Export page wrote (the trainer's own is export/)
 # states the trainer writes (rulzllm.status.STATES); the first group means "a process is working"
 ACTIVE_STATES = ("starting", "preparing", "downloading", "loading", "calibrating", "training", "evaluating",
@@ -66,6 +69,14 @@ JOB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 class JobError(Exception):
     """A job cannot be started (one is already running, the folder is taken, the name is not usable)."""
+
+
+class JobBusy(JobError):
+    """Not now: another job runs, or one is being started this moment. Nothing was touched."""
+
+
+class JobTaken(JobError):
+    """The run folder already holds a run. Nothing was touched."""
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -102,22 +113,27 @@ def job_taken(output_root: str | Path, name: str) -> bool:
     return path.exists()
 
 
-def suggest_free_name(output_root: str | Path, name: str) -> str:
+def suggest_free_name(output_root: str | Path, name: str, reserved: Collection[str] = ()) -> str:
     """`name` itself if it is free, else `name-2`, `name-3`, ... (at most 64 characters: a long name is cut). A number
     at the end is counted up only when this function made it: the name before it is taken, and so is the number below. A
-    date or a rank (run-20261222, lora-r-16) belongs to the name and stays."""
-    if not job_taken(output_root, name):
+    date or a rank (run-20261222, lora-r-16) belongs to the name and stays. `reserved`: names that count as taken
+    before their folder exists (the run queue's), in any case: Windows has one folder for run-a and Run-A."""
+    waiting = {r.casefold() for r in reserved}
+
+    def taken(n: str) -> bool:
+        return n.casefold() in waiting or job_taken(output_root, n)
+
+    if not taken(name):
         return name
     base = name
     m = re.fullmatch(r"(.+)-([1-9][0-9]*)", name)
-    if m and int(m[2]) >= 2 and job_taken(output_root, m[1]) \
-            and (int(m[2]) == 2 or job_taken(output_root, f"{m[1]}-{int(m[2]) - 1}")):
+    if m and int(m[2]) >= 2 and taken(m[1]) and (int(m[2]) == 2 or taken(f"{m[1]}-{int(m[2]) - 1}")):
         base = m[1]
     n = 2
     while True:
         suffix = f"-{n}"
         free = base[:64 - len(suffix)].rstrip("-._") + suffix
-        if not job_taken(output_root, free):
+        if not taken(free):
             return free
         n += 1
 
@@ -408,8 +424,9 @@ def train_command(config: str | Path, job_dir: str | Path, resume: bool = False)
     return cmd + ["--resume"] if resume else cmd
 
 
-def prepare_command(config: str | Path, out: str | Path) -> list[str]:
-    return [sys.executable, "-m", "rulzllm.prepare", str(config), "--out", str(out)]
+def prepare_command(config: str | Path, out: str | Path, inspect: str | Path | None = None) -> list[str]:
+    cmd = [sys.executable, "-m", "rulzllm.prepare", str(config), "--out", str(out)]
+    return cmd + ["--inspect", str(inspect)] if inspect else cmd
 
 
 def fit_check_command(config: str | Path, out: str | Path) -> list[str]:
@@ -428,12 +445,20 @@ def export_command(run_dir: str | Path, step: int, out_dir: str | Path, check: b
     return cmd + ["--out", str(out_dir)]
 
 
-def taskscores_command(run_dir: str | Path, adapter: str | Path, model: str, *, set_id: str | None = None,
-                       per_family: int | None = None, seed: int | None = None, attempts: int = 2,
-                       minutes_per_task: float = 5.0, out: str | Path | None = None) -> list[str]:
-    """`python -m rulzllm.taskscores`: runs base vs base + adapter practice batches through LLM Suite."""
-    cmd = [sys.executable, "-m", "rulzllm.taskscores", str(run_dir), "--adapter", str(adapter), "--model", str(model),
-           "--attempts", str(int(attempts)), "--minutes-per-task", str(float(minutes_per_task))]
+def taskscores_command(run_dir: str | Path, adapter: str | Path | Sequence[str], model: str, *,
+                       set_id: str | None = None, per_family: int | None = None, seed: int | None = None,
+                       attempts: int = 2, minutes_per_task: float = 5.0, out: str | Path | None = None,
+                       scale: Sequence[float] | None = None) -> list[str]:
+    """`python -m rulzllm.taskscores`: runs base vs base + adapter practice batches through LLM Suite. `adapter`: one,
+    or a list of them (one variant each), with `scale` their strengths in the same order (None: all 1.0)."""
+    adapters = [adapter] if isinstance(adapter, (str, Path)) else list(adapter)
+    cmd = [sys.executable, "-m", "rulzllm.taskscores", str(run_dir)]
+    for one in adapters:
+        cmd += ["--adapter", str(one)]
+    if scale is not None and any(float(x) != 1.0 for x in scale):
+        cmd += [f"--scale={float(x)}" for x in scale]  # with "=": "-1e-05" alone would be read as an option
+    cmd += ["--model", str(model), "--attempts", str(int(attempts)), "--minutes-per-task", str(float(minutes_per_task)),
+            "--no-verdict"]  # the page works it out itself; the job would seem to run on while it reads the data
     if set_id:
         cmd += ["--set-id", str(set_id)]
     else:
@@ -683,6 +708,7 @@ class JobManager:
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
         self.siblings: list[JobManager] = []
+        self.on_start: Callable[[dict], None] | None = None  # told of each job that was started (its record); quick
 
     @property
     def record_path(self) -> Path:
@@ -733,7 +759,7 @@ class JobManager:
             path.parent.mkdir(parents=True, exist_ok=True)
             lock.acquire()
         except _LockHeld:
-            raise JobError(f"Another WebUI is starting a {self.kind} job right now. Try again in a moment.") from None
+            raise JobBusy(f"Another WebUI is starting a {self.kind} job right now. Try again in a moment.") from None
         except OSError as e:
             raise JobError(f"The lock file {path} cannot be used ({e}): this app needs to write in that folder.") from e
         try:
@@ -741,13 +767,22 @@ class JobManager:
         finally:
             lock.release()
 
+    @contextmanager
+    def reserved(self):
+        """Hold this kind's start lock while something else is started, so no job of this kind starts meanwhile. JobBusy
+        when one runs or is being started. The run queue holds Task scores this way: it has a lock of its own."""
+        with self._start_lock():
+            if self.is_running():
+                raise JobBusy(f"A {self.kind} job is running.")
+            yield
+
     def _refuse_if_busy(self) -> None:
         if self.is_running():
-            raise JobError(f"A {self.kind} job is already running. Wait for it to end or stop it first.")
+            raise JobBusy(f"A {self.kind} job is already running. Wait for it to end or stop it first.")
         for other in self.siblings:
             if other.is_running():
-                raise JobError(f"A {other.kind} job is running. Wait for it to end or stop it first: "
-                               "one job at a time uses the GPU.")
+                raise JobBusy(f"A {other.kind} job is running. Wait for it to end or stop it first: "
+                              "one job at a time uses the GPU.")
 
     def _launch(self, job_dir: str | Path, config_text: str | None, kwargs: dict | None = None, *,
                 check_taken: bool = True, append_log: bool = False, mode: str = "", clear_stop: bool = False,
@@ -762,7 +797,7 @@ class JobManager:
                 raise JobError(f"The run in {job_dir} is still training: it was started outside this WebUI (from the "
                                "command line or another WebUI). Wait for it to end or stop it first.")
             if check_taken and job_taken(job_dir.parent, job_dir.name):
-                raise JobError(f"The run folder {job_dir} already holds a run (it is not empty). "
+                raise JobTaken(f"The run folder {job_dir} already holds a run (it is not empty). "
                                "Use another run name.")
             made_dir = not job_dir.exists()
             config = job_dir / CONFIG_FILE
@@ -795,7 +830,10 @@ class JobManager:
                     if append_log:
                         log.write(f"\n--- {mode or 'start'} {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode("utf-8"))
                         log.flush()
-                    proc = _popen(self.command(config, job_dir, **(kwargs or {})), self.cwd, log, self.env)
+                    # read at each start, so a change in Settings needs no restart of the WebUI
+                    off = {keepawake.ENV: "0"} if load_settings(self.folder).keep_awake == "off" else {}
+                    proc = _popen(self.command(config, job_dir, **(kwargs or {})), self.cwd, log,
+                                  {**off, **(self.env or {})})
             except OSError as e:  # the process could not be created: undo this start, say why
                 self._undo_start(job_dir, earlier, made_dir, config if made_config else None,
                                  log_path if made_log else None)
@@ -815,6 +853,11 @@ class JobManager:
             with self._lock:
                 self._proc = proc
             threading.Thread(target=self._watch, args=(proc, rec), daemon=True).start()
+            if self.on_start is not None:
+                try:
+                    self.on_start(dict(rec))
+                except Exception:  # noqa: BLE001  (the job runs: whoever listens cannot make it a failed start)
+                    pass
             return rec
 
     def _undo_start(self, job_dir: Path, earlier: dict | None, made_dir: bool, config: Path | None,
@@ -997,17 +1040,23 @@ class ToolJob(JobManager):
 
 
 class DataCheckJob(ToolJob):
-    """`python -m rulzllm.prepare <cfg> --out report.json`: tokenizer only, CPU. Runs beside training."""
+    """`python -m rulzllm.prepare <cfg> --out report.json --inspect <inspect_dir>`: tokenizer only, CPU. Runs beside
+    training. The inspection has one folder of its own, so only the newest check's samples are kept."""
 
     kind = "data check"
     lock_name = None
     record_name = ".webui_prep_job.json"
     log_name = "prepare.log"
-    default_command = staticmethod(lambda config, work_dir, out: prepare_command(config, out))  # type: ignore[assignment]  # noqa: E731
+    default_command = staticmethod(  # type: ignore[assignment]
+        lambda config, work_dir, out, inspect: prepare_command(config, out, inspect))
     result_name = "report.json"
 
+    @property
+    def inspect_dir(self) -> Path:
+        return (self.folder or app_dir()) / INSPECT_DIR
+
     def start(self, work_dir, config_text=None, **kwargs):  # type: ignore[override]
-        return super().start(work_dir, config_text, out=Path(work_dir) / self.result_name)
+        return super().start(work_dir, config_text, out=Path(work_dir) / self.result_name, inspect=self.inspect_dir)
 
     def result(self) -> dict | None:
         p = self.result_path(self.result_name)

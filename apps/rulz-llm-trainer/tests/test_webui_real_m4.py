@@ -45,7 +45,13 @@ def status_of(job):
 
 
 def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    for attempt in range(40):
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except PermissionError:  # on Windows a file is briefly locked while the CLI replaces it (as jobs.read_json)
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
 
 
 def drop_copy(job):

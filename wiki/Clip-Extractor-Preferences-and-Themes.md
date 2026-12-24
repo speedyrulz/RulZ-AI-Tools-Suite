@@ -52,6 +52,7 @@ It leaves your output folder and theme alone.
 These are not in the Preferences window. They are kept between runs in the same place as the preferences (see [Where settings are stored](#where-settings-are-stored)):
 
 - The mute button and the volume.
+- Whether [Loop](Clip-Extractor-Playback-and-Marks#loop) is on.
 - Whether **Settings > Keep crop and length for the next video** is on.
 - Whether the [sound waveform](Clip-Extractor-Sound-Waveform) is shown, and its zoom.
 - The [scene-cut](Clip-Extractor-Scene-Cuts) sensitivity (**Scenes > Sensitivity**).

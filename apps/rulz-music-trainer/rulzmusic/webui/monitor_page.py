@@ -29,6 +29,8 @@ RACE_RESCAN_SECONDS = 15.0  # the folders next to a run are searched for its rac
 SAMPLE_FILE_TRIES = 5  # a sample listed in status.json whose file is not there is looked for this many times
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
+HELD_LOSS_HINT = ("The loss on songs the run does not train on, measured the same way each time. When it stops falling and "
+                  "starts to rise, the LoRA is probably memorizing your songs. A rough aid only: decide by ear.")
 EXPORT_KEYS = ("delta", "lora", "peft_folder", "sa3_lora", "notice", "license", "workflow")
 EXPORT_LABELS = {
     "lora": "LoRA",
@@ -210,6 +212,13 @@ def chart_options(losses: list, palette: dict[str, str]) -> dict:
         "series": [{"type": "line", "showSymbol": False, "data": losses, "lineStyle": {"width": 1.5, "color": palette["chart1"]},
                     "itemStyle": {"color": palette["chart1"]}}],
     }
+
+
+def held_loss_chart_options(points: list, palette: dict[str, str]) -> dict:
+    """The held-out loss chart: the loss chart with a symbol at each of its few points."""
+    options = chart_options(points, palette)
+    options["series"][0]["showSymbol"] = True
+    return options
 
 
 def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
@@ -722,6 +731,17 @@ def build() -> None:
                 look.on_change(lambda _: (chart.options.update(chart_options(chart.options["series"][0]["data"], look.palette)),
                                           chart.update()))
 
+            held_loss_card = ui.column().classes("w-full").mark("held-loss-card")
+            with held_loss_card:
+                with card("Held-out loss", "show_chart", HELD_LOSS_HINT):
+                    held_loss_line = ui.label("").classes("rz-hint")
+                    held_loss_note = ui.label("").classes("rz-hint")
+                    held_loss_chart = ui.echart(held_loss_chart_options([], look.palette)).classes("w-full") \
+                        .style("height: 260px")
+                    look.on_change(lambda _: (held_loss_chart.options.update(held_loss_chart_options(
+                        held_loss_chart.options["series"][0]["data"], look.palette)), held_loss_chart.update()))
+            held_loss_card.set_visibility(False)
+
             scores_card = ui.column().classes("w-full")
             with scores_card:
                 with card("Scores", "analytics", SCORES_HINT):
@@ -774,6 +794,7 @@ def build() -> None:
                 metric.set_text("-")
             chart.options["series"][0]["data"] = []
             chart.update()
+            held_loss_card.set_visibility(False)
             drift_chart.options.update(drift_chart_options([], look.palette))
             drift_chart.update()
 
@@ -1412,6 +1433,7 @@ def build() -> None:
                     update_progress(status, name)
                     sync_finetune(status)
                     sync_chart(status)
+                    sync_held_loss(status)
                     sync_scores(status)
                     if not view["samples_busy"] and len(view["samples_built"]) < len(status.get("samples") or []):
                         view["samples_busy"] = True
@@ -1471,6 +1493,18 @@ def build() -> None:
             view["chart_key"] = key
             chart.options["series"][0]["data"] = losses
             chart.update()
+
+        def sync_held_loss(status: dict) -> None:
+            info = status.get("held_loss") if isinstance(status.get("held_loss"), dict) else {}
+            points = info.get("points") if isinstance(info.get("points"), list) else []
+            note = str(info.get("note") or "")
+            held_loss_card.set_visibility(bool(points or note))
+            held_loss_line.set_text("Measured on: " + ", ".join(str(s) for s in info.get("songs") or []))
+            held_loss_note.set_text(note)
+            held_loss_note.set_visibility(bool(note))
+            if points != held_loss_chart.options["series"][0]["data"]:
+                held_loss_chart.options["series"][0]["data"] = points
+                held_loss_chart.update()
 
         back_btn.on_click(back_to_current)
         open_btn.on_click(lambda: open_path(view["dir"], None) if view["dir"] else None)

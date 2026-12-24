@@ -55,8 +55,16 @@ apps/RulZ-AI-Trainer-Optimizer/
     diagnose.py                  # run -> flaws -> fixes -> next config
     lineage.py                   # which run a next config came from (exports.jsonl) and the before/after comparison
     estimate.py                  # training time and vast.ai cost from the user's earlier runs
+    races.py                     # what each race compared and what its two seeds said (races.json)
+    heldout.py                   # the trainer's held-out photo results (region_sweep*.jsonl)
+    photos.py                    # the training photos behind "memorized" and where they are on this PC (photo_folders.json)
+    people.py                    # the people Recommend was pressed for (people.json)
+    readiness.py                 # the "Ready to train?" summary of the page's own checks (pure)
     marks.py                     # the user's own Good / OK / Bad mark per run (marks.json)
+    flaws.py                     # the flaws the user ticked per run, and whether they looked at it (flaws.json)
+    jsonstore.py                 # safe reading and writing of the app's small JSON files
     yourruns.py                  # the user's runs as evidence: best run per model + subject, its recipe (override layer)
+    otherpeople.py               # hints and recipes from marked runs of other people
     gaps.py                      # where the knowledge of each model is thin
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
     advisor.py                   # run Claude Code / Codex / Grok Build / Antigravity read-only (optionally with images)
@@ -476,6 +484,11 @@ def compare(parent: Run, child: Run, record=None) -> Comparison
     # verdict "Better: ..." / "Worse: ..." when |delta combined| >= max(4, half the widest seed spread of the two best
     # points), "Too close to call: ...", or a plain line for no probes / different scales; " The new run is still going."
     # is appended for an unfinished child
+def flaw_results(parent, child, record=None, parent_flaws=None, child_flaws=None, kinds=None) -> list[FlawResult]
+    # one per flaw fixed, detected or ticked in either run: gone | still there | new | not reviewed | cannot be judged.
+    # An unticked flaw is absent only in a run marked as looked at (flaws.looked_at); one found by numbers is gone only
+    # when the other run measured every signal that showed it (Finding.evidence['signals'], SIGNAL_LACKS). Never gone in
+    # a run that is unfinished, failed or was stopped early (runs.stopped_early)
 
 # estimate.py
 @dataclass class RunSpeed: path: Path; arch: str; seconds_per_step: float; resolution: int | None;
@@ -490,6 +503,36 @@ def estimate(arch, steps, resolution, batch_size, target, speeds, instances=None
     # median seconds per step of earlier runs of the model (the target's own kind first, same resolution and batch size
     # when any) x steps; seconds None and "No estimate yet: ..." when there is no run; vast cost = hours x the
     # cheapest / dearest enabled instance with a price. Model download and loading are not counted (a note)
+
+# jsonstore.py   (marks.json, flaws.json, races.json, people.json)
+class Store(path: Callable, parse_entry)         # .load() (a damaged file reads as {}), .change(edit) (atomic write under
+    # a lock; a damaged file is moved aside as <name>.unreadable-<time>.json; a locked one raises StoreUnreadable)
+
+# flaws.py   (settings.config_dir()/flaws.json: {marks key: {ticked, reviewed, seen: {step, finished}, job, folder, time}})
+def get(key) -> dict | None                      # OSError when the file cannot be read (not the same as no ticks)
+def change(key, ticks=None, reviewed=None, job='', folder='', seen=None) -> None   # only what is given changes
+def change_later(...) -> Future; def after_saves(fn, *args)   # one worker, in click order
+def looked_at(entry, run) -> bool                # false once the run finished or trained further after the look
+
+# heldout.py   (region_sweep.jsonl; in a race region_sweep.race<i>.jsonl, by each row's config)
+def growing_gap(rows) -> dict | None             # the trainer's rule (runreport.growing_gap): of the region whose gap grew
+    # most, rise >= 15 and end >= 15 points. first and late rows are never judged. runs.Run.sweeps holds the rows
+def peak(rows) -> tuple[int, float] | None       # where the held-out subject was learned best
+# diagnose.usable_step(run): the best combined probe that step_problems(run, point) does not rule out (copy, body, prompt);
+# checks_made(point): what was measured. shorter_run(...): Proposal.unticked; hidden when changes_schedule(ticked keys)
+
+# photos.py   (settings.config_dir()/photo_folders.json: {dataset name, or "name @ run path" for a common name: folder})
+def build(run) -> Report                         # photos of the probes diagnose.is_copying counts; pairs and loss results
+def locate(report, known, picked) -> list[Found] # looks only inside known (scanned, saved) and picked folders: the run's
+    # own folder, then the picked one, then a known one of the same name (never a common_name, never when the own folder is
+    # here). A run's files are untrusted: paths are compared as text, network paths refused, pictures served as thumbnails
+    # under random ids (/run-photo/{id}). ui/photos_section.py draws it
+
+# people.py   (settings.config_dir()/people.json: {id: {name, folders, trigger, model, variant, goal, focus, target, vram_gb,
+#              base_config, time}}; the same person = the same trigger and folders). ui/people_card.py. Picking one clears the
+#              scan, recommendation, export, undo and results of the person before, and drops their late answers
+# readiness.py   assess(...) -> Report(level, line, items): FIX / LOOK / NONE from results the page already has; every check
+#              that is not done and current is named, limits come from the scan and the model's rules. ui/ready_card.py
 
 # marks.py   (settings.config_dir()/marks.json: {key: {mark, folder, job, started, time}})
 MARKS = ('good', 'ok', 'bad'); MARKS_NAME = "marks.json"; FOLDER_PREFIX = "folder:"; RUN_TIME_SEP = "@"
@@ -510,6 +553,12 @@ def set_mark(key, mark | None, *, folder='', job='', started=None, path=None, re
     # (marks.unreadable-<time>.json) before the write
 def get_mark(key, path=None) -> str | None
 def load_marks(path=None) -> dict                # {} for a missing, damaged or unreadable file (never moves it)
+
+# otherpeople.py   (from the same history and marks; advice only)
+def collect(history, marks, model_id, trigger, folders) -> Pool  # marked runs of other people, one number per person;
+    # Pool.others: runs yourruns.evidence leaves out although they share a placeholder trigger. When in doubt two runs are
+    # one person; a run of several people (datasets' triggers, else folder words) joins nobody and is not used
+def hints(pool, current) -> list[Hint]           # MIN_PEOPLE = 2 with Good runs, and a larger share than in Bad runs
 
 # yourruns.py   (advice only: recommend() is unchanged; apply_recipe is the override layer the UI calls on a click)
 COPYABLE = ('optimizer', 'learning_rate', 'lr_scheduler', 'lr_min_factor', 'warmup_steps', 'adam_beta2',
@@ -630,6 +679,10 @@ def race_config(cfg, rows, seed=None) -> tuple[dict, list[str]]
     # bad rows
 def second_seed(seed) -> int                     # 1234 after 42, else 42
 def race_cost(rows, steps) -> int                # rows x steps
+def pair_candidates(run, others, linked=None) -> list   # the other seed's runs, nearest in time first: same rows, model,
+    # settings and dataset folders (full path); a local and a rented-machine run only when races.json links them
+def joint_verdict(a, b) -> JointVerdict          # per row: ahead / behind only when both seeds say so, else too close,
+    # seeds disagree or no verdict. unfinished_reason(run, verdict, error): why a seed cannot count yet (a stopped run too)
 def race_verdict(run) -> RaceVerdict | None      # per row: mean ProbePoint.combined from step steps/2 on; reference
     # current (else the first row); ruler max(4, |twin - reference|); ahead / behind / too close to call / not enough
     # probes yet / left the race; None without two named rows; the text always says one seed and names the second.
@@ -637,6 +690,13 @@ def race_verdict(run) -> RaceVerdict | None      # per row: mean ProbePoint.comb
     # rows are always compared only up to the last step every row with second-half probes has reached. When the
     # reference row was dropped there is no verdict; a dropped second-seed twin is not used as the ruler.
     # race_config also sets race_drop_drift 0, so no row leaves early.
+
+# races.py   (settings.config_dir()/races.json, one entry per saved or queued race; stays on this PC)
+# {model, subject, folders, key, current, sides: {row: {setting: value}}, rows, steps, seeds: {seed: {job, queued, unclear}},
+#  race_job, queue, config2, config2_sha, dismissed, time, outcome: {ahead, behind, close, disagree, gaps, ...}}
+# latest(...): the newest race by when it was made, with same_person True / False / None (None: only rented-machine folders,
+# it cannot be told). changes / apply_side: the winner's settings as RaceChoice (origin "race_side"), only when the page's
+# value is the one the race compared. pending second seeds are offered only while the saved config's fingerprint fits.
 
 # flawspot.py   (AI flaw spotting; nothing here sends anything by itself)
 # On the user's opt-in for each ask (a confirm dialog, nothing remembered, off by default), up to 6 probe or sample
