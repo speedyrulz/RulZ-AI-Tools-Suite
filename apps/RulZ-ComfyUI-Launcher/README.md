@@ -37,12 +37,16 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
 - **Options** that exclude each other (for example `--highvram` and `--lowvram`) switch each other off. The list is read
   from your own ComfyUI install, so it stays correct after an update (**Re-read from ComfyUI**).
 - **Import from ~/.bashrc** finds the variables your terminal sets (CUDA paths and the like) and adds them, because a
-  server started from the launcher does not read `~/.bashrc`. The import and the bash commands are for WSL only.
+  server started from the launcher does not read `~/.bashrc`. A variable that is already in the table gets the new
+  value where it is; new ones are added at the end. The import and the bash commands are for WSL only.
 - **Log:** progress bars update in place and error lines are red. **Ctrl+F** searches (Enter and Shift+Enter move to the
   next and previous match), **Save log...** writes what it shows to a text file.
 - **Restart if it crashes** never restarts after a Stop you pressed, after a clean exit, or when a start check failed
   (folder, Python, port, GPU). A restart uses the settings the server was started with. It is refused (with the reason in
   the log) when a normal start would have asked a question: a conflict on a port or GPU, an option error, or low RAM.
+- **Options a new ComfyUI no longer has.** When a start fails on one (typically after a ComfyUI update), the log names it
+  and says to untick it under **ComfyUI options** (or remove it from **Extra arguments**). The launcher then reads that
+  install's option list again and does not restart the server, as it would fail the same way.
 - **Server status** is read from the server's own queue every 5 seconds (every 15 while the window is hidden in the
   tray). An idle server shows, for example, "Idle · 14.2 GB". The header of the selected server adds, for each card, how
   much memory this server holds and how much of the card is free. These are different numbers: the first is what this
@@ -141,7 +145,7 @@ The **Command** box always shows what will run.
 | Wait for a clean stop | How long a server gets after Ctrl+C before it is forced. Default 10 s (1 to 300). |
 | Log lines kept per instance | Default 5000 (200 to 200000). |
 | Closing the window keeps the launcher in the tray | The close button hides the window; **Exit** in the tray menu quits. Also **Close to tray** in the tray icon's menu. Off by default. |
-| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. They need the notification area. |
+| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning before an idle stop. They need the notification area. |
 | Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Start a new file after, Keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Let programs on this PC control the launcher, Port, Token | The HTTP [control service](#control-service). Off by default; port 8799. |
@@ -185,6 +189,9 @@ When no launcher is running:
 - `--start` and `--status` start one in the tray.
 - `--stop` and `--stop-all` do not. They end with 0 when nothing runs, and with 5 when the closed launcher left a server
   running that may still be up ([Servers that keep running](#servers-that-keep-running)): start the launcher, then stop it again.
+
+`--stop` and `POST /stop` also reach a running server whose configuration was deleted ("(configuration deleted)" in the
+status), by its name or id. `--start` does not.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -421,7 +428,7 @@ RAM reading, no status, no log file).
 
 **Its configuration was deleted meanwhile:** it has no line in the list, but `rcl --status` and `GET /status` show it as
 `<name> (configuration deleted)`, the tray tip as `<name> (detached, configuration deleted)`, and a tray message says so.
-**Stop all** stops it. It is never stopped by itself.
+**Stop all** stops it, as does `rcl --stop` (or `POST /stop`) with its name or id. It is never stopped by itself.
 
 </details>
 

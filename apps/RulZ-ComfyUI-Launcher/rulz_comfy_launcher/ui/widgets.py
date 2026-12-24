@@ -576,7 +576,7 @@ class GpuSelector(QWidget):
         self._mode_buttons: dict[str, QRadioButton] = {}
         for mode, text, tip in (
             (GPU_SELECT, "Selected GPUs", "ComfyUI only sees the cards ticked below (--cuda-device)."),
-            (GPU_AUTO, "All GPUs", "No GPU selection is passed. ComfyUI in WSL then sees every card."),
+            (GPU_AUTO, "All GPUs", "No GPU selection is passed, so ComfyUI sees every card."),
             (GPU_CPU, "CPU only", "Run everything on the CPU (--cpu). Slow."),
             (GPU_LEAST, "Least used",
              "Picks the card with the most free memory when the server starts, skipping cards other "

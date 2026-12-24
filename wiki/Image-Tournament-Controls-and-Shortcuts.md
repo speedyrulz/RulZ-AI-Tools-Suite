@@ -4,12 +4,16 @@
 |---|---|---|
 | Keep left image | **Keep Left** | `←`, `A`, `1` |
 | Keep right image | **Keep Right** | `→`, `D`, `2` |
+| Keep both for the next round | **More > Keep both** (**Keep both** in the new look) | `↑`, `B` |
+| Decide this pair later in the round | **More > Decide later** (**Decide later** in the new look) | `↓`, `L` |
 | Undo last pick | **Undo** | `Ctrl+Z`, `Backspace` |
 | Zoom both images | Mouse wheel (zooms toward the cursor) | `+` / `-` (zoom toward the middle of each pane) |
 | Pan both images | Click and drag | |
 | Reset zoom and position | Double-click, or **Fit** | `F`, `0`, `Home` |
 | Switch side by side / split | **Side by Side**, **Split** | `V` or `S` |
 | Move the split divider | Drag the red divider | |
+| Flip view | **More > Flip view** | `X`; then hold `X` to see the other image |
+| Show in Explorer, copy path, copy image | Right-click an image | |
 | Add images | **Add Images…**, or drag and drop | `Ctrl+O` |
 | Add a folder | **Add Folder…**, or drag and drop | `Ctrl+Shift+O` |
 
@@ -35,6 +39,7 @@ From left to right:
 | **Keep zoom** | Keep zoom and position from one match to the next |
 | **Undo** | Undo the last pick |
 | **New Tournament** | Throw away the current tournament and start over. It asks first while matches are left; images that already lost stay where they were moved. |
+| **More** | **Flip view**, **Hide names until there is a champion**, **Decide later** and **Keep both** |
 | **Light mode** | Switch between the dark and light looks |
 | **Try the new UI** | Switch to the new RulZ look (a preview). Your tournament and options stay as they are. |
 
@@ -47,7 +52,7 @@ Since 1.6.0, **Try the new UI** switches to the new RulZ look. The keys above wo
 | Where | What's there |
 |---|---|
 | **Side bar** (left) | The RulZ mark, a ring with the share of matches decided, and at its foot **Help**, the theme (sun or moon) and **Settings** |
-| **Header** | The round and match, how many images and matches are left, and what happens to the image you don't keep. At its right: **Add images**, **Add folder**, **Side by side / Split**, **Fit** and **Undo**. In a narrow window they show only their icons; hover for the name. |
+| **Header** | The round and match, how many images and matches are left, and what happens to the image you don't keep. At its right: **Add images**, **Add folder**, **Side by side / Split / Flip**, **Fit** and **Undo**. In a narrow window they show only their icons; hover for the name. |
 | **Under the images** | **Keep left** and **Keep right**. They light up when you press their key. When the tournament is decided: **Show in Explorer**, **Send to Image Preparer** ([when it's available](Image-Tournament-Troubleshooting-and-FAQ#the-send-to-image-preparer-button-is-missing)) and **New tournament**. |
 | **Settings** panel | What happens to the loser (each choice explained), the Losers folder, *Include subfolders*, *Shuffle*, *Keep zoom between matches*, the theme, **Page size** (a slider from 75% to 110%, 90% until you choose another size), **New tournament** and **Back to the old UI** |
 | **Help** panel | The keys, and how the bracket works |

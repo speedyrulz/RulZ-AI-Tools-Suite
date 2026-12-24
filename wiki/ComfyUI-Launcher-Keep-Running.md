@@ -49,7 +49,7 @@ RAM reading, no status, no log file).
 
 **Its configuration was deleted meanwhile:** it has no line in the list, but `rcl --status` and `GET /status` show it as
 `<name> (configuration deleted)`, the tray tip as `<name> (detached, configuration deleted)`, and a tray message says so.
-**Stop all** stops it. It is never stopped by itself.
+**Stop all** stops it, as does `rcl --stop` (or `POST /stop`) with its name or id. It is never stopped by itself.
 
 </details>
 

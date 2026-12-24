@@ -28,6 +28,7 @@ namespace RulZ.ImageTournament
         NSegmented _viewSwitch;
         NButton _left, _right, _send;
         NText _pickHint;
+        NButton _both, _later;
         SidePanel _settingsPanel, _helpPanel, _openPanel;
         Control _panelOpener;
         bool _syncing;
@@ -38,7 +39,7 @@ namespace RulZ.ImageTournament
         NText _folderLabel, _folderHint;
         NField _folder;
         NButton _browse;
-        NCheck _subfolders, _shuffle, _keepZoom;
+        NCheck _subfolders, _shuffle, _keepZoom, _blind;
         NSegmented _themeSwitch;
         NSlider _pageSlider;
         NText _pageHint;
@@ -192,12 +193,13 @@ namespace RulZ.ImageTournament
             _addImages.Click += delegate { Form.AddImagesDialog(); };
             _addFolder = HeaderButton("Add folder", "folder-plus", "Add every image in a folder (Ctrl+Shift+O)");
             _addFolder.Click += delegate { Form.AddFolderDialog(); };
-            _viewSwitch = new NSegmented("Side by side|columns-2", "Split|square-split-horizontal");
+            _viewSwitch = new NSegmented("Side by side|columns-2", "Split|square-split-horizontal", "Flip|arrow-left-right");
             _viewSwitch.SetTip(0, "Side by side: the two images next to each other (V)", _tips);
             _viewSwitch.SetTip(1, "Split: the images overlap with a divider you can drag (V)", _tips);
+            _viewSwitch.SetTip(2, "Flip: one image at a time in the same spot. Hold X to see the other one (X)", _tips);
             _viewSwitch.SelectedChanged += delegate
             {
-                if (!_syncing) Form.SetMode(_viewSwitch.SelectedIndex == 1 ? ViewMode.Split : ViewMode.SideBySide);
+                if (!_syncing) Form.SetMode(_viewSwitch.SelectedIndex == 2 ? ViewMode.Flip : _viewSwitch.SelectedIndex == 1 ? ViewMode.Split : ViewMode.SideBySide);
             };
             _fit = HeaderButton("Fit", "maximize", "Fit both images in view again (F or double-click)");
             _fit.Click += delegate { Form.FitView(); };
@@ -268,7 +270,12 @@ namespace RulZ.ImageTournament
             _tips.SetToolTip(_send, "Open the champion in RulZ " + SendTo.ReceiverName + ". The RulZ AI Tools Suite launcher asks you first. The picture is not changed.");
             _send.Click += delegate { Form.OnSendClick(); };
             _pickHint = new NText { Font = NM.Text(14) };
-            _pickBar.Controls.AddRange(new Control[] { _left, _right, _send, _pickHint });
+            _both = HeaderButton("Keep both", "check-check", "Both images go to the next round; no file is touched (Up or B). Not in the final.");
+            _both.Click += delegate { Form.KeepBoth(); };
+            _later = HeaderButton("Decide later", "clock", "Put this pair at the end of the round (Down or L). Not for the round's last match.");
+            _later.Click += delegate { Form.DecideLater(); };
+            _both.Visible = _later.Visible = false;
+            _pickBar.Controls.AddRange(new Control[] { _left, _both, _later, _right, _send, _pickHint });
             _pickBar.Layout += delegate { LayoutPickBar(); };
         }
 
@@ -280,6 +287,17 @@ namespace RulZ.ImageTournament
             _right.Bounds = new Rectangle(_pickBar.Width - pad - bw, y, bw, h);
             int middleX = _left.Visible ? _left.Right + NM.Px(16) : pad;
             int middleW = (_right.Visible ? _right.Left - NM.Px(16) : _pickBar.Width - pad) - middleX;
+            if (_both.Visible)
+            {
+                int gap = NM.Px(8);
+                Size b = _both.SizeFor(false), l = _later.SizeFor(false);
+                bool iconOnly = b.Width + gap + l.Width > middleW;
+                if (iconOnly) { b = _both.SizeFor(true); l = _later.SizeFor(true); }
+                _both.IconOnly = _later.IconOnly = iconOnly;
+                int x = middleX + (middleW - b.Width - gap - l.Width) / 2;
+                _both.Bounds = new Rectangle(x, (_pickBar.Height - b.Height) / 2, b.Width, b.Height);
+                _later.Bounds = new Rectangle(x + b.Width + gap, (_pickBar.Height - l.Height) / 2, l.Width, l.Height);
+            }
             if (_send.Visible)
             {
                 Size s = _send.GetPreferredSize(Size.Empty);
@@ -287,7 +305,7 @@ namespace RulZ.ImageTournament
             }
             Size hs = _pickHint.GetPreferredSize(new Size(Math.Max(10, middleW), 0));
             int hy = _send.Visible ? _send.Bottom + NM.Px(4) : (_pickBar.Height - hs.Height) / 2;
-            _pickHint.Visible = !_send.Visible && middleW > NM.Px(120);
+            _pickHint.Visible = !_send.Visible && !_both.Visible && middleW > NM.Px(120);
             _pickHint.Bounds = new Rectangle(middleX + (middleW - hs.Width) / 2, hy, hs.Width, hs.Height);
         }
 
@@ -346,6 +364,9 @@ namespace RulZ.ImageTournament
             _keepZoom = s.Add(new NCheck { Text = "Keep zoom between matches", Hint = "Keeps the zoom and position from one match to the next, to compare the same detail across similar shots." }, 8);
             _keepZoom.CheckedChanged += delegate { if (!_syncing) Form.SetKeepZoom(_keepZoom.Checked); };
 
+            _blind = s.Add(new NCheck { Text = "Hide names until there is a champion", Hint = "Hides the file names and sizes during a match, so they can't sway you. Images you add are shuffled; turned on before the first pick, it shuffles the ones already here too." }, 8);
+            _blind.CheckedChanged += delegate { if (!_syncing) Form.SetBlind(_blind.Checked); };
+
             Section(s, "Look", null, 28);
             s.Add(new NText { Text = "Theme", Font = NM.Text(16), Tone = NTone.Text }, 8);
             _themeSwitch = s.Add(new NSegmented("Dark|moon", "Light|sun"), 6);
@@ -387,12 +408,16 @@ namespace RulZ.ImageTournament
             {
                 new[] { "Keep the left image", "← or A or 1" },
                 new[] { "Keep the right image", "→ or D or 2" },
+                new[] { "Keep both for the next round", "↑ or B" },
+                new[] { "Decide this pair later in the round", "↓ or L" },
                 new[] { "Undo the last pick", "Ctrl+Z or Backspace" },
                 new[] { "Zoom both images", "Wheel, + and −" },
                 new[] { "Pan both images", "Drag" },
                 new[] { "Fit them in view again", "Double-click, F, 0 or Home" },
                 new[] { "Side by side or split", "V or S" },
                 new[] { "Move the split line", "Drag the red divider" },
+                new[] { "Flip view", "X, then hold X for the other image" },
+                new[] { "An image's menu", "Right-click it" },
                 new[] { "Add images", "Ctrl+O, or drop them on the window" },
                 new[] { "Add a folder", "Ctrl+Shift+O" },
                 new[] { "Close this panel", "Esc" },
@@ -410,6 +435,7 @@ namespace RulZ.ImageTournament
             {
                 "Images are paired in order: 1 v 2, 3 v 4, 5 v 6. When every match of a round is decided, the winners meet in the same order in the next round, until one champion is left.",
                 "With an odd number of images, the last one goes through without a match (a bye). In the next round it goes first, so the same image doesn't get a free pass every round.",
+                "Decide later puts the pair at the end of the round. Keep both sends the two images to the next round; it isn't offered in the final. Neither touches a file or counts as a decided match, and Undo takes both back.",
                 "Images you add during a tournament join the end of the current round. Images you add after the champion is decided challenge the champion.",
                 "Undo works after Move to a Losers folder and Leave in place: the image comes back into its match. After recycling or deleting it isn't available.",
                 "Your progress is saved a moment after every pick. If you close the app during a tournament, it offers to resume it next time.",
@@ -523,7 +549,8 @@ namespace RulZ.ImageTournament
                 _subfolders.Checked = Form.Subfolders;
                 _shuffle.Checked = Form.Shuffle;
                 _keepZoom.Checked = Form.KeepZoom;
-                _viewSwitch.SelectedIndex = Form.Mode == ViewMode.Split ? 1 : 0;
+                _blind.Checked = Form.Blind;
+                _viewSwitch.SelectedIndex = Form.Mode == ViewMode.Flip ? 2 : Form.Mode == ViewMode.Split ? 1 : 0;
                 _themeSwitch.SelectedIndex = Theme.IsLight ? 1 : 0;
                 _pageSlider.Value = PagePercent;
             }
@@ -579,7 +606,7 @@ namespace RulZ.ImageTournament
                 _right.Icon = "chevron-right";
                 _left.Kind = _right.Kind = NKind.Outline;
                 _right.IconAfter = true;
-                _pickHint.Text = "← or A · → or D · Ctrl+Z undoes";
+                _pickHint.Text = "";
                 _ring.SetProgress(s.MatchesPlayed, s.TotalMatches, false);
             }
             else if (s.Champion != null)
@@ -607,6 +634,9 @@ namespace RulZ.ImageTournament
             bool empty = s.IsEmpty;
             _left.Visible = _right.Visible = !empty;
             _left.Enabled = _right.Enabled = !empty;
+            _both.Visible = _later.Visible = s.HasMatch;
+            _both.Enabled = s.CanKeepBoth;
+            _later.Enabled = s.CanDecideLater;
             _addImages.Kind = empty ? NKind.Primary : NKind.Secondary;
             _undo.Enabled = s.CanUndo;
             _fit.Enabled = !empty;

@@ -24,7 +24,7 @@ says so under the name.
 | GPUs | **Selected GPUs** (`--cuda-device`), **All GPUs** (nothing is passed), **CPU only** (`--cpu`) or **Least used** (see below). With several cards, choose the **Primary** one. |
 | Stop when idle for | Off by default. Stops the server with a normal stop (Ctrl+C) after its queue has been empty for this many minutes (1 to 1440), with a warning one minute before (not when it is set to 1). Time without an answer never counts as idle. A change applies from the next start. |
 | ComfyUI options | Tick an option to pass it. On Windows, quotes around a pasted path are dropped. Options that exclude each other (for example `--highvram` and `--lowvram`) switch each other off. You can search the list and show only the ticked ones. **Re-read from ComfyUI** asks your install which options it has: use it after updating ComfyUI. |
-| Environment | Names and values, applied from top to bottom. In WSL, `$NAME` and `${NAME}` are replaced by bash; write `\$` for a literal dollar sign. On Windows every value is literal: `%NAME%` and `$NAME` are not replaced. **Import from ~/.bashrc** adds the variables your terminal sets (CUDA paths and the like), because a server started from the launcher does not read `~/.bashrc`. |
+| Environment | Names and values, applied from top to bottom. In WSL, `$NAME` and `${NAME}` are replaced by bash; write `\$` for a literal dollar sign. On Windows every value is literal: `%NAME%` and `$NAME` are not replaced. **Import from ~/.bashrc** adds the variables your terminal sets (CUDA paths and the like), because a server started from the launcher does not read `~/.bashrc`. A variable that is already in the table gets the new value where it is; only new ones are added at the end. |
 | Commands to run first | Bash lines run in the ComfyUI folder after the environment is set. WSL only. |
 | Extra arguments | Added at the end of the command, split into words as in a terminal. In WSL a word that starts with `~/` is your home folder, here and in option values. Other shell features (`$NAME`, `*`) are passed as text. |
 
@@ -36,7 +36,8 @@ With **Restart if it crashes**, a restart uses the settings the server was start
 
 - a **Stop** you pressed,
 - a clean exit,
-- a start check that failed (folder, Python, port, GPU).
+- a start check that failed (folder, Python, port, GPU),
+- a start that failed on an option ComfyUI does not know (the log names it).
 
 It is skipped when something would normally ask you first: low RAM, two servers on one GPU, or a warning from the
 checks.

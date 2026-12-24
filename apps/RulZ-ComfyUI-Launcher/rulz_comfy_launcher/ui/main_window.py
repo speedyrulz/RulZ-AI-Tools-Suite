@@ -7,6 +7,7 @@ import os
 import socket
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
 from .. import APP_NAME, __version__, control, httpcontrol, startup, winlaunch, winmem, wsl, wslmem
 from ..comfyapi import ServerStatus, StatusPoller
 from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
-                       launch_signature, page_url, parse_env_dump, preview_command, resolve_least_gpu,
+                       launch_signature, merge_env, page_url, parse_env_dump, preview_command, resolve_least_gpu,
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
 from ..detachedrun import DetachedRecords, config_scope, records_path
@@ -638,6 +639,7 @@ class MainWindow(QMainWindow):
         self.manager.output.connect(self._on_output)
         self.manager.ready.connect(self._on_ready)
         self.manager.crashed.connect(self._on_crashed)
+        self.manager.unknown_option.connect(self._on_unknown_option)
         self.manager.restart_scheduled.connect(self._on_restart_scheduled)
         self.manager.restart_gave_up.connect(self._on_restart_gave_up)
         self.manager.restart_refused.connect(self._on_restart_refused)
@@ -992,7 +994,8 @@ class MainWindow(QMainWindow):
             return
         self._orphans_told.add(inst.profile_id)
         text = (f"'{inst.profile.name}' keeps running (port {inst.profile.port}), but its configuration was "
-                "deleted, so it is not in the list. Stop all (or rcl --stop-all) stops it.")
+                "deleted, so it is not in the list. Stop all (or rcl --stop-all, or rcl --stop with its name) "
+                "stops it.")
         self._log_launcher(inst.profile_id, text)
         self.statusBar().showMessage(text, 30000)
         self._tray_notice(text)
@@ -1668,6 +1671,10 @@ class MainWindow(QMainWindow):
     def control_profiles(self) -> list[Profile]:
         return list(self.store.profiles)
 
+    def control_orphans(self) -> list[Profile]:
+        """Running servers whose configuration was deleted, under their instance's id: they can be stopped."""
+        return [replace(inst.profile, id=inst.profile_id) for inst in self._orphans()]
+
     def _unattended_gpus(self, profiles: list[Profile]) -> list:
         """GPU readings for a start nobody is watching. In the tray the monitor is stopped and its readings
         are old, and right after start-up it has none yet: then one fresh reading is taken. A reading that
@@ -1803,7 +1810,7 @@ class MainWindow(QMainWindow):
         for inst in self._orphans():
             # A re-attached server whose configuration was deleted: listed so it can be seen and stopped.
             entries.append(self._status_entry(
-                inst.profile_id, f"{inst.profile.name} (configuration deleted)", inst.profile.port,
+                inst.profile_id, inst.profile.name + control.ORPHAN_SUFFIX, inst.profile.port,
                 inst.url or instance_url(inst.profile), False))
         return entries
 
@@ -1944,6 +1951,10 @@ class MainWindow(QMainWindow):
 
     def _on_crashed(self, profile_id: str, code: int):
         self.notifier.crashed(self._profile_name(profile_id), code)
+
+    def _on_unknown_option(self, profile_id: str):
+        """ComfyUI refused an option at start, typically after an update: read its option list again."""
+        self._request_catalog(self.store.find(profile_id), False)
 
     def _on_restart_scheduled(self, profile_id: str, try_number: int, max_tries: int):
         self.notifier.restarting(self._profile_name(profile_id), try_number, max_tries)
@@ -2337,8 +2348,7 @@ class MainWindow(QMainWindow):
                              f"Add these {len(found)} variables to '{profile.name}'?\n"
                              f"Variables with the same name are replaced.\n\n{listing}", "Add variables"):
             return
-        names = {name for name, _value in found}
-        profile.env = [pair for pair in profile.env if pair[0] not in names] + found
+        profile.env = merge_env(profile.env, found)
         if profile is self._current:
             self.editor.reload_env()
             self._on_profile_edited()

@@ -37,9 +37,16 @@ The status line at the bottom of the window shows the round, which match you're 
 - Images you add **after** a champion is decided challenge the champion.
 - Images that are already in the tournament are skipped.
 
+## When you can't choose
+
+- **Decide later** (`↓` or `L`) puts the pair at the end of the round. An image with a bye keeps it. It is off for the round's last match.
+- **Keep both** (`↑` or `B`) sends both images to the next round. They may meet again later. It is off in the final.
+
+Neither touches a file or counts as a decided match, and **Undo** takes both back. The change is saved before it takes effect; if it can't be saved, the app says so and nothing changes.
+
 ## Undo
 
-**Undo** (`Ctrl+Z` or `Backspace`) steps back one match at a time, up to 500 picks. With *Move to Losers folder* or *Leave in place*, it also puts the image back where it was. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it, because the app can't bring that file back. See [Options and Settings](Image-Tournament-Options-and-Settings).
+**Undo** (`Ctrl+Z` or `Backspace`) steps back one match at a time, up to 500 picks. With *Move to Losers folder* or *Leave in place*, it also puts the image back where it was. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it, because the app can't bring that file back. If you deleted the image from the Losers folder yourself, the app asks whether to undo the pick without that image; earlier picks can then be undone as usual. See [Options and Settings](Image-Tournament-Options-and-Settings).
 
 The undo history lasts until you close the app. After you resume a saved tournament, picks made before closing can't be undone (with *Move to Losers folder*, move the file back yourself).
 
