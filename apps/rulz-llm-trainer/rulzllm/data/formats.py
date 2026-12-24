@@ -52,6 +52,9 @@ REFUSE_NO_MESSAGES = "no messages list"
 REFUSE_BAD_MESSAGE = "a message is not an object with a role"
 REFUSE_BAD_TOOLS = "tools is not a list"
 REFUSE_PARTS = "a message has content that is not text (an image, audio or another part)"
+REFUSE_NOT_TEXT = "a message's content is not text (a number or an object)"
+REFUSE_EMPTY_ANSWER = "the answer is empty or missing"
+REFUSE_NAME = "the file name is not UTF-8"
 REFUSE_SURROGATE = "text with a broken character (half of an emoji: a lone surrogate)"
 REFUSE_BAD_ARGS = "a tool call's arguments are not a JSON object"  # the RE kit's wording
 REFUSE_SHAREGPT = "not a ShareGPT row (conversations of {from, value})"
@@ -107,6 +110,15 @@ class SourceRead:
     def refuse(self, where: int | str, reason: str) -> None:
         self.refused[reason] += 1
         self.refused_rows.append((where, reason))
+
+
+def _loads(text: str):
+    """json.loads, with ValueError for nesting too deep to read as well: a model caught in a loop writes thousands of
+    "[", and Python's RecursionError is no ValueError, so one such row would end the build."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
 
 
 # ----------------------------------------------------------------------------------------------- detection
@@ -190,7 +202,7 @@ def first_task_row(file: Path) -> int | None:
                 if "task" not in line and "\\u00" not in line:
                     continue
                 try:
-                    if has_task(json.loads(line)):
+                    if has_task(_loads(line)):
                         return i
                 except ValueError:
                     continue
@@ -248,7 +260,7 @@ def _head_rows(file: Path) -> list[dict] | None:
                         return None
                     first = False
                 try:
-                    obj = json.loads(line)
+                    obj = _loads(line)
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
@@ -274,7 +286,7 @@ def _read_manifest(folder: Path) -> dict | None:
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig") or "null")
+        data = _loads(path.read_text(encoding="utf-8-sig") or "null")
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -313,7 +325,7 @@ def iter_json_rows(file: Path):
     except UnicodeDecodeError:
         raise DataError(f"{file}: {REFUSE_NOT_UTF8}") from None
     try:
-        items = json.loads(text)
+        items = _loads(text)
     except ValueError:
         # not one array: a JSONL file whose first row is itself an array (or a broken array). By lines when any
         # line parses; else the one refusal of the whole file, as before
@@ -337,7 +349,7 @@ def _json_lines(lines):
         if not line:
             continue
         try:
-            yield i, json.loads(line), None
+            yield i, _loads(line), None
         except ValueError:
             yield i, None, REFUSE_JSON
 
@@ -349,11 +361,24 @@ def content_hash(obj) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+def hash_problem(obj) -> str | None:
+    """The refusal reason of a row content_hash cannot hash, or None."""
+    try:
+        content_hash(obj)
+    except UnicodeEncodeError:
+        return REFUSE_SURROGATE
+    except RecursionError:  # just under the parser's limit
+        return REFUSE_JSON
+    return None
+
+
 def read_source(path: str | Path, kind: str = "auto", detect: str = "head") -> SourceRead:
     """Read one configured source. Rows that cannot be used are counted in `refused` by reason and listed in
     `refused_rows`; the rest come back as Rows (chat kinds) or TextDocs (text)."""
     resolved, file, task_row = _resolve(path, kind, detect)
     p = Path(path)
+    if resolved != "text" and not _utf8(file.name):
+        raise DataError(f"{ascii(str(file))}: {REFUSE_NAME}; rename the file")
     if resolved == "text":
         return _read_text(p, file, detected=kind == "auto")
     src = SourceRead(path=p, file=file, name=file.name, kind=resolved, detected=kind == "auto",
@@ -377,14 +402,14 @@ def read_source(path: str | Path, kind: str = "auto", detect: str = "head") -> S
             src.refuse(index, out)
             continue
         messages, tools, meta = out
-        fixed = fix_tool_calls(messages)
+        fixed = REFUSE_EMPTY_ANSWER if empty_answer(messages) else fix_tool_calls(messages)
         if isinstance(fixed, str):
             src.refuse(index, fixed)
             continue
         try:
             row_hash = content_hash(obj)
-        except UnicodeEncodeError:
-            src.refuse(index, REFUSE_SURROGATE)
+        except (UnicodeEncodeError, RecursionError):
+            src.refuse(index, hash_problem(obj))
             continue
         task = meta.get("task") if resolved == "re" else None
         src.rows.append(Row(index=index, messages=fixed, tools=tools, meta=meta,
@@ -394,12 +419,23 @@ def read_source(path: str | Path, kind: str = "auto", detect: str = "head") -> S
     return src
 
 
+def _utf8(name: str) -> bool:
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _read_text(path: Path, target: Path, *, detected: bool) -> SourceRead:
     files = text_files(target) if target.is_dir() else [target]
     src = SourceRead(path=path, file=target, name=target.name, kind="text", detected=detected)
     for i, f in enumerate(files):
         src.read += 1
         name = f"{target.name}/{f.relative_to(target).as_posix()}" if target.is_dir() else f.name
+        if not _utf8(name):  # Linux, a folder unpacked from an old archive
+            src.refuse(name.encode("utf-8", "backslashreplace").decode("utf-8"), REFUSE_NAME)
+            continue
         try:
             text = f.read_bytes().decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -429,7 +465,7 @@ def _tools(row: dict) -> list | None | str:
     tools = row.get("tools")
     if isinstance(tools, str):  # some ShareGPT variants keep the tool list as a JSON string
         try:
-            tools = json.loads(tools) if tools.strip() else None
+            tools = _loads(tools) if tools.strip() else None
         except ValueError:
             return REFUSE_BAD_TOOLS
     if tools in (None, [], ""):
@@ -440,7 +476,8 @@ def _tools(row: dict) -> list | None | str:
 def plain_messages(messages: list[dict]) -> list[dict] | str:
     """Messages in the one form every chat template renders, or the refusal reason. Content given as a list of text
     parts is joined into one string, because Qwen3's template renders anything but a string as nothing (the row would
-    train an empty answer); a list with any other part is refused. A `developer` message that opens a conversation
+    train an empty answer); a list with any other part is refused, and so is content that is a number or an
+    object. A `developer` message that opens a conversation
     without a system message becomes the system message: it is the newer OpenAI name for it, which most templates drop
     or refuse. The input is not modified; probes and preference pairs go through here too."""
     out = []
@@ -451,10 +488,22 @@ def plain_messages(messages: list[dict]) -> list[dict] | str:
                    for p in content):
                 return REFUSE_PARTS
             m = {**m, "content": "".join(p["text"] for p in content)}
+        elif not isinstance(content, (str, type(None))) and not (m.get("role") == "tool" and isinstance(content, dict)):
+            return REFUSE_NOT_TEXT  # (a tool's answer as an object: some templates render it)
         out.append(m)
     if out and out[0].get("role") == "developer" and not any(m.get("role") == "system" for m in out):
         out[0] = {**out[0], "role": "system"}
     return out
+
+
+def empty_answer(messages: list[dict]) -> bool:
+    """Whether the last assistant message of a conversation is blank (no text, tool call or reasoning): training on it
+    teaches the model to answer nothing (and with Qwen3's template it is all a plain chat trains). A blank earlier turn
+    is kept."""
+    last = next((m for m in reversed(messages) if m.get("role") == "assistant"), None)
+    return last is not None and not (
+        str(last.get("content") or "").strip() or last.get("tool_calls") or last.get("reasoning_content")
+        or last.get("reasoning") or last.get("thinking"))
 
 
 def any_chat_row(row: dict) -> tuple[list[dict], list | None, dict] | str:
@@ -541,6 +590,9 @@ def fix_tool_calls(messages: list[dict]) -> list[dict] | str:
             args = _parse_args(fn.get("arguments"))
             if args is None:
                 return REFUSE_BAD_ARGS
+            # a JSON string of its own: "\\ud83d" in it is plain ASCII until it is parsed
+            if isinstance(fn.get("arguments"), str) and "\\ud" in fn["arguments"].lower() and hash_problem(args):
+                return REFUSE_SURROGATE
             fn = {**fn, "arguments": args}
             fixed.append({**c, "function": fn} if nested else fn)
         out.append({**m, "tool_calls": fixed})
@@ -554,7 +606,7 @@ def _parse_args(args) -> dict | None:
         if not args.strip():
             return {}
         try:
-            parsed = json.loads(args)
+            parsed = _loads(args)
         except ValueError:
             return None
         return parsed if isinstance(parsed, dict) else None

@@ -847,7 +847,7 @@ def build() -> None:
                     if e["check"]:
                         for line in check_lines(e["check"]):
                             ui.label(line).classes("text-sm rz-num")
-            if not exports and status and status.get("exports"):
+            if not exports and status and isinstance(status.get("exports"), dict):
                 for k, rel in status["exports"].items():
                     path_row(files_box, str(k).replace("_", " ").capitalize(), job_dir, rel)
 

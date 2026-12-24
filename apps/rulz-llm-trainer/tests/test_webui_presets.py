@@ -129,6 +129,9 @@ def test_a_config_with_blank_lists_and_no_clipping_loads(tmp_path):
     assert form["exclude"] == "" and form["held_out_ids"] == "" and form["max_grad_norm"] == 1.0
     assert runconfig.build(form, tmp_path / "x").ok
     assert any("max_grad_norm" in t for t in runconfig.dropped_settings(rcfg.from_dict(raw)))
+    raw["train"] = {"max_grad_norm": float("inf")}  # the other way to write it
+    assert runconfig.form_from_dict(raw)["max_grad_norm"] == 1.0
+    assert any("max_grad_norm" in t for t in runconfig.dropped_settings(rcfg.from_dict(raw)))
 
 
 def test_dropped_settings_names_only_what_is_set_and_differs():
