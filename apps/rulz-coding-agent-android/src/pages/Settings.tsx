@@ -126,6 +126,11 @@ function Notifications() {
         <Switch checked={prefs.waiting} onCheckedChange={(waiting) => void setPrefs({ waiting })} label="When I'm waiting for you" />
       </Field>
       {isNative && (
+        <Field label="Remind me again" hint="After 5 and 15 minutes, if I'm still waiting" inline>
+          <Switch checked={prefs.waiting && prefs.remind} disabled={!prefs.waiting} onCheckedChange={(remind) => void setPrefs({ remind })} label="Remind me again" />
+        </Field>
+      )}
+      {isNative && (
         <Field label="Stay connected in the background" hint="Needed for notifications while you use other apps. Android shows a small ongoing notification for it. Swiping the app out of the recent apps list ends it." inline>
           <Switch checked={prefs.background} disabled={!any} onCheckedChange={(background) => void setPrefs({ background })} label="Stay connected in the background" />
         </Field>

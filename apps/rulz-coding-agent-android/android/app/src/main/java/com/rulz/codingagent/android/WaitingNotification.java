@@ -68,6 +68,9 @@ final class WaitingNotification {
     /** What a waiting notification shows now. */
     private enum Showing { NONE, APP, BUTTONS, SENDING, FALLBACK }
 
+    /** How a reminder went. SENDING: a press on it is being sent (ask again later). GONE: it no longer shows that prompt. */
+    enum Reminded { SOUNDED, SENDING, GONE }
+
     /** A waiting notification with buttons, as the web part asked for it. */
     static final class Buttons {
         /** The notification's id (one per computer). */
@@ -108,6 +111,11 @@ final class WaitingNotification {
             String command = allowHere ? o.getString("command", "") : "";
             return new Buttons(id, computerId, projectPath, promptId, kind, allowHere, command, title, body);
         }
+
+        /** A waiting notification without buttons: only what it says and which prompt it is about. */
+        static Buttons plain(int id, String computerId, String promptId, String title, String body) {
+            return new Buttons(id, computerId, "", promptId, "", false, "", title, body);
+        }
     }
 
     /** One computer's waiting notification. */
@@ -116,6 +124,8 @@ final class WaitingNotification {
         Showing showing = Showing.NONE;
         /** BUTTONS: the prompt shown. */
         Buttons current;
+        /** The prompt the notification is about, however it shows now (also after a press on it failed); null when not known. For remind. */
+        Buttons about;
         /** SENDING, FALLBACK: the press it is about. */
         String showingToken;
         /** The computer it was last shown for: tapping it opens that computer. */
@@ -176,6 +186,7 @@ final class WaitingNotification {
         if (b.promptId.equals(sendingPrompt(s))) return;
         s.showingToken = null;
         s.computerId = b.computerId;
+        s.about = b;
         // Checked here too, under this lock: the background connection may have just stopped (see backgroundStopped).
         if (!ConnectionService.isRunning()) {
             s.current = null;
@@ -183,23 +194,71 @@ final class WaitingNotification {
             NotificationManagerCompat.from(context).notify(s.id, buildPlain(context, b, false));
             return;
         }
-        String key = postedKey(b.id, b.promptId);
-        postedAt.remove(key);
-        postedAt.put(key, SystemClock.elapsedRealtime());
-        trim(postedAt);
+        markPosted(b);
         s.current = b;
         s.showing = Showing.BUTTONS;
         NotificationManagerCompat.from(context).notify(s.id, buildButtons(context, b, false));
     }
 
-    /** Shows a waiting notification without buttons (tap to open, as before 0.18.0). */
-    static synchronized void showPlain(Context context, int id, String computerId, Notification n) {
-        Slot s = slot(id);
+    /** Starts the time in which Allow does nothing (ALLOW_GUARD_MS) again. Always before the post it is for. */
+    private static void markPosted(Buttons b) {
+        // Caller holds the lock.
+        String key = postedKey(b.id, b.promptId);
+        postedAt.remove(key);
+        postedAt.put(key, SystemClock.elapsedRealtime());
+        trim(postedAt);
+    }
+
+    /** Shows a waiting notification without buttons (tap to open, as before 0.18.0). `about`: what it says and its prompt. */
+    static synchronized void showPlain(Context context, Buttons about, Notification n) {
+        Slot s = slot(about.id);
         s.current = null;
+        s.about = about.promptId.isEmpty() ? null : about;
         s.showing = Showing.APP;
         s.showingToken = null;
-        s.computerId = computerId == null ? "" : computerId;
+        s.computerId = about.computerId;
+        NotificationManagerCompat.from(context).notify(about.id, n);
+    }
+
+    /**
+     * Sounds the prompt's notification again. Only one that is still there: swiped away or tapped, it stays away.
+     * With buttons it keeps them (while the background connection runs), and Allow waits its second again. The notice of
+     * a press that failed becomes the plain notification: the question is still open, and only the app can answer it now.
+     *
+     * Posting the same id again sounds, vibrates and pops up again on every Android version, as long as the new one is
+     * neither "only alert once" nor silent. Below Android 8, where there are no channels, it has to ask for the sound itself.
+     */
+    static synchronized Reminded remind(Context context, int id, String promptId) {
+        Slot s = slots.get(id);
+        if (s == null || s.about == null || !s.about.promptId.equals(promptId)) return Reminded.GONE;
+        if (s.showing == Showing.SENDING) return Reminded.SENDING;
+        if (s.showing == Showing.NONE || !listed(context, id)) return Reminded.GONE;
+        boolean buttons = s.showing == Showing.BUTTONS && s.current != null && ConnectionService.isRunning();
+        Notification n;
+        if (buttons) {
+            markPosted(s.current);
+            n = buildButtons(context, s.current, false);
+        } else {
+            s.current = null;
+            s.showing = Showing.APP;
+            s.showingToken = null;
+            n = buildPlain(context, s.about, false);
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) n.defaults |= Notification.DEFAULT_ALL;
         NotificationManagerCompat.from(context).notify(id, n);
+        return Reminded.SOUNDED;
+    }
+
+    /** Whether Android lists the notification now. When it can't tell: no (a reminder must never bring one back). */
+    private static boolean listed(Context context, int id) {
+        try {
+            for (StatusBarNotification n : context.getSystemService(NotificationManager.class).getActiveNotifications()) {
+                if (n.getId() == id) return true;
+            }
+        } catch (RuntimeException e) {
+            // Counts as gone.
+        }
+        return false;
     }
 
     /**
@@ -418,6 +477,7 @@ final class WaitingNotification {
         // Nothing shown, nothing kept (its computer too): a fresh entry is the same as NONE.
         slots.remove(s.id);
         s.current = null;
+        s.about = null;
         s.showing = Showing.NONE;
         s.showingToken = null;
         s.computerId = "";

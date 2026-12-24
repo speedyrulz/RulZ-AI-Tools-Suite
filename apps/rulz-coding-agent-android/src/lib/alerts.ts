@@ -1,5 +1,7 @@
 import type { AgentEvent, PendingPrompt, TimelineItem } from '@shared/types'
+import { baseName } from './format'
 import { detailLine, MAX_ALLOW_DETAIL, waitingButtons, type WaitingButtons } from './notificationAnswer'
+import type { RunEnd } from './runWatch'
 
 // Which agent events become phone notifications. Kept free of the phone's plugins so it can be tested.
 
@@ -8,11 +10,13 @@ export interface AlertPrefs {
   finished: boolean
   /** The agent waits for the owner: a permission request, a question, or a pause. */
   waiting: boolean
+  /** A waiting notification still there after 5 and 15 minutes sounds again (only with `waiting`). */
+  remind: boolean
   /** Keep the connection in the background (needed for both while the app is closed). */
   background: boolean
 }
 
-export const DEFAULT_ALERT_PREFS: AlertPrefs = { finished: true, waiting: true, background: true }
+export const DEFAULT_ALERT_PREFS: AlertPrefs = { finished: true, waiting: true, remind: true, background: true }
 
 /** Only one "waiting for you" notification at a time per computer: a newer one replaces it, and an answer removes it. */
 export const WAITING_ID = 1
@@ -26,6 +30,11 @@ const SLOT_SPAN = 1000
 export function alertIds(slot = 0): { waiting: number; finished: number[] } {
   const base = Math.max(0, Math.floor(slot)) * SLOT_SPAN
   return { waiting: base + WAITING_ID, finished: Array.from({ length: FINISHED_SLOTS }, (_, i) => base + FINISHED_BASE + i) }
+}
+
+/** The id of a computer's next finished notification: `count` were shown before it. */
+export function finishedId(count: number, slot = 0): number {
+  return alertIds(slot).finished[count % FINISHED_SLOTS]
 }
 
 /** Whether an id is a computer's "waiting for you" notification. Same rule as WaitingNotification.isWaitingId (android/). */
@@ -141,8 +150,36 @@ export function alertFor(e: AgentEvent, ctx: AlertContext): AlertAction[] {
     const failed = e.task.outcome === 'error'
     const title = `${failed ? 'Didn’t finish' : 'Done'}${on}: ${clip(e.task.title, 60)}`
     const body = said ? clip(plainText(said.text)) : failed ? `Something went wrong in ${project}.` : `Finished in ${project}.`
-    actions.push({ kind: 'show', id: ids.finished[ctx.finishedCount % FINISHED_SLOTS], channel: 'finished', title, body })
+    actions.push({ kind: 'show', id: finishedId(ctx.finishedCount, ctx.slot), channel: 'finished', title, body })
     return actions
   }
   return []
+}
+
+/** "3 of 5 solved", counted as the practice sheet does: only tries the model had its chance at. What else became of the run follows. */
+function scoreText(r: Extract<RunEnd, { run: 'batch' }>): string {
+  const parts = [r.scored ? `${r.solved} of ${r.scored} solved` : 'Nothing was scored']
+  if (r.uncounted) parts.push(`${r.uncounted} not counted`)
+  if (r.notRun) parts.push(`${r.notRun} not run`)
+  return parts.join(', ')
+}
+
+/** The notification for a queue or practice batch that ended (or paused) by itself. Follows "When a task is finished". */
+export function runAlert(r: RunEnd, ctx: Pick<AlertContext, 'prefs' | 'finishedCount' | 'slot' | 'computer'>): AlertAction[] {
+  if (!ctx.prefs.finished) return []
+  const where = `${baseName(r.projectPath)}${ctx.computer ? ` on ${ctx.computer}` : ''}`
+  const show = (what: string, body: string): AlertAction[] => [
+    { kind: 'show', id: finishedId(ctx.finishedCount, ctx.slot), channel: 'finished', title: `${what} · ${where}`, body: clip(body, 300) }
+  ]
+  if (r.run === 'queue') {
+    if (r.ended === 'paused') return show('Queue paused', plainText(r.why) || 'Something went wrong. Open the app to have a look.')
+    if (!r.total) return show('Queue finished', 'Nothing is waiting in it any more.')
+    if (r.done < r.total) return show('Queue finished', `${r.done} of ${r.total} requests done.`)
+    return show('Queue finished', r.total === 1 ? '1 request done.' : `All ${r.total} requests done.`)
+  }
+  // The score comes first: a long reason is cut, the score is not.
+  const label = plainText(r.label)
+  const score = `${label ? `${label}: ` : ''}${scoreText(r)}.`
+  const why = plainText(r.why)
+  return show(r.ended === 'finished' ? 'Practice batch finished' : 'Practice batch stopped', why ? `${score} ${why}` : score)
 }
