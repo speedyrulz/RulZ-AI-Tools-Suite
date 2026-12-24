@@ -146,6 +146,38 @@ export interface BenchmarkRequest {
   label: string
 }
 
+/** Models in one queue. */
+export const MAX_BENCH_SERIES = 8
+
+/** Which queue a run belongs to (several models benchmarked one after another). */
+export interface BenchSeries {
+  id: string
+  /** This run's model in modelIds. */
+  index: number
+  /** Every model of the queue, in order; also the ones that never got a run. */
+  modelIds: string[]
+}
+
+/** A queue of runs, one request per model. */
+export interface BenchSeriesRequest {
+  requests: BenchmarkRequest[]
+  /** Runs these models again as part of an earlier queue; absent = a new queue. */
+  series?: Pick<BenchSeries, 'id' | 'modelIds'>
+}
+
+/**
+ * The benchmark in progress, from Start until everything is unloaded and the model gate is free. This, not a run with the
+ * status 'running', says whether a benchmark is active: between two models of a queue no run has that status.
+ */
+export interface BenchActive {
+  /** The queue; null for a benchmark of one model. */
+  seriesId: string | null
+  /** The models being benchmarked now, in order (when a queue is run again, only the ones that are repeated). */
+  modelIds: string[]
+  /** The model at work, in modelIds. */
+  index: number
+}
+
 export type BenchResultStatus =
   | 'pending'
   | 'running'
@@ -245,6 +277,8 @@ export interface BenchmarkRun {
    * lines because the template could not be applied. Set once the conversation prompt is built; absent when it is not measured.
    */
   chatLayout?: 'template' | 'plain'
+  /** The queue this run was part of; absent for a benchmark of one model and on runs saved before queues existed. */
+  series?: BenchSeries
 }
 
 /** "b13411" from llama-server's version line ("13411 (a1b2c3d)" or "1.0.0-dev (build 13411, commit a1b2c3d)"), or the line itself. */
@@ -567,4 +601,74 @@ export function bestResult(results: BenchResult[]): BenchResult | null {
       best = r
   }
   return best
+}
+
+const isId = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max
+const MAX_MODEL_ID = 2000
+
+/** The series of a saved run, checked: undefined when it is absent or damaged (the run then stands on its own). */
+export function cleanBenchSeries(raw: unknown, modelId: string): BenchSeries | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const s = raw as Record<string, unknown>
+  if (!isId(s.id, 100) || !Array.isArray(s.modelIds)) return undefined
+  const modelIds = s.modelIds.slice(0, MAX_BENCH_SERIES)
+  if (!modelIds.every((m): m is string => isId(m, MAX_MODEL_ID)) || new Set(modelIds).size !== modelIds.length) return undefined
+  if (!isIntIn(s.index, 0, modelIds.length - 1) || modelIds[s.index] !== modelId) return undefined
+  return { id: s.id, index: s.index, modelIds }
+}
+
+/** Checks which models a queue is for. Returns the problem as text, or null; each request is checked on its own (benchRequestProblem). */
+export function benchSeriesProblem(req: BenchSeriesRequest): string | null {
+  const requests: unknown = req?.requests
+  if (!Array.isArray(requests) || !requests.length) return 'Pick at least one model.'
+  if (requests.length > MAX_BENCH_SERIES) return `${requests.length} models; at most ${MAX_BENCH_SERIES} in one queue.`
+  const ids = requests.map((r: BenchmarkRequest | null) => r?.modelId)
+  if (!ids.every((id): id is string => isId(id, MAX_MODEL_ID))) return 'Model not found.'
+  if (new Set(ids).size !== ids.length) return 'The queue has the same model twice.'
+  if (req.series !== undefined && (req.series?.modelIds?.length > MAX_BENCH_SERIES || !ids.every((id) => cleanBenchSeries({ ...req.series, index: req.series?.modelIds?.indexOf?.(id) }, id)))) return 'These models are not part of that queue.'
+  return null
+}
+
+/** One model of a queue in the comparison table. */
+export interface BenchCompareRow {
+  modelId: string
+  /** The newest run of this model in the queue; null when it has none (not started, or deleted since). */
+  run: BenchmarkRun | null
+  /** Its fastest combination: every figure of the row comes from this one. */
+  best: BenchResult | null
+}
+
+/** The comparison table of a queue, one row per model in queue order. A model that was run again shows its newest run. */
+export function compareRows(runs: BenchmarkRun[], seriesId: string): BenchCompareRow[] {
+  const newest = new Map<string, BenchmarkRun>()
+  let modelIds: string[] = []
+  for (const run of runs) {
+    if (run.series?.id !== seriesId) continue
+    modelIds = run.series.modelIds
+    const cur = newest.get(run.modelId)
+    if (!cur || run.startedAt > cur.startedAt) newest.set(run.modelId, run)
+  }
+  return modelIds.map((modelId) => {
+    const run = newest.get(modelId) ?? null
+    return { modelId, run, best: run && bestResult(run.results) }
+  })
+}
+
+export type BenchRowStatus = 'waiting' | 'running' | 'done' | 'failed' | 'skipped' | 'stopped' | 'none'
+
+/** Where one model of a queue stands. A run that ended without any figure is no result: it reads as failed, or as skipped. */
+export function rowStatus(row: BenchCompareRow, seriesId: string, active: BenchActive | null): BenchRowStatus {
+  if (active?.seriesId === seriesId) {
+    const at = active.modelIds.indexOf(row.modelId)
+    if (at > active.index || (at === active.index && !row.run)) return 'waiting'
+  }
+  if (!row.run) return 'none'
+  if (row.run.status !== 'done') return row.run.status
+  if (row.best) return 'done'
+  return row.run.results.some((r) => r.status === 'failed') ? 'failed' : 'skipped'
+}
+
+/** The models of a queue worth running again: no run, or one that failed or was stopped. A skipped one would be skipped again. */
+export function unfinishedModels(rows: BenchCompareRow[], seriesId: string): string[] {
+  return rows.filter((r) => ['none', 'failed', 'stopped'].includes(rowStatus(r, seriesId, null))).map((r) => r.modelId)
 }

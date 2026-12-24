@@ -429,8 +429,8 @@ describe('model file sweeps (form helpers)', () => {
     }) as Parameters<typeof gridBlockReason>[0]
 
   it('offers Model file in the picker but not in the merge settings', () => {
-    expect(axisPickerOptions(recipe({ mode: 'weighted' })).map((o) => o.key)).toEqual(['ratio', 'modelFile'])
-    expect(axisPickerOptions(recipe({ mode: 'bake' })).map((o) => o.key)).toEqual(['modelFile'])
+    expect(axisPickerOptions(recipe({ mode: 'weighted' })).map((o) => o.key)).toEqual(['ratio', 'loraFile', 'modelFile'])
+    expect(axisPickerOptions(recipe({ mode: 'bake' })).map((o) => o.key)).toEqual(['loraFile', 'modelFile'])
     expect(resolveAxisOption(recipe({ mode: 'bake' }), 'modelFile')?.axis.kind).toBe('modelFile')
     expect(resolveAxisOption(recipe({ mode: 'bake' }), 'ratio')).toBeNull()
   })

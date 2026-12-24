@@ -31,7 +31,7 @@ def wait_for(fn, seconds=20.0):
 def fixed_held_out(monkeypatch):
     from rulzmusic import probes
 
-    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None: ["b.wav", "a.wav"][::-1])
+    monkeypatch.setattr(probes, "held_out_songs", lambda dataset, config_value=None, exclude=None: ["b.wav", "a.wav"][::-1])
 
 
 def base_config(root, **over):

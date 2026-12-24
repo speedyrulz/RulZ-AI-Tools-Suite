@@ -3,9 +3,11 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { toast } from 'sonner'
 import type { Attachment } from '@shared/types'
 import { fillPrompt, matchPrompts, promptFields, slashQuery, type SavedPrompt } from '@shared/prompts'
+import { isOfficeFile } from '@shared/office'
 import { isPdfFile } from '@shared/pdf'
-import { cancelPdfRead, filesToAttachments, pdfToAttachment } from '../../lib/attachments'
+import { cancelPdfRead, filesToAttachments, officeToAttachment, pdfToAttachment } from '../../lib/attachments'
 import { formatBytes, uid } from '../../lib/format'
+import { modelOffer } from '../../lib/modes'
 import { useApp } from '../../stores/app'
 import { chatBenchRefusal, isPoolChat, useChat } from '../../stores/chat'
 import { modelById, useModels } from '../../stores/models'
@@ -22,8 +24,8 @@ export interface ComposerHandle {
 export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
-  /** PDFs being read in the main process; their text is added when it is ready. */
-  const [reading, setReading] = useState<{ id: string; name: string }[]>([])
+  /** PDFs and Office files being read in the main process; their text is added when it is ready. */
+  const [reading, setReading] = useState<{ id: string; name: string; status: string }[]>([])
   /** Reads the user stopped waiting for (their result is dropped). */
   const stopped = useRef(new Set<string>())
   const mounted = useRef(true)
@@ -40,6 +42,11 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   const queued = allQueued.filter((q) => q.conversationId === currentId)
   const autoLoading = useChat((s) => s.autoLoadingModelId)
   const conversationModelId = useChat((s) => s.current?.modelId ?? null)
+  /** The project settings of an empty chat's folder. */
+  const project = useChat((s) => {
+    const c = s.current
+    return c && !c.re && c.folder && !c.messages.length && s.folders.includes(c.folder) ? s.folderProjects.get(c.folder) : undefined
+  })
   const send = useChat((s) => s.send)
   const sendNow = useChat((s) => s.sendNow)
   const queueNote = useChat((s) => s.queueNote)
@@ -48,6 +55,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   const stop = useChat((s) => s.stop)
   const activeModelId = useModels((s) => s.activeModelId)
   const instances = useModels((s) => s.instances)
+  const models = useModels((s) => s.models)
   const openPicker = useApp((s) => s.openPicker)
   // Prompt library: "/" in an empty box lists the saved prompts.
   const prompts = usePrompts((s) => s.list)
@@ -88,14 +96,15 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
     }
   }, [])
 
-  /** A PDF is read on its own, so it never holds up the other files. Its text is dropped if the chat changed meanwhile. */
-  const addPdf = async (file: File): Promise<void> => {
+  /** A PDF or Office file is read on its own, so it never holds up the other files. Its text is dropped if the chat changed meanwhile. */
+  const addDocument = async (file: File): Promise<void> => {
     const id = uid()
-    const name = file.name || 'document.pdf'
+    const pdf = isPdfFile(file)
+    const name = file.name || (pdf ? 'document.pdf' : 'document')
     const chat = useChat.getState().current?.id
-    setReading((r) => [...r, { id, name }])
+    setReading((r) => [...r, { id, name, status: pdf ? 'Reading the PDF…' : 'Reading the file…' }])
     running.current.add(id)
-    const res = await pdfToAttachment(file, id)
+    const res = await (pdf ? pdfToAttachment : officeToAttachment)(file, id)
     running.current.delete(id)
     setReading((r) => r.filter((x) => x.id !== id))
     if (stopped.current.delete(id) || !mounted.current) return
@@ -109,8 +118,9 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   }
 
   const addFiles = async (files: File[]): Promise<void> => {
-    for (const f of files) if (isPdfFile(f)) void addPdf(f)
-    const others = files.filter((f) => !isPdfFile(f))
+    const isDocument = (f: File): boolean => isPdfFile(f) || isOfficeFile(f)
+    for (const f of files) if (isDocument(f)) void addDocument(f)
+    const others = files.filter((f) => !isDocument(f))
     if (!others.length) return
     const { attachments: added, errors } = await filesToAttachments(others)
     if (errors.length) toast.error(errors.join('\n'))
@@ -127,14 +137,14 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   }, [text])
 
   const hasInput = text.trim().length > 0 || attachments.length > 0
-  // A PDF still being read would be left out of the message, so sending waits for it (or for it to be stopped).
+  // A document still being read would be left out of the message, so sending waits for it (or for it to be stopped).
   const canSend = hasInput && reading.length === 0 && !autoLoading && !poolOwned && (!generating || replyingHere)
 
   /** While a reply streams here: "now" stops it and sends the note, "later" queues the note for when it ends. */
   const submit = (when: 'now' | 'later' = 'now'): void => {
     if (!canSend) return
     if (!replyingHere) {
-      // Refused sends keep the draft (and the PDFs that took time to read).
+      // Refused sends keep the draft (and the documents that took time to read).
       const refusal = chatBenchRefusal(activeModelId ?? conversationModelId)
       if (refusal) {
         toast(refusal)
@@ -165,6 +175,16 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
         No model loaded — press <Kbd>Ctrl+L</Kbd> to choose one
       </button>
     )
+
+  const offer = autoLoading || poolOwned ? null : modelOffer({ modelId: conversationModelId }, project, models, instances, activeModelId)
+  const offerText = offer?.action === 'use' ? 'Use' : offer?.action === 'connect' ? 'Connect' : 'Load'
+  const takeOffer = (): void => {
+    if (!offer) return
+    const m = useModels.getState()
+    if (offer.action === 'use') m.setActive(offer.model.id)
+    // Asks before it unloads another model to make room.
+    else void m.ensure(offer.model.id, 'chat', undefined, { askToUnload: true })
+  }
 
   return (
     <div className="mx-auto w-full max-w-3xl px-6 pb-4">
@@ -203,7 +223,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
                 <LoaderCircle size={15} className="ml-1 animate-spin text-muted" />
                 <div className="max-w-40">
                   <div className="truncate">{p.name}</div>
-                  <div className="text-[10px] text-faint">Reading the PDF…</div>
+                  <div className="text-[10px] text-faint">{p.status}</div>
                 </div>
                 <button
                   aria-label={`Stop reading ${p.name}`}
@@ -285,7 +305,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           }}
         />
         <div className="flex items-center gap-1 px-2 pb-2">
-          <IconButton label="Attach images, PDFs or text files" onClick={() => fileRef.current?.click()} disabled={poolOwned}>
+          <IconButton label="Attach images, PDFs, Office or text files" onClick={() => fileRef.current?.click()} disabled={poolOwned}>
             <Paperclip size={16} />
           </IconButton>
           <IconButton label="Prompt library (type / in the box to use one)" onClick={() => openLibrary()}>
@@ -310,6 +330,17 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
             }}
           />
           <span className="min-w-0 flex-1 truncate px-1 text-[11px] text-faint">{status}</span>
+          {offer && (
+            <span className="flex min-w-0 items-center gap-1 px-1 text-[11px] text-faint">
+              <span className="truncate" title={offer.model.name}>
+                This project prefers <span className="text-muted">{offer.model.name}</span>
+                {offer.model.cloud ? ' at OpenRouter' : ''}:
+              </span>
+              <button className="shrink-0 font-medium text-link hover:text-text disabled:opacity-45" aria-label={`${offerText} ${offer.model.name}`} disabled={generating} onClick={takeOffer}>
+                {offerText}
+              </button>
+            </span>
+          )}
           {replyingHere && hasInput && (
             <>
               <IconButton label="Send after the reply (Ctrl+Enter)" onClick={() => submit('later')}>

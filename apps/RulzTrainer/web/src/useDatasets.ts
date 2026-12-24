@@ -2,8 +2,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, getJson, sendJson } from './api'
 import { draftStore } from './trainData'
-import { PAGE_SIZE, dsPath, errText, tick, type DatasetItem, type DatasetList, type Job, type LookData, type PicturesAnswer } from './datasetModel'
-import { JobStore, UploadStore, type UploadItem } from './datasetStore'
+import { PAGE_SIZE, dsPath, errText, picturesPath, tick, type DatasetItem, type DatasetList, type Job, type LookData, type PicturesAnswer, type ShowFilter } from './datasetModel'
+import { JobStore, UploadStore, type AsideState, type AsideStore, type UploadItem } from './datasetStore'
 import { KeptCache } from './kept'
 
 // ---------------------------------------------------------------- the list
@@ -146,12 +146,13 @@ export interface PicturesState {
   reload: () => void
 }
 
-/** One page of pictures (24 at a time). A newer request wins; the page shown stays while the next one loads. */
-export function usePictures(id: string, offset: number, enabled = true): PicturesState {
+/** One page of pictures (24 at a time) of those that pass the filter. A newer request wins; the page shown stays while the next one loads. */
+export function usePictures(id: string, offset: number, enabled = true, q = '', show: ShowFilter = 'all'): PicturesState {
+  const key = JSON.stringify([id, offset, q, show])
   // The kept page is drawn at once with askedAt 0: a caption box never takes its text (a save is always newer than it), and the
   // fresh read that follows is the one the boxes sync to.
   const [st, setSt] = useState<{ data: PicturesAnswer | null; askedAt: number; error: string | null; loading: boolean }>(() => {
-    const k = enabled ? picsKeep.get(`${id}|${offset}`) : undefined
+    const k = enabled ? picsKeep.get(key) : undefined
     return { data: k ?? null, askedAt: 0, error: null, loading: true }
   })
   const seq = useRef(0)
@@ -161,20 +162,19 @@ export function usePictures(id: string, offset: number, enabled = true): Picture
     const n = ++seq.current
     const ac = new AbortController()
     const askedAt = tick()
-    const ck = `${id}|${offset}`
-    const g = picsKeep.begin(ck)
+    const g = picsKeep.begin(key)
     setSt((s) => ({ ...s, loading: true }))
-    getJson<PicturesAnswer>(dsPath(id, `/pictures?offset=${offset}&limit=${PAGE_SIZE}`), ac.signal)
-      .then((d) => { picsKeep.put(ck, g, d); if (n === seq.current) setSt({ data: d, askedAt, error: null, loading: false }) })
+    getJson<PicturesAnswer>(picturesPath(id, offset, PAGE_SIZE, q, show), ac.signal)
+      .then((d) => { picsKeep.put(key, g, d); if (n === seq.current) setSt({ data: d, askedAt, error: null, loading: false }) })
       .catch((e: unknown) => {
         if (ac.signal.aborted) return
         const gone = e instanceof ApiError && e.status === 404
-        if (gone) picsKeep.dropIf(ck, g)
+        if (gone) picsKeep.dropIf(key, g)
         if (n !== seq.current) return
         setSt((s) => ({ ...s, data: gone ? null : s.data, error: errText(e, 'The pictures could not be read'), loading: false }))
       })
     return () => ac.abort()
-  }, [id, offset, again, enabled])
+  }, [id, offset, q, show, key, again, enabled])
   const reload = useCallback(() => setAgain((t) => t + 1), [])
   return { ...st, reload }
 }
@@ -227,6 +227,18 @@ export function useUploads(store: UploadStore, onDone: () => void): UploadQueue 
     return () => store.setOnDone(() => undefined)
   })
   return { items: snap.items, busy: snap.busy, add: (f) => store.add(f), resume: (k) => store.resume(k), cancel: (k) => store.cancel(k), cancelAll: () => store.cancelAll(), clear: () => store.clear() }
+}
+
+// ---------------------------------------------------------------- set aside
+
+/** The queue of single-picture moves of a dataset (kept outside the page): `onDone` runs after each while this page is open. */
+export function useAside(store: AsideStore, onDone: (refs: boolean) => void, onLeft: (name: string) => void): AsideState {
+  const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  useEffect(() => {
+    store.setOnDone(onDone, onLeft)
+    return () => store.setOnDone(() => undefined)
+  })
+  return snap
 }
 
 // ---------------------------------------------------------------- look

@@ -22,6 +22,7 @@ The start page lists every model, dataset, space and bucket in one table.
 
 The row above the table has your **favorites** (the star) and the repos you opened **recently**. Click one to open
 it. Add or remove a favorite from a repo's **⋮** menu here, or with the star at the top of its file page.
+Since 1.16.0 a repo you rename here keeps its place in this row, and one you delete leaves it.
 
 ## Opening a repo
 

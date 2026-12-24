@@ -147,7 +147,7 @@ def test_compare_opens_with_1_to_4_images(win, tmp_path, monkeypatch):
         win.compare_prompts()
         dlg = opened[-1]
         assert len(dlg.paths) == n and len(dlg.rows) == n
-        assert dlg.apply == win._apply_changes and dlg.s["backend"] == "managed"
+        assert dlg.apply == win._save_compared and dlg.s["backend"] == "managed"
         assert dlg.current_captions == [win.model.items[r]["caption"] for r in dlg.rows]
     assert len(opened) == 2
 

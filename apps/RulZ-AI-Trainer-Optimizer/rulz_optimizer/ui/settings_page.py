@@ -81,8 +81,8 @@ def build(state: AppState) -> None:
         export_now = ui.label(f"Currently: {common.export_dir()}").classes("text-xs rulz-muted")
         roots_in = ui.textarea(label="Extra folders to search for runs (one per line)",
                                value="\n".join(cfg.run_roots)).props("outlined autogrow").classes("w-full max-w-3xl")
-        ui.label("The Runs tab always searches the trainer's output folder and the pulled vast.ai runs "
-                 "(~/.rulz_vast/runs and ~/.rulz_vast/fleet/runs).").classes("text-xs rulz-muted")
+        ui.label("The Runs tab always searches the trainer's output folder and the downloaded vast.ai runs (the folder "
+                 "chosen on the trainer's Fleet page, ~/.rulz_vast/runs and ~/.rulz_vast/fleet/runs).").classes("text-xs rulz-muted")
 
     with common.section("Knowledge base", "menu_book", anchor="rz-set-knowledge"):
         k, err = common.get_knowledge()

@@ -1,5 +1,6 @@
 import { Layers } from 'lucide-react'
 import { useEffect } from 'react'
+import { BlockTableCard } from '../components/loraMerge/BlockTableCard'
 import { CheckPanel } from '../components/loraMerge/CheckPanel'
 import { InputsCard } from '../components/loraMerge/InputsCard'
 import { JobsCard } from '../components/loraMerge/JobsCard'
@@ -7,7 +8,7 @@ import { AddToQueueButton } from '../components/queue/AddToQueueButton'
 import { RankTableCard } from '../components/loraMerge/RankTableCard'
 import { ResultCard } from '../components/loraMerge/ResultCard'
 import { Button, PageTitle, Tooltip } from '../components/ui'
-import { loraMergeBlockReason, loraMergeQueueReason, namedRows } from '../lib/loraMerge'
+import { isReweight, loraMergeBlockReason, loraMergeQueueReason, namedRows } from '../lib/loraMerge'
 import { useLoraMerge } from '../stores/loraMerge'
 
 export function LoraMergePage() {
@@ -39,17 +40,18 @@ export function LoraMergePage() {
 
   return (
     <div className="space-y-6">
-      <PageTitle title="LoRA merge">Combines LoRAs into one, or shrinks one LoRA to a smaller rank. Runs in the app on the CPU; ComfyUI is not needed. The result goes to models/loras/merged/.</PageTitle>
+      <PageTitle title="LoRA merge">Combines LoRAs into one, shrinks one LoRA to a smaller rank, or changes its strength per block. Runs in the app on the CPU; ComfyUI is not needed. The result goes to models/loras/merged/.</PageTitle>
       <InputsCard />
       <ResultCard />
       <CheckPanel
         check={check}
         checking={checking}
         checkError={checkError}
-        ready={namedRows(rows).length >= (mode === 'shrink' ? 1 : 2)}
+        ready={namedRows(rows).length >= (mode === 'shrink' || isReweight(namedRows(rows)) ? 1 : 2)}
         readyText={mode === 'shrink' ? 'Pick a LoRA to check it.' : 'Pick two LoRAs to check them.'}
       />
       {mode === 'shrink' && <RankTableCard />}
+      <BlockTableCard />
       <div className="flex items-center gap-4">
         {reason ? (
           <Tooltip content={reason}>

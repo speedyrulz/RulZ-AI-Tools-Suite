@@ -8,10 +8,11 @@ from pathlib import Path
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer import clarity
 
+from .answers import JSONResponse
 from . import actions, runremove, runview, security, settings
 from .runs import Run
 from .security import ApiError, is_local_viewer, local_only
@@ -345,13 +346,17 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     def api_after_cancel() -> Response:
         return reply(settings.after_cancel(hooks))
 
+    @api.put("/settings/pc", dependencies=[Depends(local_only)])
+    def api_pc_put(body=Depends(json_body)) -> Response:
+        return reply(settings.pc_put(hooks, body))
+
     @api.post("/settings/pick-folder", dependencies=[Depends(local_only)])
     def api_pick_folder(body=Depends(json_body)) -> Response:
         return reply(settings.pick_folder(hooks, as_dict(body).get("initial")))
 
     for method, path in (("GET", "/settings/notify"), ("PUT", "/settings/notify"), ("POST", "/settings/notify/test"),
                          ("PUT", "/settings/after"), ("POST", "/settings/after/cancel"),
-                         ("POST", "/settings/pick-folder")):
+                         ("PUT", "/settings/pc"), ("POST", "/settings/pick-folder")):
         local_route(method, path)
 
     @api.get("/settings/comfyui")

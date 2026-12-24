@@ -492,6 +492,45 @@ def test_run_start_publishes_the_prompts_and_does_nothing_where_it_cannot(tmp_pa
     assert t6.remote is None
 
 
+def test_an_image_to_video_run_is_never_handed_to_a_helper(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(RR, "supported_host", lambda: True)
+    T, tr, _ = _trainer(tmp_path)
+    tr.arch.i2v = True
+    with caplog.at_level("INFO", logger="rulztrainer"):
+        tr._setup_remote_render()
+    assert tr.remote is None and "Remote render not used: an image-to-video model" in caplog.text
+
+
+def test_an_edit_runs_samples_render_here_and_its_probes_may_go(tmp_path, monkeypatch):
+    clock = Clock()
+    T, tr, _ = _trainer(tmp_path)
+    tr.edit_pairs = [object()]
+    rr, h = _open(tr, tmp_path, clock, monkeypatch)  # still open, for the probes
+    prep = json.loads((rr.root / "prepare" / "prepare.json").read_text())
+    assert set(prep["negatives"]) == {"probe"} and "a cat" not in prep["embeds"]
+    inline = []
+    tr._averaged = contextlib.nullcontext
+    tr.sample_images = lambda model, step: inline.append(step)
+    monkeypatch.setattr(rr, "submit", lambda *a, **k: pytest.fail("handed to the helper"))
+    tr._sample_round(None, 10)
+    assert inline == [10] and tr.remote_samples == []
+
+
+def test_a_failed_submit_leaves_no_copy_of_the_lora(tmp_path, monkeypatch):
+    clock = Clock()
+    T, tr, _ = _trainer(tmp_path)
+    rr, h = _open(tr, tmp_path, clock, monkeypatch)
+    job = T.RenderJob(prompt="p", width=64, height=64, steps=1, cfg_scale=1.0, seed=1, label="x",
+                      out_path=tr.job_dir / "samples" / "a.png", text_path=tmp_path / "t.safetensors")
+    with pytest.raises(TypeError):  # a Path is not JSON
+        rr.submit("sample", 10, [job], L.lora_state(tr.injected))
+    monkeypatch.setattr(RR, "atomic_rename", lambda src, dst: False)
+    with pytest.raises(RR.RemoteRenderError):
+        rr.submit("sample", 20, [dataclasses.replace(job, text_path=None)], L.lora_state(tr.injected))
+    assert not list((rr.root / "rounds").iterdir()) and not rr.rounds
+
+
+
 def test_remote_render_validates():
     TrainConfig(dataset_dir="ds", remote_render="off").validate()
     assert TrainConfig(dataset_dir="ds").remote_render == "auto"

@@ -24,7 +24,16 @@ set CONSOLE=1
 shift
 goto args
 :args_done
-if defined POS1 set PORT=%POS1%
+if not defined POS1 goto port_ok
+rem (in tray mode nothing would show the mistake: there is no console to print it)
+echo %POS1%| findstr /r "^[0-9][0-9]*$" >nul
+if not errorlevel 1 goto port_given
+echo The port must be a number, e.g. run_webui.bat 7891
+pause
+exit /b 1
+:port_given
+set PORT=%POS1%
+:port_ok
 
 rem tray mode needs pythonw.exe, rulz_tray.py and pystray + Pillow in the venv (an install from before pystray was
 rem added keeps the console until the next install or update)

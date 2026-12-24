@@ -28,6 +28,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .train_queue import REPLACE_TRIES, read_for_write
+
 MARKER_NAME = ".rulz_save_folder"
 MARGIN_BYTES = 64 * 1024 * 1024  # free space wanted beyond the data itself, when copying to another volume
 STILL_ACTIVE = 259
@@ -55,6 +57,21 @@ def read_settings() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def read_json(path: Path, missing=None):
+    """The JSON value in a file, `missing` when there is no file. For a file that is written back and need not hold an
+    object (train_queue.read_object reads those): one that another program holds is tried again a few times, then
+    OSError. ValueError when it is not JSON."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            return json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return missing
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def write_json_atomic(path: Path, data) -> None:
     """Temp file next to it, then os.replace (tried again for a moment while Windows refuses it)."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,7 +92,13 @@ def write_json_atomic(path: Path, data) -> None:
 
 
 def update_settings(change) -> dict:
-    data = read_settings()
+    """Read, change and save the settings. StorageError, and nothing written, when the file cannot be read now
+    (read_settings' {} would drop the chosen folder); a damaged file is kept aside first."""
+    try:
+        data = read_for_write(settings_path())[0]
+    except OSError as e:
+        raise StorageError(f"{settings_path().name} cannot be read now ({e.strerror or type(e).__name__}), so it was "
+                           "not changed. Try again.") from e
     change(data)
     write_json_atomic(settings_path(), data)
     return data
@@ -427,11 +450,26 @@ def _copy_tree(old: Path, new: Path, progress=None, catch_up: bool = False) -> N
 
 
 def _verify(old: Path, new: Path) -> None:
+    """Every file of old is in new at the same size; StorageError names the first that is not."""
+    _check_copies(old, new, newer_ok=False)
+
+
+def _verify_catch_up(old: Path, new: Path) -> None:
+    """_verify after the switch: new is in use then, so a file there may have grown since. A newer one is right, as
+    _copy_tree(catch_up=True) kept it."""
+    _check_copies(old, new, newer_ok=True)
+
+
+def _check_copies(old: Path, new: Path, newer_ok: bool) -> None:
     bad = []
     for rel, src in _files(old):
         dst = new / rel
         try:
-            if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
+            if not dst.is_file():
+                bad.append(str(rel))
+                continue
+            a, b = src.stat(), dst.stat()
+            if a.st_size != b.st_size and not (newer_ok and b.st_mtime_ns > a.st_mtime_ns):
                 bad.append(str(rel))
         except OSError:
             bad.append(str(rel))
@@ -526,7 +564,7 @@ def move_folder(old, new, *, kind: str, switch, set_move, clear_move, journal: d
         switch()
         if old.is_dir():
             _copy_tree(old, new, progress, catch_up=True)  # anything written to old since the first pass
-            _verify(old, new)
+            _verify_catch_up(old, new)
             result["leftovers"] = _delete_tree(old)
         clear_move()
     except (StorageError, OSError) as e:

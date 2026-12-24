@@ -393,8 +393,27 @@ def _gold_label(refs: dict) -> str:
     return gold_label(refs.get("gold_name"))
 
 
+def _workbook_names(result: dict) -> dict[str, str]:
+    """Each run's name as the workbook writes it: a name starting with =, < or > would be a formula in a cell and a
+    comparison in the COUNTIFS and AVERAGEIFS that look for it, so it gets an underscore in front."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+    out: dict[str, str] = {}
+    for run in dict.fromkeys([BASELINE, *result["runs"]]):
+        name = ILLEGAL_CHARACTERS_RE.sub("", str(run))
+        if name.startswith(("=", "<", ">")):
+            name = "_" + name
+        base, n = name, 1
+        while name in out.values() or (name != run and name in result["runs"]):  # (another run is called that)
+            n += 1
+            name = f"{base}_{n}"
+        out[run] = name
+    return out
+
+
 def build_workbook(result: dict, face_weight: float = 0.7, title: str = "Likeness of finished runs"):
     from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.chart import LineChart, Reference
     from openpyxl.chart.shapes import GraphicalProperties
     from openpyxl.drawing.line import LineProperties
@@ -414,6 +433,9 @@ def build_workbook(result: dict, face_weight: float = 0.7, title: str = "Likenes
     band, box = PatternFill("solid", fgColor="F2F4F7"), Border(bottom=Side(style="thin", color="D0D4DA"))
     wrap, center = Alignment(wrap_text=True, vertical="top"), Alignment(horizontal="center", vertical="center",
                                                                           wrap_text=True)
+    names = _workbook_names(result)
+    result = {**result, "runs": [names[r] for r in result["runs"]],
+              "pictures": [{**p, "run": names[p["run"]]} for p in result["pictures"]]}
     refs, pics, runs = result["refs"], result["pictures"], result["runs"]
     steps_rows = by_step(result)
 
@@ -447,11 +469,14 @@ def build_workbook(result: dict, face_weight: float = 0.7, title: str = "Likenes
            [26, 8, 7, 44, 12, 12, 12, 9, 11])
     for i, p in enumerate(pics):
         r = p0 + i
-        vals = [p["run"], "none" if p["step"] is None else p["step"], p["kind"], p["rel"], p["face"], p["gold"],
+        vals = [p["run"], "none" if p["step"] is None else p["step"], p["kind"],
+                ILLEGAL_CHARACTERS_RE.sub("", str(p["rel"])), p["face"], p["gold"],
                 p["body"], p["faces"], p["cover"]]
         for j, v in enumerate(vals, 1):
             c = pictures.cell(r, j, round(v, 3) if isinstance(v, float) else v)
             c.font = blue if j >= 5 else txt
+            if j == 4:
+                c.data_type = "s"  # a file name starting with = is no formula
             if j in (5, 6, 7):
                 c.number_format = "0.0"
             elif j == 9:
