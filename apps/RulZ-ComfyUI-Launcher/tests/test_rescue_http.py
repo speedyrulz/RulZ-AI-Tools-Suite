@@ -10,8 +10,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from PySide6.QtCore import QIODevice
+from PySide6.QtNetwork import QNetworkRequest
 
-from rulz_comfy_launcher import rescue
+from rulz_comfy_launcher import rescue, rescuehttp
 from rulz_comfy_launcher.rescue import (LOST, TOO_BIG, UNSENT, Answer, LookFirst, Outcome, PutBack, Request,
                                         RescueStore, Send, TakeOff)
 from rulz_comfy_launcher.rescuehttp import RescueRunner
@@ -153,6 +155,7 @@ def test_there_and_back_again(web, store):
     runner.finished.connect(got.append)
     assert pump(lambda: got) and got[0].stop_now and server.comfy.queue == []
     assert texts == ["Saving 7 waiting jobs", "Taking 6 jobs off the server"]
+    assert book.old_server_ended() == ""
     fresh = FakeComfy()
     fresh.classes = server.comfy.classes
     new = web(fresh)
@@ -182,6 +185,29 @@ def test_a_request_with_a_body_is_made_once(web, trouble):
         server.seen.clear()
         assert run(server.url, One("POST", "/queue", {"delete": ["x" * size]})) == Answer(error=LOST)
         assert server.seen == [("POST", "/queue")]
+
+
+def test_the_body_can_be_read_only_once(web, monkeypatch):
+    """The tests above pass on newer versions of Qt even with an ordinary body. This one is about what stops the older
+    ones: a body that is not kept, from a device that cannot go back."""
+    posts = []
+
+    class Manager(rescuehttp.QNetworkAccessManager):
+        def post(self, request, body):
+            posts.append((body, request.attribute(QNetworkRequest.Attribute.DoNotBufferUploadDataAttribute)))
+            assert isinstance(body, QIODevice) and body.isOpen() and body.isSequential()
+            return super().post(request, body)
+    monkeypatch.setattr(rescuehttp, "QNetworkAccessManager", Manager)
+    server = web(FakeComfy())
+    server.trouble = lambda method, path: "close"
+    assert run(server.url, One("POST", "/queue", {"delete": ["x"]})) == Answer(error=LOST)
+    assert len(posts) == 1 and posts[0][1] is True and server.seen == [("POST", "/queue")]
+
+
+def test_the_device_gives_its_data_once(qapp):   # noqa: F811
+    device = rescuehttp._Once(b"abcdef", qapp)
+    assert device.isSequential() and bytes(device.read(2)) == b"ab" and bytes(device.readAll()) == b"cdef"
+    assert device.taken == 6 and bytes(device.readAll()) == b"" and device.bytesAvailable() == 0
 
 
 def test_only_a_request_that_never_left_is_called_unsent():
@@ -223,7 +249,7 @@ def test_a_silent_server_changes_nothing(web, store, monkeypatch):
     asked = run(server.url, LookFirst())
     server.trouble = lambda method, path: "slow"
     flow = TakeOff(store, store.new("p1", "x", "run1"), asked, False)
-    monkeypatch.setattr(rescue._Flow._ask, "__defaults__", (None, 0.2))
+    monkeypatch.setattr(rescue._Flow._ask, "__defaults__", (None, 0.2, True))
     outcome = run(server.url, flow)
     assert not outcome.stop_now and "does not answer" in outcome.text and files(store) == []
 
