@@ -83,6 +83,21 @@ const isHigh = (c: number): boolean => c >= 0xd800 && c <= 0xdbff
 const isLow = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ')
 
+const amount = (n: number, one: string, many: string): string => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
+
+/**
+ * The line over the search results: the scenes and the story bible are counted apart. `incomplete`: some text could not
+ * be searched, so finding nothing does not mean there is nothing.
+ */
+export function resultLine(r: { total: number; scenes: { length: number }; entryTotal: number; entries: { length: number }; query: string; incomplete: boolean }): string {
+  if (!r.total && !r.entryTotal) return r.incomplete ? `Nothing found for “${r.query}” in what could be searched. See below.` : `Nothing found for “${r.query}”.`
+  const scenes = r.total ? `${amount(r.total, 'match', 'matches')} in ${amount(r.scenes.length, 'scene', 'scenes')}` : ''
+  const where = amount(r.entries.length, 'story bible entry', 'story bible entries')
+  if (!r.entryTotal) return `${scenes} for “${r.query}”.`
+  if (!r.total) return `${amount(r.entryTotal, 'match', 'matches')} in ${where} for “${r.query}”.`
+  return `${scenes}, and ${r.entryTotal.toLocaleString('en-US')} in ${where}, for “${r.query}”.`
+}
+
 /** The match with up to `radius` characters of text on each side, on one line, with … where it was cut. */
 export function snippet(text: string, from: number, to: number, radius = 40): Snippet {
   let start = Math.max(0, from - radius)

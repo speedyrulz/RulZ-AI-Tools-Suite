@@ -124,9 +124,11 @@ def custom_tag(cfg: dict) -> str:
     if not str(cfg.get("dataset") or "") or not dataset.is_dir():
         return ""
     try:
-        from .runsettings import read_sidecars, scan_dataset
+        from .runsettings import read_sidecars, scan_dataset, song_edits
 
-        for audio in scan_dataset(dataset)[:50]:
+        excluded, _ = song_edits(dataset, cfg.get("exclude"), {})
+        songs = [p for p in scan_dataset(dataset) if p.relative_to(dataset).as_posix() not in excluded]
+        for audio in songs[:50]:
             tag = str(read_sidecars(audio).get("custom_tag") or "").strip()
             if tag:
                 return tag

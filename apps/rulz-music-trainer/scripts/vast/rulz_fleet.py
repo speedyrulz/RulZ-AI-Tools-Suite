@@ -406,6 +406,32 @@ def point_at_pushed(config, push) -> dict:
     return swap(config) if roots else config
 
 
+def with_song_lists(config: dict, push) -> dict:
+    """MT 0.29.0: the config with the excluded and trimmed songs of its dataset, when that is a pushed folder: they are in
+    the folder's .rulz_dataset.json, which stays here. Lists the config has win. The WebUI's runs get theirs from
+    music_plan. Refused when the lists cannot be read or leave no song."""
+    where = point_at_pushed(config.get("dataset"), push)
+    parts = where.replace("\\", "/").strip("/").split("/") if isinstance(where, str) else []
+    folder = next((Path(p) for p in push if parts[:2] == ["datasets", Path(p).name]), None)
+    if folder is None or not remote.song_lists_in(folder.joinpath(*parts[2:])):
+        return config
+    if str(remote.APP) not in sys.path:
+        sys.path.append(str(remote.APP))
+    try:
+        from rulzmusic.runsettings import RunConfig, run_songs
+    except ImportError as e:
+        raise Refused(f"{folder} has excluded or trimmed songs, and reading them needs PyYAML here: pip install pyyaml") \
+            from e
+    try:
+        songs = run_songs(RunConfig(family=str(config.get("family") or ""), dataset=str(folder.joinpath(*parts[2:])),
+                                    output_dir="", exclude=config.get("exclude"), trim=config.get("trim")))
+        songs.check()
+    except (OSError, ValueError) as e:
+        raise Refused(str(e)) from e
+    config = {k: v for k, v in config.items() if k not in ("exclude", "trim")}  # empty ones are not sent: see music_plan
+    return {**config, **{k: v for k, v in (("exclude", songs.excluded), ("trim", songs.trim)) if v}}
+
+
 def with_reg_folder(config, push) -> list:
     """The folders to send with a run, its regularisation folder (reg_dir) added: one named by its full path on this
     computer cannot be read on an instance, so it goes to datasets/<name> like a dataset, and point_at_pushed then
@@ -2591,6 +2617,9 @@ class Fleet:
                 done, reply = None, {"state": known}
                 outcome, message = "sent", "the connection dropped after it was sent"
             else:
+                old = music_identity.songs_too_old(entry["config"], (snap.get("trainer") or {}).get("version"))  # MT 0.29.0
+                if old:
+                    raise SystemExit(f"Not sent: {old}")
                 config = self.push_datasets(target, entry, snap)
                 done = target.agent(*self.start_args(entry), config=self.start_input(entry, config),
                                     retry=False)  # MT: a whole race's request is JSON
@@ -3611,7 +3640,11 @@ def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
         if not pool:
             plans.append({"job": entry["job"], "checked": False, "note": "no instance in reach to check it on"})
             continue
-        inst = pool[0]
+        old = {i["id"]: music_identity.songs_too_old(entry["config"], ((fleet.snapshots().get(str(i["id"])) or {})
+                                                                       .get("trainer") or {}).get("version")) for i in pool}
+        inst = next((i for i in pool if not old[i["id"]]), None)  # MT 0.29.0: one that can take excludes and trims
+        if inst is None:
+            raise Refused(f"{entry['job']} on instance {pool[0]['id']}: {old[pool[0]['id']]}")
         done = fleet.remote_for(inst).agent(*fleet.start_args(entry, dry_run=True),
                                             config=fleet.start_input(entry, entry["config"]))  # MT: a race's request
         if done.returncode == 0:
@@ -3724,6 +3757,11 @@ def cmd_queue(fleet: Fleet, args) -> int:
             config = own_settings(config, args.job, args.set)
         elif args.set:
             raise Refused("--set does not go with --race: change the race's own settings.")
+        config = with_song_lists(config, args.push)  # MT 0.29.0
+        if race is not None and isinstance(race.get("runs"), list):
+            race = {**race, "runs": [{**r, "config": with_song_lists(r["config"], args.push)}
+                                     if isinstance(r, dict) and isinstance(r.get("config"), dict) else r
+                                     for r in race["runs"]]}
         download = dict(item.split("=", 1) for item in args.download if "=" in item)
         wanted = {"job": args.job or (race or {}).get("name") or "", "config": config, "sets": args.set,
                   "instance": args.instance, "push": args.push, "download": download,
