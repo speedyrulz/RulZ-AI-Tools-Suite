@@ -55,6 +55,7 @@ class Kept:
     window: int | None = None   # 1-based, of a text document
     full_length: int | None = None   # a conversation's tokens before any cut
     part: int | None = None     # 2, 3, ... of a later part (long_sessions: parts)
+    left_out: bool = False      # a first part that repeats another row's (duplicates: drop): only its later parts count
     turns: int = 0              # trained assistant turns
     shortened_turns: int = 0    # those whose tool results just before were shortened (shortened_turns())
     shortened_tokens: int = 0   # the trained tokens of these
@@ -92,10 +93,10 @@ class Collector:
         self.sources.append({"path": str(src.path), "file": str(src.file), "kind": src.kind, "detected": src.detected,
                              "unit": unit, "first_task_row": src.first_task_row})
 
-    def keep_conversation(self, sample, line: int, enc) -> None:
+    def keep_conversation(self, sample, line: int, enc, *, left_out: bool = False) -> None:
         turns, shortened, tokens = self.note(enc)
         self.kept[sample.sample_id] = Kept(len(self.sources) - 1, line, full_length=enc.full_length, turns=turns,
-                                           shortened_turns=shortened, shortened_tokens=tokens)
+                                           left_out=left_out, shortened_turns=shortened, shortened_tokens=tokens)
 
     def note(self, enc) -> tuple[int, int, int]:
         """What keep_part needs of a later part, taken while its messages are still there."""
@@ -113,15 +114,17 @@ class Collector:
         """(sample id, Kept) in build order, the later parts of a conversation right after its first."""
         for sid, k in self.kept.items():
             if k.part is None:
-                yield sid, k
+                if not k.left_out:
+                    yield sid, k
                 yield from ((x, self.kept[x]) for x in self.parts.get(sid, ()))
 
     def keep_window(self, sample, document: str, window: int) -> None:
         self.kept[sample.sample_id] = Kept(len(self.sources) - 1, None, document, window)
 
-    def refuse(self, where: int | str, reason: str, length: int | None = None) -> None:
+    def refuse(self, where: int | str, reason: str, length: int | None = None, source: int | None = None) -> None:
         line, document = (None, where) if isinstance(where, str) else (int(where), None)
-        self.refused.append({"source": len(self.sources) - 1, "line": line, "document": document, "reason": reason,
+        source = len(self.sources) - 1 if source is None else source
+        self.refused.append({"source": source, "line": line, "document": document, "reason": reason,
                              "length": length})
 
 

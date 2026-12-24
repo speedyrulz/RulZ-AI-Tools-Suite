@@ -45,7 +45,8 @@ PRESET_KEYS = (
 )
 
 _TEXT = {"model_path", "model_revision", "held_out_ids", "target_list", "exclude", "gpu_split_plan", "eval_probes"}
-_SWITCHES = {"rslora", "activation_offload", "export_gguf", "logits_check", "keep_best", "export_best"}
+_SWITCHES = {"rslora", "activation_offload", "export_gguf", "logits_check", "keep_best", "export_best",
+             "drop_duplicates", "held_out_stable"}
 _CHOICES = {
     "base_format": runconfig.BASE_FORMAT_CHOICES, "long_sessions": runconfig.LONG_SESSION_CHOICES,
     "targets": runconfig.TARGET_CHOICES, "schedule": runconfig.SCHEDULE_CHOICES, "loss": runconfig.LOSS_CHOICES,

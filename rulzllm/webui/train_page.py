@@ -28,7 +28,7 @@ from .theme import button
 from .widgets import bound_fields, card, file_input, folder_input, page_title
 
 DATA_FIELDS = {"sources", "max_tokens", "long_sessions", "held_out_every", "held_out_ids", "text_window",
-               "text_overlap"}
+               "text_overlap", "drop_duplicates", "held_out_stable"}
 FIT_LOG_LINES = 10
 TWO_CARD_MODES = ("two_copies", "split", "train_helper")
 PLAN_CAPTION = "An estimate; Check fit on the GPU measures it."
