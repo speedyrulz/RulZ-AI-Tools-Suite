@@ -23,7 +23,7 @@ from ..ai import settings as ai_settings
 from ..ai.jobs import AIController, Job
 from ..db import Database
 from ..faces import FaceEngine
-from . import common, dialogs, library_page, theme
+from . import common, dialogs, import_names, library_page, theme
 from .ai_panel import AIJobDialog
 from .albums_page import AlbumsPage
 from .bgquery import BackgroundQuery
@@ -50,7 +50,7 @@ DIALOG_WAIT_MS = 1_500          # a question waits while another dialog is open
 # not scanned by itself: the user may have to say first where a folder is now.
 RESTORE_SCANNED_KEY = "restore_scanned"
 # The sidebar's Cancel: these jobs keep nothing when stopped, the others keep what they have done.
-ALL_OR_NOTHING_JOBS = ("backup", "check", "restore")
+ALL_OR_NOTHING_JOBS = ("backup", "check", "restore", "names")
 CANCEL_KEEPS_TIP = "Stop after the photo being worked on; what is done stays"
 CANCEL_DROPS_TIP = "Stop. Nothing is saved or changed."
 
@@ -104,6 +104,8 @@ class MainWindow(QMainWindow):
         self._before_full: QByteArray | None = None  # the geometry to save while the window is full screen
         self._restore_at: str | None = None  # a restored library whose first scan hasn't been started yet
         self._ask_pending = False  # a scan ended: ask about kept photos, once nothing else is open
+        self._names = None  # what a reading of names found (or why it failed), until the user is free to see it
+        self._names_told = False  # said once that the list waits for the viewer to close
         self._asking = False
         self._weekly_checked = False  # asked once after the start; then every hour
         self._weekly_skip = False  # the user cancelled a weekly backup: the next one waits for the next start
@@ -146,11 +148,14 @@ class MainWindow(QMainWindow):
         self.scanner.relocated.connect(self._relocated)
         self.scanner.backed_up.connect(self._backed_up)
         self.scanner.staged.connect(self._staged)
+        self.scanner.names_found.connect(self._names_found)
         self._backup_timer = QTimer(self, interval=BACKUP_CHECK_MS)
         self._backup_timer.timeout.connect(self.check_weekly_backup)
         self._backup_timer.start()
         self._ask_timer = QTimer(self, singleShot=True, interval=DIALOG_WAIT_MS)
         self._ask_timer.timeout.connect(self._ask_held)
+        self._names_timer = QTimer(self, singleShot=True, interval=DIALOG_WAIT_MS)
+        self._names_timer.timeout.connect(self._show_names)
         self._weekly_look = dialogs.FolderCheck(self)  # an unreachable backup drive must not freeze the window
         self._restore_look = dialogs.FolderCheck(self)
         self._note_timer = QTimer(self, singleShot=True, interval=20_000)
@@ -382,7 +387,9 @@ class MainWindow(QMainWindow):
     def _step_recorded(self, step_id: int, label: str):
         self._update_undo_button()
         self._toast_step = step_id
-        self.toast.show_message(past_tense(label), undo=self._undo_blocked() is None)
+        # past_tense() has no word for an import
+        done = "Imported " + label.removeprefix("Import ") if label.startswith("Import ") else past_tense(label)
+        self.toast.show_message(done, undo=self._undo_blocked() is None)
 
     def _toast_undo(self):
         """The toast's Undo: only the step it named, and only while that is still the newest."""
@@ -1078,6 +1085,56 @@ class MainWindow(QMainWindow):
         if self.root.currentWidget() is self.viewer:
             self.viewer.close_viewer()
 
+    # ---- names from other photo programs -----------------------------------------------------------------
+    def read_names(self) -> bool:
+        """The Import names button: read what other programs stored with the photos, for the faces RulZ has found. It
+        waits for a scan that runs; photos nobody scans are scanned first, if the user agrees. False if nothing was
+        started."""
+        if self.refused_while_restoring() or self.scanner.names_running or self.scanner.names_waiting:
+            return False
+        if not self.scanner.scanning:
+            n = self.db.one("SELECT COUNT(*) FROM photos WHERE kind=0 AND faces_done=0")[0]
+            if n:
+                if not dialogs.confirm(self, "Import names",
+                                       f"RulZ hasn't looked for faces in {plural(n, 'photo')} yet, and a name can "
+                                       "only go to a face it has found. Scan first, then read the names?",
+                                       ok_text="Scan, then read names"):
+                    return False
+                self.scanner.scan()
+        self._names, self._names_told = None, False
+        self.scanner.read_names()
+        return True
+
+    def _names_found(self, result) -> None:
+        """The reading of names has ended (see ScanController.names_found)."""
+        if self._closing:
+            return
+        if result is None:
+            self._say("Stopped reading names. Nothing was changed.")
+            return
+        self._names, self._names_told = result, False
+        self._later(0, self._show_names)
+
+    def _show_names(self) -> None:
+        """Show the list of names, once the user is free: not over another window, nor over the viewer."""
+        if self._names is None:
+            return
+        if self.scanner.restoring:
+            self._names = None  # the library it was read for is being replaced
+            return
+        viewing = self.root.currentWidget() is self.viewer
+        if viewing or self._dialog_open():
+            if viewing and not self._names_told:
+                self._names_told = True
+                self.toast.show_message("The names are read. Their list opens when you close the viewer.")
+            self._names_timer.start()
+            return
+        found, self._names = self._names, None
+        if isinstance(found, str):
+            dialogs.info(self, "Import names", found)
+        else:
+            import_names.show(self, found)
+
     # ---- backup and restore --------------------------------------------------------------------------
     def refused_while_restoring(self) -> bool:
         """True (and says so) while a restore runs or waits: nothing may change the library that is being replaced."""
@@ -1533,6 +1590,8 @@ class MainWindow(QMainWindow):
         self.places.stop()
         self._backup_timer.stop()
         self._ask_timer.stop()
+        self._names_timer.stop()
+        self._names = None
         self._weekly_look.cancel()
         self._restore_look.cancel()
         if self.scanner.running:

@@ -281,8 +281,9 @@ QLineEdit {
 }
 QLineEdit:focus { border: 2px solid %(accent)s; padding: 6px 13px; }
 
-QListWidget { background: %(surface)s; border: 1px solid %(border)s; border-radius: 12px; padding: 4px; outline: none; }
-QListWidget:focus { border: 1px solid %(border_strong)s; }
+QListWidget, #NameList { background: %(surface)s; border: 1px solid %(border)s; border-radius: 12px; padding: 4px;
+                         outline: none; }
+QListWidget:focus, #NameList:focus { border: 1px solid %(border_strong)s; }
 QListWidget::item { padding: 6px; border-radius: 8px; }
 QListWidget::item:hover { background: %(hover)s; }
 QListWidget::item:selected { background: %(select)s; color: %(text)s; }

@@ -38,6 +38,12 @@ These use the same face fingerprints. No new model is needed.
 - An older RulZ does not know your dates or birthdays. If you go back to one and then update again, your dates sort the photos as before.
 - Ages are worked out from the birthday and the photo's date, using the first and last day each can be.
 
+## Names from other programs
+- **Import names...** only reads: `.xmp` files, the data at the start of JPEG files, and Picasa's `.picasa.ini`.
+- A name is used only with a box around a face. The box must match a face RulZ found, close in place and size.
+- Programs don't agree on how to store boxes for turned photos, so RulZ tries the ways that fit. If it can't tell which is right, it takes no name from that photo.
+- When in doubt, nothing is imported. A wrong name is worse than a missing one.
+
 ## Why some things are "estimated"
 These are small, fast models running on your own PC rather than large cloud models, so they trade some accuracy for privacy and speed. See [[Search and Filters|Image-Organizer-Search-and-Filters]] for the main limits.
 
@@ -60,6 +66,7 @@ These are small, fast models running on your own PC rather than large cloud mode
 | Undo | `rulz/undo.py` |
 | Copy to folder, and moves | `rulz/transfer.py` |
 | Exports and XMP sidecars | `rulz/export.py`, `rulz/xmp.py` |
+| Import names | `rulz/import_names.py`, `rulz/ui/import_names.py` |
 | Duplicates and the Recycle Bin | `rulz/duplicates.py`, `rulz/recycle.py`, `rulz/remove.py` |
 | Send to Image Preparer | `rulz/rulz_sendto.py` |
 | Optional AI tagging and Look for | `rulz/ai/` |

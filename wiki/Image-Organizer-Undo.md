@@ -12,6 +12,7 @@ Press **Ctrl+Z** to undo your last change:
 - a favourite you set or cleared
 - a date you changed (several photos at once are one step), and a birthday you set, changed or removed
 - albums you made, renamed, deleted, filled or emptied, or gave a cover
+- [[names you imported|Image-Organizer-Exports-and-Sidecars#import-names]] from other photo programs: the whole import is one step, and people it made are removed again
 
 A text box you are typing in keeps Ctrl+Z for its own text.
 

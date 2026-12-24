@@ -129,6 +129,20 @@ Use **Tag a face** in the [[Photo Viewer|Image-Organizer-Photo-Viewer]] and drag
 **Will "Apply and regroup" delete my names?**
 No. It only rebuilds unnamed groups that you haven't merged, hidden or split. Names, merged, hidden and split groups and manual corrections are kept.
 
+## Names from other programs
+
+**Can I bring over the names from Picasa, Lightroom, digiKam or Windows Live Photo Gallery?**
+Yes, with **Library**, **Other photo programs**, **Import names...** RulZ only reads the files. See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars#import-names]].
+
+**It found no names.**
+The program may keep them only in its own database. Tell it to save them to the files, then try again. Keep the `.xmp` and `.picasa.ini` files beside their photos, inside your library folders.
+
+**Some names have faces "without a matching face".**
+RulZ only names faces it found itself. You can add a missed face with **Tag a face** in the [[Photo Viewer|Image-Organizer-Photo-Viewer]].
+
+**The import gave someone the wrong name.**
+Press `Ctrl+Z` to undo the whole import. Or correct single faces on the person's page.
+
 ## Search
 
 **Searching a name finds nothing.**

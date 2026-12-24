@@ -115,6 +115,16 @@ Faces that look alike are listed together. Those that look like no other come la
 
 The **Not faces** view lists everything marked "not a face". Select the ones that are faces after all and click **This is a face**. Such a face has no person. Grouping may place it again, and an earlier name does not come back.
 
+## Names from other photo programs
+Since 2.11.0, **Library**, **Other photo programs**, **Import names...** takes over face names that Lightroom, digiKam, Windows Live Photo Gallery or Picasa stored with your photos. The files are only read.
+
+- Only faces that RulZ found get a name, and you choose the names in a list first.
+- Faces you named or marked "not a face" are not changed.
+- Only the matching faces get the name. The rest of an unnamed group stays in its group. The **Same person?** card may ask about it, or you can name or merge it yourself.
+- **Ctrl+Z** undoes the whole import.
+
+See [[Exports and Sidecars|Image-Organizer-Exports-and-Sidecars#import-names]] for which files are read and what is left out.
+
 ## Your corrections are permanent
 - Faces you assign by hand are **never moved** by automatic grouping.
 - A face you say is *not* someone is never auto-assigned to them again, even if you say so while a scan is grouping faces.
